@@ -34,11 +34,12 @@ const assert = require('node:assert');
 
 const {
 	parseNmSymbols,
+	definedFunctions,
 	multiarchLibDir,
 	realCompiler,
 	embeddedPythonProblems,
 	embeddedPythonBuildProblems,
-	takenOverRuntimeImports,
+	takenOverSystemSymbols,
 } = require('./runtime-libs');
 
 test('an import nm marks weak (w, v) is never one the runtime must define', () => {
@@ -104,24 +105,62 @@ test("a built library takes over the runtime's glibc imports, a weak one too, ne
 	].join('\n');
 	const runtimeDefined = parseNmSymbols('000000000003d1d0 T __cxa_begin_catch\n', false);
 	const engine = (lines) => new Map([['libengine.so', parseNmSymbols(lines.join('\n'), false)]]);
+	// No glibc functions: this rule alone
+	const taken = (lines) => takenOverSystemSymbols(runtimeImports, runtimeDefined, engine(lines), new Set());
 	const before = ['00000000014ca7f0 W __cxa_thread_atexit_impl', '00000000014ca800 T getrandom'];
 	const after = ['0000000000490270 T engine_run'];
-	assert.deepStrictEqual(takenOverRuntimeImports(runtimeImports, runtimeDefined, engine(before)), [
-		'libengine.so: __cxa_thread_atexit_impl',
-	]);
-	assert.deepStrictEqual(takenOverRuntimeImports(runtimeImports, runtimeDefined, engine(after)), []);
+	assert.deepStrictEqual(taken(before), ['libengine.so: __cxa_thread_atexit_impl']);
+	assert.deepStrictEqual(taken(after), []);
 	const madeUp = [...after, '0000000000400000 T __cxa_finalize', '0000000000400100 T __cxa_begin_catch'];
-	assert.deepStrictEqual(takenOverRuntimeImports(runtimeImports, runtimeDefined, engine(madeUp)), [
-		'libengine.so: __cxa_finalize',
-	]);
+	assert.deepStrictEqual(taken(madeUp), ['libengine.so: __cxa_finalize']);
 });
 
-// nm -D lines of a Sanitize build's engine, which carries ASan, and of the old libengine.so
+// nm -D lines of glibc 2.35's libc.so.6 (Ubuntu 22.04)
+test("glibc's functions are its T, W and i definitions, each name once, never its data", () => {
+	const libc = [
+		'0000000000046c00 W getrandom@@GLIBC_2.25',
+		'00000000000a4f90 T malloc@@GLIBC_2.2.5',
+		'00000000000c4770 T memcpy@GLIBC_2.2.5',
+		'00000000000a9b00 i memcpy@@GLIBC_2.14',
+		'000000000021b860 D stderr@@GLIBC_2.2.5',
+		'0000000000222200 V environ@@GLIBC_2.2.5',
+		'0000000000000000 A GLIBC_2.2.5',
+	].join('\n');
+	assert.deepStrictEqual([...definedFunctions(libc)].sort(), ['getrandom', 'malloc', 'memcpy']);
+});
+
+// nm -D lines of glibc 2.35 and of libengine.so with its copies of both glibc functions, with only getrandom
+// (a local build with only the stub removed) and with neither, from v3 builds; the runtime never imports getrandom
+test('a built library takes over a glibc function the runtime never imports, such as getrandom', () => {
+	const runtimeImports = '                 U __cxa_thread_atexit_impl@GLIBC_2.18\n'; // libc++abi.so.1
+	const libcFunctions = definedFunctions(
+		[
+			'0000000000045c10 T __cxa_thread_atexit_impl@@GLIBC_2.18',
+			'0000000000046c00 W getrandom@@GLIBC_2.25',
+			'000000000021b860 D stderr@@GLIBC_2.2.5',
+		].join('\n')
+	);
+	const engine = (lines) => new Map([['libengine.so', parseNmSymbols(lines.join('\n'), false)]]);
+	const taken = (lines) => takenOverSystemSymbols(runtimeImports, new Set(), engine(lines), libcFunctions);
+	const before = ['00000000014ca7f0 W __cxa_thread_atexit_impl', '00000000014ca800 T getrandom'];
+	const getrandomKept = ['0000000000490230 T engine_run', '00000000014ca7f0 T getrandom'];
+	const after = ['0000000000490270 T engine_run'];
+	assert.deepStrictEqual(taken(before), ['libengine.so: __cxa_thread_atexit_impl', 'libengine.so: getrandom']);
+	assert.deepStrictEqual(taken(getrandomKept), ['libengine.so: getrandom']);
+	assert.deepStrictEqual(taken(after), []);
+	// Made up: a name glibc defines as data is not a function
+	assert.deepStrictEqual(taken([...after, '0000000000400000 B stderr']), []);
+});
+
+// nm -D lines of a Sanitize build's engine (f49ce3c4e), which carries ASan, of its libengine.so and of glibc 2.35
 test("a sanitizer's interceptor is not reported, the stub beside it still is", () => {
 	const runtimeImports = [
 		'                 U __cxa_thread_atexit_impl@GLIBC_2.18', // libc++abi.so.1
 		'                 U malloc@GLIBC_2.2.5', // libc++.so.1
 	].join('\n');
+	const libcFunctions = definedFunctions(
+		['00000000000a4f90 T malloc@@GLIBC_2.2.5', '0000000000046c00 W getrandom@@GLIBC_2.25'].join('\n')
+	);
 	const sanitizerEngine = [
 		'00000000000c4f7e W malloc',
 		'00000000000c52d0 W __interceptor_malloc',
@@ -133,22 +172,25 @@ test("a sanitizer's interceptor is not reported, the stub beside it still is", (
 			['engine', parseNmSymbols(engineLines.join('\n'), false)],
 			['libengine.so', parseNmSymbols(libengine.join('\n'), false)],
 		]);
-	assert.deepStrictEqual(takenOverRuntimeImports(runtimeImports, new Set(), definitions(sanitizerEngine)), [
-		'libengine.so: __cxa_thread_atexit_impl',
-	]);
+	const taken = (engineLines) =>
+		takenOverSystemSymbols(runtimeImports, new Set(), definitions(engineLines), libcFunctions);
+	const oldLibengine = ['libengine.so: __cxa_thread_atexit_impl', 'libengine.so: getrandom'];
+	assert.deepStrictEqual(taken(sanitizerEngine), oldLibengine);
 	// Either partner is enough
 	for (const partner of sanitizerEngine.slice(1)) {
-		const lines = [sanitizerEngine[0], partner];
-		assert.deepStrictEqual(takenOverRuntimeImports(runtimeImports, new Set(), definitions(lines)), [
-			'libengine.so: __cxa_thread_atexit_impl',
-		]);
+		assert.deepStrictEqual(taken([sanitizerEngine[0], partner]), oldLibengine);
 	}
 	// Without a partner, malloc in the engine is taken over
-	const unpaired = definitions(sanitizerEngine.slice(0, 1));
-	assert.deepStrictEqual(takenOverRuntimeImports(runtimeImports, new Set(), unpaired), [
-		'engine: malloc',
-		'libengine.so: __cxa_thread_atexit_impl',
-	]);
+	assert.deepStrictEqual(taken(sanitizerEngine.slice(0, 1)), ['engine: malloc', ...oldLibengine]);
+	// A glibc function the runtime never imports keeps its partner skip too
+	const getrandomIntercepted = [
+		'0000000000043482 W getrandom',
+		'000000000009b2c0 W __interceptor_getrandom',
+		'000000000009b2c0 T ___interceptor_getrandom',
+	];
+	assert.deepStrictEqual(taken([...sanitizerEngine, ...getrandomIntercepted]), oldLibengine);
+	const unpairedGetrandom = [...sanitizerEngine, getrandomIntercepted[0]];
+	assert.deepStrictEqual(taken(unpairedGetrandom), ['engine: getrandom', ...oldLibengine]);
 });
 
 // Lines from readelf -d -W and -r -W of real engines; llvm-readelf prints -r lines in binutils' columns

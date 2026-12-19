@@ -89,11 +89,12 @@ const cmake = require('../../../scripts/lib/cmake');
 const vcpkg = require('../../vcpkg/scripts/tasks');
 const {
 	parseNmSymbols,
+	definedFunctions,
 	multiarchLibDir,
 	realCompiler,
 	embeddedPythonProblems,
 	embeddedPythonBuildProblems,
-	takenOverRuntimeImports,
+	takenOverSystemSymbols,
 } = require('./runtime-libs');
 
 // Paths
@@ -1240,8 +1241,8 @@ async function findBinutil(name) {
 // by one of those files themselves. The loader resolves them lazily, so a
 // missing one passes every load and kills the process the first time a node
 // reaches it (the azure and msservices nodes' exception_ptr). Also: neither the
-// engine nor a library it loads at start takes over a symbol the runtime
-// imports from the system (see takenOverRuntimeImports)
+// engine nor a library it loads at start takes over a function of libc.so.6
+// or a symbol the runtime imports from the system (see takenOverSystemSymbols)
 async function checkRuntimeLibs() {
 	if (!isLinux()) return { checked: false, reason: 'Not Linux' };
 
@@ -1314,22 +1315,33 @@ async function checkRuntimeLibs() {
 		if (runtime.includes(file)) for (const name of names) runtimeDefined.add(name);
 	}
 
-	// Only what the loader maps at start can take over the runtime's imports: a
-	// node library is opened later with dlopen(RTLD_LAZY), in its own scope
+	// Only what the loader maps at start can take over a function of libc.so.6
+	// or the runtime's imports: a node library is opened later with
+	// dlopen(RTLD_LAZY), in its own scope. The runtime trio is read for the
+	// functions of libc.so.6 only: it defines what it imports from itself
 	const startDefinitions = new Map();
-	for (const file of [engine, ...startLibs]) {
+	for (const file of [engine, ...runtime, ...startLibs]) {
 		const names = definitionsOf.get(file) || (await dynamicSymbols(nm, file, false));
 		startDefinitions.set(path.relative(DIST_DIR, file), names);
 	}
 	const runtimeImports = [];
 	for (const file of runtime) runtimeImports.push(await nmDynamic(nm, file, true));
-	const takenOver = takenOverRuntimeImports(runtimeImports.join('\n'), runtimeDefined, startDefinitions);
+	const libc = systemLibs.find((lib) => path.basename(lib) === 'libc.so.6');
+	if (!libc) throw new Error(`ldd lists no libc.so.6 for ${engine}: its functions cannot be read`);
+	const libcFunctions = definedFunctions(await nmDynamic(nm, libc, false));
+	const takenOver = takenOverSystemSymbols(
+		runtimeImports.join('\n'),
+		runtimeDefined,
+		startDefinitions,
+		libcFunctions
+	);
 	if (takenOver.length) {
 		throw new Error(
-			`The engine or a library it loads at start defines ${takenOver.length} symbol(s) the staged C++ ` +
-				'runtime takes from the system. Such a definition comes before libc.so.6 and replaces ' +
-				"glibc's in the whole process (a do-nothing __cxa_thread_atexit_impl left every thread_local " +
-				`destructor unrun): remove it from the file.\n  ${takenOver.join('\n  ')}`
+			`The engine or a library it loads at start defines ${takenOver.length} symbol(s) that libc.so.6 ` +
+				'defines as functions or the staged C++ runtime takes from the system. Such a definition can come ' +
+				"before libc.so.6, as libengine.so's do, and then replaces glibc's in the whole process (a " +
+				'do-nothing __cxa_thread_atexit_impl left every thread_local destructor unrun): remove it from ' +
+				`the file.\n  ${takenOver.join('\n  ')}`
 		);
 	}
 
@@ -1357,8 +1369,8 @@ function makeCheckRuntimeLibsAction() {
 			const result = await checkRuntimeLibs();
 			task.output = result.checked
 				? `Every C++ runtime symbol of ${result.importers} libraries resolves against the staged runtime, ` +
-					'and neither the engine nor a library it loads at start takes over what the runtime imports ' +
-					'from the system'
+					'and neither the engine nor a library it loads at start takes over a function of libc.so.6 ' +
+					'or what the runtime imports from the system'
 				: result.reason;
 		},
 	};
@@ -2041,8 +2053,9 @@ function makeBuildAction() {
 			// downloaded: each C++ runtime symbol they import must resolve against
 			// the staged libc++, or the build fails here rather than the process
 			// dying at its first use in a run; and neither the engine nor a
-			// library it loads at start may define what that runtime takes from
-			// glibc, which would replace glibc's in the whole process
+			// library it loads at start may define a function of libc.so.6 or
+			// what that runtime takes from the system, which would replace
+			// glibc's in the whole process
 			'server:check-runtime-libs',
 			// Linux: the engine's Python calls its own functions and reads its
 			// thread state directly, and is built with ThinLTO. A lost setting
