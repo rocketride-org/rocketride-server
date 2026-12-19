@@ -67,6 +67,7 @@ from ai.web import oauth_resource
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.routing import BaseRoute, compile_path
+import rocketlib
 from rocketlib import debug, warning
 from rocketride import CONST_WS_PING_INTERVAL, CONST_WS_PING_TIMEOUT
 from ai.constants import CONST_DEFAULT_WEB_PORT, CONST_DEFAULT_WEB_HOST, CONST_WEB_WS_MAX_SIZE
@@ -152,6 +153,17 @@ def _url_host(host: str) -> str:
 
     # Only an IPv6 literal holds a colon; names and IPv4 literals are written as they are
     return f'[{bare}]' if ':' in bare else bare
+
+
+def _is_engine_cancelled() -> bool:
+    """Return whether the C++ engine has already received a stop signal."""
+    check = getattr(rocketlib, 'isCancelled', None)
+    if check is None:
+        return False
+    try:
+        return bool(check())
+    except Exception:
+        return False
 
 
 def _is_restorable_signal_handler(handler: Any) -> bool:
@@ -617,6 +629,32 @@ class WebServer:
         signal_safe_capture = _build_signal_safe_capture(server)
         if signal_safe_capture is not None:
             server.capture_signals = signal_safe_capture
+
+        # Close the window between startup checks and Uvicorn installing its own
+        # signal handlers: once capture_signals() has run, abort before binding
+        # sockets if the C++ engine was already cancelled or handle_exit fired.
+        original_serve = getattr(server, '_serve', None)
+        if callable(original_serve):
+
+            async def _serve_unless_cancelled(sockets=None):
+                if _is_engine_cancelled() or server.should_exit:
+                    return
+                await original_serve(sockets=sockets)
+
+            server._serve = _serve_unless_cancelled
+
+        # If the C++ Signal Listener thread finishes setting globalCancelFlag
+        # right after _serve_unless_cancelled ran, exit main_loop on the next tick.
+        original_on_tick = getattr(server, 'on_tick', None)
+        if callable(original_on_tick):
+
+            async def _on_tick_or_cancelled(counter: int) -> bool:
+                if _is_engine_cancelled():
+                    server.should_exit = True
+                    return True
+                return await original_on_tick(counter)
+
+            server.on_tick = _on_tick_or_cancelled
 
         # Resolve the bound port (and publish RR_BASE_URL) the moment the
         # sockets exist, not when the first HTTP task route asks for it
@@ -1329,6 +1367,9 @@ class WebServer:
         if self.server is None:
             raise RuntimeError('Server is not configured. Something went wrong during initialization.')
 
+        if _is_engine_cancelled():
+            return
+
         # Get the server start time
         self._startTime = time.time()
 
@@ -1352,6 +1393,9 @@ class WebServer:
         """
         if self.server is None:
             raise RuntimeError('Server is not configured. Something went wrong during initialization.')
+
+        if _is_engine_cancelled():
+            return
 
         # Record the wall-clock time at which the server began serving; used by
         # the /status endpoint to calculate uptime.
