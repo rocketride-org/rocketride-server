@@ -25,7 +25,8 @@
  * The C++ runtime check's pure parts, kept apart from the builder so
  * node's own test runner can load them: reading nm's output, the host's
  * multiarch lib dir, and finding the real compiler behind a ccache link.
- * Also the embedded Python check's: reading readelf's output.
+ * Also the embedded Python check's: reading readelf's output and the
+ * staged _sysconfigdata.
  */
 
 const fs = require('fs');
@@ -150,4 +151,26 @@ function embeddedPythonProblems(dynamicOut, relocOut) {
 	return problems;
 }
 
-module.exports = { parseNmSymbols, multiarchLibDir, realCompiler, embeddedPythonProblems };
+/**
+ * What is missing from the build of the Linux engine's embedded Python.
+ *
+ * The python3 port is built with --with-lto=thin, which puts -flto into the
+ * flags configure compiles the interpreter itself with, PY_CORE_CFLAGS. Its
+ * staged _sysconfigdata keeps them: a long value is written as adjacent
+ * string literals over several lines.
+ *
+ * @param {string} sysconfigdata - The staged `_sysconfigdata_*.py`.
+ * @returns {string[]} One line per missing setting; empty when it is there.
+ */
+function embeddedPythonBuildProblems(sysconfigdata) {
+	const match = /'PY_CORE_CFLAGS':\s*((?:'[^']*'\s*)+)/.exec(sysconfigdata);
+	if (!match) return ['No PY_CORE_CFLAGS in the staged _sysconfigdata: the embedded Python cannot be checked'];
+	const flags = [...match[1].matchAll(/'([^']*)'/g)].map((part) => part[1]).join('');
+	if (/(^|\s)-flto=thin(\s|$)/.test(flags)) return [];
+	return [
+		'No -flto=thin in PY_CORE_CFLAGS: the python3 port was built without --with-lto=thin ' +
+			'(the Linux branch of packages/server/cmake/ports/python3/portfile.cmake)',
+	];
+}
+
+module.exports = { parseNmSymbols, multiarchLibDir, realCompiler, embeddedPythonProblems, embeddedPythonBuildProblems };
