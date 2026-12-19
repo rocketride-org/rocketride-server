@@ -6243,3 +6243,58 @@ async def test_a_window_that_ended_before_ready_is_not_billed(fake_psutil, monke
     assert tm._cpu_seconds == pytest.approx(cpu_seconds * _TICK)
     assert status.metrics.peak_cpu_percent == pytest.approx(100.0)
     assert status.metrics.cpu_percent == pytest.approx(20.0)
+
+
+def test_unclaimed_open_trace_adopted_with_full_figures_when_claim_lands_while_idle(fake_psutil):
+    """An unclaimed open trace omitted from later dirty-trace snapshots is adopted with all timers/counters once claimed."""
+    owners = {}
+    tm = task_metrics.TaskMetrics(
+        pid=1,
+        task_status=make_status(),
+        debit_remainder=False,
+        attribute=lambda tid: owners.get(tid),
+    )
+    tm.set_service_up(True)
+
+    # First snapshot carries open trace 42 before its claim lands
+    tm.merge_subprocess_metrics(
+        {
+            'traces': {
+                '42': {
+                    'timers': {'cpu_thread': 12.0, 'gpu_compute': 50.0},
+                    'counters': {'requests': 1, 'llm.openai.gpt-4o.in': 100},
+                    'closed': False,
+                }
+            }
+        }
+    )
+    assert 42 not in tm.traces
+    assert 42 in tm._unclaimed
+
+    # Claim lands while trace 42 is idle (subsequent snapshot omits 42)
+    owners[42] = task_metrics.TraceUsage(
+        control_key='ctrl-1',
+        billing=SimpleNamespace(org_id='org1', user_id='u1', team_id='t1'),
+    )
+    tm.merge_subprocess_metrics({'traces': {}})
+
+    # Adopted into tm.traces with full timers and counters preserved
+    assert 42 in tm.traces
+    assert 42 not in tm._unclaimed
+    assert 42 not in tm._unclaimed_buckets
+    assert tm.traces[42].timers['cpu_thread'] == 12.0
+    assert tm.traces[42].timers['gpu_compute'] == 50.0
+    assert tm.traces[42].counters == {'requests': 1, 'llm.openai.gpt-4o.in': 100}
+
+    # Also verify end_tree() adopts a newly claimable unclaimed open trace directly
+    tm.merge_subprocess_metrics(
+        {'traces': {'43': {'timers': {'cpu_thread': 5.0, 'gpu_compute': 20.0}, 'counters': {'requests': 1}, 'closed': False}}}
+    )
+    owners[43] = task_metrics.TraceUsage(
+        control_key='ctrl-1',
+        billing=SimpleNamespace(org_id='org1', user_id='u1', team_id='t1'),
+    )
+    tm.end_tree(43)
+    assert 43 in tm.traces
+    assert 43 not in tm._unclaimed_buckets
+    assert tm.traces[43].timers['gpu_compute'] == 20.0

@@ -1216,6 +1216,11 @@ class TaskMetrics:
         # the split like a control, its share reserved until the claim lands
         # or the tree is given up
         self._unclaimed: Dict[int, Dict[str, float]] = {}
+        # Full open buckets (all timers and counters, highest seen) for open
+        # trees that arrived before their claim: dirty-trace snapshots omit
+        # unchanged open traces once written, so adopting them once the claim
+        # lands recovers every timer/counter without waiting for another copy.
+        self._unclaimed_buckets: Dict[int, Dict[str, Any]] = {}
         # On a shared engine, per unclaimed tree: the split timers (thread and
         # child CPU) already weighed in a split, and the share of the split reserved for
         # it (ms), posted to its control when the claim lands. A tree given up
@@ -2665,6 +2670,8 @@ class TaskMetrics:
         # private engine's owner (the line below), split across the controls
         # of a shared one (posted to their usage rows here)
         try:
+            # Adopt any now-claimable unclaimed/orphan trees before settling and splitting
+            self._adopt_orphans()
             # A tree the server ended whose wait for the engine's last copy is
             # over is final first: its GPU is posted, its figures its control's
             self._settle_trees()
@@ -3048,6 +3055,7 @@ class TaskMetrics:
                 continue
             if self._take_bucket(trace_id, bucket):
                 self._unclaimed.pop(trace_id, None)
+                self._unclaimed_buckets.pop(trace_id, None)
             elif bucket.get('closed'):
                 # Nobody has claimed the tree yet: its last copy waits for the
                 # claim (a borrowed tool pipe's arrives with the tool
@@ -3061,8 +3069,11 @@ class TaskMetrics:
                 # copy never lowers a figure a split already weighed, and a
                 # figure of the copy that is not a figure leaves the held one
                 earlier = self._orphans.get(trace_id)
-                held = _finite_figures(earlier[0].get('timers')) if earlier else self._unclaimed.get(trace_id, {})
-                held_counts = _finite_figures(earlier[0].get('counters'), CONST_COUNTER_MAX) if earlier else {}
+                earlier_bucket = earlier[0] if earlier else self._unclaimed_buckets.get(trace_id)
+                held = _finite_figures(earlier_bucket.get('timers')) if earlier_bucket else self._unclaimed.get(trace_id, {})
+                held_counts = (
+                    _finite_figures(earlier_bucket.get('counters'), CONST_COUNTER_MAX) if earlier_bucket else {}
+                )
                 timers = _finite_figures(bucket.get('timers'))
                 counts = _finite_figures(bucket.get('counters'), CONST_COUNTER_MAX)
                 bucket = {
@@ -3072,13 +3083,24 @@ class TaskMetrics:
                 }
                 self._orphans[trace_id] = (bucket, time.time())
                 self._unclaimed.pop(trace_id, None)
+                self._unclaimed_buckets.pop(trace_id, None)
             elif trace_id not in self._orphans:
-                # An open one comes again with the next snapshot; until then
-                # its figures so far are kept, at their highest
+                # Keep the full open bucket (all timers + counters, at their highest)
+                # so once the claim lands it is adopted even if the trace goes idle
+                # and dirty-trace snapshots omit it until close.
                 timers = _finite_figures(bucket.get('timers'))
+                counts = _whole_counts(bucket.get('counters'))
                 held = self._unclaimed.setdefault(trace_id, {})
                 for name in CONST_SPLIT_TIMERS:
                     held[name] = max(timers.get(name, 0.0), held.get(name, 0.0))
+                prev = self._unclaimed_buckets.get(trace_id)
+                prev_timers = prev.get('timers', {}) if prev else {}
+                prev_counts = prev.get('counters', {}) if prev else {}
+                self._unclaimed_buckets[trace_id] = {
+                    'timers': {k: max(timers.get(k, 0.0), prev_timers.get(k, 0.0)) for k in {*timers, *prev_timers}},
+                    'counters': {k: max(counts.get(k, 0), prev_counts.get(k, 0)) for k in {*counts, *prev_counts}},
+                    'closed': False,
+                }
         # The trees the server ended whose final copy is in now
         self._settle_trees()
 
@@ -3103,6 +3125,16 @@ class TaskMetrics:
         if trace_id in self._closed_trees:
             return
         self._ending[trace_id] = max(time.time(), self._ending.get(trace_id, 0.0))
+        # Adopt an open unclaimed bucket if its claim has now landed, so _settle_trees
+        # can finalize it even if no further snapshot carries that idle trace.
+        pending = self._unclaimed_buckets.get(trace_id)
+        if pending is not None:
+            try:
+                if self._take_bucket(trace_id, pending):
+                    self._unclaimed_buckets.pop(trace_id, None)
+                    self._unclaimed.pop(trace_id, None)
+            except Exception as e:  # noqa: BLE001 - the binding's close goes on; an operator sees what failed
+                error(f'[TaskMetrics] Error adopting unclaimed request tree {trace_id} at the end of its binding: {e}')
         # Its last copy already in: final now (the rest wait for the next snapshot or report, _settle_trees).
         # The caller is a binding's close (end_binding): a failure here is
         # logged and never interrupts that close
@@ -3449,17 +3481,21 @@ class TaskMetrics:
             self._final_usage.pop(forgotten, None)
 
     def _adopt_orphans(self) -> None:
-        """Attribute the closed buckets that arrived before their claim; drop those past the grace."""
-        if not self._orphans:
-            return
-        now = time.time()
-        for trace_id, (bucket, arrived) in list(self._orphans.items()):
-            if self._take_bucket(trace_id, bucket):
-                self._orphans.pop(trace_id, None)
-            elif now - arrived > CONST_ORPHAN_BUCKET_SECONDS:
-                # Given up while still held, so what it measured unweighed is read
-                self._give_up(trace_id)
-                self._orphans.pop(trace_id, None)
+        """Attribute closed orphans and open unclaimed buckets whose claims have landed; drop expired closed orphans."""
+        if self._orphans:
+            now = time.time()
+            for trace_id, (bucket, arrived) in list(self._orphans.items()):
+                if self._take_bucket(trace_id, bucket):
+                    self._orphans.pop(trace_id, None)
+                elif now - arrived > CONST_ORPHAN_BUCKET_SECONDS:
+                    # Given up while still held, so what it measured unweighed is read
+                    self._give_up(trace_id)
+                    self._orphans.pop(trace_id, None)
+        if self._unclaimed_buckets:
+            for trace_id, bucket in list(self._unclaimed_buckets.items()):
+                if self._take_bucket(trace_id, bucket):
+                    self._unclaimed_buckets.pop(trace_id, None)
+                    self._unclaimed.pop(trace_id, None)
 
     def tokens_for(self, usage: TraceUsage) -> Dict[str, float]:
         """
@@ -3694,6 +3730,7 @@ class TaskMetrics:
                     self._give_up(trace_id)
                 self._orphans.clear()
                 self._unclaimed.clear()
+                self._unclaimed_buckets.clear()
                 # No later copy can come either: every claimed tree is final now,
                 # whether or not the server ended its binding (R327)
                 self._settle_trees(final=True)

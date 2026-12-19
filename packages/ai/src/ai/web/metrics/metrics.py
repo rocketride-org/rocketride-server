@@ -516,6 +516,7 @@ class MetricsManager:
         '_built',
         '_lock',
         '_traces',
+        '_dirty_traces',
         '_request',
         '_issued',
         '_step',
@@ -571,6 +572,10 @@ class MetricsManager:
         # (_begin_step), so work the step runs in a context of its own
         # (contextvars.Context().run) is still its request's
         self._step = threading.local()
+        # Per-tree buckets that changed since the last written snapshot (plus any
+        # undelivered closed trees), so _build_snapshot() only ships dirty/closed
+        # traces instead of re-emitting every idle open trace on every request.
+        self._dirty_traces: set = set()
         # The trees whose final state has been delivered, oldest first
         self._delivered: set = set()
         self._delivered_order: deque = deque()
@@ -605,6 +610,7 @@ class MetricsManager:
             self._built.clear()
             self._unattributed = {'timers': {}, 'counters': {}}
             self._traces.clear()
+            self._dirty_traces.clear()
             self._delivered.clear()
             self._delivered_order.clear()
             # A binding of the task before books nothing more
@@ -802,6 +808,7 @@ class MetricsManager:
                 'holds': 0,
                 'close_requested': False,
             }
+            self._dirty_traces.add(trace_id)
         return bucket
 
     def _book_trace(self, kind: str, name: str, value: float, trace_id: Optional[int] = None) -> None:
@@ -829,6 +836,7 @@ class MetricsManager:
             self._drop_name(name)
             return
         table[name] = _bounded(kind, table.get(name, 0) + value)
+        self._dirty_traces.add(trace_id)
 
     def _drop_name(self, name: str) -> None:
         """A node's name past its bound is left out: counted (``names_dropped``) and logged once (caller holds the lock)."""
@@ -963,6 +971,7 @@ class MetricsManager:
             bucket['holds'] -= 1
             if bucket['holds'] == 0 and bucket['close_requested']:
                 bucket['closed'] = True
+                self._dirty_traces.add(trace_id)
 
     def _close_all_traces(self) -> None:
         """
@@ -978,6 +987,7 @@ class MetricsManager:
             for bucket in self._traces.values():
                 bucket['holds'] = 0
                 bucket['closed'] = True
+            self._dirty_traces.update(self._traces)
 
     def has_open_traces(self) -> bool:
         """
@@ -1040,6 +1050,7 @@ class MetricsManager:
                 bucket['close_requested'] = True
             else:
                 bucket['closed'] = True
+            self._dirty_traces.add(trace_id)
 
     # ========================================================================
     # TIMERS
@@ -1315,17 +1326,32 @@ class MetricsManager:
                     del self._event_sizes[:gone]
                     self._events_first += gone
             for raw_id, carried in (snapshot.get('traces') or {}).items():
-                if not carried.get('closed'):
-                    continue
                 trace_id = int(raw_id)
                 bucket = self._traces.get(trace_id)
+                if bucket is None:
+                    self._dirty_traces.discard(trace_id)
+                    continue
+                if not carried.get('closed'):
+                    # Open trace: mark clean only if nothing changed, it is not
+                    # closed, and no close is waiting on a child hold (a held
+                    # close_requested trace stays dirty so periodic snapshots keep
+                    # refreshing TaskMetrics._ending while the child runs).
+                    if (
+                        not bucket['closed']
+                        and not bucket['close_requested']
+                        and bucket['timers'] == carried.get('timers')
+                        and bucket['counters'] == carried.get('counters')
+                    ):
+                        self._dirty_traces.discard(trace_id)
+                    continue
                 # Still closed and still here: another snapshot may have delivered it already
-                if bucket is None or not bucket['closed']:
+                if not bucket['closed']:
                     continue
                 # Booked to since it was built: the next snapshot carries the rest, then it leaves
                 if bucket['timers'] != carried.get('timers') or bucket['counters'] != carried.get('counters'):
                     continue
                 del self._traces[trace_id]
+                self._dirty_traces.discard(trace_id)
                 self._delivered.add(trace_id)
                 self._delivered_order.append(trace_id)
                 binding = self._issued.pop(trace_id, None)
@@ -1389,7 +1415,8 @@ class MetricsManager:
                         'counters': dict(bucket['counters']),
                         'closed': bucket['closed'],
                     }
-                    for trace_id, bucket in self._traces.items()
+                    for trace_id in self._dirty_traces
+                    if (bucket := self._traces.get(trace_id)) is not None
                 },
             }
             if engine is not None:
@@ -1399,8 +1426,9 @@ class MetricsManager:
             # The events it carries, for _snapshot_written to clear once it is written
             upto = self._events_first + len(self._events)
             # Too long for the server's line: the events go, never a tree. The
-            # events left out are cleared now, or every snapshot after would be too
-            if len(json.dumps(snapshot, ensure_ascii=False).encode('utf-8')) > _SNAPSHOT_BYTES and snapshot['events']:
+            # events left out are cleared now, or every snapshot after would be too.
+            # Guard on snapshot['events'] first so we never serialize the snapshot when empty.
+            if snapshot['events'] and len(json.dumps(snapshot, ensure_ascii=False).encode('utf-8')) > _SNAPSHOT_BYTES:
                 self._drop_events(len(snapshot['events']))
                 self._events.clear()
                 self._event_sizes.clear()
