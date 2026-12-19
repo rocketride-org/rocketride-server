@@ -327,9 +327,7 @@ def test_deep_nesting_does_not_hit_recursion_limit_in_seal_walkers():
 
     # seal_copies + client_record + escape_record on >1000-deep structures
     deep_secret = _nest_dict(depth, f'v={secret}')
-    client_copy, stored_copy = seal.seal_copies(
-        deep_secret, [secret], lambda text: seal.seal_token(1, key, aad, text)
-    )
+    client_copy, stored_copy = seal.seal_copies(deep_secret, [secret], lambda text: seal.seal_token(1, key, aad, text))
     assert _unwrap_dict(client_copy, depth) == 'v=***'
     stored_leaf = _unwrap_dict(stored_copy, depth)
     assert secret not in stored_leaf and seal.TOKEN_START in stored_leaf

@@ -371,6 +371,7 @@ def seal_copies(value: Any, forms: Sequence[str], seal: Callable[[str], str]) ->
     Returns:
         The two copies; the same object for a copy where nothing changed.
     """
+
     def _seal_str(text: str) -> Tuple[str, str]:
         spans = held_spans(text, forms) if forms and text else []
         if not spans:

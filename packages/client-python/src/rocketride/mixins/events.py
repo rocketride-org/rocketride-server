@@ -557,9 +557,7 @@ class EventMixin(DAPClient):
     def _validate_monitor_types(types: Any, name: str = 'types') -> List[str]:
         """Validate that monitor/event types are a sequence of strings, never a bare string."""
         if isinstance(types, (str, bytes)) or not isinstance(types, (list, tuple, set, frozenset)):
-            raise TypeError(
-                f"{name} must be a sequence of event type names, not {type(types).__name__}; e.g. ['task']"
-            )
+            raise TypeError(f"{name} must be a sequence of event type names, not {type(types).__name__}; e.g. ['task']")
         type_list = list(types)
         if not all(isinstance(t, str) for t in type_list):
             raise TypeError(f'{name} must contain only string event type names')

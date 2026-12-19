@@ -973,7 +973,6 @@ class MonitorCommands(DAPConn):
                 changed meanwhile keeps its own refusal (``SessionChanged``).
             Exception: If subscription setup or status update fails
         """
-
         valid_event_names = ', '.join(sorted(EVENT_TYPE.__members__.keys()))
         all_valid_bits = 0
         for member in EVENT_TYPE.__members__.values():

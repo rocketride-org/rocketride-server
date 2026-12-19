@@ -2954,7 +2954,7 @@ async def test_tool_extracts_caller_tool_order_into_tool_call(caller, expected):
     conn = DataConn.__new__(DataConn)
     conn._pipe_sem = asyncio.Semaphore(1)
     conn._ensure_pipe_sem = AsyncMock(return_value=conn._pipe_sem)
-    conn._tool_call = lambda call, conn_pipe, c: (captured.append(call) or ({'ok': True}, 42))
+    conn._tool_call = lambda call, conn_pipe, c: captured.append(call) or ({'ok': True}, 42)
     conn.build_response = lambda req, body=None: {'body': body}
 
     args = {'tool': 'db_query', 'nodeId': '', 'input': {'sql': 'select 1'}}

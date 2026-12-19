@@ -166,7 +166,9 @@ def is_object_runtime_error(exc: Exception) -> bool:
 
     from ..types import TaskError
 
-    return isinstance(exc, RuntimeError) and not isinstance(exc, (TaskError, OutOfCreditsError, SubscriptionRequiredError))
+    return isinstance(exc, RuntimeError) and not isinstance(
+        exc, (TaskError, OutOfCreditsError, SubscriptionRequiredError)
+    )
 
 
 async def record_object_error(
