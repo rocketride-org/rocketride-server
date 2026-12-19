@@ -3406,11 +3406,12 @@ class DataConn(DAPConn):
             Dict[str, Any]: DAP response with status, session, runtime
         """
         args = request.get('arguments') or {}
-        owner = args.get('_owner') or f'data:{id(self)}'
+        link_owner = f'data:{id(self)}'
+        owner = args.get('_owner') or link_owner
         if args.get('_release'):
             profiler.release(owner)
             return self.build_response(request, body={'status': 'released'})
-        result = profiler.stop(owner)
+        result = profiler.stop(owner, detached_owner=link_owner)
         return self.build_response(request, body=result)
 
     async def on_rrext_cprofile_status(self, request: Dict[str, Any]) -> Dict[str, Any]:

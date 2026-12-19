@@ -319,7 +319,10 @@ async def run_profile(args) -> int:
 
         if subcommand == 'start':
             client = await connect_client(args.uri, args.apikey)
-            started = await client.cprofile_start(target=token, session=args.session)
+            start_args: Dict[str, Any] = {'target': token, 'detached': True}
+            if args.session:
+                start_args['session'] = args.session
+            started = await client.call('rrext_cprofile_start', **start_args)
             if started.get('status') == 'error':
                 return out.fail(started.get('message') or 'Profiling did not start')
             out.line(f"Profiling started: session '{started.get('session')}' on {_scope(token)}")
@@ -347,7 +350,13 @@ async def run_profile(args) -> int:
             # wait would otherwise leave a task profiling with nobody to stop it
             interrupt = _Interrupt()
             try:
-                started = await client.cprofile_start(target=token, session=args.session)
+                if token:
+                    start_args: Dict[str, Any] = {'target': token, 'detached': True}
+                    if args.session:
+                        start_args['session'] = args.session
+                    started = await client.call('rrext_cprofile_start', **start_args)
+                else:
+                    started = await client.cprofile_start(target=token, session=args.session)
                 if started.get('status') == 'error':
                     return out.fail(started.get('message') or 'Profiling did not start')
                 out.line(f"Profiling started: session '{started.get('session')}' on {_scope(token)}")

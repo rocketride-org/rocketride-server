@@ -52,11 +52,14 @@ Architecture:
 """
 
 import asyncio
-from typing import TYPE_CHECKING, Dict, Any, Tuple
+from typing import TYPE_CHECKING, Dict, Any, Optional, Set, Tuple
 from ai.common.dap import DAPConn, TransportBase
 from .engine_access import engine_for, wait_running
 from ..engine_key import key_owner
 from ai.common.cprofile_manager import profiler
+
+#: Retry delays (seconds) for best-effort disconnect release of a proxied profiler session.
+_PROXIED_RELEASE_RETRY_DELAYS: Tuple[float, ...] = (0.2, 0.5, 1.0)
 
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
@@ -155,36 +158,114 @@ class CProfileCommands(DAPConn):
         error.required = PROFILE_REQUIRED
         raise error
 
-    def _proxied_profiler_map(self) -> Dict[str, Any]:
-        """Return this connection's map of active proxied profile targets to their TaskEngine."""
+    @staticmethod
+    def _engine_is_live(task: Any) -> bool:
+        """Return False when ``task`` is terminating, dead, or completed."""
+        is_complete = getattr(task, 'is_task_complete', None)
+        return not (
+            getattr(task, '_is_terminating', False)
+            or getattr(task, 'is_live', True) is False
+            or (callable(is_complete) and is_complete())
+        )
+
+    @staticmethod
+    def _abandoned_owners_for(task: Any) -> Set[str]:
+        """Return the set of disconnected profiler owners awaiting remote release on ``task``."""
+        pending = getattr(task, '_abandoned_profile_owners', None)
+        if not isinstance(pending, set):
+            pending = set()
+            task._abandoned_profile_owners = pending
+        return pending
+
+    def _proxied_profiler_map(self) -> Dict[int, Tuple[Any, int]]:
+        """Return this connection's map of ``id(task)`` to ``(task, start_gen)``."""
         tracked = getattr(self, '_proxied_profile_tasks', None)
         if tracked is None:
             tracked = {}
             self._proxied_profile_tasks = tracked
         return tracked
 
-    def _schedule_proxied_release(self, task: Any, owner: str) -> None:
-        """Schedule a best-effort release of an abandoned proxied profiling session on ``task``."""
-        is_complete = getattr(task, 'is_task_complete', None)
-        if (
-            getattr(task, '_is_terminating', False)
-            or getattr(task, 'is_live', True) is False
-            or (callable(is_complete) and is_complete())
-        ):
-            return
+    def _next_profile_gen(self) -> int:
+        """Return a monotonically increasing per-connection start generation token."""
+        gen = getattr(self, '_proxied_profile_gen', 0) + 1
+        self._proxied_profile_gen = gen
+        return gen
 
-        async def _release_remote() -> None:
+    def _track_proxied_engine(self, task: Any) -> int:
+        """Record ``task`` before sending a connection-scoped proxied start and return its generation."""
+        gen = self._next_profile_gen()
+        self._proxied_profiler_map()[id(task)] = (task, gen)
+        return gen
+
+    def _untrack_proxied_engine(self, task: Any, expected_gen: Optional[int]) -> None:
+        """Remove ``task`` from tracking only if its generation still matches ``expected_gen``."""
+        if expected_gen is None:
+            return
+        tracked = self._proxied_profiler_map()
+        tid = id(task)
+        entry = tracked.get(tid)
+        if entry is not None and entry[1] == expected_gen:
+            tracked.pop(tid, None)
+
+    async def _drain_abandoned_releases(self, task: Any) -> None:
+        """Flush any previously failed disconnect releases on ``task`` before forwarding a new command."""
+        pending = getattr(task, '_abandoned_profile_owners', None)
+        if not isinstance(pending, set) or not pending:
+            return
+        if not self._engine_is_live(task):
+            pending.clear()
+            return
+        for abandoned_owner in list(pending):
             try:
                 await task._send_data(
                     {
                         'type': 'request',
                         'command': 'rrext_cprofile_stop',
-                        'arguments': {'_owner': owner, '_release': True},
+                        'arguments': {'_owner': abandoned_owner, '_release': True},
                     }
                 )
-            except Exception as exc:  # noqa: BLE001 - best-effort disconnect cleanup
-                if hasattr(self, 'debug_message'):
-                    self.debug_message(f'Failed to release proxied profiler session for {owner}: {exc}')
+            except Exception as exc:  # noqa: BLE001 - best-effort recovery before next command
+                if getattr(self, '_call_debug_message', False):
+                    self.debug_message(
+                        f'Deferred release of abandoned profiler session for {abandoned_owner} failed: {exc}'
+                    )
+            else:
+                pending.discard(abandoned_owner)
+
+    def _schedule_proxied_release(self, task: Any, owner: str) -> None:
+        """Schedule a recoverable release of an abandoned proxied profiling session on ``task``."""
+        if not self._engine_is_live(task):
+            return
+
+        pending = self._abandoned_owners_for(task)
+        if owner in pending:
+            return
+        pending.add(owner)
+
+        async def _release_remote() -> None:
+            delays: Tuple[float, ...] = (0.0,) + _PROXIED_RELEASE_RETRY_DELAYS
+            for delay in delays:
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                if not self._engine_is_live(task):
+                    pending.discard(owner)
+                    return
+                if owner not in pending:
+                    return
+                try:
+                    await task._send_data(
+                        {
+                            'type': 'request',
+                            'command': 'rrext_cprofile_stop',
+                            'arguments': {'_owner': owner, '_release': True},
+                        }
+                    )
+                except Exception as exc:  # noqa: BLE001 - retried and retained in _abandoned_profile_owners
+                    if getattr(self, '_call_debug_message', False):
+                        self.debug_message(f'Failed to release proxied profiler session for {owner}: {exc}')
+                else:
+                    pending.discard(owner)
+                    return
 
         coro = _release_remote()
         server = getattr(self, '_server', None)
@@ -199,10 +280,18 @@ class CProfileCommands(DAPConn):
         else:
             asyncio.ensure_future(coro)
 
-    async def _proxy_to_task_with_engine(self, request: Dict[str, Any], target: str) -> Tuple[Dict[str, Any], Any]:
+    async def _proxy_to_task_with_engine(
+        self,
+        request: Dict[str, Any],
+        target: str,
+        *,
+        detached: bool = False,
+        track_start: bool = False,
+    ) -> Tuple[Dict[str, Any], Any, Optional[int]]:
         """
         Forward a cProfile command to a pipeline's engine subprocess and return
-        both the re-wrapped DAP response and the ``TaskEngine`` that handled it.
+        the re-wrapped DAP response, the ``TaskEngine`` that handled it, and
+        the start tracking generation (when ``track_start`` is True).
         """
         # The control by its id, re-checked against the caller (plan section
         # 1): task.control on the TASK'S run. Without this, any dev-team
@@ -221,17 +310,30 @@ class CProfileCommands(DAPConn):
         # A request into the engine is activity of this control only, and in
         # flight through it until the answer comes back
         control.begin_request()
+        start_gen: Optional[int] = None
         try:
             # Wait for the task to reach running state (engine_start_failed if it never does)
             await wait_running(task)
 
-            # Forward the command with the real client connection's owner id
-            # (unconditionally overwriting any client-supplied value and
-            # stripping internal flags) so the engine subprocess attributes
-            # and guards sessions per client, not per eaas↔subprocess data link.
+            # Recover any abandoned disconnect releases that failed earlier before
+            # forwarding the new command so a stuck session cannot wedge the engine.
+            await self._drain_abandoned_releases(task)
+
+            # Build forwarded args, stripping internal control keys unconditionally.
+            # Connection-scoped sessions carry this client's owner id so the engine
+            # enforces per-connection stop ownership and disconnect release; detached
+            # sessions (CLI `profile start --token`) omit `_owner` so the engine
+            # attributes them to the eaas↔subprocess data link.
             proxied_args = dict(request.get('arguments') or {})
             proxied_args.pop('_release', None)
-            proxied_args['_owner'] = self._owner_id()
+            proxied_args.pop('detached', None)
+            if detached:
+                proxied_args.pop('_owner', None)
+            else:
+                proxied_args['_owner'] = self._owner_id()
+                if track_start:
+                    start_gen = self._track_proxied_engine(task)
+
             proxied_request = {**request, 'arguments': proxied_args}
             subprocess_response = await task._send_data(proxied_request)
         finally:
@@ -244,6 +346,7 @@ class CProfileCommands(DAPConn):
                 body=subprocess_response.get('body'),
             ),
             task,
+            start_gen,
         )
 
     async def _proxy_to_task(self, request: Dict[str, Any], target: str) -> Dict[str, Any]:
@@ -263,7 +366,7 @@ class CProfileCommands(DAPConn):
         Returns:
             DAP response with the subprocess result body.
         """
-        response, _task = await self._proxy_to_task_with_engine(request, target)
+        response, _task, _gen = await self._proxy_to_task_with_engine(request, target)
         return response
 
     async def on_rrext_cprofile_start(self, request: Dict[str, Any]) -> Dict[str, Any]:
@@ -278,6 +381,9 @@ class CProfileCommands(DAPConn):
             request (Dict[str, Any]): DAP request containing:
                 - arguments.target (str, optional): Control id, or None for local
                 - arguments.session (str, optional): Human-readable session name
+                - arguments.detached (bool, optional): When True on a proxied
+                  task target, the session belongs to the server↔task data link
+                  and outlives the client connection (used by CLI `profile start`).
 
         Returns:
             Dict[str, Any]: DAP response with status, session, owner, start_time
@@ -287,18 +393,26 @@ class CProfileCommands(DAPConn):
         - Proxy: { "command": "rrext_cprofile_start", "arguments": { "target": "<control id>", "session": "test" } }
         """
         self.verify_permission('task.control')
-        args = request.get('arguments', {})
+        args = request.get('arguments') or {}
         target = args.get('target', None)
 
         # Proxy mode — forward to engine subprocess
         if target:
-            response, task = await self._proxy_to_task_with_engine(request, target)
-            body = response.get('body')
-            if isinstance(body, dict) and body.get('status') == 'started':
-                if getattr(self, '_profiler_released', False):
-                    self._schedule_proxied_release(task, self._owner_id())
+            detached = args.get('detached') is True
+            response, task, start_gen = await self._proxy_to_task_with_engine(
+                request,
+                target,
+                detached=detached,
+                track_start=not detached,
+            )
+            if not detached:
+                body = response.get('body')
+                if isinstance(body, dict) and body.get('status') == 'started':
+                    if getattr(self, '_profiler_released', False):
+                        self._untrack_proxied_engine(task, start_gen)
+                        self._schedule_proxied_release(task, self._owner_id())
                 else:
-                    self._proxied_profiler_map()[target] = task
+                    self._untrack_proxied_engine(task, start_gen)
             return response
 
         # Direct mode — profile the local process
@@ -312,7 +426,8 @@ class CProfileCommands(DAPConn):
 
         If target is None, stops profiling on the local process.
         If target is a control id, proxies to the engine subprocess.
-        Only the connection that started the session can stop it.
+        Only the connection that started a connection-scoped session can stop it;
+        detached task sessions may be stopped by any authorized caller.
 
         Args:
             request (Dict[str, Any]): DAP request containing:
@@ -325,15 +440,17 @@ class CProfileCommands(DAPConn):
         { "command": "rrext_cprofile_stop" }
         """
         self.verify_permission('task.control')
-        args = request.get('arguments', {})
+        args = request.get('arguments') or {}
         target = args.get('target', None)
 
         # Proxy mode
         if target:
-            response = await self._proxy_to_task(request, target)
+            tracked = self._proxied_profiler_map()
+            gens_before = {tid: entry[1] for tid, entry in tracked.items()}
+            response, task, _gen = await self._proxy_to_task_with_engine(request, target)
             body = response.get('body')
             if isinstance(body, dict) and body.get('status') == 'completed':
-                self._proxied_profiler_map().pop(target, None)
+                self._untrack_proxied_engine(task, gens_before.get(id(task)))
             return response
 
         # Direct mode
@@ -358,7 +475,7 @@ class CProfileCommands(DAPConn):
         { "command": "rrext_cprofile_status" }
         """
         self.verify_permission('task.control')
-        args = request.get('arguments', {})
+        args = request.get('arguments') or {}
         target = args.get('target', None)
 
         # Proxy mode
@@ -366,9 +483,14 @@ class CProfileCommands(DAPConn):
             response = await self._proxy_to_task(request, target)
             body = response.get('body')
             if isinstance(body, dict):
+                owner = body.get('owner')
+                is_owned = bool(
+                    body.get('active')
+                    and (owner == self._owner_id() or (isinstance(owner, str) and owner.startswith('data:')))
+                )
                 response = {
                     **response,
-                    'body': {**body, 'owned': bool(body.get('active') and body.get('owner') == self._owner_id())},
+                    'body': {**body, 'owned': is_owned},
                 }
             return response
 
@@ -493,10 +615,11 @@ class CProfileCommands(DAPConn):
         tracked = getattr(self, '_proxied_profile_tasks', None)
         if not tracked:
             return
-        tasks = list(tracked.values())
+        entries = list(tracked.values())
         tracked.clear()
         seen = set()
-        for task in tasks:
+        for entry in entries:
+            task = entry[0] if isinstance(entry, tuple) else entry
             tid = id(task)
             if tid in seen:
                 continue
