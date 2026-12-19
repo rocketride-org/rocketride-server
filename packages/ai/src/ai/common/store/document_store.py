@@ -127,6 +127,50 @@ class DocumentStoreBase(ABC):
                 objectIds.append(chunk.metadata.objectId)
         return objectIds
 
+    @staticmethod
+    def estimatePayloadBytes(
+        content: Optional[str] = None,
+        metadata: Any = None,
+        embedding: Any = None,
+        *,
+        overhead: int = 256,
+    ) -> int:
+        """
+        Estimate the serialized wire size in bytes of one chunk payload.
+
+        Used by vector store drivers to enforce ``payload_limit`` before
+        appending a chunk to an outgoing upsert batch. Unlike shallow
+        ``sys.getsizeof()``, this accounts for the JSON size of ``content`` and
+        ``metadata`` plus a conservative upper bound for the float vector
+        without JSON-encoding every float element.
+
+        Args:
+            content: Chunk text, or ``None`` when already included in ``metadata``.
+            metadata: Metadata dict or Pydantic model (e.g. ``DocMetadata``).
+            embedding: Sequence or 1-D array of floats for the chunk vector.
+            overhead: Per-record JSON/framing overhead in bytes (id, keys, braces).
+
+        Returns:
+            Conservative estimated wire size in bytes.
+        """
+        size = overhead
+        if content is not None:
+            # Default ensure_ascii=True is C-implemented and never undercounts UTF-8 or JSON escapes.
+            size += len(json.dumps(content, default=str))
+        if metadata is not None:
+            if hasattr(metadata, 'model_dump'):
+                meta_obj = metadata.model_dump(mode='json')
+            elif hasattr(metadata, 'toDict'):
+                meta_obj = metadata.toDict()
+            else:
+                meta_obj = metadata
+            size += len(json.dumps(meta_obj, default=str))
+        if embedding is not None:
+            # Conservative upper bound per float in JSON text (~21-24 bytes), safely
+            # covering JSON REST, BSON (8 B), and gRPC float32 (4 B).
+            size += len(embedding) * 24
+        return size
+
     @abstractmethod
     def remove(self, objectIds: List[str]) -> None:
         """
