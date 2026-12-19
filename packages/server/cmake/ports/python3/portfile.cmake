@@ -394,11 +394,76 @@ else()
         list(APPEND OPTIONS "--with-build-python=${_python_for_build}")
     endif()
 
-    # ROCKETRIDE: the Unix builds stay as stock. --enable-optimizations with
-    # --with-lto needs llvm-ar and llvm-profdata of the compiler's own LLVM on
-    # the PATH, which the Linux and macOS build images do not have (configure
-    # stops with "llvm-ar is required for a --with-lto build with clang"). So
-    # the configure call below is the stock port's, unchanged.
+    # ROCKETRIDE: Linux builds the interpreter with ThinLTO; macOS stays as
+    # stock (not measured there); neither uses PGO (--enable-optimizations).
+    # Linux: --with-lto=thin makes libpython's objects LLVM bitcode, which GNU
+    # ld cannot read, so the engine library links with lld (see engLib's
+    # CMakeLists.txt), as python3's own links do (-fuse-ld=lld comes from the
+    # triplet's VCPKG_LINKER_FLAGS). configure looks for an unversioned llvm-ar
+    # on the PATH, which a versioned clang install lacks, so the compiler's own
+    # is passed. That llvm-ar and the ld.lld clang runs must be from the
+    # compiler's LLVM or a newer one: an older one cannot read the bitcode, and
+    # the build would stop deep in its log.
+    if(VCPKG_TARGET_IS_LINUX)
+        # vcpkg_cmake_get_vars comes with vcpkg-make (a dependency of this port)
+        vcpkg_cmake_get_vars(cmake_vars_file)
+        include("${cmake_vars_file}")
+        set(lto_cc "${VCPKG_DETECTED_CMAKE_C_COMPILER}")
+        execute_process(COMMAND "${lto_cc}" --version OUTPUT_VARIABLE lto_cc_version ERROR_QUIET)
+        set(lto_major "")
+        if(lto_cc_version MATCHES "clang version ([0-9]+)")
+            set(lto_major "${CMAKE_MATCH_1}")
+        endif()
+        if(NOT lto_major)
+            message(FATAL_ERROR "python3 is built with --with-lto=thin on Linux, which needs clang, "
+                "and the compiler is not clang: ${lto_cc}")
+        endif()
+        # configure picks its LTO tools by the compiler's name (case $CC in *clang*)
+        get_filename_component(lto_cc_name "${lto_cc}" NAME)
+        if(NOT lto_cc_name MATCHES "clang")
+            message(FATAL_ERROR "python3 is built with --with-lto=thin on Linux, and its configure "
+                "takes the compiler for clang only when its name has \"clang\" in it: ${lto_cc}. "
+                "Set CC to a clang path, such as clang or clang-${lto_major}.")
+        endif()
+        # What to install when clang finds none of the tool, or one from an older LLVM
+        set(lto_fix_none_llvm-ar "install llvm-${lto_major} (apt) or llvm (dnf)")
+        string(CONCAT lto_fix_older_llvm-ar "install llvm-${lto_major} and point that llvm-ar at its "
+            "llvm-ar-${lto_major} (apt), or put LLVM ${lto_major}'s llvm-ar there")
+        set(lto_fix_none_ld.lld "install lld-${lto_major} (apt) or lld (dnf)")
+        string(CONCAT lto_fix_older_ld.lld "point that ld.lld (the path shown) at ld.lld-${lto_major}, "
+            "or remove the unversioned lld package (apt); install lld (dnf)")
+        foreach(lto_tool IN ITEMS llvm-ar ld.lld)
+            execute_process(COMMAND "${lto_cc}" -print-prog-name=${lto_tool}
+                OUTPUT_VARIABLE lto_path OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+            string(CONCAT lto_needs "python3 --with-lto=thin needs the ${lto_tool} of the clang that compiles "
+                "(${lto_cc}, LLVM ${lto_major}) or a newer one, and ")
+            # clang prints the bare name when it finds none
+            if(NOT IS_ABSOLUTE "${lto_path}" OR NOT EXISTS "${lto_path}")
+                message(FATAL_ERROR "${lto_needs}clang finds none: ${lto_fix_none_${lto_tool}}")
+            endif()
+            # "LLVM version 18.1.8" (llvm-ar), "Ubuntu LLD 18.1.8 (compatible with GNU linkers)" (ld.lld)
+            execute_process(COMMAND "${lto_path}" --version
+                RESULT_VARIABLE lto_result OUTPUT_VARIABLE lto_version ERROR_QUIET)
+            set(lto_tool_major "")
+            if(lto_version MATCHES "(LLVM version|LLD) ([0-9]+)")
+                set(lto_tool_major "${CMAKE_MATCH_2}")
+            endif()
+            set(lto_is "")
+            if(NOT lto_result EQUAL 0)
+                set(lto_is "cannot be run (${lto_result})")
+            elseif(NOT lto_tool_major)
+                set(lto_is "does not say its LLVM version")
+            elseif(lto_tool_major LESS lto_major)
+                set(lto_is "is from LLVM ${lto_tool_major}, older than the compiler's ${lto_major}")
+            endif()
+            if(lto_is)
+                message(FATAL_ERROR "${lto_needs}the one clang runs, ${lto_path}, ${lto_is}: "
+                    "${lto_fix_older_${lto_tool}}")
+            endif()
+            set(lto_path_${lto_tool} "${lto_path}")
+        endforeach()
+        list(APPEND OPTIONS "--with-lto=thin" "LLVM_AR=${lto_path_llvm-ar}")
+    endif()
 
     vcpkg_make_configure(
         SOURCE_PATH "${SOURCE_PATH}"
