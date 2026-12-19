@@ -201,7 +201,7 @@ Load a previously saved pipeline template.
 The three start/send tools share these optional start parameters: `ttl`
 (number: the task's idle TTL in seconds, a fraction allowed, 0 = no timeout;
 a negative, infinite or non-numeric value is refused), `use_existing` (boolean,
-attach to your live run of the pipeline's `project_id`), `source` (string, source label), `threads`
+validate and resolve the pipeline, then attach to your live run of that `(project_id, source)`), `source` (string, source label), `threads`
 (integer), and `pipelineTraceLevel` (`none | metadata | summary | full`).
 Runs default to `summary` tracing so the [replay tools](#replay-past-runs)
 have content.
@@ -210,8 +210,9 @@ Both start tools answer `reused`: `false` when the call started the run,
 `true` when the engine answered with a run you already had. Without
 `use_existing` that is your live run of the same pipeline (the same
 configuration); a different configuration under the same `project_id`
-starts a run of its own. With `use_existing` the engine attaches to your
-live run of that `project_id` whatever its configuration, so when that run's
+starts a run of its own. With `use_existing` the engine validates and resolves
+the submitted pipeline first, then attaches to your live run of that
+`(project_id, source)` whatever its configuration, so when that run's
 configuration (pipeline, threads or roots) differs from the one you passed
 the call fails with a `BadRequest` saying the live run has a different
 configuration and naming its address, sends nothing and leaves that run as it is: call again

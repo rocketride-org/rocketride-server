@@ -1401,8 +1401,9 @@ For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` an
 
 - Start once with `client.use(filepath='...')` and reuse the returned token (the CONTROL ID:
   transient, valid for the life of the control, never persisted; the address rides beside it
-  as `address`). The same spec reuses your live control; `use_existing=True` attaches to the
-  control live for the `project_id` whatever its configuration. A control is keyed by owner +
+  as `address`). The same spec reuses your live control; `use_existing=True` validates and
+  resolves the submitted pipeline, then attaches to the control live for that `(project_id, source)`
+  whatever its configuration. A control is keyed by owner +
   `project_id` + resolved configuration, so to run the same pipe more than once at a time give
   each `use()` its own `token=` segment (it becomes that instance's `project_id`). `project_id`
   is required on every spec.

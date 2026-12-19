@@ -470,9 +470,9 @@ class ExecutionMixin(DAPClient):
             pipeline: Flat PipelineConfig dict (components, source, project_id at top level)
             source: Override the source specified in the pipeline config
             threads: Number of processing threads to use (default: server decides)
-            use_existing: Attach to the control already live for this
-                ``project_id`` whatever its configuration (the result's
-                ``reused`` flag says it happened)
+            use_existing: Validate and resolve the submitted pipeline, then attach
+                to the control already live for this ``(project_id, source)`` whatever
+                its configuration (the result's ``reused`` flag says it happened)
             args: Command-line style arguments to pass to the pipeline
             ttl: Time-to-live in seconds for idle pipelines (optional, server default
                 if not provided; use 0 for no timeout)
