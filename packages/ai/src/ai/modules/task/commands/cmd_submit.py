@@ -416,7 +416,19 @@ class SubmitCommands(DAPConn):
                 # failed. A write or close the engine refused raised above:
                 # the engine has already put the pipe back (DataConn._process)
                 succeeded = 'error' not in closed_body
+                if not succeeded:
+                    from .cmd_data import _object_error_text, record_object_error
+
+                    err_text = _object_error_text(closed_body)
+                    if err_text:
+                        await record_object_error(self._server, control, task, err_text, trace_id)
                 return closed_body
+            except RuntimeError as exc:
+                from .cmd_data import is_object_runtime_error, record_object_error
+
+                if is_object_runtime_error(exc):
+                    await record_object_error(self._server, control, task, str(exc), trace_id)
+                raise
             finally:
                 if succeeded:
                     control.stats.completedCount += 1
