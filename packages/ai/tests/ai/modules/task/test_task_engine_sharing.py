@@ -3766,6 +3766,40 @@ async def test_a_stopping_server_restarts_no_crashed_listener(catalog, engines, 
 
 
 @pytest.mark.asyncio
+async def test_uvicorn_exiting_blocks_listener_restart_before_lifespan_shutdown(catalog, engines, restarts):
+    """R08-C05-06-b1: once uvicorn sets should_exit on SIGTERM/stop, no crashed listener restarts during drain."""
+    ts = _server()
+    ts._server.server = SimpleNamespace(should_exit=True, force_exit=False)
+    listener = await _start(ts, _pipeline(), user='user-a', ttl=0)
+
+    await _crash(listener.task)
+    await _settle(ts)
+
+    assert listener.dormant and listener.engine_state == 'stopped'
+    assert restarts.slept == [] and not ts._restart_tasks
+
+
+@pytest.mark.asyncio
+async def test_uvicorn_exiting_aborts_already_scheduled_listener_restart(catalog, engines, monkeypatch):
+    """R08-C05-06-b1: a listener restart already sleeping in backoff aborts if uvicorn begins exiting."""
+    ts = _server()
+    uv = SimpleNamespace(should_exit=False, force_exit=False)
+    ts._server.server = uv
+    listener = await _start(ts, _pipeline(), user='user-a', ttl=0)
+    crashed = listener.task
+
+    async def flip_exit_during_backoff(delay):
+        uv.should_exit = True
+
+    monkeypatch.setattr(task_server.asyncio, 'sleep', flip_exit_during_backoff)
+
+    await _crash(crashed)
+    await _settle(ts)
+
+    assert listener.task is crashed and listener.dormant and listener.engine_state == 'stopped'
+
+
+@pytest.mark.asyncio
 async def test_a_crashed_request_response_engine_waits_for_a_request(catalog, engines, restarts):
     """No ttl-0 holder: the crash leaves the holders dormant and nothing restarts on its own."""
     ts = _server()

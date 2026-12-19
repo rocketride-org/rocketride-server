@@ -1550,6 +1550,17 @@ class TaskServer(DAPBase):
         task.add_done_callback(self._ttl_stops.discard)
         await asyncio.wait({task}, timeout=0)
 
+    def _is_stopping(self) -> bool:
+        """True once the server stop has begun (restart seal set, or uvicorn exiting before lifespan shutdown)."""
+        if getattr(self, '_restarts_stopped', False):
+            return True
+        web_server = getattr(self, '_server', None)
+        uvicorn_server = getattr(web_server, 'server', None)
+        return (
+            getattr(uvicorn_server, 'should_exit', False) is True
+            or getattr(uvicorn_server, 'force_exit', False) is True
+        )
+
     def stop_listener_restarts(self) -> None:
         """
         Schedule no more automatic listener restarts, and cancel the pending ones (the stop begins).
@@ -4666,8 +4677,8 @@ class TaskServer(DAPBase):
         Args:
             engine: The crashed engine (still held by its dormant controls).
         """
-        # The server is stopping: nothing restarts behind the seal (stop_listener_restarts)
-        if getattr(self, '_restarts_stopped', False):
+        # The server is stopping: nothing restarts once shutdown begins (stop_listener_restarts or uvicorn exit)
+        if self._is_stopping():
             return
         delay = self._listener_restart_delay(engine.engine_key)
         if delay is None:
@@ -4701,6 +4712,8 @@ class TaskServer(DAPBase):
         """
         # Step 1: the backoff
         await asyncio.sleep(delay)
+        if self._is_stopping():
+            return
 
         # Step 2: the holders still dormant on this engine. A control a
         # restart moved to another engine is not one: its spec comes back on
@@ -4719,6 +4732,8 @@ class TaskServer(DAPBase):
         # Step 3: one start, every holder moved onto it
         try:
             for control in holders:
+                if self._is_stopping():
+                    return
                 await self.ensure_engine(control)
         except Exception as e:
             self.debug_message(f'Automatic restart of engine "{engine.engine_key}" failed: {e}')
