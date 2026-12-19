@@ -539,6 +539,27 @@ async def test_on_rrext_validate_does_not_double_wrap_enveloped_config(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_on_rrext_validate_rejects_doubly_wrapped_pipeline(monkeypatch):
+    """A doubly wrapped {'pipeline': {'pipeline': ...}} is peeled at most once and refused."""
+    called = False
+
+    def _should_not_run(payload, custom):
+        nonlocal called
+        called = True
+        return {'ok': True}
+
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', _should_not_run)
+    conn = _make_conn()
+    doubly_wrapped = {'pipeline': {'pipeline': {'schema': 2, 'components': [{'id': 'webhook_1'}], 'version': 1}}}
+
+    with pytest.raises(cmd_misc.TaskError) as exc_info:
+        await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': doubly_wrapped}})
+
+    assert exc_info.value.code == cmd_misc.TaskError.INVALID_ARGUMENT
+    assert not called
+
+
+@pytest.mark.asyncio
 async def test_on_rrext_validate_does_not_wrap_single_component_payload(monkeypatch):
     """The node config panel validates one component at a time.
 
