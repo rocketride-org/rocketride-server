@@ -415,6 +415,51 @@ class TestNestedSchema:
         assert shown['default'] == tag['default']
         assert shown['anyOf'][0]['examples'] == tag['examples']
 
+    def test_boolean_fields_keep_their_meaning(self):
+        options = {'type': 'object', 'properties': {'blocked': False, 'free': True}}
+        schema = {'properties': {'options': options}, 'required': ['options']}
+        props = _shown(schema, 'options')['properties']
+        assert props['blocked']['not'] == {}
+        assert 'Optional' not in props['blocked']['description']
+        assert props['free'] == {'description': 'Optional.'}
+
+    @pytest.mark.parametrize('keyword', ['anyOf', 'oneOf'])
+    @pytest.mark.parametrize('unrestricted', [{}, True, {'$ref': '#/$defs/Anything'}])
+    def test_unrestricted_union_branch_is_not_rewritten_by_crewai(self, keyword, unrestricted):
+        choice = {keyword: [unrestricted, {'type': 'null'}]}
+        schema = {'properties': {'value': choice}, 'required': ['value'], '$defs': {'Anything': {}}}
+        model = _schema_of(schema)
+        branches = model.model_json_schema()['properties']['value'][keyword]
+        assert branches[0] == {'description': 'Any JSON value, including arrays.'}
+        assert branches[1] == {'type': 'null'}
+        assert model.model_validate({'value': [1]}).value == [1]
+
+    def test_expansion_stops_before_formatting_an_oversized_referenced_literal(self, monkeypatch):
+        monkeypatch.setattr(crewai_base, '_MAX_TOOL_DETAIL_CHARS', 256)
+        schema = {
+            'properties': {'item': {'$ref': '#/$defs/Item'}, 'room': {'enum': ['STD', 'DLX']}},
+            '$defs': {'Item': {'const': {'anyOf': ['x' * 300]}}},
+            'required': ['item', 'room'],
+        }
+
+        def unexpected_formatting(value):
+            pytest.fail('oversized literal reached the renderer')
+
+        budget = crewai_base._ExpansionBudget()
+        with monkeypatch.context() as patch:
+            patch.setattr(crewai_base, '_conflicts_with_renderer', unexpected_formatting)
+            assert crewai_base._shown_schema(schema['properties']['item'], schema, budget) is None
+        assert crewai_base._shown_schema(schema['properties']['room'], schema, budget) == {'enum': ['STD', 'DLX']}
+
+    def test_failed_expansions_share_the_work_budget_across_arguments(self, monkeypatch):
+        monkeypatch.setattr(crewai_base, '_MAX_TOOL_DETAIL_CHARS', 100)
+        schema = {'$defs': {'Long': {'enum': ['x' * 70]}}}
+        prop = {'anyOf': [{'$ref': '#/$defs/Long'}, {'$ref': '#/$defs/Long'}]}
+        budget = crewai_base._ExpansionBudget()
+        for _ in range(16):
+            assert crewai_base._shown_schema(prop, schema, budget) is None
+        assert crewai_base._shown_schema({'enum': ['short']}, schema, budget) is None
+
     def test_budget_limits_repeated_reference_text_across_arguments(self, monkeypatch):
         # Even a handful of references can repeat a long description or enum across the prompt.
         monkeypatch.setattr(crewai_base, '_MAX_TOOL_DETAIL_CHARS', 1000)

@@ -109,7 +109,34 @@ def _lookup_ref(ref: str, root: Dict[str, Any]) -> Any:
     return node
 
 
-def _shown_schema(prop: Dict[str, Any], root: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+class _ExpansionBudget:
+    """Bound work before copying descriptions, following references or formatting literals."""
+
+    def __init__(self) -> None:
+        # Allow a few failed expansions without losing all detail on later arguments.
+        self.remaining = 4 * _MAX_TOOL_DETAIL_CHARS
+
+    def start_argument(self) -> None:
+        """Limit each argument to one prompt budget, including its repeated references."""
+        self.allowance = min(self.remaining, _MAX_TOOL_DETAIL_CHARS)
+
+    def charge(self, value: Any) -> None:
+        """Count input characters and entries without allocating a serialized copy."""
+        cost = 1 + (len(value) if isinstance(value, str) else 0)
+        if cost > self.allowance:
+            raise ValueError('schema expansion budget exceeded')
+        self.allowance -= cost
+        self.remaining -= cost
+        if isinstance(value, dict):
+            for key, child in value.items():
+                self.charge(key)
+                self.charge(child)
+        elif isinstance(value, list):
+            for child in value:
+                self.charge(child)
+
+
+def _shown_schema(prop: Dict[str, Any], root: Dict[str, Any], budget: _ExpansionBudget) -> Optional[Dict[str, Any]]:
     """
     Return the JSON Schema of one tool argument as the model should read it.
 
@@ -121,13 +148,14 @@ def _shown_schema(prop: Dict[str, Any], root: Dict[str, Any]) -> Optional[Dict[s
     Args:
         prop: The argument's schema, from the tool's ``inputSchema``.
         root: The whole ``inputSchema``, where references are looked up.
+        budget: Work shared across the tool, including arguments that fall back.
 
     Returns:
         A new schema, or ``None`` when the argument has nothing to add to its
         plain type or its schema cannot be shown (a reference that points
         nowhere or also declares fields, or a schema that is too large).
     """
-    if _DETAILED_KEYWORDS.isdisjoint(prop):
+    if not any(key in prop for key in _DETAILED_KEYWORDS):
         return None
     shown = 0
 
@@ -136,6 +164,9 @@ def _shown_schema(prop: Dict[str, Any], root: Dict[str, Any]) -> Optional[Dict[s
         shown += 1
         if shown > _MAX_SHOWN_SCHEMAS:
             raise ValueError('schema too large to show')
+        if node is False:
+            # JSON Schema false is equivalent to the negation of the empty schema.
+            return {'not': {}, 'description': 'No value is allowed.'}
         if not isinstance(node, dict):
             return {}  # `true`, or a malformed entry: any value
         out: Dict[str, Any] = {}
@@ -147,6 +178,7 @@ def _shown_schema(prop: Dict[str, Any], root: Dict[str, Any]) -> Optional[Dict[s
             if 'properties' in node or 'required' in node:
                 raise ValueError('a reference that also declares fields is not merged')
             target = _lookup_ref(ref, root)
+            budget.charge(target)
             if ref in open_refs:  # a type that holds itself: name its type and stop
                 out = {k: target[k] for k in ('type', 'description') if k in target}
             else:
@@ -159,17 +191,24 @@ def _shown_schema(prop: Dict[str, Any], root: Dict[str, Any]) -> Optional[Dict[s
                 if 'anyOf' in value or 'oneOf' in value:
                     raise ValueError('field name conflicts with the CrewAI schema renderer')
                 required = node.get('required')
-                required = required if isinstance(required, list) else []
+                required = set(required) if isinstance(required, list) else set()
                 out[key] = {}
                 for name, child in value.items():
                     field = expand(child, open_refs)
-                    if name not in required:
+                    if name not in required and field.get('not') != {}:
                         field['description'] = f'Optional. {field.get("description") or ""}'.strip()
                     out[key][name] = field
             elif key in ('items', 'additionalProperties') and isinstance(value, dict):
                 out[key] = expand(value, open_refs)
             elif key in ('allOf', 'anyOf', 'oneOf', 'prefixItems') and isinstance(value, list):
-                out[key] = [expand(child, open_refs) for child in value]
+                branches = [expand(child, open_refs) for child in value]
+                if key in ('anyOf', 'oneOf'):
+                    # CrewAI narrows an empty branch to types that exclude arrays.
+                    # A description keeps the branch unrestricted in both renderers.
+                    for branch in branches:
+                        if not branch:
+                            branch['description'] = 'Any JSON value, including arrays.'
+                out[key] = branches
             elif key == '$ref':
                 continue  # replaced above
             elif key in ('const', 'default', 'enum', 'examples'):
@@ -194,6 +233,8 @@ def _shown_schema(prop: Dict[str, Any], root: Dict[str, Any]) -> Optional[Dict[s
         return out
 
     try:
+        budget.start_argument()
+        budget.charge(prop)
         return expand(prop, frozenset())
     except (KeyError, IndexError, TypeError, ValueError, RecursionError):
         return None
@@ -570,6 +611,7 @@ class CrewBase(AgentBase):
             required_keys = set(required) if isinstance(required, (list, tuple, set)) else set()
 
             remaining = _MAX_TOOL_DETAIL_CHARS
+            budget = _ExpansionBudget()
             field_defs: Dict[str, Any] = {}
             for key, prop in props.items():
                 if not isinstance(key, str) or not key:
@@ -578,7 +620,7 @@ class CrewBase(AgentBase):
                     prop = {}
                 desc = prop.get('description', '')
                 annotation = _annotation_for(prop)
-                shown = _shown_schema(prop, input_schema)
+                shown = _shown_schema(prop, input_schema, budget) if remaining else None
                 if shown is not None and (size := _detail_size(shown, remaining)) is not None:
                     remaining -= size
                     desc = shown.get('description') or desc
