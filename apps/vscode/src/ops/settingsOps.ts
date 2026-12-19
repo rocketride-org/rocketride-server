@@ -31,8 +31,7 @@ import { DeployManager } from '../connection/deploy-manager';
 import { ConfigManager, type SettingsSnapshot } from '../config';
 import { CloudAuthProvider } from '../auth/CloudAuthProvider';
 import { getConnectionManager, getEngineRegistry, setCachedEngineVersions, setCachedDockerTags } from '../extension';
-import { isSubscribed } from '../shared/util/subscriptionGate';
-import { PIPE_BUILDER_APP_ID } from '../shared/types';
+import { clientHoldsPlatformPlan } from '../shared/util/subscriptionGate';
 import { getLogger } from '../shared/util/output';
 import { icons } from '../shared/util/icons';
 
@@ -138,7 +137,7 @@ export function registerVscodeSettingsOps(bus: IOpBus, deps: ISettingsOpsDeps): 
 			},
 		};
 
-		return { settings, isSubscribed: isSubscribed(getConnectionManager()?.getClient(), PIPE_BUILDER_APP_ID) };
+		return { settings, isSubscribed: clientHoldsPlatformPlan(getConnectionManager()?.getClient()) };
 	};
 
 	/**

@@ -121,7 +121,7 @@ def _node(monkeypatch, transport, bounds):
     cls.server = StandInServer({'openai': {'apikey': KEY}})
     glb = cls()
     glb.glb = SimpleNamespace(
-        controlId='c1', id='llm_1', name='llm_1', logicalType='image_vision_openai', physicalType='python',
+        controlId='c1', id='llm_1', name='llm_1', logicalType='rocketride.image_vision_openai', physicalType='python',
         capabilities=0, connConfig={},
     )  # fmt: skip
     glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
@@ -138,7 +138,9 @@ def _ask(chat):
         question = Question()
         question.addContext('data:image/png;base64,AAAA')
         question.addQuestion('What is in this image?')
-        with chat.calling(chat.resolve_call(resolveConfig(rocketlib.getServiceSchema('image_vision_openai'), {}))):
+        with chat.calling(
+            chat.resolve_call(resolveConfig(rocketlib.getServiceSchema('rocketride.image_vision_openai'), {}))
+        ):
             try:
                 outcome.answer = chat.chat(question)
             except Exception as e:

@@ -1,0 +1,90 @@
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+// =============================================================================
+
+// =============================================================================
+// MODULE ACCESS — whether the server serves a listed module to this org
+// =============================================================================
+//
+// A dev tool stays in the sidebar's module list, in its place, whether or not
+// the organization may use it. When the server does not serve it, it is not
+// shown as usable: its panel says so in place of the tool's own sidebar, and
+// its bundle is never loaded. The catalog picker asks the same question before
+// it offers to add one. Every surface asks this one function.
+// =============================================================================
+
+import { awaitsSubscription, holdsPlatformPlan, isPlatformAppId } from 'shell';
+import type { PlatformPlan } from 'shell';
+
+/** The fields of an app entry the lock reads: a sign-in reply's app (`AppManifestEntry`) has them all. */
+export interface ModuleAccessEntry {
+	/** The app's id; its first part is its publisher's developer id. */
+	id: string;
+	/** The app's monetization model. */
+	mode?: string;
+	/** This account's relationship to the app, as the server stated it. */
+	appStatus?: string;
+}
+
+/**
+ * The account facts the lock reads, as the sign-in reply (`ConnectResult`)
+ * carries them. Every field is optional: a server that sells no plans sends
+ * no `platformPlan`, and an org that publishes nothing has no developer id.
+ */
+export interface ModuleAccessAccount {
+	/** The org's platform plan; absent on a server that sells no plans. */
+	platformPlan?: PlatformPlan | null;
+	/** The caller's org: its developer id names the apps it publishes. */
+	organization?: { developerId?: string | null } | null;
+	/** The apps the sign-in reply carries, each with the status the server serves it under. */
+	apps?: readonly ModuleAccessEntry[] | null;
+}
+
+/** The module asked about. */
+export interface ModuleAccessTarget {
+	/** The module's app id. */
+	id: string;
+	/** True when the module is a dev tool (manifest category `devTool`, or a tool pinned from the Modules list). */
+	devTool: boolean;
+}
+
+/**
+ * Whether the server serves a listed module to the caller's organization.
+ *
+ * It follows the server's serving rule (`app_rows.needs_subscription`): one
+ * of RocketRide's own developer tools (a dev tool published under RocketRide's
+ * developer id) is served only to an org that holds a RocketRide platform
+ * plan, except to the publisher itself, which is always served its own tools.
+ * Every other module is usable: one that is not a dev tool, another
+ * publisher's module (it follows its own terms), a built-in, and any module on
+ * a server that sells no plans (open source: `platformPlan` is absent and
+ * nothing is locked).
+ *
+ * The server's own answer comes first: when the sign-in reply lists the app,
+ * its `appStatus` is the status the server serves it under (computed with the
+ * plan and the publisher exemption), and it decides. Otherwise the rule is
+ * read from the reply's plan and the org's developer id. The catalog and the
+ * app list are not asked: they list a public dev tool as free whether or not
+ * the org holds a plan.
+ *
+ * @param module - The module's id, and whether it is a dev tool.
+ * @param account - The sign-in reply (or its mirror); null or undefined when there is none.
+ * @returns True when the module may be used.
+ */
+export function isModuleUsableOnPlan(module: ModuleAccessTarget, account: ModuleAccessAccount | null | undefined): boolean {
+	// A server that sells no plans locks nothing; only RocketRide's own dev tools need its plan
+	const plan = account?.platformPlan;
+	if (!plan || !module.devTool || !isPlatformAppId(module.id)) return true;
+
+	// The server's own answer, when the sign-in reply lists the app: its status, read by the shell's serving rule
+	const served = account?.apps?.find((app) => app.id === module.id);
+	if (served?.appStatus) return !awaitsSubscription({ id: module.id, mode: served.mode, appStatus: served.appStatus, categories: ['devTool'] });
+
+	// The publisher is always served its own tools (nobody subscribes to their own app)
+	const developerId = account?.organization?.developerId;
+	if (developerId && module.id.startsWith(`${developerId}.`)) return true;
+
+	// Any other org: served while it holds the plan
+	return holdsPlatformPlan(plan);
+}

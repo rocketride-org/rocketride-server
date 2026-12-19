@@ -353,7 +353,8 @@ class TransportBase(ABC):
                 if not self.is_connected():
                     raise ConnectionError('Not connected')
 
-                self._debug_protocol(f'SEND: {message}')
+                # A trace line never carries a credential: traced() withholds them
+                self._debug_protocol(traced('SEND', message))
 
                 # Handle binary data if present
                 # Serialize message

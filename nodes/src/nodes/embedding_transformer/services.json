@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "embedding_transformer://",
+	"protocol": "rocketride.embedding_transformer://",
 	//
 	// Required:
 	//		Class type of the node - what it does

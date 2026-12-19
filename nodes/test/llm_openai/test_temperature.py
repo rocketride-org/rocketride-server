@@ -34,7 +34,7 @@ sys.path.insert(0, str(NODES_SRC))
 
 from llm_openai import openai_client  # noqa: E402
 
-_LOGICAL_TYPE = 'llm_openai'
+_LOGICAL_TYPE = 'rocketride.llm_openai'
 _MODEL = 'gpt-4o'  # no reasoning constant on its branch
 _REASONING_MODEL = 'gpt-5.2'  # reasoning pinned on its branch
 

@@ -47,10 +47,10 @@ RESOLVED = {
 def test_the_catalogue_is_every_type_the_engine_parsed(monkeypatch):
     """A type the egress proxy does not serve is still a type a connection can be of."""
     monkeypatch.setattr(
-        'ai.egress.credential_types.load_credential_types',
+        'ai.credentials.credential_types.load_credential_types',
         lambda: {'qdrant': RESOLVED, 'signed': {'label': 'S'}, 'bad': 'x'},
     )
-    monkeypatch.setattr('ai.egress.credential_types.credential_types', lambda: {})
+    monkeypatch.setattr('ai.credentials.credential_types.credential_types', lambda: {})
 
     assert sorted(catalogue.catalogue_types()) == ['qdrant', 'signed']
 
@@ -168,6 +168,7 @@ SHIPPED_TYPES = (
     'opensearch',
     'oura',
     'perplexity',
+    'pinecone',
     'pipedrive',
     'postgres',
     'qdrant',
@@ -183,6 +184,7 @@ SHIPPED_TYPES = (
     'tenki',
     'twelvelabs',
     'v0',
+    'weaviate',
     'xai',
     'xtrace',
     'zai',
@@ -191,7 +193,7 @@ SHIPPED_TYPES = (
 
 def test_the_catalogue_is_empty_without_an_engine(monkeypatch):
     """No engine answered: every connection command fails closed."""
-    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: {})
+    monkeypatch.setattr('ai.credentials.credential_types.load_credential_types', lambda: {})
 
     assert catalogue.catalogue_types() == {}
 
@@ -203,11 +205,11 @@ def test_the_shipped_catalogue_is_the_set_the_proxy_serves_today():
     so moving the listing here showed no type that was not listed before. The pin is the set of names, not a count, so
     a type added, removed or refused fails here by its name: the day the sets differ is a visible change. The
     connections batch added aparavi, butterbase, git, guild, http, masky, mcp, opensearch, oura, pipedrive and
-    telegram (63 types, from 52).
+    telegram. Pinecone and Weaviate became connection types when those two stores took a connection (79 types).
     """
     # The types come from the engine's parse: a run without it lists none, so this pin is the engine's alone
     pytest.importorskip('rocketlib')
-    from ai.egress.credential_types import credential_types
+    from ai.credentials.credential_types import credential_types
 
     parsed = catalogue.catalogue_types()
     served = credential_types()

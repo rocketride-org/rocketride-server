@@ -172,10 +172,12 @@ export interface SettingSchema {
 	/**
 	 * RocketRide editor extension via the JSON-Schema `format` keyword:
 	 *
-	 * - `'rocketride.envkey'`  — the value is the NAME of a server-side
-	 *   Variable (never the secret itself); renders as a Variable picker.
 	 * - `'rocketride.service'` — the value is a service id from the cached
 	 *   service catalog; renders as a service dropdown (see `classType`).
+	 * - `'rocketride.envkey'`  — named a stored environment variable, which
+	 *   has been removed; the setting renders as a plain text field.
+	 *
+	 * Any other format renders as a plain text field.
 	 */
 	format?: string;
 	/** Service classType filter — only used with format 'rocketride.service'. */

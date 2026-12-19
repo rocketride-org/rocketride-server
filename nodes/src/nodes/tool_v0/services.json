@@ -1,7 +1,7 @@
 {
 	"title": "v0 by Vercel",
 	"version": "1.0.0",
-	"protocol": "tool_v0://",
+	"protocol": "rocketride.tool_v0://",
 	"classType": ["tool"],
 	"capabilities": ["invoke", "experimental"],
 	"register": "filter",

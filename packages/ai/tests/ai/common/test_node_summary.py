@@ -162,7 +162,6 @@ def test_every_display_field_an_entry_has_rides_its_summary():
         'tile': ['x'],
         'documentation': 'https://example.com',
         'sourceKind': 'request',
-        'probe': {'door': 'graph', 'scope': 'scope'},
     }
 
     assert summary_of({**fields, 'params': [], 'sections': []}, None) == fields

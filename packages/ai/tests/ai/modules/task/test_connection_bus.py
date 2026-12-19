@@ -173,10 +173,10 @@ async def test_a_late_revocation_of_a_row_active_again_releases_and_stops_nothin
     The bus keeps no order and may deliver late or twice, so the receiving process reads the row as it is now: an
     active row's controls are released, as for an edit, and none is stopped.
     """
-    import ai.egress.keyring
+    import ai.credentials.keyring
 
     keyring = _Keyring('row-1')
-    monkeypatch.setattr(ai.egress.keyring, 'keyring_backend', lambda: keyring)
+    monkeypatch.setattr(ai.credentials.keyring, 'keyring_backend', lambda: keyring)
     writer, other = await _process(), await _process()
     control = await _start(other, _pipeline())
     _on_row(control)
@@ -193,10 +193,10 @@ async def test_a_late_revocation_of_a_row_active_again_releases_and_stops_nothin
 
 async def test_a_revocation_of_a_row_still_revoked_stops_as_before(catalog, engines, released, monkeypatch):
     """The row read as it is now is gone (or disabled): the revocation stops the held control, as on the writer."""
-    import ai.egress.keyring
+    import ai.credentials.keyring
 
     keyring = _Keyring()
-    monkeypatch.setattr(ai.egress.keyring, 'keyring_backend', lambda: keyring)
+    monkeypatch.setattr(ai.credentials.keyring, 'keyring_backend', lambda: keyring)
     writer, other = await _process(), await _process()
     control = await _start(other, _pipeline())
     _on_row(control)
@@ -215,10 +215,10 @@ async def test_a_revocation_naming_a_row_of_the_internal_type_is_not_read_as_an_
     """Failing first: an active row of the server's internal type was read as an active connection, so the revocation
     was dropped. Such a row is never a connection (``is_internal_type``): it is read as gone and the revocation stands.
     """
-    import ai.egress.keyring
+    import ai.credentials.keyring
 
-    keyring = _Keyring('row-1', provider=ai.egress.keyring.RUN_LOG_KEY_TYPE)
-    monkeypatch.setattr(ai.egress.keyring, 'keyring_backend', lambda: keyring)
+    keyring = _Keyring('row-1', provider=ai.credentials.keyring.RUN_LOG_KEY_TYPE)
+    monkeypatch.setattr(ai.credentials.keyring, 'keyring_backend', lambda: keyring)
     writer, other = await _process(), await _process()
     control = await _start(other, _pipeline())
     _on_row(control)

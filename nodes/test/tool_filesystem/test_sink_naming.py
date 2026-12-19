@@ -32,7 +32,7 @@ class TestServicesContract:
         d = _load_services()
         assert d['classType'] == ['tool']
         assert d['lanes'] == {}
-        assert d['protocol'] == 'tool_filesystem://'
+        assert d['protocol'] == 'rocketride.tool_filesystem://'
         # Sink config must be gone from the tool surface.
         for key in (
             'filesystem.targetDir',
@@ -45,7 +45,7 @@ class TestServicesContract:
 
     def test_store_variant_identity(self):
         d = _load_services('services.store.json')
-        assert d['protocol'] == 'filestore://'
+        assert d['protocol'] == 'rocketride.filestore://'
         assert d['title'] == 'File Store'
         assert d['classType'] == ['store']
         assert d['register'] == 'filter'
@@ -82,7 +82,7 @@ class TestServicesContract:
 
     def test_source_variant_identity(self):
         d = _load_services('services.source.json')
-        assert d['protocol'] == 'filestore_source://'
+        assert d['protocol'] == 'rocketride.filestore_source://'
         assert d['title'] == 'File Store Source'
         assert d['classType'] == ['source']
         assert d['register'] == 'endpoint'

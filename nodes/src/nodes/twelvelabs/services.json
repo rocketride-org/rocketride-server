@@ -1,7 +1,7 @@
 {
 	"title": "TwelveLabs",
 	"version": "1.0.0",
-	"protocol": "twelvelabs://",
+	"protocol": "rocketride.twelvelabs://",
 	"classType": ["video"],
 	"capabilities": [],
 	"register": "filter",

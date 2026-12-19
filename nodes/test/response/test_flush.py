@@ -51,7 +51,7 @@ class _Object:
         self.objectFailed = failed
 
 
-def _instance(provider: str = 'response_hash', failed: bool = False):
+def _instance(provider: str = 'rocketride.response_hash', failed: bool = False):
     """An opened response instance over a stand-in object, its keys the lanes' own names."""
     # The real node over stand-ins for the control and the engine side of the binding
     module = importlib.import_module('nodes.response.IInstance')

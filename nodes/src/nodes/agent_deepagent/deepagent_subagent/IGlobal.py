@@ -37,7 +37,8 @@ class IGlobal(IGlobalBase):
 
         from .subagent import DeepAgentSubagentDriver
 
-        self.agent = DeepAgentSubagentDriver(self)
+        # The driver runs each delegated call's event loop on the node's process API, as the agent's driver does
+        self.agent = DeepAgentSubagentDriver(self, process=self.process)
 
     def endGlobal(self) -> None:
         self.agent = None

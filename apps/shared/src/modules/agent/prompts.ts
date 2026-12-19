@@ -256,11 +256,13 @@ nodes/      - custom pipeline components. Each nodes/<folder>/ is a Python
               what the handler code emits, so don't declare them.
 
 pipelines/  - pipeline definitions. Each pipelines/<id>/<id>.pipe is one JSON
-              document: { "components": [ { "id", "provider", "config",
-              "input": [ { "lane", "from" } ], optional "control" } ],
+              document: { "schema": 2, "components": [ { "id", "provider",
+              "config", "input": [ { "lane", "from" } ], optional "control" } ],
               "project_id": "<id - a short dot-free id of letters, digits, _
               or -, the pipeline's permanent identity; never change it>",
-              "viewport", "version" }. Providers come from the platform
+              "viewport", "version" }. "schema": 2 is the format marker: write
+              it in every pipeline and keep it, because the server refuses a
+              pipeline without it. Providers come from the platform
               component catalog; lanes are typed (text, documents, questions,
               answers, tags, ...) and a connection is valid only when the lane
               types match.

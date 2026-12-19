@@ -2,16 +2,16 @@
   "components": [
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "type": "chat"
+        "type": "rocketride.chat"
       }
     },
     {
       "id": "agent_1",
-      "provider": "agent_rocketride",
+      "provider": "rocketride.agent_rocketride",
       "config": {
         "instructions": [
           "You are a Google Sheets assistant. Use the attached Google Sheets tools to read and write spreadsheets for the user.",
@@ -29,7 +29,7 @@
     },
     {
       "id": "llm_1",
-      "provider": "llm_openai",
+      "provider": "rocketride.llm_openai",
       "config": {
         "model": "gpt-4o"
       },
@@ -42,7 +42,7 @@
     },
     {
       "id": "memory_1",
-      "provider": "memory_internal",
+      "provider": "rocketride.memory_internal",
       "config": {},
       "control": [
         {
@@ -53,7 +53,7 @@
     },
     {
       "id": "sheets_1",
-      "provider": "tool_sheets",
+      "provider": "rocketride.tool_sheets",
       "config": {
         "authType": "connection",
         "access": "write"
@@ -67,7 +67,7 @@
     },
     {
       "id": "response_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "config": {
         "laneName": "answers"
       },
