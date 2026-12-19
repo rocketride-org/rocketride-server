@@ -67,6 +67,7 @@ from .. import node_store
 from .cmd_monitor import MonitorCommands
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe, with_loaded_pipeline
 from ..engine_key import key_owner
+from ..pipeline import is_format_marker
 from ..task_control import RESOLVE_ATTACH
 from ..types import require_session
 
@@ -203,8 +204,10 @@ class TaskCommands(DAPConn):
             if isinstance(pipeline, dict):
                 # Check that the pipeline's required plan is available for this account: each node's plans are
                 # read from its definition, as the rail serves it to the caller (a node it is not served is
-                # refused by the start, by name)
-                node_store.use(await node_store.resolve(info, pipeline, strict=False))
+                # refused by the start, by name). Skip store resolution for unmarked pipes that start_task
+                # will immediately refuse on their format marker.
+                if is_format_marker(pipeline.get('schema')):
+                    node_store.use(await node_store.resolve(info, pipeline, strict=False))
                 self.verify_plans(info, pipeline)
 
             if trusted is not None:
@@ -272,7 +275,8 @@ class TaskCommands(DAPConn):
                 require_session(self, epoch, "The session changed while the app's pipe was loaded: run it again")
                 request = with_loaded_pipeline(request, pipeline)
                 args = request['arguments']
-                node_store.use(await node_store.resolve(info, pipeline, strict=False))
+                if is_format_marker(pipeline.get('schema')):
+                    node_store.use(await node_store.resolve(info, pipeline, strict=False))
                 require_session(self, epoch, "The session changed while the app's pipe was loaded: run it again")
                 self.verify_plans(info, pipeline)
 

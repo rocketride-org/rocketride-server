@@ -465,18 +465,19 @@ class EngineRegistry(Mapping):
         return frozenset(self._starts)
 
 
-def _require_format(pipeline: Dict[str, Any], version: bool) -> None:
+def _require_format(pipeline: Dict[str, Any], version: bool, source: Optional[str] = None) -> None:
     """
     Refuse a pipeline without its format marker, the root ``schema: 2``, at the start door.
 
     Args:
         pipeline: The pipeline about to start, as submitted.
         version: The pipeline is a registry version (a deployed rung's start), whose refusal says to publish again.
+        source: Optional resolved source id overriding ``pipeline.source``.
 
     Raises:
         TaskError: TASK_INVALID_ARGUMENT on ``pipeline`` with the refusal sentence.
     """
-    problem = format_marker_problem(pipeline, version=version)
+    problem = format_marker_problem(pipeline, version=version, source=source)
     if problem is not None:
         raise TaskError(TaskError.INVALID_ARGUMENT, problem, field='pipeline')
 
@@ -6436,16 +6437,7 @@ class TaskServer(DAPBase):
                 pipeline without its format marker.
             ValueError: The source component is not in the pipeline.
         """
-        # Step 0: a note is no node. The control runs the pipeline without its
-        # notes, so nothing resolved, keyed, written to the task file or
-        # fetched for the run ever meets one (the stored document keeps them)
-        control.pipeline = without_notes(control.pipeline)
-
-        # Step 1: the resolved source stamped, and a config for the source
-        # component, so a stored pipeline and a started one read the same
-        _apply_source_defaults(control.pipeline, control.source)
-
-        # Step 2: project identity is project_id on the flat project: the
+        # Step 0: project identity is project_id on the flat project: the
         # SHORT, dot-free id. It is REQUIRED (plan 2.2, section 1): the
         # control's identity hangs off it, so nothing is minted in its place
         control.project_id = control.pipeline.get('project_id', None)
@@ -6456,11 +6448,21 @@ class TaskServer(DAPBase):
                 field='project_id',
             )
 
-        # Step 3: the address grammar (single dot-free segments), then the
-        # format marker (a deployment run and a run of an app's own pipe run
-        # a registry version, as validate of that pipe says)
+        # Step 1: the format marker BEFORE copying/walking all components
+        # (a deployment run and a run of an app's own pipe run a registry
+        # version, as validate of that pipe says)
+        _require_format(control.pipeline, version=_runs_a_version(control), source=control.source)
+
+        # Step 2: a note is no node. The control runs the pipeline without its
+        # notes, so nothing resolved, keyed, written to the task file or
+        # fetched for the run ever meets one (the stored document keeps them)
+        control.pipeline = without_notes(control.pipeline)
+
+        # Step 3: the resolved source stamped, and a config for the source
+        # component, so a stored pipeline and a started one read the same;
+        # then the address grammar (single dot-free segments)
+        _apply_source_defaults(control.pipeline, control.source)
         validate_component_ids(control.pipeline)
-        _require_format(control.pipeline, version=_runs_a_version(control))
 
         # Step 4: the address, and the provider of the source component
         control.address = build_address(control.developer_id, control.project_id, control.source)

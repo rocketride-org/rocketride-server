@@ -540,14 +540,15 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
         The refusal, each problem of the first failing check joined by ``'; '``, or None when the pipe may be
         published.
     """
+    # A pipe without its format marker is no artifact: nothing reads its format.
+    # Checked before without_notes so unmarked pipes fail in O(1) without copying components.
+    problem = format_marker_problem(pipeline)
+    if problem is not None:
+        return problem
     # A note is no node: every check of the pipe's NODES below reads it without its notes. The artifact keeps
     # them, so what must hold for the whole stored document (its numbers) is checked on the document as written
     written = pipeline
     pipeline = without_notes(pipeline)
-    # A pipe without its format marker is no artifact: nothing reads its format
-    problem = format_marker_problem(pipeline)
-    if problem is not None:
-        return problem
     # Every start refuses the engine's $ENV[...] macro, so publish refuses it too, in validate's words
     macros = engine_env_macro_errors(pipeline)
     if macros:

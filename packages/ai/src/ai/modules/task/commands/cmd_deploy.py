@@ -885,14 +885,16 @@ class DeployCommands(_DeployBase):
         # components are checked against the nodes it names, as the rail serves them to the publisher. One
         # not served is left out, and the check names its provider unknown
         from .. import node_store
+        from ..pipeline import is_format_marker
 
-        standing = session_standing(getattr(self, '_account_info', None))
-        node_store.use(await node_store.resolve(self._account_info, pipeline, strict=False))
-        require_standing(
-            self,
-            standing,
-            "The session changed while the pipeline's nodes were read: nothing was added; deploy it again",
-        )
+        if is_format_marker(pipeline.get('schema')):
+            standing = session_standing(getattr(self, '_account_info', None))
+            node_store.use(await node_store.resolve(self._account_info, pipeline, strict=False))
+            require_standing(
+                self,
+                standing,
+                "The session changed while the pipeline's nodes were read: nothing was added; deploy it again",
+            )
         return await self._add_version(request, args, project_id, pipeline, metadata, write_content)
 
     async def _deploy_add_node(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:

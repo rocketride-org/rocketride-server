@@ -401,6 +401,16 @@ class MiscCommands(DAPConn):
             if isinstance(pipeline.get('pipeline'), dict):
                 pipeline = pipeline['pipeline']
 
+            # A whole pipeline carries its format marker, or nothing reads it; an app's
+            # pipe is a registry version, whose refusal says to publish again. The
+            # single-component form is no pipeline and carries none. Checked BEFORE
+            # without_notes and node_store.resolve so unmarked pipelines fail in O(1)
+            # without store/DB lookups or PermissionError on dotted providers.
+            if 'components' in pipeline or 'component' not in pipeline:
+                problem = format_marker_problem(pipeline, version=by_reference, source=args.get('source'))
+                if problem is not None:
+                    raise TaskError(TaskError.INVALID_ARGUMENT, problem, field='pipeline')
+
             # A note is no node: everything below reads the pipeline without its
             # notes. The reply's pipeline is the caller's own, notes and all
             written = pipeline
@@ -409,15 +419,6 @@ class MiscCommands(DAPConn):
             # The nodes it names, seeded and published, as the rail serves them to the caller: every lookup below
             # sees their definitions
             node_store.use(await node_store.resolve(self._account_info, pipeline))
-
-            # A whole pipeline carries its format marker, or nothing reads it; an app's
-            # pipe is a registry version, whose refusal says to publish again. The
-            # single-component form is no pipeline and carries none. The source
-            # checked is the one the request names, as a run of it would use
-            if 'components' in pipeline or 'component' not in pipeline:
-                problem = format_marker_problem(pipeline, version=by_reference, source=args.get('source'))
-                if problem is not None:
-                    raise TaskError(TaskError.INVALID_ARGUMENT, problem, field='pipeline')
 
             # The node config panel validates one component at a time and sends
             # {version, component} — the IComponentValidatePayload shape the
