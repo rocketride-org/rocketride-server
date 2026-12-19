@@ -823,7 +823,7 @@ async def test_a_moved_self_driven_control_joins_a_live_engine_of_its_key_only_o
 
 def _unknown_node() -> Dict[str, Any]:
     """A pipeline with a component no catalog knows: it cannot be keyed."""
-    return _pipeline(extra={'id': 'x_1', 'provider': 'no_such_node', 'config': {}})
+    return _pipeline(extra={'id': 'x_1', 'provider': 'rocketride.no_such_node', 'config': {}})
 
 
 def _dotted_id() -> Dict[str, Any]:
@@ -1406,6 +1406,51 @@ async def test_a_restart_that_shortens_the_ttl_runs_it_from_the_restart(catalog,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('pipeline', [_pipeline, _toned], ids=['the same pipeline', 'another configuration'])
+async def test_a_restart_that_keeps_its_ttl_counts_as_activity(catalog, engines, clock, pipeline):
+    """A restart is activity on the control: its idle ttl runs from the restart, whether or not the ttl changed."""
+    ts = _server()
+    control = await _start(ts, _pipeline(), ttl=600)
+
+    # 590 s after the last request, a restart that sends no ttl
+    clock.advance(590)
+    await _restart(ts, control, pipeline())
+
+    # 20 s on, 610 s after the last request, it is still there: its clock runs from the restart
+    clock.advance(20)
+    await ts._ttl_cycle()
+    assert ts._task_control.get(control.key) is control
+
+    # A whole ttl after the restart it goes
+    clock.advance(580)
+    await ts._ttl_cycle()
+    assert control.key not in ts._task_control
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('use_existing', [False, True], ids=['the same spec', 'useExisting'])
+async def test_a_use_that_attaches_to_the_live_control_counts_as_activity(catalog, engines, clock, use_existing):
+    """A use() answered with the live control is activity on it: its idle ttl runs from that call."""
+    ts = _server()
+    control = await _start(ts, _pipeline(), ttl=600)
+
+    # 590 s after the last request, a second use() of the spec attaches to it
+    clock.advance(590)
+    arguments = {'useExisting': True} if use_existing else {}
+    assert await _start(ts, _pipeline(), ttl=600, **arguments) is control
+
+    # 20 s on, 610 s after the last request, it is still there: its clock runs from the attach
+    clock.advance(20)
+    await ts._ttl_cycle()
+    assert ts._task_control.get(control.key) is control
+
+    # A whole ttl after the attach it goes
+    clock.advance(580)
+    await ts._ttl_cycle()
+    assert control.key not in ts._task_control
+
+
+@pytest.mark.asyncio
 async def test_a_restart_that_omits_its_settings_keeps_those_a_restart_set_while_it_was_checked(catalog, engines):
     """The first restart sends no ttl and no trace level; a second sets both while the first is checked: they stay."""
     # A running control, and the restart checks, during the first of which a second restart lands
@@ -1481,6 +1526,40 @@ async def test_a_control_terminated_while_its_restart_settles_the_drains_is_refu
 
     # Gone, and its barrier is down
     assert control.key not in ts._task_control and control.restarting is None
+
+
+@pytest.mark.asyncio
+async def test_a_restart_of_a_control_that_went_away_carries_the_permission_code(catalog, engines):
+    """Gone while the restart was checked, or while it settled the drains: refused as a foreign or vanished id is."""
+    for stage in ('checked', 'settled'):
+        # A running control, terminated at one of the restart's two awaits
+        ts = _server()
+        control = await _start(ts, _pipeline())
+        build, settle = ts._build_spec, ts.settle_drains
+
+        async def terminated_after_build(*args, **kwargs):
+            """The new spec built, then the control terminated before the restart goes on."""
+            # The build itself, then the terminate that lands while the restart is suspended here
+            shape = await build(*args, **kwargs)
+            await ts.stop_task(control.key)
+            return shape
+
+        async def terminated_while_settling(settled):
+            """The drains settling, then the control terminated before the restart goes on."""
+            # The settling itself, then the terminate that lands while the restart is suspended here
+            await settle(settled)
+            await ts.stop_task(settled.key)
+
+        if stage == 'checked':
+            ts._build_spec = terminated_after_build
+        else:
+            ts.settle_drains = terminated_while_settling
+
+        # The restart is refused with the message and the code an id that is not the caller's gets
+        with pytest.raises(PermissionError) as err:
+            await _restart(ts, control, _rewired())
+        assert 'not your control, or it no longer exists' in str(err.value), stage
+        assert getattr(err.value, 'code', None) == TaskError.PERMISSION_DENIED, stage
 
 
 def _held_stop(monkeypatch) -> SimpleNamespace:
@@ -2298,7 +2377,7 @@ def _one_more_node() -> Dict[str, Any]:
     return _pipeline(
         extra={
             'id': 'prompt_2',
-            'provider': 'prompt',
+            'provider': 'rocketride.prompt',
             'config': {},
             'input': [{'lane': 'questions', 'from': 'webhook_1'}],
         }
@@ -2340,12 +2419,12 @@ async def test_another_person_restarting_with_another_source_provider_is_refused
     control = await _team_run(ts, _pipeline())
     before = _snapshot(control)
     swapped = _pipeline()
-    swapped['components'][0]['provider'] = 'tool_pipe'
+    swapped['components'][0]['provider'] = 'rocketride.tool_pipe'
 
     with pytest.raises(PermissionError):
         await _restart_as(ts, control, swapped, _person('user-b'))
 
-    assert _snapshot(control) == before and control.provider == 'webhook'
+    assert _snapshot(control) == before and control.provider == 'rocketride.webhook'
 
 
 @pytest.mark.asyncio
@@ -2735,30 +2814,6 @@ async def test_another_persons_restart_keeps_the_nodes_its_person_was_served(cat
     # The person's own restart resolves through their rungs, as before
     await _restart_as(ts, control, _pipeline(), _person('user-a'))
     assert asked == ['user-a']
-
-
-@pytest.mark.asyncio
-async def test_another_person_restarting_with_a_platform_node_named_by_its_rail_id_is_accepted(catalog, engines):
-    """``rocketride.prompt`` and ``prompt`` name one node: the body in the other spelling is the same pipeline."""
-    ts = _server()
-    control = await _team_run(ts, _pipeline(instructions=['Be brief.']))
-    stored = copy.deepcopy(control.pipeline)
-    spelled = _pipeline(instructions=['Be brief.'])
-    spelled['components'][1]['provider'] = 'rocketride.prompt'
-
-    refused = None
-    try:
-        await _restart_as(ts, control, spelled, _person('user-b'))
-    except PermissionError as e:
-        refused = str(e)
-    assert refused is None
-    assert _by_component_id(control.pipeline) == _by_component_id(stored)
-
-    # A change in that spelling is still a change
-    spelled['components'][1]['config'] = {'instructions': ['Be thorough.']}
-    with pytest.raises(PermissionError):
-        await _restart_as(ts, control, spelled, _person('user-b'))
-    assert _by_component_id(control.pipeline) == _by_component_id(stored)
 
 
 @pytest.mark.asyncio

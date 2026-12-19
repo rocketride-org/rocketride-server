@@ -14,7 +14,7 @@
 // overrides, desktop remove, unsubscribe, subscription status — through an
 // internal default adapter; hosts only supply the app list and chrome.
 
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import type { IGuidedTourStop } from '../../components/guided-tour/GuidedTour';
 
 // =============================================================================
@@ -226,4 +226,6 @@ export interface DesktopViewProps {
 	greetingAttrs?: Record<string, string>;
 	/** Extra styles merged onto the root (padding/width belong to the host). */
 	style?: CSSProperties;
+	/** Content the host shows above the app cards, at the page's width: for example the org's plan and token balance. Nothing is rendered when it is absent. */
+	aboveApps?: ReactNode;
 }

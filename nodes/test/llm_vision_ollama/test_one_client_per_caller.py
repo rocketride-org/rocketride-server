@@ -122,7 +122,7 @@ def test_one_client_serves_every_call_and_end_global_closes_it(monkeypatch):
     class _Global(base):
         """The node's IGlobal with the control's config, endpoint and process the engine would give it."""
 
-        config = control_config('image_vision_ollama')
+        config = control_config('rocketride.image_vision_ollama')
         IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
         process = ProcessApi()
 

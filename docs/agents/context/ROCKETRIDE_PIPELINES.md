@@ -49,9 +49,9 @@ bottom. This is the canonical layout the editor tooling expects and every shippe
 ```json
 {
 	"components": [
-		{ "id": "webhook_1", "provider": "webhook",
-		  "config": { "hideForm": true, "mode": "Source", "type": "webhook" } },
-		{ "id": "response_1", "provider": "response_text", "config": { "laneName": "text" },
+		{ "id": "webhook_1", "provider": "rocketride.webhook",
+		  "config": { "hideForm": true, "mode": "Source", "type": "rocketride.webhook" } },
+		{ "id": "response_1", "provider": "rocketride.response_text", "config": { "laneName": "text" },
 		  "input": [{ "lane": "text", "from": "webhook_1" }] }
 	],
 	"project_id": "echo",
@@ -69,7 +69,7 @@ bottom. This is the canonical layout the editor tooling expects and every shippe
 | `project_id` | yes | bottom | Literal short id, unique per file: one dot-free segment of letters, digits, `_` or `-`. Never a variable |
 | `viewport` | yes | bottom | Editor pan/zoom state; default `{ "x": 0, "y": 0, "zoom": 1 }` |
 | `schema` | yes | bottom | The pipeline format marker; write `2` |
-| `version` | yes | bottom | Pipeline format version; write `1` |
+| `version` | optional | bottom | Not read: the format is the `schema` marker. Shipped files carry `1`; leaving it out changes nothing |
 | `source` | optional | — | ID of the entry-point component; see Source Nodes |
 | `name`, `description` | optional | — | Display name (the registry's `pipelineName`; the file stem when absent) and store description |
 | `store` | optional | — | The store listing block; a pipe deployed without one gets the default block (see below) |
@@ -124,7 +124,11 @@ word they pass.
   reaches the scope, so nodes name their files and folders after their
   provider (`tool_gcs/...`). To hand a node files (skills for `tool_skills`,
   documents for the File Store Source), put them in `.node-storage` of the
-  right file space with the file browser or the SDK's `fs_*` methods.
+  right file space with the file browser or the SDK's `fs_*` methods. In a
+  person's own file space the folder holds one folder an org, named by the
+  org's id (`.node-storage/<org id>/...`): a member of two orgs has a set of
+  node files in each. A team's and an org's `.node-storage` hold the files
+  directly.
 
 ### The `roots` list
 
@@ -145,17 +149,20 @@ declared root: node files live in `.node-storage` only.
 
 A pipeline's store listing is a root block `store` beside `project_id`, `name`,
 `description` and `source` — never duplicating them. It mirrors an app's `appManifest`
-listing fields and carries exactly these keys (an unknown key is an error naming it):
+listing fields and carries exactly these keys (an unknown key is an error naming it). The
+listing's title is the pipe's `name` (at most 300 characters) and its description the pipe's
+`description` (at most 1000); an app's `appManifest` `name`, `description` and `categories`
+keep the same bounds. A deploy past a bound is refused naming the field:
 
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `version` | string | The pipeline's own version, `major.minor.patch` (optional pre-release tag), as an app's package version: what its tile shows. The registry's version number is counted by each deploy |
-| `tagline` | string | One line for the store card |
-| `categories` | string[] | Store categories |
-| `tags` | string[] | Free tags |
+| `tagline` | string | One line for the store card, at most 300 characters |
+| `categories` | string[] | Store categories: at most 20, each at most 64 characters |
+| `tags` | string[] | Free tags: at most 20, each at most 64 characters |
 | `icon` | relative path | The icon, relative to the pipe file's directory. Optional: a pipeline without an icon leaves it unset |
 | `readme` | relative path | The store page (markdown), relative to the pipe file's directory |
-| `links` | `{ label: url }` | Links the listing shows |
+| `links` | `{ label: url }` | Links the listing shows: at most 20, each label at most 300 characters and each URL at most 2048 |
 | `mode` | `free` \| `subscription` \| `paywall` | Monetization mode |
 | `billing` | `{ plans: BillingPlan[] }` | Pricing plans, the app's plan shape (`nickname`, `amountCents`, `currency`, `interval`, `metadata?`) |
 
@@ -187,7 +194,9 @@ Nothing unreferenced is packed; two pipes in one folder are two pipes and may sh
 A declared or referenced file that is missing, or whose real location is outside the pipe
 file's directory tree, fails the pack with an error naming it; an undeclared readme is only
 a warning, and an undeclared icon is not reported at all. Caps: readme 1 MiB, icon 256 KiB,
-each referenced file 10 MiB.
+each referenced file 10 MiB. The server holds a packed file that is the readme or the icon
+under another spelling (another letter case, `./`, `//`) to that file's cap: a store that
+folds names writes it as that file.
 
 ---
 
@@ -195,12 +204,15 @@ each referenced file 10 MiB.
 
 ### `id` (string, required)
 
-Unique within the pipeline. Convention: `<provider>_<n>` (`chat_1`, `llm_openai_1`). Other
+Unique within the pipeline, with no dot. Convention: the node's name without its namespace,
+then `_<n>` (`chat_1`, `llm_openai_1`). Other
 components reference it in their `input`/`control` arrays.
 
 ### `provider` (string, required)
 
-The exact `name` of a pipeline component from the catalog (`getServices()`). A provider
+The exact `name` of a pipeline component from the catalog (`getServices()`): the node's full
+name, `<namespace>.<name>`. Every node RocketRide ships is `rocketride.<name>`
+(`rocketride.webhook`, `rocketride.llm_openai`); a bare `webhook` is refused. A provider
 not in the catalog does not exist — never guess provider names.
 
 ### `config` (object, required)
@@ -353,7 +365,9 @@ flows through.
 
 Pipelines saved before this format stored a `profile` key, a block named after the profile
 and flat keys, plus a per-node `"parameters": {}` stub, and carried no format marker.
-Nothing converts them any more: a whole pipeline without `"schema": 2` at its root is
+Nothing converts them any more: a whole pipeline without `"schema": 2` at its root (a
+number with an integer value of at least 2: write `2`; `2.0` is the same marker; a fraction,
+a number below 2, a boolean, a string and `null` do not count) is
 refused at validate, start and publish with `This pipeline was saved without its format
 marker: add "schema": 2 to the pipeline` (a deployed version: `... and publish it again`).
 The engine holds the same rule, in the same words, on the paths it owns alone (a hand-made
@@ -379,7 +393,7 @@ points at each leftover.
 | `gpt-4o`, `gpt-4o-mini` | 128,000 / 16,384 |
 | `custom` | you supply `customModel` and `modelTotalTokens` under `custom` (see also `llm_openai_api` for OpenAI-compatible endpoints) |
 
-The schema lists more models; check `getService('llm_openai')` when you need one.
+The schema lists more models; check `getService('rocketride.llm_openai')` when you need one.
 Other LLM providers follow the same pattern — e.g. `llm_anthropic` defaults to
 `claude-sonnet-4-6`. A provider node whose `services.json` declares a `credentials` block
 (`llm_openai`, `llm_anthropic` and the other converted providers) takes no `apikey`: the
@@ -402,9 +416,9 @@ pipeline it is ordinary text: neither the server, the engine nor a client fills 
 setting takes it as it takes any other text (a setting that must be a number refuses it). A node that reads
 it as a key or a URL gets those characters, not a value. The engine's `$ENV[...]` macro is
 refused at validate and every start, naming the node and the field, its sentence ending "Put
-the value in the node's settings or its connection." The
-org, team and user variables on their settings page are still stored and shown, but no pipeline
-reads them.
+the value in the node's settings or its connection." Stored org, team and user environment
+variables have been removed: nothing reads them, and the account calls that read or wrote them
+are refused.
 
 Every value goes in one of three places:
 
@@ -415,7 +429,7 @@ Every value goes in one of three places:
    service through the connection chosen for it (Settings > Agent Connections; over MCP,
    `list_integrations` gives the setup steps). The node's own secret setting (`telegram`'s
    `botToken`, `tool_masky`'s `apikey`) is left empty. A node with no `credentials` block, such
-   as `store_pinecone` (`apikey`) or `llm_bedrock` (`accessKey`, `secretKey`), has no connection:
+   as `llm_bedrock` (`accessKey`, `secretKey`), has no connection:
    its secret is written in its own setting. Google nodes sign in as a person with the
    node's own "Login with Google", which writes the token into the node's config (no variable
    carries it); Google Sheets can instead run as a service account on a Google Sheets connection
@@ -425,6 +439,11 @@ Every value goes in one of three places:
 3. **A value that should vary per request is a pipeline parameter:** a field the node marks
    `"param": true`, mapped in the pipeline's `parameters` and passed per call with
    `submit`/`pipe`/`send` params. Only a param field can be one, and never a secret.
+   Each entry of the map points a public name at one setting, `"<public name>": "<nodeId>.<setting>"`.
+   When more than one setting of the node carries the short name (a setting each choice of a
+   selector has, such as `windowSize` under `iqr`, `rolling_avg` and `z_score`), write the
+   specific path: `"window": "det.iqr.windowSize"`. Validate, publish and start refuse the short
+   form (`det.windowSize`) with `is ambiguous: name one of ...`, listing each path it could mean.
 
 Two kinds of field are always written in:
 
@@ -454,14 +473,14 @@ data. The complete set in the current catalog:
 
 | Provider | Produces | Purpose / client method |
 | --- | --- | --- |
-| `chat` | `questions` | ALL conversational interfaces — `client.chat()` |
-| `webhook` | `tags`, `text`, `json`, `audio`, `video`, `image`, `questions` | HTTP intake of uploads/data — `client.send()`, `client.send_files()` |
-| `dropper` | `tags` | Web drag-and-drop uploads — `client.send_files()` |
-| `filestore_source` | `tags` | Reads from a RocketRide file store |
-| `filesys` | `tags` | Reads from the local file system |
-| `telegram` | `text`, `image`, `audio`, `video`, `tags` | Telegram Bot messages, routed per message type |
-| `scraper_beautifulsoup_source` | `answers`, `text` | Run-once web scraping of configured JSON APIs, RSS/Atom feeds and HTML pages (no input; schedulable). `answers` carries one JSON row list per source — wire it to a SQL node's `answers` lane to load a table |
-| `tools` | — (nothing) | Transfers no data; exists to **host tool nodes** via invoke |
+| `rocketride.chat` | `questions` | ALL conversational interfaces — `client.chat()` |
+| `rocketride.webhook` | `tags`, `text`, `json`, `audio`, `video`, `image`, `questions` | HTTP intake of uploads/data — `client.send()`, `client.send_files()` |
+| `rocketride.dropper` | `tags` | Web drag-and-drop uploads — `client.send_files()` |
+| `rocketride.filestore_source` | `tags` | Reads from a RocketRide file store |
+| `rocketride.filesys` | `tags` | Reads from the local file system |
+| `rocketride.telegram` | `text`, `image`, `audio`, `video`, `tags` | Telegram Bot messages, routed per message type |
+| `rocketride.scraper_beautifulsoup_source` | `answers`, `text` | Run-once web scraping of configured JSON APIs, RSS/Atom feeds and HTML pages (no input; schedulable). `answers` carries one JSON row list per source — wire it to a SQL node's `answers` lane to load a table |
+| `rocketride.tools` | — (nothing) | Transfers no data; exists to **host tool nodes** via invoke |
 
 (`remote` is NOT a source — it is an infrastructure transport for distributed pipelines.)
 
@@ -474,7 +493,7 @@ to the wrong source is a common integration failure — see the SDK docs.
 Source node `config` must include all three fields, with `type` set to the provider name:
 
 ```json
-"config": { "hideForm": true, "mode": "Source", "type": "chat" }
+"config": { "hideForm": true, "mode": "Source", "type": "rocketride.chat" }
 ```
 
 Why it matters mechanically: when a pipeline has **no top-level `source` field**, the server
@@ -483,7 +502,7 @@ case). The visual editor also keys off these fields to render the node correctly
 whose schema declares no `mode` (`telegram`, `filestore_source`) refuses `hideForm` and
 `mode` as unknown keys: name it in the top-level `source` field instead.
 
-> **Pitfall 7 — empty source config.** `{ "id": "chat_1", "provider": "chat", "config": {} }`
+> **Pitfall 7 — empty source config.** `{ "id": "chat_1", "provider": "rocketride.chat", "config": {} }`
 > can fail source resolution and renders incorrectly on the canvas. Always write the full
 > three-field source config.
 
@@ -509,7 +528,7 @@ lane-specific — `response_answers`, `response_text`, `response_documents`,
 `response_video` — use the one matching your output lane.
 
 ```json
-{ "id": "response_answers_1", "provider": "response_answers", "config": { "laneName": "answers" }, "input": [{ "lane": "answers", "from": "llm_openai_1" }] }
+{ "id": "response_answers_1", "provider": "rocketride.response_answers", "config": { "laneName": "answers" }, "input": [{ "lane": "answers", "from": "llm_openai_1" }] }
 ```
 
 - `laneName` sets the **key in the JSON response**. Default config `{}` yields the standard
@@ -535,16 +554,16 @@ LLM/tool/memory node declares which component invokes it — `from` points at th
 
 ```json
 // The AGENT has no control array — only input lanes:
-{ "id": "agent_rocketride_1", "provider": "agent_rocketride",
+{ "id": "agent_rocketride_1", "provider": "rocketride.agent_rocketride",
   "config": { "instructions": [], "max_waves": 10 },
   "input": [{ "lane": "questions", "from": "chat_1" }] },
 // The LLM declares it is controlled BY the agent:
-{ "id": "llm_openai_1", "provider": "llm_openai",
+{ "id": "llm_openai_1", "provider": "rocketride.llm_openai",
   "config": { "model": "gpt-5" },
   "control": [{ "classType": "llm", "from": "agent_rocketride_1" }] },
 // So do the tool and the memory (classType "tool" / "memory"):
-{ "id": "tool_http_request_1", "provider": "tool_http_request",
-  "config": { "type": "tool_http_request" },
+{ "id": "tool_http_request_1", "provider": "rocketride.tool_http_request",
+  "config": { "type": "rocketride.tool_http_request" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 
@@ -665,7 +684,7 @@ message points straight at the wiring to fix:
 `tool_pipe` turns an inline sub-pipeline into an agent tool:
 
 ```json
-{ "id": "pipe_tool_1", "provider": "tool_pipe",
+{ "id": "pipe_tool_1", "provider": "rocketride.tool_pipe",
   "config": {
       "tool_description": "Runs the input through the sub-pipeline and returns the merged answer.",
       "return_type": "answers" },
@@ -773,10 +792,10 @@ chat → agent_deepagent → response_answers
 ```
 
 ```json
-{ "id": "agent_deepagent_1", "provider": "agent_deepagent",
+{ "id": "agent_deepagent_1", "provider": "rocketride.agent_deepagent",
   "config": { "instructions": ["Plan, delegate to sub-agents when useful, synthesize."], "agent_description": "Orchestrator" },
   "input": [{ "lane": "questions", "from": "chat_1" }] },
-{ "id": "agent_deepagent_subagent_1", "provider": "agent_deepagent_subagent",
+{ "id": "agent_deepagent_subagent_1", "provider": "rocketride.agent_deepagent_subagent",
   "config": { "description": "Researches topics on the web and reports findings.", "instructions": [] },
   "control": [{ "classType": "deepagent", "from": "agent_deepagent_1" }] }
 ```
@@ -796,10 +815,10 @@ chat → agent_crewai_manager → response_answers
 ```
 
 ```json
-{ "id": "agent_crewai_manager_1", "provider": "agent_crewai_manager",
+{ "id": "agent_crewai_manager_1", "provider": "rocketride.agent_crewai_manager",
   "config": { "instructions": ["Delegate to the right specialist and synthesize one answer."] },
   "input": [{ "lane": "questions", "from": "chat_1" }] },
-{ "id": "agent_crewai_subagent_1", "provider": "agent_crewai_subagent",
+{ "id": "agent_crewai_subagent_1", "provider": "rocketride.agent_crewai_subagent",
   "config": { "role": "Financial Analyst", "instructions": [] },
   "control": [{ "classType": "crewai", "from": "agent_crewai_manager_1" }] }
 ```
@@ -824,7 +843,7 @@ pointing at `agent_llamaindex_1`.
 ### Pattern 13: MCP tools via `mcp_client`
 
 ```json
-{ "id": "mcp_client_1", "provider": "mcp_client",
+{ "id": "mcp_client_1", "provider": "rocketride.mcp_client",
   "config": { "serverName": "mcp", "transport": "streamable-http", "streamable-http": { "endpoint": "https://mcp.example.com/mcp" }, "authMode": "connection" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
@@ -845,7 +864,7 @@ call: a pipeline can expose it in its `parameters` map so each caller narrows th
 differently; an agent cannot set it. Stdio servers do not run on RocketRide Cloud.
 
 ```json
-{ "id": "mcp_client_1", "provider": "mcp_client",
+{ "id": "mcp_client_1", "provider": "rocketride.mcp_client",
   "config": { "serverName": "files", "transport": "stdio",
     "stdio": { "commandLine": "npx -y @modelcontextprotocol/server-filesystem /data" },
     "allowedTools": [{ "toolName": "list_directory" }, { "toolName": "read_file" }] },
@@ -928,9 +947,9 @@ Three distinct mechanisms — choose deliberately:
 
 | Provider | Kind | Wiring |
 | --- | --- | --- |
-| `memory_internal` | Run-scoped agent scratchpad | `control: [{ "classType": "memory", "from": "<agent_rocketride id>" }]`; config `{}`. Required (exactly 1) by `agent_rocketride` only |
-| `memory_persistent` | Experimental; does not carry chat history yet | **Data lanes, not control**: pass-through on `questions → questions` and `answers → answers`. It keys sessions by a `session_id` in question metadata, but `Question` has no metadata field, so it stores nothing today. `backend`: `memory` (in-process, default), `redis`. Do not use it for conversation memory |
-| `tool_mem0` | Long-term shared memory as agent tools | `control: [{ "classType": "tool", "from": "<agent id>" }]`; config `{ "type": "tool_mem0" }` plus `user_id`; leave `api_key` empty and choose a Mem0 connection (`mem0`) for the node in Settings > Agent Connections (a key written in `api_key` is used instead of a connection). Exposes `<nodeId>.remember` / `<nodeId>.recall`. Complements — does not replace — the agent's required `memory` node |
+| `rocketride.memory_internal` | Run-scoped agent scratchpad | `control: [{ "classType": "memory", "from": "<agent_rocketride id>" }]`; config `{}`. Required (exactly 1) by `agent_rocketride` only |
+| `rocketride.memory_persistent` | Experimental; does not carry chat history yet | **Data lanes, not control**: pass-through on `questions → questions` and `answers → answers`. It keys sessions by a `session_id` in question metadata, but `Question` has no metadata field, so it stores nothing today. `backend`: `memory` (in-process, default), `redis`. Do not use it for conversation memory |
+| `rocketride.tool_mem0` | Long-term shared memory as agent tools | `control: [{ "classType": "tool", "from": "<agent id>" }]`; config `{ "type": "rocketride.tool_mem0" }` plus `user_id`; leave `api_key` empty and choose a Mem0 connection (`mem0`) for the node in Settings > Agent Connections (a key written in `api_key` is used instead of a connection). Exposes `<nodeId>.remember` / `<nodeId>.recall`. Complements — does not replace — the agent's required `memory` node |
 
 Conversation memory: `memory_internal` lasts for one question and the engine keeps nothing
 between messages. To continue a conversation, send the earlier messages with each question
@@ -957,9 +976,9 @@ field (a pipeline saved with one is refused at validate, start and publish, nami
 
 | Provider | Strengths | Key config |
 | --- | --- | --- |
-| `llamaparse` | Complex layouts via LVM/agentic modes, markdown output | `parse_mode` (default `parse_page_with_lvm`), `lvm_model`; the key is a `llamaparse` connection (region North America or EU, or a Custom endpoint for a self-hosted LlamaCloud) |
-| `landing_ai_parse` | Landing.ai ADE (DPT-2): clean Markdown + tables | `model` (default `dpt-2-latest`); the key is a `landing_ai` connection (region US (production) or EU (eu-west-1)) |
-| `reducto` | Handwriting (agentic OCR), multilingual, figure summaries | `Contains_Handwritten_Text`, `Contains_Non_English_Text`, `Summarize_Text`; the key is a connection |
+| `rocketride.llamaparse` | Complex layouts via LVM/agentic modes, markdown output | `parse_mode` (default `parse_page_with_lvm`), `lvm_model`; the key is a `llamaparse` connection (region North America or EU, or a Custom endpoint for a self-hosted LlamaCloud) |
+| `rocketride.landing_ai_parse` | Landing.ai ADE (DPT-2): clean Markdown + tables | `model` (default `dpt-2-latest`); the key is a `landing_ai` connection (region US (production) or EU (eu-west-1)) |
+| `rocketride.reducto` | Handwriting (agentic OCR), multilingual, figure summaries | `Contains_Handwritten_Text`, `Contains_Non_English_Text`, `Summarize_Text`; the key is a connection |
 
 `landing_ai_extract` extends the pair into schema-driven extraction: it consumes the parser's
 `text` and emits `answers`/`documents` shaped by a JSON Schema you supply (`schema_file` — in a
@@ -968,7 +987,7 @@ returning partial results). It reaches Landing.ai on its own `landing_ai` connec
 for it as for the parser, and holds no key:
 
 ```json
-{ "id": "landing_ai_extract_1", "provider": "landing_ai_extract",
+{ "id": "landing_ai_extract_1", "provider": "rocketride.landing_ai_extract",
   "config": { "schema_file": "data:application/json;base64,...", "strict": false },
   "input": [{ "lane": "text", "from": "landing_ai_parse_1" }] }
 ```
@@ -990,9 +1009,9 @@ All three TTS nodes accept `text`, `documents`, `questions`, or `answers` and em
 
 | Provider | Output | Key config |
 | --- | --- | --- |
-| `audio_tts` (Kokoro-82M, on-server, no key) | WAV | `kokoro_voice` (default `af_heart`) |
-| `tts_openai` | MP3 | `model` `gpt-4o-mini-tts` (default), `tts-1`, `tts-1-hd`; `voice` (default `alloy`); the key is the node's OpenAI connection |
-| `tts_elevenlabs` | MP3 | `model` `eleven_multilingual_v2` (default), `eleven_turbo_v2_5`, `eleven_flash_v2_5`, `eleven_v3`; `voice` (a voice_id); the key is the node's ElevenLabs connection |
+| `rocketride.audio_tts` (Kokoro-82M, on-server, no key) | WAV | `kokoro_voice` (default `af_heart`) |
+| `rocketride.tts_openai` | MP3 | `model` `gpt-4o-mini-tts` (default), `tts-1`, `tts-1-hd`; `voice` (default `alloy`); the key is the node's OpenAI connection |
+| `rocketride.tts_elevenlabs` | MP3 | `model` `eleven_multilingual_v2` (default), `eleven_turbo_v2_5`, `eleven_flash_v2_5`, `eleven_v3`; `voice` (a voice_id); the key is the node's ElevenLabs connection |
 
 The two cloud nodes take no `apikey`: each one's key is its connection, chosen in Settings >
 Agent Connections. Config is flat — `{ "model": "eleven_multilingual_v2" }` — with input `{ "lane": "answers", "from": "llm_openai_1" }`; `response_audio` then takes
@@ -1063,7 +1082,7 @@ validation (`expected_format`: `json`, `markdown`, lists), and a hallucination c
 answers against whatever `documents` you also wire in (e.g. from the RAG store):
 
 ```json
-{ "id": "guard_out_1", "provider": "guardrails",
+{ "id": "guard_out_1", "provider": "rocketride.guardrails",
   "config": { "profile": "strict", "strict": { "policy_mode": "block" } },
   "input": [
     { "lane": "answers", "from": "llm_openai_1" },
@@ -1072,7 +1091,8 @@ answers against whatever `documents` you also wire in (e.g. from the RAG store):
 
 Profiles: `basic` (injection + PII, `warn`), `strict` (all checks, `block`), `custom`
 (individual `enable_*` flags). `policy_mode` sets the reaction: `block` drops the offending
-item entirely, `warn` logs and forwards, `log` records silently.
+item entirely (the run goes on; nothing downstream receives it), `warn` logs a warning and
+forwards, `log` forwards with no warning.
 
 > **Pitfall 13 — one guardrails node for both directions.** Feeding the LLM's `answers` back
 > into the node that fed it `questions` creates a cycle (Pitfall 4) — use two nodes, one per
@@ -1094,7 +1114,7 @@ synthesis. Search tools (pick one): `tool_tavily` (`maxResults`, `searchDepth`
 reader: `tool_firecrawl` (exposes `<nodeId>.scrape_url` and `<nodeId>.map_url`; its key is a
 Firecrawl connection, chosen in Settings > Agent Connections), or the
 key-free `scraper_beautifulsoup` (`fetch_page`, `extract`, `fetch_feed`, `fetch_json`; no JavaScript rendering).
-Tool configs are flat — `{ "type": "tool_tavily", "maxResults": 5 }` —
+Tool configs are flat — `{ "type": "rocketride.tool_tavily", "maxResults": 5 }` —
 and each tool declares `"control": [{ "classType": "tool", "from": "agent_rocketride_1" }]`
 exactly as in Pattern 13.
 
@@ -1123,8 +1143,8 @@ Connections), never its config. Config is flat (other fields: `search_type`, `to
 `request_timeout`, `allow_dataset_override`):
 
 ```json
-{ "id": "tool_cognee_1", "provider": "tool_cognee",
-  "config": { "type": "tool_cognee", "dataset": "shared-research" },
+{ "id": "tool_cognee_1", "provider": "rocketride.tool_cognee",
+  "config": { "type": "rocketride.tool_cognee", "dataset": "shared-research" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 
@@ -1138,7 +1158,7 @@ Connections), never its config. Config is flat (other fields: `search_type`, `to
 ### Pattern 23: Agent running Python safely (`tool_python`)
 
 ```json
-{ "id": "tool_python_1", "provider": "tool_python", "config": { "type": "tool_python" },
+{ "id": "tool_python_1", "provider": "rocketride.tool_python", "config": { "type": "rocketride.tool_python" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 
@@ -1207,8 +1227,8 @@ Both are `image → image` + `text` nodes, one result pair per frame:
 
 | Provider | `image` out | `text` out | Config |
 | --- | --- | --- | --- |
-| `pose_estimation` | Frame annotated with skeleton + keypoints | JSON array of persons (box + 17 COCO keypoints) | `model` `rtmpose-tiny`/`-medium` (default)/`-large`; `threshold` (default 0.3); `max_persons` (default 20) |
-| `depth_estimate` | Colorized depth map (red = near, blue = far) | JSON stats `{min, max, mean}` | profile `v2-small` (Depth Anything V2); `maxEdge` (default 1024) |
+| `rocketride.pose_estimation` | Frame annotated with skeleton + keypoints | JSON array of persons (box + 17 COCO keypoints) | `model` `rtmpose-tiny`/`-medium` (default)/`-large`; `threshold` (default 0.3); `max_persons` (default 20) |
+| `rocketride.depth_estimate` | Colorized depth map (red = near, blue = far) | JSON stats `{min, max, mean}` | profile `v2-small` (Depth Anything V2); `maxEdge` (default 1024) |
 
 Each output lane is produced only when something downstream listens on it — wire `text` to a
 response/store node for the machine-readable result. For video, put `frame_grabber` in front
@@ -1227,7 +1247,7 @@ emitted per object at close — on `answers` as a single answer, and/or on `docu
 document per extracted row (feed that to embedding → store to index rows):
 
 ```json
-{ "id": "extract_data_1", "provider": "extract_data",
+{ "id": "extract_data_1", "provider": "rocketride.extract_data",
   "config": { "fields": [
       { "column": "invoice_number", "type": "text", "defval": "" },
       { "column": "total", "type": "decimal", "defval": "" } ] },
@@ -1299,13 +1319,13 @@ connection string reaches the task (ROCKETRIDE_COMPONENT_REFERENCE.md, "RocketRi
 Database Nodes"). On RocketRide Cloud they use PostgreSQL. A self-hosted server without a
 database broker serves `rocketride_sql` and `rocketride_vector` from a SQLite file per scope
 and refuses `rocketride_graph`. For your own database,
-use `db_postgres` for SQL, PostgreSQL (pgvector), provider `postgres`, for vectors, or
+use `db_postgres` for SQL, PostgreSQL (pgvector), provider `rocketride.postgres`, for vectors, or
 `graph_neo4j` / `graph_falkordb` for graphs.
 
 ### Pattern 30: Custom skills for an agent (`tool_skills`)
 
 ```json
-{ "id": "tool_skills_1", "provider": "tool_skills",
+{ "id": "tool_skills_1", "provider": "rocketride.tool_skills",
   "config": { "folder": "skills", "skills": [
     { "skillName": "release-notes",
       "skillDescription": "Write release notes from merged changes. Use when asked for release notes or a changelog.",
@@ -1337,20 +1357,20 @@ through `ocr`, whose text merges into the same `ner` node.
 ```json
 {
 	"components": [
-		{ "id": "webhook_1", "provider": "webhook",
-		  "config": { "hideForm": true, "mode": "Source", "type": "webhook" } },
-		{ "id": "parse_1", "provider": "parse", "config": {},
+		{ "id": "webhook_1", "provider": "rocketride.webhook",
+		  "config": { "hideForm": true, "mode": "Source", "type": "rocketride.webhook" } },
+		{ "id": "parse_1", "provider": "rocketride.parse", "config": {},
 		  "input": [{ "lane": "tags", "from": "webhook_1" }] },
-		{ "id": "ocr_1", "provider": "ocr", "config": {},
+		{ "id": "ocr_1", "provider": "rocketride.ocr", "config": {},
 		  "input": [{ "lane": "image", "from": "parse_1" }] },
-		{ "id": "ner_1", "provider": "ner", "config": {},
+		{ "id": "ner_1", "provider": "rocketride.ner", "config": {},
 		  "input": [
 			{ "lane": "text", "from": "parse_1" },
 			{ "lane": "text", "from": "ocr_1" }
 		  ] },
-		{ "id": "anonymize_text_1", "provider": "anonymize_text", "config": {},
+		{ "id": "anonymize_text_1", "provider": "rocketride.anonymize_text", "config": {},
 		  "input": [{ "lane": "text", "from": "ner_1" }] },
-		{ "id": "response_text_1", "provider": "response_text", "config": { "laneName": "text" },
+		{ "id": "response_text_1", "provider": "rocketride.response_text", "config": { "laneName": "text" },
 		  "input": [{ "lane": "text", "from": "anonymize_text_1" }] }
 	],
 	"project_id": "6744c740-0cdb-4667-b471-6c31d17d92d2",
@@ -1368,24 +1388,24 @@ before the LLM. Ingest documents separately (Pattern 3) into the same collection
 ```json
 {
 	"components": [
-		{ "id": "chat_1", "provider": "chat",
-		  "config": { "hideForm": true, "mode": "Source", "type": "chat" } },
-		{ "id": "embedding_transformer_1", "provider": "embedding_transformer",
+		{ "id": "chat_1", "provider": "rocketride.chat",
+		  "config": { "hideForm": true, "mode": "Source", "type": "rocketride.chat" } },
+		{ "id": "embedding_transformer_1", "provider": "rocketride.embedding_transformer",
 		  "config": { "profile": "miniLM" },
 		  "input": [{ "lane": "questions", "from": "chat_1" }] },
-		{ "id": "qdrant_1", "provider": "qdrant",
+		{ "id": "qdrant_1", "provider": "rocketride.qdrant",
 		  "config": { "collection": "documents" },
 		  "input": [{ "lane": "questions", "from": "embedding_transformer_1" }] },
-		{ "id": "prompt_1", "provider": "prompt",
+		{ "id": "prompt_1", "provider": "rocketride.prompt",
 		  "config": { "instructions": ["Use the provided context to answer the question. If the context is not relevant, say so."] },
 		  "input": [
 			{ "lane": "documents", "from": "qdrant_1" },
 			{ "lane": "questions", "from": "qdrant_1" }
 		  ] },
-		{ "id": "llm_openai_1", "provider": "llm_openai",
+		{ "id": "llm_openai_1", "provider": "rocketride.llm_openai",
 		  "config": { "model": "gpt-5" },
 		  "input": [{ "lane": "questions", "from": "prompt_1" }] },
-		{ "id": "response_answers_1", "provider": "response_answers", "config": { "laneName": "answers" },
+		{ "id": "response_answers_1", "provider": "rocketride.response_answers", "config": { "laneName": "answers" },
 		  "input": [{ "lane": "answers", "from": "llm_openai_1" }] }
 	],
 	"project_id": "1327e7c0-8479-4ab7-a319-c4dc944daeb5",

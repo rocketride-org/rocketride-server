@@ -234,6 +234,40 @@ export class RocketRideClientProxy extends RocketRideClient {
 		return this._mirroredConnected;
 	}
 
+	// ── Writes: one request each, never a stream of events ──────────────────
+	//
+	// A streamed write sends most of its frames as events with no response
+	// (`rrext_write_stream`), straight to the socket (`_sendFrame`). A realm
+	// has no socket: `request()` is the only thing it can send, and it carries
+	// a request and its response. So a realm's `send()` keeps the one `write`
+	// of the whole payload, which rides `request()`, whatever the root's server
+	// says it takes.
+
+	/**
+	 * Always false in a realm, also when the root's server takes streamed writes.
+	 *
+	 * Overridden because the inherited version reads the mirrored
+	 * `serverFeatures`: it would send a large `send()` down the streamed path,
+	 * whose first frame needs a transport a proxy never builds.
+	 *
+	 * @returns False.
+	 */
+	override get _streams(): boolean {
+		return false;
+	}
+
+	/**
+	 * Not available in a realm: a stream frame is an event, and a realm sends requests only.
+	 *
+	 * Reached only by a direct `DataPipe.writeStreamed()`; `send()` does not
+	 * take the streamed path here (`_streams`).
+	 *
+	 * @returns Never: always throws.
+	 */
+	override _sendFrame(_message: DAPMessage): Promise<void> {
+		throw rootOnly('DataPipe.writeStreamed', 'A realm sends requests only; use write(), or send().');
+	}
+
 	// ── Root-only: lifecycle ────────────────────────────────────────────────
 	//
 	// NOT forwarded. These drive the SHARED socket every realm depends on: a

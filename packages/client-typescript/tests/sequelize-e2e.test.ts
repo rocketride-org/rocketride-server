@@ -93,12 +93,12 @@ function getPostgresPipeline(projectId = PROJECT_ID) {
 		components: [
 			{
 				id: 'webhook_1',
-				provider: 'webhook',
-				config: { hideForm: true, mode: 'Source', type: 'webhook' },
+				provider: 'rocketride.webhook',
+				config: { hideForm: true, mode: 'Source', type: 'rocketride.webhook' },
 			},
 			{
 				id: DB_NODE_ID,
-				provider: 'db_postgres',
+				provider: 'rocketride.db_postgres',
 				// The node names its database (which its connection must allow) and
 				// table, by their short names; the login is the connection's
 				config: {
@@ -110,7 +110,7 @@ function getPostgresPipeline(projectId = PROJECT_ID) {
 			},
 			{
 				id: 'response_1',
-				provider: 'response',
+				provider: 'rocketride.response',
 				config: { lanes: [] },
 				input: [{ lane: 'text', from: 'webhook_1' }],
 			},

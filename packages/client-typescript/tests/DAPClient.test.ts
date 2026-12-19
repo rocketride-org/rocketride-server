@@ -229,3 +229,35 @@ describe('DAPClient request timeout', () => {
 		expect(pendingOf(client).size).toBe(0);
 	});
 });
+
+describe('DAPClient send refusals', () => {
+	test("a message the transport refuses for its size fails its request with the transport's reason", async () => {
+		const transport = new ControlledTransport();
+		const client = new ObservableDAPClient(transport);
+		const refusal = new RangeError('The message is 300 bytes; the server takes at most 200 bytes in one WebSocket message');
+		transport.send = async () => {
+			throw refusal;
+		};
+
+		const outcome = await requestOutcome(client.request({ type: 'request', seq: 0, command: 'rrext_store', arguments: { subcommand: 'fs_write' } }));
+
+		// The caller reads the limit, not a bare "could not send", and the request is not left pending.
+		// The very error the transport threw: toEqual compares two errors by message alone, so it would
+		// take a plain Error with the same words, which has lost the RangeError class callers test for
+		expect(outcome.status).toBe('rejected');
+		expect((outcome as { error: unknown }).error).toBe(refusal);
+		expect((client as unknown as { _pendingRequests: Map<number, unknown> })._pendingRequests.size).toBe(0);
+	});
+
+	test('any other send failure is still the plain send failure', async () => {
+		const transport = new ControlledTransport();
+		const client = new ObservableDAPClient(transport);
+		transport.send = async () => {
+			throw new Error('socket gone');
+		};
+
+		const outcome = await requestOutcome(client.request({ type: 'request', seq: 0, command: 'ping' }));
+
+		expect(String((outcome as { error: unknown }).error)).toMatch(/Could not send request/);
+	});
+});

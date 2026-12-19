@@ -463,3 +463,52 @@ def test_failed_api_call_is_logged_by_kind_not_token(call, kind, said_kind, capl
 
     _assert_token_absent([*said.lines, caplog.text])
     assert any(said_kind in line for line in said.lines)
+
+
+# ---------------------------------------------------------------------------
+# The ready note: nothing of the token, not even its end
+# ---------------------------------------------------------------------------
+
+
+def _slices_of(secret: str, length: int = 4):
+    """Every run of ``length`` characters of a secret: what "a part of it" means below."""
+    return {secret[i : i + length] for i in range(len(secret) - length + 1)}
+
+
+def test_the_ready_note_shows_no_part_of_the_bot_token(monkeypatch):
+    """
+    A start that succeeds publishes a note saying a token is set, and nothing of the token itself.
+
+    The note showed the token's last six characters ("Bot Token (last 6 chars)"). A note goes into the run's
+    status and its run log as written: the monitor masks whole secret values only, so a slice of one is shown.
+    """
+    ep = _make_endpoint('polling')
+
+    async def nothing(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(ep, '_clear_webhook', nothing)
+    monkeypatch.setattr(ep, '_poll_loop', nothing)
+    notes = []
+
+    async def start():
+        try:
+            await ep._startup()
+        finally:
+            await ep._close_session()
+
+    with (
+        patch('telegram.IEndpoint.debug'),
+        patch('telegram.IEndpoint.monitorStatus'),
+        patch('telegram.IEndpoint.monitorUser', side_effect=lambda value=None: notes.append(value)),
+    ):
+        asyncio.run(start())
+
+    assert len(notes) == 1 and len(notes[0]) == 1, notes
+    [info] = notes[0]
+    assert info['auth-key'] == '(set)'
+    # The label ("Bot Token") is left out of the search: the stand-in token's own words would match it
+    assert info['auth-text'] == 'Bot Token'
+    shown = repr({name: value for name, value in info.items() if name != 'auth-text'})
+    leaked = sorted(part for part in _slices_of(TOKEN) if part in shown)
+    assert leaked == [], f'the ready note shows parts of the bot token: {leaked} in {shown}'

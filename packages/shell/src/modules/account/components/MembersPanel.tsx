@@ -977,7 +977,7 @@ export const MembersPanel: React.FC<MembersPanelProps> = ({ members, teams, prof
 						</div>
 					)}
 					{/* Home team (B39): first in the invitee's team order — their
-					    usage counts under it and their own runs use its environment.
+					    usage counts under it.
 					    Eligible = a checked team granting Run, or any team for an
 					    admin. Empty lets the server choose. */}
 					{homeTeamOptions.length > 0 && (
@@ -991,7 +991,7 @@ export const MembersPanel: React.FC<MembersPanelProps> = ({ members, teams, prof
 									</option>
 								))}
 							</select>
-							<div style={styles.teamHint}>The first team in the new member's team order: their usage counts under it and their own runs use its environment. They can reorder their teams on their Profile.</div>
+							<div style={styles.teamHint}>The first team in the new member's team order: their own usage counts under it. They can reorder their teams on their Profile.</div>
 						</div>
 					)}
 				</DetailPanel>

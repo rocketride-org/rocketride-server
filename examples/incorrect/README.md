@@ -34,7 +34,7 @@ lanes, no input lane, so you cannot data-feed a `tool_pipe` at all. Opening the 
 does not check lanes, so `use()` rejects it with the guard above: `pipe_tool_1` is
 invoked by `agent_1`, fed data by `chat_1`, and drives a sub-pipeline. `client.validate()`
 does check lanes and names the wrong one: `Component pipe_tool_1 input from chat_1 is on
-lane questions, which tool_pipe does not take; it takes no lanes`.
+lane questions, which rocketride.tool_pipe does not take; it takes no lanes`.
 
 ## Reading the error
 

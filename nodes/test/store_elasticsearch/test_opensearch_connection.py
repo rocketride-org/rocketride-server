@@ -36,12 +36,12 @@ CONNECTION = {'url': 'search.corp.example:9200', 'username': 'svc', 'password': 
 
 def _resolve(conn_config):
     """Resolve a node config exactly as IGlobal.beginGlobal() would."""
-    return resolveConfig(rocketlib.getServiceSchema('opensearch'), conn_config)
+    return resolveConfig(rocketlib.getServiceSchema('rocketride.opensearch'), conn_config)
 
 
 def _iglobal(conn_config=None):
     glb = IGlobal.__new__(IGlobal)
-    glb.glb = SimpleNamespace(logicalType='opensearch', connConfig=conn_config or {})
+    glb.glb = SimpleNamespace(logicalType='rocketride.opensearch', connConfig=conn_config or {})
     glb.IEndpoint = MagicMock()
     return glb
 

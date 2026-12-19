@@ -56,7 +56,7 @@ def _iglobal(monkeypatch, server):
     cls.server = server
     glb = cls()
     glb.glb = SimpleNamespace(
-        controlId='c1', id='llm_1', name='llm_1', logicalType='image_vision_openai', physicalType='python',
+        controlId='c1', id='llm_1', name='llm_1', logicalType='rocketride.image_vision_openai', physicalType='python',
         capabilities=0, connConfig={},
     )  # fmt: skip
     glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
@@ -75,7 +75,9 @@ def test_the_key_is_fetched_once_and_each_attempt_closes_its_client(monkeypatch)
     question = Question()
     question.addContext('data:image/png;base64,AAAA')
     question.addQuestion('What is in this image?')
-    with chat.calling(chat.resolve_call(resolveConfig(rocketlib.getServiceSchema('image_vision_openai'), {}))):
+    with chat.calling(
+        chat.resolve_call(resolveConfig(rocketlib.getServiceSchema('rocketride.image_vision_openai'), {}))
+    ):
         assert chat.chat(question).getText() == 'seen'
     glb.endGlobal()
 
@@ -98,6 +100,6 @@ def test_the_node_imports_nothing_of_the_egress_proxy():
     """Nothing of the egress proxy; from ``egress_chat`` only the provider-message sanitizer."""
     for path in NODE_DIR.glob('*.py'):
         source = path.read_text(encoding='utf-8')
-        assert 'ai.egress' not in source, path.name
+        assert 'ai.credentials' not in source, path.name
         named = [line.strip() for line in source.splitlines() if 'egress_chat' in line]
         assert all(line == 'from ai.common.egress_chat import sanitize_provider_message' for line in named), path.name

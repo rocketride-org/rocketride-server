@@ -80,7 +80,7 @@ def make_global(monkeypatch):
         )
 
         glb = IGlobal.__new__(IGlobal)
-        glb.glb = types.SimpleNamespace(logicalType='audio_transcribe', connConfig={})
+        glb.glb = types.SimpleNamespace(logicalType='rocketride.audio_transcribe', connConfig={})
         glb.beginGlobal()
         return glb
 

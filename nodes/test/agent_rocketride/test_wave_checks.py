@@ -64,7 +64,7 @@ def _settings(wave, **config):
     from rocketlib import IGlobalBase
 
     iglobal = IGlobalBase()
-    iglobal.glb = SimpleNamespace(logicalType='agent_rocketride', connConfig=config)
+    iglobal.glb = SimpleNamespace(logicalType='rocketride.agent_rocketride', connConfig=config)
     # The loop bound and check rule are per-call parameters: a call with no
     # parameters runs with the stored values
     return iglobal.config.overlay(None)
@@ -99,7 +99,7 @@ def _driver(wave):
     from rocketlib import IGlobalBase
 
     iglobal = IGlobalBase()
-    iglobal.glb = SimpleNamespace(logicalType='agent_rocketride', connConfig={})
+    iglobal.glb = SimpleNamespace(logicalType='rocketride.agent_rocketride', connConfig={})
     return wave.rocketride_agent.RocketRideDriver(iglobal, process=iglobal.process)
 
 
@@ -522,8 +522,14 @@ class _Engine:
         return ['workspace'] if kind == 'tool' else []
 
     def invoke(self, param, component_id=None):
+        from rocketlib import Ec
+
         param.tools.extend({'name': name, 'description': '', 'inputSchema': {}} for name in self.tools)
-        raise RuntimeError('no tool node answers a query with success')
+        # A node ends its query with PreventDefault, which a targeted invoke raises back as the engine's error: a
+        # plain Exception carrying the integer code
+        error = Exception('PreventDefault: tool.query: continue chain')
+        error.code = int(Ec.PreventDefault)
+        raise error
 
 
 def test_a_check_tool_added_after_discovery_is_found(wave, monkeypatch):

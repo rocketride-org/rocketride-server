@@ -187,7 +187,7 @@ protected:
         // Set the configuration for a dummy file system service
         json::Value filesysSource = R"(
                 {
-                    "type": "filesys",
+                    "type": "rocketride.filesys",
                     "name": "Filesys endpoint",
                     "mode": "source",
                     "parameters": {}

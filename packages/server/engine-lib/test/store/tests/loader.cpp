@@ -30,7 +30,7 @@ const auto LOADER_PIPELINE = R"JSON({
     "pipeline": { "schema": 2,
         "source": "s1",
         "version": 1,
-        "components": [{"id": "s1", "provider": "webhook", "config": {}}]
+        "components": [{"id": "s1", "provider": "rocketride.webhook", "config": {}}]
     }
 })JSON"_json;
 
