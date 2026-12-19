@@ -518,4 +518,50 @@ describe('rocketride upload: --pipeline vs --token precedence', () => {
 		expect(process.exitCode).not.toBe(0);
 		expect(connect).not.toHaveBeenCalled();
 	});
+
+	it('terminates a newly created control if an upload file disappears during client.use()', async () => {
+		const file = write('vanishing.txt');
+		const pipe = write('p.pipe', JSON.stringify({ components: [] }));
+		const terminated: string[] = [];
+		jest.spyOn(common, 'connectClient').mockImplementation(async () => {
+			return {
+				use: jest.fn(async () => {
+					fs.unlinkSync(file);
+					return { token: 'started-token', converged: 'started' };
+				}),
+				sendFiles: jest.fn(async () => []),
+				terminate: jest.fn(async (tok: string) => {
+					terminated.push(tok);
+				}),
+			} as unknown as RocketRideClient;
+		});
+
+		await runRaw('--pipeline', pipe, file);
+
+		expect(process.exitCode).not.toBe(0);
+		expect(terminated).toEqual(['started-token']);
+	});
+
+	it('leaves a reused control running if an upload file disappears during client.use()', async () => {
+		const file = write('vanishing.txt');
+		const pipe = write('p.pipe', JSON.stringify({ components: [] }));
+		const terminated: string[] = [];
+		jest.spyOn(common, 'connectClient').mockImplementation(async () => {
+			return {
+				use: jest.fn(async () => {
+					fs.unlinkSync(file);
+					return { token: 'reused-token', converged: 'none' };
+				}),
+				sendFiles: jest.fn(async () => []),
+				terminate: jest.fn(async (tok: string) => {
+					terminated.push(tok);
+				}),
+			} as unknown as RocketRideClient;
+		});
+
+		await runRaw('--pipeline', pipe, file);
+
+		expect(process.exitCode).not.toBe(0);
+		expect(terminated).toEqual([]);
+	});
 });

@@ -133,7 +133,8 @@ async def execute_tool(
 
     with open(resolved_path, 'rb') as f:
         binary_data = f.read()
-    mimetype = mimetypes.guess_type(resolved_path)[0] or 'application/octet-stream'
+    guessed_type, encoding = mimetypes.guess_type(resolved_path)
+    mimetype = guessed_type if (guessed_type and encoding is None) else 'application/octet-stream'
 
     if convenience_tool:
         # A private one-shot run: the bundled pipeline carries no project_id,

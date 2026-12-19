@@ -2962,6 +2962,7 @@ export class RocketRideClient extends DAPClient {
 			}
 
 			const finalMimetype = mimetype || file.type || guessMimeType(file.name);
+			const mimeBase = finalMimetype.split(';', 1)[0].trim().toLowerCase();
 
 			try {
 				// Step 1: Create and open pipe (waits for server to allocate)
@@ -2977,17 +2978,13 @@ export class RocketRideClient extends DAPClient {
 					upload_time: 0,
 				});
 
-				// Step 3: Transfer data in chunks
-				const reader = file.stream().getReader();
-				try {
-					while (true) {
-						const { done, value } = await reader.read();
-						if (done) break;
-
-						await pipe.write(value);
-						bytesUploaded += value.length;
-
-						// Send progress updates during transfer
+				// Step 3: Transfer data (send application/json whole because the server's
+				// json lane parses each write frame independently)
+				if (mimeBase === 'application/json') {
+					const payload = new Uint8Array(await file.arrayBuffer());
+					if (payload.length > 0) {
+						await pipe.write(payload);
+						bytesUploaded += payload.length;
 						sendUploadEvent({
 							action: 'write',
 							filepath: file.name,
@@ -2996,8 +2993,28 @@ export class RocketRideClient extends DAPClient {
 							upload_time: (Date.now() - startTime) / 1000,
 						});
 					}
-				} finally {
-					reader.releaseLock();
+				} else {
+					const reader = file.stream().getReader();
+					try {
+						while (true) {
+							const { done, value } = await reader.read();
+							if (done) break;
+
+							await pipe.write(value);
+							bytesUploaded += value.length;
+
+							// Send progress updates during transfer
+							sendUploadEvent({
+								action: 'write',
+								filepath: file.name,
+								bytes_sent: bytesUploaded,
+								file_size: fileSize,
+								upload_time: (Date.now() - startTime) / 1000,
+							});
+						}
+					} finally {
+						reader.releaseLock();
+					}
 				}
 
 				// Step 4: Close pipe and get result

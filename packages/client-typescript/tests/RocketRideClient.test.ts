@@ -2292,6 +2292,33 @@ describe('RocketRideClient sendFiles concurrency', () => {
 
 		await expect(client.sendFiles(files, 'task-token', maxConcurrent)).rejects.toThrow(RangeError);
 	});
+
+	it('sends large extension-inferred application/json files in a single write frame', async () => {
+		const client = new RocketRideClient({ auth: 'test-key', uri: 'http://localhost:5565' });
+		const writes: Uint8Array[] = [];
+		const mimetypes: Array<string | undefined> = [];
+
+		(client as any).pipe = jest.fn(async (_token: string, _objinfo: unknown, mimetype?: string) => {
+			mimetypes.push(mimetype);
+			return {
+				open: jest.fn(async () => undefined),
+				write: jest.fn(async (chunk: Uint8Array) => {
+					writes.push(chunk);
+				}),
+				close: jest.fn(async () => undefined),
+			};
+		});
+
+		const jsonBody = JSON.stringify({ payload: 'x'.repeat(200_000) });
+		const file = new File([jsonBody], 'records.json');
+
+		const results = await client.sendFiles([{ file }], 'task-token');
+
+		expect(results[0].action).toBe('complete');
+		expect(mimetypes).toEqual(['application/json']);
+		expect(writes).toHaveLength(1);
+		expect(JSON.parse(new TextDecoder().decode(writes[0]))).toEqual({ payload: 'x'.repeat(200_000) });
+	});
 });
 
 describe('RocketRideClient SSE dispatch', () => {

@@ -205,6 +205,11 @@ async def test_execute_tool_sends_guessed_mimetype(
     await tools_mod.execute_tool(client=mock_rocketride_client, filepath=str(raw), name='Task1')
     assert mock_rocketride_client.send.await_args.kwargs['mimetype'] == 'application/octet-stream'
 
+    gz = tmp_path / 'note.txt.gz'
+    gz.write_bytes(b'\x1f\x8b\x08\x00')
+    await tools_mod.execute_tool(client=mock_rocketride_client, filepath=str(gz), name='Task1')
+    assert mock_rocketride_client.send.await_args.kwargs['mimetype'] == 'application/octet-stream'
+
 
 async def test_execute_tool_convenience_terminate_error_keeps_the_result(
     mock_rocketride_client: MagicMock,
