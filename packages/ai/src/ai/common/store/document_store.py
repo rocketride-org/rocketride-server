@@ -197,6 +197,11 @@ class DocumentStoreBase(ABC):
     # then names such objects; on any other driver it says the trash was not checked.
     exact_object_match: bool = False
 
+    # Optional capability: removeTrashed below. The purge tool is offered only
+    # on a driver that sets this and exact_object_match, so a purge never
+    # reaches the rows of an object it was not given.
+    supports_purge: bool = False
+
     def listDocuments(
         self, parent: str | None = None, offset: int = 0, limit: int = 100, deleted: bool = False
     ) -> List[Dict[str, Any]]:
@@ -215,6 +220,15 @@ class DocumentStoreBase(ABC):
         Return how many documents listDocuments would page through for the same filter.
         """
         raise NotImplementedError(f'{type(self).__name__} does not count documents')
+
+    def removeTrashed(self, objectIds: List[str]) -> List[str]:
+        """
+        Delete, in one store operation, the rows of the given objects that are still in the trash.
+
+        Returns the given object IDs that still have rows afterwards: restored
+        in the meantime, or never trashed. An ID never stored is not returned.
+        """
+        raise NotImplementedError(f'{type(self).__name__} does not purge the trash')
 
     @abstractmethod
     def render(self, objectId: str, callback: Callable[[str], None]) -> None:
@@ -800,10 +814,11 @@ class VectorStoreToolMixin:
     writes the team's tenant database) defaults it to off, because ``objdir``
     and ``get`` together return the whole table to any caller of the
     pipeline's tool path. ``allow_write`` then decides whether the write tools
-    (``upsert``, ``delete``, ``soft_delete`` and ``restore``) are among them.
+    (``upsert``, ``delete``, ``soft_delete``, ``restore`` and ``purge``) are among them.
     ``list_documents`` is offered only by a driver that sets
     ``supports_document_listing`` (see ``DocumentStoreBase``), since no
-    driver-independent listing exists. While a switch is off the affected tools are
+    driver-independent listing exists; ``purge`` only by one that sets
+    ``supports_purge`` and ``exact_object_match``. While a switch is off the affected tools are
     left out of ``_collect_tool_methods``, so the engine neither lists nor
     dispatches them (an invoke fails as a tool the node has no handler for);
     the check inside each tool is a second line of defence for direct calls
@@ -872,7 +887,7 @@ class VectorStoreToolMixin:
         return name or _VECTORDB_DEFAULT_SERVER_NAME
 
     def _vectordb_allow_write(self) -> bool:
-        """Whether the write tools (``upsert``, ``delete``, ``soft_delete``, ``restore``) may change the store.
+        """Whether the write tools (``upsert``, ``delete``, ``soft_delete``, ``restore``, ``purge``) may change the store.
 
         Reads this call's ``allow_write`` setting. A node that does not
         declare the field keeps its IGlobal class default (True for every
@@ -918,11 +933,11 @@ class VectorStoreToolMixin:
             ),
         }
 
-    _VECTORDB_WRITE_TOOLS = frozenset({'upsert', 'delete', 'soft_delete', 'restore'})
+    _VECTORDB_WRITE_TOOLS = frozenset({'upsert', 'delete', 'soft_delete', 'restore', 'purge'})
     _VECTORDB_LISTING_TOOLS = frozenset({'list_documents'})
 
-    def _vectordb_supports_document_listing(self) -> bool:
-        """Whether the bound driver implements the optional document listing.
+    def _vectordb_store_declares(self, *flags: str) -> bool:
+        """Whether the bound driver sets every one of these optional capability flags.
 
         Read without raising, since discovery may run when the call's store
         cannot be opened; only an explicit ``True`` counts, so a stand-in
@@ -932,13 +947,21 @@ class VectorStoreToolMixin:
             store = self._store()
         except Exception:
             return False
-        return getattr(store, 'supports_document_listing', False) is True
+        return all(getattr(store, flag, False) is True for flag in flags)
 
-    def _vectordb_listing_unavailable(self, tool: str) -> Dict[str, Any]:
-        """The failure object a listing tool returns on a driver without the capability."""
+    def _vectordb_supports_document_listing(self) -> bool:
+        """Whether the bound driver implements the optional document listing."""
+        return self._vectordb_store_declares('supports_document_listing')
+
+    def _vectordb_supports_purge(self) -> bool:
+        """Whether the bound driver purges the trash and matches an object ID exactly."""
+        return self._vectordb_store_declares('supports_purge', 'exact_object_match')
+
+    def _vectordb_unavailable(self, tool: str, cannot: str) -> Dict[str, Any]:
+        """The failure object a tool returns on a driver without its capability."""
         return {
             'success': False,
-            'error': f'{self._vectordb_server_name()}.{tool} is not available: this store does not list documents',
+            'error': f'{self._vectordb_server_name()}.{tool} is not available: this store does not {cannot}',
         }
 
     def _collect_tool_methods(self):
@@ -948,7 +971,8 @@ class VectorStoreToolMixin:
         means an agent never sees a tool it cannot call (the pattern
         ``tool_filesystem`` uses for its allow flags). A direct invocation is
         still refused by the tools themselves. ``list_documents`` is left out
-        on a driver without ``supports_document_listing`` for the same reason.
+        on a driver without ``supports_document_listing``, and ``purge`` on one
+        without ``supports_purge`` and ``exact_object_match``, for the same reason.
         """
         if not self._vectordb_expose_tools():
             return {}
@@ -958,6 +982,8 @@ class VectorStoreToolMixin:
             hidden |= self._VECTORDB_WRITE_TOOLS
         if not self._vectordb_supports_document_listing():
             hidden |= self._VECTORDB_LISTING_TOOLS
+        if not self._vectordb_supports_purge():
+            hidden.add('purge')
         return {name: method for name, method in methods.items() if name not in hidden}
 
     @staticmethod
@@ -1505,6 +1531,58 @@ class VectorStoreToolMixin:
     @tool_function(
         input_schema={
             'type': 'object',
+            'required': ['object_ids'],
+            'properties': {
+                'object_ids': {
+                    'type': 'array',
+                    'items': {'type': 'string'},
+                    'description': 'Object IDs of the documents in the trash to remove for good.',
+                },
+            },
+        },
+        output_schema={
+            'type': 'object',
+            'properties': {
+                'success': {'type': 'boolean'},
+                'object_ids': {
+                    'type': 'array',
+                    'items': {'type': 'string'},
+                    'description': 'The distinct object IDs the request named, in the order given.',
+                },
+                'kept': {
+                    'type': 'array',
+                    'items': {'type': 'string'},
+                    'description': 'Those still stored afterwards (restored, or never trashed), in the order given.',
+                },
+            },
+        },
+        description=(
+            'Remove documents in the trash for good, by object ID. Only chunks still in the trash are removed, '
+            'in one store operation, so a document restored in the meantime stays and is named in `kept`; '
+            'delete removes documents whether or not they are in the trash. Offered only by stores that support it.'
+        ),
+    )
+    def purge(self, args):
+        """Remove for good the named documents still in the trash, by object ID."""
+        args = _normalize_vectordb_tool_input(args)
+        if not self._vectordb_expose_tools():
+            return self._vectordb_tools_refused('purge')
+        if not self._vectordb_allow_write():
+            return self._vectordb_write_refused('purge')
+        if not self._vectordb_supports_purge():
+            return self._vectordb_unavailable('purge', 'purge the trash')
+        store = self._vectordb_store()
+
+        clean_ids, error = self._vectordb_clean_object_ids('purge', args.get('object_ids', []))
+        if error is not None:
+            return {'success': False, 'error': error}
+
+        stored = set(store.removeTrashed(clean_ids))
+        return {'success': True, 'object_ids': clean_ids, 'kept': [oid for oid in clean_ids if oid in stored]}
+
+    @tool_function(
+        input_schema={
+            'type': 'object',
             'properties': {
                 'parent': {
                     'type': 'string',
@@ -1558,7 +1636,7 @@ class VectorStoreToolMixin:
         if not self._vectordb_expose_tools():
             return self._vectordb_tools_refused('list_documents')
         if not self._vectordb_supports_document_listing():
-            return self._vectordb_listing_unavailable('list_documents')
+            return self._vectordb_unavailable('list_documents', 'list documents')
         store = self._vectordb_store()
 
         parent = args.get('parent', None)
@@ -1691,13 +1769,16 @@ class VectorStoreToolMixin:
                     'description': 'True when the document hit the 10000-chunk read ceiling: total and the last page may be incomplete.',
                 },
                 'success': {'type': 'boolean'},
+                'error': {'type': 'string'},
+                'code': {'type': 'string', 'enum': ['NOT_FOUND', 'IN_TRASH']},
             },
         },
         description=(
             'Retrieve document chunks by objectId from the vector database, in pages of up to 100 '
             "ordered by chunk ID; `total` is the document's chunk count and `has_more` says whether "
             'another page follows. A document is read up to 10000 chunks; `truncated` is true when that '
-            'ceiling was hit. An unknown object ID, or one in the trash, returns {"success": false, "error": "..."}.'
+            'ceiling was hit. An unknown object ID, or one in the trash, returns {"success": false, "error": "...", '
+            '"code": "NOT_FOUND" or "IN_TRASH"}.'
         ),
     )
     def get(self, args):
@@ -1744,6 +1825,7 @@ class VectorStoreToolMixin:
             # whose get ignores limit (Pinecone) pays a second full read here,
             # on the miss path only.
             in_trash = store.get(DocFilter(objectIds=[object_id], offset=0, limit=1, isDeleted=True))
+            code = 'IN_TRASH' if in_trash else 'NOT_FOUND'
             if in_trash and self._vectordb_allow_write():
                 error = f"get: document '{object_id}' is soft-deleted; restore it to read it"
             elif in_trash:
@@ -1754,7 +1836,7 @@ class VectorStoreToolMixin:
                 )
             else:
                 error = f"get: no document with object_id '{object_id}'"
-            return {'success': False, 'error': error, 'object_id': object_id}
+            return {'success': False, 'error': error, 'code': code, 'object_id': object_id}
 
         chunks = [
             {

@@ -71,6 +71,7 @@ OPERATIONS = {
         'keyword',
         'list',
         'paths',
+        'purge',
         'render',
         'rollback',
         'search',

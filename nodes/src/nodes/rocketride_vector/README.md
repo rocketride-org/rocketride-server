@@ -40,7 +40,7 @@ no node id the call goes to the first node in the pipeline that owns a tool of
 that name. The functions are offered only while Expose as tools is on, which
 is off by default because the table lives in a managed database and
 `list_documents` and `get` together return all of it. `upsert`, `delete`,
-`soft_delete`, and `restore` are offered only while Allow writes through tools
+`soft_delete`, `restore`, and `purge` are offered only while Allow writes through tools
 is also on, because they change that table. While a switch is off the affected
 functions are left out of the tool list: an agent's call fails with "not found
 in tool catalog", an app's `client.tool` call fails with the engine's "No
@@ -55,18 +55,19 @@ the repository is a chat agent wired to this node's tools.
 | `search` | Searches the store for a non-empty `query`; accepts optional `top_k` and a metadata `filter` (`objectId`, `nodeId`, `parent`) and returns matching content, metadata, and scores. Needs the node's Embedding setting (the embedding sub-block under Parameters) configured; without it the tool returns a failure object naming the node. |
 | `objdir` | Lists the distinct parent paths in the table as a map of parent path to one object ID each; accepts optional `parent`, `offset`, and `limit`, and pages count paths. Documents that share a parent path appear as one entry; `list_documents` lists them all. Deleted documents are not listed. Neither listing has an index to use, so every `objdir` and `list_documents` page scans the whole table (`list_documents` a second time for `total`); ask for large pages. |
 | `list_documents` | Lists the documents one by one, ordered by object ID, each with `object_id`, `parent`, and `chunk_count`; accepts optional `parent` (exact match), `deleted` (true lists the trash), `offset`, and `limit`. The reply carries `total` (documents matching the filter), `offset`, and `has_more`. |
-| `get` | Returns up to `limit` chunks of one document by `object_id`, sorted by chunk ID; use `offset` to retrieve subsequent pages. Each call reads at most 10,000 chunks. The reply carries `total` (the number of chunks fetched), `has_more` (whether another page exists within that fetched set), and `truncated`. When `truncated=true`, the read ceiling was reached: `total` may be incomplete, and even `has_more=false` does not guarantee the whole document was retrieved. The tool pages the document itself, ordering chunks by chunk ID and then content, so `offset` behaves the same on every store. An object ID the table does not hold returns a failure object, and so does a document in the trash: the message says that `restore` makes it readable again while writes through tools are allowed, and that this node does not offer `restore` while they are off. |
+| `get` | Returns up to `limit` chunks of one document by `object_id`, sorted by chunk ID; use `offset` to retrieve subsequent pages. Each call reads at most 10,000 chunks. The reply carries `total` (the number of chunks fetched), `has_more` (whether another page exists within that fetched set), and `truncated`. When `truncated=true`, the read ceiling was reached: `total` may be incomplete, and even `has_more=false` does not guarantee the whole document was retrieved. The tool pages the document itself, ordering chunks by chunk ID and then content, so `offset` behaves the same on every store. An object ID the table does not hold returns a failure object, and so does a document in the trash: the message says that `restore` makes it readable again while writes through tools are allowed, and that this node does not offer `restore` while they are off. Its `code` is `NOT_FOUND` or `IN_TRASH`. |
 | `stats` | Returns the row (chunk) count of the whole table, including the store's one internal schema row and soft-deleted documents, the number of active documents (`document_count`), the embedding model name, and the vector size. |
 | `upsert` | Adds or replaces a non-empty `documents` array (content, object ID, optional metadata, optional embedding and model). The chunks sent for one object ID in a call are numbered 0, 1, 2 ... in the order given unless each carries its own `chunkId`, which may not repeat within the call; a later call that carries the object's chunk 0 (as one without explicit chunk IDs does) replaces all of its chunks, and one that does not adds to them, replacing any chunk number it repeats. A document in the trash stays there: its new chunks are written trashed and the reply lists it in `trashed`. Offered only while writes are allowed. |
 | `delete` | Deletes the chunks of a non-empty `object_ids` array for good. The reply echoes the distinct IDs and `deleted_count`, their number, not the number of documents found. Offered only while writes are allowed. |
 | `soft_delete` | Moves the documents of a non-empty `object_ids` array to the trash: their chunks stay stored but leave `search`, `objdir`, `list_documents`, and `get` until restored. The reply echoes the distinct IDs and `matched_chunks`, the number of chunk rows the table held for them (0 when none exists). Offered only while writes are allowed. |
 | `restore` | Takes the documents of a non-empty `object_ids` array out of the trash, with the same reply as `soft_delete`. A document removed with `delete` cannot be restored. Offered only while writes are allowed. |
+| `purge` | Deletes for good the documents of a non-empty `object_ids` array that are still in the trash, in one operation on the server; a document restored in the meantime stays. The reply echoes the distinct IDs and lists in `kept` those still stored afterwards; an ID never stored is echoed and not in `kept`, like a purged one. Use it instead of `delete` to empty the trash, since `delete` removes documents whether or not they are trashed. Offered only while writes are allowed. |
 
 The functions return `{"success": false, "error": "..."}` for a missing or
 invalid input, a missing embedding provider, a refused write, or an object ID
 `get` does not find. `upsert` reports database errors the same way. `search`
 falls back to a keyword search when the semantic search fails and reports a
-failure object only if that fails too; `delete`, `soft_delete`, `restore`,
+failure object only if that fails too; `delete`, `soft_delete`, `restore`, `purge`,
 `objdir`, `list_documents`, `get`, and `stats` raise database errors. `get`,
 `objdir`, and `list_documents` require integer pagination values (integer
 strings are accepted; booleans and floats are rejected), with `offset` at
@@ -162,7 +163,7 @@ parent path.
 ### Allow writes through tools
 
 Off by default, and read only while Expose as tools is on. When off, `upsert`,
-`delete`, `soft_delete`, and `restore` are not offered: an agent's call fails
+`delete`, `soft_delete`, `restore`, and `purge` are not offered: an agent's call fails
 with "not found in tool catalog", an app's with the engine's "No handler found
 for tool" error. `search`, `objdir`, `list_documents`, `get`, and `stats` keep
 working, and the documents lane still writes. Turn it on only for a pipeline

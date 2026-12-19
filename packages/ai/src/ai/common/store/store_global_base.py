@@ -122,7 +122,7 @@ class StoreGlobalBase(IGlobalBase, ABC):
     # (``<serverName>.search`` ...); a call's ``serverName`` setting overrides it.
     serverName: str = ''
 
-    # Whether the write tools (upsert, delete, soft_delete, restore) may change
+    # Whether the write tools (upsert, delete, soft_delete, restore, purge) may change
     # the store when the node declares no ``allow_write`` field (read by
     # VectorStoreToolMixin). True keeps every existing driver as it was; a
     # driver whose store is shared or managed sets the class default to False

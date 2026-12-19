@@ -32,7 +32,7 @@
 #
 # The table is a managed database, so the whole tool surface is opt-in through
 # the expose_tools setting (off by default), and the write tools (upsert,
-# delete, soft_delete, restore) also need the allow_write setting (off by
+# delete, soft_delete, restore, purge) also need the allow_write setting (off by
 # default). Both are the node's configuration, read here once, so no call can
 # turn them on. The data lanes are always available.
 # ------------------------------------------------------------------------------
@@ -58,7 +58,7 @@ class IGlobal(IGlobalBase):
     #: database to any caller of the pipeline's tool path.
     expose_tools: bool = False
 
-    #: Whether the write tools (upsert, delete, soft_delete, restore) may change the
+    #: Whether the write tools (upsert, delete, soft_delete, restore, purge) may change the
     #: table (the node's setting). Read by IInstance before a write tool runs; off
     #: unless the config turns it on.
     allow_write: bool = False
