@@ -1815,7 +1815,7 @@ def _worker_main(payload: Dict[str, Any]) -> None:
             chunk = text[:remaining_chars]
             remaining_chars -= len(chunk)
             try:
-                res_stream.write(chunk.encode('utf-8'))
+                res_stream.write(chunk.encode('utf-8', errors='replace'))
                 res_stream.flush()
             except OSError:
                 remaining_chars = 0

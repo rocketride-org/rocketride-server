@@ -598,6 +598,15 @@ def test_timeout_preserves_partial_stdout_without_duplicating_on_success():
     assert completed['result'] == 7
 
 
+def test_print_forwarding_accepts_surrogates_without_aborting_script():
+    """Printing a lone surrogate does not abort script execution and preserves the string in stdout."""
+    out = execute_sandboxed('print("\\ud800")\nresult = 7', timeout=5)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['timed_out'] is False
+    assert out['stdout'] == '\ud800\n'
+    assert out['result'] == 7
+
+
 # ---------------------------------------------------------------------------
 # On the engine's host (--shared-host): default modules only, never an install
 # ---------------------------------------------------------------------------
