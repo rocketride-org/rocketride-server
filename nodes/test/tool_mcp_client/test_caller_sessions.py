@@ -824,6 +824,118 @@ def test_request_ids_never_repeat_in_a_session_its_clients_share():
     assert len(ids) == 5 and len(set(ids)) == 5 and all(req_id == sent_id for req_id, sent_id in sent)
 
 
+def test_streamable_http_sends_negotiated_mcp_protocol_version_after_initialize(monkeypatch):
+    """Post-initialize requests, notifications, DELETE, and rejoined sessions send negotiated MCP-Protocol-Version."""
+    import httpx
+
+    seen = []
+    server_version = '2025-06-18'
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content) if req.content else {}
+        method = body.get('method')
+        pv = req.headers.get('MCP-Protocol-Version')
+        seen.append((req.method, method, pv))
+        if method == 'initialize':
+            result = {'protocolVersion': server_version} if server_version is not None else {}
+            return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': result}, headers={'Mcp-Session-Id': 's-1'})
+        if server_version == '2025-06-18' and pv != '2025-06-18':
+            return httpx.Response(400, json={'error': f'unexpected MCP-Protocol-Version: {pv!r}'})
+        if req.method == 'DELETE':
+            return httpx.Response(200)
+        if method == 'notifications/initialized':
+            return httpx.Response(202)
+        if method == 'tools/call':
+            return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': {'content': []}})
+        return httpx.Response(
+            200,
+            json={'jsonrpc': '2.0', 'id': body['id'], 'result': {'tools': [{'name': 'echo', 'inputSchema': {'type': 'object'}}]}},
+        )
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        # Negotiated 2025-06-18 on start, notifications/initialized, tools/list, tools/call, DELETE
+        client = McpStreamableHttpClient(endpoint='https://mcp.example.com/mcp', http_client=http_client)
+        client.start()
+        assert client.protocol_version == '2025-06-18'
+        client.list_tools()
+        client.call_tool(name='echo', arguments={})
+        client.stop()
+        assert seen == [
+            ('POST', 'initialize', None),
+            ('POST', 'notifications/initialized', '2025-06-18'),
+            ('POST', 'tools/list', '2025-06-18'),
+            ('POST', 'tools/call', '2025-06-18'),
+            ('DELETE', None, '2025-06-18'),
+        ]
+
+        # Explicit protocol_version on attach(), configured header fallback, and blank-value fallback
+        seen.clear()
+        rejoined = McpStreamableHttpClient(endpoint='https://mcp.example.com/mcp', http_client=http_client)
+        rejoined.attach('s-1', '2025-06-18')
+        rejoined.list_tools()
+        rejoined.stop()
+        assert seen == [('POST', 'tools/list', '2025-06-18'), ('DELETE', None, '2025-06-18')]
+
+        seen.clear()
+        configured = McpStreamableHttpClient(
+            endpoint='https://mcp.example.com/mcp',
+            http_client=http_client,
+            headers={'mcp-protocol-version': '2025-06-18'},
+        )
+        configured.attach('s-1')
+        assert configured.protocol_version == '2025-06-18'
+        configured.list_tools()
+        configured.stop()
+        assert seen == [('POST', 'tools/list', '2025-06-18'), ('DELETE', None, '2025-06-18')]
+
+        server_version = None
+        seen.clear()
+        blank_hdr = McpStreamableHttpClient(
+            endpoint='https://mcp.example.com/mcp',
+            http_client=http_client,
+            headers={'MCP-Protocol-Version': '   '},
+        )
+        blank_hdr.attach('s-1')
+        assert blank_hdr.protocol_version == '2025-11-25'
+        blank_hdr.list_tools()
+        blank_hdr.stop()
+        assert seen == [('POST', 'tools/list', '2025-11-25'), ('DELETE', None, '2025-11-25')]
+
+        for blank in (None, '   '):
+            server_version = blank
+            seen.clear()
+            fallback = McpStreamableHttpClient(endpoint='https://mcp.example.com/mcp', http_client=http_client)
+            fallback.start()
+            assert fallback.protocol_version == '2025-11-25'
+            fallback.list_tools()
+            fallback.stop()
+            assert [pv for _, m, pv in seen if m != 'initialize'] == ['2025-11-25', '2025-11-25', '2025-11-25']
+    finally:
+        http_client.close()
+
+    # IInstance kept-session rejoin preserves 2025-06-18 against a spec-strict 2025-06-18 server
+    server_version = '2025-06-18'
+    seen.clear()
+    monkeypatch.setattr(iglobal_module, '_open_http', lambda *_a, **_kw: httpx.Client(transport=httpx.MockTransport(handler)))
+    g = _begin({'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/mcp', 'headers': {}})
+    try:
+        assert g.negotiated_protocol_version == '2025-06-18'
+        state = _FakeState()
+        r1 = _request(g, state=state)
+        r1._tool_invoke_dynamic(tool_name='srv.echo', input_obj={})
+        r1.endInstance()
+        assert state.get(_key(g)) == 's-1'
+
+        seen.clear()
+        r2 = _request(g, state=state)
+        r2._tool_invoke_dynamic(tool_name='srv.echo', input_obj={})
+        r2.endInstance()
+        assert seen == [('POST', 'tools/call', '2025-06-18')]
+    finally:
+        g.endGlobal()
+
+
 def test_the_node_passes_its_lints():
     """The node lint finds nothing: state keys carry the provider, and nothing is released in flush or close."""
     spec = importlib.util.spec_from_file_location('_lint_node_code_for_mcp', _LINT_SCRIPT)

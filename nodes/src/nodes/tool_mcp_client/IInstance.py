@@ -144,7 +144,11 @@ class IInstance(IInstanceBase):
         """A client of the caller's kept remote session ``session_id``, attached to it without initializing."""
         # Step 1: every request of the client names the session; the server answers 404 if it ended
         client = self.IGlobal.new_client()
-        client.attach(session_id)
+        pv = getattr(self.IGlobal, 'negotiated_protocol_version', None)
+        if pv:
+            client.attach(session_id, protocol_version=pv)
+        else:
+            client.attach(session_id)
         return client
 
     def _start(self, seen: Optional[str]) -> Any:  # noqa: ANN401
@@ -168,6 +172,10 @@ class IInstance(IInstanceBase):
         except Exception:
             self._stop(client, 'a session that failed to start')
             raise
+
+        pv = getattr(client, 'protocol_version', None)
+        if pv:
+            glb.negotiated_protocol_version = pv
 
         # Step 2: a session nobody keeps (stdio, SSE, a keep time of 0, a server that gives no id) is this request's
         session_id = getattr(client, 'session_id', None) if glb.keeps_sessions else None
