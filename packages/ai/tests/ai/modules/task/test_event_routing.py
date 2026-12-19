@@ -119,6 +119,45 @@ def test_a_tree_never_changes_hands_and_a_gone_control_takes_its_trees():
     assert owners.owner('1.1.7') is None and owners.owner('1.1.8', now=5.0) is None and len(owners) == 0
 
 
+def test_trace_owners_sweep_expires_monotonic_prefix_rerelease_and_out_of_order():
+    """sweep() retires expired entries in order, moves re-released ids to tail, and handles out-of-order timestamps."""
+    owners = TraceOwners()
+    # Claim and release 1.1.1 at t=100, 1.1.2 at t=101, then re-release 1.1.1 at t=103
+    owners.claim('1.1.1', 'ctrl-a', 1)
+    owners.release('1.1.1', now=100.0)
+    owners.claim('1.1.2', 'ctrl-a', 1)
+    owners.release('1.1.2', now=101.0)
+    owners.claim('1.1.1', 'ctrl-a', 1)
+    owners.release('1.1.1', now=103.0)
+
+    # At t = 101.0 + grace: 1.1.2 must be swept, while re-released 1.1.1 stays alive
+    t_expire_2 = 101.0 + CONST_BINDING_GRACE_SECONDS
+    owners.sweep(now=t_expire_2)
+    assert '1.1.2' not in owners._released
+    assert owners.owner('1.1.1', now=t_expire_2) is not None
+
+    # Out-of-order synthetic timestamp still sweeps accurately and restores ordered mode when drained
+    owners.claim('1.1.3', 'ctrl-a', 1)
+    owners.release('1.1.3', now=102.0)  # earlier than 103.0
+    assert owners._released_ordered is False
+    owners.sweep(now=102.0 + CONST_BINDING_GRACE_SECONDS)
+    assert '1.1.3' not in owners._released
+    assert '1.1.1' in owners._released
+    owners.sweep(now=103.0 + CONST_BINDING_GRACE_SECONDS)
+    assert not owners._released
+    assert owners._released_ordered is True
+
+    # Sustained steady-state expiration across 2x grace window keeps released set bounded
+    for i in range(40):
+        tid = f'2.1.{i}'
+        owners.claim(tid, 'ctrl-a', 1)
+        owners.release(tid, now=200.0 + i * (CONST_BINDING_GRACE_SECONDS / 10.0))
+    assert len(owners._released) <= 11
+    # Bulk burst expiration drains cleanly
+    owners.sweep(now=200.0 + 10.0 * CONST_BINDING_GRACE_SECONDS)
+    assert not owners._released
+
+
 # =============================================================================
 # ROUTING BY TRACE ID
 # =============================================================================
