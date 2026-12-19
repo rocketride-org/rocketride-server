@@ -1595,3 +1595,26 @@ async def test_a_team_publication_the_member_may_not_use_is_refused_with_the_per
     with pytest.raises(PermissionError) as excinfo:
         await _resolve(_server(), f'=team/team-1/{ADDRESS}', _team_reader(['task.monitor']), 'task.data')
     assert _denied(excinfo) and "'task.data' denied for this task" in str(excinfo.value)
+
+
+@pytest.mark.parametrize('retired', ['tk_0123456789abcdef0123456789abcdef', 'pk_0123456789abcdef0123456789abcdef'])
+def test_retired_task_tokens_refused_with_migration_hint_and_no_echo(retired):
+    """Retired tk_/pk_ tokens get TASK_INVALID_ARGUMENT with migration guidance and never echo the raw token."""
+    from ai.modules.task.address import parse_address, parse_target
+
+    for fn in (parse_address, parse_target):
+        with pytest.raises(TaskError) as excinfo:
+            fn(retired)
+        msg = str(excinfo.value)
+        assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+        assert retired not in msg and 'retired' in msg.lower() and 'rr_' in msg and '=control/' in msg
+
+    with pytest.raises(TaskError) as excinfo:
+        _server().control_by_id(retired, _caller())
+    msg = str(excinfo.value)
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert retired not in msg and 'retired' in msg.lower() and 'rr_' in msg
+
+    # Dotted addresses whose developer id starts with tk_/pk_ still parse normally
+    parsed = parse_target('tk_org.my_pipe.webhook_1')
+    assert parsed.address == ('tk_org', 'my_pipe', 'webhook_1')

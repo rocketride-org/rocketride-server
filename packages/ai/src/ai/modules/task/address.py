@@ -265,6 +265,26 @@ def validate_app_id(value: Any, field: str = 'appId') -> str:
     return value
 
 
+#: Retired 3.x task-token prefixes (removed in B1).
+RETIRED_TASK_TOKEN_PREFIXES = ('tk_', 'pk_')
+
+#: Clear migration message for retired 3.x task tokens (never echoes the raw token).
+RETIRED_TASK_TOKEN_MESSAGE = (
+    'Task tokens (tk_/pk_) are retired: authenticate with an rr_ API key and '
+    'target a run by its address (developerId.pipelineId[.source]) or control id (=control/<32 hex>)'
+)
+
+
+def is_retired_task_token(value: Any) -> bool:
+    """Return True when ``value`` looks like a retired 3.x ``tk_``/``pk_`` task token."""
+    return (
+        isinstance(value, str)
+        and value.startswith(RETIRED_TASK_TOKEN_PREFIXES)
+        and '.' not in value
+        and '/' not in value
+    )
+
+
 def parse_address(address: Any) -> Address:
     """
     Split an address into its 2 or 3 segments.
@@ -281,6 +301,8 @@ def parse_address(address: Any) -> Address:
     """
     if not isinstance(address, str) or not address:
         raise TaskError(TaskError.INVALID_ARGUMENT, 'A task address is required', field='token')
+    if is_retired_task_token(address):
+        raise TaskError(TaskError.INVALID_ARGUMENT, RETIRED_TASK_TOKEN_MESSAGE, field='token')
     parts = address.split('.')
     if len(parts) not in (2, 3):
         raise TaskError(
@@ -392,6 +414,8 @@ def parse_target(text: Any) -> Target:
     # Step 1: the root, through the one parser of the grammar
     if not isinstance(text, str) or not text:
         raise _refused('A task address is required')
+    if is_retired_task_token(text):
+        raise _refused(RETIRED_TASK_TOKEN_MESSAGE)
     try:
         root = parse_root(text)
     except RetiredRootError as e:

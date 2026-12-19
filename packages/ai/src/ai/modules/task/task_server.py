@@ -196,11 +196,13 @@ from .task_credentials import resolve_credentials
 from .pipeline import MultipleSourcesError, resolve_implied_source
 from .commands.cmd_monitor import owner_key
 from .address import (
+    RETIRED_TASK_TOKEN_MESSAGE,
     Address,
     Target,
     build_address,
     check_endpoint_scope,
     format_target,
+    is_retired_task_token,
     parse_target,
     validate_component_ids,
     validate_identity,
@@ -1806,6 +1808,8 @@ class TaskServer(DAPBase):
         # Step 1: the account and the id's shape
         if account_info is None:
             raise PermissionError('Not authenticated')
+        if is_retired_task_token(control_id):
+            raise TaskError(TaskError.INVALID_ARGUMENT, RETIRED_TASK_TOKEN_MESSAGE, field='token')
         if not is_control_id(control_id):
             raise PermissionError(
                 'The token slot carries a control id: =control/ and 32 hex characters, as use() and submit() return it'
