@@ -183,10 +183,11 @@ async def test_a_runs_threads_and_args_are_ignored_and_reported_unless_it_is_iso
     control = ts._task_control[reply['token']]
     assert control.task.engine_key == _shape() and control.task._threads == CONST_DEFAULT_MAX_THREADS
 
-    # An isolated call applies both and ignores neither
+    # An isolated call applies both and ignores neither: the caller's control goes in place onto an engine of
+    # those settings, which the call brings up
     isolated = await _execute(ts, threads=4, args=['--isolated'])
-    assert isolated['ignored'] == []
-    assert ts._task_control[isolated['token']].task._threads == 4
+    assert isolated['ignored'] == [] and isolated['token'] == reply['token']
+    assert control.task._threads == 4 and control.task.engine_key == control.spec_engine_key == isolated['engineKey']
 
 
 @pytest.mark.asyncio

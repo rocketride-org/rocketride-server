@@ -510,17 +510,17 @@ async def test_two_users_identical_specs_on_spec_are_two_controls_on_one_engine(
 
 
 @pytest.mark.asyncio
-async def test_a_different_configuration_is_another_control_on_the_same_engine(catalog, engines):
-    """Plan 3.4: one owner, one project_id, two configs: two controls, two ids, ONE engine."""
+async def test_a_different_configuration_is_the_same_control_restarted_on_the_same_engine(catalog, engines):
+    """One caller, one pipe, two configs: ONE control, its id kept, the new config on the same engine and hold."""
     ts = _server()
     a = await _start(ts, _pipeline(instructions=['Be brief.']), user='user-a')
+    engine, brief = a.task, a.config_hash
     b = await _start(ts, _pipeline(instructions=['Be thorough.']), user='user-a')
 
-    assert a is not b and a.control_id != b.control_id
-    assert a.task is b.task and len(ts._engines) == 1
-    assert a.task.holds == {a.key, b.key}
-    assert a.config_hash != b.config_hash
-    assert a.index_key == b.index_key and {id(c) for c in ts._task_control.lookup(a.index_key)} == {id(a), id(b)}
+    assert b is a and len(ts._task_control) == 1
+    assert a.task is engine and len(ts._engines) == 1 and engine.holds == {a.key}
+    assert a.config_hash != brief and not a.moved
+    assert ts._task_control.lookup(a.index_key) == [a]
     assert a.task.engine_key == engine_content(_pipeline(), 'webhook_1', component_facts).key_hash
 
 
@@ -553,9 +553,10 @@ async def test_use_existing_attaches_to_the_live_control_of_the_project_whatever
 
     assert (result['token'], result['reused'], result['converged']) == (a.control_id, True, 'none')
     assert len(ts._task_control) == 1 and a.pipeline['components'][1]['config']['instructions'] == ['Be brief.']
-    # Without useExisting the differing configuration is another control
+    # Without useExisting the differing configuration is put on the same control
     b = await _start(ts, _pipeline(instructions=['Other.']), user='user-a')
-    assert b is not a and len(ts._task_control) == 2
+    assert b is a and len(ts._task_control) == 1
+    assert a.pipeline['components'][1]['config']['instructions'] == ['Other.']
 
 
 @pytest.mark.asyncio
@@ -2400,17 +2401,22 @@ async def test_a_control_stays_registered_and_reachable_while_its_restart_is_che
 
 
 @pytest.mark.asyncio
-async def test_the_same_configuration_rewired_is_another_control_on_another_engine(catalog, engines):
-    """Reuse means the same configuration ON THE ENGINE OF THIS SHAPE: a wiring change is never served by the old control."""
+async def test_the_same_configuration_rewired_moves_the_control_to_another_engine(catalog, engines):
+    """Reuse means the same configuration ON THE ENGINE OF THIS SHAPE: a wiring change moves the control in place.
+
+    The start then brings the engine of the new shape up: the control holds it when the start answers.
+    """
     ts = _server()
     a = await _start(ts, _pipeline(instructions=['Be brief.']), user='user-a')
+    old, old_key, config = a.task, a.spec_engine_key, a.config_hash
     rewired = _pipeline(instructions=['Be brief.'])
     rewired['components'][1]['input'] = [{'lane': 'text', 'from': 'webhook_1'}]
 
     b = await _start(ts, rewired, user='user-a')
 
-    assert b is not a and b.config_hash == a.config_hash and b.task is not a.task
-    assert len(ts._task_control) == 2 and len(ts._engines) == 2
+    assert b is a and a.config_hash == config and not a.moved and a.spec_engine_key != old_key
+    assert a.task is not old and a.task.engine_key == a.spec_engine_key and a.key in a.task.holds
+    assert len(ts._task_control) == 1
     # useExisting stays the explicit path onto the running spec, whatever it runs
     request = {'command': 'execute', 'arguments': {'pipeline': rewired, 'useExisting': True}}
     result = await ts.start_task(
@@ -2422,7 +2428,7 @@ async def test_the_same_configuration_rewired_is_another_control_on_another_engi
         org_id='org-1',
         developer_id='acme',
     )
-    assert result['reused'] is True and result['token'] in (a.control_id, b.control_id)
+    assert result['reused'] is True and result['token'] == a.control_id
 
 
 @pytest.mark.asyncio

@@ -23,10 +23,11 @@
 """
 TaskControl: the CALLER's view of a run.
 
-A control is what a request resolves to. Its IDENTITY is ``(owner, rung,
-project_id, hash(resolved config))`` (plan section 1): a spec that differs in
-configuration under the same ``project_id`` is another control on the same
-engine. Its HANDLE is the ``control_id``, ``=control/<32 hex>`` minted when the
+A control is what a request resolves to: ONE per caller and pipe. A pipeline
+the caller sends that differs from the one their control runs is put on that
+control in place; a control of a publication given another pipeline moves to
+the caller's sent-pipeline key (``sent_key``, ``take_identity``). Its HANDLE is
+the ``control_id``, ``=control/<32 hex>`` minted when the
 control is created, returned to the caller in the ``token`` slot and named by
 every verb after that; it dies with the control and is never written to disk
 (plan 15 item 20). A restart keeps both: the control takes the new spec in
@@ -43,10 +44,9 @@ running, leaves the control DORMANT, and the next request through it starts
 the engine again under the same key (plan 7.2).
 
 The registry key is the control id. ``control_key(rung, ownerId, address,
-callerId, version)`` is the owner-filtered INDEX a name resolves through
-(several controls of one owner may share it on ``@spec``: one ``project_id``,
-several configs; on the team and org rungs every caller has a control of
-their own, so the caller is part of it). ``control.task``
+callerId, version)`` is the owner-filtered INDEX a name resolves through (on
+the team and org rungs every caller has a control of their own, so the caller
+is part of it). ``control.task``
 names the held engine, so the many ``control.task.<...>`` call sites read as
 "the engine this control holds".
 """
@@ -276,6 +276,11 @@ RUNGS = ('spec', 'me', 'team', 'org', 'public')
 #: caller each (plan 8.3): the caller is part of their index key (plan 7.5).
 CALLER_RUNGS = ('team', 'org')
 
+#: The rung a pipeline the caller SENDS runs on: the caller's own control of
+#: the pipe, under ``sent_key``. A control of a publication that a request
+#: gives another pipeline moves here.
+SENT_RUNG = 'spec'
+
 #: The caller segment of an index key on a caller rung for a run with no caller (plan 7.5).
 NO_CALLER = '-'
 
@@ -341,9 +346,8 @@ def control_key(
     control too, so a ``useExisting`` call for one version never attaches
     to, and never runs the pipe of, another. The
     registry's primary key is the control id; this is the index a NAME
-    resolves through (several controls of one owner may share it on
-    ``spec``: one ``project_id``, several configs). Internal only: clients
-    send control ids or addresses, never this.
+    resolves through. Internal only: clients send control ids or addresses,
+    never this.
 
     Args:
         rung: One of :data:`RUNGS`.
@@ -384,6 +388,27 @@ def control_key(
         else f'{rung}.{owner_id}.{address}'
     )
     return key if version is None else f'{key}:{version}'
+
+
+def sent_key(user_id: str, address: str, *, app_id: str = '', ref_version: Optional[int] = None) -> str:
+    """
+    The index key of the caller's own control of a pipeline they send: the one control per caller and pipe.
+
+    A control on :data:`SENT_RUNG` owned by its caller is indexed under exactly this key (its ``index_key``):
+    a sent start registers there and looks there first, and a control of a publication that a request gives
+    another pipeline is re-indexed there by taking the sent identity. The name walk's first probe builds the
+    key here.
+
+    Args:
+        user_id: The caller, who owns the control.
+        address: ``developerId.pipelineId.source``.
+        app_id: The app the pipeline is sent for ('' for none): its control is apart from every bare name.
+        ref_version: The registry version an app's own pipe was loaded from (by reference), or None.
+
+    Returns:
+        The index key, on :data:`SENT_RUNG`.
+    """
+    return control_key(SENT_RUNG, user_id, address, user_id, app_id=app_id, ref_version=ref_version)
 
 
 # ==== Billing attribution ======================================================
@@ -1442,6 +1467,40 @@ class TaskControl:
             ttl=self.ttl,
             trace_level=self.trace_level,
         )
+
+    def take_identity(self, identity: 'TaskControl') -> None:
+        """
+        Take whom ``identity`` runs for and where it lives: its row of the rung table and its publication link.
+
+        What a control of a publication takes when a request gives it another pipeline: the identity a start
+        of that pipeline stamped (``TaskServer.start_task``), so the control becomes the caller's sent one in
+        place. Its id, its address and its pipeline are its own and stay; the spec goes on by ``put_spec``.
+        Only ``ControlRegistry.move`` calls it on a registered control, so every index follows.
+
+        Args:
+            identity: A control carrying the identity to take (the start's checked copy).
+        """
+        # Step 1: the run's row of the rung table: who it runs for, who pays, whom the ledger names
+        self.client_id = identity.client_id
+        self.userId = identity.userId
+        self.teamId = identity.teamId
+        self.orgId = identity.orgId
+        self.caller_id = identity.caller_id
+        self.env_team = identity.env_team
+
+        # Step 2: where it lives: its kind, owner, rung and what started it
+        self.run_kind = identity.run_kind
+        self.owner_kind = identity.owner_kind
+        self.rung = identity.rung
+        self.trigger = identity.trigger
+
+        # Step 3: the publication it serves through, if any, and that publication's listing
+        self.deployment = identity.deployment
+        self.version = identity.version
+        self.pinned = identity.pinned
+        self.listing = identity.listing
+        self.app_id = identity.app_id
+        self.subscription_allowed_at = identity.subscription_allowed_at
 
     def put_spec(self, spec: 'TaskControl') -> None:
         """

@@ -375,7 +375,7 @@ def content_hash(
     sha256 over the sort-keyed JSON of the spec's shape: providers, wiring, source.
 
     Configuration is not here (plan 7.2): a spec that differs only in a config
-    value is another control on the same engine.
+    value runs on the same engine.
 
     Args:
         types: Component id -> provider.

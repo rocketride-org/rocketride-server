@@ -29,10 +29,12 @@ SubmitCommands: the DAP ``submit`` command (plan section 3).
    a bare address walks the rungs (``@spec`` attach-only, then ``@me``,
    ``@team`` in the caller's team order, ``@public``), a rooted one
    (``@<team>/...``, ``=team/<tid>/...``, ``@me/...``) only its root's rung,
-   and a published rung starts from its artifact when nothing is live; a SPEC addresses
-   the caller's own ``@spec`` control of that identity (``project_id`` and
-   resolved config), created when absent and otherwise reused (plan 3.4: a
-   different config is another control on the same engine);
+   and a published rung starts from its artifact when nothing is live; a call
+   with ``--isolated`` among its ``args`` keeps its ``threads`` and ``args``
+   and gets an isolated engine of the caller's. A SPEC addresses what serves
+   the pipe for the caller (``TaskServer.start_task``): their control used as
+   it is when the spec is identical, restarted in place with it otherwise, and
+   created when nothing serves them;
 2. hold the control's engine (started again if it stopped);
 3. with ``data`` (at most ``CONST_SUBMIT_INLINE_MAX`` bytes): run it in one
    ``process`` frame of the engine's data path, which opens a pipe, writes
@@ -48,9 +50,10 @@ The result carries the stamps of plan 3.1: ``token`` (the control id),
 ``address``, ``resolved`` (the rung, ``team`` names the answering team),
 ``version`` (absent on ``@spec``), ``engineKey``, ``converged``
 (``none``/``started``) and ``ignored`` (server-controlled arguments a NAME
-call passed: ``threads``, ``args``, ``env``, ``ttl``; on a SPEC call, an
-``env`` it sent, which no call applies, and what a ``useExisting`` attach to
-a live control of another spec did not apply: ``pipeline``), and ``appId``
+call passed: ``threads`` and ``args`` unless it is isolated, ``env``, ``ttl``;
+on a SPEC call, an ``env`` it sent, which no call applies, and what a
+``useExisting`` attach, or the caller's isolated run answering a call that is
+not isolated, did not apply: ``pipeline``), and ``appId``
 on a spec run started for an app. A spec call may name the app it runs for
 (``appId``, attribution only): the run is stamped with it and lives in the
 app's namespace (``TaskCommands.on_execute``); a NAME call ignores it and
@@ -83,6 +86,10 @@ if TYPE_CHECKING:
 #: Arguments a NAME call may not set: the artifact and policy decide them (plan 1),
 #: and the publication, not an app, is what its usage is attributed to
 SERVER_CONTROLLED = ('threads', 'args', 'env', 'ttl', 'appId')
+
+#: What of ``SERVER_CONTROLLED`` a name call that asks for an isolated run keeps:
+#: its own engine settings, on the engine of its own it gets
+ISOLATED_KEEPS = ('threads', 'args')
 
 #: The refusal of a submit whose session was replaced while it awaited (R314)
 _SESSION_CHANGED = 'The session changed while the request was submitted: submit it again'
@@ -203,33 +210,47 @@ class SubmitCommands(DAPConn):
 
     async def _resolve_name(self, args: Dict[str, Any]) -> 'tuple[TaskControl, Dict[str, Any]]':
         """
-        A NAME call: the rungs, attach-only on ``@spec``, published rungs started when needed.
+        A NAME call: what serves the pipe for the caller as it is, else the published version started.
 
         The name is a target (``address.parse_target``): a bare address walks
         the ladder, a rooted one only its root's rung. Server-controlled
         arguments are not applied; they are listed in ``ignored`` so the same
-        source runs unchanged in dev and production.
+        source runs unchanged in dev and production. A call that asks for an
+        isolated run (``--isolated`` among its ``args``) keeps its ``threads``
+        and ``args``: the published version starts isolated on them, or the
+        caller's own control that answers is put on an isolated engine with
+        them (``TaskServer.resolve_target``'s ``launch``).
         """
+        # Deferred: the engine module imports the connection, which imports this one
+        from ..task_engine import wants_isolation
+
         # Step 1: the target, with source= overriding its third segment
         target = parse_target(args.get('name')).with_source(args.get('source'))
 
-        # Step 2: THE resolver (plan 3.2)
-        resolution = await self._server.resolve_target(self._account_info, target, 'task.data')
+        # Step 2: an isolated call's own engine settings, which it keeps
+        launch = None
+        if wants_isolation(args.get('args') or []):
+            launch = {key: args[key] for key in ISOLATED_KEEPS if args.get(key) is not None}
+
+        # Step 3: THE resolver (plan 3.2)
+        resolution = await self._server.resolve_target(self._account_info, target, 'task.data', launch=launch)
         control = resolution.control
 
-        # Step 3: the stamps
-        ignored = [key for key in SERVER_CONTROLLED if args.get(key) is not None]
+        # Step 4: the stamps
+        kept = ISOLATED_KEEPS if launch is not None else ()
+        ignored = [key for key in SERVER_CONTROLLED if args.get(key) is not None and key not in kept]
         return control, self._stamps(control, converged='started' if resolution.started else 'none', ignored=ignored)
 
     async def _resolve_spec(
         self, request: Dict[str, Any], args: Dict[str, Any]
     ) -> 'tuple[TaskControl, Dict[str, Any]]':
         """
-        A SPEC call: the caller's ``@spec`` control of the spec's identity (plan 3.3, 3.4).
+        A SPEC call: what serves the pipe for the caller, by the request rules (``TaskServer.start_task``).
 
         Runs the ordinary dev execute path (dev team, plans, the address
-        grammar): the caller's control with the same ``project_id`` and
-        resolved config is reused, any other spec gets a control of its own.
+        grammar): the caller's control is used as it is for an identical
+        spec and restarted in place with any other; with nothing serving
+        them, the spec gets a control of its own.
         """
         # Step 1: execute as a dev run; the token slot of the result is the control id
         execute_args = {key: value for key, value in args.items() if key not in ('name', 'data')}

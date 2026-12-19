@@ -1691,6 +1691,28 @@ def _seed_running_task(ts):
         touch=MagicMock(),
         # Started for no app (a control names the app its spec run is for)
         app_id='',
+        # A sent pipeline, not an app's own pipe loaded by reference
+        by_reference=None,
+        # Its parameters map (the pipeline declares none) and its engine's sharing
+        parameters={},
+        isolated=False,
+        # What a launch over it checks its spec on: a control with its identity, the dev launch's
+        identity_copy=lambda: TaskControl(
+            id=LAUNCH_ADDRESS,
+            control_id=LAUNCH_ID,
+            key=LAUNCH_ID,
+            client_id='user-1',
+            developer_id='acme',
+            address=LAUNCH_ADDRESS,
+            userId='user-1',
+            teamId='team-1',
+            caller_id='user-1',
+            run_kind='dev',
+            owner_kind='user',
+            rung='spec',
+            project_id='project-1',
+            source='src',
+        ),
     )
     ts._task_control[LAUNCH_ID] = control
     return control

@@ -78,6 +78,7 @@ async def start_server_task_as_team(
     caller_account: Any = None,
     deployment_epoch: Optional[float] = None,
     listing: Optional[Listing] = None,
+    launch: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Execute ``pipeline`` as a DEPLOYMENT run — no stored credential; return the control's KEY.
 
@@ -113,6 +114,10 @@ async def start_server_task_as_team(
         None for a run with no caller.
       - ``listing`` is the store listing of that version (plan 8.4): what
         the control's store gate re-checks per request; default free.
+      - ``launch`` is an isolated name call's own ``threads`` and ``args``
+        (``--isolated`` among them): they ride the execute arguments, so the
+        run starts on an isolated engine of the caller's with them. None for
+        every other run.
 
     Returns:
         The started control's registry KEY (an in-process handle for the
@@ -195,6 +200,10 @@ async def start_server_task_as_team(
         arguments['pipelineTraceLevel'] = trace_level
     if debug_out:
         arguments['args'] = ['--trace=debugOut']
+    # An isolated name call's own engine settings, as it sent them
+    for name in ('threads', 'args'):
+        if (launch or {}).get(name) is not None:
+            arguments[name] = launch[name]
     exec_response = await conn.request('execute', arguments=arguments)
 
     # The response carries the control id in the token slot (plan section

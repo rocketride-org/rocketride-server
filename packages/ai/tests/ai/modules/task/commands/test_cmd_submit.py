@@ -23,11 +23,11 @@
 """The DAP ``rrext_submit`` command (plan section 3, section 14 Step 3 "submit").
 
 One-of validation; name calls walk the rungs and start a published rung from
-its artifact, ignoring server-controlled arguments into ``ignored``; spec
-calls address the caller's @spec control of the spec's identity (a
-``project_id`` is required; the same configuration reuses, another
-configuration is another control on the same engine, another user gets
-another engine); the token slot carries the control id; inline delivery runs
+its artifact, ignoring server-controlled arguments into ``ignored`` (an
+isolated call keeps its threads and args); spec calls address the caller's
+own control of the pipe (a ``project_id`` is required; the same configuration
+reuses it, another configuration restarts it in place, another user gets a
+control of their own); the token slot carries the control id; inline delivery runs
 open/write/close in process with a server-minted ``correlationId``; the
 server adds no deadline; the probe advertises ``submit``.
 """
@@ -160,6 +160,22 @@ async def test_a_name_call_starts_the_publication_and_ignores_server_controlled_
     # The hold stays: the next call attaches
     again = await _submit(conn, name=ADDRESS, data=b'again')
     assert again['converged'] == 'none' and again['ignored'] == []
+
+
+@pytest.mark.asyncio
+async def test_an_isolated_name_call_keeps_its_threads_and_args_and_ignores_the_rest(
+    catalog, engines, deployments, data_path
+):
+    """``--isolated``: the publication starts on an engine of the caller's with the call's threads and args."""
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    conn = _conn(ts, _caller())
+
+    body = await _submit(conn, name=ADDRESS, threads=4, args=['--isolated'], ttl=5, env={'A': 'b'}, appId='store.x')
+
+    control = ts._task_control[body['token']]
+    assert body['converged'] == 'started' and body['ignored'] == ['env', 'ttl', 'appId']
+    assert control.isolated and control.task._threads == 4 and control.task._launch_args['args'] == ['--isolated']
 
 
 @pytest.mark.asyncio
@@ -666,25 +682,22 @@ async def test_a_second_users_identical_spec_is_a_second_control_on_the_same_eng
 
 
 @pytest.mark.asyncio
-async def test_a_differing_configuration_is_another_control_on_the_same_engine(
+async def test_a_differing_configuration_restarts_the_callers_control_on_the_same_engine(
     catalog, engines, deployments, data_path
 ):
-    """Plan 3.4: nothing is moved between engines and nothing is refused; both controls live on the one engine."""
+    """One control per caller and pipe: another configuration goes on it in place, on the one engine."""
     ts = _server()
     conn = _conn(ts, _caller())
     old = await _submit(conn, pipeline=_pipeline())
     new = await _submit(conn, pipeline=_pipeline(instructions=['new']))
 
-    assert old['token'] != new['token'] and old['engineKey'] == new['engineKey']
-    assert (old['converged'], new['converged']) == ('started', 'started')
-    assert len(ts._engines) == 1 and len(ts._task_control) == 2
-    assert ts._task_control[old['token']].live and ts._task_control[new['token']].live
-    # The most recently touched one answers a name call (plan 3.2)
-    older, newer = ts._task_control[old['token']], ts._task_control[new['token']]
-    newer.last_activity = older.last_activity + 1
+    assert old['token'] == new['token'] and old['engineKey'] == new['engineKey']
+    assert (old['converged'], new['converged']) == ('started', 'none')
+    assert len(ts._engines) == 1 and len(ts._task_control) == 1
+    control = ts._task_control[new['token']]
+    assert control.live and control.pipeline['components'][1]['config']['instructions'] == ['new']
+    # A name call answers with it
     assert (await _submit(conn, name=ADDRESS))['token'] == new['token']
-    older.last_activity = newer.last_activity + 1
-    assert (await _submit(conn, name=ADDRESS))['token'] == old['token']
 
 
 # =============================================================================
