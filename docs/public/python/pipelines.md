@@ -98,12 +98,12 @@ team's deployed run). After an override the run's pipeline id is the `token`
 value, so look it up with `project_id='runB'`; the config's original
 `project_id` finds the run started without an override, if any.
 
-**Check `reused` before trusting the result.** `use_existing` attaches to the
-control already live for that `project_id` whatever its configuration, rather than
-resolving the one you submitted, and the result's `reused` flag is `True` when that
-happened. A reused control keeps the configuration it was created with — the
-pipeline in this call is ignored, edits included — along with whatever state it has
-accumulated. Benchmarks and A/B comparisons are where an unnoticed reuse costs the
+**Check `reused` before trusting the result.** `use_existing` validates and
+resolves the submitted pipeline first, then attaches to the control already live
+for that `(project_id, source)` whatever its configuration — and the result's
+`reused` flag is `True` when that happened. A reused control keeps the
+configuration it was created with (and lists `'pipeline'` in `ignored` when the
+submitted spec differs) along with whatever state it has accumulated. Benchmarks and A/B comparisons are where an unnoticed reuse costs the
 most. Call `restart()` to apply new configuration to a running task: it puts the
 pipeline on the same control, so the control id you hold stays valid. Nothing is
 started by the restart: when the new configuration needs another engine, the
@@ -150,6 +150,27 @@ run answers a source-less address and several need the source named. An API
 key scoped to a source other than the default reaches its run only by the
 full address: the source-less address means the default, which is outside
 the key's scope, and is refused.
+
+## Calls from other systems
+
+External HTTP callers (a CI job, script, n8n, or partner system) authenticate
+the same way as the SDK: with an `rr_` API key in the `Authorization` header,
+never in the URL. Post to `/webhook/<address>` (or `/task/data/<address>`):
+
+```bash
+curl -X POST "https://your-server/webhook/acme.docBrain.parsePDF" \
+  -H "Authorization: Bearer $ROCKETRIDE_APIKEY" \
+  -F "file=@document.pdf"
+```
+
+The path takes the full address grammar, roots included (for example
+`/webhook/=team/<tid>/acme.billing.webhook_1`). A key scoped to one exact
+endpoint (`endpoints=['acme.docBrain.parsePDF']`, not a `.*` pattern) may post
+to the bare `/webhook`. An `endpoints`-scoped key never resolves `@spec` (its
+calls start at `@me`), so use a full account key or the IDE to test against a
+Play'd run. Native provider webhooks that cannot set a custom `Authorization`
+header (such as Stripe or GitHub) need an HTTPS relay that verifies the
+provider's signature and adds the key.
 
 ## Watch progress
 

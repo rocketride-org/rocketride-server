@@ -144,3 +144,20 @@ def test_app_without_a_version_names_what_to_pass_and_claims_no_one_fills_it():
     assert 'a dev preview has no version unless the app names one' in message
     assert 'fills' not in message
     assert client.calls == []
+
+
+def test_use_empty_pipeline_is_forwarded_to_server_matching_typescript():
+    """Empty dict pipeline={} is treated as a supplied pipeline, not omitted."""
+    client = _Client()
+    _run(client.use(pipeline={}))
+    assert client.calls == [('execute', {'args': [], 'pipeline': {}})]
+
+    client_both = _Client()
+    with pytest.raises(ValueError, match='exactly one of pipeline, filepath or app'):
+        _run(client_both.use(pipeline={}, filepath='x.pipe'))
+    assert client_both.calls == []
+
+    client_none = _Client()
+    with pytest.raises(ValueError, match='Pipeline configuration or file path is required'):
+        _run(client_none.use())
+    assert client_none.calls == []

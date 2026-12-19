@@ -67,8 +67,8 @@ from .. import node_store
 from .cmd_monitor import MonitorCommands
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe, with_loaded_pipeline
 from ..engine_key import key_owner
-from ..task_control import RESOLVE_ATTACH
-from ..types import require_session
+from ..task_control import RESOLVE_ATTACH, is_control_id
+from ..types import TaskError, TaskPermissionDenied, require_session
 
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
@@ -409,7 +409,22 @@ class TaskCommands(DAPConn):
             # finds the control by its id and requires task.control on that
             # run (sys.admin bypasses). A dev-team check alone let any
             # task.control holder restart other teams' tasks.
-            control = self.get_control(request, 'task.control')
+            try:
+                control = self.get_control(request, 'task.control')
+            except PermissionError as exc:
+                if (
+                    not isinstance(exc, TaskPermissionDenied)
+                    and 'control id' in str(exc)
+                    and not is_control_id(self.get_token_slot(request))
+                ):
+                    raise TaskError(
+                        TaskError.INVALID_ARGUMENT,
+                        'restart() requires the control id (=control/<32 hex>) in token: '
+                        'read it with get_task_token(project_id, source) / getTaskToken({ projectId, source }) '
+                        'or reuse the token returned by use()',
+                        field='token',
+                    ) from exc
+                raise
 
             # A restart resolves the run's node connections on the team again,
             # so re-check access to the team as on_execute does: get_control

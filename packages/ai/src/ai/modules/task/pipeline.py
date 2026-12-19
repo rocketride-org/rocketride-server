@@ -143,7 +143,7 @@ def node_name_problem(
         elif source:
             is_source = component_id == source
         else:
-            is_source = str(config.get('mode', '')).lower() == 'source'
+            is_source = str(config.get('mode', '')).lower() == 'source' or is_implicit_source_node(provider)
         source_type = config.get('type') if is_source else None
         if isinstance(source_type, str) and source_type.lower() != provider.lower():
             return (
@@ -452,10 +452,49 @@ def without_notes(pipeline: Dict[str, Any]) -> Dict[str, Any]:
     return {**pipeline, 'components': [component for component in components if not is_note(component)]}
 
 
+_SOURCE_CLASS_TYPE = 'source'
+
+
+def _declares_top_level_mode(definition: Dict[str, Any]) -> bool:
+    for prop in definition.get('properties') or []:
+        if isinstance(prop, str) and (prop == 'mode' or prop.endswith('.mode')):
+            return True
+        if isinstance(prop, dict):
+            name = prop.get('name')
+            if name == 'mode':
+                return True
+            base = prop.get('base')
+            if not name and isinstance(base, str) and (base == 'mode' or base.endswith('.mode')):
+                return True
+    return False
+
+
+def is_implicit_source_node(provider: Any) -> bool:
+    """Whether ``provider`` is a ``source`` node whose schema declares no top-level ``mode`` property."""
+    if not isinstance(provider, str) or not provider:
+        return False
+    from rocketlib import IJson, getServiceDefinition
+
+    from . import node_store
+
+    definition = getServiceDefinition(provider)
+    definition = IJson.toDict(definition) if definition is not None else node_store.served(provider)
+    if not isinstance(definition, dict):
+        return False
+    class_types = definition.get('classType')
+    if isinstance(class_types, str):
+        class_types = [class_types]
+    if not (isinstance(class_types, list) and _SOURCE_CLASS_TYPE in class_types):
+        return False
+    return not _declares_top_level_mode(definition)
+
+
 def resolve_implied_source(pipeline: Dict[str, Any]) -> Optional[str]:
     """Find the implied source component from a pipeline's components list.
 
-    Scans components for exactly one with config.mode == 'Source'.
+    Scans components for exactly one with ``config.mode == 'Source'`` or whose
+    provider is a ``source`` node whose schema does not declare a top-level
+    ``mode`` property.
 
     Returns:
         The source component ID, or None if no source component found.
@@ -467,7 +506,7 @@ def resolve_implied_source(pipeline: Dict[str, Any]) -> Optional[str]:
     source_id = None
     for position, component in enumerate(pipeline.get('components', []), start=1):
         config = component_config(component, position)
-        if config.get('mode', '') == 'Source':
+        if config.get('mode', '') == 'Source' or is_implicit_source_node(component.get('provider')):
             if seen_source:
                 raise MultipleSourcesError('Pipeline has multiple source components, please specify one explicitly')
             seen_source = True

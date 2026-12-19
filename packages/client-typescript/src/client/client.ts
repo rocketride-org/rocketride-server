@@ -907,6 +907,12 @@ export class RocketRideClient extends DAPClient {
 	/** The last addMonitor call id (F77). */
 	private _monitorAddId = 0;
 
+	/** Per-key replace epoch bumped by setEvents so a refused replacement never resurrects superseded state. */
+	private _monitorReplaceEpoch = new Map<string, number>();
+
+	/** Global clear epoch bumped by clearAllMonitors so a refused replacement never resurrects cleared state. */
+	private _monitorClearEpoch = 0;
+
 	/**
 	 * The monitor keys whose restore the server refused after a login, each
 	 * waiting to be asked for again (R403): keyString → its retry. One entry
@@ -2163,7 +2169,7 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.pipeline - Flat PipelineConfig object (alternative to filepath)
 	 * @param options.source - Override pipeline source
 	 * @param options.threads - Number of threads for execution (omit to let the server decide)
-	 * @param options.useExisting - Attach to the control already live for this `project_id` whatever its configuration (the result's `reused` flag says it happened)
+	 * @param options.useExisting - Validate and resolve the submitted pipeline, then attach to the control already live for this `(project_id, source)` whatever its configuration (the result's `reused` flag says it happened)
 	 * @param options.args - Command line arguments to pass to pipeline
 	 * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
 	 * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field.
@@ -3336,14 +3342,100 @@ export class RocketRideClient extends DAPClient {
 	 * @deprecated Use {@link addMonitor} / {@link removeMonitor} instead.
 	 */
 	async setEvents(token: string, eventTypes: string[], pipeId?: number): Promise<void> {
-		// Build event subscription args
-		const args: Record<string, unknown> = { types: eventTypes };
-		if (pipeId !== undefined) args.pipeId = pipeId;
+		if (pipeId !== undefined) {
+			try {
+				await this.call('rrext_monitor', { types: eventTypes, pipeId }, { token });
+			} catch (err) {
+				throw new Error(`Event subscription failed: ${err instanceof Error ? err.message : err}`);
+			}
+			return;
+		}
 
+		const key: MonitorKey = { token };
+		const keyStr = this._monitorKeyToString(key);
+		const types = Array.from(new Set(eventTypes.map((t) => (typeof t === 'string' ? t.toLowerCase() : t))));
+
+		// Snapshot prior refs/owners before replacing so a server refusal can
+		// restore them without clobbering concurrent addMonitor / clearAllMonitors.
+		const prevRefCounts = this._monitorKeys.get(keyStr) ? new Map(this._monitorKeys.get(keyStr)!) : undefined;
+		const prevOwnersMap = this._monitorAdds.get(keyStr);
+		const prevOwners = prevOwnersMap
+			? new Map(Array.from(prevOwnersMap.entries(), ([t, held]) => [t, [...held]]))
+			: undefined;
+		const prevLanded = new Set<number>();
+		if (prevOwners) {
+			for (const held of prevOwners.values()) {
+				for (const ownerId of held) {
+					if (this._monitorAddsLanded.has(ownerId)) prevLanded.add(ownerId);
+				}
+			}
+		}
+		if (!this._monitorReplaceEpoch) this._monitorReplaceEpoch = new Map();
+		const replaceEpoch = (this._monitorReplaceEpoch.get(keyStr) ?? 0) + 1;
+		this._monitorReplaceEpoch.set(keyStr, replaceEpoch);
+		const clearEpoch = this._monitorClearEpoch ?? 0;
+
+		// Replace this key's monitor state synchronously before awaiting so
+		// concurrent addMonitor / removeMonitor / clearAllMonitors see it.
+		this._dropMonitorAdds(keyStr);
+		let id: number | undefined;
+		if (types.length > 0) {
+			id = ++this._monitorAddId;
+			this._monitorKeys.set(keyStr, new Map(types.map((t) => [t, 1])));
+			this._monitorAdds.set(keyStr, new Map(types.map((t) => [t, [id!]])));
+		} else {
+			this._monitorKeys.delete(keyStr);
+		}
+
+		const session = this._monitorSession;
+		const inFlight = (this._monitorInFlight.get(keyStr) ?? 0) + 1;
+		this._monitorInFlight.set(keyStr, inFlight);
+		if (inFlight > 1) this._monitorOverlapped.add(keyStr);
 		try {
-			await this.call('rrext_monitor', args, { token });
+			await this.call('rrext_monitor', { types }, { token });
+			if (id !== undefined) this._markMonitorAddLanded(keyStr, id);
+			if (session === this._monitorSession) {
+				if (types.length > 0) this._monitorAcked.set(keyStr, types);
+				else this._monitorAcked.delete(keyStr);
+				this._cancelMonitorRetry(keyStr);
+			}
 		} catch (err) {
+			if (id !== undefined) this._takeBackMonitorAdd(keyStr, types, id);
+			if (
+				prevRefCounts &&
+				prevRefCounts.size > 0 &&
+				this._monitorReplaceEpoch.get(keyStr) === replaceEpoch &&
+				(this._monitorClearEpoch ?? 0) === clearEpoch
+			) {
+				let refCounts = this._monitorKeys.get(keyStr);
+				if (!refCounts) {
+					refCounts = new Map();
+					this._monitorKeys.set(keyStr, refCounts);
+				}
+				for (const [t, count] of prevRefCounts) {
+					refCounts.set(t, (refCounts.get(t) ?? 0) + count);
+				}
+				if (prevOwners && prevOwners.size > 0) {
+					let owners = this._monitorAdds.get(keyStr);
+					if (!owners) {
+						owners = new Map();
+						this._monitorAdds.set(keyStr, owners);
+					}
+					for (const [t, held] of prevOwners) {
+						const cur = owners.get(t);
+						owners.set(t, cur ? [...held, ...cur] : [...held]);
+					}
+					for (const ownerId of prevLanded) this._monitorAddsLanded.add(ownerId);
+				}
+			}
 			throw new Error(`Event subscription failed: ${err instanceof Error ? err.message : err}`);
+		} finally {
+			if (session === this._monitorSession) {
+				const left = (this._monitorInFlight.get(keyStr) ?? 0) - 1;
+				if (left > 0) this._monitorInFlight.set(keyStr, left);
+				else this._monitorInFlight.delete(keyStr);
+			}
+			this._monitorDrained(keyStr, key, session);
 		}
 	}
 
@@ -3373,7 +3465,8 @@ export class RocketRideClient extends DAPClient {
 			owners = new Map();
 			this._monitorAdds.set(keyStr, owners);
 		}
-		for (const t of types) {
+		const normalized = types.map((t) => (typeof t === 'string' ? t.toLowerCase() : t));
+		for (const t of normalized) {
 			refCounts.set(t, (refCounts.get(t) ?? 0) + 1);
 			const held = owners.get(t);
 			if (held) held.push(id);
@@ -3393,7 +3486,7 @@ export class RocketRideClient extends DAPClient {
 		} catch (error) {
 			// Refused: the registry gives back only this call's references, and once the key's requests drain the
 			// server is brought to the registry's set if it holds another (a request that carried these types may land)
-			this._takeBackMonitorAdd(keyStr, types, id);
+			this._takeBackMonitorAdd(keyStr, normalized, id);
 			this._monitorDrained(keyStr, key, session);
 			throw error;
 		}
@@ -3425,7 +3518,8 @@ export class RocketRideClient extends DAPClient {
 
 		// Decrement reference counts; each gives up the oldest reference whose add landed, or the oldest when none has (F77, N2)
 		const owners = this._monitorAdds.get(keyStr);
-		for (const t of types) {
+		for (const raw of types) {
+			const t = typeof raw === 'string' ? raw.toLowerCase() : raw;
 			const current = refCounts.get(t) ?? 0;
 			if (current <= 1) {
 				refCounts.delete(t);
@@ -3498,7 +3592,8 @@ export class RocketRideClient extends DAPClient {
 		const owners = this._monitorAdds.get(keyStr);
 		if (!refCounts || !owners) return false;
 		let tookBack = false;
-		for (const t of types) {
+		for (const raw of types) {
+			const t = typeof raw === 'string' ? raw.toLowerCase() : raw;
 			const held = owners.get(t);
 			const at = held ? held.indexOf(id) : -1;
 			if (!held || at < 0) continue;
@@ -3535,6 +3630,7 @@ export class RocketRideClient extends DAPClient {
 		// skips it, and that request's answer drains the key. A key re-added and removed again before the loop
 		// reaches it is gone, and gets []
 		const keys = Array.from(this._monitorKeys.keys());
+		this._monitorClearEpoch = (this._monitorClearEpoch ?? 0) + 1;
 		this._monitorKeys.clear();
 		this._monitorAdds.clear();
 		this._monitorAddsLanded.clear();

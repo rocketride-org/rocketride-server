@@ -52,6 +52,7 @@ Usage:
 import asyncio
 import json
 import sys
+import warnings
 from typing import Callable, Dict, Any, Optional, List
 from ..core import DAPClient
 from ..types import EventCallback, ConnectCallback, ConnectErrorCallback, DisconnectCallback
@@ -83,6 +84,15 @@ _MONITOR_RESTORE_FINAL_CODES = frozenset({'TASK_PERMISSION_DENIED', 'TASK_NOT_RE
 # refusal is asked for again within the attempt limit, then reported as one
 # that ran out. TASK_PERMISSION_DENIED is final only for a control-id key.
 _MONITOR_CONTROL_KEY_PREFIX = 't:=control/'
+
+_MONITOR_TOKEN_KEYS = frozenset({'token'})
+_MONITOR_PROJECT_KEYS = frozenset({'project_id', 'source', 'pipe_id', 'team_id', 'run_kind', 'version'})
+_MONITOR_KEY_HINTS = {
+    'pipeId': 'pipe_id',
+    'projectId': 'project_id',
+    'teamId': 'team_id',
+    'runKind': 'run_kind',
+}
 
 
 class _MonitorRetry:
@@ -178,6 +188,10 @@ class EventMixin(DAPClient):
         self._monitor_resyncs: set = set()
         # The last add_monitor call id (F77)
         self._monitor_add_id = 0
+        # Per-key replace epoch + global clear epoch so a refused set_events
+        # restores prior refs without resurrecting superseded/cleared state
+        self._monitor_replace_epoch: Dict[str, int] = {}
+        self._monitor_clear_epoch = 0
         # The keys whose restore the server refused after a connect, each
         # waiting to be asked for again: key_string → its retry. One
         # entry per key, so a key never has two retries; a retry whose entry
@@ -596,12 +610,86 @@ class EventMixin(DAPClient):
                 'apaevt_status_error'
             ])
         """
-        # Build event subscription args
-        args: Dict[str, Any] = {'types': event_types}
         if pipe_id is not None:
-            args['pipeId'] = pipe_id
+            await self.call('rrext_monitor', token=token, types=event_types, pipeId=pipe_id)
+            return
 
-        await self.call('rrext_monitor', token=token, **args)
+        warnings.warn(
+            'set_events() is deprecated; use add_monitor() / remove_monitor() instead',
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        key: Dict[str, Any] = {'token': token}
+        key_str = self._monitor_key_to_string(key)
+        types = list(dict.fromkeys(t.lower() if isinstance(t, str) else t for t in event_types))
+
+        # Snapshot prior refs/owners before replacing so a server refusal can
+        # restore them without clobbering concurrent add_monitor / clear_all_monitors.
+        existing_refs = self._monitor_keys.get(key_str)
+        prev_ref_counts = dict(existing_refs) if existing_refs else None
+        existing_owners = self._monitor_adds.get(key_str)
+        prev_owners = {t: list(held) for t, held in existing_owners.items()} if existing_owners else None
+        prev_landed = (
+            {owner_id for held in prev_owners.values() for owner_id in held if owner_id in self._monitor_adds_landed}
+            if prev_owners
+            else set()
+        )
+        replace_epochs = getattr(self, '_monitor_replace_epoch', None)
+        if replace_epochs is None:
+            replace_epochs = {}
+            self._monitor_replace_epoch = replace_epochs
+        replace_epoch = replace_epochs.get(key_str, 0) + 1
+        replace_epochs[key_str] = replace_epoch
+        clear_epoch = getattr(self, '_monitor_clear_epoch', 0)
+
+        # Replace this key's monitor state synchronously before awaiting so
+        # concurrent add_monitor / remove_monitor / clear_all_monitors see it.
+        self._drop_monitor_adds(key_str)
+        call: Optional[int] = None
+        if types:
+            self._monitor_add_id += 1
+            call = self._monitor_add_id
+            self._monitor_keys[key_str] = {t: 1 for t in types}
+            self._monitor_adds[key_str] = {t: [call] for t in types}
+        else:
+            self._monitor_keys.pop(key_str, None)
+
+        session = self._monitor_session
+        self._monitor_in_flight[key_str] = self._monitor_in_flight.get(key_str, 0) + 1
+        if self._monitor_in_flight[key_str] > 1:
+            self._monitor_overlapped.add(key_str)
+        try:
+            await self.call('rrext_monitor', token=token, types=types)
+        except Exception:
+            if call is not None:
+                self._take_back_monitor_add(key_str, types, call)
+            if (
+                prev_ref_counts
+                and replace_epochs.get(key_str) == replace_epoch
+                and getattr(self, '_monitor_clear_epoch', 0) == clear_epoch
+            ):
+                ref_counts = self._monitor_keys.setdefault(key_str, {})
+                for t, count in prev_ref_counts.items():
+                    ref_counts[t] = ref_counts.get(t, 0) + count
+                if prev_owners:
+                    owners = self._monitor_adds.setdefault(key_str, {})
+                    for t, held in prev_owners.items():
+                        cur = owners.get(t)
+                        owners[t] = [*held, *cur] if cur else list(held)
+                    self._monitor_adds_landed.update(prev_landed)
+            raise
+        else:
+            if call is not None:
+                self._mark_monitor_add_landed(key_str, call)
+            if session == self._monitor_session:
+                if types:
+                    self._monitor_acked[key_str] = list(types)
+                else:
+                    self._monitor_acked.pop(key_str, None)
+                self._cancel_monitor_retry(key_str)
+        finally:
+            self._monitor_answered(key_str, session)
+            self._monitor_drained(key_str, key, session)
 
     # =========================================================================
     # MONITOR SUBSCRIPTION MANAGEMENT
@@ -637,7 +725,8 @@ class EventMixin(DAPClient):
         self._monitor_add_id += 1
         call = self._monitor_add_id
         owners = self._monitor_adds.setdefault(key_str, {})
-        for t in types:
+        normalized = [t.lower() if isinstance(t, str) else t for t in types]
+        for t in normalized:
             ref_counts[t] = ref_counts.get(t, 0) + 1
             owners.setdefault(t, []).append(call)
 
@@ -658,7 +747,7 @@ class EventMixin(DAPClient):
             # once the key's requests drain the server is brought to the
             # registry's set if it holds another (a request that carried these
             # types may land)
-            self._take_back_monitor_add(key_str, types, call)
+            self._take_back_monitor_add(key_str, normalized, call)
             self._monitor_drained(key_str, key, session)
             raise
 
@@ -704,7 +793,8 @@ class EventMixin(DAPClient):
         # Decrement reference counts; each gives up the oldest reference whose
         # add landed, or the oldest when none has (F77, N2)
         owners = self._monitor_adds.get(key_str, {})
-        for t in types:
+        for raw_t in types:
+            t = raw_t.lower() if isinstance(raw_t, str) else raw_t
             current = ref_counts.get(t, 0)
             if current <= 1:
                 ref_counts.pop(t, None)
@@ -757,7 +847,8 @@ class EventMixin(DAPClient):
         if ref_counts is None or owners is None:
             return False
         took_back = False
-        for t in types:
+        for raw_t in types:
+            t = raw_t.lower() if isinstance(raw_t, str) else raw_t
             held = owners.get(t)
             if not held or call not in held:
                 continue
@@ -792,6 +883,7 @@ class EventMixin(DAPClient):
         """
         self._cancel_monitor_retries()
         keys = list(self._monitor_keys.keys())
+        self._monitor_clear_epoch = getattr(self, '_monitor_clear_epoch', 0) + 1
         self._monitor_keys.clear()
         self._monitor_adds.clear()
         self._monitor_adds_landed.clear()
@@ -1288,7 +1380,16 @@ class EventMixin(DAPClient):
         private registry state; it never travels on the wire.
         """
         if 'token' in key:
+            unknown = [k for k in key if k not in _MONITOR_TOKEN_KEYS]
+            if unknown:
+                raise ValueError(f'Unknown monitor key {unknown[0]!r} on token subscription')
             return f't:{key["token"]}'
+        unknown = [k for k in key if k not in _MONITOR_PROJECT_KEYS]
+        if unknown:
+            first = unknown[0]
+            expected = _MONITOR_KEY_HINTS.get(first)
+            hint = f': use {expected!r}' if expected else ''
+            raise ValueError(f'Unknown monitor key {first!r}{hint}')
         # Canonicalize run_kind to its WIRE semantics before it enters the
         # registry string, so keys that produce an identical server
         # subscription collapse to one entry (otherwise they ref-count

@@ -320,7 +320,7 @@ A spec call addresses your own `@spec` rung: the server reuses your live control
 - `token?: string` — overrides the pipeline-id segment of the task address (the `project_id` of the spec): the run is addressed `developerId.<token>.source`. One segment of letters, digits, `_` and `-`. Pass a distinct value per instance to run the same pipeline more than once at a time, and terminate what you start. Not a credential, and not what the result's `token` carries: the developer id and the owner still come from your account
 - `source?: string` — override the pipeline's source component
 - `threads?: number` — number of execution threads. **No client default** — when omitted, the server decides
-- `useExisting?: boolean` — attach to the control already live for this `project_id` whatever its configuration (the result's `reused` flag says it happened)
+- `useExisting?: boolean` — validate and resolve the submitted pipeline, then attach to the control already live for this `(project_id, source)` whatever its configuration (the result's `reused` flag says it happened)
 - `args?: string[]` — extra command-line flags appended to the run's engine process (see the note below); not a data channel
 - `ttl?: number` — idle time-to-live in seconds (server default when omitted; `0` = no timeout)
 - `pipelineTraceLevel?: 'none' | 'metadata' | 'summary' | 'full'`: when set to anything other than `'none'`, the run emits flow events (`apaevt_flow`) and records per-object traces, from lane writes to invoke calls; read them with a `'flow'` monitor subscription or the run-log trace calls (the `use()` result has no `_trace` field).
@@ -1571,7 +1571,7 @@ try {
 
 ## Requirements
 
-Node.js 18+ recommended (the package declares no hard `engines` floor; `await using` / `Symbol.asyncDispose` require Node 20+ and TypeScript 5.2+), a WebSocket connection to a RocketRide DAP server, and a valid API key.
+Node.js 20+ (`engines.node: ">=20.0.0"`; `await using` / `Symbol.asyncDispose` require TypeScript 5.2+), a WebSocket connection to a RocketRide DAP server, and a valid API key.
 
 ## License
 

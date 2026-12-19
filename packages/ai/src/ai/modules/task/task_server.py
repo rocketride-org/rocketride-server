@@ -187,20 +187,23 @@ from .task_engine import (
     component_facts,
     provider_source_kind,
     hosted_pipeline_args_refusal,
+    engine_env_warnings,
     hosted_refusal,
     pipeline_args_macro_refusal,
 )
 from .launcher import Launcher, create_launcher
 from .types import LAUNCH_TYPE, EngineState, TaskError, TaskPermissionDenied
 from .task_credentials import resolve_credentials
-from .pipeline import MultipleSourcesError, resolve_implied_source
+from .pipeline import MultipleSourcesError, is_implicit_source_node, resolve_implied_source
 from .commands.cmd_monitor import owner_key
 from .address import (
+    RETIRED_TASK_TOKEN_MESSAGE,
     Address,
     Target,
     build_address,
     check_endpoint_scope,
     format_target,
+    is_retired_task_token,
     parse_target,
     validate_component_ids,
     validate_identity,
@@ -1806,6 +1809,8 @@ class TaskServer(DAPBase):
         # Step 1: the account and the id's shape
         if account_info is None:
             raise PermissionError('Not authenticated')
+        if is_retired_task_token(control_id):
+            raise TaskError(TaskError.INVALID_ARGUMENT, RETIRED_TASK_TOKEN_MESSAGE, field='token')
         if not is_control_id(control_id):
             raise PermissionError(
                 'The token slot carries a control id: =control/ and 32 hex characters, as use() and submit() return it'
@@ -2750,10 +2755,19 @@ class TaskServer(DAPBase):
             if expect_pin is not None and slot == (expect_pin.rung, expect_pin.deployment.team):
                 pin = expect_pin
             reads.defaults[slot] = (
-                await self._published_default(pin, parsed, attach=unattended) if pin is not None else None
+                await self._published_default(pin, parsed, account_info=account_info, attach=unattended)
+                if pin is not None
+                else None
             )
 
-    async def _published_default(self, pin: Pin, parsed: Address, *, attach: bool = False) -> Optional[str]:
+    async def _published_default(
+        self,
+        pin: Pin,
+        parsed: Address,
+        *,
+        account_info: Optional[AccountInfo] = None,
+        attach: bool = False,
+    ) -> Optional[str]:
         """
         The default source of the version ``pin`` publishes: what a bare name means on its rung.
 
@@ -2778,6 +2792,7 @@ class TaskServer(DAPBase):
         """
         # Deferred: the account singleton loads after this module
         from ai.account import account
+        from ai.account.node_deploy import PLATFORM_NAMESPACE
 
         # Step 1: a version whose default was read before answers from memory; using it keeps it from
         # being the next to leave
@@ -2794,6 +2809,21 @@ class TaskServer(DAPBase):
         # artifact is read on the next call
         try:
             pipeline = await account.deployments_artifact(deployment.org_id, deployment.project_id, pin.version)
+            # Step 3: the default, by the one source decision a publication answers by
+            if not parsed.source and not pipeline.get('source'):
+                artifact_nodes = await node_store.resolve(account_info, pipeline, strict=False)
+                with node_store.using(artifact_nodes):
+                    source, _present = self._artifact_source(pipeline, parsed)
+                # Caller-scoped non-platform nodes may vary by caller; only cache platform-only/explicit defaults.
+                components = [c for c in pipeline.get('components') or [] if isinstance(c, dict)]
+                cacheable = all(
+                    isinstance(c.get('provider'), str) and c['provider'].partition('.')[0] == PLATFORM_NAMESPACE
+                    for c in components
+                    if c.get('provider')
+                )
+            else:
+                source, _present = self._artifact_source(pipeline, parsed)
+                cacheable = True
         except StorageError as e:
             if not attach:
                 raise
@@ -2803,13 +2833,11 @@ class TaskServer(DAPBase):
             )
             return None
 
-        # Step 3: the default, by the one source decision a publication answers by
-        source, _present = self._artifact_source(pipeline, parsed)
-
         # Step 4: remember it, the least recently used version leaving once the bound is passed
-        _default_sources[key] = source
-        while len(_default_sources) > DEFAULT_SOURCE_CACHE_SIZE:
-            _default_sources.popitem(last=False)
+        if cacheable:
+            _default_sources[key] = source
+            while len(_default_sources) > DEFAULT_SOURCE_CACHE_SIZE:
+                _default_sources.popitem(last=False)
         return source
 
     def _walk_rungs(
@@ -3291,15 +3319,25 @@ class TaskServer(DAPBase):
                 f'({", ".join(map(str, pipeline["roots"]))}): @public does not run a pipeline that reaches team or org files'
             )
         components = [c for c in pipeline.get('components') or [] if isinstance(c, dict)]
-        source, present = self._artifact_source(pipeline, parsed)
-        if source is None:
-            pipe_address = build_address(parsed.developer_id, parsed.pipe_id)
-            raise TaskError(
-                TaskError.SOURCE_REQUIRED,
-                f'{pipe_address!r} has several sources and no default; name one',
-                address=pipe_address,
-                sources=sorted(str(c.get('id')) for c in components if (c.get('config') or {}).get('mode') == 'Source'),
-            )
+        artifact_nodes = (
+            await node_store.resolve(account_info, pipeline, strict=False)
+            if not parsed.source and not pipeline.get('source')
+            else {}
+        )
+        with node_store.using(artifact_nodes):
+            source, present = self._artifact_source(pipeline, parsed)
+            if source is None:
+                pipe_address = build_address(parsed.developer_id, parsed.pipe_id)
+                raise TaskError(
+                    TaskError.SOURCE_REQUIRED,
+                    f'{pipe_address!r} has several sources and no default; name one',
+                    address=pipe_address,
+                    sources=sorted(
+                        str(c.get('id'))
+                        for c in components
+                        if (c.get('config') or {}).get('mode') == 'Source' or is_implicit_source_node(c.get('provider'))
+                    ),
+                )
         if not present:
             return None, False
         address = build_address(parsed.developer_id, parsed.pipe_id, source)
@@ -5955,6 +5993,13 @@ class TaskServer(DAPBase):
         # and the registry key are still derived by the server.
         token_override = args.get('token')
         if token_override is not None:
+            if isinstance(token_override, str) and token_override.startswith(('tk_', 'pk_', 'rr_')):
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    'token overrides the pipeline-id segment of the public run address, not a credential: '
+                    'do not pass a tk_/pk_ task token or rr_ API key here',
+                    field='token',
+                )
             validate_segment(token_override, 'token')
 
         # Identity boundary: the ids that enter the registry key, the monitor
@@ -6046,7 +6091,9 @@ class TaskServer(DAPBase):
 
         # If the pipeline doesn't have a source, find the implied source
         if not control.source:
-            control.source = resolve_implied_source(control.pipeline)
+            source_nodes = await node_store.resolve(owner_account, control.pipeline, strict=False)
+            with node_store.using(source_nodes):
+                control.source = resolve_implied_source(control.pipeline)
             if control.source is None:
                 raise ValueError(
                     'Pipeline has no source. Select a source component or add a node configured as a source.'
@@ -6517,7 +6564,18 @@ class TaskServer(DAPBase):
         control.config = [dict(entry) for entry in content.stored_by_index]
         control.config_hash = config_hash(content)
 
-        # Step 4a: each node whose service declares a credential: the keyring
+        # Step 4a: the pre-launch refusals hold for EVERY control before it holds
+        # an engine, a warm one included (an engine's own start checked its first
+        # control only): on every engine, a node whose engine environment still
+        # sets a variable it once read (R427); on a hosted one, the hosted policy
+        # (nosaas nodes, the stdio MCP transport). Checked before credential
+        # resolution so a missing connection never masks a retired-env or policy
+        # refusal.
+        refusal = hosted_refusal(control.pipeline)
+        if refusal:
+            raise ValueError(refusal)
+
+        # Step 4b: each node whose service declares a credential: the keyring
         # row a level chose for its caller, and the value its config carries under
         # ``credential``. Before the global key, which
         # hashes that value: it names this control, so a pipeline with a
@@ -6532,14 +6590,8 @@ class TaskServer(DAPBase):
         # one IGlobal per node, a spelled-out default included
         control.refresh_global_key()
 
-        # Step 6: the pre-launch refusals hold for EVERY control before it holds
-        # an engine, a warm one included (an engine's own start checked its first
-        # control only): on every engine, a node whose engine environment still
-        # sets a variable it once read (R427); on a hosted one, the hosted policy
-        # (nosaas nodes, the stdio MCP transport)
-        refusal = hosted_refusal(control.pipeline)
-        if refusal:
-            raise ValueError(refusal)
+        for env_warn in engine_env_warnings(control.pipeline):
+            warning(env_warn['message'])
 
         # Step 6a: the pipeline's own arguments by the policy its launch applies (TaskEngine.start_task asks
         # again): on a hosted engine the whole of it (hosted_pipeline_args_refusal), on every other the
@@ -7283,6 +7335,8 @@ class TaskServer(DAPBase):
         refusal = hosted_refusal(control.pipeline)
         if refusal:
             raise ValueError(refusal)
+        for env_warn in engine_env_warnings(control.pipeline):
+            warning(env_warn['message'])
 
         # Step 2: the engine to start or join: the one a restart moved the
         # spec to, else the stopped engine's own key and shape (key, sharing,

@@ -78,47 +78,85 @@ class IInstance(IInstanceBase):
         # request; anything else is ended now: a stdio server's process is
         # terminated, an SSE stream closed, an unkept remote session deleted
         if self.IGlobal.keeps_sessions:
-            self._keep(getattr(client, 'session_id', None))
+            self._keep(getattr(client, 'session_id', None), getattr(client, 'protocol_version', None))
             return
         try:
             client.stop()
         except Exception as e:
             warning(f'mcp_client: could not end the MCP session: {sanitize_provider_message(str(e))}')
 
-    def _keep(self, session_id: Optional[str]) -> Optional[str]:
-        """Restart the keep time of ``session_id`` while the caller's state still names it; return the id it names.
+    def _keep(
+        self, session_id: Optional[str], protocol_version: Optional[str] = None
+    ) -> tuple[Optional[str], Optional[str]]:
+        """Restart the keep time of ``session_id`` while the caller's state still names it; return ``(id, version)``.
 
         The saved id expires its keep time after its last write, and the
         writes happen when a request starts or rejoins the session: without
         this one, a long request would shorten the keep time by its own
         length. The check and the write are one read-modify-write under the
         key's lock, so a session another request of the caller saved since
-        is never replaced, and its id is returned instead, for a request
-        about to rejoin ``session_id`` to rejoin that one; an id that expired
-        meanwhile is saved again, the session being the caller's still. A
-        failure only shortens the keep time, so it is logged and
-        ``session_id`` returned.
+        is never replaced, and its id and bound protocol version are returned
+        instead, for a request about to rejoin ``session_id`` to rejoin that
+        one; an id that expired meanwhile is saved again, the session being
+        the caller's still. A failure only shortens the keep time, so it is
+        logged and ``(session_id, protocol_version)`` returned.
         """
         # Step 1: no session id (a server that keeps none) has nothing to keep
         if not session_id:
-            return session_id
+            return session_id, None
 
         # Step 2: the conditional rewrite with the full keep time; an id another request saved since is left as it
-        # is and returned, so the caller's requests all use the session the state names
+        # is and returned with its bound protocol version, so the caller's requests all use that session
         key = self._state_key()
+        ttl = self.IGlobal.session_keep_minutes * 60
         try:
             with self.state.lock(key):
                 saved = self.state.get(key)
                 if saved and saved != session_id:
-                    return saved
-                self.state.put(key, session_id, ttl=self.IGlobal.session_keep_minutes * 60)
+                    return saved, self._saved_protocol_version(saved)
+                pv = protocol_version or self._saved_protocol_version(session_id)
+                self.state.put(key, session_id, ttl=ttl)
+                self._save_protocol_version(session_id, pv, ttl)
+                return session_id, pv
         except Exception as e:
             warning(f'mcp_client: could not keep the MCP session for the caller: {sanitize_provider_message(str(e))}')
-        return session_id
+        return session_id, protocol_version
 
     def _state_key(self) -> str:
         """The caller's node-state key that holds the id of this configuration's remote session."""
         return f'mcp_client.session.{self.IGlobal.session_area}'
+
+    def _protocol_key(self) -> str:
+        """The caller's node-state key that binds the negotiated protocol version to the kept session."""
+        return f'{self._state_key()}.protocol'
+
+    def _saved_protocol_version(self, session_id: str) -> Optional[str]:
+        """Return the protocol version bound to ``session_id`` in caller state, or None when absent/mismatched."""
+        try:
+            saved = self.state.get(self._protocol_key())
+        except Exception:
+            return None
+        if isinstance(saved, dict) and saved.get('session_id') == session_id:
+            pv = saved.get('protocol_version')
+            if isinstance(pv, str) and pv.strip():
+                return pv.strip()
+        return None
+
+    def _save_protocol_version(self, session_id: str, protocol_version: Optional[str], ttl: int) -> None:
+        """Best-effort bind ``protocol_version`` to ``session_id`` in caller state alongside the session id."""
+        if not protocol_version:
+            return
+        try:
+            self.state.put(
+                self._protocol_key(),
+                {'session_id': session_id, 'protocol_version': protocol_version},
+                ttl=ttl,
+            )
+        except Exception as e:
+            warning(
+                'mcp_client: could not keep the MCP session protocol version for the caller: '
+                f'{sanitize_provider_message(str(e))}'
+            )
 
     def _session(self) -> Any:  # noqa: ANN401
         """This request's started client: the caller's kept remote session rejoined, or a new session."""
@@ -133,18 +171,22 @@ class IInstance(IInstanceBase):
             # since this read is the one rejoined; the server answers 404 if it ended
             seen = self.state.get(self._state_key()) if glb.keeps_sessions else None
             if seen:
-                self._client = self._rejoin(self._keep(seen))
+                kept_id, kept_pv = self._keep(seen)
+                self._client = self._rejoin(kept_id, kept_pv)
                 return self._client
 
             # Step 3: otherwise a new session, claimed for the caller when it is kept
             self._client = self._start(seen)
             return self._client
 
-    def _rejoin(self, session_id: str) -> Any:  # noqa: ANN401
+    def _rejoin(self, session_id: str, protocol_version: Optional[str] = None) -> Any:  # noqa: ANN401
         """A client of the caller's kept remote session ``session_id``, attached to it without initializing."""
         # Step 1: every request of the client names the session; the server answers 404 if it ended
         client = self.IGlobal.new_client()
-        client.attach(session_id)
+        if protocol_version:
+            client.attach(session_id, protocol_version=protocol_version)
+        else:
+            client.attach(session_id)
         return client
 
     def _start(self, seen: Optional[str]) -> Any:  # noqa: ANN401
@@ -173,10 +215,11 @@ class IInstance(IInstanceBase):
         session_id = getattr(client, 'session_id', None) if glb.keeps_sessions else None
         if not session_id:
             return client
+        protocol_version = getattr(client, 'protocol_version', None)
 
         # Step 3: claim it for the caller; a claim that fails ends the session, unless its id was saved after all
         try:
-            winner = self._claim(session_id, seen)
+            winner = self._claim(session_id, seen, protocol_version)
         except Exception:
             self._stop_unclaimed(client, session_id)
             raise
@@ -185,25 +228,30 @@ class IInstance(IInstanceBase):
 
         # Step 4: another request of the caller saved its session first: this request rejoins that one and ends
         # its own, which no state names
+        winner_id, winner_pv = winner
         self._stop(client, 'a session started alongside the one another request of the caller saved')
-        return self._rejoin(winner)
+        return self._rejoin(winner_id, winner_pv)
 
-    def _claim(self, session_id: str, seen: Optional[str]) -> Optional[str]:
-        """Save ``session_id`` as the caller's session; return the id another request saved first instead, if any.
+    def _claim(
+        self, session_id: str, seen: Optional[str], protocol_version: Optional[str] = None
+    ) -> Optional[tuple[str, Optional[str]]]:
+        """Save ``session_id`` as the caller's session; return ``(id, version)`` another request saved first, if any.
 
         The read and the write are one read-modify-write under the key's
         lock, the one ``_keep`` takes, so of two first requests the second
-        reads the first one's id and rejoins it.
+        reads the first one's id and bound protocol version and rejoins it.
         """
         # Step 1: an id saved since this request looked, and not by it, is a concurrent request's: it wins
         key = self._state_key()
+        ttl = self.IGlobal.session_keep_minutes * 60
         with self.state.lock(key):
             saved = self.state.get(key)
             if saved and saved not in (seen, session_id):
-                return saved
+                return saved, self._saved_protocol_version(saved)
 
             # Step 2: none: this request's session becomes the caller's, for the keep time
-            self.state.put(key, session_id, ttl=self.IGlobal.session_keep_minutes * 60)
+            self.state.put(key, session_id, ttl=ttl)
+            self._save_protocol_version(session_id, protocol_version, ttl)
         return None
 
     def _stop_unclaimed(self, client: Any, session_id: str) -> None:  # noqa: ANN401

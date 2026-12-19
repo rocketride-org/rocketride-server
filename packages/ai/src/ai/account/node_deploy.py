@@ -176,6 +176,11 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
     if any(part.lower().startswith('services.') for name in names for part in name.split('/')[1:-1]):
         raise NodePackageInvalid('The package holds a folder named services.*, which the engine reads definitions from')
     roots = {entry.filename.split('/')[0] for entry in entries}
+    if '__MACOSX' in roots:
+        raise NodePackageInvalid(
+            'The package holds macOS Finder metadata (__MACOSX/); re-zip without it '
+            '(e.g. "zip -r <node>.rrnode <folder> -x \'__MACOSX/*\'" or "ditto -c -k --norsrc --keepParent")'
+        )
     if len(roots) != 1:
         raise NodePackageInvalid('The package must hold one folder, the node')
     module = roots.pop()
@@ -230,8 +235,11 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
         if re.fullmatch(r'(requirement[^/]*|overrides)\.txt', base, re.IGNORECASE):
             if folder:
                 raise NodePackageInvalid(f'{name}: requirements go at the top of the node, where the run solves them')
-            for line in _text(archive, entry, name).splitlines():
-                if _UNSAFE_REQUIREMENT.search(line.split('#', 1)[0]):
+            text = _text(archive, entry, name)
+            if text.startswith('\ufeff'):
+                text = text[1:]
+            for line in text.splitlines():
+                if '\ufeff' in line or _UNSAFE_REQUIREMENT.search(line.split('#', 1)[0]):
                     raise NodePackageInvalid(f'{name}: {line.strip()!r} is not a package name')
         # A module the engine imports by name that does not compile fails every run: compiled here, never run
         elif name in _ENGINE_IMPORTED_MODULES:
@@ -311,8 +319,11 @@ def _text(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, name: str) -> str:
 
 def _object(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, name: str) -> Dict[str, Any]:
     """A JSON object file of the package; comments are allowed, as in services.json."""
+    text = _text(archive, entry, name)
+    if text.startswith('\ufeff'):
+        raise NodePackageInvalid(f'{name} starts with a UTF-8 BOM; save it as UTF-8 without BOM')
     try:
-        value = json5.loads(_text(archive, entry, name))
+        value = json5.loads(text)
     except ValueError as e:
         raise NodePackageInvalid(f'{name} is not valid JSON ({e})') from None
     if not isinstance(value, dict):

@@ -100,12 +100,12 @@ override the run's pipeline id is the `token` value, so look it up with
 `projectId: 'runB'`; the config's original `project_id` finds the run started
 without an override, if any.
 
-**Check `reused` before trusting the result.** `useExisting` attaches to the
-control already live for that `project_id` whatever its configuration, rather than
-resolving the one you submitted, and the result's `reused` flag is `true` when that
-happened. A reused control keeps the configuration it was created with — the
-pipeline in this call is ignored, edits included — along with whatever state it has
-accumulated. Benchmarks and A/B comparisons are where an unnoticed reuse costs the
+**Check `reused` before trusting the result.** `useExisting` validates and
+resolves the submitted pipeline first, then attaches to the control already live
+for that `(project_id, source)` whatever its configuration — and the result's
+`reused` flag is `true` when that happened. A reused control keeps the
+configuration it was created with (and lists `pipeline` in `ignored` when the
+submitted spec differs) along with whatever state it has accumulated. Benchmarks and A/B comparisons are where an unnoticed reuse costs the
 most. Call `restart()` to apply new configuration to a running task: it puts the
 pipeline on the same control, so the control id you hold stays valid. Nothing is
 started by the restart: when the new configuration needs another engine, the
@@ -155,15 +155,22 @@ the key's scope, and is refused.
 
 ## Calls from other systems
 
-A webhook caller (Stripe, GitHub, a CI job) authenticates the same way as the
-SDK: with an `rr_` API key in the `Authorization` header, never in the URL. Post
-to `/webhook/<address>` (or `/task/data/<address>`):
+A webhook caller that can set a request header (a CI job, script, n8n, or
+partner system) authenticates the same way as the SDK: with an `rr_` API key in
+the `Authorization` header, never in the URL. Post to `/webhook/<address>` (or
+`/task/data/<address>`):
 
 ```bash
 curl -X POST "https://your-server/webhook/acme.docBrain.parsePDF" \
   -H "Authorization: Bearer $ROCKETRIDE_APIKEY" \
   -F "file=@document.pdf"
 ```
+
+A native provider webhook that cannot add a custom `Authorization` header (such
+as Stripe or GitHub, which sign requests with their own secret) needs an HTTPS
+relay (or n8n/Zapier) that verifies the provider's signature, adds the
+endpoint-scoped key, and forwards the request; the server does not check
+provider signatures.
 
 The query string sets the pipeline's public parameters, each value converted
 to the type the parameter declares, a repeated key making a list; see

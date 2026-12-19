@@ -104,13 +104,68 @@ class _Parser(argparse.ArgumentParser):
         shared_json = any(
             _JSON_FLAG in action.option_strings and action.nargs == argparse.OPTIONAL for action in self._actions
         )
-        if args is not None and shared_json:
-            # Everything after a REMAINDER option (start/upload --args) belongs to the pipeline
-            remainder = {
-                flag for action in self._actions if action.nargs == argparse.REMAINDER for flag in action.option_strings
-            }
-            args = _bare_json_to_stdout(list(args), remainder)
+        if args is not None:
+            args = list(args)
+            if (
+                '--args' in self._option_string_actions
+                and self._option_string_actions['--args'].dest == 'pipeline_args'
+            ):
+                args = _pack_pipeline_args(args, self._option_string_actions)
+            if shared_json:
+                # Everything after a REMAINDER option belongs to another command, not this CLI
+                remainder = {
+                    flag
+                    for action in self._actions
+                    if action.nargs == argparse.REMAINDER
+                    for flag in action.option_strings
+                }
+                args = _bare_json_to_stdout(args, remainder)
         return super().parse_known_args(args, namespace)
+
+
+def _pack_pipeline_args(args: List[str], option_actions: dict) -> List[str]:
+    """Bind option-shaped tokens after ``--args`` to ``--args=<token>`` until a recognized CLI flag.
+
+    ``--args`` uses ``action='extend', nargs='+'`` so trailing CLI flags like
+    ``--threads`` or ``--json`` are parsed normally instead of swallowed by
+    ``REMAINDER``. Without this step, argparse rejects option-shaped pipeline
+    arguments such as ``--args --trace=debugOut`` because they start with ``-``.
+    """
+
+    def is_known(tok: str) -> bool:
+        if tok == '--' or tok in option_actions:
+            return True
+        if '=' in tok:
+            return tok.split('=', 1)[0] in option_actions
+        return False
+
+    rewritten: List[str] = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == '--':
+            rewritten.extend(args[index:])
+            break
+        if arg == '--args':
+            j = index + 1
+            while j < len(args) and not is_known(args[j]):
+                j += 1
+            if j == index + 1:
+                rewritten.append(arg)
+                index += 1
+            else:
+                for tok in args[index + 1 : j]:
+                    rewritten.append(f'--args={tok}')
+                index = j
+            continue
+        rewritten.append(arg)
+        action = option_actions.get(arg)
+        if action is not None and action.nargs in (None, 1) and index + 1 < len(args):
+            rewritten.append(args[index + 1])
+            index += 2
+            continue
+        index += 1
+    return rewritten
 
 
 def _bare_json_to_stdout(args: List[str], remainder_flags: Set[str]) -> List[str]:
@@ -315,7 +370,7 @@ def setup_parser() -> argparse.ArgumentParser:
         '--threads', type=positive_count, default=4, help='Number of threads (default: %(default)s)'
     )
     start_parser.add_argument(
-        '--args', dest='pipeline_args', nargs=argparse.REMAINDER, help='Additional pipeline arguments'
+        '--args', dest='pipeline_args', action='extend', nargs='+', help='Additional pipeline arguments'
     )
 
     # ── stop ─────────────────────────────────────────────────────────────
@@ -352,7 +407,7 @@ def setup_parser() -> argparse.ArgumentParser:
         help='Maximum number of concurrent file uploads (default: %(default)s)',
     )
     upload_parser.add_argument(
-        '--args', dest='pipeline_args', nargs=argparse.REMAINDER, help='Additional pipeline arguments'
+        '--args', dest='pipeline_args', action='extend', nargs='+', help='Additional pipeline arguments'
     )
 
     # ── validate ─────────────────────────────────────────────────────────

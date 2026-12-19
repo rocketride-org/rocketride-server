@@ -490,6 +490,33 @@ async def test_on_restart_authorizes_against_the_tasks_team():
     server.restart_task.assert_not_called()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('extra', [{}, {'token': None}, {'token': ''}, {'token': 'rocketride.pipe.webhook_1'}])
+async def test_on_restart_without_control_id_returns_coded_migration_hint(extra):
+    """A 1.x restart() without a control id gets TASK_INVALID_ARGUMENT naming get_task_token/getTaskToken (not submit())."""
+    from ai.modules.task.task_conn import TaskConn
+    from ai.modules.task.task_server import TaskServer
+    from ai.modules.task.types import TaskError
+
+    server = MagicMock()
+    server.restart_task = AsyncMock()
+    server.control_by_id = MagicMock(
+        side_effect=lambda token, account, require: TaskServer.control_by_id(server, token, account, require)
+    )
+    conn = _make_conn(account_info=_account_info(), server=server)
+    conn.get_control = lambda req, perm='': TaskConn.get_control(conn, req, perm)
+    conn.get_token_slot = lambda req: TaskConn.get_token_slot(conn, req)
+
+    with pytest.raises(TaskError) as excinfo:
+        await TaskCommands.on_restart(conn, {'arguments': {'projectId': 'pipe', 'source': 'webhook_1', **extra}})
+
+    msg = str(excinfo.value)
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert excinfo.value.field == 'token'
+    assert 'get_task_token' in msg and 'getTaskToken' in msg and 'submit()' not in msg
+    server.restart_task.assert_not_called()
+
+
 # ---------------------------------------------------------------------------
 # on_rrext_get_task_status
 # ---------------------------------------------------------------------------

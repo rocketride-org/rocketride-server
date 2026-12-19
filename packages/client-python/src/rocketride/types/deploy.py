@@ -54,7 +54,8 @@ here, in the public types module, so callers can annotate a
 """
 
 from dataclasses import dataclass, field
-from typing import Literal, TypedDict
+from typing import Literal
+from typing_extensions import TypedDict
 
 
 class DeployActor(TypedDict, total=False):

@@ -470,9 +470,9 @@ class ExecutionMixin(DAPClient):
             pipeline: Flat PipelineConfig dict (components, source, project_id at top level)
             source: Override the source specified in the pipeline config
             threads: Number of processing threads to use (default: server decides)
-            use_existing: Attach to the control already live for this
-                ``project_id`` whatever its configuration (the result's
-                ``reused`` flag says it happened)
+            use_existing: Validate and resolve the submitted pipeline, then attach
+                to the control already live for this ``(project_id, source)`` whatever
+                its configuration (the result's ``reused`` flag says it happened)
             args: Command-line style arguments to pass to the pipeline
             ttl: Time-to-live in seconds for idle pipelines (optional, server default
                 if not provided; use 0 for no timeout)
@@ -577,7 +577,7 @@ class ExecutionMixin(DAPClient):
         elif pipeline is not None and filepath is not None:
             # Both given: one of them would be run and the other ignored without a word
             raise ValueError('Pass exactly one of pipeline, filepath or app')
-        elif not pipeline and not filepath:
+        elif pipeline is None and not filepath:
             raise ValueError('Pipeline configuration or file path is required and must be specified')
 
         # Build execution request with all parameters: the pipeline (a deep
@@ -590,7 +590,7 @@ class ExecutionMixin(DAPClient):
                 arguments['source'] = source
         else:
             # Load pipeline configuration from file if needed
-            if not pipeline:
+            if pipeline is None:
                 pipeline_config = await self._read_pipeline_file(filepath)
             else:
                 # Keep behavior consistent with filepath-based loading

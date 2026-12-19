@@ -1243,6 +1243,59 @@ async def test_ops_on_a_control_is_refused_with_the_permission_code():
 
 
 @pytest.mark.asyncio
+async def test_non_admin_wildcard_all_refusal_mentions_dashboard_and_alternative():
+    from ai.modules.task.types import TaskPermissionDenied
+
+    conn = _make_conn(account_info=_account_info())
+    conn.get_token_slot = MagicMock(return_value='*')
+
+    for args in ({'types': ['ALL']}, {'types': 1023}, {'types': 255}, {'listenType': 1023}):
+        with pytest.raises(TaskPermissionDenied) as raised:
+            await MonitorCommands.on_rrext_monitor(conn, {'arguments': args})
+        assert raised.value.code == 'TASK_PERMISSION_DENIED'
+        msg = str(raised.value)
+        assert 'ALL includes DASHBOARD' in msg
+        assert 'name individual event types' in msg
+
+    with pytest.raises(TaskPermissionDenied) as raised:
+        await MonitorCommands.on_rrext_monitor(conn, {'arguments': {'types': ['OPS']}})
+    assert str(raised.value) == 'OPS and DASHBOARD subscriptions require sys.admin'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'bad_key,expected_hint',
+    [
+        ('pipe_id', 'pipeId'),
+        ('project_id', 'projectId'),
+        ('team_id', 'teamId'),
+        ('run_kind', 'runKind'),
+        ('bogusKey', None),
+    ],
+)
+async def test_on_rrext_monitor_rejects_unknown_argument_keys(bad_key, expected_hint):
+    from ai.modules.task.types import TaskError
+
+    conn = _make_conn(account_info=_account_info())
+    request = {
+        'arguments': {
+            'projectId': 'proj-1',
+            'source': 'src-1',
+            bad_key: 99,
+            'types': ['FLOW'],
+        }
+    }
+
+    with pytest.raises(TaskError) as raised:
+        await MonitorCommands.on_rrext_monitor(conn, request)
+    assert raised.value.code == TaskError.INVALID_ARGUMENT
+    assert raised.value.field == bad_key
+    if expected_hint:
+        assert expected_hint in str(raised.value)
+    assert conn._monitors == {}
+
+
+@pytest.mark.asyncio
 async def test_a_changed_session_keeps_its_own_refusal_without_the_permission_code():
     from ai.modules.task.types import SessionChanged, TaskPermissionDenied
 

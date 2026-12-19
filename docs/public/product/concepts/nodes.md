@@ -74,6 +74,20 @@ databases, OCR, NER, PII anonymization, transcription, and web tools) is
 documented with its config, inputs, and outputs in
 **[Nodes](/nodes)**.
 
+## Removed in 4.0
+
+These providers and engine modes from 3.x were removed in 4.0. Nothing rewrites
+or renames them automatically — validate, publish, and start refuse any pipeline
+that still names them as an unknown provider:
+
+- **`remote` and `remote_server` nodes**: removed. They forwarded a pipeline's
+  work to a remote host. Call a published pipeline by its address instead with
+  `submit(name=...)` (or over the HTTP/WebSocket doors).
+- **`autopipe` and `vectorizer`** (and the non-pipeline task stacks `INDEX`,
+  `SOURCE_INDEX`, `INSTANCE`, and `TRANSFORM`): removed. Everything runs as a
+  pipeline; rewrite any caller or pipeline that used those providers or modes as
+  a standard pipeline.
+
 ## Next steps
 
 - [Nodes](/nodes): every provider and its schema.

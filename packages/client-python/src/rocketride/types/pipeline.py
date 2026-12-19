@@ -86,7 +86,8 @@ Usage:
     token = await client.use(pipeline=config)
 """
 
-from typing import Any, List, Literal, TypedDict, Optional
+from typing import Any, List, Literal, Optional
+from typing_extensions import TypedDict
 
 # Create TypedDict dynamically to avoid keyword conflict
 PipelineInputConnection = TypedDict(
