@@ -442,3 +442,13 @@ def test_the_questions_pending_documents_are_emitted_with_what_the_store_found()
     assert [doc.page_content for doc in emitted] == ['a document sent with the question', 'found by the store']
     (answer,) = node.instance.writeAnswers.call_args[0]
     assert 'a document sent with the question' in answer.answer
+
+
+def test_a_question_encoded_with_another_model_is_refused():
+    store = _ExistingCollectionStore(control_docs=[_control_doc()])
+    store.searchSemantic = MagicMock(return_value=[])
+
+    with pytest.raises(Exception, match='collection uses test-model but the question was encoded with other-model'):
+        store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'other-model'))
+
+    store.searchSemantic.assert_not_called()

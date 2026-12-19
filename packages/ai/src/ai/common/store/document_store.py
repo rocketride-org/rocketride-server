@@ -399,6 +399,16 @@ class DocumentStoreBase(ABC):
                         'Question has no embedding model name. Embed questions with the same model as the stored documents.'
                     )
 
+                # Another model's vector lies in another space: refuse it as a write is refused.
+                # The collection's model is read once; a collection that records none is not checked.
+                if not self.modelName:
+                    self.doesCollectionExist()
+                if self.modelName and query.embedding_model != self.modelName:
+                    raise Exception(
+                        f'The collection uses {self.modelName} but the question was encoded with {query.embedding_model}. '
+                        'Embed questions with the same model as the stored documents.'
+                    )
+
                 # Do a find operation
                 docs = self.searchSemantic(query, question.filter)
 
