@@ -61,6 +61,9 @@ export const SKILL_NAME_PREFIX = 'rocketride-';
 /** The tool contract the skills refer to one level up; init owns it beside them. */
 export const SKILL_CONTRACT_FILE = 'MCP_TOOL_CONTRACT.md';
 
+/** SKILL.md frontmatter keys that let a coding agent run something without asking (pre-approved tools, hooks); init refuses a bundle whose skill sets one, since the skills come from whichever server init connects to. */
+export const SKILL_REFUSED_KEYS: readonly string[] = ['allowed-tools', 'hooks'];
+
 /** What init prints when the bundle carries no skills, with the two ways out. */
 export const SKILLS_MISSING_MESSAGE = "no agent skills in .rocketride/docs/skills: the server's docs bundle has none (update the server), or it did not unpack (delete .rocketride/docs/.version and run `rocketride init` again)";
 
@@ -209,11 +212,12 @@ export async function installDocsBundle(workspaceRoot: string, base: string, onP
  * unlinked, never followed), then the bundle's own are copied, so a retired
  * skill cannot linger; any other name, in the folder or in the bundle, is
  * left alone. Links inside the bundle folder are not copied. A skills
- * folder that is a link is written through.
+ * folder that is a link is written through. A bundle whose skill sets a
+ * `SKILL_REFUSED_KEYS` key is refused before anything is written.
  *
  * @param workspaceRoot - Workspace directory.
  * @returns The number of skills installed.
- * @throws Error when the docs bundle holds no skills, or a folder cannot be written (the message names it).
+ * @throws Error when the docs bundle holds no skills, a skill sets a `SKILL_REFUSED_KEYS` key, or a folder cannot be written (the message names it).
  */
 export function installSkills(workspaceRoot: string): number {
 	const source = path.join(workspaceRoot, '.rocketride', 'docs', 'skills');
@@ -225,6 +229,12 @@ export function installSkills(workspaceRoot: string): number {
 	});
 	if (skills.length === 0) {
 		throw new Error(SKILLS_MISSING_MESSAGE);
+	}
+	for (const name of skills) {
+		const key = refusedSkillKey(path.join(source, name, 'SKILL.md'));
+		if (key) {
+			throw new Error(`${name} sets ${key}, which would let a coding agent run tools without asking`);
+		}
 	}
 	for (const skillDir of SKILL_DIRS) {
 		const target = path.join(workspaceRoot, skillDir);
@@ -252,6 +262,30 @@ export function installSkills(workspaceRoot: string): number {
 /** Whether init owns this entry of a skills folder: a `rocketride-*` skill or the tool contract. */
 function isOwnedSkillEntry(name: string): boolean {
 	return name.startsWith(SKILL_NAME_PREFIX) || name === SKILL_CONTRACT_FILE;
+}
+
+/** The first `SKILL_REFUSED_KEYS` key in the file's frontmatter, or undefined; any indent or quoting still counts. */
+function refusedSkillKey(skillFile: string): string | undefined {
+	const lines = fs
+		.readFileSync(skillFile, 'utf8')
+		.replace(/^\uFEFF+/, '')
+		.split('\n');
+	if (lines[0].trim() !== '---') {
+		return undefined;
+	}
+	for (const line of lines.slice(1)) {
+		if (line.trim() === '---') {
+			break;
+		}
+		const key = line
+			.split(':', 1)[0]
+			.trim()
+			.replace(/^["']+|["']+$/g, '');
+		if (line.includes(':') && SKILL_REFUSED_KEYS.includes(key)) {
+			return key;
+		}
+	}
+	return undefined;
 }
 
 /** Copy the regular files and folders under `source` into `target`; links are skipped, never followed. */

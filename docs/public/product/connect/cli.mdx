@@ -108,6 +108,10 @@ platform packages, installs the agent docs and the agent skills (into
 and adds `.rocketride/` and `.env` to `.gitignore`. Run `login` when a command
 reports rejected credentials.
 
+The agent skills come from the server `init` connects to, so connect only to a
+server you trust. `init` refuses the skills when one sets `allowed-tools` or
+`hooks`, which would let a coding agent run tools without asking.
+
 ```bash
 # Set up a workspace against RocketRide Cloud
 rocketride init --uri https://api.rocketride.ai

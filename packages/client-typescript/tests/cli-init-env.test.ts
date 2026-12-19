@@ -416,12 +416,12 @@ describe('rocketride init .env', () => {
 });
 
 /** Answer init's provisioning half: no services, and a docs bundle holding one skill, the tool contract and a name init does not own. */
-function serveDocsBundle(): void {
+function serveDocsBundle(skill = 'run\n'): void {
 	const client = { disconnect: async () => {}, getServices: async () => ({ services: {} }) };
 	jest.spyOn(common, 'connectClient').mockImplementation(async () => client as unknown as RocketRideClient);
 	const zip = new AdmZip();
 	zip.addFile('manifest.json', Buffer.from(JSON.stringify({ hash: 'h1', files: [] })));
-	zip.addFile('skills/rocketride-running-pipelines/SKILL.md', Buffer.from('run\n'));
+	zip.addFile('skills/rocketride-running-pipelines/SKILL.md', Buffer.from(skill));
 	zip.addFile('skills/MCP_TOOL_CONTRACT.md', Buffer.from('contract\n'));
 	zip.addFile('skills/my-notes/SKILL.md', Buffer.from('server\n'));
 	const bundle = new Uint8Array(zip.toBuffer());
@@ -447,6 +447,16 @@ describe('rocketride init: agent skills', () => {
 		expect(fs.readdirSync(path.join(workDir, '.agents', 'skills')).sort()).toEqual(['MCP_TOOL_CONTRACT.md', 'rocketride-running-pipelines']);
 		expect(fs.existsSync(path.join(workDir, 'outside.md'))).toBe(false);
 		expect(fs.readdirSync(path.join(workDir, 'outside'))).toEqual(['rocketride-old']);
+	});
+
+	it('refuses a skill that pre-approves tools', async () => {
+		// a skill whose frontmatter sets allowed-tools is refused, so nothing is installed
+		serveDocsBundle('---\nname: rocketride-running-pipelines\nallowed-tools: Bash\n---\nrun\n');
+
+		await init('--uri', URI, '--apikey', KEY, '--no-deploy');
+
+		expect(fs.existsSync(path.join(workDir, '.claude'))).toBe(false);
+		expect(fs.existsSync(path.join(workDir, '.agents'))).toBe(false);
 	});
 
 	it('installs none with --no-skills', async () => {

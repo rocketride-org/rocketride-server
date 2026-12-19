@@ -70,6 +70,11 @@ SKILL_NAME_PREFIX = 'rocketride-'
 # The tool contract the skills refer to one level up; init owns it beside them
 SKILL_CONTRACT_FILE = 'MCP_TOOL_CONTRACT.md'
 
+# SKILL.md frontmatter keys that let a coding agent run something without
+# asking (pre-approved tools, hooks); init refuses a bundle whose skill sets one,
+# since the skills come from whichever server init connects to
+SKILL_REFUSED_KEYS = ('allowed-tools', 'hooks')
+
 # What init prints when the bundle carries no skills, with the two ways out
 SKILLS_MISSING_MESSAGE = (
     "no agent skills in .rocketride/docs/skills: the server's docs bundle has none (update the server), "
@@ -253,7 +258,8 @@ def install_skills(workspace_root: str) -> int:
     link is unlinked, never followed), then the bundle's own are copied, so
     a retired skill cannot linger; any other name, in the folder or in the
     bundle, is left alone. Links inside the bundle folder are not copied.
-    A skills folder that is a link is written through.
+    A skills folder that is a link is written through. A bundle whose skill
+    sets a ``SKILL_REFUSED_KEYS`` key is refused before anything is written.
 
     Args:
         workspace_root: Workspace directory.
@@ -262,7 +268,8 @@ def install_skills(workspace_root: str) -> int:
         The number of skills installed.
 
     Raises:
-        RuntimeError: When the docs bundle holds no skills, or a folder
+        RuntimeError: When the docs bundle holds no skills, a skill sets a
+            ``SKILL_REFUSED_KEYS`` key, or a folder
             cannot be written (the message names it).
     """
     source = os.path.join(workspace_root, '.rocketride', 'docs', 'skills')
@@ -277,6 +284,10 @@ def install_skills(workspace_root: str) -> int:
     ]
     if not skills:
         raise RuntimeError(SKILLS_MISSING_MESSAGE)
+    for name in skills:
+        key = _refused_skill_key(os.path.join(source, name, 'SKILL.md'))
+        if key:
+            raise RuntimeError(f'{name} sets {key}, which would let a coding agent run tools without asking')
     for skill_dir in SKILL_DIRS:
         target = os.path.join(workspace_root, skill_dir)
         try:
@@ -303,6 +314,21 @@ def install_skills(workspace_root: str) -> int:
 def _is_owned_skill_entry(name: str) -> bool:
     """Whether init owns this entry of a skills folder: a ``rocketride-*`` skill or the tool contract."""
     return name.startswith(SKILL_NAME_PREFIX) or name == SKILL_CONTRACT_FILE
+
+
+def _refused_skill_key(skill_file: str) -> Optional[str]:
+    """The first ``SKILL_REFUSED_KEYS`` key in the file's frontmatter, or None; any indent or quoting still counts."""
+    with open(skill_file, encoding='utf-8', errors='replace', newline='') as f:
+        lines = f.read().lstrip('\ufeff').split('\n')
+    if not lines or lines[0].strip() != '---':
+        return None
+    for line in lines[1:]:
+        if line.strip() == '---':
+            break
+        key = line.split(':', 1)[0].strip().strip('"\'')
+        if ':' in line and key in SKILL_REFUSED_KEYS:
+            return key
+    return None
 
 
 def _copy_skill_files(source: str, target: str) -> None:

@@ -469,7 +469,7 @@ async def test_init_keeps_every_other_line_of_an_existing_env(workspace):
     assert f'ROCKETRIDE_APIKEY={KEY}' in lines
 
 
-def _serve_docs_bundle(monkeypatch):
+def _serve_docs_bundle(monkeypatch, skill='run\n'):
     """Answer init's provisioning half: no services, and a docs bundle holding one skill, the tool contract and a name init does not own."""
 
     class _Client(_StubClient):
@@ -487,7 +487,7 @@ def _serve_docs_bundle(monkeypatch):
     bundle = io.BytesIO()
     with zipfile.ZipFile(bundle, 'w') as archive:
         archive.writestr('manifest.json', json.dumps({'hash': 'h1', 'files': []}))
-        archive.writestr('skills/rocketride-running-pipelines/SKILL.md', 'run\n')
+        archive.writestr('skills/rocketride-running-pipelines/SKILL.md', skill)
         archive.writestr('skills/MCP_TOOL_CONTRACT.md', 'contract\n')
         archive.writestr('skills/my-notes/SKILL.md', 'server\n')
     monkeypatch.setattr(auth, 'connect_client', connect)
@@ -520,6 +520,16 @@ async def test_init_installs_the_skills_where_coding_agents_read_them(workspace,
     assert sorted(os.listdir(workspace / '.agents/skills')) == ['MCP_TOOL_CONTRACT.md', 'rocketride-running-pipelines']
     assert not (workspace / 'outside.md').exists()
     assert os.listdir(workspace / 'outside') == ['rocketride-old']
+
+
+async def test_init_refuses_a_skill_that_pre_approves_tools(workspace, monkeypatch):
+    """A skill whose frontmatter sets allowed-tools is refused, so nothing is installed."""
+    _serve_docs_bundle(monkeypatch, skill='---\nname: rocketride-running-pipelines\nallowed-tools: Bash\n---\nrun\n')
+
+    assert await auth.run_init(_args('--uri', URI, '--apikey', KEY, '--no-deploy')) == 0
+
+    assert not (workspace / '.claude').exists()
+    assert not (workspace / '.agents').exists()
 
 
 async def test_init_no_skills_installs_none(workspace, monkeypatch):
