@@ -38,7 +38,9 @@ def source_module(monkeypatch):
     return module
 
 
-@pytest.mark.parametrize('logical_type', ['chat', 'webhook', 'dropper', 'tools', 'adtoolchain'])
+@pytest.mark.parametrize(
+    'logical_type', ['rocketride.chat', 'rocketride.webhook', 'rocketride.dropper', 'rocketride.tools', 'adtoolchain']
+)
 @pytest.mark.full
 def test_idle_source_returns_on_engine_cancellation(source_module, logical_type):
     """A source receiving no objects must leave scanObjects before the 5s kill."""
@@ -79,7 +81,7 @@ def test_idle_source_returns_on_engine_cancellation(source_module, logical_type)
 def test_already_cancelled_source_does_not_wait(source_module):
     """Cancellation before scan startup must bypass the blocking wait."""
     endpoint = source_module.IEndpoint()
-    endpoint.endpoint = SimpleNamespace(logicalType='chat')
+    endpoint.endpoint = SimpleNamespace(logicalType='rocketride.chat')
     endpoint._startup = Mock()
     endpoint._shutdown = Mock()
     source_module.isCancelled.return_value = True
@@ -93,7 +95,7 @@ def test_already_cancelled_source_does_not_wait(source_module):
 def test_shutdown_metadata_is_cleared_when_wait_fails(source_module, monkeypatch):
     """A wait failure must clear the source metadata before propagating."""
     endpoint = source_module.IEndpoint()
-    endpoint.endpoint = SimpleNamespace(logicalType='webhook')
+    endpoint.endpoint = SimpleNamespace(logicalType='rocketride.webhook')
     endpoint._startup = Mock()
     endpoint._shutdown = Mock()
     event = Mock()

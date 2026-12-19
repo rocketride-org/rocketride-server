@@ -61,12 +61,12 @@ def _parse_credential_env_var(env_var: str, provider: str) -> Optional[str]:
        ``secretKey``); otherwise fall back to ``attr.lower()``
        (e.g. ``SERVERBASE`` → ``serverbase``).
 
-    Examples (provider='llm_openai'):
+    Examples (provider='rocketride.llm_openai'):
         ROCKETRIDE_OPENAI_KEY         → 'apikey'
         ROCKETRIDE_LLM_OPENAI_KEY     → 'apikey'   (full form also OK)
         ROCKETRIDE_ANTHROPIC_KEY      → None       (wrong provider)
 
-    Examples (provider='llm_gmi_cloud'):
+    Examples (provider='rocketride.llm_gmi_cloud'):
         ROCKETRIDE_GMI_CLOUD_KEY           → 'apikey'
         ROCKETRIDE_LLM_GMI_CLOUD_SECRET_KEY → 'secretKey'
         ROCKETRIDE_GMICLOUD_KEY            → None       (missing underscore)
@@ -91,13 +91,15 @@ def _parse_credential_env_var(env_var: str, provider: str) -> Optional[str]:
         return None
     suffix = env_var[len('ROCKETRIDE_') :]  # e.g. 'OPENAI_KEY'
 
-    # Accept both full provider name ('LLM_OPENAI') and short form
-    # ('OPENAI'). Full form is tried first so that an exact directory
-    # name always wins over the prefix-stripped form.
-    candidates = [provider.upper()]
+    # The env var names the node by its name within its namespace
+    # ('rocketride.llm_openai' -> 'llm_openai'). Accept both that name
+    # ('LLM_OPENAI') and its short form ('OPENAI'). The name is tried first
+    # so that an exact name always wins over the prefix-stripped form.
+    name = provider.rpartition('.')[2]
+    candidates = [name.upper()]
     for pfx in ('llm_', 'tool_'):
-        if provider.startswith(pfx):
-            candidates.append(provider[len(pfx) :].upper())
+        if name.startswith(pfx):
+            candidates.append(name[len(pfx) :].upper())
             break
 
     suffix_upper = suffix.upper()
@@ -118,12 +120,10 @@ def _parse_credential_env_var(env_var: str, provider: str) -> Optional[str]:
 # A node whose service declares a credential is not here: its key is its
 # connection's (``test.connection``), and its config holds none
 _LLM_MOCK_CREDENTIALS = {
-    'llm_bedrock': {'accessKey': 'mock-access-key', 'secretKey': 'mock-secret-key', 'region': 'us-east-1'},
+    'rocketride.llm_bedrock': {'accessKey': 'mock-access-key', 'secretKey': 'mock-secret-key', 'region': 'us-east-1'},
     'llm_vision_ollama': {'apikey': 'sk-mock-placeholder-for-tests'},
-    'tool_daytona': {'apikey': 'mock-daytona-placeholder-for-tests'},
-    'tool_tenki': {'apikey': 'lx_mock-tenki-placeholder-for-tests'},
-    # Pinecone has no local server: both index types require the key, which the mocked SDK never reads
-    'pinecone': {'apikey': 'mock-pinecone-placeholder-for-tests'},
+    'rocketride.tool_daytona': {'apikey': 'mock-daytona-placeholder-for-tests'},
+    'rocketride.tool_tenki': {'apikey': 'lx_mock-tenki-placeholder-for-tests'},
 }
 
 
@@ -363,9 +363,14 @@ class PipelineBuilder:
         self._component_counter = 0
 
     def _next_id(self, prefix: str) -> str:
-        """Generate a unique component ID."""
+        """
+        Generate a unique component ID.
+
+        A node's full name ('rocketride.chunker') gives its name within its
+        namespace ('chunker_1'): a component id holds no dot.
+        """
         self._component_counter += 1
-        return f'{prefix}_{self._component_counter}'
+        return f'{prefix.rpartition(".")[2]}_{self._component_counter}'
 
     def _get_node_config(self, provider: str, profile: Optional[str] = None) -> Dict[str, Any]:
         """
@@ -503,7 +508,7 @@ class PipelineBuilder:
             components.append(
                 {
                     'id': response_id,
-                    'provider': 'response',
+                    'provider': 'rocketride.response',
                     'config': {},
                     'input': [{'lane': output_lane, 'from': input_from}],
                 }
@@ -518,7 +523,7 @@ class PipelineBuilder:
             components.append(
                 {
                     'id': response_id,
-                    'provider': 'response',
+                    'provider': 'rocketride.response',
                     'config': {},
                     'input': [{'lane': 'text', 'from': input_from}],
                 }
@@ -538,7 +543,7 @@ class PipelineBuilder:
 
         # Start with webhook
         webhook_id = self._next_id('webhook')
-        components.append({'id': webhook_id, 'provider': 'webhook', 'config': {}, 'input': []})
+        components.append({'id': webhook_id, 'provider': 'rocketride.webhook', 'config': {}, 'input': []})
 
         # Process chain, finding where * (node under test) goes
         chain = self.config.chain if self.config.chain else ['*']

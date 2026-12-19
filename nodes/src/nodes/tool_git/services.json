@@ -1,7 +1,7 @@
 {
 	"title": "Git",
 	"version": "1.0.0",
-	"protocol": "tool_git://",
+	"protocol": "rocketride.tool_git://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

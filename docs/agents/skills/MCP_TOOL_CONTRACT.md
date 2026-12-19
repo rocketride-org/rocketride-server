@@ -31,10 +31,10 @@ the MCP `is_error` flag mirrors it, and `structured_content` mirrors the text JS
 
 | Tool | Input | Result / semantics |
 |---|---|---|
-| `run_pipeline` | `{pipeline, inputs?, ttl?, use_existing?, source?, threads?, pipelineTraceLevel?}` | `{ok, address, projectId, source, result?}`. Inline pipeline **only** (no filepath). With `inputs` it is a **one-shot**: the string is sent, `result` comes back inline, and the token is finished — don't poll it. **Keep `projectId` + `source`**: they key the log tools. `pipelineTraceLevel?`: `none\|metadata\|summary\|full`, server default `summary`. |
-| `run_dropper_pipe` | like `run_pipeline` (incl. `pipelineTraceLevel?`), minus `inputs` | `{ok, address, upload_url, dropper_url, projectId, source}`. Out-of-band file ingress: multipart-POST files to `upload_url` with **no credential** (it is the MCP server's one-time `/mcp/upload/<nonce>` link, bound to the task and billed to the caller; the response carries the next link and a used, terminated or foreign nonce answers `404`), or hand the user `dropper_url` (browser drag-drop; the address, no credential). |
+| `run_pipeline` | `{pipeline, inputs?, ttl?, use_existing?, source?, threads?, pipelineTraceLevel?}` | `{ok, address, reused, projectId, source, result?}`. Inline pipeline **only** (no filepath). With `inputs` it is a **one-shot**: the string is sent, `result` comes back inline, and the token is finished — don't poll it. `reused: true` means the engine answered with a run you already had (same configuration; with `use_existing`, same `project_id`). `use_existing` onto a live run of a **different** pipeline is refused (`BadRequest`, nothing sent): call without it, or `terminate` that run. **Keep `projectId` + `source`**: they key the log tools. `pipelineTraceLevel?`: `none\|metadata\|summary\|full`, server default `summary`. |
+| `run_dropper_pipe` | like `run_pipeline` (incl. `pipelineTraceLevel?`), minus `inputs` | `{ok, address, reused, upload_url, dropper_url, projectId, source}`. The pipeline's source must take data (dropper, webhook, chat); a self-running source (scan, listener) or a Tools endpoint is refused (`BadRequest`) and the run it started is terminated. Out-of-band file ingress: multipart-POST files to `upload_url` with **no credential** (it is the MCP server's one-time `/mcp/upload/<nonce>` link, bound to the task and billed to the caller; the response carries the next link and a used, terminated or foreign nonce answers `404`), or hand the user `dropper_url` (browser drag-drop; the address, no credential). |
 | `send_data` | `{address, input}` | Sends to a running task; result inline. `input` is a **string** — serialize JSON; there is no chat operation (chat pipelines → SDK fallback). |
-| `send_files` | `{address, files: [path]}` | **Local (loopback-bound) engines only** — paths on the engine host's filesystem. Deployed engines don't list it and refuse it (`Unavailable`); use `run_dropper_pipe`. |
+| `send_files` | `{address, files: [path]}` | **Local (loopback-bound) engines only** — paths on the engine host's filesystem. Deployed engines don't list it and refuse it (`Unavailable`); use `run_dropper_pipe`. A file the task refused makes the call `ok: false`, `UploadFailed`, the server's reason per file in `message`. |
 | `terminate` | `{address}` | Stops the task. |
 
 ## Visibility
@@ -55,7 +55,7 @@ chapters/console but **empty traces**.
 |---|---|
 | `log_chapters` | Run/chapter listing — find the run. |
 | `log_read` | Paged events (≤200 events / 1 MiB per page, cursor to continue). |
-| `log_traces` | Per-object trace summaries (1–100, default 20). |
+| `log_traces` | Per-object trace summaries (1–50, default 20). |
 | `log_trace` | One object's full node/lane trace — the per-node enter/leave evidence. |
 
 ## Capability

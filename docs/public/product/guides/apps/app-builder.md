@@ -38,24 +38,23 @@ the same loop runs from a terminal or CI.
   scaffolded before registering, is reserved, so pick another id.
   Registering is an org admin's step, and permanent. The organization can
   then deploy only apps inside that namespace. A self-hosted server
-  registers nothing: it publishes under the fixed id `rocketride`. Until
-  the prefix of your app's id matches, the Deploy tab is read-only with a
-  banner. An app still on `local.<name>` can move into your namespace from
-  that banner in VS Code (see [Create](#create-dashboard-tab)); rename any
-  other id by hand. Design and Package always work.
+  registers nothing: it publishes under the fixed id `rocketride`. The
+  app's files carry only its slug: the developer id of the organization
+  that deploys it is attached at deploy, so every tab works on any app.
 - Catalog nodes only, if the app is headed for the store. Pipelines in a
   store app use the nodes that ship with the engine and nothing else; see
   [Adding a pipeline to your app](#adding-a-pipeline-to-your-app).
 
 ## The loop
 
-The builder's tabs, in the order you meet them the first time. After
-that, you come back to Design and Deploy most often.
+The builder has three tabs: **Design**, **Package** and **Deploy**. Before
+them comes creating the app; after that, you come back to Design and Deploy
+most often.
 
-### Create (Dashboard tab)
+### Create
 
-Start from the Dashboard tab, or run **RocketRide: New App** from the
-command palette. The wizard asks for a name and a template (Blank or
+Choose **New app** in the apps sidebar, or run **RocketRide: New App** from
+the command palette. The wizard asks for a name and a template (Blank or
 Dashboard) and scaffolds the app under `apps/<slug>-ui`. Always create apps
 this way; a hand-made folder fails later with symptoms far from the cause.
 On RocketRide Cloud your organization has its developer id before you get
@@ -80,22 +79,9 @@ What you will edit:
 rocketride app create reports --template Dashboard
 ```
 
-Both the wizard and the command create the app in `apps/reports-ui` and take
-the developer id from your account. The command reads the account from the
-credentials in `.env`, so run `rocketride login` (or `rocketride init`)
-first. Without an account it warns and uses `local`; pass
-`--developer <id>` to choose one yourself.
-
-An app created as `local.<slug>` can move into your organization's
-namespace once the organization has a developer id: in VS Code, the
-read-only banner on the Store and Deploy tabs offers **Move to
-`<developerId>.<slug>`**. After you confirm, it rewrites the id in
-`package.json` (plus the publisher and package name, if they still hold
-the scaffold's values), and in the `.rrapp` file and
-`src/AppDescriptor.ts` where they carry it, then reopens the App Builder
-on the new id. Nothing on the server is renamed: the app's saved settings in
-the App Builder and the preview start fresh. Only `local.` ids move this
-way; rename any other id by hand in the same files.
+Both the wizard and the command create the app in `apps/reports-ui`, with
+the slug (`reports`) as its id in the files; the developer id is attached
+when you deploy.
 
 ### Design
 
@@ -103,8 +89,9 @@ The Preview pane is the real shell, running against your connected engine,
 with your app loaded inside it. Every save rebuilds and reloads. The
 bundle you are previewing is a personal overlay that only you can see, and
 it disappears when the panel closes or the connection drops, so
-development work never reaches other users. **Components** is a live
-gallery of everything importable from `shell`, and **Console** shows your
+development work never reaches other users. Beside **Preview**,
+**Components** is a live gallery of everything importable from `shell`; the
+console, docked under the preview and opened from its toolbar, shows your
 app's own console output as it runs.
 
 Your app's state does not disappear with the bundle: what the preview saves
@@ -128,8 +115,9 @@ session is stale: sign out of VS Code and back in, then reload the preview.
 
 ### Package
 
-The Package tab edits the `appManifest` block in `package.json`. The file
-is the truth, so editing it by hand is fine. Verification needs no server:
+The Package tab edits the `appManifest` block in `package.json`, in side
+tabs: **Identity**, **Assets**, **Build**, **Store**, **Requirements** and
+**Review**. The file is the truth, so editing it by hand is fine. Verification needs no server:
 
 ```bash
 rocketride app verify ./apps/reports-ui
@@ -156,14 +144,14 @@ Two verbs, and they are not the same:
 A deploy returns as soon as the server accepts the upload; the version
 can be published, and served, only once its server build finishes. The
 version card shows the build's progress (`queued`, `building`, …) until
-then. If the build fails, the Dashboard says so, and its **View build log**
-button opens the server's build log with the reason at the end. From the
+then. If the build fails, the version's state badge on the Deploy tab opens
+the server's build log, with the reason at the end (so does **View build
+log** on the Package tab's **Review** side tab). From the
 terminal, run `rocketride deploy log <appId> <version>`. Once you publish,
 **Where this app is live** on the Deploy tab shows
 what a browser in each audience actually gets: `serving`, or why not
 (`not serving: still building`, `not serving: build failed`, `disabled`,
-`in review`). The dashboard says which version you would get right now.
-Every open App Builder updates when a build lands or anyone in your
+`in review`). Every open App Builder updates when a build lands or anyone in your
 organization publishes or disables a version.
 
 A deploy packs the app folder plus any folders listed under
@@ -242,8 +230,15 @@ segment of letters, digits, `_` and `-`, and is not a credential. The
 instance stops by itself after about `ttl` seconds with
 no pipeline data request and no pipeline activity event (`apaevt_*`).
 The default is 15 minutes; `ttl: 0` disables the timeout. Status polling
-and raw stdout/debugger events do not reset the timer. The check runs once
-a minute, so the stop can come up to a minute early. The pipeline ships
+and raw stdout/debugger events do not reset the timer. The check runs when
+`ttl` runs out, so the stop begins within a fraction of a second after it,
+never before. A data request still in flight is never stopped, and the
+timer starts over when it ends, so `ttl` does not limit how long one
+request runs. A request that is still waiting for its engine to start
+again is not in flight yet: when the remaining idle time runs out during
+that wait, the instance ends and the request fails. The token you kept no
+longer names a run then: call `use()` again and retry with the token it
+returns. The pipeline ships
 with the app on deploy. Use this for work that happens when the user
 asks for it; it is the default, and the right choice unless the pipeline is
 a service shared by a whole team.

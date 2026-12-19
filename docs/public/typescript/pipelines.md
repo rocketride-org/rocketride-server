@@ -140,6 +140,19 @@ A bare address walks the ladder (`@spec`, `@me`, your teams in team order,
 `:<version>` suffix (`acme.docBrain:12`) and `@org/` parse but are refused as
 not yet supported.
 
+An address without a source (`acme.docBrain`) means the pipe's **default
+source**: the `source` of the version the rung publishes, or its one marked
+source. If your run of that source is live it answers; if not, the publication
+starts it. Another source that is running answers only when you name it
+(`acme.docBrain.chat_1`), and the same holds when you monitor or look up a
+run by name. A pipe with several sources and no default needs the source
+named: several live sources are refused with `TASK_SOURCE_REQUIRED`, which
+lists them. Your own Play'd `@spec` runs keep no default, so there one live
+run answers a source-less address and several need the source named. An API
+key scoped to a source other than the default reaches its run only by the
+full address: the source-less address means the default, which is outside
+the key's scope, and is refused.
+
 ## Calls from other systems
 
 A webhook caller (Stripe, GitHub, a CI job) authenticates the same way as the
@@ -151,6 +164,10 @@ curl -X POST "https://your-server/webhook/acme.docBrain.parsePDF" \
   -H "Authorization: Bearer $ROCKETRIDE_APIKEY" \
   -F "file=@document.pdf"
 ```
+
+The query string sets the pipeline's public parameters, each value converted
+to the type the parameter declares, a repeated key making a list; see
+[Parameters](/examples/webhook-pipeline#parameters).
 
 The path takes the whole address grammar, roots included: post to
 `/webhook/@Production/acme.billing.webhook_1` for that team's publication only,
@@ -170,7 +187,13 @@ read its key's scope from `ConnectResult.endpoints`
 
 Poll `getTaskStatus(token)` — it returns `completedCount`, `totalCount`,
 `completed`, `state`, `exitCode`, and more. A per-call
-`{ timeout }` option defaults to 15000 ms; pass `false` to disable the bound:
+`{ timeout }` option defaults to 15000 ms; pass `false` to disable the bound.
+`completed` turns true only when the run's engine has ended: a source that
+ends by itself (a scan) ends it, but a webhook, chat or dropper source keeps
+running for its next request and reads `completed` only after it is terminated
+or stops on its idle `ttl`. Use this loop for a run that ends by itself; for
+the others, read the counts once your own `send()` or `sendFiles()` calls have
+resolved:
 
 ```typescript
 while (true) {
@@ -266,7 +289,7 @@ and the `params` descriptors included — fetch one by name with
 ```typescript
 const { services } = await client.getServices();
 const needConnection = Object.entries(services).filter(([, s]) => s.credentials);
-const ocr = await client.getService('ocr'); // throws if unknown
+const ocr = await client.getService('rocketride.ocr'); // throws if unknown
 ```
 
 ## Liveness

@@ -36,4 +36,6 @@ spec:
         - --show-error
         - --max-time
         - "10"
-        - http://{{ include "rocketride.fullname" . }}-engine:{{ .Values.engine.service.port }}/ping
+        # The readiness probe's HTTP path, or the engine's public /version
+        # endpoint when the probe is an exec or tcpSocket handler
+        - http://{{ include "rocketride.fullname" . }}-engine:{{ .Values.engine.service.port }}{{ dig "httpGet" "path" "/version" .Values.engine.readinessProbe }}

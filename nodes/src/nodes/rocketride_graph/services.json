@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "rocketride_graph://",
+	"protocol": "rocketride.rocketride_graph://",
 	//
 	// Required:
 	//		Class type of the node - what it does
@@ -55,14 +55,6 @@
 	//
 	"icon": "rocketride_graph.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/rocketride_graph",
-	//
-	// Optional:
-	//		The on-demand door Test: the configuration panel offers a
-	//		Test that asks the server whether this scope's database can be
-	//		reached, has Apache AGE and holds the configured graph, as the
-	//		signed-in person. Never run at save or validate
-	//
-	"probe": { "door": "graph", "scope": "scope", "graph": "graph" },
 	//
 	// Optional:
 	//		Defines the invoke connections that may/must be connected

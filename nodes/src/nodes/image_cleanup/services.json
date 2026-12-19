@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "image_cleanup://",
+	"protocol": "rocketride.image_cleanup://",
 	//
 	// Required:
 	//		Class type of the node - what it does

@@ -53,7 +53,8 @@ import re
 import asyncio
 from datetime import datetime, timezone
 
-GUID_RE = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
+# A project_id is one dot-free address segment (the server's address.py SEGMENT_PATTERN); a GUID is one.
+PROJECT_ID_RE = re.compile(r'^[A-Za-z0-9_-]+$')
 STALE_DAYS = 14
 
 
@@ -207,10 +208,14 @@ def static_validate(path):
     comps = obj.get('components') or []
     if not comps:
         return errors + ['pipeline has no components'], warnings
-    # 3. project_id (optional per schema; if present, should be a literal GUID, not a variable)
+    # 3. project_id (a start without one is refused; a literal dot-free segment, never a variable)
     pid = obj.get('project_id')
-    if pid is not None and (not isinstance(pid, str) or '$' in pid or not GUID_RE.match(pid)):
-        warnings.append(f'project_id should be a literal GUID, not a variable (editor convention); got {pid!r}')
+    if pid is None:
+        warnings.append('pipeline has no project_id; a start without one is refused')
+    elif not isinstance(pid, str) or not PROJECT_ID_RE.fullmatch(pid):
+        warnings.append(
+            f'project_id should be a literal id, one dot-free segment of letters, digits, _ or -; got {pid!r}'
+        )
 
     ids = [c.get('id') for c in comps]
     # 5. unique ids

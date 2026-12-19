@@ -282,8 +282,18 @@ Unexpected termination: SIGKILL (code 9): the kernel's out-of-memory killer ende
   default).
 - A task runs the nodes in the image and the nodes its run downloads from the
   engine: each node its pipeline names, at the version the engine serves the
-  run's owner. A custom node that only the engine's own `nodes/` directory
-  holds is not available in a task container.
+  run's owner. A node of the node sources the engine was started with
+  (`--nodes=<folder>`) is not available in a task container; publish it to
+  the engine (`rocketride deploy add <node>.rrnode --kind node --deploy-to @me`,
+  or another audience) instead. That works for a Python node packed as a
+  `.rrnode` the upload accepts (one folder named after the node, its
+  `services.json`, an `IInstance`, package requirements by name only). A C++
+  node cannot be uploaded: it runs only on the engine's host, from the node
+  sources or the engine's own build. A
+  node folder written by hand into the engine's own `nodes/` directory is
+  never loaded by a task container. A task on the engine's host does read
+  one that is named like a node it is served, in place of the served
+  version, so keep that directory to what the engine puts there.
 - A task's crash dump stays in its container. When the engine runs with
   `--dumps`, a task that crashes writes one and its console names the file,
   but the container is removed when the task ends, and the dump with it.
@@ -313,23 +323,12 @@ Unexpected termination: SIGKILL (code 9): the kernel's out-of-memory killer ende
   egress on the host if tasks must not reach your internal network. On Docker
   Desktop they can also reach services on the host's loopback, the engine's
   own port included.
-- A node in a task container or a pod cannot reach the database doors yet. The
-  engine hands the doors' address and a token to a task only under
-  `--runtime=spawn`, so `self.database`, `self.vector` and `self.graph` fail on
-  the first call with "this engine has no doors", and the nodes that use them
-  (`rocketride_sql`, `rocketride_vector`, `rocketride_graph`) fail with them.
-  A node's credential call, `self.state` and `self.files` go over the task's
-  connection to the engine and work. Run such a pipeline with `spawn` until a
-  follow-up issue is done.
-- A task in a container or a pod does not get the
+- A task in a container or a pod gets the
   [outbound proxy and CA bundle](/operate/self-hosting/production#outbound-proxy-and-ca-bundle)
-  yet, so the engine refuses to start under `--runtime=docker` or
-  `--runtime=k8s` while `RR_OUTBOUND_PROXY` or `RR_OUTBOUND_CA_FILE` is set,
-  naming the variables and the runtime, never a value. The setting travels to a
-  task together with the doors' address, which the engine hands out only under
-  `--runtime=spawn`; without it, the task's nodes would connect directly,
-  around the proxy and without the CA bundle. Unset both, or run tasks with
-  `spawn`, until the same follow-up issue is done.
+  as a spawned task does: the two variables are in its environment, and the CA
+  file is copied into a container, or sent to a pod, with the task. The copy
+  belongs to the user the task runs as, with mode 0600, and ends with the
+  container; your own file is not changed.
 
 ## Tasks as Kubernetes Jobs
 
@@ -477,8 +476,7 @@ pods an IPv4 address.
   by the cluster after `RR_K8S_TTL`.
 
 The other [known limits](#known-limits) above hold here too: no GPU, no files
-of the engine host, no database doors, no outbound proxy or CA bundle (the
-engine refuses to start with them set), no custom node the image lacks, a
+of the engine host, no custom node the image lacks, a
 crash dump that stays in the container, an exit code that is the container's
 (137 for `SIGKILL`), a pod that is gone before it showed an exit code ending as
 `Stopped unexpectedly` (above), and a task that loses its connection to the

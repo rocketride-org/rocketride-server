@@ -43,7 +43,7 @@ from test.framework.discovery import _parse_service_json
 _NODE_DIR = Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'tool_cognee'
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
-_LOGICAL_TYPE = 'tool_cognee'
+_LOGICAL_TYPE = 'rocketride.tool_cognee'
 
 #: The fields of the node's own cognee connection form, as services.json lists them
 _FORM_FIELDS = ('cognee.url', 'cognee.apikey', 'cognee.caCertificate')
@@ -183,13 +183,15 @@ def test_shared_cognee_example_topology_and_documentation():
 
     writer = by_id['agent_writer_1']
     researcher = by_id['agent_researcher_1']
-    assert writer['provider'] == researcher['provider'] == 'agent_rocketride'
-    assert {component['id'] for component in components if component['provider'] == 'agent_rocketride'} == {
+    assert writer['provider'] == researcher['provider'] == 'rocketride.agent_rocketride'
+    assert {component['id'] for component in components if component['provider'] == 'rocketride.agent_rocketride'} == {
         'agent_writer_1',
         'agent_researcher_1',
     }
-    chat_sources = [component for component in components if component['provider'] == 'chat']
-    response_terminals = [component for component in components if component['provider'] == 'response_answers']
+    chat_sources = [component for component in components if component['provider'] == 'rocketride.chat']
+    response_terminals = [
+        component for component in components if component['provider'] == 'rocketride.response_answers'
+    ]
     assert len(chat_sources) == len(response_terminals) == 1
     chat_inputs = [
         (component['id'], edge)
@@ -226,11 +228,11 @@ def test_shared_cognee_example_topology_and_documentation():
             if entry == {'classType': 'memory', 'from': agent_id}
         ]
         assert len(llm_connections) == 1
-        assert llm_connections[0][0]['provider'] == 'llm_anthropic'
+        assert llm_connections[0][0]['provider'] == 'rocketride.llm_anthropic'
         assert len(memory_connections) == 1
-        assert memory_connections[0][0]['provider'] == 'memory_internal'
+        assert memory_connections[0][0]['provider'] == 'rocketride.memory_internal'
 
-    cognee_components = [component for component in components if component['provider'] == 'tool_cognee']
+    cognee_components = [component for component in components if component['provider'] == 'rocketride.tool_cognee']
     assert len(cognee_components) == 1
     cognee = cognee_components[0]
     assert cognee['control'] == [
@@ -246,7 +248,7 @@ def test_shared_cognee_example_topology_and_documentation():
         'search_type': 'GRAPH_COMPLETION_DECOMPOSITION',
         'top_k': 15,
         'request_timeout': 120,
-        'type': 'tool_cognee',
+        'type': 'rocketride.tool_cognee',
         'name': 'Shared Cognee memory',
     }
 
@@ -258,7 +260,7 @@ def test_shared_cognee_example_topology_and_documentation():
     assert 'COGNEE_BASE_URL' not in serialized
     assert 'sk-' not in serialized
     assert 'ck_' not in serialized
-    anthropic = [component for component in components if component['provider'] == 'llm_anthropic']
+    anthropic = [component for component in components if component['provider'] == 'rocketride.llm_anthropic']
     assert len(anthropic) == 2
     for component in anthropic:
         # The model is written out; the key is the connection's, nowhere in the config

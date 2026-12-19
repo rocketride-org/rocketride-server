@@ -1,7 +1,7 @@
 {
 	"title": "OpenSearch",
 	"version": "1.0.0",
-	"protocol": "opensearch://",
+	"protocol": "rocketride.opensearch://",
 	"classType": ["store"],
 	"capabilities": [],
 	"register": "filter",
