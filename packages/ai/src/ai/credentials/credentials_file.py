@@ -1426,6 +1426,26 @@ class FileKeyringBackend:
             key = self._master_key(doc, create=False)
         return self._open(key, account)
 
+    def seal_opens(self, row_id: str) -> bool:
+        """
+        Return whether an active account's sealed secret opens as stored secret fields.
+
+        Keyring-wide faults (corrupt keyring file, missing or wrong master key) still
+        raise :class:`CredentialsFileError`; only a per-row seal or payload failure
+        returns False.
+        """
+        with self._lock:
+            doc = self._current()
+            account = doc.by_id.get(row_id)
+            if account is None or account['status'] != ACTIVE:
+                return False
+            key = self._master_key(doc, create=False)
+        try:
+            plaintext = self._open(key, account)
+        except (CredentialsFileError, ValueError, UnicodeDecodeError):
+            return False
+        return secret_fields(plaintext) is not None
+
     def connection_id(self, row_id: str) -> str:
         """
         A stable, non-secret id of an account, from the key file's key (``keyring.connection_id_from``).

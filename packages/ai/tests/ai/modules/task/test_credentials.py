@@ -1120,6 +1120,66 @@ async def test_a_choice_that_is_no_longer_usable_is_missing_and_never_passed_ove
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('tamper', ['copy-seal', 'name', 'org_id', 'scope_id'])
+async def test_a_chosen_row_whose_seal_fails_or_owner_changed_is_unusable(tmp_path, tamper):
+    """Tampering with a row's seal, name, org, or owner makes it unusable at start."""
+    import json
+
+    from ai.credentials.credentials_file import FileKeyringBackend
+
+    path = tmp_path / 'credentials.json'
+    ring = FileKeyringBackend(str(path))
+    x = ring.create(
+        org_id='org-1',
+        scope_kind='user',
+        scope_id='user-a',
+        provider='qdrant',
+        name='row-x',
+        origin='',
+        fields={},
+        secret=json.dumps({'apikey': 'key-x'}),
+        scopes=(),
+    )
+    y = ring.create(
+        org_id='org-1',
+        scope_kind='user',
+        scope_id='user-a',
+        provider='qdrant',
+        name='row-y',
+        origin='',
+        fields={},
+        secret=json.dumps({'apikey': 'key-y'}),
+        scopes=(),
+    )
+    ring.set_choice(
+        org_id='org-1',
+        owner_kind='user',
+        owner_id='user-a',
+        pipeline_key=DEV_KEY,
+        node_id='store_1',
+        row_id=y.id,
+    )
+    doc = json.loads(path.read_text())
+    rows = {a['id']: a for a in doc['accounts']}
+    if tamper == 'copy-seal':
+        rows[y.id]['nonce'] = rows[x.id]['nonce']
+        rows[y.id]['ciphertext'] = rows[x.id]['ciphertext']
+    elif tamper == 'name':
+        rows[y.id]['name'] = 'row-y-renamed'
+    else:
+        rows[y.id][tamper] = 'someone-else'
+    path.write_text(json.dumps(doc))
+
+    set_keyring_backend(ring)
+    try:
+        with pytest.raises(CredentialMissing) as missing:
+            await select_account(_control(), 'store_1', DECL)
+        assert missing.value.entry == {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_CHOICE_UNUSABLE}
+    finally:
+        set_keyring_backend(None)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'rows, registered, reason',
     [([ROW, OTHER_ROW], True, REASON_NOT_CHOSEN), ([], True, REASON_NONE), ([ROW], False, REASON_NO_KEYRING)],

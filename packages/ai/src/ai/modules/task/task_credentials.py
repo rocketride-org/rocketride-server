@@ -1771,6 +1771,18 @@ async def ladder_account(
             # A row of the server's own internal type is never a node's (node_credential never declares one)
             if ref.scope != kind or ref.provider != decl.type or is_internal_type(ref.provider):
                 raise CredentialMissing(node_id, decl.type, REASON_CHOICE_UNUSABLE)
+            # Confirm the chosen row still belongs to this org and level owner
+            usable = backend.usable(
+                org_id=org_id,
+                user_id=owner if kind == 'user' else None,
+                team_id=owner if kind == 'team' else None,
+                provider=decl.type,
+            )
+            if not any(row.row_id == row_id and row.scope == kind for row in usable):
+                raise CredentialMissing(node_id, decl.type, REASON_CHOICE_UNUSABLE)
+            seal_opens = getattr(backend, 'seal_opens', None)
+            if callable(seal_opens) and not seal_opens(row_id):
+                raise CredentialMissing(node_id, decl.type, REASON_CHOICE_UNUSABLE)
             return ref
 
         # Step 2: no level chose. Whether any connection of the type is open
