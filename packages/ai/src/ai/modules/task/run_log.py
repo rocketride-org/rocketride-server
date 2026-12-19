@@ -1034,6 +1034,7 @@ class RunLogWriter:
 
         # Status sampling + lifecycle.
         self._last_status_logged = 0.0
+        self._last_counts_logged = 0.0
         self._open = False
         # The stream's lock, shared with every other writer of the stream in
         # this process: an open waits here for the previous writer's close.
@@ -1486,6 +1487,11 @@ class RunLogWriter:
 
         event_type = message.get('event', '')
 
+        # Internal subprocess billing metrics (>MET*) are server-only telemetry
+        # with no run-log readers; never persist them (R14-C07-03-b1).
+        if event_type == 'apaevt_status_metrics':
+            return
+
         # Status snapshots are sampled: at most one per interval keeps coarse
         # post-hoc metrics without bloating the log. The task's FINAL zeroed
         # snapshot (body.final) always lands — it is the stream's last word
@@ -1496,6 +1502,11 @@ class RunLogWriter:
                 if now - self._last_status_logged < CONST_LOG_STATUS_SAMPLE_SECONDS:
                     return
             self._last_status_logged = now
+        elif event_type == 'apaevt_status_counts':
+            now = (message.get('body') or {}).get('eventTime') or time.time()
+            if now - self._last_counts_logged < CONST_LOG_STATUS_SAMPLE_SECONDS:
+                return
+            self._last_counts_logged = now
 
         self._append_event(truncate_event(message))
 

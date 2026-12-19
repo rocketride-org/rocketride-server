@@ -3689,6 +3689,23 @@ async def test_on_event_engine_event_records_pipeline_activity_for_a_dev_task(ev
 
 
 @pytest.mark.asyncio
+async def test_on_event_status_metrics_merges_without_forwarding():
+    """Regression R14-C07-03-b1: apaevt_status_metrics updates _task_metrics and
+    dev activity without forwarding to _forward_task_event / run logs."""
+    t = _event_task()
+    t._update_status = lambda msg: TaskEngine._update_status(t, msg)
+    t._task_metrics = MagicMock()
+    t._forward_task_event = AsyncMock()
+    payload = {'traces': {'t1': {'ms': 12}}}
+
+    await TaskEngine.on_event(t, {'event': 'apaevt_status_metrics', 'body': {'metrics': payload}})
+
+    t._task_metrics.merge_subprocess_metrics.assert_called_once_with(payload)
+    t._forward_task_event.assert_not_called()
+    assert t._last_pipeline_event > 0.0
+
+
+@pytest.mark.asyncio
 async def test_readiness_keeps_the_notes_the_nodes_published():
     """Readiness never touches the notes slot. A database node announces its
     Explore button once, possibly before the source reports ready (plan 3.6),

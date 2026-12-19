@@ -5811,9 +5811,15 @@ class TaskEngine(DAPBase):
         # Handle status updates
         elif event_type.startswith('apaevt_status_'):
             self._update_status(message)
+            # Subprocess billing metrics (>MET*) are internal server telemetry
+            # consumed by _update_status -> _task_metrics; do not fan out or
+            # persist them in run logs (R14-C07-03-b1).
+            if event_type == 'apaevt_status_metrics':
+                return
+
             detail_targets: Optional[Set[str]] = None
             if (
-                event_type in ('apaevt_status_object', 'apaevt_status_counts', 'apaevt_status_metrics')
+                event_type in ('apaevt_status_object', 'apaevt_status_counts')
                 and len(self._holds) > 1
             ):
                 active = self._active_status_controls()

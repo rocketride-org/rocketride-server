@@ -2070,3 +2070,29 @@ async def test_a_keyframe_after_an_oversized_status_carries_that_statuss_counts(
     assert (status.get('completedCount'), status.get('failedCount'), status.get('state')) == (7, 2, 3)
     assert status.get('errors') == ['the one real error']
     await writer.end_run('ok')
+
+
+@pytest.mark.asyncio
+async def test_run_log_drops_status_metrics_and_samples_status_counts(istore, spool_root, monkeypatch):
+    """Regression R14-C07-03-b1: apaevt_status_metrics is never persisted and
+    apaevt_status_counts obeys CONST_LOG_STATUS_SAMPLE_SECONDS."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, 'CONST_LOG_STATUS_SAMPLE_SECONDS', 5.0)
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+
+    # Internal billing metrics are never recorded in the run log
+    for i in range(5):
+        writer.append(stamp({'event': 'apaevt_status_metrics', 'body': {'metrics': {'traces': {f't{i}': {}}}}}))
+
+    # Counts events within the 5s sampling window are throttled; events >= 5s apart land
+    for ts in (1000.0, 1002.5, 1004.9, 1005.1, 1007.6, 1010.2):
+        msg = stamp({'event': 'apaevt_status_counts', 'body': {'totalCount': int(ts)}})
+        msg['body']['eventTime'] = ts
+        writer.append(msg)
+
+    lines = read_spool_lines(spool_root)
+    assert [ln for ln in lines if ln.get('event') == 'apaevt_status_metrics'] == []
+    counts = [ln for ln in lines if ln.get('event') == 'apaevt_status_counts']
+    assert [ln['body']['eventTime'] for ln in counts] == [1000.0, 1005.1, 1010.2]
+    await writer.end_run('ok')
