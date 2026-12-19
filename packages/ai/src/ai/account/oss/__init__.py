@@ -184,63 +184,64 @@ class Account(AccountBase):
         if oss_key and not hmac.compare_digest(oss_key.encode('utf-8'), (credential or '').encode('utf-8')):
             return (401, 'Invalid API key')
 
-        # The app list: a registry that cannot answer must never block
-        # sign-in — the connect proceeds with no apps (the shell has nothing
-        # to register), and the desktop is NOT seeded from the outage.
-        try:
-            apps = await self._assemble_apps()
-        except InventoryUnavailableError:
-            apps = []
+        with self._deployments_read_snapshot():
+            # The app list: a registry that cannot answer must never block
+            # sign-in — the connect proceeds with no apps (the shell has nothing
+            # to register), and the desktop is NOT seeded from the outage.
+            try:
+                apps = await self._assemble_apps()
+            except InventoryUnavailableError:
+                apps = []
 
-        # Credential matched — synthesise a local AccountInfo that grants the
-        # connecting developer full admin access to the single 'local' team.
-        info = AccountInfo(
-            auth=credential,
-            userToken=credential,
-            userId='local',
-            displayName='RocketRide Developer',
-            givenName='',
-            familyName='',
-            preferredUsername='developer',
-            email='',
-            emailVerified=False,
-            phoneNumber='',
-            phoneNumberVerified=False,
-            locale='',
-            devTeam='local',
-            teamOrder=['local'],
-            # Single synthetic organisation with org.admin so that
-            # resolve_team_permissions expands to the full permission set.
-            organization={
-                'id': LOCAL_ORG_ID,
-                'name': 'Local',
-                # Standalone publishes under the shared platform namespace:
-                # anyone running the OSS server can deploy modified
-                # rocketride.* apps to any of their own server's rungs —
-                # including @public, which publishes directly here
-                # (review_ladder=False above; no review on a
-                # single-operator server). Upstreaming a change to the
-                # common apps still happens via PR, and every rung is local
-                # to this install, so the namespace grant never leaves it.
-                'developerId': CONST_DEVELOPER_ID,
-                'permissions': ['org.admin'],
-                'teams': _local_teams(),
-            },
-            # OSS: full manifest entries, free, with the user's real desktop
-            # membership (seeded with the whole inventory on the first
-            # sign-in) — so the shell can register MF remotes after auth. The
-            # scope walk resolves EVERY app (built-ins are seeded registry
-            # rows) so the INITIAL connect sees them, not just refreshes.
-            apps=apps,
-            capabilities=self.capabilities,
-        )
-        # The desktop's agents (plan 9.1, Step 6b.4): the pipe addresses on
-        # the stored list, each as this identity reaches it now. Resolved
-        # with the identity itself (the one resolver needs the caller), so
-        # appended once it exists; never fails the sign-in.
-        tiles = await self.desktop_pipe_tiles(info)
-        if tiles:
-            info.apps = [*info.apps, *tiles]
+            # Credential matched — synthesise a local AccountInfo that grants the
+            # connecting developer full admin access to the single 'local' team.
+            info = AccountInfo(
+                auth=credential,
+                userToken=credential,
+                userId='local',
+                displayName='RocketRide Developer',
+                givenName='',
+                familyName='',
+                preferredUsername='developer',
+                email='',
+                emailVerified=False,
+                phoneNumber='',
+                phoneNumberVerified=False,
+                locale='',
+                devTeam='local',
+                teamOrder=['local'],
+                # Single synthetic organisation with org.admin so that
+                # resolve_team_permissions expands to the full permission set.
+                organization={
+                    'id': LOCAL_ORG_ID,
+                    'name': 'Local',
+                    # Standalone publishes under the shared platform namespace:
+                    # anyone running the OSS server can deploy modified
+                    # rocketride.* apps to any of their own server's rungs —
+                    # including @public, which publishes directly here
+                    # (review_ladder=False above; no review on a
+                    # single-operator server). Upstreaming a change to the
+                    # common apps still happens via PR, and every rung is local
+                    # to this install, so the namespace grant never leaves it.
+                    'developerId': CONST_DEVELOPER_ID,
+                    'permissions': ['org.admin'],
+                    'teams': _local_teams(),
+                },
+                # OSS: full manifest entries, free, with the user's real desktop
+                # membership (seeded with the whole inventory on the first
+                # sign-in) — so the shell can register MF remotes after auth. The
+                # scope walk resolves EVERY app (built-ins are seeded registry
+                # rows) so the INITIAL connect sees them, not just refreshes.
+                apps=apps,
+                capabilities=self.capabilities,
+            )
+            # The desktop's agents (plan 9.1, Step 6b.4): the pipe addresses on
+            # the stored list, each as this identity reaches it now. Resolved
+            # with the identity itself (the one resolver needs the caller), so
+            # appended once it exists; never fails the sign-in.
+            tiles = await self.desktop_pipe_tiles(info)
+            if tiles:
+                info.apps = [*info.apps, *tiles]
         return info
 
     async def _assemble_apps(self) -> List[Dict]:

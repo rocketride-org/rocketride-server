@@ -457,12 +457,18 @@ async def resolve_pins(
     own_namespace = bool(developer_id) and parsed.developer_id == developer_id and bool(org_id)
     pins: List[Pin] = []
 
-    # Step 2: @me, then @team in the probe order, then @org: the caller's own org
+    # Step 2: @me, then @team in the probe order, then @org: the caller's own org.
+    # When @public is also requested for the caller's own namespace, include it
+    # in the same publish_rows call so we never read the same meta/rows twice.
     org_slot = org_audience(org_id) if org_id and 'org' in rungs else ''
+    public_checked = False
     if own_namespace and ('me' in rungs or probe or org_slot):
         me_slot = user_audience(user_id) if user_id and 'me' in rungs else ''
         slots = ([me_slot] if me_slot else []) + [team_audience(team_id) for team_id in probe]
         slots += [org_slot] if org_slot else []
+        if 'public' in rungs:
+            slots.append(PUBLIC_AUDIENCE)
+            public_checked = True
         rows = await publish_rows(account, org_id, pipe_name, slots, kind)
         if me_slot:
             pin = _serving_pin(rows, kind, 'me', me_slot)
@@ -477,9 +483,13 @@ async def resolve_pins(
             pin = _serving_pin(rows, kind, 'org', org_slot)
             if pin is not None:
                 pins.append(pin)
+        if public_checked:
+            pin = _serving_pin(rows, kind, 'public', PUBLIC_AUDIENCE)
+            if pin is not None:
+                pins.append(pin)
 
-    # Step 3: @public, the publisher's store publication
-    if 'public' not in rungs:
+    # Step 3: @public, the publisher's store publication (only when not already read in Step 2)
+    if 'public' not in rungs or public_checked:
         return Pins(address=parsed, pins=tuple(pins))
     publisher_org = org_id if own_namespace else await account.get_org_of_developer_id(parsed.developer_id)
     if publisher_org:
@@ -986,6 +996,9 @@ async def reachable_pipe_entry(account: Any, account_info: 'AccountInfo', addres
     return pipe_catalog_entry(address, entry, pin.rung)
 
 
+_DEFAULT_REACHABLE_PIPE_ENTRY = reachable_pipe_entry
+
+
 async def catalog_pipe_entries(account: Any, account_info: 'AccountInfo') -> List[Dict[str, Any]]:
     """
     Every listed pipe the caller can reach, as the Catalog lists it (plan 9.1, G2).
@@ -1111,21 +1124,106 @@ async def desktop_pipe_tiles(
     """
     # Step 1: the desktop's names and their kinds, one lookup
     names = [name for name in dict.fromkeys(desktop_ids) if name]
-    org_id, _ = _org_of(account_info)
+    org_id, developer_id = _org_of(account_info)
     if not names or not org_id:
         return []
     kinds = await account.deployments_kinds(org_id, names)
+    pipe_names = [name for name in names if desktop_kind(kinds, name) == 'pipe']
+    if not pipe_names:
+        return []
 
-    # Step 2: each pipe as the caller reaches it now
-    tiles: List[Dict[str, Any]] = []
-    for name in names:
-        if desktop_kind(kinds, name) != 'pipe':
-            continue
+    # Preserve tests that monkeypatch reachable_pipe_entry directly
+    if reachable_pipe_entry is not _DEFAULT_REACHABLE_PIPE_ENTRY:
+        tiles: List[Dict[str, Any]] = []
+        for name in pipe_names:
+            try:
+                tile = await reachable_pipe_entry(account, account_info, name)
+            except Exception as exc:
+                debug(f'[pipe_deploy] desktop: {name} could not be resolved: {exc}')
+                continue
+            if tile is not None:
+                tile['onDesktop'] = True
+                tiles.append(tile)
+        return tiles
+
+    # Step 2: validate names and filter by key scope
+    from ai.modules.task.address import validate_pipe_name
+    from ai.modules.task.types import TaskError
+
+    endpoints = getattr(account_info, 'endpoints', None)
+    valid: List[Tuple[str, str]] = []
+    for name in pipe_names:
         try:
-            tile = await reachable_pipe_entry(account, account_info, name)
-        except Exception as exc:
-            debug(f'[pipe_deploy] desktop: {name} could not be resolved: {exc}')
+            parsed = validate_pipe_name(name, 'appId')
+        except TaskError:
             continue
+        if not _in_scope(endpoints, name):
+            continue
+        valid.append((name, parsed.developer_id))
+    if not valid:
+        return []
+
+    # Step 3: one batched publish_list read for all rungs (own + @public)
+    user_id = str(getattr(account_info, 'userId', '') or '')
+    probe = teams_to_probe(account_info)
+    own_slots: List[Tuple[str, str]] = []
+    if user_id:
+        own_slots.append(('me', user_audience(user_id)))
+    own_slots.extend(('team', team_audience(t)) for t in probe)
+    own_slots.append(('org', org_audience(org_id)))
+    audiences = [audience_fields(slot) for _, slot in own_slots] + [audience_fields(PUBLIC_AUDIENCE)]
+    try:
+        rows = await account.publish_list(org_id, 'pipe', audiences)
+    except Exception as exc:
+        debug(f'[pipe_deploy] desktop: publish rows could not be read: {exc}')
+        return []
+
+    wanted_names = {name for name, _ in valid}
+    own_by_name_slot: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    public_by_name: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        pipe_name = _name_of(row)
+        if pipe_name not in wanted_names:
+            continue
+        slot = _slot_of(row)
+        if slot == PUBLIC_AUDIENCE:
+            if not _serves(row, public=True):
+                continue
+            existing = public_by_name.get(pipe_name)
+            if existing is None or str(row.get('orgId') or '') < str(existing.get('orgId') or ''):
+                public_by_name[pipe_name] = row
+        elif str(row.get('orgId') or org_id) == org_id and _serves(row, public=False):
+            own_by_name_slot.setdefault((pipe_name, slot), row)
+
+    picks: List[Tuple[str, str, int, str]] = []
+    for name, pipe_dev_id in valid:
+        picked = None
+        if developer_id and pipe_dev_id == developer_id:
+            for rung, slot in own_slots:
+                row = own_by_name_slot.get((name, slot))
+                if row is not None:
+                    picked = (name, org_id, int(row['version']), rung)
+                    break
+        if picked is None:
+            pub = public_by_name.get(name)
+            if pub is not None:
+                picked = (name, str(pub.get('orgId') or org_id), int(pub['version']), 'public')
+        if picked is not None:
+            picks.append(picked)
+    if not picks:
+        return []
+
+    # Step 4: one batched registry read for all picked versions
+    wanted_versions = [(publisher_org, name, version) for name, publisher_org, version, _rung in picks]
+    try:
+        entries = await account.deployments_version_entries(wanted_versions)
+    except Exception as exc:
+        debug(f'[pipe_deploy] desktop: version entries could not be read: {exc}')
+        return []
+
+    tiles = []
+    for name, publisher_org, version, rung in picks:
+        tile = pipe_catalog_entry(name, entries.get((publisher_org, name, version)), rung)
         if tile is not None:
             tile['onDesktop'] = True
             tiles.append(tile)

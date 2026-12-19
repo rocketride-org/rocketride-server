@@ -753,3 +753,56 @@ async def test_an_empty_desktop_or_a_caller_without_an_org_has_no_tiles_and_no_l
     no_org = SimpleNamespace(userId='u-1', endpoints=None, teamOrder=[], organization=None)
     assert await pipe_deploy_mod.desktop_pipe_tiles(account, no_org, ['acme.a']) == []
     account.deployments_kinds.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_desktop_pipe_tiles_batches_publish_and_version_reads():
+    """R01-C07-03-b1: resolving M desktop pipes uses 1 kinds + 1 publish_list + 1 version_entries call."""
+    names = [f'acme.pipe{i}' for i in range(6)] + ['zeta.public0', 'rocketride.playground']
+    account = _catalog_account(
+        own_rows=[_pub(f'acme.pipe{i}', ME, version=2) for i in range(6)],
+        public_rows=[
+            _pub('acme.pipe0', PUBLIC, org='org-1', version=1, artifact_state='ready'),
+            _pub('zeta.public0', PUBLIC, org='org-9', version=3, artifact_state='ready'),
+        ],
+        versions={
+            **{('org-1', f'acme.pipe{i}'): [_listed(2, name=f'Own {i}'), _listed(1, name=f'Pub {i}')] for i in range(6)},
+            ('org-9', 'zeta.public0'): [_listed(3, name='Public Zero')],
+        },
+    )
+    account.deployments_kinds = AsyncMock(
+        return_value={**{n: 'pipe' for n in names if n != 'rocketride.playground'}, 'rocketride.playground': 'app'}
+    )
+    account.publish_of_app = AsyncMock()
+
+    tiles = await pipe_deploy_mod.desktop_pipe_tiles(account, _caller(), names)
+
+    assert [t['id'] for t in tiles] == [f'acme.pipe{i}' for i in range(6)] + ['zeta.public0']
+    assert tiles[0]['name'] == 'Own 0' and tiles[0]['rung'] == 'personal'
+    assert tiles[-1]['name'] == 'Public Zero' and tiles[-1]['rung'] == 'public'
+    assert all(t['onDesktop'] is True for t in tiles)
+    account.deployments_kinds.assert_awaited_once()
+    account.publish_list.assert_awaited_once()
+    account.deployments_version_entries.assert_awaited_once()
+    account.publish_of_app.assert_not_awaited()
+    account.deployments_versions.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_resolve_pins_own_namespace_reads_publish_rows_once(monkeypatch):
+    """R01-C07-03-b1: own-namespace resolve_pins fetches own rungs and @public in one publish_of_app call."""
+    import ai.account as account_pkg
+
+    account = AsyncMock()
+    account.publish_of_app = AsyncMock(
+        return_value=[
+            _pub('acme.mine', ME, version=2),
+            _pub('acme.mine', PUBLIC, org='org-1', version=1, artifact_state='ready'),
+        ]
+    )
+    monkeypatch.setattr(account_pkg, 'account', account)
+
+    pins = await pipe_deploy_mod.resolve_pins('pipe', _caller(), 'acme.mine')
+
+    assert [(p.rung, p.version) for p in pins.pins] == [('me', 2), ('public', 1)]
+    account.publish_of_app.assert_awaited_once()

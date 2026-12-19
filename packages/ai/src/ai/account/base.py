@@ -1295,10 +1295,11 @@ class AccountBase(ABC):
         from .pipe_deploy import desktop_pipe_tiles
 
         try:
-            if desktop_ids is None:
-                user_id = str(getattr(account_info, 'userId', '') or '')
-                desktop_ids = await self.desktop_app_ids_stored(user_id, self._org_id_of(account_info))
-            return await desktop_pipe_tiles(self, account_info, desktop_ids)
+            with self._deployments_read_snapshot():
+                if desktop_ids is None:
+                    user_id = str(getattr(account_info, 'userId', '') or '')
+                    desktop_ids = await self.desktop_app_ids_stored(user_id, self._org_id_of(account_info))
+                return await desktop_pipe_tiles(self, account_info, desktop_ids)
         except Exception as exc:
             debug(f'[account] the desktop shows no agents: {exc}')
             return []
@@ -1781,38 +1782,58 @@ class AccountBase(ABC):
             # The read, the seed, the change and the write sit under the
             # lock, so two requests for one user cannot lose an update; the
             # identity push follows the write.
-            org = getattr(info, 'organization', None)
-            orgs = [org if isinstance(org, dict) else {'id': getattr(org, 'id', 'local')}] if org else []
-            try:
-                reachable = [a.get('id') for a in await self.get_apps_for_user(user_id, orgs)]
-            except InventoryUnavailableError:
-                # No gate without the registry — and no first desktop written
-                # from an outage either.
-                return conn.build_error(request, 'The app catalog is unavailable; try again.')
-            if sub == 'desktop_add':
-                # The gate by kind, the name row's answer (G2): a pipe must
-                # serve the caller a listed version through the one resolver;
-                # an app must be in the reachable catalog. Removal needs no
-                # gate: any name leaves the list.
-                try:
-                    kind = desktop_kind(await self.deployments_kinds(org_id, [app_id]), app_id)
-                except Exception as exc:
-                    debug(f'[account] desktop_add: the name rows did not answer: {exc}')
-                    return conn.build_error(request, 'The app catalog is unavailable; try again.')
-                if kind == 'pipe':
-                    if await reachable_pipe_entry(self, info, app_id) is None:
-                        return conn.build_error(request, 'Agent not found')
-                elif app_id not in reachable:
-                    return conn.build_error(request, 'App not found')
-            async with self._desktop_lock(org_id, user_id):
-                desktop = await self._desktop_ids_unlocked(user_id, org_id, reachable)
-                changed = [*desktop, app_id] if sub == 'desktop_add' else [a for a in desktop if a != app_id]
-                changed = list(dict.fromkeys(changed))
-                if changed != desktop:
-                    await self._desktop_backend().write(org_id, user_id, changed)
-            # A removal names what it took off: the push carries a removed
-            # pipe, flagged off the desktop, to every session of the user
-            await push_account(conn._server, user_id, removed=(app_id,) if sub == 'desktop_remove' else ())
+            with self._deployments_read_snapshot():
+                stored = await self._desktop_app_ids_if_stored(user_id, org_id)
+                reachable: Optional[list] = None
+                org = getattr(info, 'organization', None)
+                orgs = [org if isinstance(org, dict) else {'id': getattr(org, 'id', 'local')}] if org else []
+
+                async def _ensure_reachable() -> list:
+                    nonlocal reachable
+                    if reachable is None:
+                        reachable = [a.get('id') for a in await self.get_apps_for_user(user_id, orgs)]
+                    return reachable
+
+                if sub == 'desktop_add':
+                    # The gate by kind, the name row's answer (G2): a pipe must
+                    # serve the caller a listed version through the one resolver;
+                    # an app must be in the reachable catalog. Removal needs no
+                    # gate: any name leaves the list.
+                    try:
+                        kind = desktop_kind(await self.deployments_kinds(org_id, [app_id]), app_id)
+                    except Exception as exc:
+                        debug(f'[account] desktop_add: the name rows did not answer: {exc}')
+                        return conn.build_error(request, 'The app catalog is unavailable; try again.')
+                    if kind == 'pipe':
+                        try:
+                            entry = await reachable_pipe_entry(self, info, app_id)
+                        except Exception as exc:
+                            debug(f'[account] desktop_add: {app_id} could not be resolved: {exc}')
+                            return conn.build_error(request, 'The app catalog is unavailable; try again.')
+                        if entry is None:
+                            return conn.build_error(request, 'Agent not found')
+                    else:
+                        try:
+                            if app_id not in await _ensure_reachable():
+                                return conn.build_error(request, 'App not found')
+                        except InventoryUnavailableError:
+                            return conn.build_error(request, 'The app catalog is unavailable; try again.')
+
+                if stored is None:
+                    try:
+                        await _ensure_reachable()
+                    except InventoryUnavailableError:
+                        return conn.build_error(request, 'The app catalog is unavailable; try again.')
+
+                async with self._desktop_lock(org_id, user_id):
+                    desktop = await self._desktop_ids_unlocked(user_id, org_id, reachable or [])
+                    changed = [*desktop, app_id] if sub == 'desktop_add' else [a for a in desktop if a != app_id]
+                    changed = list(dict.fromkeys(changed))
+                    if changed != desktop:
+                        await self._desktop_backend().write(org_id, user_id, changed)
+                # A removal names what it took off: the push carries a removed
+                # pipe, flagged off the desktop, to every session of the user
+                await push_account(conn._server, user_id, removed=(app_id,) if sub == 'desktop_remove' else ())
             if sub == 'desktop_add':
                 return conn.build_response(request, body={'added': True, 'appId': app_id})
             return conn.build_response(request, body={'removed': True, 'appId': app_id})
