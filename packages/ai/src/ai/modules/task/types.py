@@ -231,6 +231,7 @@ class TaskError(RuntimeError):
     #: the prose. A field not named here stays on the exception only.
     WIRE_FIELDS: Dict[str, Tuple[str, ...]] = {
         AUTH_REQUIRED: ('missing', 'pipelineKey', 'authUrl'),
+        ENGINE_UNAVAILABLE: ('reason',),
         # The argument refused, by its NAME (``name``, ``scopes``, a node's id),
         # never its value: a form shows the refusal at that field (R307). And,
         # where a refusal is met by sending another argument or by something

@@ -4403,8 +4403,7 @@ class TaskServer(DAPBase):
         )
         if not already_released:
             self._release_control_globals(engine, control)
-        if hasattr(engine, 'release_profiler'):
-            await engine.release_profiler(control.key)
+        await engine.release_profiler(control.key)
 
     async def release_holds(self, control: TaskControl, reason: str) -> None:
         """
@@ -7617,6 +7616,9 @@ class TaskServer(DAPBase):
             nonlocal built
             # Step 1: the pair captured before the gate must still be the control's
             _require_captured()
+            # Re-run caller pre-start checks under the gate (e.g. profiler crash veto during rejoin/lock wait)
+            if authorize is not None:
+                authorize(shape)
             # Step 2: the engine of that shape, for this control
             built = True
             return self._new_engine(control, shape)
@@ -7638,6 +7640,9 @@ class TaskServer(DAPBase):
             # A restart while this request waited in the gate: the pair it
             # captured is not the control's any more, whatever its key
             _require_captured()
+            # Re-run caller pre-start checks under the gate before joining an existing engine
+            if not built and authorize is not None:
+                authorize(shape)
             # A restart moved the spec to another engine while this request
             # waited: the engine of the old key is not the spec's any more
             if shape.key != control.spec_engine_key:

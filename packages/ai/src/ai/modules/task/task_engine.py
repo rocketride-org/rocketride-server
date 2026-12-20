@@ -2406,14 +2406,8 @@ class TaskEngine(DAPBase):
         self._first_holder = ''
         self._multi_holder: bool = False
 
-        # Control keys that have attempted to start profiling on this engine launch
-        self._profile_controls: set[str] = set()
-        # Monotonic claim counter per control so a stale release cannot clear a newer claim
-        self._profile_claim_gen: dict[str, int] = {}
-        # Active release_profiler calls per control so a new start waits for them first
-        self._inflight_profile_releases: dict[str, set[asyncio.Event]] = {}
-        # Retired profiler owners whose bounded release failed before reaching DataConn
-        self._pending_profile_releases: set[str] = set()
+        # Per-launch profiler ownership tracking
+        self._reset_profiler_state()
 
         # Controls that let go of this engine while it may still print their
         # credentials (their IGlobals' teardown, the exit message): their values
@@ -3110,10 +3104,7 @@ class TaskEngine(DAPBase):
         # The one dial waiting for its delay
         self._redial: Optional[asyncio.TimerHandle] = None
         # Forget any prior launch's profiler claimants
-        self._profile_controls: set[str] = set()
-        self._profile_claim_gen: dict[str, int] = {}
-        self._inflight_profile_releases: dict[str, set[asyncio.Event]] = {}
-        self._pending_profile_releases: set[str] = set()
+        self._reset_profiler_state()
 
     def _data_uri(self) -> str:
         """The address of this run's ``/task/data``; the runtime decides it, never the task.
@@ -3504,38 +3495,112 @@ class TaskEngine(DAPBase):
             return False
         return True
 
-    def claim_profiler(self, control_id: str) -> None:
-        """Record a profiler claim for ``control_id`` and advance its generation."""
+    def _reset_profiler_state(self) -> None:
+        """Initialize or clear per-launch profiler ownership state."""
+        self._profile_gen_seq: int = 0
+        self._profile_claims: Dict[str, int] = {}
+        self._profile_confirmed: Set[str] = set()
+        self._inflight_profile_releases: Dict[str, Set[Tuple[int, asyncio.Event]]] = {}
+        self._pending_profile_releases: Dict[str, int] = {}
+
+    def claim_profiler(self, control_id: str) -> Tuple[int, Optional[int]]:
+        """Record a provisional profiler claim for ``control_id`` from the engine-wide generation counter.
+
+        Returns ``(gen, prior_confirmed_gen)`` so a definitive start refusal can restore
+        an earlier confirmed session or drop only the refused provisional claim.
+        """
+        if not control_id:
+            return (0, None)
+        self._profile_gen_seq += 1
+        gen = self._profile_gen_seq
+        prior_confirmed = self._profile_claims.get(control_id) if control_id in self._profile_confirmed else None
+        self._profile_claims[control_id] = gen
+        return (gen, prior_confirmed)
+
+    def confirm_profiler(self, control_id: str, gen: int) -> bool:
+        """Confirm a provisional profiler claim if it was neither released nor superseded while pending."""
+        if not control_id or self._profile_claims.get(control_id) != gen or control_id not in self._holds:
+            return False
+        self._profile_confirmed.add(control_id)
+        pending_gen = self._pending_profile_releases.get(control_id)
+        if pending_gen is not None and pending_gen < gen:
+            self._pending_profile_releases.pop(control_id, None)
+        return True
+
+    def abort_provisional_profiler(
+        self,
+        control_id: str,
+        gen: int,
+        prior_confirmed: Optional[int] = None,
+    ) -> None:
+        """Drop a definitively refused provisional claim while preserving any earlier confirmed session."""
+        if not control_id or self._profile_claims.get(control_id) != gen:
+            return
+        if prior_confirmed is not None:
+            self._profile_claims[control_id] = prior_confirmed
+            self._profile_confirmed.add(control_id)
+        else:
+            self._profile_claims.pop(control_id, None)
+            self._profile_confirmed.discard(control_id)
+
+    def complete_profiler(self, control_id: str) -> None:
+        """Clear profiler ownership tracking after an explicit stop completes."""
         if not control_id:
             return
-        self.__dict__.setdefault('_profile_controls', set()).add(control_id)
-        claim_gen = self.__dict__.setdefault('_profile_claim_gen', {})
-        claim_gen[control_id] = claim_gen.get(control_id, 0) + 1
+        self._profile_claims.pop(control_id, None)
+        self._profile_confirmed.discard(control_id)
+        self._pending_profile_releases.pop(control_id, None)
 
-    async def release_profiler(self, control_id: str, *, force: bool = False) -> bool:
+    async def release_profiler(
+        self,
+        control_id: str,
+        *,
+        force: bool = False,
+        retired_gen: Optional[int] = None,
+    ) -> bool:
         """
         Release an active cProfile session on this engine if ``control_id`` owns it.
 
         Called when a control releases its hold while the engine keeps running
         for other controls (and if a start completes after the control already
         lost its hold). Best-effort and bounded so a wedged engine never stalls
-        control termination; if the release fails on a running engine, the owner
-        stays queued in ``_pending_profile_releases`` for retry before the next
-        profiler start.
+        control termination; if the release fails on a running engine, the
+        retired generation stays queued in ``_pending_profile_releases`` for
+        retry before the next profiler start.
         """
         if not control_id:
             return False
-        profile_controls = self.__dict__.setdefault('_profile_controls', set())
-        pending = self.__dict__.setdefault('_pending_profile_releases', set())
-        claim_gen = self.__dict__.setdefault('_profile_claim_gen', {})
-        inflight = self.__dict__.setdefault('_inflight_profile_releases', {})
-        gen = claim_gen.get(control_id, 0)
-        was_tracked = control_id in profile_controls or control_id in pending
+        active_gen = self._profile_claims.get(control_id)
+        pending_gen = self._pending_profile_releases.get(control_id)
+        if retired_gen is not None:
+            if active_gen is not None and active_gen > retired_gen:
+                if pending_gen == retired_gen:
+                    self._pending_profile_releases.pop(control_id, None)
+                return True
+            target_gen = retired_gen
+        else:
+            was_tracked = active_gen is not None or pending_gen is not None
+            if self.state is not EngineState.RUNNING:
+                self._profile_claims.pop(control_id, None)
+                self._profile_confirmed.discard(control_id)
+                self._pending_profile_releases.pop(control_id, None)
+                return False
+            if not force and not was_tracked:
+                return False
+            if active_gen is not None:
+                target_gen = active_gen
+                # Retire synchronously before awaiting so an in-flight start cannot confirm after this release
+                self._profile_claims.pop(control_id, None)
+                self._profile_confirmed.discard(control_id)
+            elif pending_gen is not None:
+                target_gen = pending_gen
+            else:
+                self._profile_gen_seq += 1
+                target_gen = self._profile_gen_seq
+
         if self.state is not EngineState.RUNNING:
-            profile_controls.discard(control_id)
-            pending.discard(control_id)
-            return False
-        if not force and not was_tracked:
+            if self._pending_profile_releases.get(control_id) == target_gen:
+                self._pending_profile_releases.pop(control_id, None)
             return False
 
         frame = {
@@ -3543,64 +3608,66 @@ class TaskEngine(DAPBase):
             'arguments': {'_owner': f'control:{control_id}'},
         }
         done = asyncio.Event()
-        bucket = inflight.setdefault(control_id, set())
-        bucket.add(done)
+        entry = (target_gen, done)
+        bucket = self._inflight_profile_releases.setdefault(control_id, set())
+        bucket.add(entry)
         try:
             try:
                 await asyncio.wait_for(self._send_data(frame), timeout=5.0)
             except asyncio.CancelledError:
-                if claim_gen.get(control_id, 0) == gen:
-                    profile_controls.discard(control_id)
-                    if self.state is EngineState.RUNNING:
-                        pending.add(control_id)
+                current_active = self._profile_claims.get(control_id)
+                if (current_active is None or current_active <= target_gen) and self.state is EngineState.RUNNING:
+                    if self._pending_profile_releases.get(control_id, 0) <= target_gen:
+                        self._pending_profile_releases[control_id] = target_gen
                 raise
             except Exception as e:  # noqa: BLE001 - best effort; never block control release
-                if claim_gen.get(control_id, 0) == gen:
-                    profile_controls.discard(control_id)
-                    pending.add(control_id)
+                current_active = self._profile_claims.get(control_id)
+                if (current_active is None or current_active <= target_gen) and self.state is EngineState.RUNNING:
+                    if self._pending_profile_releases.get(control_id, 0) <= target_gen:
+                        self._pending_profile_releases[control_id] = target_gen
                 self.debug_message(
                     f'Could not release profiler of control {control_id} on engine "{self.engine_key}": {e}'
                 )
                 return False
-            if claim_gen.get(control_id, 0) == gen:
-                profile_controls.discard(control_id)
-                pending.discard(control_id)
+            if self._pending_profile_releases.get(control_id, 0) <= target_gen:
+                self._pending_profile_releases.pop(control_id, None)
             return True
         finally:
             done.set()
-            bucket.discard(done)
-            if not bucket and inflight.get(control_id) is bucket:
-                inflight.pop(control_id, None)
+            bucket.discard(entry)
+            if not bucket and self._inflight_profile_releases.get(control_id) is bucket:
+                self._inflight_profile_releases.pop(control_id, None)
 
     async def flush_pending_profiler_releases(self, for_control: Optional[str] = None) -> None:
-        """Wait for in-flight and retry unconfirmed profiler releases before a new session starts."""
+        """Wait for in-flight and retry retired unconfirmed profiler releases before a new session starts."""
         if self.state is not EngineState.RUNNING:
             return
-        inflight = self.__dict__.get('_inflight_profile_releases')
-        if inflight:
+        if self._inflight_profile_releases:
             seen: set[asyncio.Event] = set()
             while self.state is EngineState.RUNNING:
-                holds = getattr(self, '_holds', ())
-                events = [
-                    ev
-                    for stale_id, bucket in list(inflight.items())
-                    if stale_id not in holds or stale_id == for_control
-                    for ev in list(bucket)
-                    if ev not in seen
-                ]
+                events = []
+                for stale_id, bucket in list(self._inflight_profile_releases.items()):
+                    active_gen = self._profile_claims.get(stale_id)
+                    for rel_gen, ev in list(bucket):
+                        if ev in seen:
+                            continue
+                        if active_gen is not None and active_gen > rel_gen and stale_id != for_control:
+                            continue
+                        events.append(ev)
                 if not events:
                     break
                 seen.update(events)
                 for ev in events:
                     await ev.wait()
-        pending = self.__dict__.get('_pending_profile_releases')
-        if not pending or self.state is not EngineState.RUNNING:
+        if not self._pending_profile_releases or self.state is not EngineState.RUNNING:
             return
-        holds = getattr(self, '_holds', ())
-        for stale_id in list(pending):
-            if stale_id in holds and stale_id != for_control:
+        for stale_id, retired_gen in list(self._pending_profile_releases.items()):
+            active_gen = self._profile_claims.get(stale_id)
+            if active_gen is not None and active_gen > retired_gen:
+                if self._pending_profile_releases.get(stale_id) == retired_gen:
+                    self._pending_profile_releases.pop(stale_id, None)
                 continue
-            await self.release_profiler(stale_id, force=True)
+            await self.release_profiler(stale_id, force=True, retired_gen=retired_gen)
 
     def trace_ref(self, trace_id: int) -> str:
         """

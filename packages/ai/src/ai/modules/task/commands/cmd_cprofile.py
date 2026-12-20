@@ -61,6 +61,7 @@ from ai.common.cprofile_manager import profiler
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
     from ..task_control import TaskControl
+    from ..task_engine import TaskEngine
     from ..task_server import TaskServer
 
 
@@ -198,7 +199,7 @@ class CProfileCommands(DAPConn):
                     'start a new profiling session to restart the engine',
                     reason='crash',
                 )
-            tracked = getattr(control, '_profile_engine', None)
+            tracked = control.profile_engine
             if (
                 tracked is not None
                 and tracked is not control.task
@@ -225,7 +226,7 @@ class CProfileCommands(DAPConn):
 
         # Re-check after engine_for in case a concurrent crash/restart replaced
         # the profiled engine while awaiting, or clear stale non-crash references.
-        prev_engine = getattr(control, '_profile_engine', None)
+        prev_engine = control.profile_engine
         if action != 'start' and prev_engine is not None and prev_engine is not task:
             if getattr(prev_engine, 'dormant_reason', None) == 'crash':
                 raise TaskError(
@@ -233,7 +234,7 @@ class CProfileCommands(DAPConn):
                     'The task engine crashed and was restarted; the active profiling session and its data were lost',
                     reason='crash',
                 )
-            control._profile_engine = None
+            control.profile_engine = None
 
         # A request into the engine is activity of this control only, and in
         # flight through it until the answer comes back
@@ -249,51 +250,16 @@ class CProfileCommands(DAPConn):
             # Wait for the task to reach running state (engine_start_failed if it never does)
             await wait_running(task)
 
-            if action == 'start' and control_key:
-                if hasattr(task, 'flush_pending_profiler_releases'):
-                    await task.flush_pending_profiler_releases(for_control=control_key)
-                holds = getattr(task, 'holds', None)
-                if holds is not None and control_key not in holds:
-                    raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
-                if hasattr(task, 'claim_profiler'):
-                    task.claim_profiler(control_key)
-                else:
-                    profile_controls = getattr(task, '_profile_controls', None)
-                    if isinstance(profile_controls, set):
-                        profile_controls.add(control_key)
-
-            # Forward the command — _send_data builds a fresh DAP envelope
-            # with its own seq for the eaas→subprocess hop
-            try:
+            if action == 'start':
+                subprocess_response = await self._start_profile(task, control, fwd_request)
+            else:
                 subprocess_response = await task._send_data(fwd_request)
-            except BaseException:
-                current_holds = getattr(task, 'holds', None)
-                if action == 'start' and control_key and current_holds is not None and control_key not in current_holds:
-                    if hasattr(task, 'release_profiler'):
-                        await task.release_profiler(control_key, force=True)
-                raise
-
-            current_holds = getattr(task, 'holds', None)
-            if action == 'start' and control_key and current_holds is not None and control_key not in current_holds:
-                if hasattr(task, 'release_profiler'):
-                    await task.release_profiler(control_key, force=True)
-                raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
-
-            body = subprocess_response.get('body')
-            if isinstance(body, dict):
-                pending_releases = getattr(task, '_pending_profile_releases', None)
-                if action == 'start':
-                    if body.get('status') == 'started':
-                        control._profile_engine = task
-                        if control_key and isinstance(pending_releases, set):
-                            pending_releases.discard(control_key)
-                    elif getattr(control, '_profile_engine', None) is not task:
-                        control._profile_engine = None
-                elif action == 'stop' and body.get('status') == 'completed':
-                    if control_key and isinstance(pending_releases, set):
-                        pending_releases.discard(control_key)
-                    if getattr(control, '_profile_engine', None) is task:
-                        control._profile_engine = None
+                body = subprocess_response.get('body')
+                if action == 'stop' and isinstance(body, dict) and body.get('status') == 'completed':
+                    if control_key:
+                        task.complete_profiler(control_key)
+                    if control.profile_engine is task:
+                        control.profile_engine = None
         finally:
             control.end_request()
 
@@ -302,6 +268,58 @@ class CProfileCommands(DAPConn):
             request,
             body=subprocess_response.get('body'),
         )
+
+    async def _start_profile(
+        self,
+        task: 'TaskEngine',
+        control: 'TaskControl',
+        fwd_request: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Flush retired releases, claim profiler ownership, forward start, and reconcile the response."""
+        control_key = getattr(control, 'key', None)
+        if not control_key:
+            subprocess_response = await task._send_data(fwd_request)
+            body = subprocess_response.get('body')
+            if isinstance(body, dict):
+                if body.get('status') == 'started':
+                    control.profile_engine = task
+                elif control.profile_engine is not task:
+                    control.profile_engine = None
+            return subprocess_response
+
+        await task.flush_pending_profiler_releases(for_control=control_key)
+        if control_key not in task.holds:
+            raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
+        gen, prior_confirmed = task.claim_profiler(control_key)
+
+        # Forward the command — _send_data builds a fresh DAP envelope
+        # with its own seq for the eaas->subprocess hop
+        try:
+            subprocess_response = await task._send_data(fwd_request)
+        except BaseException:
+            if control_key not in task.holds:
+                await task.release_profiler(control_key, force=True)
+            raise
+
+        body = subprocess_response.get('body')
+        status = body.get('status') if isinstance(body, dict) else None
+        if status == 'started':
+            if not task.confirm_profiler(control_key, gen):
+                if control_key not in task.holds:
+                    await task.release_profiler(control_key, force=True)
+                raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
+            control.profile_engine = task
+            return subprocess_response
+
+        if control_key not in task.holds:
+            await task.release_profiler(control_key, force=True)
+            raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
+
+        if status == 'error':
+            task.abort_provisional_profiler(control_key, gen, prior_confirmed)
+        if control.profile_engine is not task:
+            control.profile_engine = None
+        return subprocess_response
 
     async def on_rrext_cprofile_start(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """

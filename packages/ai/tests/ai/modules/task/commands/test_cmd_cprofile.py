@@ -79,19 +79,44 @@ def _account_info():
     )
 
 
-def _running_control(*, rung='spec', owner_id='user-1', engine_key='hash-1:user-1', shared=False):
-    """TaskControl stub whose task is running and echoes _send_data calls."""
-    task = SimpleNamespace(
-        wait_for_running=AsyncMock(),
-        _send_data=AsyncMock(return_value={'body': {'status': 'started'}}),
-        engine_key=engine_key,
-        shared=shared,
-    )
+def _make_engine(
+    *,
+    engine_key='hash-1:user-1',
+    shared=False,
+    holds=None,
+    send_return=None,
+    send_side_effect=None,
+):
+    """Build a real TaskEngine with stubbed _send_data and wait_for_running."""
+    from ai.modules.task.task_engine import EngineState, TaskEngine
+
+    engine = TaskEngine.__new__(TaskEngine)
+    engine.engine_key = engine_key
+    engine.shared = shared
+    engine.state = EngineState.RUNNING
+    engine._holds = {k: True for k in (holds if holds is not None else [TARGET])}
+    engine._reset_profiler_state()
+    engine.debug_message = MagicMock()
+    engine.wait_for_running = AsyncMock()
+    if send_side_effect is not None:
+        engine._send_data = AsyncMock(side_effect=send_side_effect)
+    else:
+        engine._send_data = AsyncMock(
+            return_value=send_return if send_return is not None else {'body': {'status': 'started'}}
+        )
+    return engine
+
+
+def _running_control(*, rung='spec', owner_id='user-1', engine_key='hash-1:user-1', shared=False, holds=None):
+    """TaskControl stub whose task is a real TaskEngine with stubbed _send_data."""
+    task = _make_engine(engine_key=engine_key, shared=shared, holds=holds)
     return SimpleNamespace(
+        key=TARGET,
         teamId='team-1',
         rung=rung,
         owner_id=owner_id,
         task=task,
+        profile_engine=None,
         dormant=False,
         touch=MagicMock(),
         begin_request=MagicMock(),
@@ -256,10 +281,7 @@ async def test_a_plain_user_is_refused_anything_but_a_private_engine(shape):
 async def test_a_stopped_engine_is_started_again_before_the_profile():
     """The proxy profiles the engine ensure_engine hands back, not the stopped one."""
     control = _running_control()
-    restarted = SimpleNamespace(
-        wait_for_running=AsyncMock(),
-        _send_data=AsyncMock(return_value={'body': {'status': 'started'}}),
-    )
+    restarted = _make_engine()
     server = _server_for(control)
     server.ensure_engine = AsyncMock(return_value=restarted)
     conn = _make_conn(account_info=_account_info(), server=server)
@@ -318,11 +340,8 @@ async def test_direct_report_tree_forwards_the_thread(monkeypatch, arguments, ex
 
 @pytest.mark.asyncio
 async def test_proxy_start_and_stop_stamp_control_owner_and_track_state():
-    """Proxy start/stop overwrite _owner with control:<key> and record the claimant on the engine."""
+    """Proxy start/stop overwrite _owner with control:<key>, track claims, and retire them on completed stop."""
     control = _running_control()
-    control.key = TARGET
-    control.task.holds = {TARGET: True}
-    control.task._profile_controls = set()
     server = _server_for(control)
     conn = _make_conn(account_info=_account_info(), server=server)
 
@@ -331,108 +350,91 @@ async def test_proxy_start_and_stop_stamp_control_owner_and_track_state():
     )
     sent_start = control.task._send_data.await_args.args[0]
     assert sent_start['arguments']['_owner'] == f'control:{TARGET}'
-    assert TARGET in control.task._profile_controls
+    assert TARGET in control.task._profile_claims
+    assert TARGET in control.task._profile_confirmed
+    assert control.profile_engine is control.task
 
     control.task._send_data.return_value = {'body': {'status': 'completed'}}
     await CProfileCommands.on_rrext_cprofile_stop(conn, {'arguments': {'target': TARGET}})
     sent_stop = control.task._send_data.await_args.args[0]
     assert sent_stop['arguments']['_owner'] == f'control:{TARGET}'
-    assert TARGET in control.task._profile_controls
+    assert TARGET not in control.task._profile_claims
+    assert TARGET not in control.task._profile_confirmed
+    assert control.profile_engine is None
 
 
 @pytest.mark.asyncio
 async def test_proxy_start_refuses_when_hold_dropped_before_send():
     """If the hold is gone before _send_data, start refuses without invoking the engine."""
-    control = _running_control()
-    control.key = TARGET
-    control.task.holds = {}
-    control.task._profile_controls = set()
+    control = _running_control(holds=[])
     server = _server_for(control)
     conn = _make_conn(account_info=_account_info(), server=server)
 
     with pytest.raises(PermissionError, match='Access denied'):
-        await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
+        await CProfileCommands.on_rrext_cprofile_start(
+            conn, {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET}}
+        )
 
     control.task._send_data.assert_not_awaited()
-
-
-class _SnapshotHoldsTask:
-    """Stand-in matching TaskEngine.holds returning a fresh frozenset snapshot on every access."""
-
-    def __init__(self, initial_holds):
-        self._holds = set(initial_holds)
-        self._profile_controls = set()
-        self._pending_profile_releases = set()
-        self.engine_key = 'hash-1:user-1'
-        self.shared = False
-        self.wait_for_running = AsyncMock()
-        self._send_data = AsyncMock(return_value={'body': {'status': 'started'}})
-        self.release_profiler = AsyncMock(return_value=True)
-
-    @property
-    def holds(self):
-        return frozenset(self._holds)
 
 
 @pytest.mark.asyncio
 async def test_proxy_start_releases_and_refuses_if_hold_dropped_mid_flight():
     """If the hold drops while start is in flight, the proxy re-reads snapshot holds, releases, and refuses."""
     control = _running_control()
-    control.key = TARGET
-    task = _SnapshotHoldsTask([TARGET])
-    control.task = task
+    task = control.task
+    sent = []
 
-    async def drop_hold_during_send(_req):
-        task._holds.discard(TARGET)
-        return {'body': {'status': 'started'}}
+    async def drop_hold_during_send(req):
+        sent.append(req['command'])
+        if req['command'] == 'rrext_cprofile_start':
+            task._holds.pop(TARGET, None)
+            return {'body': {'status': 'started'}}
+        return {'body': {'status': 'released'}}
 
     task._send_data = AsyncMock(side_effect=drop_hold_during_send)
     server = _server_for(control)
     conn = _make_conn(account_info=_account_info(), server=server)
 
     with pytest.raises(PermissionError, match='Access denied'):
-        await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
+        await CProfileCommands.on_rrext_cprofile_start(
+            conn, {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET}}
+        )
 
-    task.release_profiler.assert_awaited_once_with(TARGET, force=True)
+    assert sent == ['rrext_cprofile_start', 'rrext_cprofile_release']
+    assert control.profile_engine is None
+    assert TARGET not in task._profile_claims
 
 
 @pytest.mark.asyncio
 async def test_proxy_start_releases_on_send_exception_if_hold_dropped_mid_flight():
     """If the hold drops and _send_data raises, the post-await except branch re-reads snapshot holds and releases."""
     control = _running_control()
-    control.key = TARGET
-    task = _SnapshotHoldsTask([TARGET])
-    control.task = task
+    task = control.task
+    sent = []
 
-    async def drop_and_fail(_req):
-        task._holds.discard(TARGET)
-        raise RuntimeError('transient send error')
+    async def drop_and_fail(req):
+        sent.append(req['command'])
+        if req['command'] == 'rrext_cprofile_start':
+            task._holds.pop(TARGET, None)
+            raise RuntimeError('transient send error')
+        return {'body': {'status': 'released'}}
 
     task._send_data = AsyncMock(side_effect=drop_and_fail)
     server = _server_for(control)
     conn = _make_conn(account_info=_account_info(), server=server)
 
     with pytest.raises(RuntimeError, match='transient send error'):
-        await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
+        await CProfileCommands.on_rrext_cprofile_start(
+            conn, {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET}}
+        )
 
-    task.release_profiler.assert_awaited_once_with(TARGET, force=True)
+    assert sent == ['rrext_cprofile_start', 'rrext_cprofile_release']
 
 
 @pytest.mark.asyncio
 async def test_unconfirmed_profiler_release_is_retried_before_surviving_control_starts():
     """A failed bounded release stays queued on TaskEngine and flushes before a surviving control starts."""
-    from ai.modules.task.task_engine import EngineState, TaskEngine
-
-    engine = TaskEngine.__new__(TaskEngine)
-    engine.engine_key = 'shared-key'
-    engine.shared = True
-    engine.state = EngineState.RUNNING
-    engine._holds = {'ctrl-a': True, 'ctrl-b': True}
-    engine._profile_controls = {'ctrl-a'}
-    engine._pending_profile_releases = set()
-    engine.debug_message = MagicMock()
-    engine.wait_for_running = AsyncMock()
-
     sent = []
 
     async def flaky_send(frame):
@@ -441,7 +443,8 @@ async def test_unconfirmed_profiler_release_is_retried_before_surviving_control_
             raise TimeoutError('data channel busy')
         return {'body': {'status': 'started' if frame['command'] == 'rrext_cprofile_start' else 'released'}}
 
-    engine._send_data = AsyncMock(side_effect=flaky_send)
+    engine = _make_engine(engine_key='shared-key', shared=True, holds=['ctrl-a', 'ctrl-b'], send_side_effect=flaky_send)
+    engine.claim_profiler('ctrl-a')
 
     # Control A drops its hold and bounded release fails transiently
     engine._holds.pop('ctrl-a')
@@ -476,18 +479,6 @@ async def test_in_flight_profiler_release_waits_and_does_not_clear_newer_claim()
     """A new start waits for an in-flight release, and an older release cannot discard a newer profiler claim."""
     import asyncio
 
-    from ai.modules.task.task_engine import EngineState, TaskEngine
-
-    engine = TaskEngine.__new__(TaskEngine)
-    engine.engine_key = 'shared-key'
-    engine.shared = True
-    engine.state = EngineState.RUNNING
-    engine._holds = {'ctrl-a': True}
-    engine._profile_controls = {'ctrl-a'}
-    engine._pending_profile_releases = set()
-    engine.debug_message = MagicMock()
-    engine.wait_for_running = AsyncMock()
-
     release_started = asyncio.Event()
     finish_release = asyncio.Event()
     sent = []
@@ -500,7 +491,8 @@ async def test_in_flight_profiler_release_waits_and_does_not_clear_newer_claim()
             return {'body': {'status': 'released'}}
         return {'body': {'status': 'started'}}
 
-    engine._send_data = AsyncMock(side_effect=gated_send)
+    engine = _make_engine(engine_key='shared-key', shared=True, holds=['ctrl-a'], send_side_effect=gated_send)
+    engine.claim_profiler('ctrl-a')
 
     # An older release is still in flight when ctrl-a rejoins and starts profiling again.
     old_release = asyncio.create_task(engine.release_profiler('ctrl-a'))
@@ -527,7 +519,7 @@ async def test_in_flight_profiler_release_waits_and_does_not_clear_newer_claim()
     resp = await asyncio.wait_for(start_task, timeout=2)
     assert resp['body']['status'] == 'started'
     assert sent == ['rrext_cprofile_release', 'rrext_cprofile_start']
-    assert 'ctrl-a' in engine._profile_controls
+    assert 'ctrl-a' in engine._profile_claims
 
     # Even if an older release overlaps directly with a newer claim_profiler, completing or failing it preserves the claim.
     overlap_started = asyncio.Event()
@@ -544,7 +536,7 @@ async def test_in_flight_profiler_release_waits_and_does_not_clear_newer_claim()
     engine.claim_profiler('ctrl-a')
     overlap_finish.set()
     assert await stale_ok is True
-    assert 'ctrl-a' in engine._profile_controls
+    assert 'ctrl-a' in engine._profile_claims
     assert 'ctrl-a' not in engine._pending_profile_releases
 
 
@@ -588,32 +580,23 @@ async def test_cprofile_start_restarts_crashed_dormant_engine_and_recovers_after
     from ai.modules.task.types import TaskError
 
     control = _running_control()
-    control.key = TARGET
     crashed_engine = control.task
-    crashed_engine.holds = {TARGET: True}
-    crashed_engine._profile_controls = set()
     server = _server_for(control)
     conn = _make_conn(account_info=_account_info(), server=server)
 
     # Start an active session on engine 1.
     await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET, 'session': 's1'}})
-    assert control._profile_engine is crashed_engine
+    assert control.profile_engine is crashed_engine
 
     # Engine 1 crashes and another request has already replaced it with a live engine 2.
     crashed_engine.dormant_reason = 'crash'
-    fresh_engine = SimpleNamespace(
-        wait_for_running=AsyncMock(),
-        _send_data=AsyncMock(return_value={'body': {'status': 'started'}}),
-        engine_key='hash-1:user-1',
-        shared=False,
-        holds={TARGET: True},
-        _profile_controls=set(),
-    )
+    fresh_engine = _make_engine()
     control.task = fresh_engine
 
     with pytest.raises(TaskError, match='crashed') as err:
         await CProfileCommands.on_rrext_cprofile_status(conn, {'arguments': {'target': TARGET}})
     assert err.value.code == TaskError.ENGINE_UNAVAILABLE
+    assert err.value.wire_fields() == {'reason': 'crash'}
     fresh_engine._send_data.assert_not_awaited()
 
     # Starting a new session on a crashed-dormant control calls ensure_engine and binds the fresh engine.
@@ -625,31 +608,20 @@ async def test_cprofile_start_restarts_crashed_dormant_engine_and_recovers_after
     response = await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET, 'session': 's2'}})
     assert response['body'] == {'status': 'started'}
     server.ensure_engine.assert_awaited_once()
-    assert control._profile_engine is fresh_engine
+    assert control.profile_engine is fresh_engine
 
-    # Stopping the active session clears _profile_engine.
+    # Stopping the active session clears profile_engine.
     control.task = fresh_engine
     control.dormant = False
     fresh_engine._send_data.return_value = {'body': {'status': 'completed'}}
     await CProfileCommands.on_rrext_cprofile_stop(conn, {'arguments': {'target': TARGET}})
-    assert control._profile_engine is None
+    assert control.profile_engine is None
 
 
 @pytest.mark.asyncio
 async def test_cancelled_profiler_release_remains_pending_for_next_start_retry():
     """Cancelling release_profiler while waiting to send records the owner in _pending_profile_releases for retry."""
     import asyncio
-
-    from ai.modules.task.task_engine import EngineState, TaskEngine
-
-    engine = TaskEngine.__new__(TaskEngine)
-    engine.engine_key = 'shared-key'
-    engine.shared = True
-    engine.state = EngineState.RUNNING
-    engine._holds = {'ctrl-b': True}
-    engine._profile_controls = {'ctrl-a'}
-    engine._pending_profile_releases = set()
-    engine.debug_message = MagicMock()
 
     started = asyncio.Event()
     calls = []
@@ -661,7 +633,8 @@ async def test_cancelled_profiler_release_remains_pending_for_next_start_retry()
             await asyncio.Future()
         return {'body': {'status': 'released'}}
 
-    engine._send_data = AsyncMock(side_effect=send_data)
+    engine = _make_engine(engine_key='shared-key', shared=True, holds=['ctrl-b'], send_side_effect=send_data)
+    engine.claim_profiler('ctrl-a')
 
     release_task = asyncio.create_task(engine.release_profiler('ctrl-a'))
     await asyncio.wait_for(started.wait(), timeout=2)
@@ -670,8 +643,8 @@ async def test_cancelled_profiler_release_remains_pending_for_next_start_retry()
         await release_task
 
     assert 'ctrl-a' in engine._pending_profile_releases
-    assert 'ctrl-a' not in engine._profile_controls
-    assert not engine.__dict__.get('_inflight_profile_releases')
+    assert 'ctrl-a' not in engine._profile_claims
+    assert not engine._inflight_profile_releases
 
     await engine.flush_pending_profiler_releases(for_control='ctrl-b')
     assert len(calls) == 2
@@ -682,13 +655,12 @@ async def test_cancelled_profiler_release_remains_pending_for_next_start_retry()
 @pytest.mark.asyncio
 async def test_non_start_profiler_refuses_engine_that_crashed_during_drain_settlement_without_waking():
     """If the engine crashes while ensure_engine settles drains, non-start profiler calls refuse before waking a replacement."""
+    from ai.modules.task.task_conn import TaskConn
     from ai.modules.task.types import TaskError
 
     control = _running_control()
-    control.key = TARGET
-    control.dormant = False
     crashed_engine = control.task
-    control._profile_engine = crashed_engine
+    control.profile_engine = crashed_engine
     woke = False
 
     async def ensure_engine_crash_during_drain(ctrl, authorize=None):
@@ -698,7 +670,7 @@ async def test_non_start_profiler_refuses_engine_that_crashed_during_drain_settl
         if authorize is not None:
             authorize(SimpleNamespace(key='hash-1:user-1', shared=False, self_driven=False))
         woke = True
-        return SimpleNamespace(wait_for_running=AsyncMock(), _send_data=AsyncMock())
+        return _make_engine()
 
     server = _server_for(control)
     server.ensure_engine = AsyncMock(side_effect=ensure_engine_crash_during_drain)
@@ -711,10 +683,16 @@ async def test_non_start_profiler_refuses_engine_that_crashed_during_drain_settl
     assert err.value.reason == 'crash'
     assert not woke
 
+    # TaskConn.build_exception serializes reason='crash' onto the DAP error packet.
+    task_conn = TaskConn.__new__(TaskConn)
+    packet = task_conn.build_exception({'seq': 1, 'command': 'rrext_cprofile_status'}, err.value)
+    assert packet['code'] == TaskError.ENGINE_UNAVAILABLE
+    assert packet['reason'] == 'crash'
+
     # TTL expiry still wakes on non-start calls.
     control.dormant = False
     control.task.dormant_reason = None
-    control._profile_engine = None
+    control.profile_engine = None
     woke = False
 
     async def ensure_engine_ttl_during_drain(ctrl, authorize=None):
@@ -724,12 +702,210 @@ async def test_non_start_profiler_refuses_engine_that_crashed_during_drain_settl
         if authorize is not None:
             authorize(SimpleNamespace(key='hash-1:user-1', shared=False, self_driven=False))
         woke = True
-        return SimpleNamespace(
-            wait_for_running=AsyncMock(),
-            _send_data=AsyncMock(return_value={'body': {'active': False}}),
-        )
+        return _make_engine(send_return={'body': {'active': False}})
 
     server.ensure_engine = AsyncMock(side_effect=ensure_engine_ttl_during_drain)
     resp = await CProfileCommands.on_rrext_cprofile_status(conn, {'arguments': {'target': TARGET}})
     assert woke
     assert resp['body'] == {'active': False}
+
+
+@pytest.mark.asyncio
+async def test_proxy_start_refuses_when_released_and_rejoined_while_start_pending():
+    """#4987417833: a start whose session was released mid-flight must not report started even after rejoin."""
+    import asyncio
+
+    start_sent = asyncio.Event()
+    finish_start = asyncio.Event()
+
+    async def send_data(frame):
+        if frame['command'] == 'rrext_cprofile_start':
+            start_sent.set()
+            await finish_start.wait()
+            return {'body': {'status': 'started'}}
+        return {'body': {'status': 'released'}}
+
+    control = _running_control()
+    task = control.task
+    task._send_data = AsyncMock(side_effect=send_data)
+    server = _server_for(control)
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    start_task = asyncio.create_task(
+        CProfileCommands.on_rrext_cprofile_start(
+            conn, {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET}}
+        )
+    )
+    await asyncio.wait_for(start_sent.wait(), timeout=2)
+
+    # Control moves off (releasing its profiler session) and rejoins before start responds.
+    task._holds.pop(TARGET)
+    assert await task.release_profiler(TARGET) is True
+    task._holds[TARGET] = True
+
+    finish_start.set()
+    with pytest.raises(PermissionError, match='Access denied'):
+        await asyncio.wait_for(start_task, timeout=2)
+    assert control.profile_engine is None
+    assert TARGET not in task._profile_claims
+
+
+@pytest.mark.asyncio
+async def test_retired_profiler_release_is_retried_even_after_control_rejoins_for_data():
+    """#4987417837: rejoining for normal data does not suppress retrying a retired profiler release; a new claim does."""
+    sent = []
+
+    async def send_data(frame):
+        sent.append(frame)
+        if len(sent) == 1:
+            raise TimeoutError('channel busy')
+        return {'body': {'status': 'released'}}
+
+    engine = _make_engine(engine_key='shared-key', shared=True, holds=['ctrl-a', 'ctrl-b'], send_side_effect=send_data)
+    engine.claim_profiler('ctrl-a')
+    engine._holds.pop('ctrl-a')
+    assert await engine.release_profiler('ctrl-a') is False
+    assert 'ctrl-a' in engine._pending_profile_releases
+
+    # Control A rejoins for normal data (hold restored, no new profiler claim): B's flush still retries A's retired session.
+    engine._holds['ctrl-a'] = True
+    await engine.flush_pending_profiler_releases(for_control='ctrl-b')
+    assert len(sent) == 2
+    assert sent[1]['arguments']['_owner'] == 'control:ctrl-a'
+    assert 'ctrl-a' not in engine._pending_profile_releases
+
+    # Conversely, if A fails a release and then starts a NEWER profiler claim, B's flush preserves A's newer claim.
+    sent.clear()
+    engine.claim_profiler('ctrl-a')
+    assert await engine.release_profiler('ctrl-a') is False  # fails on len(sent) == 1
+    assert 'ctrl-a' in engine._pending_profile_releases
+    engine.claim_profiler('ctrl-a')
+    await engine.flush_pending_profiler_releases(for_control='ctrl-b')
+    assert len(sent) == 1  # did NOT release the newer claim
+    assert 'ctrl-a' in engine._profile_claims
+    assert 'ctrl-a' not in engine._pending_profile_releases
+
+
+@pytest.mark.asyncio
+async def test_definitive_start_refusal_drops_provisional_claim_and_preserves_confirmed_claim():
+    """A definitive status='error' removes only a provisional claim, keeping any earlier confirmed claim and retiring keys."""
+    engine = _make_engine(engine_key='shared-key', shared=True, holds=['ctrl-a', 'ctrl-b'])
+    acct = _account_info()
+    acct.sysPermissions = ['sys.admin']
+
+    # Control A starts and confirms profiling.
+    control_a = _running_control()
+    control_a.key = 'ctrl-a'
+    control_a.task = engine
+    conn_a = _make_conn(account_info=acct, server=_server_for(control_a))
+    await CProfileCommands.on_rrext_cprofile_start(
+        conn_a, {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET}}
+    )
+    assert 'ctrl-a' in engine._profile_claims
+    assert 'ctrl-a' in engine._profile_confirmed
+
+    # Control B attempts to start while A is active -> child refuses with status='error'.
+    engine._send_data.return_value = {'body': {'status': 'error', 'message': 'already active'}}
+    control_b = _running_control()
+    control_b.key = 'ctrl-b'
+    control_b.task = engine
+    conn_b = _make_conn(account_info=acct, server=_server_for(control_b))
+    resp_b = await CProfileCommands.on_rrext_cprofile_start(
+        conn_b, {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET}}
+    )
+    assert resp_b['body']['status'] == 'error'
+    assert 'ctrl-b' not in engine._profile_claims
+    assert control_b.profile_engine is None
+
+    # Control A also hits a refused duplicate start -> earlier confirmed claim survives.
+    resp_a2 = await CProfileCommands.on_rrext_cprofile_start(
+        conn_a, {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET}}
+    )
+    assert resp_a2['body']['status'] == 'error'
+    assert 'ctrl-a' in engine._profile_claims
+    assert 'ctrl-a' in engine._profile_confirmed
+    assert control_a.profile_engine is engine
+
+    # Releasing A retires all per-control tracking keys cleanly.
+    engine._send_data.return_value = {'body': {'status': 'released'}}
+    assert await engine.release_profiler('ctrl-a') is True
+    assert not engine._profile_claims
+    assert not engine._profile_confirmed
+    assert not engine._pending_profile_releases
+    assert not engine._inflight_profile_releases
+
+
+@pytest.mark.asyncio
+async def test_ensure_engine_rechecks_profiler_crash_veto_under_start_gate():
+    """#4987417834: if the profiled engine crashes while waiting on the start lock, ensure_engine refuses before building/holding."""
+    import asyncio
+
+    from ai.modules.task.task_control import EngineShape
+    from ai.modules.task.task_server import ControlRegistry, EngineRegistry, TaskServer, _RejoinReleases
+    from ai.modules.task.types import TaskError
+
+    ts = TaskServer.__new__(TaskServer)
+    ts._task_control = ControlRegistry()
+    ts._rejoin_releases = _RejoinReleases(ts._release_control_globals)
+    ts._engines = EngineRegistry(on_unregister=ts._rejoin_releases.forget_engine)
+    ts._engines_stopping = set()
+    ts._engine_unavailable = {}
+    ts._release_tasks = set()
+    ts.debug_message = MagicMock()
+    ts._is_stopping = MagicMock(return_value=False)
+
+    built_engines = []
+    ts._new_engine = MagicMock(side_effect=lambda *a, **kw: built_engines.append(a))
+
+    old_engine = _make_engine(engine_key='hash-1:user-1')
+    old_engine.dormant_reason = None
+    shape = EngineShape(key='hash-2:user-1', shared=False, threads=1, self_driven=False)
+
+    control = SimpleNamespace(
+        id='dev.pipe.wh',
+        key=TARGET,
+        address='dev.pipe.wh',
+        teamId='team-1',
+        rung='spec',
+        owner_id='user-1',
+        pipeline={'components': []},
+        platform_nodes={},
+        nodes={},
+        task=old_engine,
+        profile_engine=old_engine,
+        moved_to=shape,
+        moved=True,
+        dormant=True,
+        draining=[],
+        restarting=None,
+        engine_starting=0,
+        spec_engine_key=shape.key,
+        ttl=60,
+        ages_engine=True,
+        finishing_on=lambda _eng: False,
+        begin_request=MagicMock(),
+        end_request=MagicMock(),
+    )
+    ts._task_control._by_key[control.key] = control
+    ts.control_by_id = MagicMock(return_value=control)
+
+    conn = _make_conn(account_info=_account_info(), server=ts)
+    conn.verify_team_permission = MagicMock()
+
+    # Hold the start lock so ensure_engine blocks after the initial before_start check.
+    async with ts._engines.start_lock(shape.key):
+        req_task = asyncio.create_task(
+            CProfileCommands.on_rrext_cprofile_status(conn, {'arguments': {'target': TARGET}})
+        )
+        await asyncio.sleep(0.02)
+        assert not req_task.done()
+        # Old profiled engine crashes while the status request is waiting on the start gate.
+        old_engine.dormant_reason = 'crash'
+
+    with pytest.raises(TaskError, match='crashed') as err:
+        await asyncio.wait_for(req_task, timeout=2)
+    assert err.value.code == TaskError.ENGINE_UNAVAILABLE
+    assert err.value.reason == 'crash'
+    assert built_engines == []
+    assert control.task is old_engine
+    assert control.moved_to is shape

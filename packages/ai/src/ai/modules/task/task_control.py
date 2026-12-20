@@ -1105,6 +1105,9 @@ class TaskControl:
     # The ONE engine this control holds
     task: Optional['TaskEngine'] = None
 
+    # The engine carrying this control's active profiling session, if any
+    profile_engine: Optional['TaskEngine'] = field(default=None, repr=False, compare=False)
+
     # The requests through this control starting its engine, counted so the
     # first to leave the start gate does not clear the state of the others
     engine_starting: int = 0
