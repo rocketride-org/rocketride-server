@@ -206,6 +206,8 @@ export class DataPipe {
 	private _onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
 	private _params?: Record<string, unknown>;
 	private _pipelineTraceLevel?: PipelineTraceLevel;
+	/** The only version of the pipe the open is for; set by submit() for a name that gives one. */
+	private _version?: number;
 
 	/**
 	 * Creates a new DataPipe instance.
@@ -298,6 +300,7 @@ export class DataPipe {
 				provider: this._provider,
 				...(this._params ? { params: this._params } : {}),
 				...(this._pipelineTraceLevel !== undefined ? { pipelineTraceLevel: this._pipelineTraceLevel } : {}),
+				...(this._version !== undefined ? { version: this._version } : {}),
 			},
 			token: this._token,
 		});
@@ -2489,8 +2492,11 @@ export class RocketRideClient extends DAPClient {
 		// the token slot, so the data path lands on that control without a
 		// second resolution. The call's trace level rides the pipe's open, as
 		// it rode the inline request: a named control's own level is the
-		// publication's, so the open is where the caller's level binds
-		const result = await this._sendThroughPipe(stamps.token, data, objinfo ?? {}, sentType, onSSE, undefined, params, pipelineTraceLevel);
+		// publication's, so the open is where the caller's level binds.
+		// A control can move to another version before the open reaches it, so
+		// a name that gives a version (`:1`) gives it to the open too
+		const named = /:([1-9][0-9]*)[/\\.]*$/.exec(name ?? '');
+		const result = await this._sendThroughPipe(stamps.token, data, objinfo ?? {}, sentType, onSSE, undefined, params, pipelineTraceLevel, named ? Number(named[1]) : undefined);
 		return { ...(result ?? {}), ...stamps };
 	}
 
@@ -2772,12 +2778,15 @@ export class RocketRideClient extends DAPClient {
 	 * @param team - The retired option (any value throws)
 	 * @param params - Per-call parameter values by public name
 	 * @param pipelineTraceLevel - The trace level the open binds the pipe at; undefined is the control's own
+	 * @param version - The only version of the pipe the payload is for; undefined is whichever the control is on
 	 * @returns The close body
 	 * @throws PipeException when the server refuses the open, a write or the close
 	 */
-	private async _sendThroughPipe(token: string, buffer: Uint8Array, objinfo: Record<string, unknown>, mimetype: string | undefined, onSSE: ((type: string, data: Record<string, unknown>) => Promise<void>) | undefined, team: string | undefined, params: Record<string, unknown> | undefined, pipelineTraceLevel?: PipelineTraceLevel): Promise<PIPELINE_RESULT | undefined> {
+	private async _sendThroughPipe(token: string, buffer: Uint8Array, objinfo: Record<string, unknown>, mimetype: string | undefined, onSSE: ((type: string, data: Record<string, unknown>) => Promise<void>) | undefined, team: string | undefined, params: Record<string, unknown> | undefined, pipelineTraceLevel?: PipelineTraceLevel, version?: number): Promise<PIPELINE_RESULT | undefined> {
 		// Create and use a temporary pipe for the data, bound at the caller's trace level
 		const pipe = await this.pipe(token, this._objinfoWithSize(objinfo, buffer.length), mimetype, undefined, onSSE, team, params, pipelineTraceLevel);
+		// Not an argument of pipe(), whose signature is public: an address gives its version itself
+		pipe['_version'] = version;
 
 		try {
 			await pipe.open();
