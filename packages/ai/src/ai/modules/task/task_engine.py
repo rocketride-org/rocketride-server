@@ -102,6 +102,7 @@ from ai.constants import (
     CONST_CHANNEL_MAX_INFLIGHT,
     CONST_CHANNEL_REDIAL_DELAY,
     CONST_FRAME_REFUSAL_REPORT_SECONDS,
+    CONST_RELEASE_GLOBALS_TIMEOUT,
 )
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.common.dap import DAPBase, DAPClient, TransportWebSocket
@@ -3429,7 +3430,13 @@ class TaskEngine(DAPBase):
             body['traceId'] = f'{launch_prefix}{body["traceId"]}'
         return response
 
-    async def release_globals(self, control_id: str, global_key: Optional[str] = None) -> bool:
+    async def release_globals(
+        self,
+        control_id: str,
+        global_key: Optional[str] = None,
+        *,
+        timeout: Optional[float] = None,
+    ) -> bool:
         """
         Tell this engine to end a control's IGlobals, every caller's, on every node.
 
@@ -3479,8 +3486,17 @@ class TaskEngine(DAPBase):
         if global_key:
             arguments['globalKey'] = global_key
         frame = {'command': 'rrext_process', 'arguments': arguments}
+        limit = CONST_RELEASE_GLOBALS_TIMEOUT if timeout is None else timeout
         try:
-            await self._send_data(frame)
+            if limit is not None and limit > 0:
+                await asyncio.wait_for(self._send_data(frame), timeout=limit)
+            else:
+                await self._send_data(frame)
+        except asyncio.TimeoutError:
+            self.debug_message(
+                f'Timed out after {limit}s releasing the IGlobals of the control {control_id} on engine "{self.engine_key}"'
+            )
+            return False
         except Exception as e:  # noqa: BLE001 - best effort: the engine's idle sweep is the backstop
             self.debug_message(
                 f'Could not release the IGlobals of the control {control_id} on engine "{self.engine_key}": {e}'

@@ -78,7 +78,7 @@ from ai.modules.task.engine_key import (
     written_config_digest,
 )
 from ai.modules.task.task_engine import TaskEngine, component_facts
-from ai.modules.task.task_server import ControlRegistry, EngineRegistry, Resolution, TaskServer
+from ai.modules.task.task_server import ControlRegistry, EngineRegistry, Resolution, TaskServer, _RejoinReleases
 from ai.modules.task.types import EngineState, TaskError
 from ai.modules.task.trace_owner import TraceOwners
 from tests.loop_sleep import patch_module_sleep
@@ -242,7 +242,8 @@ def _server() -> TaskServer:
     ts = TaskServer.__new__(TaskServer)
     ts._engines_stopping = set()
     ts._task_control = ControlRegistry()
-    ts._engines = EngineRegistry()
+    ts._rejoin_releases = _RejoinReleases(ts._release_control_globals)
+    ts._engines = EngineRegistry(on_unregister=ts._rejoin_releases.forget_engine)
     ts._engine_unavailable = {}
     ts.trace_owners = TraceOwners()
     ts._deployment_revoked = {}

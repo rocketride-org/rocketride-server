@@ -199,6 +199,7 @@ CONST_LOG_KF_OPEN_CEILING = 4096
 # =============================================================================
 CONST_CLEANUP_DELAY_TIME = 5 * 60  # seconds grace period to keep completed tasks (5 minutes)
 CONST_TEARDOWN_WAIT_TIMEOUT = 30.0  # seconds TaskServer.stop_task waits for a @spec run's teardown; then cleanup has it
+CONST_RELEASE_GLOBALS_TIMEOUT = 10.0  # seconds TaskEngine.release_globals waits for a child's release reply
 CONST_CLEANUP_SLEEP_TIME = 1 * 60  # seconds between cleanup scans (1 minute)
 
 # =============================================================================

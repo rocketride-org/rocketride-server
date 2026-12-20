@@ -1014,18 +1014,17 @@ async def test_rejoin_release_wait_times_out_leaving_control_moved(catalog, engi
 
 @pytest.mark.asyncio
 async def test_rejoin_release_loop_clears_already_done_pending_task_without_spinning(catalog, engines):
-    """A completed release still in _pending_releases before its _drop callback runs does not spin the loop."""
+    """A completed release still tracked before its done callback runs does not spin the loop."""
     ts = _server()
     control = await _start(ts, _pipeline())
     engine = control.task
 
     done_task = asyncio.create_task(asyncio.sleep(0, result=True))
     await done_task
-    pending_key = (id(engine), control.key)
-    ts.__dict__.setdefault('_pending_releases', {})[pending_key] = {done_task}
+    ts._rejoin_releases._pending[(id(engine), control.key)] = {done_task}
 
     await asyncio.wait_for(ts._await_rejoin_releases(control, engine.engine_key), timeout=1.0)
-    assert pending_key not in ts.__dict__.get('_pending_releases', {})
+    assert not ts._rejoin_releases.has_pending(engine, control.key)
 
 
 @pytest.mark.asyncio
@@ -1087,8 +1086,7 @@ async def test_rejoin_pending_release_identity_check_preserves_concurrent_retry_
 
     monkeypatch.setattr(TaskEngine, 'release_globals', gated_retry)
     t_fail = asyncio.create_task(failing_initial())
-    pending_key = (id(engine), control.key)
-    ts.__dict__.setdefault('_pending_releases', {})[pending_key] = {t_fail}
+    ts._rejoin_releases.track(engine, control.key, t_fail)
 
     w1 = asyncio.create_task(ts._await_rejoin_releases(control, engine.engine_key))
     w2 = asyncio.create_task(ts._await_rejoin_releases(control, engine.engine_key))
@@ -1099,13 +1097,13 @@ async def test_rejoin_pending_release_identity_check_preserves_concurrent_retry_
     await asyncio.sleep(0)
 
     # w1 created a retry in a new bucket; w2 must still wait for it rather than popping the new mapping and returning early.
-    assert pending_key in ts.__dict__['_pending_releases']
+    assert ts._rejoin_releases.has_pending(engine, control.key)
     assert not w1.done() and not w2.done()
 
     retry_gate.set()
     await asyncio.wait_for(asyncio.gather(w1, w2), timeout=2)
     assert retries == 1
-    assert pending_key not in ts.__dict__['_pending_releases']
+    assert not ts._rejoin_releases.has_pending(engine, control.key)
 
 
 @pytest.mark.asyncio
@@ -1161,4 +1159,41 @@ async def test_rejoin_pooled_release_failure_persists_across_rejoin_attempts_unt
     assert await ts.ensure_engine(control) is first_engine
     assert not control.moved
     assert calls == 4
-    assert control.key not in first_engine.__dict__.get('_failed_global_releases', set())
+    assert not ts._rejoin_releases.has_failed(first_engine, control.key)
+
+
+@pytest.mark.asyncio
+async def test_release_globals_times_out_on_wedged_send_so_later_rejoin_can_retry(catalog, engines, monkeypatch):
+    """A hung release_globals RPC times out instead of permanently blocking subsequent rejoin retries."""
+    monkeypatch.setattr(task_engine, 'CONST_RELEASE_GLOBALS_TIMEOUT', 0.05)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    first_engine = control.task
+    first_engine.acquire('other-holder', ttl=3600, ages=True)
+
+    attempts = 0
+    hang = asyncio.Event()
+
+    async def send_data(frame):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            await hang.wait()
+        return {'body': {'ok': True}}
+
+    monkeypatch.setattr(first_engine, '_send_data', send_data)
+    conn = MagicMock()
+    conn._account_info = _account('user-a')
+
+    # Move off first_engine so background release_globals hangs until its own timeout expires.
+    rewired = _pipeline()
+    rewired['components'][1]['input'] = [{'lane': 'text', 'from': 'webhook_1'}]
+    await ts.restart_task({'arguments': {'token': control.control_id, 'pipeline': rewired}}, conn=conn)
+    await ts.restart_task({'arguments': {'token': control.control_id, 'pipeline': _pipeline()}}, conn=conn)
+
+    # Once the first release times out, rejoin retries with a fresh release_globals RPC and succeeds.
+    assert await asyncio.wait_for(ts.ensure_engine(control), timeout=2.0) is first_engine
+    assert attempts == 2
+    assert not control.moved
+    assert not ts._rejoin_releases.has_failed(first_engine, control.key)
+    assert not ts._rejoin_releases.has_pending(first_engine, control.key)

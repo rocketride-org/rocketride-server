@@ -335,6 +335,159 @@ class _StartGate:
     users: int = 0
 
 
+class _RejoinReleases:
+    """Tracks in-flight and failed unkeyed IGlobal releases so a control never rejoins an engine before cleanup settles."""
+
+    def __init__(
+        self,
+        start_release: Callable[[TaskEngine, TaskControl], Optional[asyncio.Task]],
+    ) -> None:
+        """Bind to the server's release starter with declared tracking tables."""
+        self._start_release = start_release
+        self._pending: Dict[Tuple[int, str], Set[asyncio.Task]] = {}
+        self._failed: Dict[int, Set[str]] = {}
+
+    def track(self, engine: TaskEngine, control_key: str, task: asyncio.Task) -> None:
+        """Track an unkeyed release task and record its outcome when it completes."""
+        key = (id(engine), control_key)
+        bucket = self._pending.setdefault(key, set())
+        bucket.add(task)
+
+        def _done(
+            t: asyncio.Task,
+            k: Tuple[int, str] = key,
+            eng: TaskEngine = engine,
+            ck: str = control_key,
+        ) -> None:
+            tasks = self._pending.get(k)
+            if tasks is not None:
+                tasks.discard(t)
+                if not tasks and self._pending.get(k) is tasks:
+                    self._pending.pop(k, None)
+            succeeded = not t.cancelled() and t.exception() is None and bool(t.result())
+            self._record_outcome(eng, ck, succeeded)
+
+        task.add_done_callback(_done)
+
+    def _record_outcome(self, engine: TaskEngine, control_key: str, succeeded: bool) -> None:
+        eng_id = id(engine)
+        if succeeded or engine.state is not EngineState.RUNNING:
+            failed = self._failed.get(eng_id)
+            if failed is not None:
+                failed.discard(control_key)
+                if not failed:
+                    self._failed.pop(eng_id, None)
+        else:
+            self._failed.setdefault(eng_id, set()).add(control_key)
+
+    def forget_engine(self, engine: TaskEngine) -> None:
+        """Clear pending and failed release state for an engine leaving the registry."""
+        eng_id = id(engine)
+        self._failed.pop(eng_id, None)
+        for key in [k for k in self._pending if k[0] == eng_id]:
+            self._pending.pop(key, None)
+
+    def has_pending(self, engine: TaskEngine, control_key: str) -> bool:
+        """Return True when ``(engine, control_key)`` still has an in-flight release task."""
+        return bool(self._pending.get((id(engine), control_key)))
+
+    def has_failed(self, engine: TaskEngine, control_key: str) -> bool:
+        """Return True when the last unkeyed release for ``(engine, control_key)`` failed."""
+        return control_key in self._failed.get(id(engine), ())
+
+    async def _shield(self, task: asyncio.Task, control: TaskControl, engine_key: str, deadline: float) -> bool:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TaskError(
+                TaskError.ENGINE_UNAVAILABLE,
+                f'Task "{control.id}" timed out waiting for retired resources on engine "{engine_key}" to release',
+                address=control.address,
+                engineKey=engine_key,
+            )
+        try:
+            return bool(await asyncio.wait_for(asyncio.shield(task), timeout=remaining))
+        except asyncio.TimeoutError:
+            raise TaskError(
+                TaskError.ENGINE_UNAVAILABLE,
+                f'Task "{control.id}" timed out waiting for retired resources on engine "{engine_key}" to release',
+                address=control.address,
+                engineKey=engine_key,
+            ) from None
+        except asyncio.CancelledError:
+            cur = asyncio.current_task()
+            if not task.cancelled() or (cur is not None and cur.cancelling()):
+                raise
+            return False
+        except Exception:
+            return False
+
+    async def settle(
+        self,
+        engine: TaskEngine,
+        control: TaskControl,
+        deadline: float,
+        *,
+        initial_task: Optional[asyncio.Task] = None,
+        on_retry: Optional[Callable[[asyncio.Task], None]] = None,
+    ) -> bool:
+        """Wait for retired-IGlobal releases on ``(engine, control.key)``, retrying once if needed.
+
+        Returns True when the engine is clear to rejoin (all releases succeeded or
+        the engine is no longer RUNNING). Returns False when a release still fails
+        on a running engine. Raises ``TaskError(ENGINE_UNAVAILABLE)`` on timeout.
+        """
+        if engine.state is not EngineState.RUNNING:
+            self._record_outcome(engine, control.key, True)
+            return True
+
+        key = (id(engine), control.key)
+        failed = self.has_failed(engine, control.key)
+        seen: Set[asyncio.Task] = set()
+
+        if initial_task is not None:
+            seen.add(initial_task)
+            ok = await self._shield(initial_task, control, engine.engine_key, deadline)
+            bucket = self._pending.get(key)
+            if initial_task.done() and bucket is not None:
+                bucket.discard(initial_task)
+                if not bucket and self._pending.get(key) is bucket:
+                    self._pending.pop(key, None)
+            self._record_outcome(engine, control.key, ok)
+            failed = not ok
+
+        while True:
+            bucket = self._pending.get(key)
+            pending = [t for t in list(bucket or ()) if t not in seen]
+            if not pending:
+                break
+            for task in pending:
+                seen.add(task)
+                ok = await self._shield(task, control, engine.engine_key, deadline)
+                if task.done() and bucket is not None:
+                    bucket.discard(task)
+                    if not bucket and self._pending.get(key) is bucket:
+                        self._pending.pop(key, None)
+                self._record_outcome(engine, control.key, ok)
+                failed = not ok
+
+        if engine.state is not EngineState.RUNNING:
+            self._record_outcome(engine, control.key, True)
+            return True
+
+        if not failed and (on_retry is None or seen):
+            return True
+
+        retry = self._start_release(engine, control)
+        if retry is None:
+            self._record_outcome(engine, control.key, True)
+            return True
+        if on_retry is not None:
+            on_retry(retry)
+        ok = await self._shield(retry, control, engine.engine_key, deadline)
+        self._record_outcome(engine, control.key, ok)
+        return ok or engine.state is not EngineState.RUNNING
+
+
 class EngineRegistry(Mapping):
     """
     The engine pool: running engines by content key, with the per-key start lock inside (plan 7.2).
@@ -352,7 +505,7 @@ class EngineRegistry(Mapping):
     first starts the engine, the rest attach to it.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, on_unregister: Optional[Callable[[TaskEngine], None]] = None) -> None:
         """An empty pool with no start in progress."""
         self._engines: Dict[str, TaskEngine] = {}
         self._starts: Dict[str, _StartGate] = {}
@@ -360,6 +513,7 @@ class EngineRegistry(Mapping):
         # (a concurrent request attaches to the one start); the same gate
         # mechanism, a second table, both inside the registry (ALB seam 2)
         self._control_starts: Dict[str, _StartGate] = {}
+        self._on_unregister = on_unregister
 
     # ==== Mapping =================================================================
 
@@ -388,7 +542,8 @@ class EngineRegistry(Mapping):
         Returns:
             True when ``engine`` was the registered one and is now gone.
         """
-        engine.__dict__.pop('_failed_global_releases', None)
+        if self._on_unregister is not None:
+            self._on_unregister(engine)
         if self._engines.get(engine.engine_key) is not engine:
             return False
         self._engines.pop(engine.engine_key, None)
@@ -1093,7 +1248,10 @@ class TaskServer(DAPBase):
         """
         # Initialize registries for connection and task management
         self._task_control = ControlRegistry()  # Control registry: control id, with the name index inside
-        self._engines = EngineRegistry()  # Engine pool: content key -> engine, start lock inside
+        self._rejoin_releases = _RejoinReleases(self._release_control_globals)
+        self._engines = EngineRegistry(
+            on_unregister=self._rejoin_releases.forget_engine
+        )  # Engine pool: content key -> engine, start lock inside
         # Every engine whose stop began and has not ended: mid-stop (out of the pool already), or left running by a
         # stop that gave up, its key kept or taken by a newer engine. Kept here until a stop ends it, so a revoked
         # connection it was handed still reaches it (_stop_engine_now, connection_changed)
@@ -4152,30 +4310,7 @@ class TaskServer(DAPBase):
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
         if global_key is None:
-            pending = self.__dict__.setdefault('_pending_releases', {})
-            pending_key = (id(engine), control.key)
-            bucket = pending.setdefault(pending_key, set())
-            bucket.add(task)
-
-            def _drop(
-                t: asyncio.Task,
-                k: Tuple[int, str] = pending_key,
-                eng: TaskEngine = engine,
-                ck: str = control.key,
-            ) -> None:
-                tasks = pending.get(k)
-                if tasks is not None:
-                    tasks.discard(t)
-                    if not tasks and pending.get(k) is tasks:
-                        pending.pop(k, None)
-                succeeded = not t.cancelled() and t.exception() is None and bool(t.result())
-                failed_set = eng.__dict__.setdefault('_failed_global_releases', set())
-                if succeeded or eng.state is not EngineState.RUNNING:
-                    failed_set.discard(ck)
-                else:
-                    failed_set.add(ck)
-
-            task.add_done_callback(_drop)
+            self._rejoin_releases.track(engine, control.key, task)
         return task
 
     def global_key_changed(self, control: TaskControl, old_key: str) -> None:
@@ -7614,14 +7749,6 @@ class TaskServer(DAPBase):
         """Wait for retired-IGlobal releases on ``engine_key`` before rejoining it, bounded by one deadline."""
         deadline = time.monotonic() + CONST_REJOIN_RELEASE_TIMEOUT
 
-        def _timeout_error() -> TaskError:
-            return TaskError(
-                TaskError.ENGINE_UNAVAILABLE,
-                f'Task "{control.id}" timed out waiting for retired resources on engine "{engine_key}" to release',
-                address=control.address,
-                engineKey=engine_key,
-            )
-
         def _release_failed_error() -> TaskError:
             return TaskError(
                 TaskError.ENGINE_UNAVAILABLE,
@@ -7630,82 +7757,23 @@ class TaskServer(DAPBase):
                 engineKey=engine_key,
             )
 
-        async def _shield(task: asyncio.Task) -> bool:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise _timeout_error()
-            try:
-                return bool(await asyncio.wait_for(asyncio.shield(task), timeout=remaining))
-            except asyncio.TimeoutError:
-                raise _timeout_error() from None
-            except asyncio.CancelledError:
-                cur = asyncio.current_task()
-                if not task.cancelled() or (cur is not None and cur.cancelling()):
-                    raise
-                return False
-            except Exception:
-                return False
-
         for drain in [d for d in control.draining if d.engine.engine_key == engine_key]:
-            if drain.engine.state is not EngineState.RUNNING:
-                continue
-            task = drain.release
-            if task is not None and await _shield(task):
-                continue
-            current = next((d for d in control.draining if d.engine is drain.engine), None)
-            if current is None:
-                continue
-            if current.release is not None and current.release is not task:
-                if not await _shield(current.release) and drain.engine.state is EngineState.RUNNING:
-                    raise _release_failed_error()
-                continue
-            retry = self._release_control_globals(drain.engine, control)
-            if retry is not None:
-                control.draining = [
-                    replace(d, release=retry) if d.engine is drain.engine else d for d in control.draining
-                ]
-                if not await _shield(retry) and drain.engine.state is EngineState.RUNNING:
-                    raise _release_failed_error()
+
+            def _update_drain(retry: asyncio.Task, eng: TaskEngine = drain.engine) -> None:
+                control.draining = [replace(d, release=retry) if d.engine is eng else d for d in control.draining]
+
+            if not await self._rejoin_releases.settle(
+                drain.engine,
+                control,
+                deadline,
+                initial_task=drain.release,
+                on_retry=_update_drain,
+            ):
+                raise _release_failed_error()
 
         pooled = self._engines.get(engine_key)
-        if pooled is not None:
-            pending_map = self.__dict__.get('_pending_releases', {})
-            pending_key = (id(pooled), control.key)
-            failed_set = pooled.__dict__.setdefault('_failed_global_releases', set())
-            failed = control.key in failed_set
-            seen: Set[asyncio.Task] = set()
-            while True:
-                bucket = pending_map.get(pending_key)
-                pending = [t for t in list(bucket or ()) if t not in seen]
-                if not pending:
-                    break
-                for task in pending:
-                    seen.add(task)
-                    ok = await _shield(task)
-                    if task.done() and bucket is not None:
-                        bucket.discard(task)
-                        if not bucket and pending_map.get(pending_key) is bucket:
-                            pending_map.pop(pending_key, None)
-                    if ok:
-                        failed_set.discard(control.key)
-                        failed = False
-                    else:
-                        if pooled.state is EngineState.RUNNING:
-                            failed_set.add(control.key)
-                        failed = True
-            if pooled.state is not EngineState.RUNNING:
-                failed_set.discard(control.key)
-            elif failed:
-                retry = self._release_control_globals(pooled, control)
-                if retry is None:
-                    failed_set.discard(control.key)
-                elif await _shield(retry):
-                    failed_set.discard(control.key)
-                elif pooled.state is EngineState.RUNNING:
-                    failed_set.add(control.key)
-                    raise _release_failed_error()
-                else:
-                    failed_set.discard(control.key)
+        if pooled is not None and not await self._rejoin_releases.settle(pooled, control, deadline):
+            raise _release_failed_error()
 
     @staticmethod
     def _restarts_as_own_person(control: TaskControl, account_info: Optional[AccountInfo]) -> bool:
