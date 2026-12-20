@@ -104,7 +104,7 @@ class _Round:
             return False
         self.gone.add(engine)
         self.loop.call_later(after, gone.set)
-        await self.world.exit(engine, -9, until=gone, how=how)
+        await self.world.exit(engine, until=gone, how=how)
 
     async def slow_crash(self):
         return await self.crash(after=3.0, how='unseen')
