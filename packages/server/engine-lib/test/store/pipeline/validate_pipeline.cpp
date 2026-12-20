@@ -768,4 +768,39 @@ TEST_CASE("store::validatePipeline::invokesIValidator") {
         REQUIRE_NO_ERROR(answer);
         REQUIRE((!(*answer).isMember("errors") || (*answer)["errors"].empty()));
     }
+
+    SECTION("repeated validation is idempotent for sources without source.mode") {
+        json::Value root = R"({
+            "pipeline": {
+                "schema": 2,
+                "source": "discord_1",
+                "version": 1,
+                "components": [
+                    {"id": "discord_1", "provider": "rocketride.discord", "config": {}}
+                ]
+            }
+        })"_json;
+
+        auto first = validatePipelineOrComponent(root);
+        REQUIRE_NO_ERROR(first);
+        REQUIRE((!(*first).isMember("errors") || (*first)["errors"].empty()));
+        REQUIRE((*first)["pipeline"]["components"][json::ArrayIndex(0)]["config"]
+                       ["mode"]
+                           .asString() == "Source");
+
+        // Re-validating the returned pipeline carries synthesized "mode": "Source"
+        // and must still validate cleanly without an unknown-key error.
+        auto second = validatePipelineOrComponent(*first);
+        REQUIRE_NO_ERROR(second);
+        REQUIRE((!(*second).isMember("errors") || (*second)["errors"].empty()));
+
+        // A non-synthesized invalid "mode" value is still rejected.
+        json::Value bogus = root;
+        bogus["pipeline"]["components"][json::ArrayIndex(0)]["config"]["mode"] =
+            "bogus";
+        auto bad = validatePipelineOrComponent(bogus);
+        REQUIRE_NO_ERROR(bad);
+        REQUIRE((*bad)["errors"].isArray());
+        REQUIRE_FALSE((*bad)["errors"].empty());
+    }
 }

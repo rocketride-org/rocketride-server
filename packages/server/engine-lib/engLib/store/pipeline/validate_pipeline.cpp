@@ -304,13 +304,17 @@ void validatePipelineComponents(PipelineConfig &pipeline, bool sourceHadMode,
         }
 
         // Copy config so IPipeType / IValidator cannot mutate pipeline.root(),
-        // and strip source "mode"/"type" if PipelineConfig::validate synthesized
-        // them onto a caller config that did not carry them
+        // and strip source "mode"/"type" when PipelineConfig::validate
+        // synthesized them (including on repeated validation of a returned
+        // pipeline whose source carries synthesized "mode": "Source").
         json::Value config = component->isMember("config")
                                  ? (*component)["config"]
                                  : json::Value{json::objectValue};
         if (id == sourceId) {
-            if (!sourceHadMode) config.removeMember("mode");
+            if (!sourceHadMode ||
+                (config.isMember("mode") && config["mode"].isString() &&
+                 iText{config["mode"].asString()} == "source"))
+                config.removeMember("mode");
             if (!sourceHadType) config.removeMember("type");
         }
         auto pipeType =
