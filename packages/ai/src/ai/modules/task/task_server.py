@@ -4377,8 +4377,8 @@ class TaskServer(DAPBase):
         Args:
             control: The control whose binding ended.
         """
-        # Step 1: a control that drains nothing has nothing to settle
-        if not control.draining:
+        # Step 1: a control that drains nothing and has no deferred release has nothing to settle
+        if not control.draining and not getattr(control, 'release_on_empty', False):
             return
 
         # Step 2: the one drain rule, in the background
@@ -4441,6 +4441,8 @@ class TaskServer(DAPBase):
 
             # Step 3: the last of them ended: the hold goes by the hold rule
             await self.release_hold(engine, control, 'restart')
+
+        await self._maybe_stop_released_control(control)
 
     def _forget_control(self, control: TaskControl, *, keep_hold: bool = False) -> None:
         """
@@ -8002,6 +8004,20 @@ class TaskServer(DAPBase):
         else:
             attached.pop(conn_id, None)
 
+    async def _maybe_stop_released_control(self, control: TaskControl) -> bool:
+        """Stop an ephemeral ``@spec`` control once its attachments, pipes, and requests have all drained."""
+        if (
+            getattr(control, 'rung', None) == 'spec'
+            and getattr(control, 'release_on_empty', False)
+            and not getattr(control, 'persistent', False)
+            and not getattr(control, 'attached_conns', None)
+            and not getattr(control, 'stopping', False)
+            and not self._holds_old_global(control)
+            and self._task_control.get(control.key) is control
+        ):
+            return await self.stop_task(control.key)
+        return False
+
     async def release_task_attachment(
         self, control: TaskControl, conn_id: Optional[int], *, created: bool = False
     ) -> bool:
@@ -8016,15 +8032,7 @@ class TaskServer(DAPBase):
         self._detach_connection(control, conn_id)
         if created and not control.persistent:
             control.release_on_empty = True
-        if (
-            control.release_on_empty
-            and not control.persistent
-            and not control.attached_conns
-            and not self._holds_old_global(control)
-        ):
-            await self.stop_task(control.key)
-            return True
-        return False
+        return await self._maybe_stop_released_control(control)
 
     async def stop_task(self, key: str, reason: str = 'user') -> bool:
         """

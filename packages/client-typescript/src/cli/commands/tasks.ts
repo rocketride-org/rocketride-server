@@ -409,12 +409,15 @@ export function registerTaskCommands(program: Command): void {
 							if (mintedUploadToken && createdControl) {
 								await client.terminate(taskToken);
 							} else if (!mintedUploadToken && typeof client.buildRequest === 'function' && typeof client.request === 'function') {
-								await client.request(
+								const releaseResp = await client.request(
 									client.buildRequest('rrext_release_task', {
 										token: taskToken,
 										arguments: { created: createdControl },
 									})
 								);
+								if (releaseResp && releaseResp.success === false) {
+									out.line(`warning: failed to terminate upload pipeline: ${releaseResp.message || 'server refused rrext_release_task'}`);
+								}
 							}
 						} catch (error) {
 							out.line(`warning: failed to terminate upload pipeline: ${error}`);

@@ -4366,6 +4366,30 @@ async def test_upload_release_does_not_stop_control_while_open_pipe_is_active(ca
     assert await ts.release_task_attachment(control, 301, created=True) is False
     assert res['token'] in ts._task_control and control.task.is_live
 
+    # When the last open pipe closes and settle_drains runs, the deferred release stops the control automatically.
     control.open_pipes.clear()
-    assert await ts.release_task_attachment(control, 301, created=False) is True
+    await ts.settle_drains(control)
     assert res['token'] not in ts._task_control
+
+
+@pytest.mark.asyncio
+async def test_release_task_attachment_returns_stop_task_false_when_teardown_is_pending(catalog, engines, monkeypatch):
+    """#4993915550: release_task_attachment returns False when stop_task returns False (pending teardown)."""
+    ts = _server()
+    conn = MagicMock()
+    conn.get_connection_id.return_value = 401
+    pipeline = _pipeline(project_id='upload-slow-stop')
+
+    res = await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': pipeline}},
+        conn=conn,
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-a',
+        org_id='org-a',
+        developer_id='acme',
+    )
+    control = ts.control_by_key(res['token'])
+    monkeypatch.setattr(ts, 'stop_task', AsyncMock(return_value=False))
+
+    assert await ts.release_task_attachment(control, 401, created=True) is False

@@ -2980,9 +2980,14 @@ export class RocketRideClient extends DAPClient {
 				if (isJsonUpload && fileSize > maxJsonBytes) {
 					throw new RangeError(`JSON upload "${file.name}" is ${fileSize} bytes; maximum supported JSON upload size is ${maxJsonBytes} bytes`);
 				}
+				const jsonPayload = isJsonUpload ? new Uint8Array(await file.arrayBuffer()) : undefined;
+				if (jsonPayload && jsonPayload.length > maxJsonBytes) {
+					throw new RangeError(`JSON upload "${file.name}" is ${jsonPayload.length} bytes; maximum supported JSON upload size is ${maxJsonBytes} bytes`);
+				}
 
 				// Step 1: Create and open pipe (waits for server to allocate)
-				pipe = await this.pipe(token, this._objinfoWithSize({ name: file.name, ...objinfo }, fileSize), finalMimetype);
+				const effectiveSize = jsonPayload ? jsonPayload.length : fileSize;
+				pipe = await this.pipe(token, this._objinfoWithSize({ name: file.name, ...objinfo }, effectiveSize), finalMimetype);
 				await pipe.open();
 
 				// Step 2: Send status update AFTER we have the pipe
@@ -2990,7 +2995,7 @@ export class RocketRideClient extends DAPClient {
 					action: 'open',
 					filepath: file.name,
 					bytes_sent: 0,
-					file_size: fileSize,
+					file_size: effectiveSize,
 					upload_time: 0,
 				});
 
@@ -3003,22 +3008,18 @@ export class RocketRideClient extends DAPClient {
 						action: 'write',
 						filepath: file.name,
 						bytes_sent: bytesUploaded,
-						file_size: fileSize,
+						file_size: effectiveSize,
 						upload_time: (Date.now() - startTime) / 1000,
 					});
 				};
-				if (isJsonUpload) {
-					const payload = new Uint8Array(await file.arrayBuffer());
-					if (payload.length > maxJsonBytes) {
-						throw new RangeError(`JSON upload "${file.name}" is ${payload.length} bytes; maximum supported JSON upload size is ${maxJsonBytes} bytes`);
-					}
-					if (payload.length > 0) {
-						if (this._streams && payload.length > STREAM_CHUNK) {
-							await pipe.writeStreamed(payload);
+				if (jsonPayload) {
+					if (jsonPayload.length > 0) {
+						if (this._streams && jsonPayload.length > STREAM_CHUNK) {
+							await pipe.writeStreamed(jsonPayload);
 						} else {
-							await pipe.write(payload);
+							await pipe.write(jsonPayload);
 						}
-						bytesUploaded += payload.length;
+						bytesUploaded += jsonPayload.length;
 						emitWriteProgress();
 					}
 				} else {
@@ -3042,7 +3043,7 @@ export class RocketRideClient extends DAPClient {
 					action: 'close',
 					filepath: file.name,
 					bytes_sent: bytesUploaded,
-					file_size: fileSize,
+					file_size: effectiveSize,
 					upload_time: (Date.now() - startTime) / 1000,
 				});
 

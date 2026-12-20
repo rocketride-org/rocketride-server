@@ -2440,6 +2440,7 @@ describe('RocketRideClient sendFiles concurrency', () => {
 
 		expect(results[0].action).toBe('error');
 		expect(results[0].error).toContain('maximum supported JSON upload size');
+		expect((client as any).pipe).not.toHaveBeenCalled();
 		expect(writes).toEqual([]);
 	});
 });
