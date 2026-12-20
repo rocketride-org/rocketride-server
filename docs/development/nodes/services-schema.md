@@ -117,7 +117,8 @@ Each entry is one of:
   `minLength`/`maxLength` for strings, `minimum`/`maximum` and
   `exclusiveMinimum`/`exclusiveMaximum` for numbers, and `pattern` for strings.
 - **Empty text** — the `default` stands in for a field left out, outside a list
-  only, and never for empty text. Empty text is an error in:
+  only, and never for empty text. Nothing under a branch that is not selected is
+  checked. Elsewhere empty text is an error in:
   - a `required` field, unless its type is one the engine does not check, such as
     `upload`;
   - a selector outside a list: its value must name a branch;
@@ -125,8 +126,8 @@ Each entry is one of:
     and whose `minLength` or `pattern` refuses empty text.
 
   In any other field it reaches the node as written, even past a `minLength`. A
-  `constant` outside a list always holds its `default`. A group of fields, alone
-  or as a list's row, is not a field: any text in its place is a type error.
+  `constant` outside a list always holds its `default`. A group of fields outside
+  a list is not a field: any text in its place is a type error.
 - **`pattern` and `patternDescription`** — `pattern` is the form a string value
   must have, and it is enforced: the engine refuses a value its leaf's pattern
   refuses while the config resolves, and the node panel refuses it before the
