@@ -50,7 +50,15 @@ import pytest
 import yappi
 
 import ai.common.cprofile_manager as cprofile_manager_mod
-from ai.common.cprofile_manager import MAX_TREE_NODES, _COLUMNS, CProfileManager, _components, profiler
+from ai.common.cprofile_manager import (
+    MAX_TREE_NODES,
+    _COLUMNS,
+    CProfileManager,
+    _CallGraph,
+    _components,
+    _TreeBuilder,
+    profiler,
+)
 
 # Rows are fixed-width, so the numeric columns start right after the name one.
 # Taken from the module rather than hardcoded: the width is a tuning knob.
@@ -1401,3 +1409,57 @@ def test_tree_truncation_boundary_and_high_fanout_trim():
     assert _count_non_root_nodes(trimmed['tree']) == 5
     kept = [child['name'] for child in trimmed['tree']['children'][0]['children']]
     assert kept == ['c_49', 'c_48', 'c_47', 'c_46']
+
+
+def test_tree_builder_enqueue_prunes_trims_and_marks_truncation():
+    """_TreeBuilder.enqueue enforces min_time, zero-limit truncation, and 2*limit heap trimming."""
+    stats = _stats(
+        {'root': {f'c_{i}': (i + 1) * 0.1 for i in range(9)}},
+        ttot={'root': 10.0, **{f'c_{i}': (i + 1) * 0.1 for i in range(9)}},
+    )
+    graph = _CallGraph(stats)
+    children: list[dict] = []
+
+    zero_cap = _TreeBuilder(limit=0, min_time=0.0, max_depth=5)
+    root_key = ('./ai/fake.py', 1, 'root')
+    assert zero_cap.enqueue(root_key, [(graph, 1, 10.0, 1.0)], 0, frozenset(), children) is True
+    assert zero_cap.truncated is True
+    assert zero_cap.heap == []
+
+    builder = _TreeBuilder(limit=3, min_time=0.5, max_depth=5)
+    cold_key = ('./ai/fake.py', 1, 'c_0')
+    assert builder.enqueue(cold_key, [(graph, 1, 0.1, 0.1)], 2, frozenset(), children) is False
+    assert builder.heap == []
+    assert builder.truncated is False
+
+    # Push 7 entries (> 2 * limit = 6) so heap trims to remaining capacity (3) and keeps highest priorities.
+    for i in range(2, 9):
+        key = ('./ai/fake.py', 1, f'c_{i}')
+        t = (i + 1) * 0.1
+        assert builder.enqueue(key, [(graph, 1, t, t)], 1, frozenset(), children) is True
+
+    assert builder.truncated is True
+    assert len(builder.heap) == 3
+    builder.expand(children)
+    assert builder.node_count == 3
+    assert [node['name'] for node in children] == ['c_8', 'c_7', 'c_6']
+
+
+def test_tree_builder_expand_handles_cycles_and_sorts_siblings():
+    """_TreeBuilder.expand tags recursive cycles as leaves and sorts sibling lists by cumtime."""
+    stats = [
+        _entry('entry', 1, 5.0, 0.5, {'slow': (1, 3.0, 3.0), 'fast': (1, 1.5, 1.5)}),
+        _entry('slow', 1, 3.0, 3.0, {'entry': (1, 0.5, 0.5)}),
+        _entry('fast', 1, 1.5, 1.5),
+    ]
+    graph = _CallGraph(stats)
+    builder = _TreeBuilder(limit=10, min_time=0.0, max_depth=5)
+    root_children: list[dict] = []
+    entry_key = ('./ai/fake.py', 1, 'entry')
+    builder.enqueue(entry_key, [(graph, 1, 5.0, 0.5)], 0, frozenset(), root_children)
+    builder.expand(root_children)
+
+    assert builder.truncated is False
+    assert builder.node_count == 4
+    assert [c['name'] for c in root_children[0]['children']] == ['slow', 'fast']
+    assert [c['name'] for c in root_children[0]['children'][0]['children']] == ['entry [cycle]']

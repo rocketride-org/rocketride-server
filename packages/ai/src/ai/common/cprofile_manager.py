@@ -316,6 +316,130 @@ class _CallGraph:
         return min(max(share, 0.0), 1.0)
 
 
+class _TreeBuilder:
+    """Best-first bounded call-tree builder holding heap, count, and truncation state in one place."""
+
+    def __init__(self, limit: int, min_time: float, max_depth: int) -> None:
+        self.limit = limit
+        self.min_time = min_time
+        self.max_depth = max_depth
+        self.heap: List[Tuple[Any, ...]] = []
+        self.seq = 0
+        self.node_count = 0
+        self.truncated = False
+
+    def enqueue(
+        self,
+        func_key: Tuple[str, int, str],
+        contributions: List[Tuple[_CallGraph, float, float, float]],
+        depth: int,
+        ancestors: frozenset,
+        parent_children: List[Dict[str, Any]],
+    ) -> bool:
+        """Schedule a node for best-first expansion, trimming the heap when fan-out exceeds the cap."""
+        shares = [graph.share(func_key, ncall, ttot) for graph, ncall, ttot, _ in contributions]
+        ncall = sum(c[1] for c in contributions)
+        ttot = sum(c[2] for c in contributions)
+        tsub = sum(c[3] for c in contributions)
+
+        reach = sum(c[0].reach.get(func_key, 0.0) * share for c, share in zip(contributions, shares))
+        priority = max(ttot, reach)
+        if depth > 1 and priority < self.min_time:
+            return False
+
+        if self.node_count >= self.limit:
+            self.truncated = True
+            return True
+
+        heapq.heappush(
+            self.heap,
+            (
+                -priority,
+                self.seq,
+                func_key,
+                contributions,
+                shares,
+                ncall,
+                ttot,
+                tsub,
+                depth,
+                ancestors,
+                parent_children,
+            ),
+        )
+        self.seq += 1
+        if len(self.heap) > 2 * self.limit:
+            remaining = self.limit - self.node_count
+            self.heap = heapq.nsmallest(remaining, self.heap)
+            heapq.heapify(self.heap)
+            self.truncated = True
+        return True
+
+    def expand(self, root_children: List[Dict[str, Any]]) -> None:
+        """Drain the priority heap up to ``self.limit`` nodes and sort each sibling list by ``cumtime``."""
+        children_lists: List[List[Dict[str, Any]]] = [root_children]
+
+        while self.heap:
+            _, _, func_key, contributions, shares, ncall, ttot, tsub, depth, ancestors, parent_children = heapq.heappop(
+                self.heap
+            )
+            if self.node_count >= self.limit:
+                self.truncated = True
+                break
+            self.node_count += 1
+
+            module, lineno, name = func_key
+
+            if func_key in ancestors:
+                parent_children.append(
+                    {
+                        'name': f'{name} [cycle]',
+                        'file': module,
+                        'line': lineno,
+                        'ncalls': _whole_calls(ncall),
+                        'tottime': round(tsub, 6),
+                        'cumtime': round(ttot, 6),
+                        'children': [],
+                    }
+                )
+                continue
+
+            children: List[Dict[str, Any]] = []
+            parent_children.append(
+                {
+                    'name': name,
+                    'file': module,
+                    'line': lineno,
+                    'ncalls': _whole_calls(ncall),
+                    'tottime': round(tsub, 6),
+                    'cumtime': round(ttot, 6),
+                    'children': children,
+                }
+            )
+
+            if self.node_count == self.limit and (self.heap or self.truncated):
+                self.truncated = True
+                break
+
+            if depth < self.max_depth:
+                children_lists.append(children)
+                callees: Dict[Tuple[str, int, str], List[Tuple[_CallGraph, float, float, float]]] = {}
+                for (graph, _, _, _), share in zip(contributions, shares):
+                    entry = graph.lookup.get(func_key)
+                    for child in entry['children'] if entry else ():
+                        callees.setdefault(child['key'], []).append(
+                            (graph, child['ncall'] * share, child['ttot'] * share, child['tsub'] * share)
+                        )
+                path = ancestors | {func_key}
+                for child_key, parts in callees.items():
+                    if self.enqueue(child_key, parts, depth + 1, path, children) and self.node_count == self.limit:
+                        break
+
+        for children in children_lists:
+            if len(children) > 1:
+                children.sort(key=lambda n: n['cumtime'], reverse=True)
+
+
 # Text report column layout.  Numeric widths and the two-space gap are yappi's
 # print_all() defaults (yappi.py:1015-1025); the name column is deliberately
 # wider than its 36, which truncated almost every row to an unidentifiable tail
@@ -1139,45 +1263,7 @@ class CProfileManager:
         # heaviest paths across all roots rather than exhausting the budget on one
         # cold branch.  Iterative so tree building cannot hit recursion limits at
         # max_depth up to 500.
-        heap: List[Tuple[Any, ...]] = []
-        seq = 0
-        node_count = 0
-        truncated = False
-
-        def enqueue(
-            func_key: Tuple[str, int, str],
-            contributions: List[Tuple[_CallGraph, float, float, float]],
-            depth: int,
-            ancestors: frozenset,
-            parent_children: List[Dict[str, Any]],
-        ) -> bool:
-            nonlocal heap, seq, truncated
-            shares = [graph.share(func_key, ncall, ttot) for graph, ncall, ttot, _ in contributions]
-            ncall = sum(c[1] for c in contributions)
-            ttot = sum(c[2] for c in contributions)
-            tsub = sum(c[3] for c in contributions)
-
-            # Prune below minimum time threshold — unless real work hangs below
-            reach = sum(c[0].reach.get(func_key, 0.0) * share for c, share in zip(contributions, shares))
-            priority = max(ttot, reach)
-            if depth > 1 and priority < min_time:
-                return False
-
-            if node_count >= limit:
-                truncated = True
-                return True
-
-            heapq.heappush(
-                heap,
-                (-priority, seq, func_key, contributions, shares, ncall, ttot, tsub, depth, ancestors, parent_children),
-            )
-            seq += 1
-            if len(heap) > 2 * limit:
-                remaining = limit - node_count
-                heap = heapq.nsmallest(remaining, heap)
-                heapq.heapify(heap)
-                truncated = True
-            return True
+        builder = _TreeBuilder(limit=limit, min_time=min_time, max_depth=max_depth)
 
         # Root children: functions no recorded function called, with their
         # totals, and calls no recorded caller made (orphans), per thread
@@ -1201,75 +1287,12 @@ class CProfileManager:
                 reach = sum(p[0].reach.get(key, 0.0) * p[0].share(key, p[1], p[2]) for p in parts)
                 if max(ttot, reach) < min_time:
                     continue
-            if enqueue(key, parts, 0, frozenset(), root_children) and node_count == limit:
+            if builder.enqueue(key, parts, 0, frozenset(), root_children) and builder.node_count == builder.limit:
                 break
 
-        children_lists: List[List[Dict[str, Any]]] = [root_children]
+        builder.expand(root_children)
 
-        while heap:
-            _, _, func_key, contributions, shares, ncall, ttot, tsub, depth, ancestors, parent_children = heapq.heappop(
-                heap
-            )
-            if node_count >= limit:
-                truncated = True
-                break
-            node_count += 1
-
-            module, lineno, name = func_key
-
-            # Cycle detection — emit a tagged leaf instead of expanding
-            if func_key in ancestors:
-                parent_children.append(
-                    {
-                        'name': f'{name} [cycle]',
-                        'file': module,
-                        'line': lineno,
-                        'ncalls': _whole_calls(ncall),
-                        'tottime': round(tsub, 6),
-                        'cumtime': round(ttot, 6),
-                        'children': [],
-                    }
-                )
-                continue
-
-            children: List[Dict[str, Any]] = []
-            parent_children.append(
-                {
-                    'name': name,
-                    'file': module,
-                    'line': lineno,
-                    'ncalls': _whole_calls(ncall),
-                    'tottime': round(tsub, 6),
-                    'cumtime': round(ttot, 6),
-                    'children': children,
-                }
-            )
-
-            if node_count == limit and (heap or truncated):
-                truncated = True
-                break
-
-            # Each thread's callees, scaled to that thread's share
-            if depth < max_depth:
-                children_lists.append(children)
-                callees: Dict[Tuple[str, int, str], List[Tuple[_CallGraph, float, float, float]]] = {}
-                for (graph, _, _, _), share in zip(contributions, shares):
-                    entry = graph.lookup.get(func_key)
-                    for child in entry['children'] if entry else ():
-                        callees.setdefault(child['key'], []).append(
-                            (graph, child['ncall'] * share, child['ttot'] * share, child['tsub'] * share)
-                        )
-                path = ancestors | {func_key}
-                for child_key, parts in callees.items():
-                    if enqueue(child_key, parts, depth + 1, path, children) and node_count == limit:
-                        break
-
-        # Sort every sibling list by cumulative time descending
-        for children in children_lists:
-            if len(children) > 1:
-                children.sort(key=lambda n: n['cumtime'], reverse=True)
-
-        # Step 6: Wrap in synthetic root node
+        # Wrap in synthetic root node
         root = {
             'name': '<root>',
             'file': '',
@@ -1284,7 +1307,7 @@ class CProfileManager:
             'tree': root,
             'total_time': round(total_time, 6),
             'total_calls': total_calls,
-            'truncated': truncated,
+            'truncated': builder.truncated,
         }
 
 
