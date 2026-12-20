@@ -2055,9 +2055,9 @@ def _current_task() -> Optional['asyncio.Task']:
         return None
 
 
-def _owes_marker(ev: LogEvent) -> bool:
-    """Whether an event comes with a marker the server records and never SENDS: a run's end, or a restart."""
-    return ev.get('event') == 'apaevt_task' and (ev.get('body') or {}).get('action') in ('end', 'restart')
+def _is_run_end(ev: LogEvent) -> bool:
+    """Whether an event is a task's end: the last event the server SENDS of a run (the run-end marker it records afterwards is never sent)."""
+    return ev.get('event') == 'apaevt_task' and (ev.get('body') or {}).get('action') == 'end'
 
 
 def _first_seq_above(events: List[LogEvent], after_seq: int) -> int:
@@ -2071,3 +2071,8 @@ def _first_seq_above(events: List[LogEvent], after_seq: int) -> int:
         else:
             hi = mid
     return lo
+
+
+def _owes_marker(ev: LogEvent) -> bool:
+    """Whether an event comes with a marker the server records and never SENDS: a run's end, or a restart."""
+    return _is_run_end(ev) or (ev.get('event') == 'apaevt_task' and (ev.get('body') or {}).get('action') == 'restart')
