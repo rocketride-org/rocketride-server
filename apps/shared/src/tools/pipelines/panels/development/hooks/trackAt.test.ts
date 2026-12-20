@@ -230,3 +230,34 @@ test("the task's own begin, after the run's begin marker, neither ends the run n
 	// Past the run's end, the events after it are the next run's, and its task begin is not
 	assert.deepEqual(trackAt([run], [marker, task, request, event('output', { eventTime: 16, logSeq: 6 })], 20)!.chapter, { beginTime: 16, beginSeq: 6, endTime: null, outcome: null });
 });
+
+test("a run begins at its begin marker, not at the task's begin the server records after it", () => {
+	// The server records the run's begin marker, then the task's own begin, which names the marker by its logSeq and no level
+	const lastBegin = event('apaevt_log_lifecycle', { action: 'run-begin', eventTime: 10, logSeq: 3, traceLevel: 'none' });
+	const lastEnd = event('apaevt_log_lifecycle', { action: 'run-end', eventTime: 15, logSeq: 10 });
+	const marker = event('apaevt_log_lifecycle', { action: 'run-begin', eventTime: 20, logSeq: 11, traceLevel: 'summary' });
+	const task = event('apaevt_task', { action: 'begin', eventTime: 20.01, logSeq: 12, beginSeq: 11 });
+	const request = event('apaevt_flow', { eventTime: 22, logSeq: 14, traceId: '2.0.1', traceLevel: 'full' });
+	const last = { beginTime: 10, beginSeq: 3, endTime: 15, outcome: 'ok', traceLevel: 'none' };
+	const next = { beginTime: 20, beginSeq: 11, endTime: null, outcome: null };
+	const fold = [lastBegin, lastEnd, marker, task, event('output', { eventTime: 21, logSeq: 13 }), request];
+	// Held, and kept by trimming; the request raises the level the marker names
+	for (const counts of [[], [3], [2, 1]]) {
+		const [held, trimmed] = trim(fold, ...counts);
+		assert.deepEqual(trackAt([last], held, 21, trimmed.raises), { chapter: { ...next, traceLevel: 'summary' }, active: true }, `trims ${counts}`);
+		assert.deepEqual(trackAt([last], held, 25, trimmed.raises), { chapter: { ...next, traceLevel: 'full' }, active: true }, `trims ${counts}`);
+		assert.deepEqual(trackAt([], held, 25, trimmed.raises), { chapter: { ...next, traceLevel: 'full' }, active: true }, `trims ${counts}, no chapters`);
+	}
+	// A marker that names no level leaves it out, held or kept
+	const unsaid = event('apaevt_log_lifecycle', { action: 'run-begin', eventTime: 20, logSeq: 11 });
+	for (const counts of [[], [3]]) {
+		const [held, trimmed] = trim([lastBegin, lastEnd, unsaid, task, request], ...counts);
+		assert.deepEqual(trackAt([last], held, 25, trimmed.raises), { chapter: next, active: true }, `trims ${counts}`);
+	}
+	// With no marker for it (a stream from before markers), the task's begin still begins the run
+	const alone = event('apaevt_task', { action: 'begin', eventTime: 20.01, logSeq: 12, beginSeq: 11 });
+	assert.deepEqual(trackAt([last], [lastBegin, lastEnd, alone, request], 25), { chapter: { beginTime: 20.01, beginSeq: 12, endTime: null, outcome: null }, active: true });
+	// A task's begin that names the last chapter's marker does not reopen that chapter
+	const stale = event('apaevt_task', { action: 'begin', eventTime: 20.01, logSeq: 12, beginSeq: 3 });
+	assert.notEqual(trackAt([last], [lastBegin, lastEnd, stale, request], 25)!.chapter.beginSeq, 3);
+});

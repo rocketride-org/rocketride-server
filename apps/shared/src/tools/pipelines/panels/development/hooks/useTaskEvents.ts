@@ -452,6 +452,11 @@ function raisedLevel(chapter: TaskChapter, fold: TaskEventMessage[], position: n
  * When trimming took the marker out of the events held, the one it kept is
  * the begin (`kept`): every event held is numbered after it.
  *
+ * The server records the task's own begin just after the marker; it names
+ * the marker by `beginSeq` and no level. Found first by the backward scan,
+ * it gives way to that marker, held or kept, so the run begins where the
+ * server's chapter does and says the level the marker names.
+ *
  * Only a run-begin marker names the run's trace level. On any other event
  * `traceLevel` is the level of that one request, so without a marker the key
  * stays ABSENT: a request that asked for none must not say that tracing is off.
@@ -468,7 +473,7 @@ function openChapter(fold: TaskEventMessage[], firstIdx: number, position: numbe
 	for (let i = upperBound(fold, position) - 1; i >= Math.min(floorIdx, firstIdx); i--) {
 		// Before firstIdx the last chapter's own events lie too: only a marker there is the next run's begin
 		if (i >= firstIdx ? isRunBegin(fold[i]) : isChapterBegin(fold[i])) {
-			first = fold[i];
+			first = markerOf(fold[i], fold, floorIdx, kept);
 			break;
 		}
 	}
@@ -476,6 +481,19 @@ function openChapter(fold: TaskEventMessage[], firstIdx: number, position: numbe
 	const chapter: TaskChapter = { beginTime: eventTime, beginSeq: logSeq, endTime: null, outcome: null };
 	if (isRunBegin(first) && typeof traceLevel === 'string') chapter.traceLevel = traceLevel;
 	return chapter;
+}
+
+/**
+ * The run-begin marker a task's begin names by `beginSeq`, held at or after
+ * `floorIdx` or kept by trimming; the begin itself when there is none (a
+ * stream from before markers), and any other begin as it is.
+ */
+function markerOf(begin: TaskEventMessage, fold: TaskEventMessage[], floorIdx: number, kept: TaskEventMessage | null): TaskEventMessage {
+	const seq = (begin.body as Record<string, unknown>).beginSeq;
+	if (isChapterBegin(begin) || typeof seq !== 'number') return begin;
+	const i = lowerSeq(fold, seq);
+	if (i >= floorIdx && i < fold.length && fold[i].body.logSeq === seq && isChapterBegin(fold[i])) return fold[i];
+	return kept !== null && kept.body.logSeq === seq ? kept : begin;
 }
 
 /**
