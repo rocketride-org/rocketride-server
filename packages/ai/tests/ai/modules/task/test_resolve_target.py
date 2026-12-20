@@ -49,7 +49,7 @@ from ai.modules.task.address import (
 )
 from ai.modules.task.task_control import RESOLVE_ATTACH, RESOLVE_READ, RESOLVE_START, DeploymentRef
 from ai.modules.task.task_server import LeftCopy
-from ai.modules.task.types import TaskError, TaskPermissionDenied
+from ai.modules.task.types import SessionChanged, TaskError, TaskPermissionDenied
 
 from . import test_task_engine_sharing as sharing
 from .test_security_matrix_identity import _account, _control, _server
@@ -2116,6 +2116,61 @@ async def test_a_call_that_names_a_version_is_not_refused_by_the_rules_of_anothe
     _nothing_left(rungs)
 
 
+@pytest.mark.parametrize('door', ['submit', 'open'])
+async def test_a_call_of_a_session_replaced_meanwhile_is_told_so_when_its_run_moved_too(rungs, monkeypatch, door):
+    """The connection logs in anew in the same wait as the run of version 1 moves: the session is what it is told."""
+    from ai.modules.task.commands.cmd_data import DataCommands
+    from ai.modules.task.task_engine import TaskEngine
+
+    from .commands.test_cmd_submit import _conn
+
+    rungs.publish(ME)
+    await _call(rungs)
+    rungs.sent.clear()
+    conn = _conn(rungs.ts, _caller())
+    conn._session_epoch = 1
+
+    async def logged_in_anew():
+        rungs.publish(ME, 2)
+        await rungs.ts.resolve_target(_caller(), ADDRESS, 'task.data')
+        conn._session_epoch = 2
+
+    wait = (TaskEngine, 'wait_for_running') if door == 'submit' else (DataCommands, '_require_credit')
+    _once(monkeypatch, *wait, logged_in_anew)
+    with pytest.raises(SessionChanged):
+        if door == 'submit':
+            arguments = {'name': f'{ADDRESS}:1', 'data': b'ping'}
+            await conn.on_rrext_submit(conn.build_request('rrext_submit', arguments=arguments))
+        else:
+            frame = {'token': f'{ADDRESS}:1', 'subcommand': door, 'object': {'name': 'x'}, 'mimeType': 'text/plain'}
+            await conn.on_rrext_process(conn.build_request('rrext_process', arguments=frame))
+    assert rungs.sent == []
+    _nothing_left(rungs)
+
+
+async def test_a_call_of_a_replaced_session_does_not_look_again(rungs, monkeypatch):
+    """The copy is withdrawn while its engine starts, and the connection logs in anew: no other rung is started."""
+    from .commands.test_cmd_submit import _conn
+
+    rungs.publish(ME)
+    rungs.publish(TEAM, 7)
+    conn = _conn(rungs.ts, _caller())
+    conn._session_epoch = 1
+    unpublish = rungs.unpublish
+
+    async def logged_in_anew(audience):
+        await unpublish(audience)
+        conn._session_epoch = 2
+
+    monkeypatch.setattr(rungs, 'unpublish', logged_in_anew)
+    _withdraw_at(monkeypatch, rungs, 'starting')
+    with pytest.raises(SessionChanged):
+        arguments = {'name': ADDRESS, 'data': b'ping'}
+        await conn.on_rrext_submit(conn.build_request('rrext_submit', arguments=arguments))
+    assert rungs.control('team') is None and rungs.sent == []
+    _nothing_left(rungs)
+
+
 async def test_a_streamed_submit_is_told_the_run_that_serves_it_now(rungs, monkeypatch):
     """D1. The reply is the id the SDK opens on next: the run it names must not have ended during the last check."""
     from ai.modules.task import store_gate
@@ -2341,6 +2396,33 @@ async def test_a_read_never_describes_a_withdrawn_run(rungs, monkeypatch, name):
     assert (body['resolved'], body['version']) == ('@me', 2)
 
 
+async def test_a_read_passes_over_a_publication_withdrawn_while_it_is_read(rungs, monkeypatch):
+    """D11. The @me publication goes while the read has its artifact: what it describes is the next rung's."""
+    rungs.publish(ME)
+    rungs.publish(TEAM, 7)
+    _once(monkeypatch, rungs.ts, '_read_pin', lambda: rungs.unpublish(ME))
+    read = await rungs.ts.resolve_target(_caller(), ADDRESS, 'task.data', mode=RESOLVE_READ)
+    assert (read.control, read.pin.rung, read.pin.version) == (None, 'team', 7)
+
+
+async def test_a_read_passes_over_a_withdrawn_run_found_among_several(rungs, monkeypatch):
+    """D11. Two runs and no default: the one on the published version is chosen, and it was withdrawn since."""
+    rungs.publish(ME)
+    await _call(rungs)
+    rungs.publish(ME, 2, pipeline=_no_default())
+    await _call(rungs, 'tool', 'acme.docBrain.prompt_1')
+    assert sorted((c.source, c.version) for c in rungs.ts._task_control.values()) == [('prompt_1', 2), ('webhook_1', 1)]
+    read = await rungs.ts.resolve_target(_caller(), 'acme.docBrain', 'task.data', mode=RESOLVE_READ)
+    assert (read.control.source, read.control.version) == ('prompt_1', 2)
+
+    monkeypatch.setattr(rungs.ts, 'remove_task', AsyncMock(side_effect=RuntimeError('store hiccup')))
+    with pytest.raises(RuntimeError, match='2 hold'):
+        await rungs.unpublish(ME)
+    rungs.publish(ME, 2, pipeline=_no_default())
+    read = await rungs.ts.resolve_target(_caller(), 'acme.docBrain', 'task.data', mode=RESOLVE_READ)
+    assert (read.control, read.pin.rung, read.pin.version) == (None, 'me', 2)
+
+
 @pytest.mark.parametrize(('name', 'expected'), [(ADDRESS, 1), ('acme.docBrain', 3)])
 async def test_a_call_its_me_run_answers_reads_no_more_than_before(rungs, name, expected):
     """D12. The rungs after @me are read only when that run cannot serve."""
@@ -2381,6 +2463,31 @@ async def test_a_run_a_call_drops_is_told_ended_once(rungs, monkeypatch):
     await rungs.unpublish(ME)
     assert answers == ['@team'] and mine.key not in rungs.ts._task_control
     assert [event[0] for event in _task_events(listener) if event[1] == mine.key] == ['end']
+
+
+async def test_a_pinned_run_a_call_drops_is_told_ended_once(rungs, monkeypatch):
+    """D13 for ``:1``: the version is published again by then, and the call still meets the withdrawn run."""
+    from .test_restart_in_place import _task_events, _task_listener
+
+    rungs.publish(ME)
+    rungs.publish(ME, 2)
+    await _call(rungs, name=f'{ADDRESS}:1')
+    pinned = rungs.control('me')
+    listener = _task_listener(rungs.ts)
+    remove, refusals = rungs.ts.remove_task, []
+
+    async def met_by_a_call(key, **kwargs):
+        if not refusals:
+            rungs.publish(ME, 2)
+            with pytest.raises(TaskError) as refused:
+                await _call(rungs, name=f'{ADDRESS}:1')
+            refusals.append(refused.value.reason)
+        return await remove(key, **kwargs)
+
+    monkeypatch.setattr(rungs.ts, 'remove_task', met_by_a_call)
+    await rungs.unpublish(ME)
+    assert refusals == ['unpublished'] and pinned.key not in rungs.ts._task_control
+    assert [event[0] for event in _task_events(listener) if event[1] == pinned.key] == ['end']
 
 
 # =============================================================================
