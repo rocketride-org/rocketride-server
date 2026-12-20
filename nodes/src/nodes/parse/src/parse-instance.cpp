@@ -632,6 +632,40 @@ Error IFilterInstance::processObjectStreamData(
     // to determine if a stream is enabled or not
     if (!m_streamEnabled || !pTag->size) return {};
 
+    // Fail closed once streamed primary-stream bytes exceed m_maxFileSize
+    // (covers streams with unset, zero, or under-declared size)
+    if (m_maxFileSize) {
+        const uint64_t chunkSize = pTag->size;
+        if (chunkSize > m_maxFileSize ||
+            m_streamedBytes > m_maxFileSize - chunkSize) {
+            m_canParse = false;
+            const uint64_t total =
+                (chunkSize > (~uint64_t{0}) - m_streamedBytes)
+                    ? (~uint64_t{0})
+                    : m_streamedBytes + chunkSize;
+            const Text name = currentEntry ? _ts(currentEntry->fileName())
+                                           : _ts(m_buffer.name());
+            auto limitErr = APERR(Ec::Excluded, "Skipping", name,
+                                  "due to streamed size", _ts(total),
+                                  "which exceeds processing configured limit",
+                                  _ts(m_maxFileSize));
+            if (m_parsing) {
+                m_parsing = false;
+                (void)m_buffer.setComplete();
+                (void)m_tikaEndObjectEvent.wait();
+                std::queue<TikaCallback> dropped;
+                {
+                    auto guard = m_tikaCallbackLock.acquire();
+                    std::swap(dropped, m_tikaCallbackQueue);
+                }
+            }
+            if (currentEntry && !currentEntry->objectFailed())
+                currentEntry->completionCode(limitErr);
+            return limitErr;
+        }
+        m_streamedBytes += chunkSize;
+    }
+
     // Start Tika lazily on the first non-empty primary-stream chunk so
     // genuinely empty objects never wake the parser thread
     if (!m_parsing) {
@@ -750,6 +784,7 @@ Error IFilterInstance::open(Entry &object) noexcept {
     m_parsing = false;
     m_sawTag = false;
     m_cutShort = false;
+    m_streamedBytes = 0;
 
     // We were incuded in the chain, so do it - don't be too clever in trying to
     // figure out whether we are needed or not. Do not skip on !object.size()

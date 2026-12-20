@@ -318,6 +318,14 @@ private:
     ///		Determine the max file size we are going to parse
     //-----------------------------------------------------------------
     uint64_t m_maxFileSize = 0;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Primary-stream bytes received for the current object. Reset in
+    ///		open(); enforces m_maxFileSize even when declared size is unset
+    ///		or zero.
+    //-----------------------------------------------------------------
+    uint64_t m_streamedBytes = 0;
 };
 
 //-------------------------------------------------------------------------

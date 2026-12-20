@@ -28,7 +28,10 @@
  */
 class GenericParseFilterTest : public IFilterTest {
 public:
-    GenericParseFilterTest(TextVector filters) : IFilterTest(filters) {}
+    GenericParseFilterTest(
+        TextVector filters,
+        json::Value testConfig = json::Value(json::ValueType::nullValue))
+        : IFilterTest(filters, testConfig) {}
 
     Text getText() const noexcept { return getText(getEntry()); }
 
@@ -68,9 +71,10 @@ public:
  */
 class ParseFilterTest : public GenericParseFilterTest {
 public:
-    ParseFilterTest()
+    ParseFilterTest(
+        json::Value testConfig = json::Value(json::ValueType::nullValue))
         : GenericParseFilterTest(
-              {"rocketride.parse"_itv, "rocketride.response"}) {}
+              {"rocketride.parse"_itv, "rocketride.response"}, testConfig) {}
 };
 
 /**
@@ -361,6 +365,31 @@ TEST_CASE("store::parse") {
         REQUIRE(runCase(false, ""_tv).empty());
         REQUIRE(runCase(true, ""_tv).empty());
 
+        // Non-.txt binary document (PDF) with no declared size: Tika receives
+        // length hint 0 and still parses the document cleanly
+        {
+            const file::Path pdfPath =
+                application::execDir() / "datasets" / "minimal.pdf";
+            const ErrorOr<Buffer> pdfContent = file::fetch(pdfPath);
+            REQUIRE_NO_ERROR(pdfContent);
+
+            auto pdfEntry = filter.getDummyEntry("minimal.pdf"_tv);
+            pdfEntry.flags(Entry::FLAGS::INDEX);
+            pdfEntry.size.reset();
+
+            auto pdfPipe = filter.getPipe();
+            REQUIRE_NO_ERROR(pdfPipe);
+            REQUIRE_NO_ERROR((*pdfPipe)->open(pdfEntry));
+            REQUIRE_NO_ERROR(filter.writeTagBeginObject(*pdfPipe, pdfEntry));
+            REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pdfPipe));
+            REQUIRE_NO_ERROR(filter.writeTagData(
+                *pdfPipe, pdfContent->size(), pdfContent->data()));
+            REQUIRE_NO_ERROR(filter.writeTagEndStream(*pdfPipe));
+            REQUIRE_NO_ERROR(filter.closeObject(*pdfPipe));
+            REQUIRE_FALSE(pdfEntry.objectFailed());
+            REQUIRE(filter.getText(pdfEntry).contains("Hello World"));
+        }
+
         const auto &mon = ::engine::config::monitor();
         REQUIRE(mon != nullptr);
         mon->warnings().clear();
@@ -438,6 +467,88 @@ TEST_CASE("store::parse") {
         cancelAndReuse(false, "aborted-unsized-chunk"_tv,
                        "fresh unsized body"_tv);
         cancelAndReuse(true, ""_tv, "fresh after empty cancel"_tv);
+
+        REQUIRE_NO_ERROR(filter.disconnect());
+    }
+
+    //-----------------------------------------------------------------
+    // Streams without a declared size (or with size 0) must still fail
+    // closed once streamed bytes pass configured index.maxFileSize, and
+    // the pipe slot must stay usable for the next within-limit object
+    //-----------------------------------------------------------------
+    SECTION("streamed maxFileSize enforced when declared size is unset or zero") {
+        const auto cfg = R"({"config": {"index": {"maxFileSize": 16}}})"_json;
+        ParseFilterTest filter(cfg);
+        REQUIRE_NO_ERROR(filter.connect());
+
+        // Case 1: single chunk past maxFileSize with unset declared size
+        {
+            auto entry = filter.getDummyEntry("oversized-single.txt"_tv);
+            entry.flags(Entry::FLAGS::INDEX);
+            entry.size.reset();
+
+            auto pipe = filter.getPipe();
+            REQUIRE_NO_ERROR(pipe);
+            REQUIRE_NO_ERROR((*pipe)->open(entry));
+            REQUIRE_NO_ERROR(filter.writeTagBeginObject(*pipe, entry));
+            REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
+
+            const TextView oversized = "0123456789abcdefX"_tv;  // 17 > 16
+            REQUIRE_ERROR(filter.writeTagData(*pipe, oversized.size(),
+                                              oversized.data()),
+                          Ec::Excluded);
+            REQUIRE(entry.objectFailed());
+            REQUIRE(entry.completionCode().code() == Ec::Excluded);
+            REQUIRE_NO_ERROR(filter.writeTagEndStream(*pipe));
+            REQUIRE_NO_ERROR(filter.closeObject(*pipe));
+            REQUIRE(filter.getText(entry).empty());
+        }
+
+        // Case 2: multi-chunk overflow with declared size 0 (Tika already started
+        // on chunk 1, then torn down cleanly on chunk 2)
+        {
+            auto entry = filter.getDummyEntry("oversized-multi.txt"_tv);
+            entry.flags(Entry::FLAGS::INDEX);
+            entry.size(0);
+
+            auto pipe = filter.getPipe();
+            REQUIRE_NO_ERROR(pipe);
+            REQUIRE_NO_ERROR((*pipe)->open(entry));
+            REQUIRE_NO_ERROR(filter.writeTagBeginObject(*pipe, entry));
+            REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
+
+            const TextView chunk1 = "12345678"_tv;    // 8 <= 16
+            const TextView chunk2 = "901234567"_tv;   // 17 > 16
+            REQUIRE_NO_ERROR(
+                filter.writeTagData(*pipe, chunk1.size(), chunk1.data()));
+            REQUIRE_ERROR(
+                filter.writeTagData(*pipe, chunk2.size(), chunk2.data()),
+                Ec::Excluded);
+            REQUIRE(entry.objectFailed());
+            REQUIRE(entry.completionCode().code() == Ec::Excluded);
+            REQUIRE_NO_ERROR(filter.writeTagEndStream(*pipe));
+            REQUIRE_NO_ERROR(filter.closeObject(*pipe));
+        }
+
+        // Case 3: subsequent unsized object within maxFileSize parses cleanly
+        {
+            auto entry = filter.getDummyEntry("within-limit.txt"_tv);
+            entry.flags(Entry::FLAGS::INDEX);
+            entry.size.reset();
+
+            auto pipe = filter.getPipe();
+            REQUIRE_NO_ERROR(pipe);
+            REQUIRE_NO_ERROR((*pipe)->open(entry));
+            REQUIRE_NO_ERROR(filter.writeTagBeginObject(*pipe, entry));
+            REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
+
+            const TextView ok = "within limit"_tv;  // 12 <= 16
+            REQUIRE_NO_ERROR(filter.writeTagData(*pipe, ok.size(), ok.data()));
+            REQUIRE_NO_ERROR(filter.writeTagEndStream(*pipe));
+            REQUIRE_NO_ERROR(filter.closeObject(*pipe));
+            REQUIRE_FALSE(entry.objectFailed());
+            REQUIRE(filter.getText(entry).contains("within limit"));
+        }
 
         REQUIRE_NO_ERROR(filter.disconnect());
     }
