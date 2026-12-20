@@ -506,7 +506,8 @@ async def test_on_rrext_validate_wraps_config_in_pipeline_envelope(monkeypatch):
     await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': config}})
 
     assert set(captured.keys()) == {'pipeline'}
-    assert captured['pipeline']['components'] == [{'id': 'webhook_1'}]
+    # A component without a config goes with the empty one a start gives it
+    assert captured['pipeline']['components'] == [{'id': 'webhook_1', 'config': {}}]
     assert captured['pipeline']['project_id'] == 'p1'
     assert captured['pipeline']['version'] == 1
 
@@ -534,7 +535,7 @@ async def test_on_rrext_validate_does_not_double_wrap_enveloped_config(monkeypat
 
     assert set(captured.keys()) == {'pipeline'}
     assert 'pipeline' not in captured['pipeline']
-    assert captured['pipeline']['components'] == [{'id': 'webhook_1'}]
+    assert captured['pipeline']['components'] == [{'id': 'webhook_1', 'config': {}}]
     assert captured['pipeline']['version'] == 1
 
 
@@ -623,7 +624,7 @@ async def test_on_rrext_validate_leaves_a_full_pipeline_alone(monkeypatch):
     )
 
     conn = _make_conn()
-    components = [{'id': 'webhook_1'}, {'id': 'llm_gemini_1'}]
+    components = [{'id': 'webhook_1', 'config': {}}, {'id': 'llm_gemini_1', 'config': {}}]
     await MiscCommands.on_rrext_validate(
         conn, {'arguments': {'pipeline': {'schema': 2, 'version': 1, 'components': components}}}
     )

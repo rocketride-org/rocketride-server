@@ -62,6 +62,7 @@ from ..component_checks import (
     node_rule_problems,
     reached_ids,
     start_sources,
+    with_configs,
 )
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe
 from ..task_credentials import (
@@ -431,9 +432,10 @@ class MiscCommands(DAPConn):
             if 'component' in pipeline and 'components' not in pipeline:
                 # This payload is the validator's root, where it writes its own
                 # errors and warnings, so ones the caller sent are not passed in.
-                data = validatePipeline(
-                    {k: v for k, v in pipeline.items() if k not in _DIAGNOSTICS}, node_store.custom()
-                )
+                # One without a config gets the empty one a start gives it, as a whole pipeline's do.
+                sent = {k: v for k, v in pipeline.items() if k not in _DIAGNOSTICS}
+                sent['component'] = with_configs([pipeline['component']])[0]
+                data = validatePipeline(sent, node_store.custom())
                 components = [pipeline['component']]
                 # The reply's component is the one the caller sent, never the
                 # engine's echo of it (the echo is the engine's working copy:
@@ -456,7 +458,10 @@ class MiscCommands(DAPConn):
                 # every wire-correct client with "'pipeline' is missing or
                 # invalid". Clients send the flat config per the DAP contract
                 # above; the wrap happens HERE.
+                # A component without a config goes with the empty one a start gives it.
                 inner = {**pipeline, 'version': pipeline.get('version', 1)}
+                if 'components' in pipeline:
+                    inner['components'] = with_configs(pipeline['components'])
                 if source:
                     inner['source'] = source
 

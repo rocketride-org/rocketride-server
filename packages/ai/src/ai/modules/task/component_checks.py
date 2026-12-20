@@ -262,6 +262,27 @@ def node_rule_problems(components: Any, reached: Optional[Set[str]]) -> List[Dic
     return problems
 
 
+def with_configs(components: Any) -> Any:
+    """
+    The components, each with no ``config`` (or a null one) given an empty one, as a start's task file gives it.
+
+    The engine's own checks refuse a component without one, which no start ever hands it. Any other value is left
+    for the engine to judge.
+
+    Args:
+        components: The pipeline's ``components``; left as it is.
+
+    Returns:
+        A list of the components, or ``components`` as given when it is no list.
+    """
+    if not isinstance(components, list):
+        return components
+    return [
+        {**component, 'config': {}} if isinstance(component, dict) and component.get('config') is None else component
+        for component in components
+    ]
+
+
 def engine_problems(pipeline: Dict[str, Any]) -> List[Dict[str, Any]]:
     """
     The shape error the engine's validate names in a whole pipeline, read as a start reads it: what no start can load.
@@ -287,16 +308,8 @@ def engine_problems(pipeline: Dict[str, Any]) -> List[Dict[str, Any]]:
 
     from . import node_store
 
-    # Each component with no config gets the empty one a start's task file writes it; any other value is left for
-    # the engine to judge, as validate leaves it
-    components = pipeline.get('components')
-    if isinstance(components, list):
-        components = [
-            {**component, 'config': {}}
-            if isinstance(component, dict) and component.get('config') is None
-            else component
-            for component in components
-        ]
+    # Each component with no config gets the empty one a start's task file writes it, as validate gives it
+    components = with_configs(pipeline.get('components'))
     started = {**pipeline, 'components': components} if components is not None else dict(pipeline)
 
     # The engine reads the file form of a pipeline ({'pipeline': <config>}), as validate hands it over
