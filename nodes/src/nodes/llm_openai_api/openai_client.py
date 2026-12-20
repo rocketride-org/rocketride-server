@@ -32,9 +32,11 @@ its key) and the llm_nebius preset a ``nebius`` one (its key; the Nebius API
 is ``NEBIUS_URL``).
 """
 
+import contextlib
+import contextvars
 import re
 import threading
-from typing import Any, Dict, Iterator, Mapping, Tuple
+from typing import Any, Dict, Iterator, Mapping, Optional, Tuple
 
 from pydantic import PrivateAttr
 from rocketlib import warning
@@ -62,6 +64,19 @@ _DROP_LOCK = threading.Lock()
 # IGlobal, where a cache is bounded. A model it has forgotten is sent its temperature again,
 # which costs one more refused request and the same retry.
 _REMEMBERED_MODELS = 16
+
+# The call's models whose temperature was refused, each with the refusal and the value sent. The
+# shared layer may send a failed request again within the call, and a client serves several calls at
+# once, so this belongs to the call (Chat.calling). None outside a call.
+_REFUSED_IN_CALL: contextvars.ContextVar[Optional[Dict[str, Tuple[Exception, Any]]]] = contextvars.ContextVar(
+    'llm_openai_api_refused_in_call', default=None
+)
+
+# A temperature and its value as a copied request holds them: 'temperature': 0.0 or "temperature":0.
+# A copy can be as long as the prompt, so neither pattern looks at a run of characters twice.
+_TEMPERATURE_ITEM = re.compile(r"""(?<![\\"'])[\\"']*\btemperature\b[\\"']*\s*[:=]\s*[-+.\deE]+""", re.IGNORECASE)
+# What two refusals of one reason may differ by: spacing, commas, and words that hold a digit
+_NOT_COMPARED = re.compile(r'[\s,]|\b(?=[^\W\d]*\d)\w+')
 
 
 def rejects_temperature(error: Exception) -> bool:
@@ -108,6 +123,20 @@ def _without_temperature(values: Dict[str, Any]) -> Dict[str, Any]:
     return {key: value for key, value in values.items() if key != 'temperature'}
 
 
+def _only_copied(refusal: Exception, second: Exception) -> bool:
+    """
+    Tell whether a refusal named the temperature only because it copies the request.
+
+    ``second`` refused the same request without a temperature. When it says the same and only the
+    copied value is gone, the endpoint refuses both for one reason, and it is not the temperature.
+    Numbers and ids are not compared: some servers give each refusal its own.
+    """
+    texts = str(refusal), str(second)
+    named, named_still = (len(_TEMPERATURE_WORD.findall(text)) for text in texts)
+    said, said_still = (_NOT_COMPARED.sub('', _TEMPERATURE_ITEM.sub('', text)) for text in texts)
+    return named > named_still and said == said_still
+
+
 class ChatOpenAI(_LangChainChatOpenAI):
     """
     ChatOpenAI that stops sending a temperature the endpoint does not accept.
@@ -118,11 +147,13 @@ class ChatOpenAI(_LangChainChatOpenAI):
     that way is sent once more without a temperature. If it then goes through, this
     client remembers the request's model and sends that model's requests without a
     temperature for the rest of the run. If it is refused again, nothing is remembered
-    and that second refusal is raised, not the first: it says what the endpoint still
-    does not accept, and the shared layer (ai.common.llm_adapter) retries without `stop`
-    or streaming usage only when it is handed the refusal that names them. Nothing here
-    looks at the model name to decide: behind a gateway it is a deployment name. The name
-    only keys what was learned, because one client serves every model a call names.
+    for the run and that second refusal is raised, not the first: it says what the endpoint
+    still does not accept, and the shared layer (ai.common.llm_adapter) retries without `stop`
+    or streaming usage only when it is handed the refusal that names them. Those retries are
+    the same call's, so they leave the temperature out from the start, unless the refusal
+    named it only in a copy of the request (``_only_copied``). Nothing here looks at the
+    model name to decide: behind a gateway it is a deployment name. The name only keys
+    what was learned, because one client serves every model a call names.
 
     The temperature is a call value, bound onto each request with the model
     (Chat.call_kwargs). The client itself is built without one, so leaving it out of a
@@ -141,9 +172,21 @@ class ChatOpenAI(_LangChainChatOpenAI):
     def _request_values(self, kwargs: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
         """Return a request's model, and its bound values without a temperature that model's endpoint refused."""
         model = str(kwargs.get('model') or self.model_name)
-        if model in self._refused_temperature:
+        if model in self._refused_temperature or model in (_REFUSED_IN_CALL.get() or {}):
             kwargs = _without_temperature(kwargs)
         return model, kwargs
+
+    def _refused_again(self, model: str, refusal: Exception, sent: Any, second: Exception) -> None:
+        """Leave the temperature out of the call's later requests: it was refused, and so was the one without it."""
+        in_call = _REFUSED_IN_CALL.get()
+        if in_call is not None and not _only_copied(refusal, second):
+            in_call[model] = (refusal, sent)
+
+    def _went_through(self, model: str) -> None:
+        """Remember for the run a temperature refused earlier in the call: a request has gone through without it."""
+        earlier = (_REFUSED_IN_CALL.get() or {}).pop(model, None)
+        if earlier is not None:
+            self._keep_temperature_dropped(model, *earlier)
 
     def _keep_temperature_dropped(self, model: str, refusal: Exception, sent: Any) -> None:
         """
@@ -170,14 +213,21 @@ class ChatOpenAI(_LangChainChatOpenAI):
         model, kwargs = self._request_values(kwargs)
         sent = kwargs.get('temperature')
         try:
-            return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+            result = super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
         except Exception as e:
             if sent is None or not rejects_temperature(e):
                 raise
             refusal = e
+        else:
+            self._went_through(model)
+            return result
         # The library's own method, so this second request is never sent a third time.
         # If it is refused, that refusal is the one raised (see the class docstring).
-        result = super()._generate(messages, stop=stop, run_manager=run_manager, **_without_temperature(kwargs))
+        try:
+            result = super()._generate(messages, stop=stop, run_manager=run_manager, **_without_temperature(kwargs))
+        except Exception as e:
+            self._refused_again(model, refusal, sent, e)
+            raise
         self._keep_temperature_dropped(model, refusal, sent)
         return result
 
@@ -191,6 +241,7 @@ class ChatOpenAI(_LangChainChatOpenAI):
             # raised here, before anything has been yielded to the caller.
             first = next(chunks)
         except StopIteration:
+            self._went_through(model)
             return
         except Exception as e:
             if sent is None or not rejects_temperature(e):
@@ -200,10 +251,15 @@ class ChatOpenAI(_LangChainChatOpenAI):
                 first = next(chunks)
             except StopIteration:
                 first = None
+            except Exception as second:
+                self._refused_again(model, e, sent, second)
+                raise
             # Reached only when the second request was accepted.
             self._keep_temperature_dropped(model, e, sent)
             if first is None:
                 return
+        else:
+            self._went_through(model)
         yield first
         yield from chunks
 
@@ -326,6 +382,16 @@ class Chat(ChatBase):
                 "No model: set the node's Model, or pass the model with the call (the pipeline's model parameter)"
             )
         return call
+
+    @contextlib.contextmanager
+    def calling(self, call: ChatCall) -> Iterator[ChatCall]:
+        """Serve ``call`` as ``ChatBase`` does, with its own memory of what the endpoint refused."""
+        token = _REFUSED_IN_CALL.set({})
+        try:
+            with super().calling(call) as serving:
+                yield serving
+        finally:
+            _REFUSED_IN_CALL.reset(token)
 
     def call_kwargs(self) -> Dict[str, Any]:
         """

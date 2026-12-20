@@ -30,6 +30,7 @@ import inspect
 import json
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -342,6 +343,10 @@ class _Endpoint(BaseHTTPRequestHandler):
     stop_rejection = None
     # (status, body) for a request that carries `stream_options` and was not refused above, or None.
     usage_rejection = None
+    # (status, body) for a streamed request that was not refused above, or None.
+    stream_rejection = None
+    # (status, body) for any request that was not refused above, or None.
+    other_rejection = None
 
     def log_message(self, *args):
         pass
@@ -363,7 +368,14 @@ class _Endpoint(BaseHTTPRequestHandler):
             status, payload = _Endpoint.stop_rejection
             data, content_type = json.dumps(payload).encode(), 'application/json'
         elif _Endpoint.usage_rejection is not None and 'stream_options' in body:
-            status, payload = _Endpoint.usage_rejection
+            refused = _Endpoint.usage_rejection
+            status, payload = refused(body) if callable(refused) else refused
+            data, content_type = json.dumps(payload).encode(), 'application/json'
+        elif _Endpoint.stream_rejection is not None and body.get('stream'):
+            status, payload = _Endpoint.stream_rejection
+            data, content_type = json.dumps(payload).encode(), 'application/json'
+        elif _Endpoint.other_rejection is not None:
+            status, payload = _Endpoint.other_rejection
             data, content_type = json.dumps(payload).encode(), 'application/json'
         else:
             status, data = 200, _completion(body)
@@ -385,6 +397,8 @@ def endpoint():
     _Endpoint.barrier = None
     _Endpoint.stop_rejection = None
     _Endpoint.usage_rejection = None
+    _Endpoint.stream_rejection = None
+    _Endpoint.other_rejection = None
     httpd = ThreadingHTTPServer(('127.0.0.1', 0), _Endpoint)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
@@ -745,7 +759,7 @@ def test_a_streamed_chat_answers_and_is_still_metered(node, endpoint):
 
 def test_a_proxy_that_also_refuses_streaming_usage_still_answers(node, endpoint):
     """The node's retry and the shared layer's own retry without usage each handle their part."""
-    build, _warnings = node
+    build, warnings = node
     _url, bodies = endpoint
     _Endpoint.rejection = OPENAI
     _Endpoint.usage_rejection = USAGE_REJECTION
@@ -753,9 +767,193 @@ def test_a_proxy_that_also_refuses_streaming_usage_still_answers(node, endpoint)
 
     assert _chat_string(chat, on_chunk=lambda text: None) == 'ok'
 
-    sent = [sorted(k for k in ('stream_options', 'temperature') if k in b) for b in bodies]
-    assert sent == [['stream_options', 'temperature'], ['stream_options'], ['temperature'], []]
+    assert _sent(bodies) == [['stream_options', 'temperature'], ['stream_options'], []]
     assert _dropped(chat) == {'any-model'}
+    assert len(warnings) == 1
+
+
+# --- within one call, a refused temperature is not sent again ---
+
+
+def _sent(bodies) -> list:
+    """What each request carried of the values a retry may leave out."""
+    return [sorted(k for k in ('stop', 'stream_options', 'temperature') if k in b) for b in bodies]
+
+
+TOO_LONG = (
+    400,
+    {
+        'error': {
+            'message': "This model's maximum context length is 8192 tokens. However, your messages resulted in 9000.",
+            'type': 'invalid_request_error',
+            'param': 'messages',
+            'code': 'context_length_exceeded',
+        }
+    },
+)
+
+
+def _ask_and_fail(chat: _Node) -> None:
+    with pytest.raises(Exception):
+        _chat_string(chat, on_chunk=lambda text: None)
+
+
+@pytest.mark.parametrize('rejection', TEMPERATURE_REJECTIONS)
+def test_a_call_that_fails_without_it_too_sends_the_temperature_once(node, endpoint, rejection):
+    """The prompt is too long as well: the shared layer's other tries leave the temperature out."""
+    build, warnings = node
+    _url, bodies = endpoint
+    _Endpoint.rejection = rejection
+    _Endpoint.other_rejection = TOO_LONG
+    chat = build()
+
+    _ask_and_fail(chat)
+
+    assert _sent(bodies) == [['stream_options', 'temperature'], ['stream_options'], [], []]
+    assert [bool(b.get('stream')) for b in bodies] == [True, True, True, False]
+    # Nothing went through without it, so the next call starts with it again
+    assert _dropped(chat) == set() and warnings == []
+    bodies.clear()
+    _ask_and_fail(chat)
+    assert _sent(bodies) == [['stream_options', 'temperature'], ['stream_options'], [], []]
+
+
+@pytest.mark.parametrize('rejection', [OPENAI, LITELLM], ids=['openai', 'litellm'])
+def test_an_endpoint_that_names_the_temperature_whatever_is_sent_gets_it_once(node, endpoint, rejection):
+    build, warnings = node
+    _url, bodies = endpoint
+    _Endpoint.rejection = rejection
+    _Endpoint.reject_always = True
+    chat = build()
+
+    _ask_and_fail(chat)
+
+    assert sum('temperature' in b for b in bodies) == 1 and len(bodies) == 4
+    assert _dropped(chat) == set() and warnings == []
+
+
+def test_a_later_try_that_goes_through_without_it_is_remembered_for_the_run(node, endpoint):
+    """The stream and the temperature are both refused: the plain request answers, and the next call sends none."""
+    build, warnings = node
+    _url, bodies = endpoint
+    _Endpoint.rejection = ANTHROPIC
+    _Endpoint.stream_rejection = TOO_LONG
+    chat = build()
+
+    assert _chat_string(chat, on_chunk=lambda text: None) == 'ok'
+
+    assert sum('temperature' in b for b in bodies) == 1
+    assert _dropped(chat) == {'any-model'}
+    assert len(warnings) == 1 and 'temperature=0' in warnings[0] and 'HTTP 400' in warnings[0]
+    bodies.clear()
+    assert _chat_string(chat, on_chunk=lambda text: None) == 'ok'
+    assert not any('temperature' in b for b in bodies)
+    assert len(warnings) == 1
+
+
+def test_a_streamed_request_that_goes_through_without_it_is_remembered_too(node, endpoint):
+    """The same for a try that streams, and for a stop sequence the endpoint refuses."""
+    build, warnings = node
+    _url, bodies = endpoint
+    _Endpoint.rejection = OPENAI
+    _Endpoint.stop_rejection = STOP_REJECTION
+    chat = build()
+    token = STOP_SEQUENCES_VAR.set(['END'])
+    try:
+        assert _chat_string(chat, on_chunk=lambda text: None) == 'ok'
+    finally:
+        STOP_SEQUENCES_VAR.reset(token)
+
+    assert _sent(bodies) == [['stop', 'stream_options', 'temperature'], ['stop', 'stream_options'], ['stream_options']]
+    assert _dropped(chat) == {'any-model'} and len(warnings) == 1
+
+
+@pytest.mark.parametrize('prompt', ['hi', 'what is the temperature=20 outside?'])
+@pytest.mark.parametrize('numbered', [False, True], ids=['plain', 'numbered'])
+@pytest.mark.parametrize('style', [repr, json.dumps])
+def test_a_copied_request_does_not_cost_the_call_its_temperature(node, endpoint, style, numbered, prompt):
+    """A server that copies the request names the temperature in any refusal: only the usage flag was wrong here."""
+    build, warnings = node
+    _url, bodies = endpoint
+
+    def refused(body):
+        number = f' (request 7f3a{len(bodies)})' if numbered else ''
+        message = f"Unknown parameter: 'stream_options'{number}. Request: {style(body)}"
+        return 400, {'error': {'message': message, 'param': None}}
+
+    _Endpoint.usage_rejection = refused
+    chat = build(temperature=0.2)
+
+    with chat.calling():
+        assert chat.driver.chat_string(prompt, on_chunk=lambda text: None) == 'ok'
+
+    assert _sent(bodies) == [['stream_options', 'temperature'], ['stream_options'], ['temperature']]
+    assert bodies[-1]['temperature'] == 0.2
+    assert _dropped(chat) == set() and warnings == []
+
+
+@pytest.mark.parametrize('filling', ['a', '\\', '"', ' ', '1', 'temperature '], ids=repr)
+def test_a_copied_request_is_read_once_however_long_it_is(filling):
+    """A server may copy a prompt of megabytes: reading it must not take the square of its length."""
+    copy = f"stream_options is refused. Request: {filling * (1_000_000 // len(filling))} {{'temperature': 0.2, 'n': 1}}"
+
+    began = time.monotonic()
+    assert openai_client._only_copied(Exception(copy), Exception(copy.replace("'temperature': 0.2, ", '')))
+
+    assert time.monotonic() - began < 5
+
+
+def test_two_calls_at_once_learn_nothing_from_each_other(node, endpoint):
+    """One client serves every caller of a run: each call sends its own temperature once."""
+    build, warnings = node
+    _url, bodies = endpoint
+    _Endpoint.rejection = OPENAI
+    _Endpoint.other_rejection = TOO_LONG
+    _Endpoint.barrier = threading.Barrier(2)
+    chat = build()
+
+    threads = [threading.Thread(target=_ask_and_fail, args=(chat,)) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+
+    assert sum('temperature' in b for b in bodies) == 2 and len(bodies) == 8
+    assert _dropped(chat) == set() and warnings == []
+
+
+def test_a_call_inside_a_call_keeps_the_outer_ones_memory(node, endpoint):
+    """A call served inside another starts fresh, and the outer one still leaves its temperature out."""
+    build, _warnings = node
+    _url, bodies = endpoint
+    _Endpoint.rejection = OPENAI
+    _Endpoint.other_rejection = TOO_LONG
+    chat = build()
+
+    with chat.calling():
+        with pytest.raises(openai.BadRequestError):
+            chat.driver.bound_llm().invoke('hi')
+        with chat.calling(), pytest.raises(openai.BadRequestError):
+            chat.driver.bound_llm().invoke('hi')
+        with pytest.raises(openai.BadRequestError):
+            chat.driver.bound_llm().invoke('hi')
+
+    assert ['temperature' in b for b in bodies] == [True, False, True, False, False]
+
+
+def test_another_model_in_the_same_call_keeps_its_temperature(node, endpoint):
+    build, _warnings = node
+    _url, bodies = endpoint
+    _Endpoint.rejection = OPENAI
+    _Endpoint.other_rejection = TOO_LONG
+    chat = build()
+
+    with chat.calling():
+        for model in ('any-model', 'other-model'):
+            with pytest.raises(openai.BadRequestError):
+                chat.llm.bind(**{**chat.driver.call_kwargs(), 'model': model}).invoke('hi')
+
+    assert ['temperature' in b for b in bodies] == [True, False, True, False]
 
 
 @pytest.mark.parametrize('streamed', [True, False], ids=['streamed', 'not-streamed'])
@@ -775,7 +973,7 @@ def test_a_model_that_also_refuses_stop_sequences_still_answers(node, endpoint, 
         STOP_SEQUENCES_VAR.reset(active)
 
     sent = [sorted(k for k in ('stop', 'temperature') if k in b) for b in bodies]
-    assert sent == [['stop', 'temperature'], ['stop'], ['temperature'], []]
+    assert sent == [['stop', 'temperature'], ['stop'], []]
     assert _dropped(chat) == {'any-model'}
 
 
