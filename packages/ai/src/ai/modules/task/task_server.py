@@ -119,6 +119,7 @@ from ai.constants import (
     CONST_MAX_UNAUTHED_IPS,
 )
 from ai.common.parameters import validate_parameters
+from ai.common.retired_tokens import is_credential_shaped_token
 from ai.common.utils.outbound import Outbound, OutboundSettingError, normalize_environment, read_settings
 from .pipeline import format_marker_problem, without_notes
 from ai.common.dap import TransportWebSocket, DAPBase
@@ -5993,7 +5994,7 @@ class TaskServer(DAPBase):
         # and the registry key are still derived by the server.
         token_override = args.get('token')
         if token_override is not None:
-            if isinstance(token_override, str) and token_override.startswith(('tk_', 'pk_', 'rr_')):
+            if is_credential_shaped_token(token_override):
                 raise TaskError(
                     TaskError.INVALID_ARGUMENT,
                     'token overrides the pipeline-id segment of the public run address, not a credential: '

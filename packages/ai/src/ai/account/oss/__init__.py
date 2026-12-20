@@ -55,7 +55,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from rocketlib import debug
 
-from ai.common.server_env import server_api_key
+from ai.common.server_env import CLIENT_KEY_ONLY_MESSAGE, server_api_key
 
 from ..base import STORED_ENV_REMOVED, AccountBase, InventoryUnavailableError
 
@@ -123,10 +123,7 @@ def _local_teams() -> List[Dict[str, Any]]:
 
 # A server with the client's key name and not its own: configured for a key,
 # so it neither starts nor accepts a login until the operator names the key.
-_CLIENT_KEY_ONLY = (
-    'This server reads its API key from RR_APIKEY. ROCKETRIDE_APIKEY is the key a client '
-    'sends; set RR_APIKEY to the key this server requires (or unset both for an open local server).'
-)
+_CLIENT_KEY_ONLY = CLIENT_KEY_ONLY_MESSAGE
 
 
 class Account(AccountBase):

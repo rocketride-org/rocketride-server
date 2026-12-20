@@ -265,24 +265,11 @@ def validate_app_id(value: Any, field: str = 'appId') -> str:
     return value
 
 
-#: Retired 3.x task-token prefixes (removed in B1).
-RETIRED_TASK_TOKEN_PREFIXES = ('tk_', 'pk_')
-
-#: Clear migration message for retired 3.x task tokens (never echoes the raw token).
-RETIRED_TASK_TOKEN_MESSAGE = (
-    'Task tokens (tk_/pk_) are retired: authenticate with an rr_ API key and '
-    'target a run by its address (developerId.pipelineId[.source]) or control id (=control/<32 hex>)'
+from ai.common.retired_tokens import (
+    RETIRED_TASK_TOKEN_MESSAGE as RETIRED_TASK_TOKEN_MESSAGE,
+    RETIRED_TASK_TOKEN_PREFIXES as RETIRED_TASK_TOKEN_PREFIXES,
+    is_retired_task_token as is_retired_task_token,
 )
-
-
-def is_retired_task_token(value: Any) -> bool:
-    """Return True when ``value`` looks like a retired 3.x ``tk_``/``pk_`` task token."""
-    return (
-        isinstance(value, str)
-        and value.startswith(RETIRED_TASK_TOKEN_PREFIXES)
-        and '.' not in value
-        and '/' not in value
-    )
 
 
 def parse_address(address: Any) -> Address:

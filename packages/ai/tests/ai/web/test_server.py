@@ -333,3 +333,16 @@ class TestRetiredTaskTokenAuth:
         bad_scope = {**scope, 'headers': [(b'authorization', b'Bearer rr_wrong'), (b'content-type', b'text/plain')]}
         bad_resp = await web.authenticate_request(Request(bad_scope))
         assert bad_resp.status_code == 401 and bad_resp.body.decode('utf-8') == 'Access denied'
+
+    async def test_client_key_only_message_is_not_overwritten_by_retired_token_hint(self, monkeypatch):
+        from unittest.mock import AsyncMock
+
+        from ai.common.server_env import CLIENT_KEY_ONLY_MESSAGE
+
+        monkeypatch.setattr('ai.web.server.uvicorn.Server', _FakeUvicornServer)
+        web = WebServer(config={'host': '127.0.0.1', 'port': 0}, load_env=False)
+        web.account = MagicMock()
+        web.account.authenticate = AsyncMock(return_value=(401, CLIENT_KEY_ONLY_MESSAGE))
+
+        code, msg = await web.authenticate_credential('tk_0123456789abcdef0123456789abcdef')
+        assert (code, msg) == (401, CLIENT_KEY_ONLY_MESSAGE)
