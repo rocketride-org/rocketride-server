@@ -2551,8 +2551,9 @@ class RunLogReader:
 
         Returns:
             Dict with 'events' (list), optional 'nextSeq' (continuation),
-            and optional 'truncatedAtSeq' (the request reached below the
-            retention horizon — the first available seq).
+            optional 'truncatedAtSeq' (the request reached below the
+            retention horizon — the first available seq), and optional
+            'corruptLines' (count of skipped torn/corrupt NDJSON lines).
         """
         control = await self._load_control()
         segments: List[Dict[str, Any]] = self._routable_segments(control)
@@ -2597,7 +2598,17 @@ class RunLogReader:
 
         events: List[Dict[str, Any]] = []
         used_bytes = 0
-        next_seq: Optional[int] = None
+        corrupt_lines = 0
+
+        def _page(next_seq: Optional[int] = None) -> Dict[str, Any]:
+            result: Dict[str, Any] = {'events': events}
+            if next_seq is not None:
+                result['nextSeq'] = next_seq
+            if truncated_at:
+                result['truncatedAtSeq'] = truncated_at
+            if corrupt_lines:
+                result['corruptLines'] = corrupt_lines
+            return result
 
         for seg in wanted:
             # Per-segment decoder: keyframe seeds the delta bases; every line
@@ -2610,8 +2621,18 @@ class RunLogReader:
                 except json.JSONDecodeError as exc:
                     from rocketlib import warning
 
+                    corrupt_lines += 1
                     warning(f'Run-log segment {seg["id"]} of {self._stream} contains a corrupt line: {exc}')
-                    raise ValueError(f'Corrupt JSONL line in run-log segment {seg["id"]} of {self._stream}') from exc
+                    continue
+                if not isinstance(msg, dict):
+                    from rocketlib import warning
+
+                    corrupt_lines += 1
+                    warning(
+                        f'Run-log segment {seg["id"]} of {self._stream} contains a non-object JSON line: '
+                        f'{type(msg).__name__}'
+                    )
+                    continue
 
                 # Keyframe preambles are container metadata, not events.
                 if msg.get('type') == 'keyframe':
@@ -2640,29 +2661,22 @@ class RunLogReader:
                 if from_seq is not None and seq < from_seq:
                     continue
                 if to_seq is not None and seq > to_seq:
-                    return {'events': events, **({'truncatedAtSeq': truncated_at} if truncated_at else {})}
+                    return _page()
                 if from_time is not None and etime < from_time:
                     continue
                 if to_time is not None and etime > to_time:
-                    return {'events': events, **({'truncatedAtSeq': truncated_at} if truncated_at else {})}
+                    return _page()
                 if types and msg.get('event') not in types:
                     continue
 
                 # Page limits: report the continuation point and stop.
                 if len(events) >= max_events or used_bytes + len(line) > max_bytes:
-                    next_seq = seq
-                    result: Dict[str, Any] = {'events': events, 'nextSeq': next_seq}
-                    if truncated_at:
-                        result['truncatedAtSeq'] = truncated_at
-                    return result
+                    return _page(next_seq=seq)
 
                 events.append(msg)
                 used_bytes += len(line)
 
-        result = {'events': events}
-        if truncated_at:
-            result['truncatedAtSeq'] = truncated_at
-        return result
+        return _page()
 
     @staticmethod
     def _seg_last_seq(seg: Dict[str, Any], segments: List[Dict[str, Any]]) -> int:
