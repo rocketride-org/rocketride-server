@@ -22,8 +22,13 @@
 
 import React, { useState, useRef, useEffect, type CSSProperties } from 'react';
 import { Button } from '../../components/button/Button';
+import { showToast } from '../../components/toast/Toast';
+import { ConnectionManager } from '../../connection/connection';
+import { useAuthUser } from '../../hooks/useAuthUser';
 import { AGENT_LABEL, isAgent } from './launch';
 import { formatCategory } from './formatCategory';
+import { ShareMenu } from './ShareMenu';
+import { SHARE_COPY, canShare, shareTeams, type ShareTeam } from './teamShare';
 import { tileActions } from './tileActions';
 import type { DesktopApp, DesktopAdapter, DesktopVersionRow, DesktopVersionOverride } from './types';
 
@@ -134,7 +139,7 @@ const S = {
 		border: '1px solid var(--rr-border)',
 		boxShadow: '0 10px 28px rgba(0,0,0,0.16)',
 	} as CSSProperties,
-	menuRow: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 26 } as CSSProperties,
+	menuRow: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, minHeight: 26 } as CSSProperties,
 	menuLabel: { fontSize: 11, fontWeight: 500, color: 'var(--rr-text-secondary)', whiteSpace: 'nowrap' } as CSSProperties,
 	menuRemove: { marginLeft: 'auto' } as CSSProperties,
 	/** Icons: the tile's root, centred (margins, not flexbox gap). */
@@ -154,6 +159,8 @@ const S = {
 		WebkitBoxOrient: 'vertical',
 		overflow: 'hidden',
 	} as CSSProperties,
+	/** Takes the row's free space so Share sits at the right, beside Remove. */
+	menuShare: { flex: '1 1 auto', display: 'flex', justifyContent: 'flex-end' } as CSSProperties,
 };
 
 // =============================================================================
@@ -371,10 +378,35 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 		? `color-mix(in srgb, var(--rr-brand) ${hover ? 12 : 8}%, ${hover ? hoverSurface : restSurface})`
 		: (hover ? hoverSurface : restSurface);
 
+	// Share with a team: the person's own teams they may publish to, for a
+	// published app the workspace holds. A pick shares at once.
+	const identity = useAuthUser();
+	const shareable = canShare(app, status, identity);
+	const [shareOpen, setShareOpen] = useState(false);
+	const shareRef = useRef<HTMLSpanElement | null>(null);
+	// The stock Button takes no ref or aria-haspopup: the span is the menu's
+	// anchor, and its button says it opens a menu.
+	const setShareAnchor = React.useCallback((el: HTMLSpanElement | null) => {
+		shareRef.current = el;
+		el?.querySelector('button')?.setAttribute('aria-haspopup', 'menu');
+	}, []);
+	/** Shares the app with one team: one publish, then a toast either way. */
+	const shareWith = async (team: ShareTeam) => {
+		setShareOpen(false);
+		const client = ConnectionManager.getInstance().getClient();
+		try {
+			if (!client || typeof app.registryVersion !== 'number') throw new Error('Not connected');
+			await client.publishApp(app.id, app.registryVersion, team.audience);
+			showToast(SHARE_COPY.shared(app.name, team.name));
+		} catch {
+			showToast(SHARE_COPY.failed(app.name, team.name));
+		}
+	};
+
 	// The hover card: open while the tile is pointed at or focused, kept open
 	// by its own popups and by the tour. A tile with nothing to put in it has none.
-	const hasMenu = !!category || !!versionLabel || canRemove;
-	const showMenu = hasMenu && (hover || focusWithin || versionsOpen || confirmOpen || !!menuOpen);
+	const hasMenu = !!category || !!versionLabel || canRemove || shareable;
+	const showMenu = hasMenu && (hover || focusWithin || versionsOpen || confirmOpen || shareOpen || !!menuOpen);
 
 	// Icons: a big icon with the name under it, centred, no description
 	const icons = look === 'icons';
@@ -528,6 +560,21 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 										</button>
 									)}
 								</>
+							)}
+							{shareable && (
+								<span ref={setShareAnchor} style={S.menuShare}>
+									<Button variant="ghost" small ariaExpanded={shareOpen} onClick={() => setShareOpen((v) => !v)}>
+										{SHARE_COPY.button}
+									</Button>
+									<ShareMenu
+										anchorRef={shareRef}
+										open={shareOpen}
+										onClose={() => setShareOpen(false)}
+										appName={app.name}
+										teams={shareTeams(identity)}
+										onShare={(team) => { void shareWith(team); }}
+									/>
+								</span>
 							)}
 							{canRemove && (
 								<span style={S.menuRemove}>

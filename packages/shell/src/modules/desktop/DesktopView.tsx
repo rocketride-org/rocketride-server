@@ -28,6 +28,7 @@ import { useSubscriptions } from '../../hooks/useSubscriptions';
 import { Banner } from '../../components/banner/Banner';
 import { Button } from '../../components/button/Button';
 import { GuidedTour } from '../../components/guided-tour/GuidedTour';
+import { ToastHost } from '../../components/toast/Toast';
 import { useAppTour, useFirstUse, type FirstUseMode } from '../../components/workspace/firstUse';
 import { useOptionalWorkspace } from '../../components/workspace/WorkspaceContext';
 import { DesktopAppCard } from './DesktopAppCard';
@@ -555,6 +556,9 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 					</div>
 				)
 			)}
+
+			{/* The Desktop's one toast host: drawn into the page body, so where it sits here does not matter */}
+			<ToastHost />
 		</>
 	);
 
