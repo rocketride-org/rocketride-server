@@ -261,6 +261,18 @@ class TestTeamGate:
         assert reader_stub['owner'] == f'=team/{TEAM}'
 
     @pytest.mark.asyncio
+    async def test_a_segment_the_store_fails_to_read_is_an_error_not_an_empty_chunk(self, reader_stub):
+        # Only a missing segment is served as an empty final chunk; the client reads a failed one again later
+        conn = _make_conn(_account_info())
+        conn.build_response = lambda request, body=None: body
+        segment_raw = AsyncMock(side_effect=StorageError('the read timed out'))
+        conn._reader_for = lambda args: SimpleNamespace(segment_raw=segment_raw)
+        with pytest.raises(StorageError, match='timed out'):
+            await conn._log_segment({}, _args(segment=0))
+        segment_raw.side_effect = FileNotFoundError('segment 0')
+        assert (await conn._log_segment({}, _args(segment=0)))['final'] is True
+
+    @pytest.mark.asyncio
     async def test_non_member_denied_uniformly(self, reader_stub):
         # A foreign/unknown team resolves to no permissions — the denial is
         # indistinguishable from a real team the caller cannot access.

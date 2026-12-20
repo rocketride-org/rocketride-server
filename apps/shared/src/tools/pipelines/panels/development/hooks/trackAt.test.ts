@@ -79,6 +79,9 @@ test('a begin from before the end of the last chapter is not the begin of the ne
 	assert.deepEqual(trackAt([ended], held, 40), { chapter: { beginTime: 30, beginSeq: 9, endTime: null, outcome: null }, active: true });
 	assert.deepEqual(trackAt([ended], held, 25), { chapter: ended, active: false });
 	assert.deepEqual(trackAt([ended], held, 15), { chapter: ended, active: true });
+	// Kept by trimming, it is not the next run's begin either
+	const [rest, trimmed] = trim(held, 1);
+	assert.deepEqual(trackAt([ended], rest, 40, trimmed.raises), { chapter: { beginTime: 30, beginSeq: 9, endTime: null, outcome: null }, active: true });
 });
 
 test("the level of one request is not taken for the run's", () => {
@@ -190,16 +193,28 @@ test('a request of the next run, sent before the last one ended, does not raise 
 	const fold = [lastBegin, lastEnd, nextBegin, early, ...after];
 	const last = { beginTime: 10, beginSeq: 3, endTime: 15, outcome: 'ok', traceLevel: 'none' };
 	const next = { beginTime: 15.1, beginSeq: 11, endTime: null, outcome: null, traceLevel: 'none' };
-	// With the next run's chapter held, and before it is (the chapters are refreshed slowly)
+	// With the next run's chapter held, and before it is (the chapters are refreshed slowly). Trimmed by three, the next
+	// run's begin is kept by trimming and its request is still held: the begin ends the last run there too
 	for (const chapters of [[last, next], [last]]) {
-		for (const counts of [[], [4], [2, 2], [3, 1]]) {
+		for (const counts of [[], [3], [4], [2, 2], [3, 1]]) {
 			const [held, trimmed] = trim(fold, ...counts);
 			assert.equal(trackAt(chapters, held, 14.95, trimmed.raises)!.chapter.traceLevel, 'none', `${chapters.length} chapters, trims ${counts}`);
-			// The next run is raised by it (unheld, its chapter is made from its begin, when that is still held)
-			if (chapters.length === 2 || counts.length === 0) {
-				assert.equal(trackAt(chapters, held, 20, trimmed.raises)!.chapter.traceLevel, 'full', `${chapters.length} chapters, trims ${counts}`);
-			}
+			// The next run is raised by it. Unheld, its chapter is made from its begin, held or kept by trimming
+			const at = trackAt(chapters, held, 20, trimmed.raises)!;
+			assert.equal(at.chapter.traceLevel, 'full', `${chapters.length} chapters, trims ${counts}`);
+			if (chapters.length === 1) assert.deepEqual(at, { chapter: { ...next, traceLevel: 'full' }, active: true }, `trims ${counts}`);
 		}
+	}
+	// With no chapter held, the request held is the next run's by its logSeq, though its time is before the begin's
+	for (const counts of [[], [3]]) {
+		const [held, trimmed] = trim(fold, ...counts);
+		assert.deepEqual(trackAt([], held, 14.95, trimmed.raises), { chapter: { ...next, traceLevel: 'full' }, active: true }, `trims ${counts}`);
+	}
+	// A kept begin that names no level leaves it out, though a request raised the run
+	const unsaid = event('apaevt_log_lifecycle', { action: 'run-begin', eventTime: 15.1, logSeq: 11 });
+	for (const counts of [[], [3], [4]]) {
+		const [held, trimmed] = trim([lastBegin, lastEnd, unsaid, early, ...after], ...counts);
+		assert.deepEqual(trackAt([last], held, 20, trimmed.raises), { chapter: { beginTime: 15.1, beginSeq: 11, endTime: null, outcome: null }, active: true }, `trims ${counts}`);
 	}
 });
 

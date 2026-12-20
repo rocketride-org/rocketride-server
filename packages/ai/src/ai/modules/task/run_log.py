@@ -2997,7 +2997,8 @@ class RunLogReader:
             raise FileNotFoundError(f'segment {seg_id} is not in the log {self._stream}')
         try:
             raw = await self._store.read(self._segment_path(seg_id))
-        except Exception as e:
+        except StorageNotFoundError as e:
+            # Only a missing file is a missing segment: any other failure of the store is raised as it is
             raise FileNotFoundError(f'segment {seg_id} not found in spool or store') from e
         return raw if isinstance(raw, (bytes, bytearray)) else str(raw).encode('utf-8')
 

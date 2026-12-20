@@ -472,6 +472,29 @@ async def test_a_segment_in_the_spool_is_served_while_the_store_cannot_be_read(d
         await reader_of(store, tmp_path, project).segment_raw(1)
 
 
+async def test_a_failed_read_of_a_listed_segment_is_raised(telling, tmp_path, monkeypatch):
+    """The catalog lists the segment and the spool has none: a failed read of it is raised, only a missing file is missing."""
+    await run(telling, tmp_path, LOWER, says='low')
+    restart(tmp_path)
+    reader = reader_of(telling, tmp_path, LOWER)
+    path = reader._segment_path(0)
+    assert path in telling.files and 'low' in (await reader.segment_raw(0))['data']
+    real = telling.read
+
+    async def read(name):
+        if name == path:
+            raise StorageError('the read timed out')
+        return await real(name)
+
+    monkeypatch.setattr(telling, 'read', read)
+    with pytest.raises(StorageError, match='timed out'):
+        await reader.segment_raw(0)
+    monkeypatch.setattr(telling, 'read', real)
+    del telling.files[path]
+    with pytest.raises(FileNotFoundError):
+        await reader.segment_raw(0)
+
+
 async def test_while_the_store_cannot_be_read_a_spool_file_is_served_only_to_its_own_log(ignoring, tmp_path):
     """Where the spool folder ignores case, the other spelling's plain name is that file's too: it is not served there."""
     ignoring.full = True

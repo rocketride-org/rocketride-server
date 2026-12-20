@@ -429,13 +429,15 @@ function raisedLevel(chapter: TaskChapter, fold: TaskEventMessage[], position: n
 	};
 	// The next run's begin marker ends the run
 	const ended = (message: TaskEventMessage) => message.body.logSeq > chapter.beginSeq && isChapterBegin(message);
+	const done = () => (level === chapter.traceLevel ? chapter : { ...chapter, traceLevel: level });
 	for (const message of raises) {
-		if (ended(message)) break;
+		// Kept by trimming, the marker ends the run before every event held: those are all numbered after it
+		if (ended(message)) return done();
 		if (message.body.logSeq >= chapter.beginSeq && message.body.eventTime <= cap) raise(message);
 	}
 	const end = upperBound(fold, cap);
 	for (let i = lowerSeq(fold, chapter.beginSeq); i < end && !ended(fold[i]); i++) raise(fold[i]);
-	return level === chapter.traceLevel ? chapter : { ...chapter, traceLevel: level };
+	return done();
 }
 
 /**
@@ -447,6 +449,9 @@ function raisedLevel(chapter: TaskChapter, fold: TaskEventMessage[], position: n
  * after the last chapter only when no marker exists in the window (marker
  * evicted or pre-marker stream).
  *
+ * When trimming took the marker out of the events held, the one it kept is
+ * the begin (`kept`): every event held is numbered after it.
+ *
  * Only a run-begin marker names the run's trace level. On any other event
  * `traceLevel` is the level of that one request, so without a marker the key
  * stays ABSENT: a request that asked for none must not say that tracing is off.
@@ -455,10 +460,11 @@ function raisedLevel(chapter: TaskChapter, fold: TaskEventMessage[], position: n
  * @param firstIdx - Index of the first one after the last chapter.
  * @param position - The cursor's time.
  * @param floorIdx - Index of the first one after the last chapter's begin (at most firstIdx).
+ * @param kept - The newest begin marker trimming kept after the last chapter's begin (`keptBegin`).
  * @returns The chapter, with no end.
  */
-function openChapter(fold: TaskEventMessage[], firstIdx: number, position: number, floorIdx = firstIdx): TaskChapter {
-	let first = fold[firstIdx];
+function openChapter(fold: TaskEventMessage[], firstIdx: number, position: number, floorIdx = firstIdx, kept: TaskEventMessage | null = null): TaskChapter {
+	let first = kept ?? fold[firstIdx];
 	for (let i = upperBound(fold, position) - 1; i >= Math.min(floorIdx, firstIdx); i--) {
 		// Before firstIdx the last chapter's own events lie too: only a marker there is the next run's begin
 		if (i >= firstIdx ? isRunBegin(fold[i]) : isChapterBegin(fold[i])) {
@@ -470,6 +476,17 @@ function openChapter(fold: TaskEventMessage[], firstIdx: number, position: numbe
 	const chapter: TaskChapter = { beginTime: eventTime, beginSeq: logSeq, endTime: null, outcome: null };
 	if (isRunBegin(first) && typeof traceLevel === 'string') chapter.traceLevel = traceLevel;
 	return chapter;
+}
+
+/**
+ * The newest run-begin marker that trimming kept, numbered after `floorSeq`;
+ * null when there is none. Like a marker held, it counts by its logSeq, not its time.
+ */
+function keptBegin(raises: TaskEventMessage[], floorSeq: number): TaskEventMessage | null {
+	for (let i = raises.length - 1; i >= 0 && raises[i].body.logSeq > floorSeq; i--) {
+		if (isChapterBegin(raises[i])) return raises[i];
+	}
+	return null;
 }
 
 /**
@@ -499,7 +516,9 @@ export function trackAt(chapters: TaskChapter[], fold: TaskEventMessage[], posit
 	const firstIdx = lastEnded === null ? (fold.length > 0 ? 0 : -1) : lowerBound(fold, afterTime + 0.001);
 	if (firstIdx >= 0 && firstIdx < fold.length && fold[firstIdx].body.eventTime <= position) {
 		const floorIdx = lastEnded === null ? 0 : lowerSeq(fold, lastEnded.beginSeq + 1);
-		return { chapter: raisedLevel(openChapter(fold, firstIdx, position, floorIdx), fold, position, raises), active: true };
+		// The run's begin can be trimmed from the events held and kept in raises
+		const kept = keptBegin(raises, lastEnded?.beginSeq ?? Number.NEGATIVE_INFINITY);
+		return { chapter: raisedLevel(openChapter(fold, firstIdx, position, floorIdx, kept), fold, position, raises), active: true };
 	}
 
 	if (lastEnded !== null) return { chapter: lastEnded, active: false };
