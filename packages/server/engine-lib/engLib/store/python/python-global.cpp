@@ -60,7 +60,20 @@ static ErrorOr<py::object> loadOptionalSubmodule(const Text &path,
         // find_spec imports the parent package only, so an absent file costs
         // nothing more than the (empty) package __init__
         auto pyUtil = py::module_::import("importlib.util");
-        if (pyUtil.attr("find_spec")(moduleName).is_none()) return {};
+        if (pyUtil.attr("find_spec")(moduleName).is_none()) {
+            auto sysModules = py::module_::import("sys").attr("modules");
+            const auto pyPath = py::str(std::string(path));
+            if (sysModules.contains(pyPath)) {
+                py::object parent = sysModules[pyPath];
+                if (!parent.is_none() && py::hasattr(parent, name))
+                    return APERR(Ec::InvalidModule, name,
+                                 "must be defined in its own submodule",
+                                 moduleName,
+                                 _ts("(", name, ".py), not in ", path,
+                                     "/__init__.py"));
+            }
+            return {};
+        }
 
         pyModule = py::module_::import(moduleName);
         return {};

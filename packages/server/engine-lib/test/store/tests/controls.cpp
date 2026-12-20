@@ -1797,3 +1797,153 @@ TEST_CASE("store::controls") {
     // The global outlives the endpoint in a section that did not disconnect
     global.reset();
 }
+
+TEST_CASE("store::pythonGlobal::initOnlySubmodules") {
+    constexpr const char *kInitNodeType = "init_only_node";
+    constexpr const char *kInitNodePkg = "initonly_test";
+
+    {
+        engine::python::LockPython lock;
+        py::exec(R"PY(
+import importlib.machinery, sys, types
+from rocketlib import IGlobalBase, IValidatorBase
+
+class IGlobal(IGlobalBase):
+    pass
+
+class IValidator(IValidatorBase):
+    pass
+
+pkg = types.ModuleType('initonly_test')
+pkg.__spec__ = importlib.machinery.ModuleSpec('initonly_test', None)
+pkg.__path__ = []
+pkg.IGlobal = IGlobal
+pkg.IValidator = IValidator
+sys.modules['initonly_test'] = pkg
+)PY");
+    }
+    util::Guard cleanPython{[] {}, [&] {
+        engine::python::LockPython lock;
+        auto mods = py::module_::import("sys").attr("modules");
+        for (const char *name : {"initonly_test", "initonly_test.IGlobal",
+                                 "initonly_test.IValidator"}) {
+            if (mods.contains(name)) mods.attr("pop")(name);
+        }
+    }};
+
+    json::Value def = R"({
+        "title": "init_only_node",
+        "protocol": "init_only_node://",
+        "path": "initonly_test",
+        "prefix": "init_only_node",
+        "register": "filter",
+        "node": "python",
+        "classType": ["text"],
+        "capabilities": [],
+        "lanes": {"text": ["text"]},
+        "propertyDefinitions": {},
+        "properties": [],
+        "icon": "data:image/svg+xml;base64,PHN2Zy8+"
+    })"_json;
+    json::Value defs = json::arrayValue;
+    defs.append(def);
+    auto scope = IServices::withCustomServices(defs);
+    REQUIRE_NO_ERROR(scope);
+
+    auto factoryGlobal =
+        Factory::makeFactory<engine::store::filter::python::IFilterGlobal,
+                             IPythonGlobalBase>(kInitNodeType);
+    REQUIRE_NO_ERROR(Factory::registerFactory(factoryGlobal));
+    util::Guard deregister{[] {}, [&] {
+        Factory::deregisterFactory(factoryGlobal);
+    }};
+
+    auto makeEndpoint = [](OPEN_MODE mode) -> ErrorOr<ServiceEndpoint> {
+        json::Value jobConfig = R"({
+            "type": "pipeline",
+            "nodeId": "d24eca5f-apag-4029-aa90-75fd61fd856e",
+            "config": {"keystore": "kvsfile://data/keystore.json", "service": {}}
+        })"_json;
+        jobConfig["taskId"] = _ts(Uuid::create());
+        json::Value nullConfig = R"({
+            "key": "rocketride.null://Null",
+            "name": "Null endpoint",
+            "type": "rocketride.null",
+            "mode": "target",
+            "parameters": {}
+        })"_json;
+        return IServiceEndpoint::getTargetEndpoint(
+            {.jobConfig = jobConfig,
+             .taskConfig = jobConfig["config"],
+             .serviceConfig = nullConfig,
+             .openMode = mode,
+             .stackOnly = true});
+    };
+
+    json::Value cfg = json::objectValue;
+    const IPipeType pipeType{kInitNodeType, 0, kInitNodeType, kInitNodeType,
+                             cfg};
+
+    SECTION("IGlobal defined only on package fails in PIPELINE mode") {
+        auto endpoint = makeEndpoint(OPEN_MODE::PIPELINE);
+        REQUIRE_NO_ERROR(endpoint);
+        util::Guard endEp{[] {}, [&] { (*endpoint)->endEndpoint(); }};
+
+        auto global =
+            Factory::make<IServiceFilterGlobal>(_location, pipeType, *endpoint);
+        REQUIRE_NO_ERROR(global);
+        auto ccode = (*global)->beginFilterGlobal();
+        REQUIRE(ccode == Ec::InvalidModule);
+        const Text msg = ccode.message();
+        REQUIRE(msg.contains("IGlobal"));
+        REQUIRE(msg.contains("initonly_test.IGlobal"));
+        REQUIRE(msg.contains("__init__.py"));
+    }
+
+    SECTION("IValidator defined only on package fails in CONFIG mode") {
+        auto endpoint = makeEndpoint(OPEN_MODE::CONFIG);
+        REQUIRE_NO_ERROR(endpoint);
+        util::Guard endEp{[] {}, [&] { (*endpoint)->endEndpoint(); }};
+
+        auto global =
+            Factory::make<IServiceFilterGlobal>(_location, pipeType, *endpoint);
+        REQUIRE_NO_ERROR(global);
+        auto ccode = (*global)->validateConfig();
+        REQUIRE(ccode == Ec::InvalidModule);
+        const Text msg = ccode.message();
+        REQUIRE(msg.contains("IValidator"));
+        REQUIRE(msg.contains("initonly_test.IValidator"));
+        REQUIRE(msg.contains("__init__.py"));
+    }
+
+    SECTION("package without IGlobal or IValidator falls back cleanly") {
+        {
+            engine::python::LockPython lock;
+            auto pkg = py::module_::import(kInitNodePkg);
+            py::delattr(pkg, "IGlobal");
+            py::delattr(pkg, "IValidator");
+        }
+
+        {
+            auto endpoint = makeEndpoint(OPEN_MODE::PIPELINE);
+            REQUIRE_NO_ERROR(endpoint);
+            util::Guard endEp{[] {}, [&] { (*endpoint)->endEndpoint(); }};
+
+            auto global = Factory::make<IServiceFilterGlobal>(
+                _location, pipeType, *endpoint);
+            REQUIRE_NO_ERROR(global);
+            REQUIRE_NO_ERROR((*global)->beginFilterGlobal());
+            REQUIRE_NO_ERROR((*global)->endFilterGlobal());
+        }
+        {
+            auto endpoint = makeEndpoint(OPEN_MODE::CONFIG);
+            REQUIRE_NO_ERROR(endpoint);
+            util::Guard endEp{[] {}, [&] { (*endpoint)->endEndpoint(); }};
+
+            auto global = Factory::make<IServiceFilterGlobal>(
+                _location, pipeType, *endpoint);
+            REQUIRE_NO_ERROR(global);
+            REQUIRE_NO_ERROR((*global)->validateConfig());
+        }
+    }
+}
