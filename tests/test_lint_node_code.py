@@ -2760,6 +2760,271 @@ def test_chained_iglobal_attr_and_aliased_memoised_function_are_refused(tmp_path
     assert findings(helper_self) == ['IInstance.py:8 [module-cache]']
 
 
+def test_qualified_staticmethod_does_not_taint_iglobal_receiver(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': (
+                'import builtins\n'
+                'import builtins as b\n'
+                'class IGlobal(IGlobalBase):\n'
+                '    def beginGlobal(self):\n'
+                "        self.label = 'fixed'\n"
+                "        self.tag = 'fixed'\n"
+                '    @builtins.staticmethod\n'
+                '    def populate(worker):\n'
+                '        worker.label = worker.config.tag\n'
+                '    @b.staticmethod\n'
+                '    def populate_alias(worker):\n'
+                '        worker.tag = worker.config.tag\n'
+            ),
+            'IInstance.py': (
+                'import functools\n'
+                '@functools.cache\n'
+                'def build(v):\n'
+                '    return v\n'
+                'def ok(self):\n'
+                '    return build(self.IGlobal.label), build(self.IGlobal.tag)\n'
+            ),
+        },
+    )
+    assert rules(node) == []
+
+
+def test_deep_receiver_walk_is_iterative_and_prepass_errors_stay_contained(tmp_path, monkeypatch):
+    deep_src = 'class IGlobal(IGlobalBase):\n    def beginGlobal(self):\n        f = ' + ('lambda: ' * 1100) + '0\n'
+    assert LINT.iglobal_tainted_attrs([LINT.ast.parse(deep_src)]) == (set(), set())
+
+    deep_dir = tmp_path / 'deep'
+    deep_dir.mkdir()
+    deep_node = write_node(
+        deep_dir,
+        {
+            'IGlobal.py': deep_src,
+            'IInstance.py': '_CACHE = {}\ndef f(k, v):\n    _CACHE[k] = v\n',
+        },
+    )
+    deep_rules = rules(deep_node)
+    assert 'module-cache' in deep_rules
+
+    isolated_dir = tmp_path / 'isolated'
+    isolated_dir.mkdir()
+    isolated_node = write_node(
+        isolated_dir,
+        {
+            'IGlobal.py': 'class IGlobal(IGlobalBase):\n    def beginGlobal(self):\n        pass\n',
+            'IInstance.py': '_CACHE = {}\ndef f(k, v):\n    _CACHE[k] = v\n',
+        },
+    )
+    real_collect = LINT._collect_iglobal_methods
+
+    def fail_first(tree):
+        for n in tree.body:
+            if isinstance(n, LINT.ast.ClassDef) and n.name == 'IGlobal':
+                raise RuntimeError('boom')
+        return real_collect(tree)
+
+    monkeypatch.setattr(LINT, '_collect_iglobal_methods', fail_first)
+    got = rules(isolated_node)
+    assert 'unreadable' in got
+    assert 'module-cache' in got
+
+
+def test_nested_locals_stay_out_of_enclosing_iglobal_taint_seed(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': (
+                'class IGlobal(IGlobalBase):\n'
+                '    def beginGlobal(self):\n'
+                "        label = 'fixed'\n"
+                '        self.label = label\n'
+                "        other = 'fixed'\n"
+                '        self.other = other\n'
+                '        raw = self.config.url\n'
+                '        def helper(self):\n'
+                '            label = self.config.tag\n'
+                '            return label\n'
+                '        def inner():\n'
+                '            other = self.config.tag\n'
+                '            self.captured = raw\n'
+                '            return other\n'
+                '        inner()\n'
+                '    def endGlobal(self):\n'
+                '        self.label = self.other = self.captured = None\n'
+            ),
+            'IInstance.py': (
+                'import functools\n'
+                '@functools.cache\n'
+                'def build(v):\n'
+                '    return v\n'
+                'def ok(self):\n'
+                '    return build(self.IGlobal.label), build(self.IGlobal.other)\n'
+                'def bad(self):\n'
+                '    return build(self.IGlobal.captured)\n'
+            ),
+        },
+    )
+    assert findings(node) == ['IInstance.py:8 [module-cache]']
+
+
+@pytest.mark.parametrize(
+    'source',
+    [
+        'def f(self):\n    import sys as s\n    s.modules[__name__].tag = self.config.tag\n',
+        "def f(self):\n    import sys as s\n    setattr(s.modules[__name__], 'tag', self.config.tag)\n",
+        "def f(self):\n    import sys as s\n    vars(s.modules[__name__])['tag'] = self.config.tag\n",
+        "def f(self):\n    import sys as s\n    s.modules[__name__].__dict__['tag'] = self.config.tag\n",
+        'def f(self):\n    from sys import modules as m\n    m[__name__].tag = self.config.tag\n',
+    ],
+)
+def test_function_local_sys_import_is_recognized(tmp_path, source):
+    node = write_node(tmp_path, {'IInstance.py': source})
+    assert rules(node) == ['module-cache']
+
+
+def test_global_declaration_resolves_memoized_module_helper(tmp_path):
+    with_global_dir = tmp_path / 'with_global'
+    with_global_dir.mkdir()
+    with_global = write_node(
+        with_global_dir,
+        {
+            'IInstance.py': (
+                'import functools\n'
+                '@functools.cache\n'
+                'def build(v):\n'
+                '    return v\n'
+                'def outer(self, build):\n'
+                '    def inner():\n'
+                '        global build\n'
+                '        return build(self.config.tag)\n'
+                '    return inner()\n'
+            )
+        },
+    )
+    assert rules(with_global) == ['module-cache']
+
+    without_global_dir = tmp_path / 'without_global'
+    without_global_dir.mkdir()
+    without_global = write_node(
+        without_global_dir,
+        {
+            'IInstance.py': (
+                'import functools\n'
+                '@functools.cache\n'
+                'def build(v):\n'
+                '    return v\n'
+                'def outer(self, build):\n'
+                '    def inner():\n'
+                '        return build(self.config.tag)\n'
+                '    return inner()\n'
+            )
+        },
+    )
+    assert rules(without_global) == []
+
+
+def test_class_body_memo_alias_and_iglobal_attr_memo_call_are_detected(tmp_path):
+    class_alias_dir = tmp_path / 'class_alias'
+    class_alias_dir.mkdir()
+    class_alias = write_node(
+        class_alias_dir,
+        {
+            'IInstance.py': (
+                'import functools\n'
+                'class Helper:\n'
+                '    @functools.cache\n'
+                '    def build(self, key):\n'
+                '        return key\n'
+                '    get = build\n'
+                '    def run(self):\n'
+                '        return self.get(self.config.tag)\n'
+            )
+        },
+    )
+    assert rules(class_alias) == ['module-cache']
+
+    iglobal_call_dir = tmp_path / 'iglobal_call'
+    iglobal_call_dir.mkdir()
+    iglobal_call = write_node(
+        iglobal_call_dir,
+        {
+            'IInstance.py': (
+                'import functools\n'
+                'class IGlobal(IGlobalBase):\n'
+                '    @functools.cache\n'
+                '    def build(self, key):\n'
+                '        return key\n'
+                'class IInstance:\n'
+                '    def ok(self, other):\n'
+                '        return other.build(self.config.tag)\n'
+                '    def bad(self):\n'
+                '        return self.IGlobal.build(self.config.tag)\n'
+            )
+        },
+    )
+    assert findings(iglobal_call) == ['IInstance.py:10 [module-cache]']
+
+
+def test_non_self_receiver_is_tracked_for_cached_arguments(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': (
+                'import functools\n'
+                '@functools.cache\n'
+                'def build(v):\n'
+                '    return v\n'
+                'class IGlobal(IGlobalBase):\n'
+                '    def beginGlobal(this):\n'
+                '        this.url = this.config.url\n'
+                '        this.secret = this.get_credential()\n'
+                '    def use_direct(this):\n'
+                '        return build(this.url)\n'
+                '    def use_alias(this):\n'
+                '        tok = this.secret\n'
+                '        def inner():\n'
+                '            return build(tok)\n'
+                '        return inner()\n'
+                '    def shadowed_inner(this):\n'
+                '        def inner(this):\n'
+                '            return build(this.url)\n'
+                '        return inner\n'
+                '    def endGlobal(this):\n'
+                '        this.url = this.secret = None\n'
+            )
+        },
+    )
+    assert findings(node) == ['IGlobal.py:10 [module-cache]', 'IGlobal.py:14 [module-cache]']
+
+
+def test_class_alias_overwrite_and_shared_list_augassign(tmp_path):
+    rebound_dir = tmp_path / 'rebound'
+    rebound_dir.mkdir()
+    rebound = write_node(
+        rebound_dir,
+        {
+            'IInstance.py': (
+                '_SHARED = {}\n'
+                'class C:\n'
+                '    tally = _SHARED\n'
+                '    tally = {}\n'
+                '    def f(self, k, v):\n'
+                '        self.tally[k] = v\n'
+            )
+        },
+    )
+    assert rules(rebound) == []
+
+    list_dir = tmp_path / 'list_aug'
+    list_dir.mkdir()
+    list_aug = write_node(
+        list_dir,
+        {'IInstance.py': ("_STORE = {'items': []}\ndef f():\n    items = _STORE['items']\n    items += [1]\n")},
+    )
+    assert rules(list_aug) == ['module-cache']
+
+
 def test_a_parameter_or_local_named_like_a_module_container_is_not_the_module(tmp_path):
     node = write_node(
         tmp_path,
