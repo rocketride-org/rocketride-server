@@ -228,3 +228,109 @@ TEST_CASE("python::pyjson nested lists convert without quadratic deep-copy") {
     // Buggy O(D*L) deep-copy was >60x slower than nested dicts; fixed is ~1x
     REQUIRE(listUs < std::max<int64_t>(dictUs * 10, 50000));
 }
+
+TEST_CASE("python::pyjson and IJson handle integers across int64, uint64, and double") {
+    engine::python::LockPython lock;
+    py::module_::import("engLib");
+
+    const auto evalPy = [](const char *expr) { return py::eval(expr); };
+
+    SECTION("pyjson::dictToJson and jsonToDict cover boundaries and double fallback") {
+        // Signed int64 range stays intValue
+        for (const char *expr : {"-1", "-(2**63)", "2**63 - 1"}) {
+            py::object src = evalPy(expr);
+            json::Value j = engine::python::pyjson::dictToJson(src);
+            REQUIRE(j.type() == json::intValue);
+            py::object back = engine::python::pyjson::jsonToDict(j);
+            REQUIRE(py::isinstance<py::int_>(back));
+            REQUIRE(back.equal(src));
+        }
+
+        // Unsigned top half [2^63, 2^64 - 1] stays uintValue
+        for (const char *expr : {"2**63", "10**19", "2**64 - 1"}) {
+            py::object src = evalPy(expr);
+            json::Value j = engine::python::pyjson::dictToJson(src);
+            REQUIRE(j.type() == json::uintValue);
+            py::object back = engine::python::pyjson::jsonToDict(j);
+            REQUIRE(py::isinstance<py::int_>(back));
+            REQUIRE(back.equal(src));
+        }
+
+        // Outside 64-bit integer range falls back to realValue (double)
+        for (const char *expr : {"10**20", "-10**20", "-(2**63) - 1", "2**64"}) {
+            py::object src = evalPy(expr);
+            json::Value j = engine::python::pyjson::dictToJson(src);
+            REQUIRE(j.type() == json::realValue);
+            REQUIRE(j.asDouble() == py::float_(src).cast<double>());
+        }
+
+        // Beyond IEEE-754 double raises Python OverflowError (not raw cast error)
+        py::object huge = evalPy("10**400");
+        bool raisedOverflow = false;
+        try {
+            (void)engine::python::pyjson::dictToJson(huge);
+        } catch (py::error_already_set &e) {
+            raisedOverflow = e.matches(PyExc_OverflowError);
+        }
+        REQUIRE(raisedOverflow);
+    }
+
+    SECTION("pyjson::updateJsonValues accepts uint64 and double-fallback ints") {
+        json::Value doc(json::objectValue);
+        doc["u"] = 0;
+        doc["big"] = 0;
+        py::dict patch;
+        patch["u"] = evalPy("10**19");
+        patch["big"] = evalPy("10**20");
+        engine::python::pyjson::updateJsonValues(doc, patch);
+        REQUIRE(doc["u"].type() == json::uintValue);
+        REQUIRE(doc["u"].asUInt64() == 10000000000000000000ULL);
+        REQUIRE(doc["big"].type() == json::realValue);
+        REQUIRE(doc["big"].asDouble() == 1e20);
+    }
+
+    SECTION("IJson matches pyjson across int64, uint64, double fallback, and overflow") {
+        const auto build = [](const py::object &from) {
+            return py::type::of<engine::python::IJson>()(from);
+        };
+        const auto stored = [](py::object &wrapped) -> json::Value & {
+            return *wrapped.cast<engine::python::IJson &>().getJsonValue();
+        };
+
+        py::dict d;
+        d["neg1"] = evalPy("-1");
+        d["i64_min"] = evalPy("-(2**63)");
+        d["i64_max"] = evalPy("2**63 - 1");
+        d["u64_min"] = evalPy("2**63");
+        d["u64_1e19"] = evalPy("10**19");
+        d["u64_max"] = evalPy("2**64 - 1");
+        d["big_pos"] = evalPy("10**20");
+        d["big_neg"] = evalPy("-10**20");
+        d["below_i64"] = evalPy("-(2**63) - 1");
+
+        py::object wrapped = build(d);
+        json::Value &val = stored(wrapped);
+        REQUIRE(val["neg1"].type() == json::intValue);
+        REQUIRE(val["neg1"].asInt64() == -1);
+        REQUIRE(val["i64_min"].type() == json::intValue);
+        REQUIRE(val["i64_max"].type() == json::intValue);
+        REQUIRE(val["u64_min"].type() == json::uintValue);
+        REQUIRE(val["u64_1e19"].type() == json::uintValue);
+        REQUIRE(val["u64_max"].type() == json::uintValue);
+        REQUIRE(val["big_pos"].type() == json::realValue);
+        REQUIRE(val["big_pos"].asDouble() == 1e20);
+        REQUIRE(val["big_neg"].type() == json::realValue);
+        REQUIRE(val["big_neg"].asDouble() == -1e20);
+        REQUIRE(val["below_i64"].type() == json::realValue);
+
+        py::dict hugeDict;
+        hugeDict["huge"] = evalPy("10**400");
+        bool raisedOverflow = false;
+        try {
+            (void)build(hugeDict);
+        } catch (py::error_already_set &e) {
+            raisedOverflow = e.matches(PyExc_OverflowError);
+        }
+        REQUIRE(raisedOverflow);
+    }
+}
