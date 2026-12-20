@@ -126,16 +126,15 @@ a terminal and `--yes` in scripts.
 A run still on the version takes no new request once the delete returns, by a
 name that gives the version (`:1`) or by run id: it is refused with
 `TASK_NOT_REGISTERED`. Another process of the same server refuses it once the
-delete has reached it, normally a moment later.
-Requests already open finish.
+delete has reached it, normally a moment later. Requests already open finish. A
+run of an app's own pipe is not covered: it goes on until it ends.
 
 To use the version published in one place now, call the pipe by that place and its
 name, without a version (`@me/acme.docBrain`), and go on with the run id the call
 returns. That can be the id you had: a run such a call started earlier on the
 same source is moved to the published version. A run is never moved when its
 source, or the one that replaces it, drives itself (a listener, a scan): a call
-by name that finds such a run on the old version is refused with
-`TASK_ENGINE_UNAVAILABLE` until you stop that run.
+by name that finds such a run on the old version is refused until that run ends.
 
 ## Permissions
 
