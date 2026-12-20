@@ -83,10 +83,11 @@ public final class TikaApi {
 	public static final String MIME_TYPE_VIDEO = "video/";
 	public static final String MIME_TYPE_EMAIL = "message/rfc822";
 
-	// The native input stream can only rewind within an 8 MB buffer
-	// (NativeInputStream). Larger inputs are spooled to a temp file so type
-	// detection and parsing can seek freely (e.g. archives read to their end).
-	private static final long NATIVE_STREAM_REWIND_LIMIT = 8L * 1024 * 1024;
+	// The native input stream can only rewind within its in-memory buffer
+	// (NativeInputStream.BUFFER_SIZE). Larger inputs are spooled to a temp file
+	// so type detection and parsing can seek freely (e.g. archives read to
+	// their end). Kept in lockstep with NativeInputStream.BUFFER_SIZE.
+	static final long NATIVE_STREAM_REWIND_LIMIT = NativeInputStream.BUFFER_SIZE;
 
 
 	/**

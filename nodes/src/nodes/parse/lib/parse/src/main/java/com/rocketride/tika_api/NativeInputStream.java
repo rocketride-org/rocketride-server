@@ -2,23 +2,23 @@ package com.rocketride.tika_api;
 
 import com.rocketride.*;
 import java.io.IOException;
+import java.lang.ref.SoftReference;
 import java.util.Objects;
 import org.apache.log4j.Logger;
 
 public class NativeInputStream extends java.io.InputStream {
     private static Logger logger = Logger.getLogger(NativeInputStream.class);
 
-    // The buffer's capacity: 8 MB, which is also how far the stream can rewind
-    // (TikaApi.NATIVE_STREAM_REWIND_LIMIT)
-    private static final int BUFFER_SIZE = 1024 * 1024 * 8;
+    // The buffer's capacity: 256 KiB (below G1GC humongous threshold), which is
+    // also how far the stream can rewind (TikaApi.NATIVE_STREAM_REWIND_LIMIT).
+    static final int BUFFER_SIZE = 256 * 1024;
 
-    // A closed stream's buffer, kept for the next stream this thread opens. A
-    // document is parsed on one thread and a thread parses one document at a
-    // time, so a stream took a new 8 MB array for every document, 48 KB ones
-    // included. The buffer is TAKEN from here by the stream that uses it and
-    // put back by its close(), so two streams open at once on one thread never
-    // share one: the second finds nothing here and allocates its own
-    private static final ThreadLocal<byte[]> SPARE = new ThreadLocal<byte[]>();
+    // A closed stream's buffer, kept softly for the next stream this thread
+    // opens so reuse avoids per-doc allocations while idle threads remain
+    // reclaimable under GC (R14-C07-09-b1). The buffer is TAKEN from here by
+    // the stream that uses it and put back by close(), so two streams open at
+    // once on one thread never share one.
+    private static final ThreadLocal<SoftReference<byte[]>> SPARE = new ThreadLocal<>();
     private static final byte[] NO_BUFFER = new byte[0];
 
     private long nativeHandle;
@@ -35,14 +35,12 @@ public class NativeInputStream extends java.io.InputStream {
 
     public NativeInputStream(long nativeHandle) {
         this.nativeHandle = nativeHandle;
-        // This thread's spare buffer, or a new one with a capacity of 8 MB
-        byte[] spare = SPARE.get();
-        if (spare != null) {
+        // This thread's spare buffer, or a new 256 KiB buffer
+        SoftReference<byte[]> ref = SPARE.get();
+        byte[] spare = (ref != null) ? ref.get() : null;
+        if (ref != null)
             SPARE.remove();
-            this.buffer = spare;
-        } else {
-            this.buffer = new byte[BUFFER_SIZE];
-        }
+        this.buffer = (spare != null && spare.length == BUFFER_SIZE) ? spare : new byte[BUFFER_SIZE];
         this.bufferLength = 0;
         this.bufferOffset = 0;
         this.fileOffset = 0;
@@ -200,6 +198,6 @@ public class NativeInputStream extends java.io.InputStream {
         bufferLength = 0;
         bufferOffset = 0;
         if (mine.length == BUFFER_SIZE)
-            SPARE.set(mine);
+            SPARE.set(new SoftReference<>(mine));
     }
 }
