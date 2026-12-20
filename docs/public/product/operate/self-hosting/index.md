@@ -229,10 +229,10 @@ in the `ExecStart` line of the systemd unit:
 
 The nodes that ship with RocketRide stay available beside yours. The engine
 reads the folder when it starts: restart it after you add a node or change its
-`services.json`. If the folder does not exist, the engine starts without your
-nodes and says so in its log only. Tasks that run in containers or pods
-(`--runtime=docker` or `--runtime=k8s`) cannot use these nodes: publish them
-instead.
+`services.json`. If the folder does not exist, the engine still starts and says
+so in its log only, but it then refuses every pipeline with `No such file or
+directory`. Tasks that run in containers or pods (`--runtime=docker` or
+`--runtime=k8s`) cannot use these nodes: publish them instead.
 
 **Publish the node to the engine.** This works for a Python node, with any
 runtime:
