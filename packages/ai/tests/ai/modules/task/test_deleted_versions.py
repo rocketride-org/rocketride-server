@@ -31,7 +31,7 @@ import pytest
 
 from ai.account.server_bus import TOPIC_VERSION_DELETED, MemoryServerBus, install_server_bus
 from ai.account.store import StorageError
-from ai.modules.task import deploy_events
+from ai.modules.task import deploy_events, task_server
 from ai.modules.task.task_control import DeploymentRef, unattended_attribution
 from ai.modules.task.task_server_facade import start_server_task_as_team
 from ai.modules.task.types import TaskError
@@ -243,16 +243,19 @@ async def test_a_stopped_engine_is_not_started_again_for_a_deleted_version(rungs
 LISTENER = 'acme.docBrain.prompt_1'
 
 
-async def _fire(world, *, read=1, meanwhile=None):
+async def _fire(world, *, read=1, meanwhile=None, audience=ME):
     """A run of the place's listener as ``deploy.run`` starts it, of the version ``read`` before ``meanwhile``."""
+    epoch = task_server.time.monotonic()  # the fixture's clock: the server's own
     pipeline = {**world.deployments.artifacts[('org-1', NAME, read)], 'source': 'prompt_1'}
     if meanwhile is not None:
         await meanwhile()
     key = await start_server_task_as_team(
         world.ts,
         pipeline,
-        attribution=unattended_attribution(ME, org_id='org-1', billing_stamp='team-1'),
-        deployment=DeploymentRef('org-1', ME, NAME, fired_version=read),
+        attribution=unattended_attribution(audience, org_id='org-1', billing_stamp='team-1'),
+        deployment=DeploymentRef('org-1', audience, NAME),
+        version=read,
+        deployment_epoch=epoch,
         trigger='manual',
     )
     return world.ts.control_by_key(key)
@@ -269,19 +272,26 @@ def _says_to_stop_it_first(error):
 
 @pytest.mark.parametrize('by', ['id', 'name'])
 async def test_a_fired_run_of_a_deleted_version_takes_no_new_request(rungs, history, by):
-    """D7: a tool call is the one request such a run takes; a newer version published changes nothing for it (D3)."""
+    """
+    D7: a tool call is the one request such a run takes.
+
+    By name the newer version published answers first: the old run is in its way, deleted or not.
+    """
     rungs.publish(ME, 1)
     control = await _fire(rungs)
     target = control.control_id if by == 'id' else LISTENER
-    rungs.publish(ME, 2)
     await _call(rungs, 'tool', target)
+    rungs.publish(ME, 2)
     assert len(rungs.sent) == 1
 
     await _delete(rungs, history)
 
     with pytest.raises(TaskError) as refused:
         await _call(rungs, 'tool', target)
-    _says_to_stop_it_first(refused.value)
+    if by == 'id':
+        _says_to_stop_it_first(refused.value)
+    else:
+        _says_the_old_version_runs(refused.value)
     assert len(rungs.sent) == 1
     assert control.live and control.task.is_live
 
@@ -323,28 +333,151 @@ async def test_a_fired_run_is_checked_after_a_gap(rungs, history, bus, when):
     _says_to_stop_it_first(refused.value)
 
 
-async def test_a_run_fired_after_a_gap_asks_for_its_own_version_only(rungs, history, bus, monkeypatch):
-    """Schedules go on firing for days after a gap: each asks the history once, whatever else runs here."""
+@pytest.mark.parametrize('read, expected', [('before', [('org-1', NAME, 2)]), ('after', [])])
+async def test_only_a_fire_that_read_before_the_gap_asks_and_for_its_own_version(
+    rungs, history, bus, monkeypatch, read, expected
+):
+    """Schedules go on firing for days after a gap: one that read the registry after it has nothing to ask."""
     other = await _other_process(rungs)
-    await _run_on_1(other)  # held, of the same version 1; the place publishes 2 now
-    bus._subscribers.gap()
-    await _settle(other.ts)
+    await _run_on_1(other)  # held, of version 1; the place publishes 2 now
     asked = []
+
+    async def gap():
+        bus._subscribers.gap()
+        await _settle(other.ts)
+        asked.clear()  # what the gap itself asked, for the runs held
 
     async def version_was_deleted(*version):
         asked.append(version)
         return False
 
     monkeypatch.setattr(deploy_events, 'version_was_deleted', version_was_deleted)
-    await _fire(other, read=2)
+    if read == 'after':
+        await gap()
+    await _fire(other, read=2, meanwhile=gap if read == 'before' else None)
     await _settle(other.ts)
-    assert asked == [('org-1', NAME, 2)]
+    assert asked == expected
 
 
-def test_the_version_fired_is_no_part_of_a_deployments_identity():
-    """A disable or a remove names no version, and must find the run."""
-    fired, named = DeploymentRef('org-1', ME, NAME, fired_version=1), DeploymentRef('org-1', ME, NAME)
-    assert fired == named and hash(fired) == hash(named)
+# ---- A run that deploy.run or a schedule fired, and a newer version ------------
+
+
+def _says_the_old_version_runs(error):
+    """The refusal of a call by name whose place published version 2 while version 1 still runs."""
+    assert (error.code, error.reason, error.version) == (
+        TaskError.ENGINE_UNAVAILABLE,
+        'superseded',
+        1,
+    )
+    assert str(error).startswith(f"Version 1 of '{LISTENER}' still runs on the me rung; version 2 answers once that")
+    assert str(error).endswith('stop it and call it again to run the new version')
+
+
+@pytest.fixture(params=['run now', 'schedule'])
+def fires(request, rungs, monkeypatch):
+    """One firing of the place's listener through the code of its door: ``deploy.run``'s or the scheduler's own."""
+    from ai.modules.task import task_scheduler
+    from ai.modules.task.commands import cmd_pipe
+
+    from .commands.test_cmd_deploy import _account_info, _make_conn
+
+    store = rungs.deployments
+    for name in ('deployments_mark_run', 'audit', 'deployments_record'):
+        setattr(store, name, AsyncMock())
+    for module in (cmd_pipe, task_scheduler):
+        monkeypatch.setattr(module, 'account', store)
+    rungs.ts.broadcast_server_event = AsyncMock()
+    scheduler = task_scheduler.TaskScheduler(rungs.ts)
+
+    async def fire(audience=ME):
+        store.deployments[('org-1', audience, NAME)]['schedules'] = {'prompt_1': {'cron': '* * * * *', 'ttl': 600}}
+        before = set(rungs.ts._task_control)
+        if request.param == 'run now':
+            conn = _make_conn(_account_info(user_id='user-a'), scheduler=scheduler)
+            conn._server = rungs.ts
+            monkeypatch.setattr(type(conn), '_scheduler', scheduler, raising=False)
+            await conn._deploy_run({}, {'projectId': NAME, 'sourceId': 'prompt_1', 'teamId': audience})
+        else:
+            record = {**store.deployments[('org-1', audience, NAME)], 'projectId': NAME}
+            scheduler.sync('org-1', record)
+            await scheduler._start_run(scheduler._entries[(audience, NAME, 'prompt_1')])
+        (started,) = set(rungs.ts._task_control) - before
+        return rungs.ts._task_control[started]
+
+    return fire
+
+
+async def test_a_fired_run_says_its_version(rungs, fires):
+    """Its events, its usage row and a reply name the version it was started on."""
+    rungs.publish(ME, 1)
+    control = await fires()
+    assert control.version == 1 and not control.pinned
+    assert control.run_identity()['version'] == 1 and 'pinned' not in control.run_identity()
+    assert control.publication() == (ME, 1)
+
+
+@pytest.mark.parametrize('name', [LISTENER, f'{LISTENER}:1', f'@me/{LISTENER}'])
+async def test_a_call_joins_a_fired_run_of_the_published_version(rungs, name):
+    """By plain name, or with the version it is on: the one run, not a second beside it."""
+    rungs.publish(ME, 1)
+    control = await _fire(rungs)
+    await _call(rungs, 'tool', name)
+    assert [engine for engine, _, _ in rungs.sent] == [control.task]
+    assert list(rungs.ts._task_control.values()) == [control]
+
+
+async def test_a_newer_version_leaves_a_fired_run_alone_and_a_name_is_told(rungs, fires):
+    """R01-C04-06-b1. Before: the call was answered by version 1, with nothing in the reply to say so."""
+    rungs.publish(ME, 1)
+    control = await fires()
+    engine, token = control.task, control.control_id
+    rungs.publish(ME, 2)
+
+    for _ in range(2):
+        with pytest.raises(TaskError) as refused:
+            await _call(rungs, 'tool', LISTENER)
+        _says_the_old_version_runs(refused.value)
+    assert rungs.sent == []
+    assert (control.task, control.control_id, control.version, control.live) == (engine, token, 1, True)
+
+    # By its id it still answers
+    await _call(rungs, 'tool', token)
+    assert [sent for sent, _, _ in rungs.sent] == [engine]
+
+
+async def test_the_next_run_is_of_the_new_version(rungs, fires):
+    """Once the old run is stopped, a call by name and a fire both start version 2."""
+    rungs.publish(ME, 1)
+    old = await fires()
+    rungs.publish(ME, 2)
+    assert await rungs.ts.stop_task(old.control_id)
+
+    await _call(rungs, 'tool', LISTENER)
+    assert rungs.control('me').version == 2
+    assert await rungs.ts.stop_task(rungs.control('me').control_id)
+    assert (await fires()).version == 2
+
+
+async def test_a_callers_own_team_run_is_apart_from_the_fired_one(rungs, fires):
+    """On a team each caller has a run of their own: the fired one neither answers nor refuses it."""
+    rungs.publish(TEAM, 1)
+    fired = await fires(TEAM)
+    rungs.publish(TEAM, 2)
+    await _call(rungs, 'tool', LISTENER)
+    mine = next(c for c in rungs.ts._task_control.values() if c is not fired)
+    assert (fired.version, fired.live, mine.version) == (1, True, 2)
+
+
+async def test_a_publication_switched_off_while_a_fired_run_starts_refuses_it(rungs):
+    """The fire read the publication before the switch: no run is left behind it."""
+    rungs.publish(ME, 1)
+
+    async def switched_off():
+        await rungs.ts.release_deployment_holds(DeploymentRef('org-1', ME, NAME))
+
+    with pytest.raises(Exception, match='while it started'):
+        await _fire(rungs, meanwhile=switched_off)
+    assert list(rungs.ts._task_control.values()) == []
 
 
 # ---- A delete while a call is under way --------------------------------------

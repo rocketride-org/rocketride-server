@@ -430,16 +430,11 @@ class DeploymentRef:
             ``=team/<tid>``, ``=org/<oid>`` or ``@public``. The field keeps
             the name the wire gives it (``teamId``).
         project_id: The deployed pipeline's short id.
-        fired_version: The version ``deploy.run`` or a schedule started the
-            run on; None on a caller's run, whose control says its own
-            (``version``). Not part of the identity: two references to one
-            deployment are equal whatever was fired.
     """
 
     org_id: str
     team_id: str
     project_id: str
-    fired_version: Optional[int] = field(default=None, compare=False)
 
     @property
     def team(self) -> str:
@@ -880,8 +875,7 @@ class TaskControl:
             the control unavailable (plan 7.2, the kill switch).
         deployment: The deployment this control resolved through, if any.
         version: The artifact version a published rung started from (None on
-            @spec, and on a run ``deploy.run`` or a schedule fired:
-            ``registry_version`` has it).
+            @spec).
         pinned: True when ``version`` was named by the call (``:<version>``)
             and is not the rung's published version (plan 3.2): the index
             key, the monitor key and the run-log stream carry it.
@@ -1581,13 +1575,6 @@ class TaskControl:
         if self.run_version is None or body.get('version', self.run_version) == self.run_version:
             return body
         return {**body, 'version': self.run_version}
-
-    @property
-    def registry_version(self) -> Optional[int]:
-        """The registry version this run is on, one ``deploy.run`` or a schedule fired included; None on ``@spec``."""
-        if self.version is None and self.deployment is not None:
-            return self.deployment.fired_version
-        return self.version
 
     @property
     def place(self) -> str:

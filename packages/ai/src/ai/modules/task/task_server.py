@@ -5354,7 +5354,7 @@ class TaskServer(DAPBase):
         deployment = control.deployment
         if not self._versions_deleted or deployment is None:
             return
-        if (deployment.org_id, deployment.project_id, control.registry_version) in self._versions_deleted:
+        if (deployment.org_id, deployment.project_id, control.version) in self._versions_deleted:
             raise self._deleted_refusal(control)
 
     def _deleted_refusal(self, copy: Union[TaskControl, Pin]) -> TaskError:
@@ -5362,7 +5362,7 @@ class TaskServer(DAPBase):
         # A run's address names its source too; neither names a version
         running = isinstance(copy, TaskControl)
         name = copy.address if running else copy.deployment.project_id
-        version = copy.registry_version if running else copy.version
+        version = copy.version
         # A run that drives itself is never moved, so a call by name is served only once it has stopped
         drives_itself = running and copy.task is not None and copy.task.self_driven is True
         refused = TaskError(
@@ -6159,9 +6159,9 @@ class TaskServer(DAPBase):
     def _start_version_recheck(self, controls: List[TaskControl]) -> None:
         """Start, on the server's loop, the re-check of the versions ``controls`` are on, in the background."""
         held = {
-            (c.deployment.org_id, c.deployment.project_id, c.registry_version)
+            (c.deployment.org_id, c.deployment.project_id, c.version)
             for c in controls
-            if c.deployment is not None and c.registry_version is not None
+            if c.deployment is not None and c.version is not None
         }
         self._in_background(self._recheck_versions_after_gap(held), 'Re-checking the held versions after a gap')
 
@@ -6711,12 +6711,8 @@ class TaskServer(DAPBase):
             self._task_control[control.key] = control
             control.touch()
             self._schedule_control(control)
-            # It read its version before a bus gap whose re-check did not see it. A run fired by `deploy.run` does
-            # not say when it read it: any gap counts
-            if control.deployment is not None and (
-                self._versions_gap_at > state_epoch
-                or (self._versions_gap_at and control.deployment.fired_version is not None)
-            ):
+            # It read its version before a bus gap whose re-check did not see it
+            if control.deployment is not None and self._versions_gap_at > state_epoch:
                 self._start_version_recheck([control])
             # Attached to an engine another holder runs: this start tells the
             # control's listeners its run began (below). Until it has, a

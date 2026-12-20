@@ -480,9 +480,8 @@ class TaskScheduler:
                     self._server,
                     pipeline,
                     attribution=attribution,
-                    deployment=DeploymentRef(
-                        org_id=org_id, team_id=team_id, project_id=project_id, fired_version=dep['version']
-                    ),
+                    deployment=DeploymentRef(org_id=org_id, team_id=team_id, project_id=project_id),
+                    version=dep['version'],
                     # A disable/remove between the state read above and the
                     # registration refuses the run instead of starting it
                     deployment_epoch=state_epoch,

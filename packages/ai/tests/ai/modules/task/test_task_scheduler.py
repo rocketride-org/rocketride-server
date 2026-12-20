@@ -387,7 +387,8 @@ class TestStartRun:
     async def test_a_scheduled_run_says_the_version_it_is_on(self, scheduler, account_stub, dispatch):
         # What a delete of that version finds the run by (TaskServer.refuse_deleted)
         await scheduler._start_run(_entry(scheduler))
-        assert dispatch.await_args.kwargs['deployment'].fired_version == _dep()['version']
+        assert dispatch.await_args.kwargs['version'] == _dep()['version']
+        assert not dispatch.await_args.kwargs.get('pinned')
 
     @pytest.mark.asyncio
     async def test_a_store_schedule_fires_on_the_public_rung_owned_by_the_org(self, scheduler, account_stub, dispatch):

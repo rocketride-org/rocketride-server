@@ -33,6 +33,7 @@ from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import json
+import time
 
 import pytest
 
@@ -823,6 +824,8 @@ class TestReads:
             trace_level=None,
             debug_out=False,
             listing=None,
+            version=None,
+            deployment_epoch=None,
         ):
             dispatched.update(
                 pipeline=pipeline,
@@ -831,6 +834,7 @@ class TestReads:
                 trigger=trigger,
                 ttl=ttl,
                 trace_level=trace_level,
+                version=version,
                 debug_out=debug_out,
                 listing=listing,
             )
@@ -1355,7 +1359,26 @@ class TestPersonalDeploy:
         conn = _make_conn(_account_info())
         await conn._deploy_run({}, {'projectId': 'proj-1', 'sourceId': 'webhook_1', 'teamId': '=team/team-1'})
         version = account_stub.deployments_get.return_value['version']
-        assert dispatch.await_args.kwargs['deployment'].fired_version == version
+        assert dispatch.await_args.kwargs['version'] == version
+        assert not dispatch.await_args.kwargs.get('pinned')
+
+    @pytest.mark.asyncio
+    async def test_a_run_now_says_when_it_read_the_publication(self, account_stub, monkeypatch):
+        # A publication switched off after that moment refuses the run (TaskServer._refuse_if_revoked)
+        dispatch = AsyncMock(return_value='=control/c0ffee00c0ffee00c0ffee00c0ffee00')
+        monkeypatch.setattr('ai.modules.task.task_server_facade.start_server_task_as_team', dispatch)
+        read_at = []
+        real = account_stub.deployments_get
+
+        async def deployments_get(*args):
+            read_at.append(time.monotonic())
+            return await real(*args)
+
+        account_stub.deployments_get = deployments_get
+        conn = _make_conn(_account_info())
+        before = time.monotonic()
+        await conn._deploy_run({}, {'projectId': 'proj-1', 'sourceId': 'webhook_1', 'teamId': '=team/team-1'})
+        assert before <= dispatch.await_args.kwargs['deployment_epoch'] <= read_at[0]
 
     @pytest.mark.asyncio
     async def test_me_run_refuses_without_a_billing_stamp(self, account_stub, monkeypatch):

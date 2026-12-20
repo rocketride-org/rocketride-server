@@ -61,6 +61,7 @@
 # deploy.
 # =============================================================================
 
+import time
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
@@ -672,6 +673,7 @@ class DeployPipeCommands(_DeployBase):
         # sourceId the deployed version does not contain must fail HERE as a
         # validation error, not at launch with an engine-level message. A
         # request source takes no run-now: its callers start it
+        state_epoch = time.monotonic()
         dep = await self._require_source_in_artifact(
             org_id, team_id, project_id, source_id, unattended=True, fires='run'
         )
@@ -733,9 +735,10 @@ class DeployPipeCommands(_DeployBase):
                 self._server,
                 pipeline,
                 attribution=attribution,
-                deployment=DeploymentRef(
-                    org_id=org_id, team_id=team_id, project_id=project_id, fired_version=dep['version']
-                ),
+                deployment=DeploymentRef(org_id=org_id, team_id=team_id, project_id=project_id),
+                version=dep['version'],
+                # A disable/remove/delete since the read above refuses the run, as for a schedule
+                deployment_epoch=state_epoch,
                 trigger='manual',
                 ttl=None,
                 trace_level=sched.get('traceLevel') or 'full',
