@@ -137,8 +137,7 @@ private:
             checkJsonDepth(depth, DictToJsonReaderLimit);
             json::Value value(json::arrayValue);
             for (const py::handle elem : obj) {
-                auto js = dictToJsonDepth(elem, depth + 1);
-                value.append(js);
+                value.append(dictToJsonDepth(elem, depth + 1));
             }
             return value;
         }
@@ -251,7 +250,7 @@ public:
                 json::Value jsonArray{json::ValueType::arrayValue};
                 for (const py::handle &item : pyValue.cast<py::list>())
                     jsonArray.append(dictToJson(item));
-                jObj[key] = jsonArray;
+                jObj[key] = _mv(jsonArray);
 
             } else {
                 throw APERR(Ec::InvalidParam, "Invalid JSON update value");

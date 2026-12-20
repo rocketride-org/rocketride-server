@@ -180,3 +180,51 @@ assert nested.toDict() == {'k': []}, nested.toDict()
         return {};
     }));
 }
+
+TEST_CASE("python::pyjson nested lists convert without quadratic deep-copy") {
+    engine::python::LockPython lock;
+
+    constexpr size_t depth = 800;
+    constexpr json::ArrayIndex leafSize = 20000;
+
+    py::list leaf;
+    for (json::ArrayIndex i = 0; i < leafSize; ++i) leaf.append("x");
+
+    py::object nestedList = leaf;
+    py::object nestedDict = leaf;
+    for (size_t d = 0; d < depth; ++d) {
+        py::list listWrap;
+        listWrap.append(nestedList);
+        nestedList = listWrap;
+
+        py::dict dictWrap;
+        dictWrap["a"] = nestedDict;
+        nestedDict = dictWrap;
+    }
+
+    auto dictStart = std::chrono::steady_clock::now();
+    json::Value dictJson = engine::python::pyjson::dictToJson(nestedDict);
+    auto dictUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                      std::chrono::steady_clock::now() - dictStart)
+                      .count();
+
+    auto listStart = std::chrono::steady_clock::now();
+    json::Value converted = engine::python::pyjson::dictToJson(nestedList);
+    auto listUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                      std::chrono::steady_clock::now() - listStart)
+                      .count();
+
+    REQUIRE(dictJson.isObject());
+    const json::Value *node = &converted;
+    for (size_t d = 0; d < depth; ++d) {
+        REQUIRE(node->isArray());
+        REQUIRE(node->size() == 1u);
+        node = &(*node)[0u];
+    }
+    REQUIRE(node->isArray());
+    REQUIRE(node->size() == leafSize);
+    REQUIRE((*node)[0u].asString() == "x");
+    REQUIRE((*node)[leafSize - 1].asString() == "x");
+    // Buggy O(D*L) deep-copy was >60x slower than nested dicts; fixed is ~1x
+    REQUIRE(listUs < std::max<int64_t>(dictUs * 10, 50000));
+}

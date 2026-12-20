@@ -179,7 +179,7 @@ static void setJsonValueDepth(json::Value &target, const py::object &value,
                 setJsonValueDepth(objectValue, val, depth + 1);
 
             // Insert the key-value pair into the object
-            target[key.cast<std::string>()] = objectValue;
+            target[key.cast<std::string>()] = _mv(objectValue);
         }
     } else if (py::isinstance<py::list>(value)) {
         checkJsonDepth(depth, SetJsonValueStackLimit);
@@ -203,7 +203,7 @@ static void setJsonValueDepth(json::Value &target, const py::object &value,
                 setJsonValueDepth(arrayValue, val, depth + 1);
 
             // Append it
-            target.append(arrayValue);
+            target.append(_mv(arrayValue));
         }
     } else
         throw std::invalid_argument("Unsupported value type");
