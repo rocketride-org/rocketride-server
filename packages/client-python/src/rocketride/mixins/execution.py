@@ -54,6 +54,7 @@ Usage:
 """
 
 import asyncio
+import re
 import json
 import copy
 import os
@@ -376,9 +377,19 @@ class ExecutionMixin(DAPClient):
         # rides the token slot, so the data path lands on that control
         # without a second resolution. The call's trace level rides the
         # pipe's open, as it rode the inline request: a named control's own
-        # level is the publication's, so the open is where the caller's binds
+        # level is the publication's, so the open is where the caller's binds.
+        # A control can move to another version before the open reaches it, so
+        # a name that gives a version (`:1`) gives it to the open too
+        named = re.search(r':([1-9][0-9]*)[/\\.]*$', name or '')
         result = await self._send_through_pipe(
-            stamps['token'], data, objinfo, sent_type, on_sse, params, pipeline_trace_level=pipeline_trace_level
+            stamps['token'],
+            data,
+            objinfo,
+            sent_type,
+            on_sse,
+            params,
+            pipeline_trace_level=pipeline_trace_level,
+            version=int(named[1]) if named else None,
         )
         return {**(result or {}), **stamps}
 

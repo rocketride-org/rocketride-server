@@ -173,6 +173,8 @@ class DataMixin(DAPClient):
             self._token = token
             self._params = dict(params) if params else None
             self._pipeline_trace_level = pipeline_trace_level
+            # The only version of the pipe the open is for; set by submit() for a name that gives one
+            self._version: Optional[int] = None
             self._objinfo = objinfo or {}
             self._mime_type = mime_type or 'application/octet-stream'
             self._provider = provider
@@ -286,6 +288,7 @@ class DataMixin(DAPClient):
                             if self._pipeline_trace_level is not None
                             else {}
                         ),
+                        **({'version': self._version} if self._version is not None else {}),
                     },
                     token=self._token,
                 )
@@ -890,6 +893,7 @@ class DataMixin(DAPClient):
         on_sse,
         params: Optional[Dict[str, Any]],
         pipeline_trace_level: Optional[PipelineTraceLevel] = None,
+        version: Optional[int] = None,
     ) -> PIPELINE_RESULT:
         """
         Send a whole payload through a temporary pipe: open, write (streamed to a server that takes it), close.
@@ -902,6 +906,7 @@ class DataMixin(DAPClient):
             on_sse: async ``callback(type, data)`` for the pipe's SSE events, or None.
             params: Per-call parameter values by public name.
             pipeline_trace_level: The trace level the open binds the pipe at; None is the control's own.
+            version: The only version of the pipe the payload is for; None is whichever the control is on.
 
         Returns:
             The close body.
@@ -918,6 +923,7 @@ class DataMixin(DAPClient):
             params=params,
             pipeline_trace_level=pipeline_trace_level,
         )
+        pipe._version = version
 
         try:
             await pipe.open()

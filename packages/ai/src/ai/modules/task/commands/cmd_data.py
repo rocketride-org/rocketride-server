@@ -45,7 +45,7 @@ from ai.constants import CONST_DATA_SHUTDOWN_TIMEOUT
 from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, is_control_id
-from ..types import SessionChanged, require_session, session_standing, standing_holds
+from ..types import SessionChanged, TaskError, require_session, session_standing, standing_holds
 from .engine_access import (
     call_by_name,
     engine_for,
@@ -85,6 +85,28 @@ SERVER_ONLY_SUBCOMMANDS = frozenset({'release'})
 #: acknowledged write sent after it is answered, or the pipe ends; a sender that sends neither is
 #: bounded by this, counted from its last event, by the server's own clock
 STREAM_IN_FLIGHT_SECONDS = 30.0
+
+
+def _only_version(arguments: Dict[str, Any]) -> Optional[int]:
+    """
+    The ``version`` of a frame that starts a binding on a control id, or None when it gives none.
+
+    Raises:
+        TaskError: TASK_INVALID_ARGUMENT (``field='version'``) for a value that is no registry version, or beside
+            an address, which names its own (``:<version>``).
+    """
+    version = arguments.get('version')
+    if version is None:
+        return None
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        raise TaskError(TaskError.INVALID_ARGUMENT, 'version is a registry version (1, 2, ...)', field='version')
+    if not is_control_id(arguments.get('token')):
+        raise TaskError(
+            TaskError.INVALID_ARGUMENT,
+            'version goes with a control id: write :<version> after an address',
+            field='version',
+        )
+    return version
 
 
 # ==== A stream's events in flight ===================================================
@@ -261,7 +283,8 @@ class DataCommands(DAPConn):
                 kind, ``arguments.pipe_id`` names an open binding. An open may
                 name ``pipelineTraceLevel``: the level the engine binds its pipe
                 at for the whole transaction (``caller_stamp``), else the
-                control's.
+                control's. One on a control id may name ``version``: the only
+                version of the pipe it is for (``_only_version``).
 
         Returns:
             The engine's response body in an envelope keyed off this request.
@@ -331,6 +354,7 @@ class DataCommands(DAPConn):
                 control, frame = await self._begin_binding(request, subcommand, arguments, info, epoch)
                 # Admitted above, on the control that answers; the frame carries their stamped form
                 arguments.pop('params', None)
+                arguments.pop('version', None)
             else:
                 control = self.get_control(request, 'task.data')
                 frame = self._attached_binding(control, pipe_id, arguments.get('traceId'), caller)
@@ -476,7 +500,9 @@ class DataCommands(DAPConn):
         CONTROL ID only, so it can never land on a sibling control the address
         would resolve to by then. A ``=control/`` value in the slot is a
         control id, anything else an address. Either way the registry hit is
-        followed by the caller check, never by the id alone.
+        followed by the caller check, never by the id alone. A control id with
+        a ``version`` (the data of a submit by a name that gives one) is held
+        to that version, as the name is.
 
         Args:
             request: The DAP request.
@@ -489,8 +515,10 @@ class DataCommands(DAPConn):
             The control and the admitted frame.
 
         Raises:
-            TaskError: TASK_INVALID_ARGUMENT for the retired ``team`` option
-                or a bad target; as ``resolve_target`` and ``_new_binding`` otherwise.
+            TaskError: TASK_INVALID_ARGUMENT for the retired ``team`` option,
+                a bad target or a bad ``version``; TASK_ENGINE_UNAVAILABLE when
+                the control is on another version than ``version``; as
+                ``resolve_target`` and ``_new_binding`` otherwise.
         """
 
         async def admitted(
@@ -527,6 +555,7 @@ class DataCommands(DAPConn):
             # binding, whichever form its token slot takes
             refuse_team_option(arguments)
             token = arguments.get('token')
+            only_version = _only_version(arguments)
             if not is_control_id(token):
                 name = str(token or '')
                 return await call_by_name(
@@ -537,6 +566,19 @@ class DataCommands(DAPConn):
                     epoch=epoch,
                     refusal=_SESSION_CHANGED,
                 )
+            if only_version is not None:
+                control = self.get_control(request, 'task.data')
+                # Asked before another version's engine is started for it, and by the admission after every wait
+                self._server.refuse_lost(control, only_version)
+                try:
+                    return await admitted(control, False, only_version)
+                except SessionChanged:
+                    raise
+                except Exception:
+                    # Another version's refusal is not an answer to this request (as in call_by_name)
+                    if control.version != only_version:
+                        self._server.refuse_lost(control, only_version)
+                    raise
         return await admitted(self.get_control(request, 'task.data'), False)
 
     async def _new_binding(
