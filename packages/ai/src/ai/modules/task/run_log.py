@@ -295,8 +295,10 @@ def control_store_path(project_id: str, source: str, run_kind: str, version: Opt
 
 
 def delete_tombstone_path(project_id: str, source: str, run_kind: str, version: Optional[int] = None) -> str:
-    """FileStore-relative path of a stream's delete-all tombstone (outside ``.json``/``.jsonl`` listings)."""
-    return f'.logs/{_sanitize(project_id)}/{_sanitize(source)}.{_sanitize(run_kind)}{_version_segment(version)}.deleted'
+    """FileStore-relative path of a stream's dot-prefixed delete-all tombstone."""
+    return (
+        f'.logs/{_sanitize(project_id)}/.{_sanitize(source)}.{_sanitize(run_kind)}{_version_segment(version)}.deleted'
+    )
 
 
 def segment_store_path(
