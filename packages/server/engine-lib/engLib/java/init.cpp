@@ -241,13 +241,26 @@ void initJvm() noexcept(false) {
                  string::concat(g_javaJars, plat::IsWindows ? ";" : ":")));
 
     // Cap heap at 5GB and configure G1GC to uncommit unused heap back to the
-    // OS when idle (R14-C07-09-b1)
+    // OS when idle (R14-C07-09-b1). Skip default G1 selection if JavaExec
+    // caller explicitly chose a collector so HotSpot does not abort with
+    // "Multiple garbage collectors selected".
+    bool callerSelectedGc = false;
+    bool callerSelectedNonG1Gc = false;
+    for (const auto &arg : g_javaArgs) {
+        const bool isUseGc = arg.startsWith("-XX:+Use") && arg.endsWith("GC");
+        if (isUseGc || arg == "-XX:-UseG1GC") {
+            callerSelectedGc = true;
+            if (arg != "-XX:+UseG1GC") callerSelectedNonG1Gc = true;
+        }
+    }
     optionStrings.emplace_back("-Xmx5000m");
-    optionStrings.emplace_back("-XX:+UseG1GC");
+    if (!callerSelectedGc) optionStrings.emplace_back("-XX:+UseG1GC");
     optionStrings.emplace_back("-XX:MinHeapFreeRatio=10");
     optionStrings.emplace_back("-XX:MaxHeapFreeRatio=30");
-    optionStrings.emplace_back("-XX:G1PeriodicGCInterval=5000");
-    optionStrings.emplace_back("-XX:G1PeriodicGCSystemLoadThreshold=0");
+    if (!callerSelectedNonG1Gc) {
+        optionStrings.emplace_back("-XX:G1PeriodicGCInterval=5000");
+        optionStrings.emplace_back("-XX:G1PeriodicGCSystemLoadThreshold=0");
+    }
 
     // Reduces the use of operating system signals by the JVM
     optionStrings.emplace_back("-Xrs");
