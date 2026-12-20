@@ -146,8 +146,8 @@ or validation as `CommandException`, and a refused `submit()` as
 
 ## A request that may have run
 
-An engine can end while it has your request: it crashed, or the system killed
-it. The call then raises `TASK_STOPPED`, and `e.dap_result.get('mayHaveRun')` is true
+An engine can end while it has your request: it crashed, the system killed
+it, or a stop cut the request. The call then raises `TASK_STOPPED`, and `e.dap_result.get('mayHaveRun')` is true
 (`send_files` raises nothing and puts only the message in the file's result). The
 same field comes with `TASK_ENGINE_UNAVAILABLE` when the run was unpublished or
 disabled, or its team or organization deleted, under your request. The request
