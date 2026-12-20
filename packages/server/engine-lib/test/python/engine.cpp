@@ -284,6 +284,33 @@ TEST_CASE("python::stripRetiredPythonOpts") {
                                            "print(1)"});
     }
 
+    SECTION("preserves --check-hash-based-pycs value while stripping --node_path") {
+        bool warn = false;
+        const auto spaced = engine::python::stripRetiredPythonOpts(
+            {"./engine", "--check-hash-based-pycs", "always",
+             "--node_path=/tmp/custom", "script.py"},
+            warn);
+        REQUIRE(warn);
+        REQUIRE(spaced == std::vector<Text>{"./engine",
+                                            "--check-hash-based-pycs", "always",
+                                            "script.py"});
+
+        const auto equals = engine::python::stripRetiredPythonOpts(
+            {"./engine", "--check-hash-based-pycs=always",
+             "--node_path=/tmp/custom", "script.py"},
+            warn);
+        REQUIRE(warn);
+        REQUIRE(equals == std::vector<Text>{"./engine",
+                                            "--check-hash-based-pycs=always",
+                                            "script.py"});
+
+        const auto dangling = engine::python::stripRetiredPythonOpts(
+            {"./engine", "--check-hash-based-pycs"}, warn);
+        REQUIRE_FALSE(warn);
+        REQUIRE(dangling ==
+                std::vector<Text>{"./engine", "--check-hash-based-pycs"});
+    }
+
     SECTION("does not swallow script if --node_path has no value") {
         bool warn = false;
         const auto out = engine::python::stripRetiredPythonOpts(

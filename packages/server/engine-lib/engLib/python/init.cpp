@@ -584,7 +584,7 @@ std::vector<Text> stripRetiredPythonOpts(const std::vector<Text> &args,
             continue;
         }
 
-        if (arg == "-W" || arg == "-X") {
+        if (arg == "-W" || arg == "-X" || arg == "--check-hash-based-pycs") {
             out.push_back(arg);
             if (index + 1 < args.size()) out.push_back(args[++index]);
             continue;
