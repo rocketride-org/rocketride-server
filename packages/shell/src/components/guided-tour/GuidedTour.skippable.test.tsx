@@ -1,0 +1,408 @@
+// MIT License
+//
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { describe, it } from 'node:test';
+import React from 'react';
+
+import type { IGuidedTourCard, IGuidedTourProps, IGuidedTourStop } from './GuidedTour';
+
+const load = createRequire(__filename);
+
+// =============================================================================
+// STAND-IN DOCUMENT
+// =============================================================================
+
+// step: the smallest document react-dom/client draws the tour into, plus what
+// the tour itself reads: one element per stop with a box, the frame clock it
+// follows that element with, focus, and the window's key listeners
+
+/** A node of the stand-in document. */
+class FakeNode {
+	childNodes: FakeNode[] = [];
+	parentNode: FakeNode | null = null;
+	nodeValue: string | null = null;
+	constructor(
+		readonly ownerDocument: FakeDocument | null,
+		readonly nodeType: number,
+		readonly nodeName: string
+	) {}
+	get firstChild(): FakeNode | null {
+		return this.childNodes[0] ?? null;
+	}
+	get lastChild(): FakeNode | null {
+		return this.childNodes[this.childNodes.length - 1] ?? null;
+	}
+	get nextSibling(): FakeNode | null {
+		const siblings = this.parentNode?.childNodes ?? [];
+		return siblings[siblings.indexOf(this) + 1] ?? null;
+	}
+	get textContent(): string {
+		return this.nodeType === 3 ? (this.nodeValue ?? '') : this.childNodes.map((c) => c.textContent).join('');
+	}
+	set textContent(value: string) {
+		for (const child of this.childNodes) child.parentNode = null;
+		this.childNodes = [];
+		if (value) this.appendChild((this.ownerDocument as FakeDocument).createTextNode(value));
+	}
+	appendChild(child: FakeNode): FakeNode {
+		return this.insertBefore(child, null);
+	}
+	insertBefore(child: FakeNode, before: FakeNode | null): FakeNode {
+		child.parentNode?.removeChild(child);
+		const at = before ? this.childNodes.indexOf(before) : -1;
+		if (at < 0) this.childNodes.push(child);
+		else this.childNodes.splice(at, 0, child);
+		child.parentNode = this;
+		return child;
+	}
+	removeChild(child: FakeNode): FakeNode {
+		this.childNodes.splice(this.childNodes.indexOf(child), 1);
+		child.parentNode = null;
+		return child;
+	}
+	contains(other: FakeNode | null): boolean {
+		for (let n = other; n; n = n.parentNode) if (n === this) return true;
+		return false;
+	}
+	addEventListener(): void {}
+	removeEventListener(): void {}
+}
+
+/** An element of the stand-in document. */
+class FakeElement extends FakeNode {
+	readonly attributes = new Map<string, string>();
+	readonly style: Record<string, unknown> & { setProperty(name: string, value: string): void; removeProperty(name: string): void };
+	readonly tagName: string;
+	innerHTML = '';
+	// The tour measures its card before it places it
+	offsetWidth = 368;
+	offsetHeight = 160;
+	constructor(
+		ownerDocument: FakeDocument | null,
+		tagName: string,
+		readonly namespaceURI: string
+	) {
+		super(ownerDocument, 1, tagName);
+		this.tagName = tagName;
+		const style: Record<string, unknown> = {};
+		this.style = Object.assign(style, {
+			setProperty: (name: string, value: string) => {
+				style[name] = value;
+			},
+			removeProperty: (name: string) => {
+				delete style[name];
+			},
+		});
+	}
+	setAttribute(name: string, value: unknown): void {
+		this.attributes.set(name, String(value));
+	}
+	getAttribute(name: string): string | null {
+		return this.attributes.get(name) ?? null;
+	}
+	removeAttribute(name: string): void {
+		this.attributes.delete(name);
+	}
+	/** Only what the tour asks its card for: its enabled buttons. */
+	querySelectorAll(selector: string): FakeElement[] {
+		assert.equal(selector, 'button:not([disabled])');
+		return elementsUnder(this).filter((e) => e.tagName === 'BUTTON' && !e.attributes.has('disabled'));
+	}
+	focus(): void {
+		(this.ownerDocument as FakeDocument).activeElement = this;
+	}
+	blur(): void {}
+	scrollIntoView(): void {}
+	getBoundingClientRect(): { left: number; top: number; right: number; bottom: number; width: number; height: number } {
+		return { left: 100, top: 100, right: 300, bottom: 140, width: 200, height: 40 };
+	}
+}
+
+/** The stand-in document. */
+class FakeDocument extends FakeNode {
+	readonly body: FakeElement;
+	activeElement: FakeElement | null = null;
+	/** The page's elements the tour's stops point at, by selector. */
+	readonly targets = new Map<string, FakeElement>();
+	constructor() {
+		super(null, 9, '#document');
+		this.body = this.appendChild(this.createElement('body')) as FakeElement;
+	}
+	createElement(tag: string): FakeElement {
+		return new FakeElement(this, tag.toUpperCase(), 'http://www.w3.org/1999/xhtml');
+	}
+	createElementNS(ns: string, tag: string): FakeElement {
+		return new FakeElement(this, tag, ns);
+	}
+	createTextNode(text: string): FakeNode {
+		const node = new FakeNode(this, 3, '#text');
+		node.nodeValue = text;
+		return node;
+	}
+	querySelectorAll(selector: string): FakeElement[] {
+		const el = this.targets.get(selector);
+		return el ? [el] : [];
+	}
+	querySelector(selector: string): FakeElement | null {
+		return this.targets.get(selector) ?? null;
+	}
+}
+
+type KeyListener = (e: unknown) => void;
+
+/** The stand-in page: its document, the window's key listeners, and the frame clock. */
+interface IFakePage {
+	document: FakeDocument;
+	keyListeners: Set<KeyListener>;
+	frames: Map<number, () => void>;
+	uninstall: () => void;
+}
+
+/** Installs the stand-in document as `document` / `window`, with a frame clock the test advances. */
+function installFakeDom(): IFakePage {
+	const document = new FakeDocument();
+	const keyListeners = new Set<KeyListener>();
+	const frames = new Map<number, () => void>();
+	let nextFrame = 1;
+	const globals = globalThis as unknown as Record<string, unknown>;
+	const saved = { Node: globals.Node, HTMLElement: globals.HTMLElement };
+	// top !== self: react-dom's DevTools hint then never reads `navigator` (absent before Node 21)
+	globals.window = {
+		document,
+		event: undefined,
+		HTMLIFrameElement: class {},
+		top: null,
+		self: {},
+		innerWidth: 1280,
+		innerHeight: 800,
+		addEventListener: (type: string, fn: KeyListener) => type === 'keydown' && keyListeners.add(fn),
+		removeEventListener: (type: string, fn: KeyListener) => type === 'keydown' && keyListeners.delete(fn),
+	};
+	globals.document = document;
+	globals.Node = FakeNode;
+	globals.HTMLElement = FakeElement;
+	globals.requestAnimationFrame = (fn: () => void) => {
+		frames.set(nextFrame, fn);
+		return nextFrame++;
+	};
+	globals.cancelAnimationFrame = (id: number) => frames.delete(id);
+	globals.IS_REACT_ACT_ENVIRONMENT = true;
+	return {
+		document,
+		keyListeners,
+		frames,
+		uninstall: () => {
+			delete globals.window;
+			delete globals.document;
+			delete globals.requestAnimationFrame;
+			delete globals.cancelAnimationFrame;
+			delete globals.IS_REACT_ACT_ENVIRONMENT;
+			globals.Node = saved.Node;
+			globals.HTMLElement = saved.HTMLElement;
+		},
+	};
+}
+
+/** Every element under a node, in document order. */
+function elementsUnder(node: FakeNode): FakeElement[] {
+	return node.childNodes.flatMap((c) => (c instanceof FakeElement ? [c, ...elementsUnder(c)] : []));
+}
+
+// =============================================================================
+// HARNESS
+// =============================================================================
+
+const STOPS: readonly IGuidedTourStop[] = [
+	{ id: 'one', selector: '[data-one]', title: 'First thing', text: 'About the first thing.' },
+	{ id: 'two', selector: '[data-two]', title: 'Second thing', text: 'About the second thing.' },
+];
+const WELCOME: IGuidedTourCard = { title: 'Welcome', text: 'A quick look around.', action: 'Show me around', dismiss: 'Skip the tour' };
+const FINISH: IGuidedTourCard = { title: 'All set', text: 'Off you go.', action: 'Get started' };
+
+/** A mounted tour and the handles a test drives it with. */
+interface ITour {
+	/** The labels of the buttons on screen, in order. */
+	buttons(): string[];
+	/** Clicks the button with this label. */
+	click(label: string): Promise<void>;
+	/** Presses a key, as the window's listeners would see it. */
+	press(key: string): Promise<void>;
+	/** Runs the frames the tour asked for, so a stop finds its element. */
+	frame(): Promise<void>;
+	/** Every `onClose` call, in order. */
+	closes: boolean[];
+	unmount(): Promise<void>;
+}
+
+/**
+ * Mounts a tour over a page that has every stop's element.
+ *
+ * @param page - The stand-in page.
+ * @param props - Props beyond the stops, cards and onClose.
+ * @returns The handles.
+ */
+async function mountTour(page: IFakePage, props: Partial<IGuidedTourProps> = {}): Promise<ITour> {
+	// step: loaded only now, so react-dom sees the stand-in document from its first line
+	const { createRoot } = load('react-dom/client') as typeof import('react-dom/client');
+	const { GuidedTour } = load('./GuidedTour') as typeof import('./GuidedTour');
+	for (const stop of STOPS) page.document.targets.set(stop.selector, page.document.body.appendChild(page.document.createElement('div')) as FakeElement);
+	const container = page.document.body.appendChild(page.document.createElement('div')) as FakeElement;
+	const root = createRoot(container as unknown as HTMLElement);
+	const closes: boolean[] = [];
+	await React.act(async () => {
+		root.render(<GuidedTour stops={STOPS} welcome={WELCOME} finish={FINISH} onClose={(completed) => closes.push(completed)} {...props} />);
+	});
+	const buttonEls = (): FakeElement[] => elementsUnder(page.document.body).filter((e) => e.tagName === 'BUTTON');
+	return {
+		closes,
+		buttons: () => buttonEls().map((b) => b.textContent),
+		click: async (label) => {
+			const button = buttonEls().find((b) => b.textContent === label);
+			assert.ok(button, `a "${label}" button is on screen`);
+			// step: the stand-in document dispatches no events, so the click goes straight to React's handler
+			const propsKey = Object.keys(button).find((k) => k.startsWith('__reactProps'));
+			assert.ok(propsKey);
+			const handlers = (button as unknown as Record<string, { onClick?: () => void }>)[propsKey];
+			await React.act(async () => handlers.onClick?.());
+		},
+		press: async (key) => {
+			const target = page.document.activeElement ?? page.document.body;
+			const e = { key, target, shiftKey: false, ctrlKey: false, metaKey: false, stopPropagation() {}, preventDefault() {} };
+			await React.act(async () => {
+				for (const fn of [...page.keyListeners]) fn(e);
+			});
+		},
+		frame: async () => {
+			await React.act(async () => {
+				const due = [...page.frames.entries()];
+				page.frames.clear();
+				for (const [, fn] of due) fn();
+			});
+		},
+		unmount: () => React.act(async () => root.unmount()),
+	};
+}
+
+/**
+ * Runs a test against a fresh stand-in page.
+ *
+ * @param body - The test.
+ * @returns A test function.
+ */
+function onPage(body: (page: IFakePage) => Promise<void>): () => Promise<void> {
+	return async () => {
+		const page = installFakeDom();
+		try {
+			await body(page);
+		} finally {
+			page.uninstall();
+		}
+	};
+}
+
+// =============================================================================
+// TESTS
+// =============================================================================
+
+describe('GuidedTour: skippable', () => {
+	it(
+		'by default (as the desktop tour has it) the welcome card offers its dismiss link, and it skips',
+		onPage(async (page) => {
+			const tour = await mountTour(page);
+			assert.deepEqual(tour.buttons(), ['Show me around', 'Skip the tour']);
+			await tour.click('Skip the tour');
+			assert.deepEqual(tour.closes, [false]);
+			await tour.unmount();
+		})
+	);
+
+	it(
+		'by default each stop has Skip tour, and Escape skips',
+		onPage(async (page) => {
+			const tour = await mountTour(page);
+			await tour.click('Show me around');
+			await tour.frame();
+			assert.deepEqual(tour.buttons(), ['Skip tour', 'Next']);
+			await tour.click('Skip tour');
+			assert.deepEqual(tour.closes, [false]);
+			await tour.press('Escape');
+			assert.deepEqual(tour.closes, [false, false], 'Escape skips too');
+			await tour.unmount();
+		})
+	);
+
+	it(
+		'by default Escape on the welcome card skips',
+		onPage(async (page) => {
+			const tour = await mountTour(page, { skippable: true });
+			await tour.press('Escape');
+			assert.deepEqual(tour.closes, [false]);
+			await tour.unmount();
+		})
+	);
+
+	it(
+		'a tour that cannot be skipped has no dismiss link on its welcome card, and Escape there does nothing',
+		onPage(async (page) => {
+			const tour = await mountTour(page, { skippable: false });
+			assert.deepEqual(tour.buttons(), ['Show me around']);
+			await tour.press('Escape');
+			assert.deepEqual(tour.closes, []);
+			assert.deepEqual(tour.buttons(), ['Show me around'], 'the welcome card is still up');
+			await tour.unmount();
+		})
+	);
+
+	it(
+		'a tour that cannot be skipped has no Skip tour on its stops, ignores Escape, and keeps Back, Next and Finish',
+		onPage(async (page) => {
+			const tour = await mountTour(page, { skippable: false });
+			await tour.click('Show me around');
+			await tour.frame();
+			assert.deepEqual(tour.buttons(), ['Next']);
+			await tour.press('Escape');
+			await tour.frame();
+			assert.deepEqual(tour.closes, []);
+			assert.deepEqual(tour.buttons(), ['Next'], 'the first stop is still up');
+
+			await tour.click('Next');
+			await tour.frame();
+			assert.deepEqual(tour.buttons(), ['Back', 'Finish']);
+			await tour.click('Back');
+			await tour.frame();
+			assert.deepEqual(tour.buttons(), ['Next']);
+			await tour.click('Next');
+			await tour.frame();
+			await tour.click('Finish');
+			assert.deepEqual(tour.buttons(), ['Get started'], 'the finish card has its one button');
+			await tour.press('Escape');
+			assert.deepEqual(tour.closes, [], 'Escape on the finish card does nothing either');
+
+			// step: the tour ends only through its last button, as completed
+			await tour.click('Get started');
+			assert.deepEqual(tour.closes, [true]);
+			await tour.unmount();
+		})
+	);
+});
