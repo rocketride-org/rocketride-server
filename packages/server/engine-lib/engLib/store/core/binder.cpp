@@ -108,9 +108,12 @@ private:
 ///		they end in the reverse of the order they began
 //-------------------------------------------------------------------------
 static thread_local InChain *t_innermostChain = nullptr;
+static thread_local uint64_t t_pipeScopeSeq = 0;
 
 InChain::InChain(const ServicePipe &pipe, Kind kind) noexcept
-    : m_pipe(pipe.get()), m_outer(t_innermostChain) {
+    : m_pipe(pipe.get()),
+      m_outer(t_innermostChain),
+      m_seq(++t_pipeScopeSeq) {
     // A driver counts the thread in on the pipe only as its outermost mark
     // of it: nested in a call through a handle, the call is counted
     // in flight already; nested in another driver's mark, the thread is in
@@ -178,7 +181,10 @@ static thread_local EndingScope *t_innermostEnding = nullptr;
 
 EndingScope::EndingScope(const IServiceFilterInstancePipe *pipe,
                          uint64_t generation) noexcept
-    : m_pipe(pipe), m_generation(generation), m_outer(t_innermostEnding) {
+    : m_pipe(pipe),
+      m_generation(generation),
+      m_outer(t_innermostEnding),
+      m_seq(++t_pipeScopeSeq) {
     t_innermostEnding = this;
 }
 
@@ -200,6 +206,15 @@ bool EndingScope::endingHere(const IServiceFilterInstancePipe *pipe,
 
 const IServiceFilterInstancePipe *EndingScope::innermost() noexcept {
     return t_innermostEnding ? t_innermostEnding->m_pipe : nullptr;
+}
+
+const IServiceFilterInstancePipe *innermostPipeScope() noexcept {
+    if (!t_innermostChain)
+        return t_innermostEnding ? t_innermostEnding->m_pipe : nullptr;
+    if (!t_innermostEnding) return t_innermostChain->m_pipe;
+    return t_innermostEnding->m_seq > t_innermostChain->m_seq
+               ? t_innermostEnding->m_pipe
+               : t_innermostChain->m_pipe;
 }
 
 /**

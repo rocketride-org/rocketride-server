@@ -1240,8 +1240,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 throw std::invalid_argument(
                     "monitorUser takes a list of notes, or None to clear "
                     "them");
-            const auto *pipe = InChain::innermost() ? InChain::innermost()
-                                                    : EndingScope::innermost();
+            const auto *pipe = innermostPipeScope();
             if (pipe && pipe->traceId != 0) {
                 json::Value envelope(json::objectValue);
                 envelope["traceId"] = static_cast<json::UInt64>(pipe->traceId);

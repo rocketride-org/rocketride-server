@@ -2237,6 +2237,36 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         REQUIRE_NO_ERROR(endpoint->putPipe(held));
     }
 
+    SECTION("innermostPipeScope tracks relative nesting across InChain and EndingScope") {
+        auto pipeA = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+        auto pipeB = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+        REQUIRE_NO_ERROR(pipeA);
+        REQUIRE_NO_ERROR(pipeB);
+        ServicePipe heldA = *pipeA;
+        ServicePipe heldB = *pipeB;
+        REQUIRE(innermostPipeScope() == nullptr);
+
+        _block() {
+            InChain chainA{heldA, InChain::Kind::Driver};
+            REQUIRE(innermostPipeScope() == heldA.get());
+
+            _block() {
+                EndingScope endB{heldB.get(), heldB->generation.load()};
+                REQUIRE(innermostPipeScope() == heldB.get());
+
+                _block() {
+                    InChain nestedA{heldA, InChain::Kind::Call};
+                    REQUIRE(innermostPipeScope() == heldA.get());
+                }
+                REQUIRE(innermostPipeScope() == heldB.get());
+            }
+            REQUIRE(innermostPipeScope() == heldA.get());
+        }
+        REQUIRE(innermostPipeScope() == nullptr);
+        REQUIRE_NO_ERROR(endpoint->putPipe(heldB));
+        REQUIRE_NO_ERROR(endpoint->putPipe(heldA));
+    }
+
     SECTION("a worker hammering a put of a C++ driver's pipe never ends it, inside a lane or between lanes (R392's check-then-act)") {
         auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
         REQUIRE_NO_ERROR(pipe);
