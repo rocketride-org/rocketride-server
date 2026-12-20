@@ -22,12 +22,13 @@
 
 """A version stored before publish refused its ``source`` or ``roots``: what a start, a call and a run-now answer."""
 
+import copy
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from ai.account.file_store import roots_text
-from ai.modules.task.component_checks import SOURCE_NOT_TEXT
+from ai.modules.task.component_checks import SOURCE_NOT_TEXT, publish_problem
 from ai.modules.task.task_engine import SHARED_EXIT_START_FAILED, TaskEngine
 from ai.modules.task.types import TaskError
 
@@ -141,6 +142,29 @@ async def test_the_operators_event_of_a_shared_engines_end_keeps_the_engines_own
     sent = [call.args[1]['body'] for call in engine._server.broadcast_server_event.await_args_list]
     assert [body['exitMessage'] for body in sent if body.get('kind') == 'apaevt_engine_end'] == [IMPORT_ERROR]
     assert engine._status.exitMessage == SAID
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('source', 'refusal'),
+    [('prompt_1', SAID), (['webhook_1'], SOURCE_NOT_TEXT), (5, SOURCE_NOT_TEXT), (True, SOURCE_NOT_TEXT)],
+    ids=repr,
+)
+async def test_a_stored_version_that_runs_by_an_address_is_refused_when_published_again_unchanged(
+    source, refusal, catalog, engines, deployments
+):
+    """
+    Refused on purpose (decisions 4, 10 and 22): its default ``source`` cannot start, though a call by the address of
+    its webhook runs it, as on develop. The same pipe with a source component as its ``source`` is published.
+    """
+    pipeline = {**_pipeline(), 'source': source}
+    deployments.deploy('=user/user-a', pipeline=copy.deepcopy(pipeline))
+
+    control = await _resolve(_server(), ADDRESS, _caller('user-a'), 'task.data')
+
+    assert control.source == 'webhook_1' and control.engine_state == 'running'
+    assert publish_problem(pipeline) == refusal
+    assert publish_problem({**pipeline, 'source': 'webhook_1'}) is None
 
 
 @pytest.mark.asyncio

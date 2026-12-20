@@ -20,15 +20,17 @@ or cannot be read, or when another request moved or removed the deployment meanw
 registry add and pointer change lands in an immutable audit history
 (`deploy.history`, rows carry `seq` as the stable append-order identity).
 
-`deploy.add` refuses a pipe that cannot work, naming why: no format marker
+`deploy.add` refuses a pipe with any of these faults, naming it: no format marker
 (`"schema": 2`), a `$ENV[...]` macro, `nan` or an infinity, a component its node
 refuses, a shape the engine refuses at every start (two components with one id, an
-input, a control or a `source` naming no component), a `source` that is not text or
-whose node is not a source, a `roots` that is not a list of team or org paths, no
-source any address can start, lanes nested deeper than the engine's 64 calls (a
-response node makes one call itself, so at most 63 lanes lead to it), more than 2,000
-components or 10,000 lane inputs, or an invalid `parameters` map. A wiring fault only `validate`
-reports (a lane a node does not take, say) does not refuse it.
+input, a control or a `source` naming no component), a `source` that is a number,
+`true` or a non-empty list or object, or whose node is not a source (also when a
+call by the address of another source would start the pipe), a `roots` that is not a
+list of team or org paths, no source any address can start, lanes nested deeper than
+the engine's 64 calls (a response node makes one call itself, so at most 63 lanes
+lead to it), more than 2,000 components or 10,000 lane inputs, or an invalid
+`parameters` map. A wiring fault only `validate` reports (a lane a node does not
+take, say) does not refuse it.
 
 ```python
 result = await client.deploy.add(my_pipeline, comment='v2 prompt fix')

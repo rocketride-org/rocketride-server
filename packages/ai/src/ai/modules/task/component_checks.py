@@ -727,7 +727,9 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     if numbers:
         return '; '.join(entry['message'] for entry in numbers)
 
-    # A source that is no text is stored as it is and never found; declared roots no owner could declare fail every start
+    # A source that is a number, true or a non-empty list or object is stored as it is and names no component,
+    # though a call by the address of a source component runs the pipe; declared roots no owner could declare fail
+    # every start
     from ai.account.file_store import roots_problem
 
     problem = named_source(pipeline)[1] or roots_problem(pipeline.get('roots'))
@@ -746,6 +748,8 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     # A published pipe is entered by any of its sources: a source whose type is not its node's full name (the
     # marker check above read only the default's), a component one of them reaches deeper than the engine calls,
     # then a node's own rules on every node one of them reaches (the depth check bounds the size first)
+    # A default source whose node is none is refused too, though an address naming another source starts the pipe:
+    # a call by the plain name cannot
     if not refused:
         sources = start_sources(pipeline)
         named = source_type_problem(pipeline) or not_a_source_sentence(
