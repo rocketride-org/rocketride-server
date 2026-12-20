@@ -101,6 +101,11 @@ per-source execution settings for deploy runs (trace level, debug output). A man
 run has no run window (the schedule's `ttl` applies to scheduled fires only): it
 runs until the pipeline finishes or its token is terminated.
 
+A run started by `deploy.run` or by a schedule keeps the version it started on.
+When another version is published in your personal space while it runs, a call
+by name is refused with `TASK_ENGINE_UNAVAILABLE` until that run stops. On a
+team it is in nobody's way: each caller has a run of their own there.
+
 ## States
 
 | State | Meaning |
