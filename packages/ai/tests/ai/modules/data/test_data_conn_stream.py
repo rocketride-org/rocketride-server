@@ -52,9 +52,10 @@ import threading
 from unittest.mock import MagicMock
 
 import pytest
+from rocketlib import Ec
 
 from ai.modules.data import data_conn
-from ai.modules.data.data_conn import DataConn, DataConnPipe, RequestCancelled
+from ai.modules.data.data_conn import DataConn, DataConnPipe, RequestCancelled, RequestCut
 
 
 # ---------------------------------------------------------------------------
@@ -317,6 +318,25 @@ async def test_a_cancel_during_a_stream_answers_the_waiting_writes_with_the_requ
     with pytest.raises(RequestCancelled):
         await conn._write({}, {'pipeId': 1, 'streamSeq': 2, 'data': b'c'})
     assert _raw_written(conn_pipe) == []
+
+
+@pytest.mark.parametrize('accepted', [True, False], ids=['cancel accepted', 'no cancel'])
+async def test_a_streamed_write_whose_cancel_was_accepted_is_told_cancelled_when_the_engine_then_ends(
+    monkeypatch, accepted
+):
+    """E2. The caller's cancel came first, then the engine was told to stop: the request's own code, not ENGINE_CUT."""
+    conn, conn_pipe = _make_stream_conn(monkeypatch)
+
+    def refused(_data):
+        conn_pipe.cancelled = accepted
+        error = RuntimeError('this instance belongs to a call that has finished')
+        error.code = int(Ec.Cancelled)
+        raise error
+
+    conn_pipe.pipe.writeTagData.side_effect = refused
+    monkeypatch.setattr(data_conn, 'isCancelled', lambda: True)
+    with pytest.raises(RequestCancelled if accepted else RequestCut):
+        await conn.on_rrext_process({'arguments': {'subcommand': 'write', 'pipeId': 1, 'streamSeq': 0, 'data': b'a'}})
 
 
 def test_an_event_that_names_no_place_or_no_open_pipe_is_dropped(monkeypatch):

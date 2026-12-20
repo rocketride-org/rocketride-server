@@ -167,6 +167,29 @@ def test_a_refused_connection_is_no_failed_start():
     assert take_failed_start('cid-1', 'could not connect') is None
 
 
+def _raised_while_a_refusal_was_handled():
+    """The node handles the refusal and raises with another error as the cause: the refusal is only the context."""
+    try:
+        raise CredentialRefused('not_declared', 'no connection')
+    except CredentialRefused:
+        try:
+            raise RuntimeError('could not connect') from ValueError('fallback failed')
+        except RuntimeError as failure:
+            return failure
+
+
+def test_a_failure_raised_while_a_refusal_was_handled_is_no_failed_start():
+    """F5. The refusal is in the context, another error is the cause: both links are followed."""
+    failure = _raised_while_a_refusal_was_handled()
+    assert isinstance(failure.__cause__, ValueError) and isinstance(failure.__context__, CredentialRefused)
+    _fail(failure)
+    assert take_failed_start('cid-1', 'could not connect') is None
+    # The same chain without the refusal is a failed start
+    failure.__context__ = None
+    _fail(failure)
+    assert take_failed_start('cid-1', 'could not connect') is not None
+
+
 @pytest.mark.parametrize('how', [{'request': None}, {'hook': 'endGlobal'}])
 def test_a_start_for_no_request_and_an_end_are_not_marked(how):
     """F3. A start that fails the whole engine is recorded by the engine's end, as before."""

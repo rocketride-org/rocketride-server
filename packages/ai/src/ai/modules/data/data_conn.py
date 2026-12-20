@@ -375,7 +375,7 @@ def _refuse_when_ending() -> None:
         raise RequestNotTaken('The engine is ending and takes no new request')
 
 
-def _raise_if_cancelled(exc: BaseException, pipe_id: Any) -> None:
+def _raise_if_cancelled(exc: BaseException, pipe_id: Any, accepted: bool = False) -> None:
     """
     Turn the engine's ``Ec.Cancelled`` into ``RequestCancelled``; any other error passes.
 
@@ -383,11 +383,13 @@ def _raise_if_cancelled(exc: BaseException, pipe_id: Any) -> None:
         exc: The exception a pipe call raised (the binder's ``Error`` arrives
             as a plain ``Exception`` with an integer ``code``).
         pipe_id: The slot, for the message.
+        accepted: The engine accepted the caller's cancel of this request (``DataConnPipe.cancelled``).
 
     Raises:
-        RequestCancelled: ``exc`` is the binder refusing a cancelled request, not a request the engine's own end cut.
+        RequestCancelled: ``exc`` is the binder refusing a cancelled request: the caller's cancel was accepted, or the
+            engine's own end did not cut it.
     """
-    if getattr(exc, 'code', None) == int(Ec.Cancelled) and not isCancelled():
+    if getattr(exc, 'code', None) == int(Ec.Cancelled) and (accepted or not isCancelled()):
         raise RequestCancelled(f'Pipe {pipe_id}: the request was cancelled') from exc
 
 
@@ -2657,7 +2659,7 @@ class DataConn(DAPConn):
         except Exception as exc:
             # A cancelled request answers with its own code; the pipe stays
             # open for the close that releases it
-            _raise_if_cancelled(exc, pipe_id)
+            _raise_if_cancelled(exc, pipe_id, conn_pipe.cancelled)
             raise
         finally:
             # The write is over, whether it succeeded or failed: the zombie
@@ -2706,7 +2708,7 @@ class DataConn(DAPConn):
                 stuck_at = None if writing else conn_pipe.stream_next
             await answer
         except Exception as exc:
-            _raise_if_cancelled(exc, conn_pipe.pipe_id)
+            _raise_if_cancelled(exc, conn_pipe.pipe_id, conn_pipe.cancelled)
             raise
 
     async def _stream_finish(self, conn_pipe: DataConnPipe) -> None:
@@ -3186,7 +3188,7 @@ class DataConn(DAPConn):
             return self.build_response(request, body={'result': result, 'traceId': trace_id})
         except Exception as exc:
             # A tool call on a cancelled pipe answers with the request's code
-            _raise_if_cancelled(exc, pipe_id)
+            _raise_if_cancelled(exc, pipe_id, conn_pipe is not None and conn_pipe.cancelled)
             raise
         finally:
             if conn_pipe is not None:

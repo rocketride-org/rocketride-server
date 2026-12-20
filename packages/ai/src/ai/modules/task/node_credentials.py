@@ -304,13 +304,17 @@ def connection_of(
         node may have had either.
     """
     own = _speaks_for_control(control, binding.caller)
-    then, now = (
-        (str(chosen[node].account.scope), chosen[node].account.row_id) if chosen and node in chosen else ('', '')
-        for chosen, node in (
-            (binding.credentials, _author_node(task, control, node_id, binding.index_map)),
-            (control.credentials, _author_node(task, control, node_id)),
-        )
-    )
+
+    def row(chosen: Any, node: Optional[str]) -> Tuple[str, Any]:
+        return (str(chosen[node].account.scope), chosen[node].account.row_id) if chosen and node in chosen else ('', '')
+
+    # The request's connection by the names it was admitted under; the control's present one by the names its pipeline
+    # has now, also when a newer version moved it off this engine (a drain keeps the old names, for the old requests)
+    then = row(binding.credentials, _author_node(task, control, node_id, binding.index_map))
+    try:
+        now = row(control.credentials, _author_node(task, control, node_id, control.index_map))
+    except ChannelRefused:
+        now = ('', '')  # the pipeline has no node there now
     if then != now:
         return 'user', False
     scope, _ = then

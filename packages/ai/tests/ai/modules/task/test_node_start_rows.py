@@ -146,6 +146,55 @@ async def test_the_row_is_of_the_request_that_failed(world, monkeypatch, caller,
         assert 'reporting' in row['text'] and SECRET not in str(row) and len(row['text']) < 60 * len(SAID)
 
 
+@on_the_made_up_clock
+@pytest.mark.parametrize('kept', [True, False], ids=['the same connection', 'another connection'])
+async def test_a_version_that_moves_the_run_to_another_engine_and_renames_the_node_keeps_its_text(
+    world, monkeypatch, kept
+):  # noqa: F811
+    """F4. The request still runs on the engine the run left; the run's connection for that node is now under its new name.
+    Before: it was looked for under the old name, found missing, and the text was left out.
+    """
+    from ai.account import account
+
+    from .test_resolve_target import _PROMPT_2
+    from .test_task_engine_sharing import _pipeline
+
+    store = _Store()
+    for call in ('versions', 'history', 'history_append'):
+        monkeypatch.setattr(account, f'deployments_{call}', getattr(store, f'deployments_{call}'), raising=False)
+    monkeypatch.setattr(account, 'person_teams', store.person_teams, raising=False)
+    world.rungs.publish(TEAM, 1)
+    name = f'{TEAM}/{ADDRESS}'
+    await _call(world.rungs, 'process', name)
+    control, engine = world.rungs.control('team'), world.engine
+    # The node and its connection as in the test above: a name the stand-in engine does not read connections for
+    node = 'db_1'
+    engine._index_cache = control.index_cache = IndexMap(['src', node], 2, engine_indexes=True)
+    control.credentials = _chosen('team', node)
+    credential_scrub.register_values(control.key, [SECRET])
+    world.answers['process'] = {'success': False, 'message': SAID, 'failedStart': {'node': node, 'text': SAID}}
+    world.process[engine].gate = asyncio.Event()
+    world.ran.clear()
+    call = asyncio.ensure_future(_call(world.rungs, 'process', control.key, _caller('user-a')))
+    await _until(lambda: world.ran, 'the request runs')
+
+    # Version 2 renames the node and adds one after it, so the run moves to another engine; the request stays on the first
+    renamed = _pipeline(extra={**_PROMPT_2, 'id': 'prompt_z'})
+    renamed['components'][1]['id'] = 'prompt_renamed'
+    world.rungs.publish(TEAM, 2, pipeline=renamed)
+    await world.ts.resolve_target(_caller(), name, 'task.data')
+    assert [drain.engine for drain in control.draining] == [engine] and control.index_map.to_id(1) == 'prompt_renamed'
+    control.credentials = _chosen('team', 'prompt_renamed', row=1 if kept else 2)
+
+    world.process[engine].gate.set()
+    with pytest.raises(RuntimeError, match='could not connect'):
+        await asyncio.wait_for(call, 5)
+    await _until(lambda: store.rows, 'the row')
+    ((version, row),) = store.rows
+    assert (version, row['kind']) == (1, 'failed_to_start')
+    assert bool(row.get('text')) is kept and SECRET not in str(row)
+
+
 @pytest.mark.parametrize('names', [['src', 'db_1'], ['src', 'db_main']], ids=['the same name', 'renamed'])
 @pytest.mark.parametrize('scope, expected', [('user', ('user', False)), ('team', ('user', False)), (None, ('', True))])
 def test_whose_connection_the_node_used_is_read_by_the_name_it_had(scope, names, expected):
@@ -157,6 +206,18 @@ def test_whose_connection_the_node_used_is_read_by_the_name_it_had(scope, names,
     control = MagicMock(
         spec=TaskControl, credentials={}, caller_id='user-1', orgId='org-1', draining=[], index_map=after
     )
+    assert node_credentials.connection_of(engine, control, binding, 'db_1') == expected
+
+
+@pytest.mark.parametrize('scope, expected', [('team', ('user', False)), (None, ('', True))])
+def test_a_node_the_present_version_does_not_have_reads_as_having_no_connection_now(scope, expected):
+    """F4. A row is still written: the text only when the node had no connection then either."""
+    engine = MagicMock(spec=TaskEngine, index_map=IndexMap(['src', 'db_1'], 2, engine_indexes=True))
+    binding = AdmittedBinding(
+        'run-1', None, credentials=_chosen(scope), index_map=IndexMap(['src', 'db_1'], 2, engine_indexes=True)
+    )
+    now = IndexMap(['src'], 1, engine_indexes=True)
+    control = MagicMock(spec=TaskControl, credentials={}, caller_id='user-1', orgId='org-1', draining=[], index_map=now)
     assert node_credentials.connection_of(engine, control, binding, 'db_1') == expected
 
 

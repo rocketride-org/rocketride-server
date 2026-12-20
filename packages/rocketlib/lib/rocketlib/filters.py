@@ -426,13 +426,17 @@ def _note_failed_start(node_global: 'IGlobalBase', failure: BaseException) -> No
     A refused connection is no such failure, nor is anything raised while one was handled.
     """
     try:
-        cause: Optional[BaseException] = failure
+        # Both links of each error: one raised while a refusal was handled can name another error as its cause
+        chain: List[Optional[BaseException]] = [failure]
         seen: Set[int] = set()
-        while cause is not None and id(cause) not in seen:
+        while chain:
+            cause = chain.pop()
+            if cause is None or id(cause) in seen:
+                continue
             if isinstance(cause, CredentialRefused):
                 return
             seen.add(id(cause))
-            cause = cause.__cause__ or cause.__context__
+            chain += [cause.__cause__, cause.__context__]
         request = getattr(node_global, '_rr_binding', None)
         if not request:
             return

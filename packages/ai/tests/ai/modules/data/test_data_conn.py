@@ -1070,6 +1070,51 @@ async def test_a_request_its_caller_cancelled_is_told_so_also_while_the_engine_e
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('accepted', [True, False], ids=['cancel accepted', 'no cancel'])
+async def test_a_write_whose_cancel_was_accepted_is_told_cancelled_when_the_engine_then_ends(monkeypatch, accepted):
+    """E2. The caller's cancel came first, then the engine was told to stop. Before: ENGINE_CUT, which reads as an end that
+    may have run, not as the caller's own cancel.
+    """
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    conn_pipe.lane = 'json'
+
+    def refused(_value):
+        # The engine accepts the cancel while the write runs, and the binder refuses its next step
+        conn_pipe.cancelled = accepted
+        raise _refusal_of_a_cancel()
+
+    conn_pipe.pipe.writeJson.side_effect = refused
+    _ending(monkeypatch)
+    with pytest.raises(RequestCancelled if accepted else RequestCut):
+        await conn.on_rrext_process({'arguments': {'subcommand': 'write', 'pipeId': 1, 'data': b'{"k": 1}'}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('accepted', [True, False], ids=['cancel accepted', 'no cancel'])
+async def test_a_tool_call_whose_cancel_was_accepted_is_told_cancelled_when_the_engine_then_ends(monkeypatch, accepted):
+    """E2. The same for a tool call on the cancelled pipe."""
+    conn = _make_conn()
+    pipe = MagicMock(pipeId=1, traceId=11)
+    pipe.pipeType.id = 'tool_1'
+    pipe.next = None
+    record = DataConnPipe(pipe_id=1, pipe=pipe, is_open=True)
+
+    def invoke(*_args, **_kwargs):
+        record.cancelled = accepted
+        raise _refusal_of_a_cancel()
+
+    pipe.pyInstance.invoke = MagicMock(side_effect=invoke)
+    conn._emit_tool_trace = lambda *a, **k: None
+    conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
+    conn._pipe_map = {1: record}
+    _ending(monkeypatch)
+    arguments = {'subcommand': 'tool', 'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, 'pipeId': 1}
+    with pytest.raises(RequestCancelled if accepted else RequestCut):
+        await conn.on_rrext_process({'command': 'rrext_process', 'seq': 2, 'arguments': arguments})
+    pipe.pyInstance.invoke.assert_called_once()
+
+
+@pytest.mark.asyncio
 async def test_a_close_the_engines_end_cut_is_never_a_success(monkeypatch):
     """E2. The close raised before the engine marked the object: before, the caller got a clean, empty answer."""
     conn, conn_pipe = _make_text_conn(monkeypatch)
