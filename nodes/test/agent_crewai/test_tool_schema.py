@@ -264,6 +264,41 @@ class TestNestedSchema:
         assert guest['properties']['loyalty_id']['description'] == 'Optional. Loyalty number.'
         assert 'description' not in guest['properties']['name']
 
+    def test_optional_arguments_keep_their_labels_when_crewai_unwraps_them(self):
+        schema = {
+            'required': ['id'],
+            'properties': {
+                'id': {'type': 'string', 'description': 'Booking ID.'},
+                'floor': {'type': 'integer'},
+                'room': _BOOKING['properties']['room'],
+                'guest': {'$ref': '#/$defs/Guest'},
+            },
+            '$defs': {'Guest': {**_GUEST, 'description': 'Who stays.'}},
+        }
+        model = _schema_of(schema)
+        shown = model.model_json_schema()
+        # CrewAI rewrites required on the string form of the object type.
+        assert shown['type'] == ['object']
+        assert shown['required'] == ['id']
+        props = shown['properties']
+        assert props['id']['description'] == 'Booking ID.'
+        assert props['floor']['description'] == 'Optional.'
+        for name, label in [('room', 'Optional. Room code.'), ('guest', 'Optional. Who stays.')]:
+            assert props[name]['description'] == label
+            assert _shown(schema, name)['description'] == label
+        assert model.model_validate({'id': 'x'}).guest is None
+        assert model.model_validate({'id': 'x', 'room': None}).room is None
+        assert schema['$defs']['Guest']['description'] == 'Who stays.'
+
+    def test_optional_literal_hint_survives_a_reference_description(self):
+        value = {'type': 'object'}
+        schema = {
+            'properties': {'mode': {'$ref': '#/$defs/Mode', 'description': 'Choose.'}},
+            '$defs': {'Mode': {'const': value}},
+        }
+        desc = _shown(schema, 'mode')['description']
+        assert desc == f'Optional. Choose. The value must equal {json.dumps(value)}.'
+
     def test_optional_fields_and_maps_survive_crewai_strict_schema_rewriting(self):
         # CrewAI only forces required fields and closes maps on the string form of the object type.
         options = {'type': 'object', 'properties': {'preferences': {'type': 'object', 'additionalProperties': True}}}
@@ -494,6 +529,65 @@ class TestNestedSchema:
         assert 'loyalty_id' in props['guest']['properties']
         args = {'filters': {'left': {'right': 'x'}}, 'guest': {'name': 'Maria'}}
         assert model.model_validate(args).model_dump() == args
+
+    def test_large_integers_use_the_budget_before_literal_formatting(self, monkeypatch):
+        monkeypatch.setattr(crewai_base, '_MAX_TOOL_DETAIL_CHARS', 128)
+        schema = {'$defs': {'Code': {'const': {'type': 'object', 'code': -(10**180)}}}}
+        budget = crewai_base._ExpansionBudget()
+
+        def unexpected_formatting(value):
+            pytest.fail('large integer reached literal formatting')
+
+        monkeypatch.setattr(crewai_base, '_conflicts_with_renderer', unexpected_formatting)
+        assert crewai_base._shown_schema({'$ref': '#/$defs/Code'}, schema, budget) is None
+
+    def test_schema_count_resets_per_argument_but_work_is_shared(self, monkeypatch):
+        monkeypatch.setattr(crewai_base, '_MAX_SHOWN_SCHEMAS', 1)
+        budget = crewai_base._ExpansionBudget()
+        budget.charge('ok')
+        remaining = budget.remaining
+        assert crewai_base._shown_schema({'items': {'type': 'string'}}, {}, budget) is None
+        assert crewai_base._shown_schema({'enum': ['A']}, {}, budget) == {'enum': ['A']}
+        assert budget.remaining < remaining
+
+    @pytest.mark.parametrize('nested', [False, True])
+    def test_reference_and_sibling_constraints_both_apply(self, nested):
+        code = {'$ref': '#/$defs/Alias', 'enum': ['B', 'C'], 'description': 'Booking code.'}
+        prop = {'type': 'object', 'properties': {'code': code}, 'required': ['code']} if nested else code
+        schema = {
+            'properties': {'value': prop},
+            'required': ['value'],
+            '$defs': {'Alias': {'$ref': '#/$defs/Code'}, 'Code': {'type': 'string', 'enum': ['A', 'B']}},
+        }
+        shown = _shown(schema, 'value')
+        item = shown['properties']['code'] if nested else shown
+        assert item['description'] == 'Booking code.'
+        assert [part['enum'] for part in item['allOf']] == [['A', 'B'], ['B', 'C']]
+        assert 'enum' not in item
+        # Validation remains the host's job.
+        value = {'code': 'C'} if nested else 'C'
+        assert _schema_of(schema).model_validate({'value': value}).value == value
+
+    @pytest.mark.parametrize('sibling', [{}, {'type': 'object'}, {'type': ['object']}])
+    def test_repeated_object_type_does_not_close_a_reference(self, sibling):
+        schema = {
+            'properties': {'guest': {'$ref': '#/$defs/Guest', **sibling}},
+            'required': ['guest'],
+            '$defs': {'Guest': _GUEST},
+        }
+        # A separate bare object branch becomes a closed, empty object when CrewAI renders it.
+        guest = _shown(schema, 'guest')
+        assert 'allOf' not in guest
+        assert guest['type'] == ['object']
+        assert guest['required'] == ['name']
+        assert guest['properties']['name'] == {'type': 'string'}
+
+    def test_reference_and_sibling_keep_both_numeric_bounds(self):
+        schema = {
+            'properties': {'count': {'$ref': '#/$defs/Count', 'minimum': 1}},
+            '$defs': {'Count': {'type': 'integer', 'minimum': 3}},
+        }
+        assert [part['minimum'] for part in _shown(schema, 'count')['allOf']] == [3, 1]
 
     def test_references_are_replaced(self):
         schema = {
