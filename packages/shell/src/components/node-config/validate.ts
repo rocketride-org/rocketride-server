@@ -73,8 +73,8 @@ const PATTERN_SEARCH_LIMIT = 1024;
  *
  * @param descriptor - The leaf (or param) descriptor.
  * @param value - The effective value (stored ?? default).
- * @param setting - True for a setting of the node itself, whose blank text may be refused; a blank
- *                  inside a list is left to the node (some skip a half-filled row).
+ * @param setting - True for a setting of the node itself, whose empty text its own rule may refuse; inside
+ *                  a list that rule is not asked (some nodes skip a half-filled row).
  * @returns The problem message, or null when the value fits.
  */
 export function validateLeafValue(descriptor: Record<string, unknown>, value: unknown, setting = false): string | null {
@@ -198,7 +198,7 @@ function nullInRow(fields: ServiceProperty[], row: unknown): string | null {
 		}
 		const chosen = values[name] === undefined ? field.default : values[name];
 		const branch = selectorBranches(field).find(([value]) => value === chosen);
-		const [block, inside] = isGroup(field) ? [name, field.properties as ServiceProperty[]] : [String(chosen), branch?.[1]?.properties];
+		const [block, inside] = isGroup(field) ? [name, field.properties as ServiceProperty[]] : [branch?.[0] ?? '', branch?.[1]?.properties];
 		const missing = inside ? nullInRow(inside, values[block]) : null;
 		if (missing) return `${block}, ${missing}`;
 	}
@@ -206,12 +206,11 @@ function nullInRow(fields: ServiceProperty[], row: unknown): string | null {
 }
 
 /**
- * Whether blank text written in this setting is a value its own rule refuses, not a setting left out: a text
- * setting with a default of its own and a `minLength` or `pattern` blank text does not meet. A choice (`enum`) is
- * left to its node. The engine's rule (`_blank_is_refused`).
+ * Whether empty text in this setting is refused by the setting's own `minLength` or `pattern`: a text setting whose
+ * default is not empty, and which is no choice (`enum`). The engine's rule (`_blank_is_refused`).
  *
  * @param descriptor - The leaf descriptor.
- * @returns True when the blank is refused.
+ * @returns True when empty text is refused.
  */
 function blankIsRefused(descriptor: Record<string, unknown>): boolean {
 	if (descriptor.type !== 'string' || !descriptor.default || (descriptor.enum !== undefined && descriptor.enum !== null)) return false;

@@ -423,11 +423,12 @@ def _type_error(kind: str, value: Any) -> Optional[str]:
 
 def _blank_is_refused(descriptor: Dict[str, Any]) -> bool:
     """
-    Whether blank text written in this setting is a value its own rule refuses, not a setting left out.
+    Whether empty text in this setting of a node is refused by the setting's own ``minLength`` or ``pattern``.
 
-    Blank means "not set" for most settings, and nodes read it so. Not where a text setting has a default of its own
-    and a ``minLength`` or ``pattern`` blank text does not meet: the node would get the blank and not the default. A
-    choice (``enum``) is left to its node, as several read a blank one as "none chosen".
+    The default never stands in for empty text. So where there is a default, and a rule empty text does not meet, the
+    node would get a value it may be unable to use. A choice (``enum``) is left to its node, as several read an empty one as
+    "none chosen"; a selector is judged by ``resolveConfig``. The whole rule for empty text is in
+    ``docs/development/nodes/services-schema.md``.
     """
     if descriptor.get('type') != 'string' or not descriptor.get('default') or descriptor.get('enum') is not None:
         return False
@@ -451,9 +452,9 @@ def _validate_value(
     Step 1: required leaves need a value; text of nothing but whitespace is
     none. Step 2: type, enum, bounds, every value as written.
 
-    ``setting`` is True for a setting of the node itself, whose blank text may
-    be refused (``_blank_is_refused``). A blank inside a list is left to the
-    node: some skip a half-filled row.
+    ``setting`` is True for a setting of the node itself, whose empty text its
+    own rule may refuse (``_blank_is_refused``). Inside a list that rule is not
+    asked: some nodes skip a half-filled row.
     """
     kind = descriptor.get('type')
     required = bool(descriptor.get('required')) and kind not in UNCHECKED_TYPES

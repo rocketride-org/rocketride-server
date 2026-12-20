@@ -27,6 +27,7 @@
 from __future__ import annotations
 
 import copy
+import itertools
 import re
 
 import pytest
@@ -963,7 +964,7 @@ def test_every_shipped_nodes_dotted_names_refuse_the_split_form():
     assert checked > 0
 
 
-# ==== Blank text, and a null in a list ========================================
+# ==== Empty text, and a null in a list =========================================
 
 
 def _one(**leaf):
@@ -972,8 +973,8 @@ def _one(**leaf):
     return {'protocol': 'x://', 'title': 'X', 'properties': [leaf], 'params': [{'field': 'name', 'tool': True}]}
 
 
-class TestBlankText:
-    """Blank text a setting's own rule refuses is refused where the node would get it in place of its default."""
+class TestEmptyText:
+    """A text setting with a default refuses empty text its own rule refuses: the default does not stand in for it."""
 
     @pytest.mark.parametrize(
         'rule, problem',
@@ -1011,8 +1012,8 @@ class TestBlankText:
         ],
         ids=lambda leaf: ' '.join(f'{k}={v}' for k, v in leaf.items()),
     )
-    def test_still_not_set_everywhere_else(self, leaf):
-        """No rule, no default, an empty default, a choice, a number, a switch: the node reads the blank its own way."""
+    def test_reaches_the_node_as_written(self, leaf):
+        """No rule, no default, an empty default, a choice, a number, a switch: the node reads it its own way."""
         assert resolveConfig(_one(**leaf), {'name': ''})['name'] == ''
 
     def test_a_required_one_keeps_its_sentence(self):
@@ -1050,6 +1051,45 @@ class TestBlankText:
         stored = {'rows': [{'column': ''}], 'words': ['']}
         assert resolveConfig(schema, stored)['rows'] == [{'column': ''}]
         assert resolveConfig(schema, stored)['words'] == ['']
+
+    @pytest.mark.parametrize('in_a_list', [False, True], ids=['setting', 'list'])
+    def test_the_rule_the_docs_give_holds_for_every_kind_of_field(self, in_a_list):
+        """Empty text is refused exactly where "Empty text" in services-schema.md says, else it arrives as written."""
+        kinds = ('string', 'integer', 'number', 'boolean', 'array', 'object', 'secret', 'constant')
+        refusing = ({'minLength': 1}, {'pattern': '^[a-z]+$'})
+        rules = ({}, {'minLength': 0}, {'pattern': '^[a-z]*$'}, *refusing)
+        choices = (None, [['a', 'A'], ['b', 'B']], {'a': {'properties': []}, 'b': {}})
+        for kind, default, rule, enum, required in itertools.product(
+            kinds, (None, '', 'a'), rules, choices, (False, True)
+        ):
+            selector = isinstance(enum, dict)
+            if selector and kind != 'string':
+                continue
+            leaf = {'name': 'name', 'type': kind, 'default': default, 'enum': enum, 'required': required, **rule}
+            schema = _one(type='array', item={'type': 'object', 'properties': [leaf]}) if in_a_list else _one(**leaf)
+            expected = (
+                (required and kind not in ('secret', 'constant'))
+                or (selector and not in_a_list)
+                or (kind == 'string' and not in_a_list and enum is None and default == 'a' and rule in refusing)
+            )
+            stored = [{'name': ''}] if in_a_list else ''
+            arrives = default if kind == 'constant' and not in_a_list else stored
+            try:
+                assert resolveConfig(schema, {'name': stored})['name'] == arrives, leaf
+                refused = False
+            except ConfigError:
+                refused = True
+            assert refused == expected, leaf
+
+    def test_text_in_place_of_a_group_of_fields_is_a_type_error(self):
+        """A group, and a list's row of declared fields, hold fields and no text of their own."""
+        fields = [{'name': 'topic', 'path': 'name.topic', 'type': 'string'}]
+        with pytest.raises(ConfigError, match='"name" must be a group of settings'):
+            resolveConfig(
+                {'protocol': 'x://', 'title': 'X', 'properties': [{'name': 'name', 'properties': fields}]}, {'name': ''}
+            )
+        with pytest.raises(ConfigError, match=r'"name\[0\]" expects object, got str'):
+            resolveConfig(_one(type='array', item={'type': 'object', 'properties': fields}), {'name': ['']})
 
 
 class TestNullInAList:
@@ -1127,8 +1167,8 @@ class TestPattern:
         assert resolveConfig(PATTERNED, {})['prefix'] == 'rr:'
 
     def test_an_empty_value_is_not_a_form_problem(self):
-        # Empty means absent where the setting has no default to lose (TestBlankText), and absence is what
-        # `required` is about, not the form
+        # Empty text is held to the form only where the setting has a default (TestEmptyText); whether a
+        # value is needed is what `required` is about
         assert resolveConfig(PATTERNED, {'note': ''})['note'] == ''
 
     def test_a_placeholder_is_held_to_the_form_as_written(self):
