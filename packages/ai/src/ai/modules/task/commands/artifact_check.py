@@ -42,8 +42,8 @@ left that many without an answer, a deploy that would have to wait behind them
 is refused at once. No lock is held meanwhile.
 
 As the read may take that long, a deploy looks at its rung before and after
-it, and gives way to a request that moved the rung in between
-(:func:`require_not_overtaken`).
+it (:func:`look_at_rung`), and gives way to a request that moved the rung in
+between (:func:`require_not_overtaken`).
 """
 
 import asyncio
@@ -61,6 +61,9 @@ ARTIFACT_WAIT_SECONDS = 30.0
 #: How many reads are made at a time, and how long after it was sent one counts as late (an artifact is one small file)
 MAX_READS = 2
 LATE_AFTER_SECONDS = 10.0
+
+#: What :func:`look_at_rung` saw of a rung: its deployment, or the last removal of one that serves nothing
+RungLook = Tuple[Optional[Dict[str, Any]], Optional[int]]
 
 _slots = asyncio.Semaphore(MAX_READS)
 
@@ -116,8 +119,6 @@ async def require_whole_artifact(
     error = task.exception()
     if error is None:
         return task.result()
-    if await _is_unlisted(account, org_id, project_id, version):
-        return None
     if _is_damaged(error):
         raise ValueError(
             f'{name} cannot be deployed: its stored artifact is missing or is not what was published, so no run of '
@@ -126,11 +127,37 @@ async def require_whole_artifact(
     raise ValueError(f'{name} could not be read ({error}); {again}') from error
 
 
+async def look_at_rung(account: Any, org_id: str, team_id: str, project_id: str) -> RungLook:
+    """
+    What a rung serves now, for :func:`require_not_overtaken` to compare with a later look.
+
+    A removed deployment reads as none at all, so for a rung that serves nothing the look also holds the history
+    line of its last removal: one deployed and removed between two looks has a new one.
+
+    Args:
+        account: The account singleton.
+        org_id: The org the rung belongs to.
+        team_id: The rung's audience.
+        project_id: The registry name.
+
+    Returns:
+        The rung's deployment (``deployments_get``) and None; or None and the ``seq`` of its last removal, None for
+        a rung nothing was ever removed from.
+    """
+    deployment = await account.deployments_get(org_id, team_id, project_id)
+    if deployment:
+        return deployment, None
+    removals = await account.deployments_history(
+        org_id, project_id, team_id, {'filters': {'action': ['remove']}, 'page': 1, 'page_size': 1}
+    )
+    return None, next((row.get('seq') for row in removals['rows']), None)
+
+
 def require_not_overtaken(
     project_id: str,
     version: int,
-    before: Optional[Dict[str, Any]],
-    now: Optional[Dict[str, Any]],
+    before: RungLook,
+    now: RungLook,
     *,
     added: bool = False,
 ) -> None:
@@ -143,7 +170,7 @@ def require_not_overtaken(
     Args:
         project_id: The registry name.
         version: The version this request deploys.
-        before: The rung's deployment before the read (``deployments_get``).
+        before: The rung before the read (:func:`look_at_rung`).
         now: The same after it.
         added: The same request added the version, which stands.
 
@@ -151,12 +178,14 @@ def require_not_overtaken(
         ValueError: The rung was moved to another version, or removed.
     """
 
-    def move(deployment: Optional[Dict[str, Any]]) -> Optional[Tuple[Any, Any]]:
-        return (deployment.get('version'), deployment.get('deployedAt')) if deployment else None
+    def move(look: RungLook) -> Any:
+        deployment, last_removal = look
+        return (deployment.get('version'), deployment.get('deployedAt')) if deployment else last_removal
 
-    if move(now) == move(before) or (now or {}).get('version') == version:
+    serves, _last_removal = now
+    if move(now) == move(before) or (serves or {}).get('version') == version:
         return
-    stands = f'it is at version {now["version"]} now' if now else 'it was removed'
+    stands = f'it is at version {serves["version"]} now' if serves else 'it was removed'
     left = (
         f'version {version} was added and not deployed. Deploy it'
         if added
@@ -169,12 +198,21 @@ def require_not_overtaken(
 
 
 async def _read(account: Any, org_id: str, project_id: str, version: int) -> Any:
-    """One version's artifact, read when one of the :data:`MAX_READS` places is free."""
+    """
+    One version's artifact, read when one of the :data:`MAX_READS` places is free; None for a version not listed.
+
+    The registry is asked about a failed read in here, so that the deploys that share the read share the question,
+    and none waits for its answer past its own limit.
+    """
     async with _slots:
         key = (org_id, project_id, version)
         _sent[key] = time.monotonic()
         try:
             return await account.deployments_artifact(*key)
+        except Exception:
+            if await _is_unlisted(account, *key):
+                return None
+            raise
         finally:
             del _sent[key]
 

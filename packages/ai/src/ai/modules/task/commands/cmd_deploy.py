@@ -90,7 +90,7 @@ from ai.account.pipe_bundle import (
 from ai.common.dap import DAPConn, TransportBase
 from ai.common.list_rows import paginate_rows, split_range_suffix
 
-from .artifact_check import require_not_overtaken, require_whole_artifact
+from .artifact_check import look_at_rung, require_not_overtaken, require_whole_artifact
 from ..address import validate_component_ids, validate_segment
 from ..deploy_events import broadcast_deploy_changed, broadcast_review_state, release_deployment_holds
 from ..deployment_failures import FAILURE_ACTION
@@ -1080,9 +1080,9 @@ class DeployCommands(_DeployBase):
             # just added is a draft, so it cannot go public
             if deploy_team == PUBLIC_AUDIENCE:
                 version = int(entry['version'])
-                before = await account.deployments_get(org_id, deploy_team, project_id)
+                before = await look_at_rung(account, org_id, deploy_team, project_id)
                 await self._require_store_publishable(org_id, project_id, version, added=True)
-                now = await account.deployments_get(org_id, deploy_team, project_id)
+                now = await look_at_rung(account, org_id, deploy_team, project_id)
                 require_standing(self, standing, session_changed)
                 require_not_overtaken(project_id, version, before, now, added=True)
             dep = await account.deployments_deploy(

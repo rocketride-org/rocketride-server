@@ -260,6 +260,64 @@ async def test_a_slow_deploy_never_undoes_what_was_done_meanwhile(then, account_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'then', ['deployed and removed', 'deployed, removed and another line', 'another line', 'nothing']
+)
+@pytest.mark.parametrize('earlier', ['never used', 'removed before'])
+@pytest.mark.parametrize('command', ['deploy', 'deploy to the store', 'one-step add'])
+async def test_a_place_deployed_and_removed_during_the_read_stays_removed(
+    command,
+    earlier,
+    then,
+    account_stub,  # noqa: F811
+    tmp_path,
+):
+    """It reads as empty before and after; only the line the removal left in the registry's history tells."""
+    backend = FileDeploymentBackend(FilesystemStore(f'filesystem://{tmp_path}'))
+    actor = {'userId': 'user-1', 'display': 'A', 'email': 'a@example.com'}
+    rung = '=team/team-1' if command == 'deploy' else '@public'
+    for number in (1, 2):
+        await backend.publish(
+            'org-1', 'acme.proj-1', {**ARTIFACT, 'components': [HOOK], 'description': str(number)}, actor
+        )
+        await backend.set_artifact_state('org-1', 'acme.proj-1', number, 'ready', actor)
+
+    async def deployed_and_removed():
+        await backend.deploy('org-1', rung, 'acme.proj-1', 1, actor)
+        await backend.set_state('org-1', rung, 'acme.proj-1', 'removed', actor)
+
+    async def artifact(*args):
+        if 'removed' in then:
+            await deployed_and_removed()
+        if 'another line' in then:
+            await backend.history_append('org-1', 'acme.proj-1', 'reply', actor, 1)
+        return await backend.artifact(*args)
+
+    if earlier == 'removed before':
+        await deployed_and_removed()
+    account_stub.review_ladder = False
+    account_stub.deployments_publish.return_value = account_stub.set_artifact_state.return_value = {'version': 2}
+    account_stub.deployments_versions, account_stub.deployments_get = backend.versions, backend.get
+    account_stub.deployments_deploy, account_stub.deployments_history = backend.deploy, backend.history
+    account_stub.deployments_artifact = artifact
+    conn = _make_conn(_admin())
+
+    async def asked():
+        if command == 'one-step add':
+            pipe = {'schema': 2, 'project_id': 'proj-1', 'name': 'P', 'components': []}
+            return await conn._deploy_add_pipe({}, {'pipeline': pipe, 'deployTo': rung})
+        return await conn._deploy_deploy({}, {'projectId': 'proj-1', 'version': 2, 'teamId': rung})
+
+    if 'removed' not in then:
+        await asked()
+        assert (await backend.get('org-1', rung, 'acme.proj-1'))['version'] == 2
+    else:
+        with pytest.raises(ValueError, match='it was removed, and '):
+            await asked()
+        assert await backend.get('org-1', rung, 'acme.proj-1') is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('command', ['_deploy_remove', '_deploy_disable'])
 async def test_a_rung_on_a_broken_version_can_still_be_taken_down(command, account_stub):  # noqa: F811
     account_stub.deployments_artifact.side_effect = GONE
@@ -365,6 +423,36 @@ async def test_a_deploy_stops_waiting_and_never_cancels_the_read(monkeypatch):
     assert store.running == 0 and artifact_check._reads == artifact_check._sent == {}
     assert (await require_whole_artifact(store, 'org-1', 'acme.a', 1))['version'] == 1
     assert len(store.reads) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_deploy_stops_waiting_for_a_registry_asked_about_a_failed_read(monkeypatch):
+    """The question comes after the read failed, and has no more time than the read; one is asked for all who share."""
+    monkeypatch.setattr(artifact_check, 'ARTIFACT_WAIT_SECONDS', 0.05)
+    answer, asked = asyncio.Event(), []
+
+    async def versions(*args):
+        asked.append(args)
+        await answer.wait()
+        return []
+
+    store = SimpleNamespace(deployments_artifact=AsyncMock(side_effect=DOWN), deployments_versions=versions)
+    deploys = [asyncio.create_task(require_whole_artifact(store, 'org-1', 'acme.a', 1)) for _ in range(3)]
+    ended, _waiting = await asyncio.wait(deploys, timeout=5)
+    for deploy in deploys:
+        deploy.cancel()
+
+    assert len(ended) == 3 and asked == [('org-1', 'acme.a')]
+    for deploy in ended:
+        with pytest.raises(ValueError, match='could not be read within 0.05 seconds; nothing was changed, try again'):
+            deploy.result()
+    # The question is not cancelled either, and its answer serves the deploys that wait then
+    late = asyncio.create_task(require_whole_artifact(store, 'org-1', 'acme.a', 1))
+    await _settled()
+    answer.set()
+    assert await late is None and len(asked) == 1
+    await _settled()
+    assert artifact_check._reads == artifact_check._sent == {}
 
 
 @pytest.mark.asyncio
