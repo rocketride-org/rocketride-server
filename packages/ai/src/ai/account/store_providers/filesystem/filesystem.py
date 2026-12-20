@@ -3,6 +3,8 @@
 import aiofiles
 import aiofiles.os
 import asyncio
+import contextlib
+import contextvars
 import errno
 import hashlib
 import os
@@ -167,6 +169,22 @@ def _is_within(folder: str, real_root: str) -> bool:
         return False
 
 
+# Context flag allowing the server boot path (_require_store) to defer launching
+# FilesystemStore's background temporary sweep until after Uvicorn binds its sockets,
+# avoiding GIL contention during startup without changing Store.instance()'s signature.
+_DEFER_SWEEP: contextvars.ContextVar[bool] = contextvars.ContextVar('fs_store_defer_sweep', default=False)
+
+
+@contextlib.contextmanager
+def defer_startup_sweep():
+    """Defer FilesystemStore's start-up sweep thread until ``start_sweep()`` is called."""
+    token = _DEFER_SWEEP.set(True)
+    try:
+        yield
+    finally:
+        _DEFER_SWEEP.reset(token)
+
+
 def _sweep_stale_temporaries(root: Path) -> int:
     """
     Remove the temporaries a crash left under the store's root: the start-up sweep, run once on a worker thread.
@@ -176,9 +194,9 @@ def _sweep_stale_temporaries(root: Path) -> int:
     the only whole copy of a write's new content. The lock folder (``_LOCK_DIR``) is not walked. A file that cannot
     be removed is logged and left; nothing here raises.
 
-    The sweep stays inside the root's own tree: it never descends a symlink or a Windows junction
-    (``_is_link_or_junction``; ``os.walk`` follows junctions before Python 3.12), and before removing a temporary
-    it checks that the temporary's folder, its links resolved, is under the root (``_is_within``).
+    The sweep stays inside the root's own tree: it walks with ``os.scandir`` and never descends a symlink or a
+    Windows junction (``entry.is_symlink``, ``entry.is_junction`` / ``_is_link_or_junction``), and before removing
+    a temporary it checks that the temporary's folder, its links resolved, is under the root (``_is_within``).
 
     Args:
         root: The store's root (its canonical spelling).
@@ -193,37 +211,60 @@ def _sweep_stale_temporaries(root: Path) -> int:
         cutoff = time.time() - _STALE_TEMPORARY_SECONDS
         top = str(root)
         real_root = os.path.realpath(top)
-        for folder, folders, names in os.walk(top, followlinks=False):
-            # The lock folder holds only lock files, and is not the store's to sweep; a link or junction can lead
-            # out of the root, so it is never descended
-            folders[:] = [
-                name
-                for name in folders
-                if not (folder == top and name == _LOCK_DIR) and not _is_link_or_junction(os.path.join(folder, name))
-            ]
+        is_windows = os.name == 'nt'
+        min_tmp_len = len(_CREATE_PREFIX) + len(_CREATE_SUFFIX)
+        stack = [top]
+        while stack:
+            folder = stack.pop()
             inside = None
-            for name in names:
-                if not _is_temporary(Path(name)) or _is_kept(name):
-                    continue
-                path = os.path.join(folder, name)
-                relative = Path(path).relative_to(root).as_posix()
-                try:
-                    if os.stat(path, follow_symlinks=False).st_mtime > cutoff:
-                        continue
-                    # Checked once per folder, and only when it holds a stale temporary
-                    if inside is None:
-                        inside = _is_within(folder, real_root)
-                    if not inside:
-                        continue
-                    os.unlink(path)
-                except FileNotFoundError:
-                    # Finished or removed meanwhile: nothing to sweep
-                    continue
-                except OSError as e:
-                    warning(f'FilesystemStore: could not remove the stale temporary {relative}: {e}')
-                    continue
-                removed += 1
-                warning(f'FilesystemStore: removed the stale temporary {relative} (a write a crash left unfinished)')
+            try:
+                with os.scandir(folder) as it:
+                    for entry in it:
+                        name = entry.name
+                        try:
+                            if entry.is_symlink() or (is_windows and getattr(entry, 'is_junction', lambda: False)()):
+                                continue
+                            is_dir = entry.is_dir(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        if is_dir:
+                            # The lock folder holds only lock files; on Windows reparse points must not be descended
+                            if folder == top and name == _LOCK_DIR:
+                                continue
+                            if is_windows and _is_link_or_junction(entry.path):
+                                continue
+                            stack.append(entry.path)
+                            continue
+                        if (
+                            not name.startswith(_CREATE_PREFIX)
+                            or not name.endswith(_CREATE_SUFFIX)
+                            or len(name) <= min_tmp_len
+                            or name.startswith(_KEPT_PREFIX)
+                        ):
+                            continue
+                        path = entry.path
+                        relative = Path(path).relative_to(root).as_posix()
+                        try:
+                            if entry.stat(follow_symlinks=False).st_mtime > cutoff:
+                                continue
+                            # Checked once per folder, and only when it holds a stale temporary
+                            if inside is None:
+                                inside = _is_within(folder, real_root)
+                            if not inside:
+                                continue
+                            os.unlink(path)
+                        except FileNotFoundError:
+                            # Finished or removed meanwhile: nothing to sweep
+                            continue
+                        except OSError as e:
+                            warning(f'FilesystemStore: could not remove the stale temporary {relative}: {e}')
+                            continue
+                        removed += 1
+                        warning(
+                            f'FilesystemStore: removed the stale temporary {relative} (a write a crash left unfinished)'
+                        )
+            except OSError:
+                continue
     except Exception as e:
         warning(f'FilesystemStore: the sweep of stale temporaries under {root} stopped: {e}')
     return removed
@@ -832,17 +873,20 @@ class FilesystemStore(IStore):
     # Initialization
     # =========================================================================
 
-    def __init__(self, url: str, secret_key: str = None):
+    def __init__(self, url: str, secret_key: str = None, *, defer_sweep: Optional[bool] = None):
         """
         Initialize filesystem storage, and start the sweep of the temporaries a crash left under its root.
 
         The sweep (``_sweep_stale_temporaries``) runs on a daemon thread of its own, so a large store does not hold
         up the start; it removes only temporaries ``_STALE_TEMPORARY_SECONDS`` old or more, never a kept one, and
-        logs what it removes or fails to remove. ``_sweeper`` is that thread.
+        logs what it removes or fails to remove. ``_sweeper`` is that thread. When ``defer_sweep`` is true (or
+        inside :func:`defer_startup_sweep`), the thread is created but not started until :meth:`start_sweep` is
+        called (e.g. once the server has bound its listening sockets).
 
         Args:
             url: ``filesystem://<root>``.
             secret_key: Passed to the base store.
+            defer_sweep: Whether to defer starting ``_sweeper`` until :meth:`start_sweep`.
 
         Raises:
             ValueError: If the URL is not a filesystem URL.
@@ -860,13 +904,25 @@ class FilesystemStore(IStore):
         self._root_path = _os_path(self._root_path.resolve())
 
         # The start-up sweep of stale temporaries, off the caller's thread
+        self._sweep_lock = threading.Lock()
+        self._sweep_started = False
         self._sweeper = threading.Thread(
             target=_sweep_stale_temporaries,
             args=(self._root_path,),
             name='FilesystemStore-sweep',
             daemon=True,
         )
-        self._sweeper.start()
+        should_defer = _DEFER_SWEEP.get() if defer_sweep is None else defer_sweep
+        if not should_defer:
+            self.start_sweep()
+
+    def start_sweep(self) -> None:
+        """Start the background stale-temporary sweep if it has not been started yet."""
+        with self._sweep_lock:
+            if self._sweep_started:
+                return
+            self._sweeper.start()
+            self._sweep_started = True
 
     # =========================================================================
     # Public Methods (IStore Interface Implementation)

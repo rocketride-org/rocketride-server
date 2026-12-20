@@ -269,6 +269,34 @@ class TestBoundPortPublisher:
         assert os.environ['RR_BASE_URL'] == 'https://files.example.com'
         assert web.get_port() == BOUND_PORT
 
+    async def test_on_bound_callbacks_run_after_bind_and_isolate_failures(self, monkeypatch, no_base_url):
+        """R13-C07-05-b1: on_bound callbacks run after port bind, skip unbound startup, and isolate errors."""
+        monkeypatch.setattr('ai.web.server.uvicorn.Server', _FakeUvicornServer)
+        web = WebServer(config={'host': '127.0.0.1', 'port': 0}, load_env=False)
+        seen = []
+
+        def broken():
+            seen.append('broken')
+            raise RuntimeError('callback boom')
+
+        web.on_bound(broken)
+        web.on_bound(lambda: seen.append(('ok', os.environ.get('RR_BASE_URL'))))
+
+        await web.server.startup()
+        assert seen == ['broken', ('ok', f'http://127.0.0.1:{BOUND_PORT}')]
+
+        # When no sockets bind, on_bound callbacks do not run
+        class _UnboundServer(_FakeUvicornServer):
+            async def startup(self, sockets=None):
+                self.servers = []
+
+        monkeypatch.setattr('ai.web.server.uvicorn.Server', _UnboundServer)
+        web2 = WebServer(config={'host': '127.0.0.1', 'port': 0}, load_env=False)
+        called = MagicMock()
+        web2.on_bound(called)
+        await web2.server.startup()
+        called.assert_not_called()
+
 
 #: Bind hosts and the base URL each publishes: an IPv6 literal is bracketed exactly once, the
 #: IPv4 wildcard is published as localhost, and every other host is written as it is.

@@ -371,6 +371,7 @@ class WebServer:
         # Save the users startup/shutdown callbacks
         self._user_shutdown = kwargs.get('on_shutdown', None)
         self._user_startup = kwargs.get('on_startup', None)
+        self._on_bound_callbacks: List[Callable[[], Any]] = []
 
         # Define our callbacks to gather status information
         self._statusCallbacks: List[Callable[[Dict[str, any]], None]] = []
@@ -671,9 +672,21 @@ class WebServer:
 
         # Resolve the bound port (and publish RR_BASE_URL) the moment the
         # sockets exist, not when the first HTTP task route asks for it
-        server.startup = _build_bound_port_publisher(server, self.get_port)
+        server.startup = _build_bound_port_publisher(server, self._on_server_bound)
 
         return server
+
+    def on_bound(self, callback: Callable[[], Any]) -> None:
+        """Register a callback to run once Uvicorn has bound its listening sockets."""
+        self._on_bound_callbacks.append(callback)
+
+    def _on_server_bound(self) -> None:
+        self.get_port()
+        for callback in list(self._on_bound_callbacks):
+            try:
+                callback()
+            except Exception as exc:
+                warning(f'Post-bind callback failed: {exc}')
 
     async def _on_startup(self):
         """
