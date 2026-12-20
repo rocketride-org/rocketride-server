@@ -162,3 +162,5 @@ async def test_a_version_with_no_state_prints_no_placeholder(run):
     """A server of before the state answers none."""
     _, out = await run(_Client(versions=[{'version': 1, 'publishedAt': 1700000000}]), 'versions', 'acme.docBrain')
     assert 'v1  2023-11-14T22:13:20Z' in out.splitlines()
+    # Nor anywhere else in what it prints
+    assert 'None' not in out

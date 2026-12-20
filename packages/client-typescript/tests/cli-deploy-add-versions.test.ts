@@ -137,5 +137,7 @@ describe('rocketride deploy versions', () => {
 	it('prints no placeholder for a version with no state', async () => {
 		const out = await run(serve([{ version: 1, publishedAt: 1700000000 }]), 'versions', 'acme.docBrain');
 		expect(out.split('\n')).toContain('v1  2023-11-14T22:13:20Z');
+		// Nor anywhere else in what it prints
+		expect(out).not.toContain('undefined');
 	});
 });
