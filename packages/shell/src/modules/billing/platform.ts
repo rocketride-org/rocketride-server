@@ -45,6 +45,16 @@ export function isPlatformAppId(appId: string | undefined | null): boolean {
 	return !!appId && appId.startsWith(`${PLATFORM_DEVELOPER_ID}.`);
 }
 
+/** What the ring measures against; absent where the server does not send it. */
+export interface PlanAllowance {
+	/** The tokens the plan gives each period. */
+	tokens: number;
+	/** When the current period started (ISO), or null when no grant is on record. */
+	periodStart: string | null;
+	/** The period's length in days. */
+	periodDays: number;
+}
+
 /** The org's platform plan as the sign-in reply carries it; undefined on a server that sells no plans. */
 export interface PlatformPlan {
 	/** The app that sells the plans. */
@@ -53,6 +63,8 @@ export interface PlatformPlan {
 	status: string;
 	/** The plan's name, or null. */
 	plan: string | null;
+	/** What the plan gives each period, where the server sends it. */
+	allowance?: PlanAllowance | null;
 }
 
 /** The subscription statuses under which an org holds its plan. */

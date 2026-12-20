@@ -81,6 +81,8 @@ export interface ShellPrefsMap {
 	firstUse?: FirstUseRecord;
 	/** How the Desktop draws its tiles: 'cards' (Details, the default) or 'icons'. */
 	desktopTiles?: 'cards' | 'icons';
+	/** True when the Desktop's plan box is minimised to its ring; absent means the default for the window size. */
+	planBoxMinimised?: boolean;
 }
 
 /**

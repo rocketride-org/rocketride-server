@@ -27,8 +27,11 @@
  * Every member sees the plan and the tokens. Choosing a plan, managing it
  * and buying tokens are an org admin's, so only an admin is given the
  * buttons: one big button for the choice to make, the other action as a
- * quiet link (`planActions`). A member gets nothing to press. A server that sells no plans (open source) sends no platformPlan
- * with its sign-in reply, and the card draws nothing there.
+ * quiet link (`planActions`). A member gets nothing to press. The tokens
+ * left show as a ring (`PlanRing`). Where the host lets it, anyone can
+ * minimise the box to its ring and open it again; the choice is saved
+ * (`usePlanBoxMinimised`). A server that sells no plans (open source) sends
+ * no platformPlan with its sign-in reply, and the card draws nothing there.
  *
  * Two parts: `PlanTokensCardView` is props in, callbacks out (what the tests
  * draw), and `PlanTokensCard` reads the signed-in user and wires the shell's
@@ -43,15 +46,18 @@ import { StatusBadge } from '../../../components/status-badge/StatusBadge';
 import type { StatusVariant } from '../../../components/status-badge/StatusBadge';
 import { ConnectionManager } from '../../../connection/connection';
 import { useShellConnection } from '../../../connection/ConnectionContext';
+import { Minus } from 'lucide-react';
 import { useAuthUser } from '../../../hooks/useAuthUser';
 import { formatCount, TOKEN_RESOURCE } from '../../account/components/billingReads';
-import { PLAN_ACTION_LABEL, planActions, planAlert } from '../planBox';
+import { alertWords, allowanceCaption, isMinimised, MINIMISED_BELOW, PLAN_ACTION_LABEL, PLAN_RING_MINIMISED, PLAN_RING_OPEN, planActions, planAlert, planName, planSummary, showPlanLabel } from '../planBox';
 import type { PlanAction } from '../planBox';
+import { usePlanBoxMinimised } from '../usePlanBoxMinimised';
 import { holdsPlatformPlan, PLATFORM_APP_ID, PLATFORM_APP_NAME } from '../platform';
 import type { PlatformPlan } from '../platform';
 import type { CreditBalance } from '../types';
 import type { CheckoutPlan } from '../../checkout';
 import { purchaseTopupPack } from '../topupPurchase';
+import { PlanRing } from './PlanRing';
 import { TopUpModal } from './TopUpModal';
 
 // =============================================================================
@@ -59,7 +65,7 @@ import { TopUpModal } from './TopUpModal';
 // =============================================================================
 
 /** What the plan part says when the org holds no plan. */
-export const NO_PLAN = 'Free plan';
+export { NO_PLAN } from '../planBox';
 
 /** What a paid plan is for, said to an admin of an org on the Free plan. */
 export const NO_PLAN_SENTENCE = 'A paid plan adds tokens every month and unlocks the developer tools.';
@@ -91,27 +97,64 @@ const styles = {
 		gap: 16,
 	} as CSSProperties,
 
-	/** One part: its label over its value. */
-	part: {
+	/** The ring, then the plan's name and what the ring measures, then the minimise button. */
+	top: {
 		display: 'flex',
-		flexDirection: 'column',
-		gap: 4,
-		minWidth: 0,
+		alignItems: 'center',
 	} as CSSProperties,
 
-	/** The plan part: its sentence wraps within the box. */
-	planPart: {} as CSSProperties,
+	/** The plan's name over the caption, beside the ring. */
+	summary: {
+		display: 'flex',
+		flexDirection: 'column',
+		flex: '1 1 auto',
+		minWidth: 0,
+		marginLeft: 16,
+	} as CSSProperties,
 
-	/** A part's label. */
-	label: {
-		fontSize: 11,
-		fontWeight: 600,
-		textTransform: 'uppercase',
-		letterSpacing: '0.04em',
+	/** The caption under the plan's name. */
+	caption: {
+		marginTop: 4,
+		fontSize: 12,
 		color: 'var(--rr-text-secondary)',
 	} as CSSProperties,
 
-	/** A part's value, with its badge beside it. */
+	/** The round minimise button at the box's top right. */
+	minimise: {
+		display: 'flex',
+		alignItems: 'center',
+		justifyContent: 'center',
+		alignSelf: 'flex-start',
+		flexShrink: 0,
+		width: 28,
+		height: 28,
+		marginLeft: 8,
+		padding: 0,
+		border: 'none',
+		borderRadius: '50%',
+		background: 'transparent',
+		color: 'var(--rr-text-secondary)',
+		cursor: 'pointer',
+	} as CSSProperties,
+
+	/** The alert, in words, when the org is low or out of tokens. */
+	alertLine: {
+		fontSize: 13,
+		fontWeight: 700,
+		color: 'var(--rr-text-primary)',
+	} as CSSProperties,
+
+	/** The minimised box: only the ring, pressable, no card around it. */
+	ringButton: {
+		display: 'block',
+		padding: 0,
+		border: 'none',
+		borderRadius: '50%',
+		background: 'transparent',
+		cursor: 'pointer',
+	} as CSSProperties,
+
+	/** The plan's name, with its badge beside it. */
 	value: {
 		display: 'flex',
 		alignItems: 'center',
@@ -204,7 +247,16 @@ export interface PlanTokensCardViewProps {
 	onOpenBilling: () => void;
 	/** Opens the token purchase dialog. */
 	onBuyTokens: () => void;
+	/** True to draw only the ring (default false). */
+	minimised?: boolean;
+	/** True to offer the minimise button (default false). */
+	minimisable?: boolean;
+	/** Saves the minimise choice: true minimises, false opens. */
+	onMinimise?: (next: boolean) => void;
 }
+
+/** The default for a view that cannot be minimised. */
+function noop(): void {}
 
 /**
  * The plan and tokens card, drawn from props.
@@ -212,27 +264,53 @@ export interface PlanTokensCardViewProps {
  * @param props - The plan, the balance, whether to offer the actions, and the two actions.
  * @returns The card.
  */
-export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpenBilling, onBuyTokens }: PlanTokensCardViewProps): React.ReactElement {
+export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpenBilling, onBuyTokens, minimised = false, minimisable = false, onMinimise = noop }: PlanTokensCardViewProps): React.ReactElement {
 	const held = holdsPlatformPlan(plan);
 	const status = held ? STATUS_WORDS[plan.status] : undefined;
-	const { big, links } = planActions(held, planAlert(held, plan.status, tokens, null), isAdmin);
+	const allowance = plan.allowance?.tokens ?? null;
+	const alert = planAlert(held, plan.status, tokens, allowance);
+	const name = planName(plan);
+
+	// Minimised: the ring alone, which opens the box again
+	if (minimised) {
+		return (
+			<button
+				type="button"
+				data-rr-plan-ring=""
+				aria-expanded={false}
+				aria-label={showPlanLabel(name, tokens, allowance, alert)}
+				title={planSummary(name, tokens, allowance, alert)}
+				style={styles.ringButton}
+				onClick={() => onMinimise(false)}
+			>
+				<PlanRing tokens={tokens} allowance={allowance} alert={alert} size={PLAN_RING_MINIMISED} />
+			</button>
+		);
+	}
+
+	const { big, links } = planActions(held, alert, isAdmin);
 	const handlers: Record<PlanAction, () => void> = { choose: onChoosePlan, manage: onOpenBilling, tokens: onBuyTokens };
 	return (
-		<div style={styles.box}>
+		<div style={styles.box} data-rr-plan-box="">
 		<Card>
 			<div style={styles.row}>
-				<div style={{ ...styles.part, ...styles.planPart }}>
-					<span style={styles.label}>Plan</span>
-					<span style={styles.value}>
-						{held ? (plan.plan ?? PLATFORM_APP_NAME) : NO_PLAN}
-						{status && <StatusBadge variant={status.variant}>{status.word}</StatusBadge>}
-					</span>
-					{!held && isAdmin && <span style={styles.sentence}>{NO_PLAN_SENTENCE}</span>}
+				<div style={styles.top}>
+					<PlanRing tokens={tokens} allowance={allowance} alert={alert} size={PLAN_RING_OPEN} />
+					<div style={styles.summary}>
+						<span style={styles.value}>
+							{name}
+							{status && <StatusBadge variant={status.variant}>{status.word}</StatusBadge>}
+						</span>
+						<span style={styles.caption}>{allowanceCaption(held, plan.allowance)}</span>
+					</div>
+					{minimisable && (
+						<button type="button" style={styles.minimise} aria-label="Minimise plan" aria-expanded={true} onClick={() => onMinimise(true)}>
+							<Minus size={16} />
+						</button>
+					)}
 				</div>
-				<div style={styles.part}>
-					<span style={styles.label}>Tokens</span>
-					<span style={styles.value}>{formatCount(Math.max(0, tokens))}</span>
-				</div>
+				{(alert === 'low' || alert === 'out') && <span style={styles.alertLine}>{alertWords(alert)}</span>}
+				{!held && isAdmin && <span style={styles.sentence}>{NO_PLAN_SENTENCE}</span>}
 				{(big || links.length > 0) && (
 					<div style={styles.actions}>
 						{big && (
@@ -280,14 +358,25 @@ export function openBillingSettings(): void {
 	ConnectionManager.getInstance().emit('shell:openOverlay', { id: 'settings', section: BILLING_SECTION_ID });
 }
 
+/** Props for {@link PlanTokensCard}. */
+export interface PlanTokensCardProps {
+	/** True to let the person minimise the box to its ring (default false: always open). */
+	minimisable?: boolean;
+	/** The window's width in px, for the default when no minimise choice is saved (default 1280: open). */
+	windowWidth?: number;
+}
+
 /**
  * The org's plan and tokens, for a desktop host to place above its apps.
  * Draws nothing when nobody is signed in or the server sells no plans.
  *
+ * @param props - {@link PlanTokensCardProps}.
  * @returns The card, or null.
  */
-export function PlanTokensCard(): React.ReactElement | null {
+export function PlanTokensCard({ minimisable = false, windowWidth = MINIMISED_BELOW }: PlanTokensCardProps = {}): React.ReactElement | null {
 	const user = useAuthUser();
+	const [minimisedPref, setMinimised] = usePlanBoxMinimised();
+	const minimised = minimisable && isMinimised(minimisedPref, windowWidth);
 	const { client: shellClient, isConnected } = useShellConnection();
 	const client = isConnected ? shellClient : null;
 	// The token packs on sale, loaded when the purchase dialog is asked for; null while it is closed
@@ -321,7 +410,17 @@ export function PlanTokensCard(): React.ReactElement | null {
 	const credits = (user as { credits?: CreditBalance }).credits;
 	return (
 		<>
-			<PlanTokensCardView plan={plan} tokens={tokenBalance(credits)} isAdmin={isAdmin} onChoosePlan={choosePlatformPlan} onOpenBilling={openBillingSettings} onBuyTokens={buyTokens} />
+			<PlanTokensCardView
+				plan={plan}
+				tokens={tokenBalance(credits)}
+				isAdmin={isAdmin}
+				onChoosePlan={choosePlatformPlan}
+				onOpenBilling={openBillingSettings}
+				onBuyTokens={buyTokens}
+				minimised={minimised}
+				minimisable={minimisable}
+				onMinimise={setMinimised}
+			/>
 			{packs && <TopUpModal plans={packs} onPurchase={purchase} onClose={() => setPacks(null)} />}
 		</>
 	);

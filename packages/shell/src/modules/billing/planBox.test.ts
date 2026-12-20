@@ -22,13 +22,14 @@
 
 /**
  * node:test suite for the plan box's rules: which alert shows, which actions
- * an admin is offered and that a member is offered none, and whether the box
- * starts minimised. Run via `./builder shell:test`.
+ * an admin is offered and that a member is offered none, whether the box
+ * starts minimised, the ring's arc and the words around it. Run via `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isMinimised, LOW_SHARE, PLAN_ACTION_LABEL, PLAN_CARD_WIDTH, PLAN_GAP, planActions, planAlert, startsMinimised } from './planBox';
+import { alertWords, allowanceCaption, isMinimised, LOW_SHARE, NO_PLAN, PLAN_ACTION_LABEL, PLAN_CARD_WIDTH, PLAN_GAP, PLAN_RING_MINIMISED, PLAN_RING_OPEN, planActions, planAlert, planName, planSummary, ringPercent, ringValueText, showPlanLabel, startsMinimised } from './planBox';
+import { PLATFORM_APP_ID, PLATFORM_APP_NAME } from './platform';
 
 test('a member is offered nothing, on any plan and in any state', () => {
 	for (const [held, alert] of [
@@ -79,4 +80,57 @@ test('the box starts minimised under 1280px wide, and a saved choice wins', () =
 test('the sizes other Desktop parts lay out around', () => {
 	assert.equal(PLAN_CARD_WIDTH, 288);
 	assert.equal(PLAN_GAP, 24);
+});
+
+test('the ring sizes', () => {
+	assert.equal(PLAN_RING_OPEN, 80);
+	assert.equal(PLAN_RING_MINIMISED, 44);
+});
+
+test('the ring is the share of the allowance left, full with no allowance, empty at 0 or less', () => {
+	assert.equal(ringPercent(0, 1000), 0);
+	assert.equal(ringPercent(500, 1000), 50);
+	assert.equal(ringPercent(880, 1000), 88);
+	assert.equal(ringPercent(1500, 1000), 100);
+	assert.equal(ringPercent(12, null), 100);
+	assert.equal(ringPercent(0, null), 0);
+	assert.equal(ringPercent(-5, 1000), 0);
+	assert.equal(ringPercent(1, 3), 33.3);
+});
+
+test("the plan's name: a held plan's own, else Free plan", () => {
+	assert.equal(NO_PLAN, 'Free plan');
+	assert.equal(planName({ appId: PLATFORM_APP_ID, status: '', plan: null }), 'Free plan');
+	assert.equal(planName({ appId: PLATFORM_APP_ID, status: 'canceled', plan: 'Pro' }), 'Free plan');
+	assert.equal(planName({ appId: PLATFORM_APP_ID, status: 'active', plan: 'Pro' }), 'Pro');
+	assert.equal(planName({ appId: PLATFORM_APP_ID, status: 'active', plan: null }), PLATFORM_APP_NAME);
+});
+
+test('the caption says what the ring measures against', () => {
+	assert.equal(allowanceCaption(false, { tokens: 1000, periodStart: null, periodDays: 30 }), 'left of 1,000 every 30 days');
+	assert.equal(allowanceCaption(true, { tokens: 20000, periodStart: null, periodDays: 30 }), 'left of 20,000 a month');
+	assert.equal(allowanceCaption(false, undefined), 'tokens left');
+	assert.equal(allowanceCaption(true, null), 'tokens left');
+});
+
+test('the alert words', () => {
+	assert.equal(alertWords('due'), 'Payment past due');
+	assert.equal(alertWords('out'), 'Out of tokens');
+	assert.equal(alertWords('low'), 'Running low');
+	assert.equal(alertWords(null), '');
+});
+
+test("the ring's words for a screen reader", () => {
+	assert.equal(ringValueText(880, 1000, null), '880 of 1,000 left');
+	assert.equal(ringValueText(880, null, null), '880 tokens left');
+	assert.equal(ringValueText(50, 1000, 'low'), '50 of 1,000 left, running low');
+	assert.equal(ringValueText(-5, null, 'out'), '0 tokens left, out of tokens');
+	assert.equal(ringValueText(12500, null, 'due'), '12,500 tokens left, payment past due');
+});
+
+test("the minimised ring's label and summary", () => {
+	assert.equal(showPlanLabel('Free plan', 880, 1000, 'low'), 'Free plan, 880 tokens left of 1,000. Running low. Show plan');
+	assert.equal(showPlanLabel('Free plan', 880, null, null), 'Free plan, 880 tokens left. Show plan');
+	assert.equal(showPlanLabel('Pro', -5, null, 'out'), 'Pro, 0 tokens left. Out of tokens. Show plan');
+	assert.equal(planSummary('Free plan', 880, 1000, null), 'Free plan, 880 tokens left of 1,000.');
 });

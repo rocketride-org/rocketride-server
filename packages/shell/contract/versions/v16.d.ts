@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-20T23:46:23.379Z
-// Source commit: 4d49bdcd373517e2baed1fba09de9c2d9181d963
+// Generated:     2026-12-20T23:48:01.020Z
+// Source commit: 2a5efce93a7f77ff9f4e86456a998d767c5e3b70
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -13722,6 +13722,8 @@ export interface ShellPrefsMap {
     firstUse?: FirstUseRecord;
     /** How the Desktop draws its tiles: 'cards' (Details, the default) or 'icons'. */
     desktopTiles?: "cards" | "icons";
+    /** True when the Desktop's plan box is minimised to its ring; absent means the default for the window size. */
+    planBoxMinimised?: boolean;
 }
 /**
  * The first-use record of one workspace: how its owner said they use
@@ -20092,6 +20094,14 @@ export declare const PLATFORM_APP_NAME = "RocketRide";
  * @returns True when the id is under RocketRide's developer id.
  */
 export declare function isPlatformAppId(appId: string | undefined | null): boolean;
+interface PlanAllowance {
+    /** The tokens the plan gives each period. */
+    tokens: number;
+    /** When the current period started (ISO), or null when no grant is on record. */
+    periodStart: string | null;
+    /** The period's length in days. */
+    periodDays: number;
+}
 /** The org's platform plan as the sign-in reply carries it; undefined on a server that sells no plans. */
 export interface PlatformPlan {
     /** The app that sells the plans. */
@@ -20100,6 +20110,8 @@ export interface PlatformPlan {
     status: string;
     /** The plan's name, or null. */
     plan: string | null;
+    /** What the plan gives each period, where the server sends it. */
+    allowance?: PlanAllowance | null;
 }
 /**
  * Whether an org holds a platform plan.
@@ -20108,13 +20120,20 @@ export interface PlatformPlan {
  * @returns True when the plan's subscription is active, trialing or past due.
  */
 export declare function holdsPlatformPlan(plan: PlatformPlan | undefined | null): boolean;
+interface PlanTokensCardProps {
+    /** True to let the person minimise the box to its ring (default false: always open). */
+    minimisable?: boolean;
+    /** The window's width in px, for the default when no minimise choice is saved (default 1280: open). */
+    windowWidth?: number;
+}
 /**
  * The org's plan and tokens, for a desktop host to place above its apps.
  * Draws nothing when nobody is signed in or the server sells no plans.
  *
+ * @param props - {@link PlanTokensCardProps}.
  * @returns The card, or null.
  */
-export declare function PlanTokensCard(): React$1.ReactElement | null;
+export declare function PlanTokensCard({ minimisable, windowWidth }?: PlanTokensCardProps): React$1.ReactElement | null;
 /**
  * The curated set of value symbols shell exposes to remote apps.
  *
