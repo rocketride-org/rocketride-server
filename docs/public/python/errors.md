@@ -165,6 +165,6 @@ try:
     result = await client.submit(name='acme.docBrain', data=text)
 except PipeException as e:
     if not (e.dap_result.get('mayHaveRun') and safe_to_repeat):
-        raise                         # another error, or one request too many would do harm
+        raise  # another error, or one request too many would do harm
     result = await client.submit(name='acme.docBrain', data=text)
 ```
