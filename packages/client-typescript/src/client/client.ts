@@ -2643,9 +2643,9 @@ export class RocketRideClient extends DAPClient {
 	 *   row has it); your run of another publisher's store pipeline is found by the full name only.
 	 * @param options.source - The source component identifier.
 	 * @param options.teamId - Address the team's DEPLOY run: a deployment row's `teamId` passed back unchanged
-	 *   (a row of your organization's place or of the store finds the run there; on the store's, only your own run, and a schedule's or a
-	 *   run-now's run there only on a local install, where you and the organization have one id), or a team id; omit for the first run
-	 *   that answers (above).
+	 *   (a row of your organization's place or of the store (`@public`) finds the run there; on the store's, only your own run, and a
+	 *   schedule's or a run-now's run there only on a local install, where you and the organization have one id), or a team id; omit for
+	 *   the first run that answers (above).
 	 * @returns The control id.
 	 * @throws CommandException - No such run, or one this caller may not monitor.
 	 * @throws Error when an untyped caller passes the retired `team`, before anything is sent

@@ -362,13 +362,25 @@ def test_every_text_about_the_lookup_says_so():
         .split('async getTaskToken(')[0]
         .rsplit('/**', 1)[1],
     }
+    # A store row (@public) finds only your own run there, and a scheduled run only on a local install, where the
+    # ids are one. Each text's whole statement, tied to @public: a negated or detached half fails.
+    local = 'only on a local install, where you and the organization have one id'
+    page = f"the store's (@public) finds the run on that place and no other (on the store's, your own run; one a schedule or a run-now started there is found {local})"
+    client = f"of the store (@public) finds the run there; on the store's, only your own run, and a schedule's or a run-now's run there {local})"
+    store = {
+        'the wire page': f'on @public, only your own run: one a schedule or a run-now started there is found {local})',
+        'the agents wire page': f"(on the store's, @public, only your own run; one a schedule or a run-now started there is found {local})",
+        'the Python page': page,
+        'the TypeScript page': page,
+        'the Python client': client,
+        'the TypeScript client': client,
+    }
     for where, text in texts.items():
         text = ' '.join(text.replace('*', ' ').split())
         assert 'first run that answers' in text and 'own dev run' not in text, where
         assert 'full name' in text and "another publisher's store pipeline" in text, where
-        # A store row finds only your own run there, but on a local install, where the ids are one
-        assert 'only your own run' in text or 'your own run; one a schedule' in text, where
-        assert 'only on a local install' in text, where
+        assert store[where] in text.replace('`', ''), where
+        assert 'not only' not in text, where
 
 
 # ==== The pipeline by its full name ===========================================
