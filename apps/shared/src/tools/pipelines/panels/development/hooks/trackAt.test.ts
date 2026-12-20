@@ -29,7 +29,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { trackAt, type TaskEventMessage } from './useTaskEvents';
+import { trackAt, trimFold, type TaskEventMessage, type Trimmed } from './useTaskEvents';
 
 /** One event of a run, as the panes hold it. */
 function event(name: string, body: Record<string, unknown>): TaskEventMessage {
@@ -123,4 +123,58 @@ test('only the requests of that run raise it, and an old chapter that names no l
 	assert.ok(!('traceLevel' in trackAt([{ beginTime: 10, beginSeq: 3, endTime: null, outcome: null }], ROWS, 40)!.chapter));
 	// As on the server, an event that belongs to no request raises nothing
 	assert.equal(trackAt([second], [event('output', { eventTime: 35, traceLevel: 'full' })], 40)!.chapter, second);
+});
+
+test("a request whose event opened the run's log raises it, though its time is from before the begin", () => {
+	// Its time is from when the engine sent it, the begin's from when the log opened for it; the numbers are in that order
+	const early = event('apaevt_flow', { eventTime: 9.5, logSeq: 4, traceId: '1.0.1', traceLevel: 'full' });
+	const later = event('apaevt_flow', { eventTime: 11, logSeq: 5, traceId: '1.0.2', traceLevel: 'none' });
+	const held = { beginTime: 10, beginSeq: 3, endTime: null, outcome: null, traceLevel: 'none' };
+	for (const fold of [
+		[UNTRACED, early, later],
+		[STATUS, UNTRACED, early, later],
+	]) {
+		assert.equal(trackAt([], fold, 20)!.chapter.traceLevel, 'full');
+		assert.equal(trackAt([held], fold, 20)!.chapter.traceLevel, 'full');
+	}
+	// The run before it is not raised by it
+	const before = { beginTime: 2, beginSeq: 1, endTime: 9, outcome: 'ok', traceLevel: 'none' };
+	assert.equal(trackAt([before, held], [STATUS, UNTRACED, early, later], 5)!.chapter, before);
+});
+
+/** The events held after the oldest `count` were trimmed, and what trimming kept. */
+function trim(fold: TaskEventMessage[], ...counts: number[]): [TaskEventMessage[], Trimmed] {
+	const held = [...fold];
+	const trimmed: Trimmed = { raises: [], rank: 0 };
+	for (const count of counts) trimFold(held, count, trimmed);
+	return [held, trimmed];
+}
+
+test('a request trimmed from the events held still raises its run, up to the position', () => {
+	const chapter = { beginTime: 10, beginSeq: 3, endTime: null, outcome: null, traceLevel: 'none' };
+	for (const counts of [[3], [1, 1, 1], [2, 4]]) {
+		const [held, trimmed] = trim([UNTRACED, ...ROWS], ...counts);
+		assert.equal(held.length, 6 - counts.reduce((a, b) => a + b));
+		for (const [position, level] of LEVELS) {
+			assert.equal(trackAt([chapter], held, position, trimmed.raises)!.chapter.traceLevel, level === 'none' ? 'none' : level);
+		}
+		assert.equal(chapter.traceLevel, 'none');
+	}
+	// Only those that raised are kept: of the five rows, metadata and Full
+	assert.deepEqual(trim([UNTRACED, ...ROWS], 6)[1].raises, ROWS.slice(0, 2));
+});
+
+test('what was trimmed raises only its own run, and each run is kept from its own begin', () => {
+	const first = event('apaevt_log_lifecycle', { action: 'run-begin', eventTime: 10, logSeq: 3, traceLevel: 'none' });
+	const second = event('apaevt_log_lifecycle', { action: 'run-begin', eventTime: 30, logSeq: 20, traceLevel: 'none' });
+	const fold = [first, event('apaevt_flow', { eventTime: 11, logSeq: 4, traceId: '1.0.1', traceLevel: 'full' }), second, event('apaevt_flow', { eventTime: 31, logSeq: 21, traceId: '1.0.2', traceLevel: 'metadata' }), event('output', { eventTime: 32, logSeq: 22 })];
+	const chapters = [
+		{ beginTime: 10, beginSeq: 3, endTime: 15, outcome: 'ok', traceLevel: 'none' },
+		{ beginTime: 30, beginSeq: 20, endTime: null, outcome: null, traceLevel: 'none' },
+	];
+	for (const counts of [[4], [2, 2], [3, 1]]) {
+		const [held, trimmed] = trim(fold, ...counts);
+		assert.equal(trackAt(chapters, held, 12, trimmed.raises)!.chapter.traceLevel, 'full');
+		assert.equal(trackAt(chapters, held, 40, trimmed.raises)!.chapter.traceLevel, 'metadata');
+	}
 });

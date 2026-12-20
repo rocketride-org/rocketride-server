@@ -85,7 +85,7 @@ from ai.constants import (
 
 from ai.account.audience import parse_owner
 from ai.account.roots import format_root
-from ai.account.store import StorageNotFoundError
+from ai.account.store import StorageError, StorageNotFoundError
 from .caller_stamp import TRACE_LEVELS
 from .run_log_seal import ESCAPE, SEAL_STAMP, SEAL_VERSION, TOKEN_END, TOKEN_START, escape_record, is_sealed_record
 from .task_home import _is_link_status, _server_running
@@ -319,7 +319,8 @@ async def find_log(
     opening: bool = False,
 ) -> Tuple[str, str, Optional[bytes]]:
     """
-    Decide a stream's file names: the ONE place that does, for its writer and for every read and delete.
+    Decide a stream's file names: the ONE place that does, for its writer and for every read and delete. Only a read
+    of a raw segment while the store cannot be read goes without it (``own_spool_tag``, with the same spool rule).
 
     A stream has its plain names unless it cannot: a name is over ``_NAME_MAX``, or, on a disk that ignores case,
     the plain catalog is the one of another stream whose ids differ only by case. It then has tagged names: the
@@ -368,13 +369,41 @@ async def find_log(
             store_tag, raw = tag, tagged
 
     # Step 2: the spool names, longer than the store's, and on a disk of their own
+    return store_tag, _spool_tag(spool_root, spooled, key, path, store_tag, tag, opening), raw
+
+
+def _spool_tag(spool_root: str, spooled: str, key: str, path: str, store_tag: str, tag: str, opening: bool) -> str:
+    """
+    A stream's spool tag (``find_log``): its store tag, else ``tag`` when its plain spool name is too long or, where the
+    spool folder ignores case, taken by another stream (``_SPOOL_HOLDERS``), else ''. Asks nothing of the store.
+    """
     spool_tag = store_tag or (tag if len(os.path.basename(spooled)) > _NAME_MAX else '')
     if not spool_tag and _ignores_case(spool_root):
         if opening:
             _SPOOL_HOLDERS.setdefault(spooled.lower(), (key, path))
         holder, _ = _SPOOL_HOLDERS.get(spooled.lower(), (key, path))
         spool_tag = '' if holder == key else tag
-    return store_tag, spool_tag, raw
+    return spool_tag
+
+
+def own_spool_tag(
+    owner: str, project_id: str, source: str, run_kind: str, version: Optional[int], spool_root: str, seg_id: int
+) -> Optional[str]:
+    """
+    The spool tag of a stream's file that waits in the spool, found without the store, for a read while it fails.
+
+    The file can be under one of two names: its tagged one, which is its own alone, or the one ``find_log`` gives it when
+    the store gives it no tag (``_spool_tag``). When only one of them is there, that one is the stream's own.
+
+    Returns:
+        The tag ('' for the plain name), or None when neither is there, or both are and only the store could say which.
+    """
+    _, scope_id = scope_paths(owner)
+    stream = stream_name(project_id, source, run_kind, version)
+    key, tag = writer_key(scope_id, stream), log_tag(scope_id, project_id, source)
+    names = {tag, _spool_tag(spool_root, spool_path(spool_root, scope_id, stream, 0), key, '', '', tag, False)}
+    there = [name for name in names if os.path.exists(spool_path(spool_root, scope_id, stream, seg_id, name))]
+    return there[0] if len(there) == 1 else None
 
 
 async def _read_catalog(store: 'FileStore', path: str) -> Optional[bytes]:
@@ -2891,6 +2920,7 @@ class RunLogReader:
         Raises:
             FileNotFoundError: When it is not in the spool, and the store has none that the log lists.
             ValueError: When it is not in the spool, and the log's stored catalog is damaged.
+            StorageError: When the store cannot be read, and the spool has no file that can only be this log's.
         """
         limit = int(max_bytes) if max_bytes else CONST_LOG_SEGMENT_FETCH_BYTES
         limit = max(1, min(limit, CONST_LOG_SEGMENT_FETCH_BYTES))
@@ -2930,6 +2960,7 @@ class RunLogReader:
         Raises:
             FileNotFoundError: When it is not in the spool, and the store has none that the log lists.
             ValueError: When it is not in the spool, and the log's stored catalog is damaged.
+            StorageError: When the store cannot be read, and the spool has no file that can only be this log's.
         """
         # Found with the catalog: how this stream's files are named
         try:
@@ -2937,6 +2968,14 @@ class RunLogReader:
         except (FileNotFoundError, ValueError):
             # The store took no catalog of the run, or holds a damaged one: the names are found all the same
             control = {}
+        except StorageError:
+            # The store cannot be read: a file in the spool is served when it can only be this stream's
+            tag = own_spool_tag(
+                self._owner, self._project_id, self._source, self._run_kind, self._version, self._spool_root, seg_id
+            )
+            if tag is None:
+                raise
+            self._spool_tag, control = tag, {}
 
         local_path = self._spool_path(seg_id)
         if os.path.exists(local_path):

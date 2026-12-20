@@ -309,6 +309,18 @@ function lowerBound(events: TaskEventMessage[], time: number): number {
 	return lo;
 }
 
+/** First index whose logSeq is >= seq (the session delivers in logSeq order). */
+function lowerSeq(events: TaskEventMessage[], seq: number): number {
+	let lo = 0;
+	let hi = events.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >> 1;
+		if (events[mid].body.logSeq < seq) lo = mid + 1;
+		else hi = mid;
+	}
+	return lo;
+}
+
 /** First index whose eventTime is > time. */
 function upperBound(events: TaskEventMessage[], time: number): number {
 	let lo = 0;
@@ -343,26 +355,70 @@ function levelRank(level: unknown): number {
 	return Math.max(0, TRACE_LEVELS.indexOf(String(level).toLowerCase()));
 }
 
+/** The trace level an event of a request says; null for any other event. */
+function requestLevel(message: TaskEventMessage): string | null {
+	const { traceId, traceLevel } = message.body;
+	return traceId && typeof traceLevel === 'string' ? traceLevel : null;
+}
+
+/**
+ * What trimming took out of the fold that raised a run's level: the events of
+ * requests, oldest first, in each run only those higher than every earlier
+ * one, so that a few stand for any number.
+ */
+export interface Trimmed {
+	raises: TaskEventMessage[];
+	/** The rank of the highest request trimmed since the last begin of a run trimmed. */
+	rank: number;
+}
+
+/**
+ * Take the oldest events out of the fold, keeping in `trimmed` those that raised their run's level.
+ *
+ * @param fold - The events held (changed in place).
+ * @param count - How many to take out.
+ * @param trimmed - What earlier trims kept (changed in place).
+ */
+export function trimFold(fold: TaskEventMessage[], count: number, trimmed: Trimmed): void {
+	for (const message of fold.splice(0, count)) {
+		if (isRunBegin(message)) trimmed.rank = 0;
+		const level = requestLevel(message);
+		if (level !== null && levelRank(level) > trimmed.rank) {
+			trimmed.rank = levelRank(level);
+			trimmed.raises.push(message);
+		}
+	}
+}
+
 /**
  * A chapter at the highest trace level its run was recorded at up to the position.
  *
  * The server raises a chapter's level when it records a request at a higher
  * one. The chapter held here is from the run's begin or the last refresh, so
- * the events held raise it meanwhile. A chapter that names no level stays so.
+ * the events held raise it meanwhile, and those trimmed from them. A run's
+ * events are the ones from its begin on in logSeq order: the event that
+ * opened the run's log has an earlier time than its begin. A chapter that
+ * names no level stays so.
  *
  * @param chapter - The chapter held.
- * @param fold - The events held, by time.
+ * @param fold - The events held, in logSeq order.
  * @param position - The cursor's time.
+ * @param raises - What trimming took out of the fold that raised a run.
  * @returns The same chapter when nothing raises it, else a copy.
  */
-function raisedLevel(chapter: TaskChapter, fold: TaskEventMessage[], position: number): TaskChapter {
+function raisedLevel(chapter: TaskChapter, fold: TaskEventMessage[], position: number, raises: TaskEventMessage[]): TaskChapter {
 	if (!('traceLevel' in chapter)) return chapter;
 	let level = chapter.traceLevel;
-	const end = upperBound(fold, Math.min(position, chapter.endTime ?? position));
-	for (let i = lowerBound(fold, chapter.beginTime); i < end; i++) {
-		const { traceId, traceLevel } = fold[i].body;
-		if (traceId && typeof traceLevel === 'string' && levelRank(traceLevel) > levelRank(level)) level = traceLevel;
+	const cap = Math.min(position, chapter.endTime ?? position);
+	const raise = (message: TaskEventMessage) => {
+		const asked = requestLevel(message);
+		if (asked !== null && levelRank(asked) > levelRank(level)) level = asked;
+	};
+	for (const message of raises) {
+		if (message.body.logSeq >= chapter.beginSeq && message.body.eventTime <= cap) raise(message);
 	}
+	const end = upperBound(fold, cap);
+	for (let i = lowerSeq(fold, chapter.beginSeq); i < end; i++) raise(fold[i]);
 	return level === chapter.traceLevel ? chapter : { ...chapter, traceLevel: level };
 }
 
@@ -401,16 +457,17 @@ function openChapter(fold: TaskEventMessage[], firstIdx: number, position: numbe
  * The track at a position: a chapter, or the run under way that has none yet.
  *
  * @param chapters - The chapters held, by time.
- * @param fold - The events held, by time.
+ * @param fold - The events held, in logSeq order.
  * @param position - The cursor's time.
+ * @param raises - What trimming took out of the fold that raised a run (`trimFold`).
  * @returns The chapter, and whether the position lies in it; null before any run.
  */
-export function trackAt(chapters: TaskChapter[], fold: TaskEventMessage[], position: number): { chapter: TaskChapter; active: boolean } | null {
+export function trackAt(chapters: TaskChapter[], fold: TaskEventMessage[], position: number, raises: TaskEventMessage[] = []): { chapter: TaskChapter; active: boolean } | null {
 	let lastEnded: TaskChapter | null = null;
 	for (const chapter of chapters) {
 		const end = chapter.endTime ?? Number.POSITIVE_INFINITY;
 		if (chapter.beginTime <= position && position <= end) {
-			return { chapter: raisedLevel(chapter, fold, position), active: chapter.endTime == null || position < chapter.endTime };
+			return { chapter: raisedLevel(chapter, fold, position, raises), active: chapter.endTime == null || position < chapter.endTime };
 		}
 		if (end <= position && (lastEnded === null || end >= (lastEnded.endTime ?? 0))) {
 			lastEnded = chapter;
@@ -422,7 +479,7 @@ export function trackAt(chapters: TaskChapter[], fold: TaskEventMessage[], posit
 	const afterTime = lastEnded?.endTime ?? Number.NEGATIVE_INFINITY;
 	const firstIdx = lastEnded === null ? (fold.length > 0 ? 0 : -1) : lowerBound(fold, afterTime + 0.001);
 	if (firstIdx >= 0 && firstIdx < fold.length && fold[firstIdx].body.eventTime <= position) {
-		return { chapter: raisedLevel(openChapter(fold, firstIdx, position), fold, position), active: true };
+		return { chapter: raisedLevel(openChapter(fold, firstIdx, position), fold, position, raises), active: true };
 	}
 
 	if (lastEnded !== null) return { chapter: lastEnded, active: false };
@@ -466,6 +523,8 @@ export function useTaskEvents(options: UseTaskEventsOptions): UseTaskEventsResul
 	// Parallel index of ONLY the status snapshots (same ordering) — makes
 	// statusAt and the chart grid O(log n) instead of scanning the fold.
 	const statusIndexRef = useRef<TaskEventMessage[]>([]);
+	// What trimming took out of the fold that raised a run's level (trimFold).
+	const trimmedRef = useRef<Trimmed>({ raises: [], rank: 0 });
 	// The session's state-at-anchor snapshot (statusAt fallback before the
 	// first delivered status).
 	const seedStatusRef = useRef<Record<string, unknown> | null>(null);
@@ -549,7 +608,7 @@ export function useTaskEvents(options: UseTaskEventsOptions): UseTaskEventsResul
 			// Memory backstop: trim the oldest fifth in one splice (amortized;
 			// the session's segment cache makes any deep re-seek cheap).
 			if (fold.length > FOLD_CAP) {
-				fold.splice(0, FOLD_CAP / 5);
+				trimFold(fold, FOLD_CAP / 5, trimmedRef.current);
 				const floorSeq = fold[0].body.logSeq;
 				foldAnchorRef.current = fold[0].body.eventTime;
 				statusIndexRef.current = statusIndexRef.current.filter((snapshot) => snapshot.body.logSeq >= floorSeq);
@@ -607,6 +666,7 @@ export function useTaskEvents(options: UseTaskEventsOptions): UseTaskEventsResul
 			const generation = ++generationRef.current;
 			foldRef.current = [];
 			statusIndexRef.current = [];
+			trimmedRef.current = { raises: [], rank: 0 };
 			seedStatusRef.current = null;
 			foldAnchorRef.current = anchor;
 			const target = sessionRef.current;
@@ -751,7 +811,7 @@ export function useTaskEvents(options: UseTaskEventsOptions): UseTaskEventsResul
 	 */
 	const resolveTrack = useCallback(
 		(position: number): { chapter: TaskChapter; active: boolean } | null => {
-			return trackAt(timeline?.chapters ?? [], foldRef.current, position);
+			return trackAt(timeline?.chapters ?? [], foldRef.current, position, trimmedRef.current.raises);
 		},
 		[timeline],
 	);

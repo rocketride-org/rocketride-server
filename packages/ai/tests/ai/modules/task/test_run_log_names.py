@@ -456,6 +456,41 @@ async def test_a_segment_the_store_refused_is_served_from_the_spool(ignoring, tm
         await reader_of(ignoring, tmp_path, UPPER).segment_raw(0)
 
 
+@pytest.mark.parametrize('project', [LOWER, 'p' * 215])
+@pytest.mark.parametrize('disk', ['ignoring', 'telling'])
+async def test_a_segment_in_the_spool_is_served_while_the_store_cannot_be_read(disk, project, request, tmp_path):
+    """The store took nothing of the run, and now cannot be read at all: the file the run left in the spool is served."""
+    store = request.getfixturevalue(disk)
+    store.full = True
+    writer = await start(store, tmp_path, project)
+    writer.say('low')
+    assert not await writer.end_run('ok')
+    store.broken = True
+    assert 'low' in (await reader_of(store, tmp_path, project).segment_raw(0))['data']
+    # Nothing of it waits in the spool: only the store could say
+    with pytest.raises(StorageError):
+        await reader_of(store, tmp_path, project).segment_raw(1)
+
+
+async def test_while_the_store_cannot_be_read_a_spool_file_is_served_only_to_its_own_log(ignoring, tmp_path):
+    """Where the spool folder ignores case, the other spelling's plain name is that file's too: it is not served there."""
+    ignoring.full = True
+    writer = await start(ignoring, tmp_path, LOWER)
+    writer.say('low')
+    assert not await writer.end_run('ok')
+    ignoring.broken = True
+    with pytest.raises(StorageError):
+        await reader_of(ignoring, tmp_path, UPPER).segment_raw(0)
+    # A file under each of a log's two names: which is the run's, only the store could say
+    reader = reader_of(ignoring, tmp_path, LOWER)
+    tag = run_log.log_tag(SCOPE_ID, LOWER, 'chat_1')
+    plain = reader._spool_path(0)
+    with open(run_log.spool_path(str(tmp_path), SCOPE_ID, reader._stream, 0, tag), 'wb') as f, open(plain, 'rb') as g:
+        f.write(g.read())
+    with pytest.raises(StorageError):
+        await reader.segment_raw(0)
+
+
 async def test_a_left_over_segment_is_not_a_live_runs_next_one(ignoring, tmp_path):
     """Between two segments a live run has none open: what lies under its next number is another log's."""
     live = await start(ignoring, tmp_path, UPPER)
