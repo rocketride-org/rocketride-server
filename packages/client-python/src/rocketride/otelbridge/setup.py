@@ -95,19 +95,76 @@ _KNOWN_OTEL_LOGGERS = (
 # "url: /otel?sig=secret/v1/traces") BEFORE userinfo redaction so a pathless
 # URL with '@' in its query string (e.g. "https://host:4318?user=a@b.com")
 # never has its host/query misread as userinfo.
-_URL_QUERY_RE = re.compile(r'\?[^\s\'"<>)\]#]+')
+_URL_QUERY_RE = re.compile(r'\?[^\s\'"<>#]+')
 
-# Exclude '?' and '#' as well as '/' and whitespace so userinfo matching
-# cannot cross out of the authority component into a query or fragment.
-_URL_USERINFO_RE = re.compile(r'([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s/\'"<>?#]+@')
+# Maximum URL scheme length scanned backward from '://' (RFC 3986 scheme grammar).
+_MAX_SCHEME_LEN = 64
+_SCHEME_TAIL_CHARS = frozenset('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-')
+_AUTH_STOP_CHARS = frozenset('/?# "<>\t\r\n\v\f')
+
+
+def _replace_query(match: re.Match[str]) -> str:
+    """Redact one URL query match while keeping trailing unbalanced closing delimiters from log prose."""
+    raw = match.group(0)[1:]
+    end = len(raw)
+    while end > 0 and raw[end - 1] in ')]':
+        ch = raw[end - 1]
+        opener = '(' if ch == ')' else '['
+        if raw.count(opener, 0, end) >= raw.count(ch, 0, end):
+            break
+        end -= 1
+    if end == 0:
+        return match.group(0)
+    return '?<redacted>' + raw[end:]
+
+
+def _redact_userinfo(text: str) -> str:
+    """Redact authority userinfo after ``<scheme>://`` in linear time, handling apostrophes in userinfo."""
+    out: list[str] = []
+    copied = 0
+    pos = 0
+    n = len(text)
+    while pos < n:
+        sep = text.find('://', pos)
+        if sep == -1:
+            break
+        scheme_start = sep
+        limit = max(0, sep - _MAX_SCHEME_LEN)
+        while scheme_start > limit and text[scheme_start - 1] in _SCHEME_TAIL_CHARS:
+            scheme_start -= 1
+        if scheme_start == sep or not (text[scheme_start].isascii() and text[scheme_start].isalpha()):
+            pos = sep + 3
+            continue
+
+        auth_start = sep + 3
+        single_quoted = scheme_start > 0 and text[scheme_start - 1] == "'"
+        auth_end = auth_start
+        while auth_end < n:
+            ch = text[auth_end]
+            if ch in _AUTH_STOP_CHARS or ch.isspace():
+                break
+            if ch == "'" and single_quoted and (auth_end == auth_start or text[auth_end - 1] != '\\'):
+                break
+            auth_end += 1
+
+        at = text.rfind('@', auth_start, auth_end)
+        if at > auth_start:
+            out.append(text[copied:auth_start])
+            out.append('<redacted>')
+            copied = at
+        pos = auth_end
+    if not out:
+        return text
+    out.append(text[copied:])
+    return ''.join(out)
 
 
 def scrub_urls(text: str) -> str:
     """Redact URL query strings and userinfo credentials from a log or error line."""
     if '?' in text:
-        text = _URL_QUERY_RE.sub('?<redacted>', text)
+        text = _URL_QUERY_RE.sub(_replace_query, text)
     if '://' in text and '@' in text:
-        text = _URL_USERINFO_RE.sub(r'\1<redacted>@', text)
+        text = _redact_userinfo(text)
     return text
 
 

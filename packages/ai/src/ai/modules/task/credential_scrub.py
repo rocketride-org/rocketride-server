@@ -662,17 +662,13 @@ def handed_forms(secrets: Iterable[Any], users: Iterable[Any]) -> List[str]:
     }
     values: List[str] = list(dict.fromkeys(given + members))
     seen_lines: Set[str] = set()
-    # Extract lines from parsed JSON secret members and non-JSON secrets before raw JSON documents so JSON fragments
-    # do not crowd out real secret lines
+    # Extract up to MAX_LINES distinct lines per individual secret (members and non-JSON secrets first) so one
+    # multi-line secret or JSON metadata block never crowds out standalone line masking for another secret.
     for secret in list(dict.fromkeys(members + non_json_given + json_given)):
         for line in lines_of(secret):
             if line not in seen_lines:
                 seen_lines.add(line)
                 values.append(line)
-                if len(seen_lines) >= MAX_LINES:
-                    break
-        if len(seen_lines) >= MAX_LINES:
-            break
     for secret in given:
         # Every secret as handed out is paired, a multi-line one too: a one-line password may hold a literal
         # backslash-n, which reads as a JSON-escaped break, and it must still be masked in a Basic header. A user

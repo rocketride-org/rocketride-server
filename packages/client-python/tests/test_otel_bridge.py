@@ -978,6 +978,34 @@ class TestOtelLogRedaction:
         already = 'endpoint http://<redacted>@127.0.0.1:4318/otel?<redacted> failed? yes'
         assert scrub_urls(already) == already
 
+        # Query parameters containing valid RFC 3986 parens must not leak trailing parameters
+        assert (
+            scrub_urls('https://collector.example/otel?tag=(prod)&api_key=DEMO')
+            == 'https://collector.example/otel?<redacted>'
+        )
+        assert (
+            scrub_urls('(https://collector.example/otel?tag=(prod)&api_key=DEMO)')
+            == '(https://collector.example/otel?<redacted>)'
+        )
+        assert (
+            scrub_urls('(https://collector.example/otel?sig=secret)') == '(https://collector.example/otel?<redacted>)'
+        )
+
+        # Apostrophes inside URL userinfo must still be redacted while single-quoted URLs do not bleed
+        assert scrub_urls("https://user:p'w@collector.example/otel") == 'https://<redacted>@collector.example/otel'
+        assert (
+            scrub_urls("url='https://collector.example:4318',email='a@b.example'")
+            == "url='https://collector.example:4318',email='a@b.example'"
+        )
+        assert (
+            scrub_urls('first https://u1:p1@a.example/x?k=1 and second https://u2:p2@b.example/y?k=2')
+            == 'first https://<redacted>@a.example/x?<redacted> and second https://<redacted>@b.example/y?<redacted>'
+        )
+
+        # Long alphabetic hostname must scan linearly without quadratic backtracking
+        long_url = 'https://user@' + 'a' * 32000 + '.example/otel'
+        assert scrub_urls(long_url) == 'https://<redacted>@' + 'a' * 32000 + '.example/otel'
+
     def test_log_filter_scrubs_exporter_args_and_exc_info_and_ignores_other_loggers(self):
         import io
         import logging

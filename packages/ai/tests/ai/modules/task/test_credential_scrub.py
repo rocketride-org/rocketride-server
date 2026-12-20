@@ -1136,15 +1136,27 @@ def test_lines_of_and_handed_forms_cap_derived_lines(control):
     assert deduped[0] == 'duplicate-line-0123456789'
     assert deduped[1] == 'unique-line-0000-xyz'
 
-    # Across many JSON secret members, derived lines stay bounded by MAX_LINES
+    # Two multi-line secret members within MAX_LINES each keep all standalone lines masked (no cross-secret starvation)
+    two_members = json.dumps(
+        {
+            'primary_key': '\n'.join(f'primary-line-{i:04d}-abcdef' for i in range(30)),
+            'secondary_key': '\n'.join(f'secondary-line-{i:04d}-abcdef' for i in range(30)),
+        }
+    )
+    two_values = credential_scrub.handed_forms([two_members], [])
+    credential_scrub.register_values(control, two_values)
+    assert 'secondary-line-0029-abcdef' in two_values
+    assert credential_scrub.mask('leaked secondary-line-0029-abcdef', [control]) == 'leaked ***'
+
+    # Across many oversized JSON secret members, each member is capped at MAX_LINES
     doc = json.dumps(
-        {f'secret_key_{k}': '\n'.join(f'm{k:02d}-line-{i:04d}-abcdef' for i in range(50)) for k in range(10)}
+        {f'secret_key_{k}': '\n'.join(f'm{k:02d}-line-{i:04d}-abcdef' for i in range(200)) for k in range(5)}
     )
     values = credential_scrub.handed_forms([doc], [])
-    credential_scrub.register_values(control, values)
-    # 1 whole doc + 10 JSON members + at most MAX_LINES distinct lines
-    assert len(set(values)) <= 1 + 10 + credential_scrub.MAX_LINES
-    assert credential_scrub.mask('saw m00-line-0000-abcdef', [control]) == 'saw ***'
+    # 1 whole doc + 5 JSON members + at most MAX_LINES per member + MAX_LINES from raw JSON
+    assert len(set(values)) <= 1 + 5 + 6 * credential_scrub.MAX_LINES
+    assert 'm04-line-0051-abcdef' in values
+    assert 'm04-line-0052-abcdef' not in values
 
     # Pretty-printed JSON metadata lines do not crowd out a multi-line secret member's lines
     pretty = json.dumps(

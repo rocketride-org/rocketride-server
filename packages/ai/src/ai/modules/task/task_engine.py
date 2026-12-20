@@ -4784,6 +4784,22 @@ class TaskEngine(DAPBase):
         category = body.get('category', '')
         return isinstance(category, str) and len(category) < credential_scrub.MIN_LENGTH
 
+    @staticmethod
+    def _stamped_fields_clean(key: str, body: Any) -> bool:
+        """Whether stamped identity strings on an already-masked output body contain no held forms."""
+        if not isinstance(body, dict):
+            return True
+        forms = credential_scrub.held_forms([key])
+        if not forms:
+            return True
+        for field, value in body.items():
+            if field == 'output':
+                continue
+            if isinstance(value, str) and len(value) >= credential_scrub.MIN_LENGTH:
+                if credential_scrub.held_spans(value, forms):
+                    return False
+        return True
+
     async def _forward_task_event(
         self,
         type: EVENT_TYPE,
@@ -4931,7 +4947,7 @@ class TaskEngine(DAPBase):
             # copy it receives, sealed in place in the copy its run log keeps (run_log_seal). An ``output`` line
             # already scrubbed by ``mask_event`` for this control has no pipeline data to seal; ``writer.append``
             # escapes and stamps it.
-            if key in already_masked:
+            if key in already_masked and self._stamped_fields_clean(key, copy):
                 stored = event
             else:
                 event, stored = self._sealed_copies(key, writer, event)

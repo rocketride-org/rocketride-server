@@ -6224,3 +6224,17 @@ async def test_two_engines_that_hold_two_versions_of_one_node_both_start(monkeyp
         t.state = EngineState.RUNNING
 
     assert len(set(folders)) == 2
+
+
+def test_stamped_fields_clean_falls_back_when_identity_holds_secret():
+    """Stamped identity strings matching a held secret bypass the already_masked fast path."""
+    from ai.modules.task import credential_scrub
+
+    key = 'ctrl-stamped-clean-test'
+    secret = 'project-secret-' + 'z' * 10
+    credential_scrub.register_values(key, [secret])
+    try:
+        assert TaskEngine._stamped_fields_clean(key, {'project_id': 'plain-project', 'output': secret}) is True
+        assert TaskEngine._stamped_fields_clean(key, {'project_id': secret, 'output': 'masked'}) is False
+    finally:
+        credential_scrub.release_control(key)
