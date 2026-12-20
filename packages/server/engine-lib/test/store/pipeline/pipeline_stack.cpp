@@ -295,6 +295,26 @@ TEST_CASE("store::pipelineStack") {
         REQUIRE(first->hash != second->hash);
     }
 
+    // Direct callers passing out-of-int-range integers must never throw inside noexcept
+    SECTION("avoidMocks handles out-of-int-range integers without throwing") {
+        auto mockedBool = CHAIN;
+        mockedBool["avoidMocks"] = true;
+        auto expected = computePipelineStack(mockedBool, "hook");
+        REQUIRE_NO_ERROR(expected);
+
+        auto largeUint = CHAIN;
+        largeUint["avoidMocks"] = R"(4294967298)"_json;
+        auto uintStack = computePipelineStack(largeUint, "hook");
+        REQUIRE_NO_ERROR(uintStack);
+        REQUIRE(uintStack->hash == expected->hash);
+
+        auto largeNeg = CHAIN;
+        largeNeg["avoidMocks"] = R"(-4294967298)"_json;
+        auto negStack = computePipelineStack(largeNeg, "hook");
+        REQUIRE_NO_ERROR(negStack);
+        REQUIRE(negStack->hash == expected->hash);
+    }
+
     // Two components with one id cannot be walked
     SECTION("duplicate ids are refused") {
         auto duplicated = CHAIN;

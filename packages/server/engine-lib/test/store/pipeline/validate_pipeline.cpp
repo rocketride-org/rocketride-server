@@ -416,6 +416,38 @@ TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
         // no longer stamps it either
         REQUIRE((*answer)["pipeline"]["version"].asInt() == 0);
     }
+
+    SECTION("non-boolean avoidMocks returns validation diagnostics instead of aborting") {
+        for (const auto &raw : {
+                 R"({"pipeline": {"schema": 2, "source": "a", "avoidMocks": 4294967298,
+                     "components": [{"id": "a", "provider": "rocketride.webhook", "config": {}}]}})",
+                 R"({"pipeline": {"schema": 2, "source": "a", "avoidMocks": -4294967298,
+                     "components": [{"id": "a", "provider": "rocketride.webhook", "config": {}}]}})",
+                 R"({"pipeline": {"schema": 2, "source": "a", "avoidMocks": "yes",
+                     "components": [{"id": "a", "provider": "rocketride.webhook", "config": {}}]}})",
+             }) {
+            INFO(raw);
+            auto parsed = json::parseData(TextView{raw});
+            REQUIRE_NO_ERROR(parsed);
+            const auto said = reported(_mv(*parsed));
+            REQUIRE(said.size() == 1);
+            REQUIRE(said[0].contains("avoidMocks"));
+        }
+
+        for (const auto &raw : {
+                 R"({"pipeline": {"schema": 2, "source": "a", "avoidMocks": true,
+                     "components": [{"id": "a", "provider": "rocketride.webhook", "config": {}}]}})",
+                 R"({"pipeline": {"schema": 2, "source": "a", "avoidMocks": false,
+                     "components": [{"id": "a", "provider": "rocketride.webhook", "config": {}}]}})",
+                 R"({"pipeline": {"schema": 2, "source": "a", "avoidMocks": null,
+                     "components": [{"id": "a", "provider": "rocketride.webhook", "config": {}}]}})",
+             }) {
+            INFO(raw);
+            auto parsed = json::parseData(TextView{raw});
+            REQUIRE_NO_ERROR(parsed);
+            REQUIRE(reported(_mv(*parsed)).empty());
+        }
+    }
 }
 
 //-----------------------------------------------------------------------------

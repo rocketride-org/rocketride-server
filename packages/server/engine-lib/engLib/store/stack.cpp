@@ -778,9 +778,20 @@ ErrorOr<PipelineStack> computePipelineStack(
         shape.append(_mv(row));
     }
     const auto &mocks = pipeline["avoidMocks"];
-    bool avoidMocks = mocks.isBool()
-                          ? mocks.asBool()
-                          : (mocks.isIntegral() ? mocks.asInt() != 0 : false);
+    bool avoidMocks = false;
+    switch (mocks.type()) {
+        case json::booleanValue:
+            avoidMocks = mocks.asBool();
+            break;
+        case json::intValue:
+            avoidMocks = mocks.asLargestInt() != 0;
+            break;
+        case json::uintValue:
+            avoidMocks = mocks.asLargestUInt() != 0;
+            break;
+        default:
+            break;
+    }
     json::Value identity(json::arrayValue);
     identity.append(avoidMocks);
     identity.append(_mv(shape));
