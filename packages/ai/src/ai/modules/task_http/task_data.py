@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.datastructures import UploadFile
 from starlette.requests import ClientDisconnect
 from rocketride import RocketRideClient
+from .body import FormField, read_form, typed_field
 
 # The codes the server refuses an object's open with: the target, the caller's
 # rights, the plan and credits, the engine. Raised at the open, no node has
@@ -536,6 +537,25 @@ class RequestProcessing:
             dataResults.objects[unique_key] = result
             dataResults.objectsCompleted += 1
 
+    async def _typed(self, field: FormField) -> Tuple[str, bytes]:
+        """
+        What a form part without a filename goes on as (``typed_field``).
+
+        Args:
+            field: The part.
+
+        Returns:
+            ``(mime type, bytes)`` for the part's pipe.
+        """
+        # A type that cannot be read names none: the part is text then, as it always was
+        try:
+            declared = self._getDeclaredMimeType(field.content_type)
+        except (LookupError, ValueError):
+            declared = ''
+        # In a thread, so other requests get their turn between the parts of a large form. Parsing one JSON
+        # part holds Python's lock, so a part of the full 1 MiB can still hold them up for a moment
+        return await asyncio.to_thread(typed_field, declared, field.content)
+
     async def _processMultipart(self, request: Request) -> DataResult:
         """
         Process all form data fields using concurrent streaming, handling both files and strings.
@@ -551,7 +571,7 @@ class RequestProcessing:
 
         try:
             # Extract form data from the request
-            formData = await request.form()
+            formData = await read_form(request)
 
             # Get all form items in exact submission order using multi_items()
             # This preserves the original order including duplicate keys
@@ -588,6 +608,8 @@ class RequestProcessing:
 
                 if isinstance(value, UploadFile):  # It's a file upload
                     form_items.append(('file', unique_key, value))
+                elif isinstance(value, FormField):  # It's a part without a filename, with the type it names
+                    form_items.append(('field', unique_key, await self._typed(value)))
                 else:  # It's a string value
                     form_items.append(('string', unique_key, str(value)))
 
@@ -601,11 +623,14 @@ class RequestProcessing:
             for item_type, unique_key, value in form_items:
                 if item_type == 'file':
                     coro = self._send_file(value, unique_key)
-                else:  # item_type == 'string'
+                else:
                     # Use the unique key as part of the filename for better identification
                     filename = f'{unique_key}-{str(uuid.uuid4())}'
-                    content_bytes = str(value).encode('utf-8')
-                    coro = self._send_bytes(content_bytes, 'text/plain', filename, unique_key)
+                    if item_type == 'field':
+                        mime_type, content_bytes = value
+                    else:  # item_type == 'string'
+                        mime_type, content_bytes = 'text/plain', str(value).encode('utf-8')
+                    coro = self._send_bytes(content_bytes, mime_type, filename, unique_key)
 
                 send_coroutines.append(coro)
 

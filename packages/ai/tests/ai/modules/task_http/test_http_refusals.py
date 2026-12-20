@@ -1,5 +1,5 @@
 """
-What ``/webhook`` and ``/task/data`` answer.
+What ``/webhook`` and ``/task/data`` answer, and what they read a body as.
 
 Every request here is a real HTTP request to the real handler (``task_Data``)
 over ASGI. Only the sign-in and the pipeline behind it are stand-ins (``_Pipeline``): it
@@ -9,10 +9,12 @@ lane an object reaches and what it reads there.
 
 - R02-C01-03-b1: a refused call answers 400, not 200
 - R02-C09-03-b2: a key in the URL of ``/task`` is ignored
+- R03-C08-04-b1: a form part without a filename keeps its type
 """
 
 import asyncio
 import json
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -23,6 +25,7 @@ from fastapi import FastAPI, Request
 from ai.modules.data.data_conn import DataConn, _declared_charset, _text_decoder
 from ai.modules.task.store_gate import require_account_key
 from ai.modules.task.task_control import Listing
+from ai.modules.task_http import body as body_mod
 from ai.modules.task_http import task_data as task_data_mod
 from rocketlib import IJson
 from rocketride.core.exceptions import PipeException
@@ -342,3 +345,246 @@ def test_a_key_in_the_url_of_task_is_never_a_credential():
     refusal, request = sign_in((b'authorization', b'Bearer rr_header'))
     assert refusal is None and request.state.account is ACCOUNT
     assert 'rr_url' not in str(server.account.authenticate.await_args_list)
+
+
+# ---------------------------------------------------------------------------
+# R03-C08-04-b1: the type of a form part without a filename
+# ---------------------------------------------------------------------------
+
+JSON = b'{"a":1}'
+QUESTION = b'{"questions":[{"text":"hi"}]}'
+PDF = b'%PDF-1.4 \xe2\xe3\xcf\xd3 \x00'
+
+
+def _read(send, reads, content_type, content, filename=None):
+    """``(lane, what its reader read or None)`` for one form part on a pipeline reading ``reads``."""
+    pipeline = _Pipeline(*reads)
+    status, answer = send(pipeline, *_form(('p', content_type, filename, content)))
+    assert status == 200 and len(pipeline.objects) == 1
+    return pipeline.objects[0].lane, pipeline.objects[0].read
+
+
+@pytest.mark.parametrize(
+    ('reads', 'content_type', 'content', 'lane'),
+    [
+        (['questions'], 'application/rocketride-question', QUESTION, 'questions'),
+        (['questions', 'text'], 'application/rocketride-question+json', QUESTION, 'questions'),
+        (['json'], 'application/json', JSON, 'json'),
+        (['json', 'text'], 'application/json; charset=UTF-8', JSON, 'json'),
+        (['json', 'text'], 'application/json', b'[1]', 'json'),
+        (['tags'], 'application/pdf', PDF, 'raw'),
+        (['tags', 'text'], 'application/pdf', PDF, 'raw'),
+        (['tags', 'text'], 'application/json', JSON, 'raw'),
+        (['tags', 'text'], 'application/zip', b'PK\x03\x04\x00\xff', 'raw'),
+        (['image', 'text'], 'image/png', b'\x89PNG\r\n\x1a\n', 'image'),
+        (['audio'], 'audio/wav', b'RIFF\xff', 'audio'),
+        (['video'], 'video/mp4', b'\x00\x00ftyp', 'video'),
+        (['json', 'text'], 'lane/json', JSON, 'json'),
+    ],
+)
+def test_a_typed_part_reaches_the_reader_of_its_type_as_with_a_filename(send, reads, content_type, content, lane):
+    """The part goes on under its type with its exact bytes, as the same part with a filename always did."""
+    expected = (lane, content.decode('latin-1'))
+    assert _read(send, reads, content_type, content) == expected
+    assert _read(send, reads, content_type, content, filename='f.bin') == expected
+
+
+STILL_TEXT = [
+    'text/plain',
+    'text/html',
+    'text/xml',
+    'text/csv; charset=utf-8',
+    'application/x-ndjson',
+    'application/xml',
+    'application/yaml',
+    'application/ld+json',
+    'application/atom+xml',
+    'application/openapi+yaml',
+    'image/svg+xml',
+    'model/gltf+json',
+]
+TEXT_BY_ITS_BYTES = [
+    'multipart/form-data; charset=utf-8',  # what Android's Retrofit writes on a plain text field
+    'application/x-www-form-urlencoded',
+    'application/javascript',
+    'application/x-json',
+    'application/octet-stream',
+    'message/rfc822',
+]
+
+
+@pytest.mark.parametrize(
+    'reads', [['text'], ['text', 'json'], ['text', 'questions'], ['text', 'tags'], ['text', 'image']]
+)
+@pytest.mark.parametrize('content_type', [*STILL_TEXT, *TEXT_BY_ITS_BYTES])
+def test_a_text_part_without_a_lane_of_its_own_still_arrives_as_text(send, reads, content_type):
+    """A pipeline that reads text gets every kind of text there, whatever else it reads, as before."""
+    assert _read(send, reads, content_type, b'a=1 \xc3\xa9') == ('text', 'a=1 é')
+    if content_type in STILL_TEXT:
+        assert _read(send, reads, content_type, b'a=1 \xe9') == ('text', 'a=1 é')
+
+
+@pytest.mark.parametrize('reads', [['text'], ['text', 'questions'], ['text', 'image']])
+@pytest.mark.parametrize('content', [JSON, b'[1]', b'{"a":"\xe9"}', b'"hello"', b'7', b'hello', b'{"a":NaN}'])
+def test_json_arrives_as_text_where_nothing_reads_json(send, reads, content):
+    """A JSON field sent to a pipeline that reads text alone works as before."""
+    assert _read(send, reads, 'application/json', content) == ('text', content.decode('latin-1'))
+
+
+@pytest.mark.parametrize(
+    'content',
+    [
+        b'"a caption"',
+        b'7',
+        b'null',
+        b'hello',
+        b'',
+        b'\xef\xbb\xbf{"a":1}',
+        b'{"a":NaN}',
+        b'[-Infinity]',
+        b'[1e999]',
+        b'[' * 99999,
+        b'[' * 257 + b']' * 257,
+        b'[99999999999999999999999]',
+        b'[-99999999999999999999999]',
+        b'["\\ud800"]',
+    ],
+    ids=['caption', 'number', 'null', 'word', 'empty', 'bom', 'nan', 'infinity', 'overflow']
+    + ['unclosed', 'too-deep', 'too-big', 'too-small', 'half-a-character'],
+)
+def test_json_the_json_lane_refuses_stays_text(send, content):
+    """Android sends each plain field as a bare JSON value; it arrived as text, and must not fail now."""
+    assert _read(send, ['json', 'text'], 'application/json', content) == ('text', content.decode('utf-8'))
+
+
+@pytest.mark.parametrize('content_type', ['application/json', 'application/json; charset=iso-8859-1'])
+def test_json_in_latin_1_reaches_the_json_lane_in_utf_8(send, content_type):
+    """The json lane reads UTF-8 alone; where nothing reads JSON, the text reads right too."""
+    _, read = _read(send, ['json', 'text'], content_type, b'{"a":"caf\xe9"}')
+    assert read.encode('latin-1').decode('utf-8') == '{"a":"café"}'
+    assert _read(send, ['text'], content_type, b'{"a":"caf\xe9"}') == ('text', '{"a":"café"}')
+
+
+@pytest.mark.parametrize(
+    'content_type',
+    ['application/pdf', 'image/png', 'audio/wav', 'video/mp4', 'application/rocketride-question+json'],
+)
+def test_another_part_without_a_reader_does_what_it_does_with_a_filename(send, content_type):
+    """Nothing reads it, and it is not turned into text."""
+    without = _read(send, ['text'], content_type, QUESTION)
+    assert without == _read(send, ['text'], content_type, QUESTION, filename='f.bin') == ('raw', None)
+
+
+@pytest.mark.parametrize('content_type', [None, '', 'text', 'foo', '*/*', 'a b/c', '; charset=utf-8'])
+@pytest.mark.parametrize(('content', 'text'), [(b'hello', 'hello'), (b'caf\xc3\xa9', 'café'), (b'caf\xe9', 'café')])
+def test_a_part_that_names_no_type_is_text(send, content_type, content, text):
+    """A plain form field stays text, old Latin-1 text included."""
+    assert _read(send, ['text'], content_type, content) == ('text', text)
+
+
+@pytest.mark.parametrize('content_type', ['application/octet-stream', 'application/zip', 'application/x-thing'])
+def test_a_part_of_another_type_is_text_only_when_its_bytes_are(send, content_type):
+    """Senders write such labels on a buffer of text and on a file alike."""
+    assert _read(send, ['text', 'tags'], content_type, b'caf\xc3\xa9') == ('text', 'café')
+    for content in (PDF, b'AB\xff\xfeCD', b'ends in a zero\x00'):
+        assert _read(send, ['text', 'tags'], content_type, content) == ('raw', content.decode('latin-1'))
+
+
+@pytest.mark.parametrize(
+    ('charset', 'content', 'text'),
+    [
+        ('utf-8', b'caf\xe9', 'café'),
+        ('us-ascii', b'caf\xc3\xa9', 'café'),
+        ('us-ascii', b'caf\xe9', 'café'),
+        ('x-unknown', b'caf\xe9', 'café'),
+        ('iso-8859-1', b'caf\xe9', 'café'),
+        ('iso-8859-1', b'caf\xc3\xa9', 'café'),
+        ('windows-1252', b'\x93caf\xe9\x94', '\u201ccafé\u201d'),
+        ('windows-1252', b'caf\xc3\xa9', 'café'),
+        ('windows-1252', b'caf\xe9\x81', 'café\x81'),
+        ('iso-8859-15', b'\xa4 caf\xe9', '€ café'),
+        ('iso-8859-15', b'caf\xc3\xa9', 'café'),
+        ('undefined', b'caf\xc3\xa9', 'café'),
+        ('utf-7', b'a+b', 'a+b'),
+        ('zlib', b'caf\xe9', 'café'),
+        ('utf-16', b'cafe', 'cafe'),
+        ('shift_jis', b'caf\xe9', 'café'),
+        ('utf-16', 'café'.encode('utf-16'), 'café'),
+        ('utf-16-le', 'cafe'.encode('utf-16-le'), 'cafe'),
+        ('shift_jis', 'カフェ'.encode('shift_jis'), 'カフェ'),
+        ('iso-2022-jp', 'カフェ'.encode('iso-2022-jp'), 'カフェ'),
+    ],
+)
+@pytest.mark.parametrize('base', ['text/plain', 'text/html', 'application/xml', 'application/json'])
+def test_the_text_of_a_part_reads_right_in_the_charset_it_names(send, base, charset, content, text):
+    """The charset is believed when it can read the part; a wrong one does not break a part that read right before."""
+    assert _read(send, ['text'], f'{base}; charset={charset}', content) == ('text', text)
+
+
+def test_a_typed_form_keeps_its_order_names_and_numbers(send):
+    """Repeated names are numbered in the order sent, and each object is named after its field."""
+    parts = [('a', None, None, b'1'), ('f', 'text/plain', 'f.txt', b'2'), ('a', 'application/json', None, b'3')]
+    pipeline = _Pipeline()
+    _, answer = send(pipeline, *_form(*parts))
+    objects = answer['data']['objects']
+    assert list(objects) == ['a_0', 'f', 'a_1']
+    assert [objects[key]['text'] for key in objects] == [['1'], ['2'], ['3']]
+    names = [one.meta['name'] for one in pipeline.objects]
+    assert names[0].startswith('a_0-') and names[1] == 'f.txt' and names[2].startswith('a_1-')
+
+
+@pytest.mark.parametrize('content_type', ['text/xml', 'text/html', 'text/csv; charset=us-ascii', 'application/xml'])
+def test_a_text_part_goes_on_as_plain_text_with_its_exact_bytes(send, content_type):
+    """The file parser would drop the tags of a part read as XML or HTML; only the charset label is put right."""
+    pipeline = _Pipeline('tags')
+    send(pipeline, *_form(('p', content_type, None, b'<a b="caf\xe9"/>')))
+    (one,) = pipeline.objects
+    assert (one.data, one.mime_type) == (b'<a b="caf\xe9"/>', 'text/plain; charset=iso-8859-1')
+
+
+@pytest.mark.parametrize(
+    'charset', ["charset*=idna''utf-8", "charset*=undefined''utf-8", 'charset="\x00"', "charset*=\x00''x"]
+)
+def test_a_type_that_cannot_be_read_spoils_neither_its_part_nor_the_form(send, charset):
+    """The part is text, as any part that names no type, and the other parts run."""
+    pipeline = _Pipeline()
+    parts = [('a', None, None, b'1'), ('b', f'text/plain; {charset}', None, b'2'), ('c', None, None, b'3')]
+    status, _ = send(pipeline, *_form(*parts))
+    assert (status, [one.read for one in pipeline.objects]) == (200, ['1', '2', '3'])
+
+
+@pytest.mark.parametrize('filename', [None, 'f.bin'])
+def test_the_first_of_two_types_counts(send, filename):
+    """With a filename and without one alike."""
+    twice = 'application/json\r\nContent-Type: text/plain'
+    assert _read(send, ['json', 'text'], twice, JSON, filename) == ('json', JSON.decode())
+
+
+def test_a_part_is_parsed_outside_the_event_loop(send, monkeypatch):
+    """So other requests get their turn between the JSON parts of a large form."""
+    threads = []
+
+    def typed(mime_type, content):
+        """Note the thread."""
+        threads.append(threading.current_thread())
+        return body_mod.typed_field(mime_type, content)
+
+    monkeypatch.setattr(task_data_mod, 'typed_field', typed)
+    _read(send, ['json'], 'application/json', JSON)
+    assert len(threads) == 1 and threads[0] is not threading.main_thread()
+
+
+@pytest.mark.parametrize('filename', ['f.txt', None])
+def test_the_limit_on_the_number_of_parts_stays(send, filename):
+    """1000 files and 1000 other parts, as Starlette sets it."""
+    status, answer = send(_Pipeline(), *_form(*[('p', None, filename, b'')] * 1001))
+    assert status == 400 and 'Maximum number of' in answer['error']['message']
+
+
+def test_the_size_limit_of_a_part_without_a_filename_stays(send):
+    """1 MiB per part, whatever its type; a part with a filename has no such limit."""
+    big = b'x' * (1024 * 1024 + 1)
+    for content_type in (None, 'application/pdf'):
+        status, answer = send(_Pipeline(), *_form(('p', content_type, None, big)))
+        assert status == 400 and 'maximum size' in answer['error']['message']
+    assert send(_Pipeline(), *_form(('p', 'application/pdf', 'f.pdf', big)))[0] == 200
