@@ -1101,6 +1101,52 @@ async def test_flush_keeps_adopted_outage_state_until_adopted_increments_finish(
     assert len(warnings) == 1 and 'recovered' in warnings[0]
 
 
+@pytest.mark.asyncio
+async def test_busy_engine_recovers_while_new_posts_arrive_and_logs_next_outage(monkeypatch):
+    """A post landing during an awaited write must not pin a busy engine in outage or silence the next outage."""
+    logs = []
+    for lvl in ('error', 'warning', 'debug'):
+        monkeypatch.setattr(task_metrics, lvl, lambda msg, lvl=lvl: logs.append((lvl, msg)))
+
+    state = {'mode': 'fail'}
+
+    async def post(**_row):
+        if state['mode'] == 'fail':
+            raise ConnectionError('ledger down')
+        # Simulate steady traffic posting new usage while the recovery write is awaited
+        sink.post(_usage(1), {'tokens': 1.0})
+        return True
+
+    sink = task_metrics.UsageSink(post=post)
+    sink.post(_usage(1), {'tokens': 1.0})
+
+    # First outage: two failed flushes raise backoff above 1
+    await sink.flush(force=True)
+    await sink.flush(force=True)
+    assert sink._outage is not None
+    assert sink._backoff == 2
+
+    # Ledger comes back while new traffic keeps posting during each awaited write
+    state['mode'] = 'ok'
+    await sink.flush(force=True)
+    assert sink._outage is None
+    assert sink._backoff == 0
+    assert sink._skips == 0
+    assert sink.waiting is True
+
+    # Next outage must log a fresh ERROR line and start backoff at 1
+    state['mode'] = 'fail'
+    await sink.flush(force=True)
+    assert sink._outage is not None
+    assert sink._outage['failures'] == 1
+    assert sink._backoff == 1
+
+    errors = [m for lvl, m in logs if lvl == 'error' and 'writes are failing' in m]
+    recoveries = [m for lvl, m in logs if lvl == 'warning' and 'recovered' in m]
+    assert len(errors) == 2
+    assert len(recoveries) == 1
+
+
 def test_a_hung_ledger_write_times_out_logs_outage_and_recovers(monkeypatch):
     """A ledger post that never answers times out instead of wedging reporting, logs the outage, and retries cleanly."""
     monkeypatch.setattr(task_metrics, 'CONST_BILLING_REPORT_INTERVAL', 0.05)

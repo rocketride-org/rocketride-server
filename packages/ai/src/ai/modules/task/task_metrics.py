@@ -28,7 +28,7 @@ import uuid
 import psutil
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, TYPE_CHECKING, Tuple, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Set, TYPE_CHECKING, Tuple, Union
 from rocketlib import debug, error, warning
 from ai.llm_usage import llm_model_name_within
 from ai.constants import (
@@ -640,6 +640,8 @@ class UsageSink:
         # The backoff: the flushes the last wait spans, and how many of them are still to be skipped
         self._backoff: int = 0
         self._skips: int = 0
+        # Open-entry increment ids brought in via adopt() under an active outage
+        self._adopted_outage_ids: Set[str] = set()
 
     def post(self, usage: 'TraceUsage', tokens: Dict[str, float], requests: int = 0) -> None:
         """
@@ -818,6 +820,7 @@ class UsageSink:
             # ValueError (a decode or a driver's validation error) may come
             # from a transient path, and is retried below with the rest
             self._unconfirmed.pop(increment_id, None)
+            self._adopted_outage_ids.discard(increment_id)
             self._refused.append(
                 {
                     'key': key,
@@ -841,6 +844,7 @@ class UsageSink:
             self._failed(key, increment_id, e)
             return False
         self._unconfirmed.pop(increment_id, None)
+        self._adopted_outage_ids.discard(increment_id)
         return True
 
     def _failed(self, key: str, increment_id: str, failure: Exception) -> None:
@@ -871,7 +875,7 @@ class UsageSink:
 
     def _recovered(self) -> None:
         """Every waiting write went through: the backoff resets, and an outage that was on is reported over."""
-        if self._unconfirmed or self._pending:
+        if self._unconfirmed or self._adopted_outage_ids:
             return
         self._backoff, self._skips = 0, 0
         if self._outage is None:
@@ -909,16 +913,21 @@ class UsageSink:
             How many increments were taken.
         """
         taken = len(other._unconfirmed) + len(other._pending)
+        adopted_pending_ids: Set[str] = set()
         self._unconfirmed.update(other._unconfirmed)
         for key, pending in other._pending.items():
             mine = self._pending.get(key)
             if mine is None:
                 self._pending[key] = pending
+                adopted_pending_ids.add(pending['increment_id'])
             else:
                 mine['amount'] += pending['amount']
                 mine['request_count'] += pending['request_count']
+                adopted_pending_ids.add(mine['increment_id'])
         other._unconfirmed, other._pending = {}, {}
+        other._adopted_outage_ids.clear()
         if taken and other._outage is not None:
+            self._adopted_outage_ids.update(adopted_pending_ids)
             if self._outage is None:
                 self._outage = dict(other._outage)
             else:
