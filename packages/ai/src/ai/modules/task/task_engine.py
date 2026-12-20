@@ -2062,7 +2062,8 @@ def merge_status_notes(existing: List[Any], incoming: List[Any]) -> List[Any]:
     return merged
 
 
-#: Seconds the call that runs has waited for ending engines: each message, and each scheduled start, runs in a task of its own
+#: Seconds the call that runs has waited for ending engines, and for connections that did not come: each message, and
+#: each scheduled start, runs in a task of its own
 END_WAITED: ContextVar[float] = ContextVar('END_WAITED', default=0.0)
 
 
@@ -3328,9 +3329,13 @@ class TaskEngine(DAPBase):
             Exception: As :meth:`_exchange_data`, for an engine that lives on or was asked to stop.
         """
         progress: List[Any] = []
+        began = time.monotonic()
         try:
             return await self._exchange_data(data, progress, stream=stream)
         except Exception as error:
+            if not progress:
+                # It waited for a connection that did not come: part of the call's one wait (settled)
+                END_WAITED.set(END_WAITED.get() + time.monotonic() - began)
             args = data.get('arguments') or {}
             told = await self._end_told(error, args, progress)
             # For who tells the caller of an unpublish (TaskServer.told_cut): whether the request may have run, or None
@@ -3472,7 +3477,8 @@ class TaskEngine(DAPBase):
         if self._channel_signalled:
             # Outside the lock: the dial the signal started runs under the lock
             with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(self._data_connected.wait(), CONST_CHANNEL_DATA_WAIT)
+                left = CONST_ENGINE_END_WAIT - END_WAITED.get()
+                await asyncio.wait_for(self._data_connected.wait(), min(CONST_CHANNEL_DATA_WAIT, left))
             if self._is_terminating:
                 raise RuntimeError('Task is terminating, cannot process data requests')
 

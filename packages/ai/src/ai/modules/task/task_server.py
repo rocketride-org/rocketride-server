@@ -2706,9 +2706,10 @@ class TaskServer(DAPBase):
                 passes over controls of every other version before it
                 chooses a source (``_walk_rungs``), and a bare name means
                 that version's default (``_walk_by_default``).
-            reading: A ``read``: a run whose publication was withdrawn is passed
-                over, and the publications answer. A ``start`` keeps it as its
-                candidate, is refused and drops it (``_check_engine_available``).
+            reading: A ``read``: the walk passes over a run whose publication was
+                withdrawn (``_walk_rungs``), and what serves the name then answers.
+                A ``start`` keeps it as its candidate, is refused and drops it
+                (``_check_engine_available``).
 
         Returns:
             The candidates in answer order, each a ``TaskControl``, a ``Pin``
@@ -2729,7 +2730,7 @@ class TaskServer(DAPBase):
         reads = _BareNameReads()
         try:
             live, _pins = await self._walk_by_default(
-                parsed, account_info, require, True, rungs, plan, expect_pin=expect_pin, reads=reads
+                parsed, account_info, require, True, rungs, plan, expect_pin=expect_pin, reads=reads, reading=reading
             )
         except TaskError as e:
             if e.code != TaskError.SOURCE_REQUIRED or getattr(e, 'rung', '') == 'spec':
@@ -2742,8 +2743,6 @@ class TaskServer(DAPBase):
             # has nothing to rank
             if reads.pins is None:
                 raise
-            live = None
-        if reading and live is not None and self._is_withdrawn(live):
             live = None
         if live is not None and live.rung in ('spec', 'me'):
             return [live]
@@ -2781,10 +2780,8 @@ class TaskServer(DAPBase):
         # because its control walk was already held to that version and a second walk would find the same runs
         if held is not None and expect_pin is None:
             live, held = self._published_among(
-                parsed, account_info, require, plan, tuple(pins) + reads.later_teams, held
+                parsed, account_info, require, plan, tuple(pins) + reads.later_teams, held, reading=reading
             )
-            if reading and live is not None and self._is_withdrawn(live):
-                live = None
             if live is not None and live.rung == 'me':
                 return [live]
 
@@ -2823,6 +2820,7 @@ class TaskServer(DAPBase):
         *,
         live_only: bool = True,
         unattended: bool = False,
+        reading: bool = False,
     ) -> Tuple[Optional[TaskControl], Optional[TaskError]]:
         """
         The answer of a rung whose live sources are ambiguous, read among the runs of the version it publishes.
@@ -2847,6 +2845,7 @@ class TaskServer(DAPBase):
             held: The ``TASK_SOURCE_REQUIRED`` the control walk raised, naming its rung and team.
             live_only: Consider only live (or dormant) controls, as the control walk did.
             unattended: An attach: the walk again falls back to the run with no caller (``_walk_rungs``).
+            reading: A ``read``: the walk again passes over withdrawn runs (``_walk_rungs``).
 
         Returns:
             ``(control, None)`` when one live run of the published version answers; ``(None, None)`` when
@@ -2870,7 +2869,15 @@ class TaskServer(DAPBase):
         one_rung = RungPlan((rung,), (team_id,) if rung == 'team' else (), plan.root)
         try:
             control = self._walk_rungs(
-                parsed, account_info, require, live_only, [], one_rung, unattended, expect_version=pin.version
+                parsed,
+                account_info,
+                require,
+                live_only,
+                [],
+                one_rung,
+                unattended,
+                expect_version=pin.version,
+                reading=reading,
             )
             return control, None
         except TaskPermissionDenied as e:
@@ -2899,6 +2906,7 @@ class TaskServer(DAPBase):
         unattended: bool = False,
         expect_pin: Optional[Pin] = None,
         reads: Optional[_BareNameReads] = None,
+        reading: bool = False,
     ) -> Tuple[Optional[TaskControl], Optional[Tuple[Pin, ...]]]:
         """
         ``_walk_rungs`` with a two-segment address read as each publishing rung's default source.
@@ -2933,6 +2941,7 @@ class TaskServer(DAPBase):
                 (``_walk_rungs``), and on its rung its version's default is the bare name's meaning.
             reads: What the request has read so far, shared by its walks and filled by this one; None
                 reads afresh.
+            reading: A ``read``: the walk passes over withdrawn runs (``_walk_rungs``).
 
         Returns:
             The control the walk resolved (or None), and the plan's publications when the request has
@@ -2951,7 +2960,7 @@ class TaskServer(DAPBase):
         # An address that names its source has no default to read
         if parsed.source is not None:
             control = self._walk_rungs(
-                parsed, account_info, require, live_only, rungs, plan, unattended, expect_version
+                parsed, account_info, require, live_only, rungs, plan, unattended, expect_version, reading=reading
             )
             return control, None
 
@@ -3000,6 +3009,7 @@ class TaskServer(DAPBase):
                     unattended,
                     expect_version,
                     defaults=reads.defaults,
+                    reading=reading,
                 )
                 return control, reads.pins
             except _DefaultUnread as unread:
@@ -3108,6 +3118,7 @@ class TaskServer(DAPBase):
         unattended: bool = False,
         expect_version: Optional[int] = None,
         defaults: Optional[Dict[Tuple[str, str], Optional[str]]] = None,
+        reading: bool = False,
     ) -> Optional[TaskControl]:
         """
         One walk of the plan's rungs over the registry indexes: the first hit, verified, or None.
@@ -3156,6 +3167,9 @@ class TaskServer(DAPBase):
                 default) where the rung publishes nothing or its publication
                 names no default. None walks every source, as an address with
                 its source and ``@spec`` always do.
+            reading: A ``read``, which drops no run: one whose publication was
+                withdrawn, and that has not left the registry yet, is passed
+                over, as if it had.
 
         Returns:
             The control the first answering rung resolved, or None.
@@ -3184,6 +3198,7 @@ class TaskServer(DAPBase):
                 control is not None
                 and (control.live or not live_only)
                 and (expect_version is None or control.version == expect_version)
+                and not (reading and self._is_withdrawn(control))
             )
 
         def _pick(candidates: List[TaskControl], rung: str, team_id: str = '') -> Optional[TaskControl]:
