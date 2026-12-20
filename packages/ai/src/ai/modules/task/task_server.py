@@ -3558,8 +3558,10 @@ class TaskServer(DAPBase):
         try:
             pipeline = dict(await account.deployments_artifact(deployment.org_id, deployment.project_id, pin.version))
         except StorageError as e:
-            # Deleted since the call read the publication, by this process or another
-            if await version_was_deleted(deployment.org_id, deployment.project_id, pin.version):
+            # Deleted since the call read the publication, by this process or another; what was heard here comes
+            # first, as the history may not be readable now
+            version = (deployment.org_id, deployment.project_id, pin.version)
+            if version in self._versions_deleted or await version_was_deleted(*version):
                 raise self._deleted_refusal(pin) from e
             raise
         # The store serves callers of every org, so a pipeline that declares
@@ -3841,6 +3843,7 @@ class TaskServer(DAPBase):
         while True:
             while control.restarting is not None:
                 await control.restarting.wait()
+            read_at = time.monotonic()
             left = await self._left_version(pin, parsed, account_info)
             if left:
                 return None, left
@@ -3864,6 +3867,9 @@ class TaskServer(DAPBase):
             control.version = pin.version
             control.listing = listing or Listing()
             control.subscription_allowed_at = confirmed_at
+            # The bus lost its connection while the rung was read: that re-check saw the version the run was on
+            if self._versions_gap_at > read_at:
+                self._start_version_recheck([control])
             # Recorded (who, which control, from and to which version) before the swap awaits: the run can be removed
             # while its old engine stops, and that engine's log is still open now
             self._record_move(control, old_version, account_info)
@@ -4672,14 +4678,34 @@ class TaskServer(DAPBase):
                 TASK_NOT_REGISTERED when its version was deleted.
         """
         # Step 1: the control as it is now, after every await of the request
-        current = (
-            self._task_control.get(control.key) is control
-            and control.task is engine
-            and not control.moved
-            and control.key in engine.holds
-            and version in (None, control.version)
+        self.refuse_lost(
+            control, version, on_engine=control.task is engine and not control.moved and control.key in engine.holds
         )
-        if not current:
+
+        # Step 2: recorded on the engine in the same step, with its caller:
+        # from here a drain of this engine waits for this binding's close.
+        # Whether it is the deploy dispatch's, as its connection said: the
+        # doors tell the account so when the binding's handles open (R7 C21)
+        engine.admit_binding(correlation_id, control.key, caller, dispatch=caller is not None and dispatch)
+
+    def refuse_lost(self, control: TaskControl, version: Optional[int] = None, *, on_engine: bool = True) -> None:
+        """
+        Refuse a request whose run ended, moved or was withdrawn since the request resolved it. No await.
+
+        Args:
+            control: The control the request resolved.
+            version: As :meth:`admit_binding` takes it.
+            on_engine: Whether the control still runs on the request's engine; True for a request with none yet
+                (a submit whose data the SDK streams next, on the control's id).
+
+        Raises:
+            TaskError: As :meth:`admit_binding` raises it.
+        """
+        if (
+            self._task_control.get(control.key) is not control
+            or not on_engine
+            or version not in (None, control.version)
+        ):
             raise TaskError(
                 TaskError.ENGINE_UNAVAILABLE,
                 f'Task "{control.id}" was restarted or ended while this request was being admitted; '
@@ -4690,12 +4716,6 @@ class TaskServer(DAPBase):
         # Its version may be deleted by now. And a withdrawal is stamped before it ends its runs one by one: this one
         # may still be registered
         self._refuse_if_revoked(control, control.registered_at, 'while this request was being admitted')
-
-        # Step 2: recorded on the engine in the same step, with its caller:
-        # from here a drain of this engine waits for this binding's close.
-        # Whether it is the deploy dispatch's, as its connection said: the
-        # doors tell the account so when the binding's handles open (R7 C21)
-        engine.admit_binding(correlation_id, control.key, caller, dispatch=caller is not None and dispatch)
 
     def _in_background(self, work: Awaitable[None], what: str) -> None:
         """

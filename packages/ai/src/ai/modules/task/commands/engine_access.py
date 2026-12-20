@@ -100,7 +100,8 @@ async def call_by_name(
     A target that names its rung or its version looks again only when the copy
     was lost while the call moved its run to a newer version (the rung was
     rolled back or unpublished, or the run ended), on the same rung and for the
-    same version. One that names a control id is looked up once.
+    same version; a version deleted meanwhile is the answer. One that names a
+    control id is looked up once.
 
     Args:
         conn: The command connection.
@@ -118,6 +119,7 @@ async def call_by_name(
         Exception: The last look's refusal, as ``resolve_target`` or ``begin`` raised it.
     """
     server = conn._server
+    version = named_version(target)
     left = None
     look = 0
     while True:
@@ -132,12 +134,21 @@ async def call_by_name(
                 server.log_call_moved(target, left, chosen.label)
                 left = None
             return await begin(resolution)
-        except RuntimeError as error:
+        except Exception as error:
+            # A run that went on to another version refuses by that one's rules (its parameters, its payment, its
+            # engine): not an answer to a name that gives a version
+            if version is not None and control is not None and control.version != version:
+                server.refuse_lost(control, version)
+            if not isinstance(error, RuntimeError):
+                raise
             # Step 1: only a copy a name lost is looked past, and only so often
             lost = None
             if look < CALL_LOOKS:
                 lost = server.copy_withdrawn(error, control, since) or server.copy_moved(error, control, chosen)
             if lost is None or not (takes_any_rung(target) or (lost.rung and not _names_a_run(target))):
+                raise
+            # A deleted version never comes back, so a name that gives it has its answer: what to call instead
+            if version is not None and getattr(error, 'code', None) == TaskError.NOT_REGISTERED:
                 raise
             if left is not None:
                 server.log_call_moved(target, left, lost.copy)
