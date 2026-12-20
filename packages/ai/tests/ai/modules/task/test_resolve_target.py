@@ -47,6 +47,7 @@ from ai.modules.task.address import (
     parse_target,
     refuse_team_option,
 )
+from ai.modules.task import task_server
 from ai.modules.task.task_control import RESOLVE_ATTACH, RESOLVE_READ, RESOLVE_START, DeploymentRef
 from ai.modules.task.task_server import LeftCopy
 from ai.modules.task.types import SessionChanged, TaskError, TaskPermissionDenied
@@ -1937,6 +1938,49 @@ async def test_every_other_refusal_still_ends_the_call(rungs, monkeypatch):
         await _call(rungs)
     _refused_alone(TaskError, told)
     assert told.value.reason == 'deleted'
+
+
+@pytest.mark.parametrize('named', [ADDRESS, 'acme.docBrain'], ids=['a source', 'the bare name'])
+@pytest.mark.parametrize(('withdrawn', 'serves'), [(ME, TEAM), (TEAM, PUBLIC)], ids=['me', 'team'])
+async def test_a_read_passes_over_a_withdrawn_run_to_the_run_a_start_would_use(rungs, named, withdrawn, serves):
+    """The first rung's run is withdrawn and still registered: the caller's run on the next one is read, not its publication."""
+    rungs.publish(serves)
+    await _call(rungs)
+    next_run = rungs.control(RUNG_OF[serves][1:])
+    rungs.publish(withdrawn)
+    await _call(rungs)
+    gone = rungs.control(RUNG_OF[withdrawn][1:])
+    rungs.remove_row(withdrawn)
+    rungs.ts._deployment_revoked[gone.deployment] = task_server.time.monotonic()
+
+    read = await rungs.ts.resolve_target(_caller(), named, 'task.data', mode=RESOLVE_READ)
+
+    assert read.control is next_run and read.pin is None
+    # A read ends nothing, and the next call is answered by the run it described
+    assert rungs.control(gone.rung) is gone
+    rungs.sent.clear()
+    await _call(rungs, name=named)
+    assert [engine for engine, _, _ in rungs.sent] == [next_run.task] and rungs.control(gone.rung) is None
+
+
+async def test_a_read_is_not_made_ambiguous_by_a_withdrawn_run(catalog, engines, deployments):
+    """Unpublished and published again: the old run is on its way out, so the new one is the version's one live source."""
+    deployments.deploy('=team/team-1', version=2, pipeline=_no_default())
+    ts = _server()
+    live = _live_team_sources(ts, 'webhook_1', 'prompt_1')
+    reader = _team_reader(['task.data'])
+    assert await _answer(ts, 'acme.docBrain', reader, RESOLVE_READ) == TaskError.SOURCE_REQUIRED
+
+    old, new = live['prompt_1'], live['webhook_1']
+    old.deployment = new.deployment = DeploymentRef('org-1', '=team/team-1', 'acme.docBrain')
+    ts._deployment_revoked[old.deployment] = withdrawn = time.monotonic()
+    old.registered_at, new.registered_at = withdrawn - 1, withdrawn + 1
+
+    assert await _answer(ts, 'acme.docBrain', reader, RESOLVE_READ) is new
+
+    # Nor when a run of another version makes the walk look again among the published one's
+    _live_team_sources(ts, 'prompt_2', version=1)['prompt_2'].registered_at = withdrawn + 1
+    assert await _answer(ts, 'acme.docBrain', reader, RESOLVE_READ) is new
 
 
 def _scopes(control):

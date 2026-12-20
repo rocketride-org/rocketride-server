@@ -136,8 +136,14 @@ class _Round:
         engine = self.world.engine
         if await self.break_connection() is False:
             return False
+        self.stay_down(engine)
+
+    def stay_down(self, engine):
         self.down.add(engine)
         self.loop.call_later(1.2 * CONST_ENGINE_END_WAIT, self.down.discard, engine)
+
+    async def crash_for_most_of_the_wait(self):
+        return await self.crash(after=CONST_ENGINE_END_WAIT - 1, how='unseen')
 
     async def node_fails(self):
         """From now on the pipeline fails each request."""
@@ -409,7 +415,7 @@ def play(request, monkeypatch):
         world.on_start = None
         world.rungs.publish(ME)
         game = _Round(world, loop, door, how)
-        world.down = game.down
+        world.game, world.down = game, game.down
         try:
             loop.run_until_complete(asyncio.wait_for(game.play(events), 900))
             try:
@@ -424,6 +430,7 @@ def play(request, monkeypatch):
                 task.cancel()
             loop.run_until_complete(asyncio.sleep(0))
             loop.close()
+        return game
 
     return played
 
@@ -446,3 +453,29 @@ def test_two_events_at_any_steps_of_a_call(play, door, how):
     for _ in range(PAIRS):
         one, other = draw.sample(_Round.EVENTS, 2)
         play(door, how, [(one, draw.choice(STEPS)), (other, draw.choice(STEPS + SECONDS))])
+
+
+@pytest.mark.parametrize('how', ['name', 'run id'])
+@pytest.mark.parametrize('door', DOORS)
+def test_waiting_for_a_connection_is_part_of_the_calls_one_wait(play, monkeypatch, door, how):
+    """E5. No connection comes: 5 seconds for that, then the rest of the 20 for the engine's end, not 20 more."""
+    up = stops._World.up
+
+    def signalled(self, engine):
+        starts = engine not in self.process
+        process = up(self, engine)
+        engine._channel_signalled = True
+        if starts and 'crash_for_most_of_the_wait' in self.game.begun:
+            # The second engine's connection breaks before the request is on it
+            self.lose(engine)
+            self.game.stay_down(engine)
+            self.game.begun.append('lose_connection')
+            self.game.happened.append('lose_connection')
+        return process
+
+    monkeypatch.setattr(stops._World, 'up', signalled)
+    took = play(door, how, [('lose_connection', -1)]).took
+    assert CONST_ENGINE_END_WAIT <= took < CONST_ENGINE_END_WAIT + 1
+    # Nor 5 more for the connection of the second engine, when the first one took most of the time to end
+    took = play(door, how, [('crash_for_most_of_the_wait', -1)]).took
+    assert CONST_ENGINE_END_WAIT <= took < CONST_ENGINE_END_WAIT + 1
