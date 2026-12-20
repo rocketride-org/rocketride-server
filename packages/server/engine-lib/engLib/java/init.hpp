@@ -106,6 +106,76 @@ inline void onJvmCrash(TextView reason) noexcept {
 }
 
 //-------------------------------------------------------------------------
+/// @details
+///		Tokenizes a HotSpot JVM options environment variable
+///		(JAVA_TOOL_OPTIONS / _JAVA_OPTIONS) with HotSpot's whitespace and
+///		single/double quote rules so GC flags inside quoted properties are
+///		ignored while quoted GC options are recognized.
+///------------------------------------------------------------------------
+inline std::vector<Text> parseJvmEnvOptions(TextView value) {
+    std::vector<Text> tokens;
+    const auto isSpace = [](char ch) noexcept {
+        return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' ||
+               ch == '\f' || ch == '\v';
+    };
+    size_t i = 0;
+    const size_t len = value.size();
+    while (i < len) {
+        while (i < len && isSpace(value[i])) ++i;
+        if (i >= len) break;
+        Text token;
+        char quote = '\0';
+        while (i < len) {
+            const char ch = value[i];
+            if (quote != '\0') {
+                if (ch == quote)
+                    quote = '\0';
+                else
+                    token.push_back(ch);
+            } else if (ch == '"' || ch == '\'') {
+                quote = ch;
+            } else if (isSpace(ch)) {
+                break;
+            } else {
+                token.push_back(ch);
+            }
+            ++i;
+        }
+        tokens.push_back(_mv(token));
+    }
+    return tokens;
+}
+
+struct JvmGcSelection {
+    bool explicitGc = false;
+    bool explicitNonG1Gc = false;
+};
+
+//-------------------------------------------------------------------------
+/// @details
+///		Inspects explicit JVM args alongside JAVA_TOOL_OPTIONS and
+///		_JAVA_OPTIONS (which JNI_CreateJavaVM reads directly) to decide
+///		whether the caller or environment already selected a collector.
+///------------------------------------------------------------------------
+inline JvmGcSelection detectJvmGcSelection(
+    const std::vector<Text> &explicitArgs, TextView javaToolOptions,
+    TextView underscoreJavaOptions) {
+    JvmGcSelection result;
+    const auto inspect = [&](const Text &arg) {
+        const bool isUseGc = arg.startsWith("-XX:+Use") && arg.endsWith("GC");
+        if (isUseGc || arg == "-XX:-UseG1GC") {
+            result.explicitGc = true;
+            if (arg != "-XX:+UseG1GC") result.explicitNonG1Gc = true;
+        }
+    };
+    for (const auto &arg : explicitArgs) inspect(arg);
+    for (const auto &arg : parseJvmEnvOptions(javaToolOptions)) inspect(arg);
+    for (const auto &arg : parseJvmEnvOptions(underscoreJavaOptions))
+        inspect(arg);
+    return result;
+}
+
+//-------------------------------------------------------------------------
 // Declare our externals define in the cpp
 //------------------------------------------------------------------------
 void registerNativeCallback(jclass clazz,
