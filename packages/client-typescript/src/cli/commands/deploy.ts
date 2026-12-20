@@ -483,7 +483,9 @@ Examples:
 					for (const row of rows) {
 						const publishedBy = row.publishedBy as { name?: string; email?: string } | undefined;
 						const who = publishedBy?.name || publishedBy?.email || '';
-						out.line(`v${row.version ?? '?'}  ${formatWhen(row.publishedAt)}${row.state ? `  ${row.state}` : ''}${who ? `  by ${who}` : ''}${row.comment ? `  ${row.comment}` : ''}`);
+						// The server sends it on every version; the SDK's type does not name it
+						const { state } = row as { state?: string };
+						out.line(`v${row.version ?? '?'}  ${formatWhen(row.publishedAt)}${state ? `  ${state}` : ''}${who ? `  by ${who}` : ''}${row.comment ? `  ${row.comment}` : ''}`);
 					}
 				}
 				out.result({ versions: rows, total: envelope.total });
