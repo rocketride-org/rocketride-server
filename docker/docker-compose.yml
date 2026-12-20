@@ -71,6 +71,7 @@ services:
           cpus: '1'
           memory: 1G
     restart: unless-stopped
+    stop_grace_period: 30s
     networks:
       - rocketride-net
 
