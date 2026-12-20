@@ -118,6 +118,7 @@ async def call_by_name(
         Exception: The last look's refusal, as ``resolve_target`` or ``begin`` raised it.
     """
     server = conn._server
+    version = named_version(target)
     left = None
     look = 0
     while True:
@@ -132,7 +133,13 @@ async def call_by_name(
                 server.log_call_moved(target, left, chosen.label)
                 left = None
             return await begin(resolution)
-        except RuntimeError as error:
+        except Exception as error:
+            # A run that went on to another version refuses by that one's rules (its parameters, its payment, its
+            # engine): not an answer to a name that gives a version
+            if version is not None and control is not None and control.version != version:
+                server.refuse_lost(control, version)
+            if not isinstance(error, RuntimeError):
+                raise
             # Step 1: only a copy a name lost is looked past, and only so often
             lost = None
             if look < CALL_LOOKS:
