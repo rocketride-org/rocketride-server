@@ -47,10 +47,6 @@ static_assert(std::atomic<int>::is_always_lock_free,
 // with deinit() closing or reusing the fds.
 int g_sigPipe[2]{-1, -1};
 
-// Read end polled by a fatally-signalled thread while listener() drains output
-// and runs dev::fatality(). Kept open for process lifetime like g_sigPipe.
-int g_fatalWaitPipe[2]{-1, -1};
-
 // PID that started g_listener; a forked child has no listener thread.
 pid_t g_listenerPid{};
 
@@ -121,7 +117,7 @@ void restoreDefaultAndReraise(int sig) noexcept {
 }
 
 // Strictly async-signal-safe: uses only getpid, lock-free atomic<bool>/<int>,
-// write, clock_gettime, poll, sigaction, sigemptyset, sigaddset,
+// write, clock_gettime, nanosleep, sigaction, sigemptyset, sigaddset,
 // pthread_sigmask, raise, and _exit.
 void signalHandler(int sig) noexcept {
     const int savedErrno = errno;
@@ -168,23 +164,22 @@ void signalHandler(int sig) noexcept {
     // to SIG_DFL and kill the process before listener() drains OutputSink and
     // emits >EXIT (and so a faulting thread does not spin re-faulting).
     // Bounded in case listener() deadlocks on a lock held by this thread.
-    if (g_fatalWaitPipe[0] >= 0) {
-        struct timespec start {}, now {};
-        ::clock_gettime(CLOCK_MONOTONIC, &start);
-        constexpr int64_t MaxWaitMs = 5000;
-        for (;;) {
-            if (dev::fatalityFinished().load(std::memory_order_acquire)) break;
-            ::clock_gettime(CLOCK_MONOTONIC, &now);
-            const int64_t elapsedMs =
-                (now.tv_sec - start.tv_sec) * 1000 +
-                (now.tv_nsec - start.tv_nsec) / 1'000'000;
-            if (elapsedMs >= MaxWaitMs) break;
-            pollfd p{g_fatalWaitPipe[0], POLLIN, 0};
-            const int remaining = static_cast<int>(MaxWaitMs - elapsedMs);
-            const int r = ::poll(&p, 1, remaining);
-            if (r >= 0) break;
-            if (errno != EINTR) break;
-        }
+    struct timespec start {}, now {};
+    ::clock_gettime(CLOCK_MONOTONIC, &start);
+    constexpr int64_t MaxWaitMs = 5000;
+    for (;;) {
+        if (dev::fatalityFinished().load(std::memory_order_acquire)) break;
+        ::clock_gettime(CLOCK_MONOTONIC, &now);
+        const int64_t elapsedMs =
+            (now.tv_sec - start.tv_sec) * 1000 +
+            (now.tv_nsec - start.tv_nsec) / 1'000'000;
+        if (elapsedMs >= MaxWaitMs) break;
+        const int64_t remainingMs = MaxWaitMs - elapsedMs;
+        const int64_t sliceMs = remainingMs < 10 ? remainingMs : 10;
+        struct timespec req {
+            0, static_cast<long>(sliceMs * 1'000'000)
+        };
+        ::nanosleep(&req, nullptr);
     }
 
     restoreDefaultAndReraise(sig);
@@ -289,9 +284,9 @@ void init() noexcept {
     ASSERTD_MSG(!g_listener, "Signals already initialized");
 
     const bool sigPipeOk = makePipe(g_sigPipe, true);
-    const bool waitPipeOk = sigPipeOk && makePipe(g_fatalWaitPipe, false);
-    if (!waitPipeOk) closePipe(g_sigPipe);
-    ASSERTD_MSG(waitPipeOk, "Failed to create signal pipes");
+    ASSERTD_MSG(sigPipeOk, "Failed to create signal pipe");
+    // Without the pipe no listener could ever wake: keep the default actions
+    if (!sigPipeOk) return;
     g_listenerPid = ::getpid();
     g_fatalSignal.store(0, std::memory_order_relaxed);
     dev::fatalityFinished().store(false, std::memory_order_relaxed);
@@ -302,7 +297,13 @@ void init() noexcept {
     enableHandler();
 
     g_listener.emplace(_location, "Signal Listener", listener);
-    ASSERTD_MSG(!g_listener->start(), "Failed to start signal listener");
+    if (g_listener->start()) {
+        ASSERTD_MSG(false, "Failed to start signal listener");
+        disableHandler();
+        g_listener.reset();
+        closePipe(g_sigPipe);
+        return;
+    }
 
     // listener() will not quit if deinit() is not called (it may happen in some
     // cases), so lets ensure deinit() call in any case
