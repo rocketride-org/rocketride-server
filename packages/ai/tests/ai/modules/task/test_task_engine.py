@@ -6227,7 +6227,7 @@ async def test_two_engines_that_hold_two_versions_of_one_node_both_start(monkeyp
 
 
 def test_stamped_fields_clean_falls_back_when_identity_holds_secret():
-    """Stamped identity strings matching a held secret bypass the already_masked fast path."""
+    """Stamped identity or envelope strings matching a held secret bypass the already_masked fast path."""
     from ai.modules.task import credential_scrub
 
     key = 'ctrl-stamped-clean-test'
@@ -6236,5 +6236,69 @@ def test_stamped_fields_clean_falls_back_when_identity_holds_secret():
     try:
         assert TaskEngine._stamped_fields_clean(key, {'project_id': 'plain-project', 'output': secret}) is True
         assert TaskEngine._stamped_fields_clean(key, {'project_id': secret, 'output': 'masked'}) is False
+        assert (
+            TaskEngine._stamped_fields_clean(
+                key,
+                {'project_id': 'plain-project', 'output': 'masked'},
+                {'type': 'event', 'event': 'output', '__id': secret},
+            )
+            is False
+        )
+    finally:
+        credential_scrub.release_control(key)
+
+
+@pytest.mark.asyncio
+async def test_resolve_run_logs_prefetches_key_when_stamped_field_holds_secret(monkeypatch):
+    """When an already_masked recipient fails _stamped_fields_clean, _resolve_run_logs still prefetches its org key."""
+    from ai.modules.task import credential_scrub, run_log_seal
+
+    key = 'ctrl-prefetch-secret-test'
+    secret = 'stamped-secret-' + 'q' * 10
+    credential_scrub.register_values(key, [secret])
+    prefetched: list[str] = []
+    try:
+        engine = TaskEngine.__new__(TaskEngine)
+        engine.debug_message = lambda _msg: None
+        ctrl = SimpleNamespace(
+            id='ctrl-id',
+            project_id=secret,
+            source='src',
+            run_kind='dev',
+            teamId='',
+            userId='u1',
+            audience='',
+            display_name='Demo',
+            run_identity=lambda: {},
+        )
+        engine._server = SimpleNamespace(control_by_key=lambda k: ctrl)
+        writer = SimpleNamespace(seal_scope=('org-prefetch', 'stream-1'), is_live=True)
+
+        async def _run_log_for(_k):
+            return writer
+
+        engine._run_log_for = _run_log_for
+        monkeypatch.setattr(run_log_seal.KEYS, 'cached', lambda _org: None)
+        monkeypatch.setattr(run_log_seal.KEYS, 'for_sealing', lambda org: prefetched.append(org) or (1, b'k' * 32))
+
+        # Clean stamped fields skip prefetch for already_masked recipients
+        ctrl.project_id = 'plain-project'
+        await engine._resolve_run_logs(
+            [(key, None, False)],
+            already_masked=frozenset({key}),
+            message={'type': 'event', 'event': 'output', '__id': 'eng-1'},
+            body={'output': 'masked'},
+        )
+        assert prefetched == []
+
+        # Dirty stamped identity triggers org key prefetch so Step 5 seals instead of masking the stored copy
+        ctrl.project_id = secret
+        await engine._resolve_run_logs(
+            [(key, None, False)],
+            already_masked=frozenset({key}),
+            message={'type': 'event', 'event': 'output', '__id': 'eng-1'},
+            body={'output': 'masked'},
+        )
+        assert prefetched == ['org-prefetch']
     finally:
         credential_scrub.release_control(key)

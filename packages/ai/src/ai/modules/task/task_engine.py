@@ -4791,20 +4791,40 @@ class TaskEngine(DAPBase):
         return isinstance(category, str) and len(category) < credential_scrub.MIN_LENGTH
 
     @staticmethod
-    def _stamped_fields_clean(key: str, body: Any) -> bool:
-        """Whether stamped identity strings on an already-masked output body contain no held forms."""
-        if not isinstance(body, dict):
-            return True
+    def _stamped_fields_clean(key: str, body: Any, event: Any = None) -> bool:
+        """Whether envelope and stamped identity strings on an already-masked output event contain no held forms."""
         forms = credential_scrub.held_forms([key])
         if not forms:
             return True
-        for field, value in body.items():
-            if field == 'output':
-                continue
-            if isinstance(value, str) and len(value) >= credential_scrub.MIN_LENGTH:
-                if credential_scrub.held_spans(value, forms):
+        if isinstance(event, dict):
+            for field, value in event.items():
+                if field == 'body':
+                    continue
+                if isinstance(value, str):
+                    if len(value) >= credential_scrub.MIN_LENGTH and credential_scrub.held_spans(value, forms):
+                        return False
+                elif value is not None and not isinstance(value, (int, float, bool)):
+                    return False
+        if isinstance(body, dict):
+            for field, value in body.items():
+                if field == 'output':
+                    continue
+                if isinstance(value, str):
+                    if len(value) >= credential_scrub.MIN_LENGTH and credential_scrub.held_spans(value, forms):
+                        return False
+                elif value is not None and not isinstance(value, (int, float, bool)):
                     return False
         return True
+
+    def _recipient_stamped_fields_clean(self, key: str, message: Any, body: Any) -> bool:
+        """Whether a recipient's stamped envelope and body fields will pass the already-masked fast path."""
+        probe_body = {**body, 'controlId': key} if isinstance(body, dict) else body
+        if isinstance(probe_body, dict):
+            self._stamp_control_identity(key, probe_body)
+        probe_event = {**message, 'body': probe_body} if isinstance(message, dict) else message
+        if isinstance(probe_event, dict):
+            self._name_control(key, probe_event)
+        return self._stamped_fields_clean(key, probe_body, probe_event)
 
     async def _forward_task_event(
         self,
@@ -4876,7 +4896,7 @@ class TaskEngine(DAPBase):
         # again until every writer is live or this engine's own. Nothing from
         # this check to the appends of Step 5 awaits
         for _pass in range(_RUN_LOG_RESOLVE_PASSES):
-            writers = await self._resolve_run_logs(targets, already_masked=already_masked)
+            writers = await self._resolve_run_logs(targets, already_masked=already_masked, message=message, body=body)
             if all(w is None or w.is_live or w in self._run_logs.values() for w in writers.values()):
                 break
         else:
@@ -4953,7 +4973,7 @@ class TaskEngine(DAPBase):
             # copy it receives, sealed in place in the copy its run log keeps (run_log_seal). An ``output`` line
             # already scrubbed by ``mask_event`` for this control has no pipeline data to seal; ``writer.append``
             # escapes and stamps it.
-            if key in already_masked and self._stamped_fields_clean(key, copy):
+            if key in already_masked and self._stamped_fields_clean(key, copy, event):
                 stored = event
             else:
                 event, stored = self._sealed_copies(key, writer, event)
@@ -4987,7 +5007,12 @@ class TaskEngine(DAPBase):
             )
 
     async def _resolve_run_logs(
-        self, targets: List[Tuple[Any, ...]], *, already_masked: FrozenSet[str] = frozenset()
+        self,
+        targets: List[Tuple[Any, ...]],
+        *,
+        already_masked: FrozenSet[str] = frozenset(),
+        message: Any = None,
+        body: Any = None,
     ) -> Dict[str, Optional[RunLogWriter]]:
         """
         The run-log writer of each receiving control, with the run-log key of each org its copy would be sealed for.
@@ -5000,6 +5025,9 @@ class TaskEngine(DAPBase):
 
         Args:
             targets: The receiving controls, as ``_route`` gave them.
+            already_masked: Control keys whose output body was already scrubbed.
+            message: Event envelope (used to check whether stamped fields require sealing).
+            body: Event body (used to check whether stamped fields require sealing).
 
         Returns:
             The writer per control key (None for a control that runs unlogged).
@@ -5010,9 +5038,11 @@ class TaskEngine(DAPBase):
         # nothing after Step 3 may await, or a later event could be appended first
         for key, _opener, _late in targets:
             writer = writers.get(key)
-            if writer is not None and key not in already_masked and credential_scrub.holds_any([key]):
+            if writer is not None and credential_scrub.holds_any([key]):
                 org_id = writer.seal_scope[0]
                 if org_id and run_log_seal.KEYS.cached(org_id) is None:
+                    if key in already_masked and self._recipient_stamped_fields_clean(key, message, body):
+                        continue
                     try:
                         await asyncio.to_thread(run_log_seal.KEYS.for_sealing, org_id)
                     except Exception as e:  # noqa: BLE001 - no key: the copies below are masked, not sealed

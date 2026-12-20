@@ -2439,6 +2439,38 @@ async def test_on_rrext_validate_skips_recording_requirements_for_invalid_pipeli
     )
     await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': big_pipe}})
     assert recorded == [('org-1', 'dev:bigPipe', [{'node_id': 'good_cred'}], 'user-1')]
+    recorded.clear()
+
+    # Diagnostic truncation (>50 component macro errors) must still catch a hidden root-level macro error
+    root_bad_pipe = {
+        'schema': 2,
+        'project_id': 'bigPipeRootErr',
+        'name': '$ENV[ROOT_SECRET]',
+        'source': 'good_cred',
+        'components': many_comps,
+    }
+    await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': root_bad_pipe}})
+    assert recorded == []
+
+    # Candidate recheck must not truncate across >50 invalid credentialed nodes (e.g. 101 invalid + 1 valid)
+    many_invalid_creds = [
+        {'id': f'bad_cred_{i}', 'provider': 'rocketride.llm_anthropic', 'config': {'model': '$ENV[Z]'}}
+        for i in range(101)
+    ]
+    many_invalid_creds.append({'id': 'good_cred_last', 'provider': 'rocketride.llm_anthropic', 'config': {}})
+    huge_cred_pipe = {
+        'schema': 2,
+        'project_id': 'hugeCredPipe',
+        'source': 'good_cred_last',
+        'components': many_invalid_creds,
+    }
+    monkeypatch.setattr(
+        cmd_misc,
+        'pipeline_requirements',
+        lambda p: [{'node_id': f'bad_cred_{i}'} for i in range(101)] + [{'node_id': 'good_cred_last'}],
+    )
+    await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': huge_cred_pipe}})
+    assert recorded == [('org-1', 'dev:hugeCredPipe', [{'node_id': 'good_cred_last'}], 'user-1')]
 
 
 @pytest.mark.asyncio

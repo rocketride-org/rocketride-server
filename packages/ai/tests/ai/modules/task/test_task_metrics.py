@@ -6306,6 +6306,8 @@ def test_unclaimed_open_trace_adopted_with_full_figures_when_claim_lands_while_i
 
 def test_reserved_cpu_stays_retryable_when_early_adoption_rate_lookup_fails(fake_psutil, monkeypatch):
     """If get_billing_rates raises during early bucket adoption, the CPU reservation retries without double-counting seen."""
+    import os
+
     from ai.account import account as account_singleton
 
     owners = {}
@@ -6316,12 +6318,14 @@ def test_reserved_cpu_stays_retryable_when_early_adoption_rate_lookup_fails(fake
             posted.append((usage.control_key, dict(tokens), requests))
 
     tm = task_metrics.TaskMetrics(
-        pid=1,
+        pid=os.getpid(),
         task_status=make_status(),
         debit_remainder=False,
         attribute=lambda tid: owners.get(tid),
         usage_sink=_Sink(),
     )
+    mono = [100.0]
+    monkeypatch.setattr(task_metrics.time, 'monotonic', lambda: mono[0])
     tm.merge_subprocess_metrics(
         {'traces': {'77': {'timers': {'cpu_thread': 10.0}, 'counters': {'requests': 1}, 'closed': False}}}
     )
@@ -6331,10 +6335,10 @@ def test_reserved_cpu_stays_retryable_when_early_adoption_rate_lookup_fails(fake
         control_key='ctrl-retry',
         billing=SimpleNamespace(org_id='org1', user_id='u1', team_id='t1'),
     )
-    # Give the control in-flight headroom so _bounded admits the 500 ms share
+    # Give the control in-flight headroom on InFlightTime so _bounded admits the full 500 ms reservation
     tm.request_began('ctrl-retry')
+    tm._in_flight['ctrl-retry'].in_flight_ms = 2000.0
     tm._controls['ctrl-retry'] = tm._control(owners[77])
-    tm._controls['ctrl-retry'].in_flight_ms = 2000.0
 
     # Rate lookup fails on the first report while adopting tree 77
     fail_rates = True
@@ -6354,13 +6358,151 @@ def test_reserved_cpu_stays_retryable_when_early_adoption_rate_lookup_fails(fake
     assert tm._reserved.get(77) == 500.0
     assert posted == []
 
-    # Rates recover: next report settles the reservation once without adding seen a second time
+    # Rates recover: next report settles the full 500.0-token reservation once without adding seen a second time
     fail_rates = False
     tm._prepare_report(bill_cpu=False)
     assert 77 not in tm._reserved
     assert tm._controls['ctrl-retry'].seen['cpu_thread'] == 10.0
     assert len(posted) == 1
-    assert posted[0][0] == 'ctrl-retry' and posted[0][1].get('tokens', 0) > 0
+    assert posted[0][0] == 'ctrl-retry'
+    assert posted[0][1] == {'tokens': 500.0}
+
+
+def test_finalize_tree_preserves_advisory_and_reserved_cpu_when_rates_fail(fake_psutil, monkeypatch):
+    """_finalize_tree retains LLM advisory counts and reserved-CPU attribution across a billing-rate outage."""
+    import os
+
+    from ai.account import account as account_singleton
+
+    posted = []
+
+    class _Sink:
+        def post(self, usage, tokens, requests=0):
+            posted.append((usage.control_key, dict(tokens), requests))
+
+    owners = {}
+    tm = task_metrics.TaskMetrics(
+        pid=os.getpid(),
+        task_status=make_status(),
+        debit_remainder=False,
+        attribute=lambda tid: owners.get(tid),
+        usage_sink=_Sink(),
+    )
+    mono = [50.0]
+    monkeypatch.setattr(task_metrics.time, 'monotonic', lambda: mono[0])
+
+    fail_rates = True
+
+    def flaky_rates():
+        if fail_rates:
+            raise RuntimeError('rate store down')
+        return {'cpu_compute': 1.0, 'gpu_inference': 2.0}
+
+    monkeypatch.setattr(account_singleton, 'get_billing_rates', flaky_rates)
+
+    # Open tree with both LLM advisory counters and a pending CPU reservation while rates are down
+    owners[88] = task_metrics.TraceUsage(
+        control_key='ctrl-fin',
+        billing=SimpleNamespace(org_id='org1', user_id='u1', team_id='t1'),
+    )
+    tm.request_began('ctrl-fin')
+    tm._in_flight['ctrl-fin'].in_flight_ms = 2000.0
+    tm._reserved[88] = 400.0
+    tm._merge_traces(
+        {
+            '88': {
+                'timers': {'cpu_thread': 15.0, 'gpu_inference': 20.0},
+                'counters': {'llm.input:openai:gpt-4o': 123},
+                'closed': True,
+            }
+        }
+    )
+
+    # Finalize while rates are down: _trace_priced raises for gpu_inference, yet advisory counts are shown
+    # (never priced/debited) and reserved CPU attribution is kept for retry.
+    with pytest.raises(RuntimeError, match='rate store down'):
+        tm._finalize_tree(88)
+    assert 88 not in tm.traces
+    assert 88 not in tm._final_usage
+    assert tm._reserved.get(88) == 400.0
+    assert tm._controls['ctrl-fin'].advisory.get('llm.input:openai:gpt-4o') == 123
+    assert posted == []
+
+    # Rates recover: pending reservation settles once using retained claim attribution; LLM counts stay unpriced
+    fail_rates = False
+    tm._prepare_report(bill_cpu=False)
+    assert 88 not in tm._reserved
+    assert 88 not in tm._reserved_claims
+    assert len(posted) == 1
+    assert posted[0][0] == 'ctrl-fin'
+    assert posted[0][1] == {'tokens': 400.0}
+    assert tm._controls['ctrl-fin'].advisory.get('llm.input:openai:gpt-4o') == 123
+
+
+def test_merge_traces_isolates_adoption_rate_failure_from_incoming_snapshot(fake_psutil, monkeypatch):
+    """A billing-rate outage while adopting an unclaimed bucket must not drop incoming trees in the same packet."""
+    import os
+
+    from ai.account import account as account_singleton
+
+    posted = []
+
+    class _Sink:
+        def post(self, usage, tokens, requests=0):
+            posted.append((usage.control_key, dict(tokens), requests))
+
+    owners = {}
+    tm = task_metrics.TaskMetrics(
+        pid=os.getpid(),
+        task_status=make_status(),
+        debit_remainder=False,
+        attribute=lambda tid: owners.get(tid),
+        usage_sink=_Sink(),
+    )
+    mono = [25.0]
+    monkeypatch.setattr(task_metrics.time, 'monotonic', lambda: mono[0])
+
+    # Unclaimed open tree A arrives first and gets a CPU reservation
+    tm.merge_subprocess_metrics({'traces': {'101': {'timers': {'cpu_thread': 12.0}, 'counters': {}, 'closed': False}}})
+    tm._reserved[101] = 300.0
+    owners[101] = task_metrics.TraceUsage(
+        control_key='ctrl-a',
+        billing=SimpleNamespace(org_id='org1', user_id='u1', team_id='t1'),
+    )
+    owners[102] = task_metrics.TraceUsage(
+        control_key='ctrl-b',
+        billing=SimpleNamespace(org_id='org1', user_id='u2', team_id='t1'),
+    )
+    tm.request_began('ctrl-a')
+    tm._in_flight['ctrl-a'].in_flight_ms = 2000.0
+
+    # Billing rates fail during the packet that carries closed tree B
+    fail_rates = True
+
+    def flaky_rates():
+        if fail_rates:
+            raise RuntimeError('rate store down')
+        return {'cpu_compute': 1.0}
+
+    monkeypatch.setattr(account_singleton, 'get_billing_rates', flaky_rates)
+
+    tm._merge_traces({'102': {'timers': {'cpu_thread': 25.0}, 'counters': {'requests': 1}, 'closed': True}})
+
+    # Tree A was adopted with reservation retained for retry, AND incoming closed tree B was ingested intact
+    assert 101 in tm.traces
+    assert 101 not in tm._unclaimed_buckets
+    assert tm._reserved.get(101) == 300.0
+    assert 102 in tm.traces
+    assert tm.traces[102].timers['cpu_thread'] == 25.0
+    assert 102 in tm._engine_final
+
+    # Once rates recover, A's reservation settles once
+    fail_rates = False
+    tm._prepare_report(bill_cpu=False)
+    assert 101 not in tm._reserved
+    assert len(posted) == 1
+    assert posted[0][0] == 'ctrl-a'
+    assert posted[0][1] == {'tokens': 300.0}
 
 
 def test_periodic_report_prunes_expired_closed_trees_and_advisory_shown(fake_psutil):

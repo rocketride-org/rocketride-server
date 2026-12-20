@@ -68,14 +68,17 @@ async def test_multi_holder_status_update_loop_only_targets_dirty_control(catalo
     assert engine._status_broadcast_all is False
     assert engine._status_dirty_controls == {a.key}
 
-    # Drive _status_update_loop for one tick
+    # Drive _status_update_loop for one tick using an explicit completion event (no fixed-interval polling)
+    delivered = asyncio.Event()
+
+    async def _signal_delivery(*args, **kwargs):
+        delivered.set()
+
+    task_events.side_effect = _signal_delivery
     engine._status.state = TASK_STATE.RUNNING.value
     loop_task = asyncio.create_task(engine._status_update_loop())
     try:
-        for _ in range(50):
-            if task_events.await_args_list:
-                break
-            await asyncio.sleep(0.01)
+        await asyncio.wait_for(delivered.wait(), timeout=2.0)
     finally:
         engine._status.state = TASK_STATE.COMPLETED.value
         loop_task.cancel()

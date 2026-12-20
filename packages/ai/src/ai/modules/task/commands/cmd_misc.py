@@ -551,6 +551,7 @@ class MiscCommands(DAPConn):
                     served_org=app_org,
                     errors=data.get('errors') or (),
                     pipeline_error=has_pipeline_error,
+                    written=written,
                 )
 
             # The last await is behind: the credential findings were read from
@@ -717,6 +718,7 @@ class MiscCommands(DAPConn):
         served_org: str = '',
         errors: Sequence[Any] = (),
         pipeline_error: bool = False,
+        written: Optional[Dict[str, Any]] = None,
     ) -> None:
         """
         Record a validated dev pipeline's credential requirements in the keyring.
@@ -791,26 +793,34 @@ class MiscCommands(DAPConn):
                         # Pipeline-level structural/schema error: do not persist dev requirements
                         return
                     errored_ids.add(node_id)
-                if truncated and nodes:
-                    # The display list hit its diagnostic cap: verify remaining candidate credentialed
-                    # components directly so valid nodes still record while omitted invalid ones stay out.
-                    candidate_ids = {node.get('node_id') for node in nodes if node.get('node_id') not in errored_ids}
-                    candidate_comps = [
-                        c
-                        for c in (pipeline.get('components') or ())
-                        if isinstance(c, Mapping) and c.get('id') in candidate_ids
-                    ]
-                    if candidate_comps:
-                        candidate_pipe = {'schema': pipeline.get('schema', 2), 'components': candidate_comps}
-                        extra_errors = (
-                            component_problems(candidate_comps, structural=False)
-                            + engine_env_macro_errors(candidate_pipe)
-                            + non_finite_number_errors(candidate_pipe)
-                        )
-                        for extra in extra_errors:
-                            extra_id = extra.get('id') if isinstance(extra, Mapping) else None
-                            if isinstance(extra_id, str) and extra_id:
-                                errored_ids.add(extra_id)
+                if truncated:
+                    # Diagnostic truncation in component scans stops before root-level fields;
+                    # recheck root fields directly so hidden pipeline-level errors still block recording.
+                    root_only = {k: v for k, v in pipeline.items() if k != 'components'}
+                    written_root = {
+                        k: v for k, v in (written if written is not None else pipeline).items() if k != 'components'
+                    }
+                    if engine_env_macro_errors(root_only) or non_finite_number_errors(written_root):
+                        return
+                    if nodes:
+                        # Validate each remaining candidate independently so diagnostic caps cannot
+                        # omit an invalid candidate while valid credentialed nodes still record.
+                        candidate_ids = {
+                            node.get('node_id') for node in nodes if node.get('node_id') not in errored_ids
+                        }
+                        for comp in pipeline.get('components') or ():
+                            if not isinstance(comp, Mapping):
+                                continue
+                            comp_id = comp.get('id')
+                            if not isinstance(comp_id, str) or comp_id not in candidate_ids:
+                                continue
+                            single_pipe = {'schema': pipeline.get('schema', 2), 'components': [comp]}
+                            if (
+                                component_problems([comp], structural=False)
+                                or engine_env_macro_errors(single_pipe)
+                                or non_finite_number_errors(single_pipe)
+                            ):
+                                errored_ids.add(comp_id)
                 if errored_ids:
                     nodes = [node for node in nodes if node.get('node_id') not in errored_ids]
                     # Every credentialed node failed validation (or none were valid): avoid writing empty/ghost rows

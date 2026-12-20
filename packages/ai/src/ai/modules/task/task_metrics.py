@@ -1236,6 +1236,7 @@ class TaskMetrics:
         # pays for it (_give_up)
         self._weighed: Dict[int, Dict[str, float]] = {}
         self._reserved: Dict[int, float] = {}
+        self._reserved_claims: Dict[int, Tuple[ControlUsage, str]] = {}
         # Per tree given up since the last split: the thread and child CPU (ms) it
         # measured that no split weighed. It weighs in the next split only, its
         # share charged to nobody, so the window's other callers never pay it
@@ -2078,7 +2079,7 @@ class TaskMetrics:
             key
             for key, record in self._in_flight.items()
             if record.in_flight > 0 or record.window_ms > 0 or record.requests > 0
-        }
+        } | {key for _control, key in self._reserved_claims.values()}
         # And its end, so an entry the split that takes them makes (_known_control) is ended too
         for key in [key for key, ended in self._ended.items() if now - ended >= window and key not in busy]:
             del self._ended[key]
@@ -3098,7 +3099,12 @@ class TaskMetrics:
             # A copy that is not a map carries no figures (R530)
             if not isinstance(bucket, dict):
                 continue
-            if self._take_bucket(trace_id, bucket):
+            try:
+                taken = self._take_bucket(trace_id, bucket)
+            except Exception as e:  # noqa: BLE001 - one failing bucket must not drop later trees in this snapshot
+                error(f'[TaskMetrics] Error ingesting request tree {trace_id}: {e}')
+                continue
+            if taken:
                 self._unclaimed.pop(trace_id, None)
                 self._unclaimed_buckets.pop(trace_id, None)
             elif bucket.get('closed'):
@@ -3240,9 +3246,12 @@ class TaskMetrics:
         if usage is None:
             return
         control = self._control(usage)
-        if trace_id in self._reserved:
-            self._settle_claim(trace_id, control, usage.control_key)
         try:
+            if trace_id in self._reserved:
+                try:
+                    self._settle_claim(trace_id, control, usage.control_key)
+                except Exception as e:  # noqa: BLE001 - keep reservation and attribution for retry
+                    error(f'[TaskMetrics] Error settling reserved CPU for finalized tree {trace_id}: {e}')
             priced = self._trace_priced(usage)
             tokens = self._by_resource(priced)
             self.usage_sink.post(usage, tokens, requests=0)
@@ -3403,7 +3412,11 @@ class TaskMetrics:
         reserved = self._reserved.get(trace_id, 0.0)
         if reserved <= 0:
             self._reserved.pop(trace_id, None)
+            self._reserved_claims.pop(trace_id, None)
             return
+        # Retain claim attribution until settlement completes so a finalized tree
+        # whose reservation fails during a rate outage can still retry later.
+        self._reserved_claims[trace_id] = (control, key)
         # At the rate in force now, not the windows' it was reserved in; keep the
         # reservation pending if reading billing rates fails so a later report retries it.
         from ai.account import account
@@ -3415,13 +3428,22 @@ class TaskMetrics:
         if rate is not None and bounded > 0:
             self._post_cpu_share(control, bounded, rate)
         self._reserved.pop(trace_id, None)
+        self._reserved_claims.pop(trace_id, None)
 
     def _settle_pending_reservations(self) -> None:
         """Retry CPU reservations whose earlier settlement failed (e.g. billing-rate outage)."""
         for trace_id in list(self._reserved):
             usage = self.traces.get(trace_id) or self._final_usage.get(trace_id)
             if usage is not None:
-                self._settle_claim(trace_id, self._control(usage), usage.control_key)
+                control, key = self._control(usage), usage.control_key
+            elif trace_id in self._reserved_claims:
+                control, key = self._reserved_claims[trace_id]
+            else:
+                continue
+            try:
+                self._settle_claim(trace_id, control, key)
+            except Exception as e:  # noqa: BLE001 - retry remaining reservations and keep this one pending
+                error(f'[TaskMetrics] Error settling pending CPU reservation for trace {trace_id}: {e}')
 
     def _give_up(self, trace_id: int) -> None:
         """
@@ -3458,6 +3480,7 @@ class TaskMetrics:
             self._given_up_weights[trace_id] = self._given_up_weights.get(trace_id, 0.0) + unweighed
         # What was held for it goes; an end the server sent for it is done
         self._reserved.pop(trace_id, None)
+        self._reserved_claims.pop(trace_id, None)
         self._weighed.pop(trace_id, None)
         self._ending.pop(trace_id, None)
         self._engine_final.discard(trace_id)
@@ -3516,7 +3539,10 @@ class TaskMetrics:
         }
         control = self._control(usage)
         if claimed or trace_id in self._reserved:
-            self._settle_claim(trace_id, control, usage.control_key)
+            try:
+                self._settle_claim(trace_id, control, usage.control_key)
+            except Exception as e:  # noqa: BLE001 - keep the bucket adopted and reservation pending for retry
+                error(f'[TaskMetrics] Error settling reserved CPU for request tree {trace_id}: {e}')
         # The engine's last copy of the tree (a mark node code can forge: it
         # closes nothing, R327). An open copy after a marked one shows that
         # mark was not the last, so the end waits for the next one; a copy of
@@ -3563,14 +3589,17 @@ class TaskMetrics:
         if self._orphans:
             now = time.time()
             for trace_id, (bucket, arrived) in list(self._orphans.items()):
+                adopted = False
                 try:
                     adopted = self._take_bucket(trace_id, bucket)
+                except Exception as e:  # noqa: BLE001 - isolate per-bucket failures so incoming snapshots still ingest
+                    error(f'[TaskMetrics] Error adopting closed orphan request tree {trace_id}: {e}')
                 finally:
                     if trace_id in self.traces or trace_id in self._closed_trees:
                         self._orphans.pop(trace_id, None)
                 if adopted:
                     self._orphans.pop(trace_id, None)
-                elif now - arrived > CONST_ORPHAN_BUCKET_SECONDS:
+                elif trace_id in self._orphans and now - arrived > CONST_ORPHAN_BUCKET_SECONDS:
                     # Given up while still held, so what it measured unweighed is read
                     self._give_up(trace_id)
                     self._orphans.pop(trace_id, None)
@@ -3578,6 +3607,8 @@ class TaskMetrics:
             for trace_id, bucket in list(self._unclaimed_buckets.items()):
                 try:
                     self._take_bucket(trace_id, bucket)
+                except Exception as e:  # noqa: BLE001 - isolate per-bucket failures so incoming snapshots still ingest
+                    error(f'[TaskMetrics] Error adopting open unclaimed request tree {trace_id}: {e}')
                 finally:
                     if trace_id in self.traces or trace_id in self._closed_trees:
                         self._unclaimed_buckets.pop(trace_id, None)
