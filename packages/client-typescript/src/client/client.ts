@@ -98,6 +98,15 @@ interface MonitorRetry {
 	generation: number;
 }
 
+interface MonitorReplaceSnapshot {
+	keyStr: string;
+	replaceEpoch: number;
+	clearEpoch: number;
+	refCounts: Map<string, number>;
+	owners: Map<string, number[]>;
+	landed: Set<number>;
+}
+
 /** The refusal of the retired per-call `team` option (plan 11.1 B44); the server words it the same way. */
 const TEAM_OPTION_RETIRED = 'team= is retired: write a rooted address, @<team>/... or =team/<tid>/...';
 
@@ -912,6 +921,9 @@ export class RocketRideClient extends DAPClient {
 
 	/** Global clear epoch bumped by clearAllMonitors so a refused replacement never resurrects cleared state. */
 	private _monitorClearEpoch = 0;
+
+	/** Active setEvents snapshots so concurrent addMonitor outcomes update them before any rollback. */
+	private _monitorReplaceSnapshots = new Set<MonitorReplaceSnapshot>();
 
 	/**
 	 * The monitor keys whose restore the server refused after a login, each
@@ -3354,29 +3366,50 @@ export class RocketRideClient extends DAPClient {
 		const key: MonitorKey = { token };
 		const keyStr = this._monitorKeyToString(key);
 		const types = Array.from(new Set(eventTypes.map((t) => (typeof t === 'string' ? t.toLowerCase() : t))));
+		const { snapshot, id } = this._snapshotAndReplaceMonitor(keyStr, types);
+		const session = this._monitorSession;
+		try {
+			const landed = await this._sendMonitor(keyStr, key, types);
+			this._monitorReplaceSnapshots.delete(snapshot);
+			if (id !== undefined) this._markMonitorAddLanded(keyStr, id);
+			if (landed || types.length === 0) this._cancelMonitorRetry(keyStr);
+		} catch (err) {
+			this._monitorReplaceSnapshots.delete(snapshot);
+			if (id !== undefined) this._takeBackMonitorAdd(keyStr, types, id);
+			this._restoreMonitorSnapshot(snapshot);
+			throw new Error(`Event subscription failed: ${err instanceof Error ? err.message : err}`);
+		} finally {
+			this._monitorReplaceSnapshots.delete(snapshot);
+			this._monitorDrained(keyStr, key, session);
+		}
+	}
 
-		// Snapshot prior refs/owners before replacing so a server refusal can
-		// restore them without clobbering concurrent addMonitor / clearAllMonitors.
-		const prevRefCounts = this._monitorKeys.get(keyStr) ? new Map(this._monitorKeys.get(keyStr)!) : undefined;
-		const prevOwnersMap = this._monitorAdds.get(keyStr);
-		const prevOwners = prevOwnersMap
-			? new Map(Array.from(prevOwnersMap.entries(), ([t, held]) => [t, [...held]]))
-			: undefined;
-		const prevLanded = new Set<number>();
-		if (prevOwners) {
-			for (const held of prevOwners.values()) {
-				for (const ownerId of held) {
-					if (this._monitorAddsLanded.has(ownerId)) prevLanded.add(ownerId);
-				}
+	private _snapshotAndReplaceMonitor(keyStr: string, types: string[]): { snapshot: MonitorReplaceSnapshot; id: number | undefined } {
+		const existingRefs = this._monitorKeys.get(keyStr);
+		const refCounts = existingRefs ? new Map(existingRefs) : new Map<string, number>();
+		const existingOwners = this._monitorAdds.get(keyStr);
+		const owners = existingOwners
+			? new Map(Array.from(existingOwners.entries(), ([t, held]) => [t, [...held]]))
+			: new Map<string, number[]>();
+		const landed = new Set<number>();
+		for (const held of owners.values()) {
+			for (const ownerId of held) {
+				if (this._monitorAddsLanded.has(ownerId)) landed.add(ownerId);
 			}
 		}
-		if (!this._monitorReplaceEpoch) this._monitorReplaceEpoch = new Map();
+
 		const replaceEpoch = (this._monitorReplaceEpoch.get(keyStr) ?? 0) + 1;
 		this._monitorReplaceEpoch.set(keyStr, replaceEpoch);
-		const clearEpoch = this._monitorClearEpoch ?? 0;
+		const snapshot: MonitorReplaceSnapshot = {
+			keyStr,
+			replaceEpoch,
+			clearEpoch: this._monitorClearEpoch,
+			refCounts,
+			owners,
+			landed,
+		};
+		this._monitorReplaceSnapshots.add(snapshot);
 
-		// Replace this key's monitor state synchronously before awaiting so
-		// concurrent addMonitor / removeMonitor / clearAllMonitors see it.
 		this._dropMonitorAdds(keyStr);
 		let id: number | undefined;
 		if (types.length > 0) {
@@ -3386,57 +3419,58 @@ export class RocketRideClient extends DAPClient {
 		} else {
 			this._monitorKeys.delete(keyStr);
 		}
+		return { snapshot, id };
+	}
 
-		const session = this._monitorSession;
-		const inFlight = (this._monitorInFlight.get(keyStr) ?? 0) + 1;
-		this._monitorInFlight.set(keyStr, inFlight);
-		if (inFlight > 1) this._monitorOverlapped.add(keyStr);
-		try {
-			await this.call('rrext_monitor', { types }, { token });
-			if (id !== undefined) this._markMonitorAddLanded(keyStr, id);
-			if (session === this._monitorSession) {
-				if (types.length > 0) this._monitorAcked.set(keyStr, types);
-				else this._monitorAcked.delete(keyStr);
-				this._cancelMonitorRetry(keyStr);
-			}
-		} catch (err) {
-			if (id !== undefined) this._takeBackMonitorAdd(keyStr, types, id);
-			if (
-				prevRefCounts &&
-				prevRefCounts.size > 0 &&
-				this._monitorReplaceEpoch.get(keyStr) === replaceEpoch &&
-				(this._monitorClearEpoch ?? 0) === clearEpoch
-			) {
-				let refCounts = this._monitorKeys.get(keyStr);
-				if (!refCounts) {
-					refCounts = new Map();
-					this._monitorKeys.set(keyStr, refCounts);
-				}
-				for (const [t, count] of prevRefCounts) {
-					refCounts.set(t, (refCounts.get(t) ?? 0) + count);
-				}
-				if (prevOwners && prevOwners.size > 0) {
-					let owners = this._monitorAdds.get(keyStr);
-					if (!owners) {
-						owners = new Map();
-						this._monitorAdds.set(keyStr, owners);
-					}
-					for (const [t, held] of prevOwners) {
-						const cur = owners.get(t);
-						owners.set(t, cur ? [...held, ...cur] : [...held]);
-					}
-					for (const ownerId of prevLanded) this._monitorAddsLanded.add(ownerId);
-				}
-			}
-			throw new Error(`Event subscription failed: ${err instanceof Error ? err.message : err}`);
-		} finally {
-			if (session === this._monitorSession) {
-				const left = (this._monitorInFlight.get(keyStr) ?? 0) - 1;
-				if (left > 0) this._monitorInFlight.set(keyStr, left);
-				else this._monitorInFlight.delete(keyStr);
-			}
-			this._monitorDrained(keyStr, key, session);
+	private _restoreMonitorSnapshot(snapshot: MonitorReplaceSnapshot): void {
+		if (
+			snapshot.refCounts.size === 0 ||
+			this._monitorReplaceEpoch.get(snapshot.keyStr) !== snapshot.replaceEpoch ||
+			this._monitorClearEpoch !== snapshot.clearEpoch
+		) {
+			return;
 		}
+		let refCounts = this._monitorKeys.get(snapshot.keyStr);
+		if (!refCounts) {
+			refCounts = new Map();
+			this._monitorKeys.set(snapshot.keyStr, refCounts);
+		}
+		for (const [t, count] of snapshot.refCounts) {
+			refCounts.set(t, (refCounts.get(t) ?? 0) + count);
+		}
+		if (snapshot.owners.size > 0) {
+			let owners = this._monitorAdds.get(snapshot.keyStr);
+			if (!owners) {
+				owners = new Map();
+				this._monitorAdds.set(snapshot.keyStr, owners);
+			}
+			for (const [t, held] of snapshot.owners) {
+				const cur = owners.get(t);
+				owners.set(t, cur ? [...held, ...cur] : [...held]);
+			}
+			for (const ownerId of snapshot.landed) this._monitorAddsLanded.add(ownerId);
+		}
+	}
+
+	private _takeBackFromReplaceSnapshots(keyStr: string, types: string[], id: number): boolean {
+		let tookBack = false;
+		for (const snapshot of this._monitorReplaceSnapshots) {
+			if (snapshot.keyStr !== keyStr) continue;
+			for (const raw of types) {
+				const t = typeof raw === 'string' ? raw.toLowerCase() : raw;
+				const held = snapshot.owners.get(t);
+				const at = held ? held.indexOf(id) : -1;
+				if (!held || at < 0) continue;
+				tookBack = true;
+				held.splice(at, 1);
+				if (held.length === 0) snapshot.owners.delete(t);
+				const current = snapshot.refCounts.get(t) ?? 0;
+				if (current <= 1) snapshot.refCounts.delete(t);
+				else snapshot.refCounts.set(t, current - 1);
+			}
+			snapshot.landed.delete(id);
+		}
+		return tookBack;
 	}
 
 	// ============================================================================
@@ -3502,6 +3536,11 @@ export class RocketRideClient extends DAPClient {
 	private _markMonitorAddLanded(keyStr: string, id: number): void {
 		const owners = this._monitorAdds.get(keyStr);
 		if (owners && Array.from(owners.values()).some((held) => held.includes(id))) this._monitorAddsLanded.add(id);
+		for (const snapshot of this._monitorReplaceSnapshots) {
+			if (snapshot.keyStr === keyStr && Array.from(snapshot.owners.values()).some((held) => held.includes(id))) {
+				snapshot.landed.add(id);
+			}
+		}
 	}
 
 	/**
@@ -3588,10 +3627,10 @@ export class RocketRideClient extends DAPClient {
 	 * @returns True when it took back a reference.
 	 */
 	private _takeBackMonitorAdd(keyStr: string, types: string[], id: number): boolean {
+		let tookBack = this._takeBackFromReplaceSnapshots(keyStr, types, id);
 		const refCounts = this._monitorKeys.get(keyStr);
 		const owners = this._monitorAdds.get(keyStr);
-		if (!refCounts || !owners) return false;
-		let tookBack = false;
+		if (!refCounts || !owners) return tookBack;
 		for (const raw of types) {
 			const t = typeof raw === 'string' ? raw.toLowerCase() : raw;
 			const held = owners.get(t);
@@ -3630,7 +3669,7 @@ export class RocketRideClient extends DAPClient {
 		// skips it, and that request's answer drains the key. A key re-added and removed again before the loop
 		// reaches it is gone, and gets []
 		const keys = Array.from(this._monitorKeys.keys());
-		this._monitorClearEpoch = (this._monitorClearEpoch ?? 0) + 1;
+		this._monitorClearEpoch += 1;
 		this._monitorKeys.clear();
 		this._monitorAdds.clear();
 		this._monitorAddsLanded.clear();

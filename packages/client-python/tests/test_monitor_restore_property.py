@@ -104,6 +104,9 @@ class _Harness(EventMixin):
         self._monitor_adds = {}
         self._monitor_add_id = 0
         self._monitor_adds_landed = set()
+        self._monitor_replace_epoch = {}
+        self._monitor_clear_epoch = 0
+        self._monitor_replace_snapshots = set()
         self._monitor_resyncs = set()
         self._monitor_retries = {}
         self._monitor_restore_generation = 0
