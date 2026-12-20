@@ -334,6 +334,8 @@ class SubmitCommands(DAPConn):
         version = control.version if may_look_again else only_version
         admitted = caller_stamp.admit_params(control, args.get('params'))
         if data is None:
+            # The SDK opens on the id this answers, so the run is checked here, as an admission checks it
+            self._server.refuse_lost(control, version)
             return _Begun(control, stamps(), admitted)
 
         # Step 2: data for a source that takes none (a listener, a scan) is

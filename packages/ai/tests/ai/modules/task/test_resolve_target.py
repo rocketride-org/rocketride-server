@@ -2084,6 +2084,71 @@ async def test_a_call_that_names_a_version_is_not_run_on_the_one_its_run_moves_t
     assert "'v1'" in repr(arguments) and "'v2'" not in repr(arguments)
 
 
+@pytest.mark.parametrize('name', [f'{ADDRESS}:1', f'@me/{ADDRESS}:1'])
+@pytest.mark.parametrize('door', ['submit', 'open', 'process', 'tool'])
+async def test_a_call_that_names_a_version_is_not_refused_by_the_rules_of_another(rungs, monkeypatch, door, name):
+    """D4. ``:1`` finds the run of version 1; version 2 goes on that run, and what is checked next is version 2's."""
+    from ai.modules.task.commands.cmd_data import DataCommands
+    from ai.modules.task.task_engine import TaskEngine
+
+    rungs.publish(ME)
+    await _call(rungs)
+    rungs.sent.clear()
+
+    async def moved():
+        rungs.publish(ME, 2)
+        await rungs.ts.resolve_target(_caller(), ADDRESS, 'task.data')
+        assert rungs.control('me').version == 2
+        raise refusal
+
+    # A parameter version 2 lacks, a payment it asks, a spec it may not run
+    for refusal in (TaskError(TaskError.PARAM_REJECTED, 'v2'), PermissionError('v2'), ValueError('v2')):
+        rungs.publish(ME)
+        await _call(rungs)
+        rungs.sent.clear()
+        wait = (TaskEngine, 'wait_for_running') if door == 'submit' else (DataCommands, '_require_credit')
+        with monkeypatch.context() as patched:
+            _once(patched, *wait, moved)
+            with pytest.raises(TaskError, match='send the request again') as refused:
+                await _call(rungs, door, name)
+        assert refused.value.code == TaskError.ENGINE_UNAVAILABLE and rungs.sent == []
+    _nothing_left(rungs)
+
+
+async def test_a_streamed_submit_is_told_the_run_that_serves_it_now(rungs, monkeypatch):
+    """D1. The reply is the id the SDK opens on next: the run it names must not have ended during the last check."""
+    from ai.modules.task import store_gate
+
+    rungs.publish(ME)
+    rungs.publish(TEAM, 7)
+    await _call(rungs)
+    _once(monkeypatch, store_gate, 'require_access', lambda: rungs.unpublish(ME))
+    body = await _call(rungs, data=None)
+    assert (body['resolved'], body['version']) == ('@team', 7)
+    assert body['token'] == rungs.control('team').control_id
+    _nothing_left(rungs)
+
+
+@pytest.mark.parametrize('name', [f'{ADDRESS}:1', f'@me/{ADDRESS}:1'])
+async def test_a_streamed_submit_is_not_told_a_run_of_another_version(rungs, monkeypatch, name):
+    """D4. ``:1`` finds the run of version 1, and a newer version goes on that run during the last check."""
+    from ai.modules.task import store_gate
+
+    rungs.publish(ME)
+    await _call(rungs)
+
+    async def moved():
+        rungs.publish(ME, 2)
+        await rungs.ts.resolve_target(_caller(), ADDRESS, 'task.data')
+        assert rungs.control('me').version == 2
+
+    _once(monkeypatch, store_gate, 'require_access', moved)
+    with pytest.raises(TaskError, match='send the request again'):
+        await _call(rungs, name=name, data=None)
+    assert (await _call(rungs, name=name, data=None))['version'] == 1
+    _nothing_left(rungs)
+
+
 @pytest.mark.parametrize('door', ['submit', 'open', 'process', 'tool'])
 async def test_a_withdrawn_run_that_has_yet_to_end_is_not_sent_a_call(rungs, monkeypatch, door):
     """D1. An unpublish ends its runs one by one: this call's run is still registered when the request is admitted."""
