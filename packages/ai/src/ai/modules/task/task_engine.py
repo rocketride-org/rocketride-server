@@ -3708,6 +3708,11 @@ class TaskEngine(DAPBase):
         Yields:
             Nothing: the body is the send and its answer.
         """
+        in_flight = getattr(self, '_in_flight_controls', None)
+        if in_flight is None:
+            in_flight = {}
+            self._in_flight_controls = in_flight
+        in_flight[control_key] = in_flight.get(control_key, 0) + 1
         metrics = self._task_metrics
         if metrics is not None:
             metrics.request_began(control_key)
@@ -3718,6 +3723,11 @@ class TaskEngine(DAPBase):
         try:
             yield
         finally:
+            remaining = in_flight.get(control_key, 0) - 1
+            if remaining > 0:
+                in_flight[control_key] = remaining
+            else:
+                in_flight.pop(control_key, None)
             if metrics is not None:
                 metrics.request_ended(control_key)
             self._mark_status_dirty(dirty_key)
@@ -4550,6 +4560,9 @@ class TaskEngine(DAPBase):
         if not holds:
             return set()
         active: Set[str] = set()
+        for control_key, count in (getattr(self, '_in_flight_controls', None) or {}).items():
+            if count > 0:
+                active.add(control_key)
         metrics = getattr(self, '_task_metrics', None)
         if metrics is not None and hasattr(metrics, 'active_control_keys'):
             active.update(metrics.active_control_keys())
