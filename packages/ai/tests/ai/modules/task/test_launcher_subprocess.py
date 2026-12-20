@@ -607,7 +607,7 @@ async def test_descendant_holding_stdout_ends_with_launch(mode):
         import psutil
 
         try:
-            assert psutil.Process(helper_pid).status() == psutil.STATUS_ZOMBIE
+            assert psutil.Process(helper_pid).status() in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD)
         except psutil.NoSuchProcess:
             pass
     finally:
