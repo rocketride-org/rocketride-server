@@ -169,6 +169,7 @@ async def engine_for(
     epoch: Optional[int] = None,
     refusal: str = '',
     data: bool = False,
+    recheck: Optional[Callable[[], None]] = None,
 ) -> 'TaskEngine':
     """
     The engine a request through ``control`` runs on, started again when it is dormant.
@@ -189,6 +190,8 @@ async def engine_for(
         refusal: The ``SessionChanged`` message when the epoch moved.
         data: The request carries a caller's data (an open, a one-frame request, a submit): the engine
             that starts is refused when its source drives itself (:func:`refuse_data_to_self_driven`).
+        recheck: Raises when the request is no longer for this control (its run went on to another version, or
+            ended). Asked after the waits, so no engine is started for a request its admission would refuse.
 
     Returns:
         TaskEngine: The engine under the control's hold.
@@ -212,6 +215,8 @@ async def engine_for(
         # The session the frame was resolved for, still (the waits before this may have let another in)
         if epoch is not None:
             require_session(conn, epoch, refusal or 'The session changed while the request was prepared: send it again')
+        if recheck is not None:
+            recheck()
         # The permission first: a caller who may not control the team's task learns nothing else about it
         if _team_self_driven(control, shape):
             conn.verify_team_permission(control.teamId, 'task.control')
