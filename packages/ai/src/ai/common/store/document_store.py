@@ -166,9 +166,10 @@ class DocumentStoreBase(ABC):
                 meta_obj = metadata
             size += len(json.dumps(meta_obj, default=str))
         if embedding is not None:
-            # Conservative upper bound per float in JSON text (~21-24 bytes), safely
-            # covering JSON REST, BSON (8 B), and gRPC float32 (4 B).
-            size += len(embedding) * 24
+            # Conservative upper bound per float in JSON text (up to 24 chars for IEEE-754
+            # double representation plus up to 2 bytes for ', ' separator, plus '[]' delimiters),
+            # safely covering JSON REST, BSON (8 B), and gRPC float32 (4 B).
+            size += 2 + len(embedding) * 26
         return size
 
     @abstractmethod

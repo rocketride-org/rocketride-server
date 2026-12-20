@@ -62,6 +62,7 @@ import importlib.util
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -1404,6 +1405,13 @@ def _compile_constraints(
     updateProgress('Compiling constraints...')
 
     staged_path = f'{constraints_path}.stage.{os.getpid()}.{threading.get_ident()}'
+    # Seed the staged output with existing constraints when present so uv pip compile
+    # preserves compatible pin preferences while still committing via atomic os.replace.
+    if os.path.isfile(constraints_path):
+        try:
+            shutil.copyfile(constraints_path, staged_path)
+        except OSError:
+            pass
     args = [
         _uv_abs_path(),
         'pip',

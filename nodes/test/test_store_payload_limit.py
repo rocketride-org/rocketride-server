@@ -255,6 +255,12 @@ def test_estimate_payload_bytes_accounts_for_content_metadata_and_embedding():
     assert large_vec - small >= (1536 - 8) * 20
     assert non_ascii >= len(('\u4e2d' * 1000).encode('utf-8'))
 
+    # Worst-case 24-char scientific floats + JSON separators + array delimiters never undercount
+    worst_vec = [1.0] + [-1.2345678901234567e-104] * 1535
+    est_vec = DocumentStoreBase.estimatePayloadBytes(embedding=worst_vec, overhead=0)
+    assert est_vec >= len(json.dumps(worst_vec))
+    assert est_vec >= len(json.dumps(worst_vec, separators=(',', ':')))
+
 
 def test_no_store_uses_sys_getsizeof_with_payload_limit():
     """None of the five legacy vector stores use shallow sys.getsizeof() for payload_limit."""

@@ -538,8 +538,10 @@ class EventMixin(DAPClient):
 
         return unsubscribe
 
-    def _register_sse_pipe(self, trace_id: str, callback: Callable) -> None:
+    def _register_sse_pipe(self, trace_id: str, callback: Callable, *, session: Optional[int] = None) -> None:
         """Register a pipe-scoped SSE callback under its request tree's traceId. Called by DataPipe after open()."""
+        if session is not None and session != getattr(self, '_sse_pipe_session', 0):
+            return
         self._sse_pipe_callbacks[trace_id] = callback
 
     def _unregister_sse_pipe(self, trace_id: str) -> None:
@@ -548,6 +550,7 @@ class EventMixin(DAPClient):
 
     def _clear_sse_pipe_callbacks(self) -> None:
         """Clear all open DataPipe SSE callbacks when the session or transport ends."""
+        self._sse_pipe_session = getattr(self, '_sse_pipe_session', 0) + 1
         callbacks = getattr(self, '_sse_pipe_callbacks', None)
         if callbacks is not None:
             callbacks.clear()

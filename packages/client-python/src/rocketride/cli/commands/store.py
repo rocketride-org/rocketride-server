@@ -28,6 +28,7 @@ listing output. Kept in exact parity with the TypeScript CLI's
 ``src/cli/commands/store.ts``.
 """
 
+import asyncio
 import codecs
 import sys
 from datetime import datetime, timezone
@@ -99,10 +100,10 @@ async def _stream_file_to_stdout(client, path: str) -> None:
             offset += len(chunk)
             text = decoder.decode(chunk, final=False)
             if text:
-                sys.stdout.write(text)
+                await asyncio.to_thread(sys.stdout.write, text)
         tail = decoder.decode(b'', final=True)
         if tail:
-            sys.stdout.write(tail)
+            await asyncio.to_thread(sys.stdout.write, tail)
     except BaseException:
         failed = True
         raise

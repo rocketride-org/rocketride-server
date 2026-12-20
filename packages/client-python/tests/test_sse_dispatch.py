@@ -311,4 +311,10 @@ def test_open_pipe_sse_callbacks_clear_on_disconnect_logout_and_detach(monkeypat
         await client._connect_a_transport()
         assert client._sse_pipe_callbacks == {}
 
+        # A stale open() session token captured before disconnect/logout cannot re-register a callback
+        stale_session = getattr(client, '_sse_pipe_session', 0)
+        await client.logout()
+        client._register_sse_pipe('n.e.5', on_sse, session=stale_session)
+        assert client._sse_pipe_callbacks == {}
+
     _run(run())

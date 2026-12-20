@@ -3463,6 +3463,21 @@ class TestRunEnvironment:
         assert len(seen_args) == 1
         assert '--offline' not in seen_args[0]
 
+        # (4) Existing constraints file is seeded into the stage before uv runs so uv keeps pin preferences
+        seeded_contents = []
+
+        def inspect_stage(args, **kwargs):
+            stage_file = args[args.index('--output-file') + 1]
+            seeded_contents.append(os.path.isfile(stage_file) and open(stage_file, encoding='utf-8').read())
+            with open(stage_file, 'w', encoding='utf-8') as f:
+                f.write('alpha==1.0\n')
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+        monkeypatch.setattr(depends.subprocess, 'run', inspect_stage)
+        out.write_text('alpha==1.0\n', encoding='utf-8')
+        depends._compile_constraints(str(out), str(nodes_combined), str(overrides), None)
+        assert seeded_contents == ['alpha==1.0\n']
+
     @staticmethod
     def _track_heartbeat(run, monkeypatch):
         """Replace the heartbeat with one that is seen running, as the real one is, and record its events.
