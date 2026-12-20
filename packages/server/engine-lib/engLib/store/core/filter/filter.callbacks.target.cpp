@@ -253,19 +253,22 @@ void IServiceFilterInstance::cb_open(py::object entry) noexcept(false) {
     pyCurrentEntry = entry;
 
     // Unlock python and send it along
+    Error ccode;
     _block() {
         engine::python::UnlockPython unlock;
-
-        // Open it
-        Error ccode;
 
         // If we are the pipe filter, call it, otherwise the binder
         if (!this->filterLevel)
             ccode = this->open(object);
         else
             ccode = binder.open(object);
+    }
 
-        if (ccode) throw ccode;
+    if (ccode) {
+        // Release while the GIL is held so a failed open never leaves an Entry
+        // retained until GIL-less endpoint teardown (R08-C11-06-b1)
+        pyCurrentEntry = {};
+        throw ccode;
     }
 }
 
@@ -724,26 +727,21 @@ void IServiceFilterInstance::cb_close() noexcept(false) {
                     "You must be in target mode to use close");
 
     // Unlock python and send it along
+    Error ccode;
     _block() {
         engine::python::UnlockPython unlock;
-
-        // Close  it
-        Error ccode;
 
         // If we are the pipe filter, call it, otherwise the binder
         if (!this->filterLevel)
             ccode = this->close();
         else
             ccode = binder.close();
-
-        // Once object closed, release a python reference
-        _block() {
-            engine::python::LockPython lock;
-            pyCurrentEntry = py::none();
-        }
-
-        if (ccode) throw ccode;
     }
+
+    // Once object closed, release the python reference while the GIL is held
+    pyCurrentEntry = {};
+
+    if (ccode) throw ccode;
 }
 
 void IServiceFilterInstance::cb_closing() noexcept(false) {

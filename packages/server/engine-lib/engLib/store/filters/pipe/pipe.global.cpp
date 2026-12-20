@@ -61,6 +61,17 @@ Error IFilterGlobal::beginFilterGlobal() noexcept {
     return {};
 }
 
+IFilterGlobal::~IFilterGlobal() noexcept {
+    if (m_metrics) {
+        if (::Py_IsInitialized()) {
+            engine::python::LockPython lock;
+            m_metrics = {};
+        } else {
+            m_metrics.release();
+        }
+    }
+}
+
 //-------------------------------------------------------------------------
 /// @details
 ///     In the PIPELINE mode, calls the bound `_taskMetricsEnd`. Used to
@@ -69,12 +80,22 @@ Error IFilterGlobal::beginFilterGlobal() noexcept {
 ///     Returns an error if the Python interaction fails, or success otherwise.
 //-------------------------------------------------------------------------
 Error IFilterGlobal::endFilterGlobal() noexcept {
+    Error ccode;
     if (m_openMode == OPEN_MODE::PIPELINE) {
         LOGT("Task metrics end");
-        if (auto ccode = callMetrics(&MetricsEntry::taskEnd)) return ccode;
+        ccode = callMetrics(&MetricsEntry::taskEnd);
     }
 
-    return {};
+    if (m_metrics) {
+        if (::Py_IsInitialized()) {
+            engine::python::LockPython lock;
+            m_metrics = {};
+        } else {
+            m_metrics.release();
+        }
+    }
+
+    return ccode;
 }
 
 //-------------------------------------------------------------------------

@@ -601,6 +601,51 @@ TEST_CASE("store::bindings") {
         REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
     }
 
+    SECTION("cb_open / putPipe / GIL-less teardown release pyCurrentEntry without SIGSEGV (R15-C11-01-b1, R08-C11-06-b1)") {
+        // Part 1: cb_open followed by putPipe (skipping cb_close, as happens
+        // when writeText throws) must clear pyCurrentEntry under the GIL.
+        {
+            auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+            REQUIRE_NO_ERROR(pipe);
+            _block() {
+                engine::python::LockPython lock;
+                py::object engMod = py::module_::import("engLib");
+                py::object pyEntry = engMod.attr("Entry")();
+                pyEntry.attr("name") = "skipped-cb-close.txt";
+                (*pipe)->cb_open(pyEntry);
+                REQUIRE(static_cast<bool>((*pipe)->pyCurrentEntry));
+            }
+            // GIL is released here; putPipe closes the entry and clears pyCurrentEntry
+            REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
+            REQUIRE_FALSE(static_cast<bool>((*pipe)->pyCurrentEntry));
+        }
+
+        // Part 2: tearing down an endpoint while a filter instance still holds
+        // the sole Python reference to an Entry (without the GIL held) must
+        // acquire the GIL in endFilterInstance rather than crashing in
+        // pybind11_object_dealloc -> PyErr_Fetch.
+        {
+            IFilterTest teardownTest({"pipe", "rocketride.null", "bottom"});
+            REQUIRE_NO_ERROR(teardownTest.connect());
+            auto pipe = teardownTest.getPipe();
+            REQUIRE_NO_ERROR(pipe);
+            _block() {
+                engine::python::LockPython lock;
+                py::object engMod = py::module_::import("engLib");
+                py::object pyEntry = engMod.attr("Entry")();
+                pyEntry.attr("name") = "teardown-retained.txt";
+                (*pipe)->cb_open(pyEntry);
+                // Drop local ref so (*pipe)->pyCurrentEntry is the sole ref
+                pyEntry = {};
+            }
+            // GIL is NOT held here: disconnect() runs endEndpoint() ->
+            // endFilterInstance() / ~IServiceFilterInstance() on this C++ thread
+            REQUIRE_FALSE(::PyGILState_Check());
+            pipe.reset();
+            REQUIRE_NO_ERROR(teardownTest.disconnect());
+        }
+    }
+
     REQUIRE_NO_ERROR(test.disconnect());
 }
 

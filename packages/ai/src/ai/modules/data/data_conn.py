@@ -2028,8 +2028,12 @@ class DataConn(DAPConn):
                 except Exception:
                     failed_trace_id = None
                 try:
+                    failed_pipe_id = pipe_instance.pipeId
+                except Exception:
+                    failed_pipe_id = None
+                try:
                     self._require_target().putPipe(pipe_instance)
-                    self.debug_message(f'Returned pipe {pipe_instance.pipeId} due to error')
+                    self.debug_message(f'Returned pipe {failed_pipe_id} due to error')
                 except Exception as cleanup_error:
                     self.debug_message(f'Error returning pipe during cleanup: {cleanup_error}')
                 # The step's CPU goes to the tree before the hold closes it
