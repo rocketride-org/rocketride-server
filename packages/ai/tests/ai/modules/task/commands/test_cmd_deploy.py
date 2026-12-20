@@ -1901,6 +1901,72 @@ class TestWhatTakesASchedule:
         account_stub.deployments_schedule_set_paused.assert_not_awaited()
 
 
+class TestNoSourceTakesNoSchedule:
+    """A component that is no source fired every minute, failed every time, and nothing said why when it was set."""
+
+    @pytest.fixture
+    def targets(self, monkeypatch, account_stub):
+        """A deployed version with a scan source and the node that returns its text."""
+        import ai.modules.task.services_catalog as services_catalog
+
+        async def get_service(name, account_info=None):
+            """A file scan and a target, each with what its service declares."""
+            return {
+                'rocketride.filesys': {'classType': ['source'], 'sourceKind': 'scan'},
+                'rocketride.response_text': {'classType': ['target'], 'lanes': {'text': []}},
+            }.get(name)
+
+        account_stub.deployments_artifact.return_value = {
+            'schema': 2,
+            'project_id': 'proj-1',
+            'components': [
+                {'id': 'files_1', 'provider': 'rocketride.filesys'},
+                {'id': 'response_1', 'provider': 'rocketride.response_text', 'name': 'Return text'},
+            ],
+        }
+        monkeypatch.setattr(services_catalog, 'get_service', get_service)
+
+    REFUSAL = '"Return text" is not a source: only a source takes a schedule or a run-now'
+
+    @pytest.mark.asyncio
+    async def test_a_set_a_resume_and_a_run_now_are_refused_and_nothing_is_stored_or_started(
+        self, account_stub, targets, monkeypatch
+    ):
+        conn = _make_conn(_account_info())
+        dispatched = AsyncMock()
+        monkeypatch.setattr('ai.modules.task.task_server_facade.start_server_task_as_team', dispatched)
+        target = {'projectId': 'proj-1', 'teamId': '=team/team-1', 'sourceId': 'response_1'}
+        for call in (
+            conn._deploy_schedule_set({}, _schedule('response_1')),
+            conn._deploy_schedule_set({}, _schedule('response_1', ttl=3600)),
+            conn._deploy_schedule_resume({}, target),
+            conn._deploy_run({}, target),
+        ):
+            with pytest.raises(ValueError) as err:
+                await call
+            assert str(err.value) == self.REFUSAL
+        account_stub.deployments_schedule_set.assert_not_awaited()
+        account_stub.deployments_schedule_set_paused.assert_not_awaited()
+        dispatched.assert_not_awaited()
+        conn._test_scheduler.try_reserve_run.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_the_source_beside_it_takes_one(self, account_stub, targets):
+        conn = _make_conn(_account_info())
+        await conn._deploy_schedule_set({}, _schedule('files_1'))
+        assert account_stub.deployments_schedule_set.await_args.args[3] == 'files_1'
+
+    @pytest.mark.asyncio
+    async def test_a_stored_one_can_be_cleared_and_paused(self, account_stub, targets):
+        conn = _make_conn(_account_info())
+        await conn._deploy_schedule_set({}, _schedule('response_1', schedule='manual'))
+        assert account_stub.deployments_schedule_set.await_args.args[3:5] == ('response_1', None)
+        await conn._deploy_schedule_pause(
+            {}, {'projectId': 'proj-1', 'teamId': '=team/team-1', 'sourceId': 'response_1'}
+        )
+        assert account_stub.deployments_schedule_set_paused.await_args.args[3:5] == ('response_1', True)
+
+
 # ============================================================================
 # delete — one version's storage goes, apps and pipes through the one door
 # ============================================================================
@@ -2111,7 +2177,9 @@ class TestInterfaces:
         # registry read (the resolver loads the pinned version: test_resolve_target)
         account_stub.deployments_artifact.assert_not_awaited()
         assert body['address'] == 'acme.docBrain'
-        assert body['rung'] == 'team' and body['teamId'] == 'team-1' and body['version'] == 2
+        # The team as a deployment row names it, and as this reader reads it
+        assert body['rung'] == 'team' and body['version'] == 2
+        assert (body['teamId'], body['handle']) == ('=team/team-1', '@Development')
         assert body['interfaces'] == {
             'acme.docBrain.chat': {
                 'source': [{'nodeId': 'chat', 'name': 'chat'}],
@@ -2126,6 +2194,28 @@ class TestInterfaces:
         assert body['sources'] == {'acme.docBrain.chat': CHAT_SOURCE}
         # Nothing was started
         conn._test_scheduler.try_reserve_run.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_pins_team_is_named_as_it_was_when_the_answer_began(self, monkeypatch, interfaces_stub):
+        """The handle is read before the nodes and the catalog are: a team renamed meanwhile keeps the name it had."""
+        import ai.modules.task.node_store as node_store
+
+        account = _data_account()
+
+        async def resolve(*args, **kwargs):
+            """The rename lands while the nodes are read."""
+            account.organization['teams'][0]['name'] = 'Renamed'
+            return {}
+
+        monkeypatch.setattr(node_store, 'resolve', resolve)
+        conn = _make_conn(account)
+        _answers(conn, _pin())
+        body = (
+            await conn.on_rrext_deploy_pipe(
+                {'arguments': {'subcommand': 'interfaces', 'address': 'acme.docBrain.chat'}}
+            )
+        )['body']
+        assert (body['teamId'], body['handle']) == ('=team/team-1', '@Development')
 
     @pytest.mark.asyncio
     async def test_a_rooted_address_rides_the_decision(self, interfaces_stub):
@@ -2169,7 +2259,45 @@ class TestInterfaces:
         conn = _make_conn(_data_account())
         _answers(conn, _control(rung='team', owner_id='team-1'))
         resp = await conn.on_rrext_deploy_pipe({'arguments': {'subcommand': 'interfaces', 'address': 'acme.docBrain'}})
-        assert resp['body']['rung'] == 'team' and resp['body']['teamId'] == 'team-1' and resp['body']['version'] is None
+        assert resp['body']['rung'] == 'team' and resp['body']['version'] is None
+        assert (resp['body']['teamId'], resp['body']['handle']) == ('=team/team-1', '@Development')
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('answer', ['a published version', 'a live run'])
+    @pytest.mark.parametrize(
+        'teams, handle',
+        [
+            # The name this reader knows the team by; one the address grammar cannot carry, or none, is the id form
+            ([{'id': 'team-1', 'name': 'Team One', 'permissions': ['task.data']}], '@Team One'),
+            ([{'id': 'team-1', 'name': 'a/b', 'permissions': ['task.data']}], '=team/team-1'),
+            ([{'id': 'team-1', 'permissions': ['task.data']}], '=team/team-1'),
+        ],
+    )
+    async def test_the_handle_is_this_readers(self, interfaces_stub, answer, teams, handle):
+        conn = _make_conn(_account_info(teams=teams))
+        _answers(conn, _pin() if answer == 'a published version' else _control(rung='team', owner_id='team-1'))
+        resp = await conn.on_rrext_deploy_pipe({'arguments': {'subcommand': 'interfaces', 'address': 'acme.docBrain'}})
+        assert (resp['body']['teamId'], resp['body']['handle']) == ('=team/team-1', handle)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('rung, team_id', [('me', '=user/user-1'), ('org', '=org/org-1'), ('public', '@public')])
+    async def test_no_other_place_names_a_team(self, interfaces_stub, rung, team_id):
+        for candidate in (_pin(rung=rung, team_id=team_id), _control(rung=rung), _control(rung='spec')):
+            conn = _make_conn(_data_account())
+            _answers(conn, candidate)
+            resp = await conn.on_rrext_deploy_pipe(
+                {'arguments': {'subcommand': 'interfaces', 'address': 'acme.docBrain'}}
+            )
+            assert 'teamId' not in resp['body'] and 'handle' not in resp['body']
+
+    @pytest.mark.asyncio
+    async def test_the_team_id_passed_back_names_the_same_deployment(self, account_stub, interfaces_stub):
+        """It was the bare id, which every deployment command refuses."""
+        conn = _make_conn(_data_account())
+        _answers(conn, _pin())
+        resp = await conn.on_rrext_deploy_pipe({'arguments': {'subcommand': 'interfaces', 'address': 'acme.docBrain'}})
+        await conn._deploy_get({}, {'projectId': 'proj-1', 'teamId': resp['body']['teamId']})
+        assert account_stub.deployments_get.await_args.args[:2] == ('org-1', '=team/team-1')
 
     @pytest.mark.asyncio
     async def test_no_candidate_is_not_registered(self, account_stub, interfaces_stub):

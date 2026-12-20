@@ -6,6 +6,9 @@ reason. A new registration fails ``test_every_tool_sets_all_three_hints_explicit
 until it passes ``hints=`` and adds a row to ``EXPECTED_HINTS``.
 """
 
+import re
+from pathlib import Path
+
 import pytest
 from mcp.client import Client
 
@@ -150,3 +153,23 @@ def test_three_corrected_descriptions(registry):
     assert 'single-component form' in descriptions['validate_pipeline']
     assert 'status' in descriptions['list_running_pipelines']
     assert 'not terminated' in descriptions['deploy_remove']
+
+
+def test_what_takes_a_schedule_is_said_where_a_host_and_a_person_read_it(registry):
+    """The server refuses a request source, a listener without a window and a node that is no source."""
+    tool = next(t for t in registry.tools() if t.name == 'deploy_set_schedule')
+    root = Path(__file__).resolve().parents[6]
+    page = (root / 'docs' / 'public' / 'mcp' / 'http' / 'tools.md').read_text(encoding='utf-8')
+    contract = (root / 'docs' / 'agents' / 'skills' / 'MCP_TOOL_CONTRACT.md').read_text(encoding='utf-8')
+    texts = {
+        'the tool': tool.description,
+        'its source_id field': tool.input_schema['properties']['source_id']['description'],
+        'its public page': page.split('### deploy_set_schedule')[1].split('\n### ')[0],
+        'the tool contract': next(line for line in contract.splitlines() if line.startswith('| `deploy_set_schedule`')),
+    }
+    for where, text in texts.items():
+        text = ' '.join(text.split())
+        assert 'runs by itself' in text and 'request source' in text, where
+        # Each says it of the request source itself: "takes any schedule" must not pass
+        assert 'never a request source' in text or re.search(r'request source[^.]*takes no schedule', text), where
+        assert 'listener' in text and 'only with' in text.split('listener')[1] and 'ttl' in text, where

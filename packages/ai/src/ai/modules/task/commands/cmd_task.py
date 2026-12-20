@@ -55,10 +55,15 @@ The actual task execution and management is delegated to the TaskServer.
 from typing import TYPE_CHECKING, Dict, Any
 from ai.common.dap import DAPConn, TransportBase
 from ai.account.app_deploy import _developer_id_of, namespace_of
-from ai.account.audience import deploy_scope_of
+from ai.account.audience import deploy_scope_of, parse_audience
 from ai.account.base import AccountBase
-from ai.account.roots import KIND_ME, KIND_TEAM, format_root
-from ai.modules.task.address import build_address
+from ai.account.roots import KIND_ME, KIND_ORG, KIND_PUBLIC, KIND_TEAM, format_root
+from ai.modules.task.address import (
+    TEAM_OPTION_RETIRED_START,
+    TEAM_OPTION_RETIRED_TOKEN,
+    build_address,
+    refuse_team_option,
+)
 from ai.account.models import home_team, resolve_run_permissions, run_view
 from ai.account.node_deploy import begin_rail_reads, end_rail_reads
 from ai.constants import CONST_TEARDOWN_WAIT_TIMEOUT
@@ -161,7 +166,8 @@ class TaskCommands(DAPConn):
         Raises:
             TaskError: TASK_INVALID_ARGUMENT (``field='appId'``) for an
                 ``appId`` that is not an app's registry name, and for the
-                by-reference refusals ``resolve_app_pipe`` names
+                by-reference refusals ``resolve_app_pipe`` names;
+                (``field='team'``) for the retired ``team`` option
             PermissionError: ``app`` names a version the caller is not served;
                 ``SessionChanged`` when the session was replaced before the
                 run started (while the org was resolved or the app's pipe
@@ -173,6 +179,8 @@ class TaskCommands(DAPConn):
         rail_reads = begin_rail_reads()
         try:
             args = request.get('arguments') or {}
+            # The retired team option names no team here: ignored, the run would start on the caller's own rung
+            refuse_team_option(args, TEAM_OPTION_RETIRED_START)
 
             # ONE snapshot of the session for the whole handler, with no await
             # before it: a second `auth` on this connection replaces
@@ -645,19 +653,26 @@ class TaskCommands(DAPConn):
                       passed back unchanged, or a team id: a team's
                       audience (or id) roots the lookup at that team's
                       rung (``=team/<tid>/...``), the caller's own
-                      ``=user/<uid>`` at ``@me/...``; absent walks the
-                      caller's rungs
+                      ``=user/<uid>`` at ``@me/...``, an organization's
+                      at ``=org/<oid>/...`` and the store's at
+                      ``@public/...``; that rung alone is looked at.
+                      Absent walks the caller's rungs
 
         Returns:
             Dict[str, Any]: DAP response with token
                 - token (str): The control id of the caller's control
                 - address (str): Its address
         Raises:
+            TaskError: ``TASK_INVALID_ARGUMENT`` (``field='team'``) for the
+                retired ``team`` option
+            ValueError: ``teamId`` is no audience, or another user's space
             Exception: If task does not exist
         """
         try:
             # Get the arguments
             args = request.get('arguments', {})
+            # The retired team option names no team here: ignored, the caller's own run would answer for it
+            refuse_team_option(args, TEAM_OPTION_RETIRED_TOKEN)
             project_id = args.get('projectId', None)
             source = args.get('source', None)
             team_id = str(args.get('teamId') or '')
@@ -672,18 +687,30 @@ class TaskCommands(DAPConn):
             epoch = getattr(self, '_session_epoch', 0)
 
             # A deployment row's audience passed back unchanged (plan 2.5): a
-            # team's run, or the caller's own personal one (the @me rung)
-            root = ''
+            # team's run, the caller's own personal one (the @me rung), or one
+            # on the org's or the store's rung. Any other text is a team id,
+            # but the two retired spellings, which no team id can be
+            root_kind = root_id = ''
+            if team_id == '~public' or team_id.startswith('user~'):
+                raise ValueError(
+                    f'Not an audience: {team_id!r} (expected =user/<uid>, =team/<tid>, =org/<oid> or @public)'
+                )
             if team_id.startswith(('@', '=')):
-                team_id, _kind = deploy_scope_of(team_id, str(info.userId or ''))
-                root = '' if team_id else '@me'
+                audience = parse_audience(team_id)
+                if audience.kind in (KIND_ORG, KIND_PUBLIC):
+                    root_kind, root_id, team_id = audience.kind, audience.id, ''
+                else:
+                    team_id, _kind = deploy_scope_of(team_id, str(info.userId or ''))
+                    root_kind = '' if team_id else KIND_ME
 
             # The credential's own scope for the requested scope: the named
             # team for a team lookup, the caller's grants otherwise. task.data
             # is enough here: whose control answers is decided below by the
             # resolver, whose task.monitor asks run_view (the caller's own
             # control, an org run's included; a run with no caller only for
-            # whoever sees it)
+            # whoever sees it). The org's and the store's rung ask it too: a
+            # credential that carries neither right receives no event of any
+            # run (_credential_admits), so it gets no run's id here either
             if team_id:
                 try:
                     self.verify_team_permission(team_id, 'task.monitor')
@@ -705,8 +732,8 @@ class TaskCommands(DAPConn):
             address = build_address(developer_id, project_id, source)
             if team_id:
                 target = format_root(KIND_TEAM, team_id, True, address)
-            elif root:
-                target = format_root(KIND_ME, rest=address)
+            elif root_kind:
+                target = format_root(root_kind, root_id, bool(root_id), address)
             else:
                 target = address
             resolution = await self._server.resolve_target(info, target, 'task.monitor', mode=RESOLVE_ATTACH)

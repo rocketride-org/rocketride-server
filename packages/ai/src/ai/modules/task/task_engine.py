@@ -1895,7 +1895,7 @@ def component_facts(provider: str, stored: Dict[str, Any]) -> Tuple[Dict[str, An
     control. A ``${...}`` is text like any other: nothing expands it, so the
     identity never depends on an environment. The kind is the
     service's declared ``sourceKind`` as ``interfaces.source_kind`` reads it,
-    the one rule for what a source is (the schedule rule reads the same);
+    the one rule for a source's kind (the schedule rule reads the same);
     the key reads it for the entry source only (a ``request`` source shares
     by shape, a ``listener`` or ``scan`` does not; ``EngineContent.self_driven``),
     and a service that declares none is a ``scan``. The key itself is computed

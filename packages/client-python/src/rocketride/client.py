@@ -408,9 +408,13 @@ class RocketRideClient(
                 covers the whole pipe whichever source is named.
 
         Returns:
-            ``{'address', 'rung', 'version', 'name'?, 'teamId'?, 'interfaces',
-            'sources', 'parameters'}`` (``name`` is the pipeline's display
-            name, its own ``name``, absent when it has none) where ``interfaces`` is
+            ``{'address', 'rung', 'version', 'name'?, 'teamId'?, 'handle'?,
+            'interfaces', 'sources', 'parameters'}`` (``name`` is the
+            pipeline's display name, its own ``name``, absent when it has
+            none; ``teamId`` and ``handle`` are there when a team's rung
+            answers: the team as a deployment row names it,
+            ``=team/<id>``, passed back unchanged, and the name to show,
+            ``@Development``) where ``interfaces`` is
             ``{address: {classType: [{'nodeId', 'name'}]}}``; ``sources`` is
             what each source is, by the source's address,
             ``{address: {'nodeId', 'name', 'title', 'kind', 'entry', 'lanes'}}``
@@ -489,7 +493,10 @@ class RocketRideClient(
         Args:
             project_id: The project identifier.
             source: The source component identifier.
-            team_id: Address the team's deploy run; empty for your own dev run.
+            team_id: Address the team's deploy run: a deployment row's
+                ``teamId`` passed back unchanged (a row of your
+                organization's place or of the store finds the run there),
+                or a team id; empty for your own dev run.
 
         Returns:
             The control id.
