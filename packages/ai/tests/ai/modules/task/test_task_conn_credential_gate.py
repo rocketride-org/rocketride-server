@@ -619,6 +619,34 @@ async def test_a_subscription_listener_is_told_of_a_newly_subscribed_type_once()
 
 
 @pytest.mark.asyncio
+async def test_a_bound_method_listener_is_removed_by_another_read_of_the_method():
+    """``relay.subscribed`` is a new object on every read: unregistering it must still remove what was registered."""
+    from ai.modules.task.commands import cmd_monitor
+
+    class Relay:
+        def __init__(self):
+            self.told = []
+
+        async def subscribed(self, conn):
+            self.told.append(conn)
+
+    relay, other = Relay(), Relay()
+    assert relay.subscribed is not relay.subscribed
+    cmd_monitor.register_subscription_listener(EVENT_TYPE.MODEL, relay.subscribed)
+    cmd_monitor.register_subscription_listener(EVENT_TYPE.MODEL, other.subscribed)
+    try:
+        cmd_monitor.unregister_subscription_listener(relay.subscribed)
+
+        # Only the other relay's listener is left: it alone is told
+        conn = await _wildcard_conn(_operator_identity(), types=('MODEL',))
+        assert relay.told == [] and other.told == [conn]
+    finally:
+        cmd_monitor.unregister_subscription_listener(relay.subscribed)
+        cmd_monitor.unregister_subscription_listener(other.subscribed)
+    assert all(entry[1] not in (relay.subscribed, other.subscribed) for entry in cmd_monitor._SUBSCRIPTION_LISTENERS)
+
+
+@pytest.mark.asyncio
 async def test_a_failing_subscription_listener_leaves_the_subscription_standing():
     """A listener's failure is its own: the subscription it was told of stands."""
     from ai.modules.task.commands import cmd_monitor

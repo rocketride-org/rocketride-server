@@ -100,6 +100,13 @@ def register_subscription_listener(event_type: EVENT_TYPE, listener: Subscriptio
     after the subscription is registered and its permission checked; what it
     raises is dropped, and the subscription stands.
 
+    What a listener sends the connection, then or later, goes through
+    ``send_server_event``, never the connection's raw ``send_event``: that is
+    the path that reads the subscription, the endpoint scope and the operator
+    privilege as they stand when the event leaves. A session replaced while
+    the listener awaited has had its subscriptions cleared, so it is sent
+    nothing unless it subscribed and qualifies itself.
+
     Args:
         event_type: The bits to be told about.
         listener: Called with the subscribing connection.
@@ -108,8 +115,14 @@ def register_subscription_listener(event_type: EVENT_TYPE, listener: Subscriptio
 
 
 def unregister_subscription_listener(listener: SubscriptionListener) -> None:
-    """Remove a listener; one that is not registered is ignored."""
-    _SUBSCRIPTION_LISTENERS[:] = [entry for entry in _SUBSCRIPTION_LISTENERS if entry[1] is not listener]
+    """
+    Remove a listener; one that is not registered is ignored.
+
+    Compared by equality, not identity: a bound method is a new object each
+    time it is read off its instance (``relay.subscribed is relay.subscribed``
+    is False), and two reads of it compare equal.
+    """
+    _SUBSCRIPTION_LISTENERS[:] = [entry for entry in _SUBSCRIPTION_LISTENERS if entry[1] != listener]
 
 
 # Only import for type checking to avoid circular import errors
