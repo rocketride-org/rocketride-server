@@ -1011,42 +1011,47 @@ class DeployCommands(_DeployBase):
             comment=comment,
             metadata=metadata,
         )
-        # The content beside the artifact: the files the block declares and
-        # the readme references, in their layout. The registry row was
-        # allocated first because the version names the content paths; a
-        # declared file the zip lacks, or a failed write, flips the row
-        # 'failed' (the rail refuses to serve that state) and surfaces the
-        # cause by name, as the app door does.
+        # From here on the version exists, whatever becomes of the rest: every
+        # way out tells the org, after its state was marked, so a failed
+        # version shows on every open rail as a good one does
         try:
-            await write_content(org_id, user_id, entry)
-        except Exception as exc:
+            # The content beside the artifact: the files the block declares and
+            # the readme references, in their layout. The registry row was
+            # allocated first because the version names the content paths; a
+            # declared file the zip lacks, or a failed write, flips the row
+            # 'failed' (the rail refuses to serve that state) and surfaces the
+            # cause by name, as the app door does.
             try:
-                await account.set_artifact_state(org_id, project_id, entry['version'], 'failed', actor)
-                marked = 'marked failed'
-            except Exception as flip_exc:
-                debug(f'[DEPLOY] could not flip {project_id} v{entry["version"]} to failed: {flip_exc}')
-                marked = f'could not be marked failed: {flip_exc}'
-            raise ValueError(
-                f'deploy failed while storing the bundle content (version {entry["version"]} {marked}): {exc}'
-            ) from exc
-        if not account.review_ladder:
-            # No reviewer exists: the deployer's version is approved as it is
-            # stored, the same posture the app door takes on OSS
-            entry = await account.set_artifact_state(org_id, project_id, entry['version'], 'ready', actor)
-        await self._withdraw_stale_submissions(org_id, project_id, int(entry['version']), actor)
-        await account.audit(
-            user_id,
-            'deploy',
-            'deploy_add',
-            request_data={'projectId': project_id, 'version': entry['version']},
-            org_id=org_id,
-        )
+                await write_content(org_id, user_id, entry)
+            except Exception as exc:
+                try:
+                    await account.set_artifact_state(org_id, project_id, entry['version'], 'failed', actor)
+                    marked = 'marked failed'
+                except Exception as flip_exc:
+                    debug(f'[DEPLOY] could not flip {project_id} v{entry["version"]} to failed: {flip_exc}')
+                    marked = f'could not be marked failed: {flip_exc}'
+                raise ValueError(
+                    f'deploy failed while storing the bundle content (version {entry["version"]} {marked}): {exc}'
+                ) from exc
+            if not account.review_ladder:
+                # No reviewer exists: the deployer's version is approved as it is
+                # stored, the same posture the app door takes on OSS
+                entry = await account.set_artifact_state(org_id, project_id, entry['version'], 'ready', actor)
+            await self._withdraw_stale_submissions(org_id, project_id, int(entry['version']), actor)
+            await account.audit(
+                user_id,
+                'deploy',
+                'deploy_add',
+                request_data={'projectId': project_id, 'version': entry['version']},
+                org_id=org_id,
+            )
+        finally:
+            await self._notify_deploy_changed(org_id, '', project_id, 'add')
 
         # The resolved org rides every deploy response (B1 transparency):
         # the caller always sees which organization the registry write
         # landed in — cross-org targeting goes through an org switch.
         body: Dict[str, Any] = {'artifact': entry, 'orgId': org_id, 'fullName': full_name}
-        await self._notify_deploy_changed(org_id, '', project_id, 'add')
 
         # The version, its content, its state and its audit row are behind,
         # all under the snapshot's org and actor: the version exists and its
@@ -1071,9 +1076,11 @@ class DeployCommands(_DeployBase):
                 org_id, deploy_team, project_id, entry['version'], actor, billing_team
             )
             self._scheduler.sync(org_id, dep)
-            body['deployment'] = self._describe(dep)
+            # Told first, and described last: the row is written for the session that asked, which may have ended
+            # while the pointer moved, and everyone who watches learns of the move all the same
             await self._notify_deploy_changed(org_id, deploy_team, project_id, 'deploy')
             self._require_same_session(standing, done=_DEPLOY_DONE_SESSION_CHANGED)
+            body['deployment'] = self._describe(dep)
         return self.build_response(request, body=body)
 
     async def _withdraw_stale_submissions(
