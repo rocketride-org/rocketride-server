@@ -1611,40 +1611,50 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     engLib.PYBIND_FUNCTION(
         pipelineStack,
         [](py::dict pipeline, std::string source) -> py::dict {
-            // Step 1: the walk over the pipeline as JSON
-            auto result = store::computePipelineStack(
-                pyjson::dictToJson(pipeline), source);
+            // Step 1: convert under the GIL, then release the GIL for the
+            // pure C++ canonical stack walk
+            auto root = pyjson::dictToJson(pipeline);
+            ErrorOr<store::PipelineStack> result;
+            {
+                py::gil_scoped_release release;
+                result = store::computePipelineStack(root, source);
+            }
             if (!result) throw result.ccode();
 
-            // Step 2: the stack as JSON, one entry per component
-            json::Value components(json::arrayValue);
+            // Step 2: build the Python dict directly under the GIL
+            py::list components;
             for (const auto &entry : result->components) {
-                json::Value item(json::objectValue);
+                py::dict item;
                 item["index"] = entry.index;
-                item["id"] = entry.id.c_str();
-                item["provider"] = entry.provider.c_str();
-                item["inputs"] = json::Value(json::arrayValue);
+                item["id"] = py::str(entry.id.data(), entry.id.size());
+                item["provider"] =
+                    py::str(entry.provider.data(), entry.provider.size());
+                py::list inputs;
                 for (const auto &edge : entry.inputs) {
-                    json::Value input(json::objectValue);
+                    py::dict input;
                     input["from"] = edge.first;
-                    input["lane"] = edge.second.c_str();
-                    item["inputs"].append(input);
+                    input["lane"] =
+                        py::str(edge.second.data(), edge.second.size());
+                    inputs.append(input);
                 }
-                item["controls"] = json::Value(json::arrayValue);
+                item["inputs"] = inputs;
+                py::list controls;
                 for (const auto &edge : entry.controls) {
-                    json::Value control(json::objectValue);
+                    py::dict control;
                     control["from"] = edge.first;
-                    control["classType"] = edge.second.c_str();
-                    item["controls"].append(control);
+                    control["classType"] =
+                        py::str(edge.second.data(), edge.second.size());
+                    controls.append(control);
                 }
+                item["controls"] = controls;
                 components.append(item);
             }
 
             // Step 3: with the shape hash
-            json::Value stack(json::objectValue);
+            py::dict stack;
             stack["components"] = components;
-            stack["hash"] = result->hash.c_str();
-            return pyjson::jsonToDict(stack);
+            stack["hash"] = py::str(result->hash.data(), result->hash.size());
+            return stack;
         },
         py::arg("pipeline"), py::arg("source"));
 
