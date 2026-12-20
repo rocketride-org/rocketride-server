@@ -458,6 +458,16 @@ public:
         /// slot (its last binding's release) erases it by this key
         //---------------------------------------------------------
         SlotKey key;
+
+        //---------------------------------------------------------
+        /// The slot's incarnation: a number unique within the
+        /// engine process, given when the slot is built (buildSlot)
+        /// and carried by every `>GLB` line about it, so the server
+        /// tells this slot from a newer one of the same key that a
+        /// claim built while this one was still held. Zero until
+        /// built. Written and read under the slot lock
+        //---------------------------------------------------------
+        uint64_t incarnation = 0;
     };
     using SlotPtr = std::shared_ptr<GlobalSlot>;
 
@@ -567,7 +577,7 @@ private:
                     json::Value connConfig, const Text &binding) noexcept;
     Error endSlot(GlobalSlot &slot) noexcept;
     void retireSlot(const SlotPtr &slot, const char *why) noexcept;
-    void announceSlot(const SlotKey &key, const char *action,
+    void announceSlot(const GlobalSlot &slot, const char *action,
                       const char *why = nullptr) noexcept;
     void sweepIdle(Clock::time_point before) noexcept;
     void releaseKey(const Text &controlId, const Text &globalKey) noexcept;
@@ -687,6 +697,14 @@ private:
     static std::condition_variable s_registryIdle;
     static std::set<IPythonGlobalBase *> s_registry;
     static Opt<async::Thread> s_sweeper;
+
+    //-------------------------------------------------------------
+    /// @details
+    ///		The last incarnation given to a slot (GlobalSlot::incarnation)
+    ///		on any node of this process. Atomic: slots of different keys
+    ///		and nodes are built at once, each under its own slot lock only
+    //-------------------------------------------------------------
+    static std::atomic<uint64_t> s_lastIncarnation;
 };
 
 //-------------------------------------------------------------------------

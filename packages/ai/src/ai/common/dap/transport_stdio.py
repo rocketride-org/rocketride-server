@@ -1262,8 +1262,9 @@ class TransportStdio(TransportBase):
             except Exception as e:
                 self._debug_message(f'Malformed SSE message: {message}, error: {e}')
 
-        # Parse IGlobal slot announcements: '>GLB*{"action": "built" | "releasing" | "ended", "controlId": ...}'
-        # (IPythonGlobalBase::announceSlot). The line names controls, so it is for the engine's own registry
+        # Parse IGlobal slot announcements: '>GLB*{"action": "built" | "releasing" | "ended", "controlId": ...,
+        # "incarnation": 7, ...}' (IPythonGlobalBase::announceSlot; the registry reads and checks the fields). The
+        # line names controls, so it is for the engine's own registry
         # (TaskEngine, global_slots) and a malformed one is dropped, never echoed as output: on a shared engine
         # an output line reaches other holders
         elif message.startswith('>GLB*'):

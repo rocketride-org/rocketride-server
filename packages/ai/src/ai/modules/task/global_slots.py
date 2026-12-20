@@ -35,6 +35,16 @@ turns into an ``apaevt_global_slot`` event:
 - ``ended``: it is gone, with what ended it (``idle``, ``released``, ``capped``
   or ``endpoint``).
 
+Every line names the slot's ``incarnation``: a number the engine gives a slot
+when it builds it, unique within the engine process. A key can hold two slots
+at once: a released slot stays alive for the binding that holds it, while the
+next claim of the same key builds a new one. The registry keeps one slot per
+node of a key, the CURRENT one: the incarnation its last ``built`` named. A
+``releasing`` or an ``ended`` acts only when it names that incarnation, so an
+older slot's mark or end changes nothing the registry shows, and the set reads
+as ready while the new slot lives. An announcement with no incarnation is
+malformed and refused.
+
 A registry belongs to one engine process and is cleared when a new process
 starts (``TaskEngine``). The slots of one key across the nodes are one SET:
 what the monitor's engine map draws inside an engine, for one caller of one
@@ -73,12 +83,14 @@ class GlobalSlot:
         node: The node as the engine names it (the component's id in the task file).
         stack_index: The node's position in the engine's stack, or None when the engine gave none.
         built_at: When the server heard it was built (``time.time()``).
+        incarnation: The number the engine gave this slot when it built it.
         releasing: A release marked it while a binding still holds it.
     """
 
     node: str
     stack_index: Optional[int]
     built_at: float
+    incarnation: int
     releasing: bool = False
 
 
@@ -140,8 +152,9 @@ class GlobalSlotRegistry:
         A ``built`` is believed only for a control that holds the engine (or
         the default slot): an engine never builds for any other, so a line
         naming one is refused. A ``releasing`` or an ``ended`` acts only on a
-        slot already kept, so it needs no such check, and it is still applied
-        after the control let go of the engine, which is when its slots end.
+        slot already kept, and only when it names that slot's incarnation. It
+        needs no holder check, and it is still applied after the control let
+        go of the engine, which is when its slots end.
 
         Args:
             body: The event body, as the transport parsed it.
@@ -152,7 +165,8 @@ class GlobalSlotRegistry:
             The key of the set that changed, or None when the announcement
             changed nothing (malformed, refused, or about a slot not kept).
         """
-        # Step 1: the shape. Every field is a short string; anything else is not an announcement
+        # Step 1: the shape. Every field is a short string and the incarnation a positive integer; anything else is
+        # not an announcement
         if not isinstance(body, dict):
             return None
         action = body.get('action')
@@ -164,14 +178,17 @@ class GlobalSlotRegistry:
             return None
         if not node:
             return None
+        incarnation = body.get('incarnation')
+        if isinstance(incarnation, bool) or not isinstance(incarnation, int) or incarnation < 1:
+            return None
         stack_index = body.get('stackIndex')
         if isinstance(stack_index, bool) or not isinstance(stack_index, int) or stack_index < 0:
             stack_index = None
 
         found = self._sets.get(key)
 
-        # Step 2: built. A slot announced twice is the engine rebuilding the key after an end the server
-        # missed: it is taken as new
+        # Step 2: built. A slot of the node already kept is replaced: the new one is the key's current slot,
+        # whether the old one is still held by a binding or ended without the server hearing
         if action == ACTION_BUILT:
             control_id = key[0]
             if control_id and control_id not in holders:
@@ -184,16 +201,18 @@ class GlobalSlotRegistry:
                 if self._count >= CONST_GLOBAL_SLOTS_MAX:
                     return None
                 self._count += 1
-            found.slots[node] = GlobalSlot(node=node, stack_index=stack_index, built_at=now)
+            found.slots[node] = GlobalSlot(node=node, stack_index=stack_index, built_at=now, incarnation=incarnation)
             return key
 
-        # Step 3: releasing and ended are about a slot already kept
-        if found is None or node not in found.slots:
+        # Step 3: releasing and ended are about the slot kept, and only that incarnation of it: an older slot of
+        # the key, still held beside it, changes nothing
+        kept = found.slots.get(node) if found is not None else None
+        if kept is None or kept.incarnation != incarnation:
             return None
         if action == ACTION_RELEASING:
-            if found.slots[node].releasing:
+            if kept.releasing:
                 return None
-            found.slots[node].releasing = True
+            kept.releasing = True
             return key
 
         del found.slots[node]

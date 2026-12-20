@@ -462,6 +462,21 @@ bool says(const std::string &line, const std::string &value) {
     return line.find("\"" + value + "\"") != std::string::npos;
 }
 
+// The incarnation a `>GLB` line names, whatever spacing the writer gives the
+// line; zero when it names none
+uint64_t incarnationOf(const std::string &line) {
+    const std::string name = "\"incarnation\"";
+    auto at = line.find(name);
+    if (at == std::string::npos) return 0;
+    at += name.size();
+    while (at < line.size() && (line[at] == ':' || line[at] == ' ')) ++at;
+
+    uint64_t value = 0;
+    while (at < line.size() && line[at] >= '0' && line[at] <= '9')
+        value = value * 10 + static_cast<uint64_t>(line[at++] - '0');
+    return value;
+}
+
 }  // namespace
 
 TEST_CASE("store::controls") {
@@ -1841,22 +1856,51 @@ TEST_CASE("store::controls") {
         REQUIRE(says(lines[1], "releasing"));
         REQUIRE(says(lines[1], "control-a"));
 
-        // Its last binding lets go: ended, by the release
-        REQUIRE_NO_ERROR(closeUnder(endpoint, a));
+        // Every line about one slot names its incarnation, the same one
+        const uint64_t heldIncarnation = incarnationOf(lines[0]);
+        REQUIRE(heldIncarnation != 0);
+        REQUIRE(incarnationOf(lines[1]) == heldIncarnation);
+
+        // The same caller claims again while the released slot is still
+        // held: a new slot of the same key is built, with an incarnation of
+        // its own
+        Binding fresh;
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, fresh, caller("control-a", "user-a"), "a-cfg", "fresh.txt"));
         REQUIRE(lines.size() == 3);
-        REQUIRE(says(lines[2], "ended"));
-        REQUIRE(says(lines[2], "released"));
+        REQUIRE(says(lines[2], "built"));
+        REQUIRE(says(lines[2], "control-a"));
+        const uint64_t freshIncarnation = incarnationOf(lines[2]);
+        REQUIRE(freshIncarnation != 0);
+        REQUIRE(freshIncarnation != heldIncarnation);
+
+        // The held one's last binding lets go: IT ended, by the release, and
+        // the line names it, not the new one
+        REQUIRE_NO_ERROR(closeUnder(endpoint, a));
+        REQUIRE(lines.size() == 4);
+        REQUIRE(says(lines[3], "ended"));
+        REQUIRE(says(lines[3], "released"));
+        REQUIRE(incarnationOf(lines[3]) == heldIncarnation);
+
+        // The new one ends by a release of its own, under its own incarnation
+        REQUIRE_NO_ERROR(closeUnder(endpoint, fresh));
+        releaseNow("control-a");
+        REQUIRE(lines.size() == 5);
+        REQUIRE(says(lines[4], "ended"));
+        REQUIRE(says(lines[4], "released"));
+        REQUIRE(incarnationOf(lines[4]) == freshIncarnation);
 
         // Idle: built, then ended by the sweep
         Binding b;
         REQUIRE_NO_ERROR(openUnder(test, endpoint, b, caller("control-b", "user-b"), "b-cfg", "b.txt"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, b));
         sweepNow();
-        REQUIRE(lines.size() == 5);
-        REQUIRE(says(lines[3], "built"));
-        REQUIRE(says(lines[3], "control-b"));
-        REQUIRE(says(lines[4], "ended"));
-        REQUIRE(says(lines[4], "idle"));
+        REQUIRE(lines.size() == 7);
+        REQUIRE(says(lines[5], "built"));
+        REQUIRE(says(lines[5], "control-b"));
+        REQUIRE(says(lines[6], "ended"));
+        REQUIRE(says(lines[6], "idle"));
+        REQUIRE(incarnationOf(lines[5]) != 0);
+        REQUIRE(incarnationOf(lines[6]) == incarnationOf(lines[5]));
 
         // Over the cap: the idle slot that makes room is ended as capped,
         // before the arriving caller's slot is built
@@ -1867,22 +1911,26 @@ TEST_CASE("store::controls") {
             REQUIRE_NO_ERROR(closeUnder(endpoint, first));
             REQUIRE_NO_ERROR(openUnder(test, endpoint, second, caller("control-c", "user-2"), "c-cfg", "c2.txt"));
             REQUIRE_NO_ERROR(closeUnder(endpoint, second));
-            REQUIRE(lines.size() == 8);
-            REQUIRE(says(lines[5], "built"));
-            REQUIRE(says(lines[5], "user-1"));
-            REQUIRE(says(lines[6], "ended"));
-            REQUIRE(says(lines[6], "capped"));
-            REQUIRE(says(lines[6], "user-1"));
+            REQUIRE(lines.size() == 10);
             REQUIRE(says(lines[7], "built"));
-            REQUIRE(says(lines[7], "user-2"));
+            REQUIRE(says(lines[7], "user-1"));
+            REQUIRE(says(lines[8], "ended"));
+            REQUIRE(says(lines[8], "capped"));
+            REQUIRE(says(lines[8], "user-1"));
+            REQUIRE(incarnationOf(lines[8]) == incarnationOf(lines[7]));
+            REQUIRE(says(lines[9], "built"));
+            REQUIRE(says(lines[9], "user-2"));
+            REQUIRE(incarnationOf(lines[9]) != 0);
+            REQUIRE(incarnationOf(lines[9]) != incarnationOf(lines[7]));
         }
 
         // The endpoint ending ends what is left, and says so
         REQUIRE_NO_ERROR(test.disconnect());
-        REQUIRE(lines.size() == 9);
-        REQUIRE(says(lines[8], "ended"));
-        REQUIRE(says(lines[8], "endpoint"));
-        REQUIRE(says(lines[8], "user-2"));
+        REQUIRE(lines.size() == 11);
+        REQUIRE(says(lines[10], "ended"));
+        REQUIRE(says(lines[10], "endpoint"));
+        REQUIRE(says(lines[10], "user-2"));
+        REQUIRE(incarnationOf(lines[10]) == incarnationOf(lines[9]));
     }
 
     SECTION("a slot whose build fails is never announced (>GLB)") {
@@ -1908,6 +1956,19 @@ TEST_CASE("store::controls") {
                                        "d.txt");
         REQUIRE(ccode);
         REQUIRE(capture->lines.empty());
+        REQUIRE_NO_ERROR(endpoint->putPipe(failed.pipe));
+
+        // The next open builds it, and only that slot is announced, with
+        // its incarnation
+        setBeginRaise(false);
+        Binding built;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, built,
+                                     caller("control-d", "user-d"), &config,
+                                     "d2.txt"));
+        REQUIRE(capture->lines.size() == 1);
+        REQUIRE(says(capture->lines[0], "built"));
+        REQUIRE(incarnationOf(capture->lines[0]) != 0);
+        REQUIRE_NO_ERROR(closeUnder(endpoint, built));
     }
 
     SECTION("ending the endpoint ends every caller's IGlobal") {

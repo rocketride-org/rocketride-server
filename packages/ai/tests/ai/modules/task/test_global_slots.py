@@ -48,7 +48,7 @@ OTHER = '=control/' + 'b' * 32
 HOLDERS = {CONTROL, OTHER}
 
 
-def line(action, node='llm_1', control=CONTROL, user='user-1', key='fp-1', **more):
+def line(action, node='llm_1', control=CONTROL, user='user-1', key='fp-1', incarnation=1, **more):
     """One announcement body, as the transport hands it over."""
     return {
         'action': action,
@@ -57,8 +57,14 @@ def line(action, node='llm_1', control=CONTROL, user='user-1', key='fp-1', **mor
         'userId': user,
         'globalKey': key,
         'node': node,
+        'incarnation': incarnation,
         **more,
     }
+
+
+def without_incarnation(body):
+    """An announcement body with no incarnation."""
+    return {name: value for name, value in body.items() if name != 'incarnation'}
 
 
 def test_slots_of_one_key_across_nodes_are_one_set():
@@ -147,6 +153,67 @@ def test_a_slot_built_again_is_taken_as_new():
     assert not registry.get(key).releasing
     assert registry.get(key).built_at == 3.0
     assert len(registry) == 1
+
+
+def test_an_old_slot_ending_beside_a_new_one_of_its_key_leaves_the_new_one():
+    # A released slot stays alive for the binding that holds it, while the next claim builds a new one of the same key
+    registry = GlobalSlotRegistry()
+    key = registry.apply(line('built', incarnation=1), 1.0, HOLDERS)
+    assert registry.apply(line('releasing', incarnation=1), 2.0, HOLDERS) == key
+    assert registry.apply(line('built', incarnation=2), 3.0, HOLDERS) == key
+
+    # The old one ending is not the current one ending: nothing visible changes
+    assert registry.apply(line('ended', incarnation=1, reason='released'), 4.0, HOLDERS) is None
+    found = registry.get(key)
+    assert found is not None
+    assert found.slots['llm_1'].incarnation == 2
+    assert not found.releasing
+    assert len(registry) == 1
+
+    # Nor does the old one's mark arriving late
+    assert registry.apply(line('releasing', incarnation=1), 5.0, HOLDERS) is None
+    assert not registry.get(key).releasing
+
+    assert registry.apply(line('ended', incarnation=2, reason='idle'), 6.0, HOLDERS) == key
+    assert registry.get(key) is None
+    assert len(registry) == 0
+
+
+def test_an_end_or_a_mark_naming_another_incarnation_changes_nothing():
+    registry = GlobalSlotRegistry()
+    key = registry.apply(line('built', incarnation=5), 1.0, HOLDERS)
+    assert registry.apply(line('releasing', incarnation=9), 2.0, HOLDERS) is None
+    assert registry.apply(line('ended', incarnation=9, reason='idle'), 3.0, HOLDERS) is None
+    assert registry.get(key).slots['llm_1'].incarnation == 5
+    assert not registry.get(key).releasing
+    assert len(registry) == 1
+
+
+@pytest.mark.parametrize('action', ['releasing', 'ended'])
+def test_an_end_or_a_mark_without_an_incarnation_changes_nothing(action):
+    registry = GlobalSlotRegistry()
+    key = registry.apply(line('built'), 1.0, HOLDERS)
+    assert registry.apply(without_incarnation(line(action)), 2.0, HOLDERS) is None
+    assert len(registry) == 1
+    assert not registry.get(key).releasing
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        without_incarnation(line('built')),
+        line('built', incarnation=None),
+        line('built', incarnation=True),
+        line('built', incarnation='1'),
+        line('built', incarnation=1.0),
+        line('built', incarnation=0),
+        line('built', incarnation=-1),
+    ],
+)
+def test_a_built_without_an_incarnation_is_refused(body):
+    registry = GlobalSlotRegistry()
+    assert registry.apply(body, 1.0, HOLDERS) is None
+    assert registry.sets() == []
 
 
 @pytest.mark.parametrize(
