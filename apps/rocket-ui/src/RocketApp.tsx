@@ -82,6 +82,11 @@ registerRocketHostOps();
 registerRocketFsOps();
 registerRocketAppDevOps();
 
+/** The status bar's centred Coder / Builder switch: one stable element, so the
+ *  host-chrome slot (which dedupes by identity) registers it once and a mode
+ *  change re-renders only the switch. */
+const MODE_SWITCH = <ModeSlider />;
+
 // =============================================================================
 // STYLES
 // =============================================================================
@@ -112,10 +117,26 @@ const styles = {
 	statusPending: {
 		display: 'flex',
 		alignItems: 'center',
+		// shrinks inside the status bar's app slot when the window is narrow: the notice and the error give way, the buttons stay
+		minWidth: 0,
 		gap: 10,
 		fontSize: 12,
 		color: 'var(--rr-text-secondary)',
 		fontFamily: 'var(--rr-font-family)',
+	} as CSSProperties,
+	statusPendingText: {
+		minWidth: 0,
+		overflow: 'hidden',
+		textOverflow: 'ellipsis',
+		whiteSpace: 'nowrap',
+	} as CSSProperties,
+	// the conflict error in the status bar: one line that gives way like the notice (full text in its title)
+	statusPendingError: {
+		color: 'var(--rr-error-color, #d9534f)',
+		minWidth: 0,
+		overflow: 'hidden',
+		textOverflow: 'ellipsis',
+		whiteSpace: 'nowrap',
 	} as CSSProperties,
 	statusError: {
 		color: 'var(--rr-error-color, #d9534f)',
@@ -262,23 +283,27 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		}
 	}, []);
 
-	// The status-bar content: the Coder / Builder switch, always; and, once
-	// something is pending, what that state means and the two ways out.
+	// The status-bar app slot: once something is pending, what that state
+	// means and the two ways out. The Coder / Builder switch is NOT here: it
+	// sits in the bar's centre column (MODE_SWITCH below). The bar gives this
+	// slot the width it needs (moving the switch right if it must), and only
+	// on a narrow window cuts the notice and the error with an ellipsis, so
+	// each one's title carries the whole text.
+	const pendingNotice = `${pendingCount} uncommitted change${pendingCount === 1 ? '' : 's'} — saved to your workspace, not yet committed to the server.`;
 	const statusNode = useMemo(() => (
 		<div style={styles.statusPending}>
-			<ModeSlider />
 			{ready && pendingCount > 0 && (
 				<>
-					<span>
-						{pendingCount} uncommitted change{pendingCount === 1 ? '' : 's'} — saved to your workspace, not yet committed to the server.
+					<span style={styles.statusPendingText} title={pendingNotice}>
+						{pendingNotice}
 					</span>
 					<Button variant="ghost" small onClick={() => { void commitAllPending(); }}>Commit all</Button>
 					<Button variant="ghost" small onClick={() => setDiscardConfirm(true)}>Discard all</Button>
-					{pendingError && <span style={styles.statusError}>{pendingError}</span>}
+					{pendingError && <span style={styles.statusPendingError} title={pendingError}>{pendingError}</span>}
 				</>
 			)}
 		</div>
-	), [ready, pendingCount, pendingError, commitAllPending]);
+	), [ready, pendingCount, pendingNotice, pendingError, commitAllPending]);
 
 	// --- Initialise workspace + Documents on mount ----------------------------
 
@@ -479,7 +504,7 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		);
 	}
 	return (
-		<AppLayout sidebar={sidebar} sidebarMode="vscode" sidebarViews={sidebarViews} showStatus status={statusNode}>
+		<AppLayout sidebar={sidebar} sidebarMode="vscode" sidebarViews={sidebarViews} showStatus status={statusNode} statusCenter={MODE_SWITCH}>
 			<RocketAppReady docs={getDocs()!} />
 			{/* First visit: the guided tour of this app (nothing once it has been seen) */}
 			<BuilderTour />
