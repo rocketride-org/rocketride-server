@@ -1577,6 +1577,30 @@ TEST_CASE("store::Services::credentialTypes") {
         }
     }
 
+    SECTION("leftover retired 3.6 core files are ignored by name in loadServices and loadNodeFolders") {
+        const char *retired[] = {"core/services.all.json",
+                                 "core/services.common.remote.json"};
+        const char *payloads[] = {R"js({ "fields": { "x": {} } })js",
+                                  R"js({ truncated)js"};
+        int at = 0;
+        for (const auto *file : retired) {
+            for (const auto *payload : payloads) {
+                INFO(file);
+                INFO(payload);
+                const auto node = _ts("fxretired", at);
+                const auto root = writeFixture(
+                    _ts("retired-core-leftover-", at++).c_str(),
+                    {{file, payload},
+                     {"fx_ret/services.json",
+                      formNode(node.c_str(), "Fx Ret",
+                               R"js({ "type": "fxrettype", "properties": ["fxf.url"] })js")}});
+                loadFixture(root);
+                CHECK(IServices::getServiceDefinition((Text) node));
+                REQUIRE_NO_ERROR(IServices::loadNodeFolders(root, {}));
+            }
+        }
+    }
+
     SECTION("a property definition that is not an object is refused, naming it, never read") {
         // In a form, through a walk: the walk is refused, the engine does not stop
         const auto root = writeFixture(

@@ -889,6 +889,10 @@ Error IServices::declareDefaultUrlMappers() noexcept {
 static constexpr const char *SharedCredentialsDir = "core";
 static constexpr const char *SharedCredentialsFile =
     "services.credentials.json";
+static constexpr const char *RetiredCoreFiles[] = {
+    "services.all.json",
+    "services.common.remote.json",
+};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -2806,6 +2810,21 @@ Error IServices::scanServices(const Path &path, const Text &mask, Scan &scan) {
                 "is ignored: a credential type is the form its nodes declare");
             continue;
         }
+
+        // Retired 3.6 core definition files removed in 4.0: ignored by name
+        // before reading so an in-place upgrade does not abort on them
+        bool retiredCore = false;
+        for (const char *retiredName : RetiredCoreFiles) {
+            if (iText{_ts(definitionPath)} ==
+                iText{_ts(scan.root / SharedCredentialsDir / retiredName)}) {
+                LOG(Always, "The retired core definition file", definitionPath,
+                    "is ignored: it was removed after 3.6 and is no longer "
+                    "used");
+                retiredCore = true;
+                break;
+            }
+        }
+        if (retiredCore) continue;
 
         LOG(Services, "Loading", definitionPath);
 
