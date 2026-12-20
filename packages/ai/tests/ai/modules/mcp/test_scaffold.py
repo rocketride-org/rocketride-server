@@ -96,12 +96,18 @@ async def test_the_provider_is_the_protocol(catalog_engine):
 
 
 @pytest.mark.asyncio
-async def test_the_files_are_written_from_the_folder_that_holds_nodes(catalog_engine):
-    """Every path starts with nodes/, so writing it inside nodes/ would nest it in nodes/nodes/."""
+async def test_the_steps_lead_to_an_engine_that_loads_the_node(catalog_engine):
+    """The engine lists a new node only from the folder --nodes names, never from its own nodes/ folder.
+
+    Every path starts with nodes/, so the folder to name is the nodes/ under the one they are written to.
+    """
     result = await _scaffold(catalog_engine, name='my_node')
 
     assert all(path.startswith('nodes/my_node/') for path in result['files'])
-    assert any("relative to the folder that holds the engine's nodes/" in step for step in result['next_steps'])
+    steps = result['next_steps']
+    assert "relative to a folder of your own, not the engine's" in steps[0]
+    assert 'Start the engine with --nodes=<that folder>/nodes' in steps[1]
+    assert 'publish it to the engine' in steps[2]
 
 
 @pytest.mark.asyncio

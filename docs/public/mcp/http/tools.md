@@ -176,9 +176,12 @@ nothing itself.
 - **Notable:** lanes and `class_type` are validated against the connected
   engine's live catalog, so the allowed sets never drift from what is actually
   in service.
-- **Scope:** a local node runs only on the engine whose `nodes/` directory holds it.
-  RocketRide Cloud loads none, and store review rejects pipelines that use
-  one, so an app headed for the store stays on catalog nodes.
+- **Scope:** write the files into a folder of your own, not into the engine's, and
+  start the engine with `--nodes=<that folder>/nodes`, or publish the node to the
+  engine: see [Add your own nodes](/operate/self-hosting#add-your-own-nodes). The
+  node then runs only on that engine. RocketRide Cloud loads none, and store
+  review rejects pipelines that use one, so an app headed for the store stays on
+  catalog nodes.
 
 ### save_template
 

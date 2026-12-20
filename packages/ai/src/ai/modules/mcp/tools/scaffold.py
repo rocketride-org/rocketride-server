@@ -208,7 +208,7 @@ async def _scaffold_node(client, tasks, args: Dict[str, Any]) -> dict:
 
     handler, arg = _LANE_HANDLERS[lane_in]
     title = name.replace('_', ' ').title()
-    # A node in the engine's own nodes/ folder stands beside the ones the platform ships, under their namespace
+    # A node the engine is started with (--nodes) stands beside the ones the platform ships, under their namespace
     provider = f'{PLATFORM_NAMESPACE}.{name}'
 
     files = {
@@ -234,11 +234,15 @@ async def _scaffold_node(client, tasks, args: Dict[str, Any]) -> dict:
         'provider': provider,
         'files': files,
         'next_steps': [
-            "Write these paths relative to the folder that holds the engine's nodes/ (nodes/src in a source tree).",
-            'A node written there runs only on that engine: RocketRide Cloud loads none, '
+            "Write these paths relative to a folder of your own, not the engine's: the engine does not look for "
+            'new nodes in its own nodes/ folder.',
+            'Start the engine with --nodes=<that folder>/nodes, or restart it if it already runs with that option: '
+            'node manifests are read once at startup.',
+            'Or publish it to the engine, the only way when its tasks run in containers or pods: '
+            'see "Add your own nodes" in the self-hosting guide.',
+            'The node runs only on that engine: RocketRide Cloud loads none, '
             'and store review rejects pipelines that use one, so an app for the store stays on catalog nodes.',
             f'Reference the node in a .pipe as "provider": "{provider}", since the provider is the protocol.',
-            'Restart the engine: node manifests are read once at startup.',
         ],
     }
 
@@ -249,7 +253,8 @@ def register(registry: ToolRegistry) -> None:
         'scaffold_node',
         'Emit a local node skeleton that loads on the first try, with the manifest keys and file '
         'layout the engine actually requires. Returns files to write; it writes nothing itself. '
-        'A local node runs only on the engine whose nodes/ directory holds it (RocketRide Cloud loads none), '
+        'The node runs only on an engine started with --nodes=<the nodes folder it is in>, or that it is published to '
+        '(RocketRide Cloud loads none), '
         'so never scaffold one for an app headed for the store: store apps use catalog nodes only.',
         {
             'type': 'object',
