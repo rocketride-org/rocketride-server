@@ -99,7 +99,7 @@ export const ModeSlider: React.FC = () => {
 		target?.focus();
 	};
 	return (
-		<div role="radiogroup" aria-label="Mode" style={styles.group} onKeyDown={onKeyDown}>
+		<div role="radiogroup" aria-label="Mode" data-rr-tour="mode-switch" style={styles.group} onKeyDown={onKeyDown}>
 			{OPTIONS.map(({ mode: value, label, title, Icon }, i) => {
 				const on = mode === value;
 				return (

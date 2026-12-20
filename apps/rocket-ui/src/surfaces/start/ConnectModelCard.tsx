@@ -328,7 +328,7 @@ export interface ConnectChipProps {
 }
 
 /**
- * The connect chip, in the model picker's slot while no model can answer.
+ * The connect chip, in the model picker's slot while no model can answer. It carries the tour's connect anchor.
  *
  * @param props - {@link ConnectChipProps}; the ref is the button, which takes the focus back when the tray closes.
  */
@@ -339,6 +339,7 @@ export const ConnectChip = forwardRef<HTMLButtonElement, ConnectChipProps>(({ te
 		<button
 			ref={ref}
 			type="button"
+			data-rr-tour="builder-connect"
 			aria-expanded={open}
 			aria-controls={open ? trayId : undefined}
 			aria-disabled={busy || undefined}

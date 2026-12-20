@@ -787,7 +787,8 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 					</p>
 				)}
 
-				<div style={boxStyle(focused)}>
+				{/* step: marked until the screen settles (connected, models read), so a first tour counts the connect chip right */}
+				<div data-rr-tour="builder-prompt" data-rr-tour-settling={disabled || readiness.kind === 'reading' || apps === null ? '' : undefined} style={boxStyle(focused)}>
 					<textarea
 						ref={boxRef}
 						aria-label="Describe what you want to build"
@@ -823,7 +824,7 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 					</div>
 				</div>
 
-				<div role="group" aria-label="Starting points" style={styles.starters}>
+				<div data-rr-tour="builder-ideas" role="group" aria-label="Starting points" style={styles.starters}>
 					{STARTERS.map(({ label, fill: text }) => (
 						<span key={label} style={styles.starter}>
 							<Button variant="ghost" small disabled={disabled} onClick={() => fill(text)}>
@@ -842,7 +843,7 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 				</div>
 
 				{apps && apps.length > 0 && (
-					<div>
+					<div data-rr-tour="builder-apps">
 						<div style={styles.label}>Your apps</div>
 						<div style={styles.apps}>
 							{apps.map((app) => (

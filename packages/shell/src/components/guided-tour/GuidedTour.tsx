@@ -36,9 +36,15 @@
 //   - A stop whose element is not on the page (a tile the user removed, a
 //     control a narrow layout hides) is passed over in the direction of
 //     travel, so one list of stops serves every state of the screen.
+//   - A stop whose element goes away while it is shown is passed over the
+//     same way, so the spotlight never frames an empty spot.
 //   - A stop that needs the screen prepared (a hover card opened, a menu
 //     unfolded) is announced through `onStop`; the host reacts and the tour
 //     follows the element wherever it then appears.
+//
+// The tour is modal. It takes focus when it opens and gives it back when it
+// closes, Tab stays inside its card, and no key reaches the page under it
+// (tourKeys.ts).
 //
 // Whether to show a tour at all is the app's decision: see `useFirstUse`
 // (components/workspace/firstUse), which remembers per app that its
@@ -47,6 +53,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Button } from '../button/Button';
+import { tourKeyAction } from './tourKeys';
 
 // =============================================================================
 // CONSTANTS
@@ -58,11 +65,13 @@ const SPOT_PAD = 8;
 const TIP_GAP = 20;
 /** Closest the card may come to a viewport edge. */
 const EDGE = 12;
-/** How long a stop waits for its element before the tour passes it over. */
+/** How long a stop waits for its element (or for it to come back) before the tour passes it over. */
 const MISSING_MS = 600;
 /** Above every host's sticky chrome and the shell's own overlays. */
 const Z = 10000;
 
+/** What the tour lays over the page around the spotlight. */
+const DIM = 'rgba(14,13,24,0.58)';
 /** Motion for the spotlight and the card as they travel between stops. */
 const GLIDE = '0.32s cubic-bezier(.2,.8,.2,1)';
 
@@ -158,6 +167,8 @@ interface ITipPlace {
 	arrow: 'top' | 'bottom' | 'left';
 	/** The arrow's offset along that edge. */
 	offset: number;
+	/** False on the card's first placement, which jumps there: gliding would fly it in from off-screen. */
+	glide: boolean;
 }
 
 // =============================================================================
@@ -168,14 +179,14 @@ const S = {
 	/** Swallows every click on the page while the tour is open. */
 	block: { position: 'fixed', inset: 0, zIndex: Z } as CSSProperties,
 	/** The same, dimmed: behind the welcome and finish cards, which have no spotlight. */
-	dim: { position: 'fixed', inset: 0, zIndex: Z, backgroundColor: 'rgba(14,13,24,0.58)', backdropFilter: 'blur(2px)', animation: 'rr-tour-fade 0.25s ease' } as CSSProperties,
+	dim: { position: 'fixed', inset: 0, zIndex: Z, backgroundColor: DIM, backdropFilter: 'blur(2px)', animation: 'rr-tour-fade 0.25s ease' } as CSSProperties,
 	/** The lit window: its huge shadow is what dims the rest of the page. */
 	spot: {
 		position: 'fixed',
 		zIndex: Z + 1,
 		borderRadius: 16,
 		pointerEvents: 'none',
-		boxShadow: '0 0 0 9999px rgba(14,13,24,0.58), 0 0 0 2px rgba(255,255,255,0.95), 0 0 26px 6px color-mix(in srgb, var(--rr-brand) 55%, transparent)',
+		boxShadow: `0 0 0 9999px ${DIM}, 0 0 0 2px rgba(255,255,255,0.95), 0 0 26px 6px color-mix(in srgb, var(--rr-brand) 55%, transparent)`,
 		transition: `left ${GLIDE}, top ${GLIDE}, width ${GLIDE}, height ${GLIDE}`,
 	} as CSSProperties,
 	/** The slow ring that breathes around the spotlight. */
@@ -298,7 +309,7 @@ function sameRect(a: IRect | null, b: IRect): boolean {
  * @param height - The card's measured height.
  * @returns The card's position and its arrow.
  */
-function placeTip(rect: IRect, width: number, height: number): ITipPlace {
+function placeTip(rect: IRect, width: number, height: number): Omit<ITipPlace, 'glide'> {
 	const below = rect.top + rect.height + SPOT_PAD + TIP_GAP;
 	const above = rect.top - SPOT_PAD - TIP_GAP - height;
 	const fitsBelow = below + height < window.innerHeight - EDGE;
@@ -330,6 +341,7 @@ export function GuidedTour({ stops, welcome, finish, onStop, onClose, skippable 
 	const [rect, setRect] = useState<IRect | null>(null);
 	const [place, setPlace] = useState<ITipPlace | null>(null);
 	const tipRef = useRef<HTMLDivElement>(null);
+	const cardRef = useRef<HTMLDivElement>(null);
 	// The way the user is travelling: a stop with no element is passed over that way.
 	const dirRef = useRef<1 | -1>(1);
 	// Latest callbacks, so the effects below do not restart when a host passes new closures.
@@ -367,23 +379,29 @@ export function GuidedTour({ stops, welcome, finish, onStop, onClose, skippable 
 	useEffect(() => {
 		if (typeof phase !== 'number') {
 			setRect(null);
+			// The card goes with it: back on a stop it is measured and placed afresh.
+			setPlace(null);
 			return;
 		}
 		const stop = stops[phase];
 		if (!stop) return;
 		const started = performance.now();
 		let seen = false;
+		// When the element was last found: one that goes away is waited for as long as one that has not come yet.
+		let found = started;
 		let frame = 0;
 		const tick = (): void => {
 			const next = rectOf(stop.selector);
+			const now = performance.now();
 			if (next) {
 				if (!seen) {
 					seen = true;
 					document.querySelector(stop.selector)?.scrollIntoView({ block: 'nearest' });
 				}
+				found = now;
 				setRect((prev) => (sameRect(prev, next) ? prev : next));
-			} else if (!seen && performance.now() - started > MISSING_MS) {
-				// Not on this screen: pass it over the way the user is travelling.
+			} else if (now - found > MISSING_MS) {
+				// Not on this screen, or gone from it: pass it over the way the user is travelling.
 				go(phase + dirRef.current, dirRef.current);
 				return;
 			}
@@ -397,19 +415,60 @@ export function GuidedTour({ stops, welcome, finish, onStop, onClose, skippable 
 	useLayoutEffect(() => {
 		const tip = tipRef.current;
 		if (!rect || !tip) return;
-		setPlace(placeTip(rect, tip.offsetWidth, tip.offsetHeight));
+		const at = placeTip(rect, tip.offsetWidth, tip.offsetHeight);
+		setPlace((prev) => ({ ...at, glide: prev !== null }));
 	}, [rect, phase]);
 
-	// Escape skips; the arrow keys travel.
+	// True once the card is on screen: the welcome or finish card at once, a stop's card once its element is found.
+	const shown = typeof phase !== 'number' || !!rect;
+
+	// Focus moves into the tour when it opens and back where it was when it closes.
+	useEffect(() => {
+		const before = typeof document === 'undefined' ? null : document.activeElement;
+		return () => {
+			const now = document.activeElement;
+			// Only when focus is still the tour's (now gone) or nowhere: a host that moved it on keeps its choice.
+			if ((!now || now === document.body) && before instanceof HTMLElement && before.isConnected) before.focus();
+		};
+	}, []);
+
+	// Each card, as it comes up, puts focus on its main button: the welcome or finish action, a stop's Next.
+	useEffect(() => {
+		if (!shown) return;
+		const box = typeof phase === 'number' ? tipRef.current : cardRef.current;
+		const buttons = box?.querySelectorAll<HTMLButtonElement>('button:not([disabled])');
+		if (!buttons || !buttons.length) return;
+		// preventScroll: the card may still be parked off-screen while it is measured
+		(typeof phase === 'number' ? buttons[buttons.length - 1] : buttons[0]).focus({ preventScroll: true });
+	}, [phase, shown]);
+
+	// Keys belong to the tour while it is open: Escape skips (when it may), the arrow keys
+	// travel, Tab stays in the card. Caught before anything on the page sees
+	// them (capture phase on window), so a control under the dim never acts on
+	// one, and a shell overlay's own Escape does not close along with the tour.
 	useEffect(() => {
 		const onKey = (e: KeyboardEvent): void => {
-			if (e.key === 'Escape') onCloseRef.current(false);
-			else if (typeof phase === 'number' && e.key === 'ArrowRight') go(phase + 1, 1);
-			else if (typeof phase === 'number' && e.key === 'ArrowLeft') go(phase - 1, -1);
+			const box = typeof phase === 'number' ? tipRef.current : cardRef.current;
+			const inside = !!box && e.target instanceof Node && box.contains(e.target);
+			const action = tourKeyAction(e, typeof phase === 'number', inside, skippable);
+			if (action === 'pass') return;
+			e.stopPropagation();
+			if (action === 'block') return;
+			e.preventDefault();
+			if (action === 'close') onCloseRef.current(false);
+			else if (action === 'next' && typeof phase === 'number') go(phase + 1, 1);
+			else if (action === 'back' && typeof phase === 'number') go(phase - 1, -1);
+			else if (action === 'tab' && box) {
+				const buttons = box.querySelectorAll<HTMLButtonElement>('button:not([disabled])');
+				if (!buttons.length) return;
+				const at = Array.prototype.indexOf.call(buttons, document.activeElement) as number;
+				const to = at < 0 ? (e.shiftKey ? buttons.length - 1 : 0) : (at + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length;
+				buttons[to].focus({ preventScroll: true });
+			}
 		};
-		window.addEventListener('keydown', onKey);
-		return () => window.removeEventListener('keydown', onKey);
-	}, [phase, go]);
+		window.addEventListener('keydown', onKey, true);
+		return () => window.removeEventListener('keydown', onKey, true);
+	}, [phase, go, skippable]);
 
 	if (typeof document === 'undefined') return null;
 
@@ -423,7 +482,7 @@ export function GuidedTour({ stops, welcome, finish, onStop, onClose, skippable 
 				<style>{KEYFRAMES}</style>
 				<div className="rr-tour-dim" style={S.dim} />
 				{/* Raw dialog element: the shell's Modal has a title bar and a footer row, and this card is neither (a hero icon, chips, one action). */}
-				<div className="rr-tour-card" style={S.card} role="dialog" aria-modal="true" aria-label={card.title}>
+				<div ref={cardRef} className="rr-tour-card" style={S.card} role="dialog" aria-modal="true" aria-label={card.title}>
 					{card.icon && <div style={S.hero}>{card.icon}</div>}
 					<h2 style={S.cardTitle}>{card.title}</h2>
 					<p style={S.cardText}>{card.text}</p>
@@ -454,7 +513,7 @@ export function GuidedTour({ stops, welcome, finish, onStop, onClose, skippable 
 	const stop = stops[phase];
 	if (!stop) return null;
 	const last = phase === stops.length - 1;
-	// Until the element is found there is nothing to point at: only the click blocker shows.
+	// Until the element is found there is nothing to point at: only the dimmed click blocker shows.
 	const arrowStyle: CSSProperties | null = place
 		? place.arrow === 'top'
 			? { top: -7, left: place.offset }
@@ -465,7 +524,8 @@ export function GuidedTour({ stops, welcome, finish, onStop, onClose, skippable 
 	return createPortal(
 		<>
 			<style>{KEYFRAMES}</style>
-			<div style={S.block} />
+			{/* Dimmed until the spotlight takes over, so the page does not flash undimmed between the welcome card and the first stop. */}
+			<div style={rect ? S.block : { ...S.block, backgroundColor: DIM }} />
 			{rect && (
 				<div className="rr-tour-spot" style={{ ...S.spot, left: rect.left - SPOT_PAD, top: rect.top - SPOT_PAD, width: rect.width + SPOT_PAD * 2, height: rect.height + SPOT_PAD * 2 }}>
 					<div className="rr-tour-ring" style={S.ring} />
@@ -479,8 +539,8 @@ export function GuidedTour({ stops, welcome, finish, onStop, onClose, skippable 
 					role="dialog"
 					aria-modal="true"
 					aria-label={stop.title}
-					// Measured off-screen first, then placed: the card never shows at a stale position.
-					style={{ ...S.tip, ...(place ? { left: place.left, top: place.top } : { left: -9999, top: -9999 }) }}
+					// Measured off-screen first, then placed: the card never shows at a stale position, and it glides only from one place to the next.
+					style={{ ...S.tip, ...(place ? { left: place.left, top: place.top } : { left: -9999, top: -9999 }), ...(place?.glide ? null : { transition: 'none' }) }}
 				>
 					{arrowStyle && <span style={{ ...S.arrow, ...arrowStyle }} />}
 					<div key={stop.id} className="rr-tour-body" style={S.body}>
