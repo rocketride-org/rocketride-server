@@ -2900,3 +2900,31 @@ class TestFailures:
         from ai.modules.task.commands.cmd_deploy import _READ_SUBCOMMANDS
 
         assert 'failures' in _READ_SUBCOMMANDS
+
+
+class TestBoolVersionRejected:
+    """Boolean values must not pass isinstance(version, int) checks as version 1 or 0."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('bad_version', [True, False])
+    async def test_deploy_rejects_bool_version(self, account_stub, bad_version):
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError, match='version is required and must be an integer'):
+            await conn._deploy_deploy({}, {'projectId': 'proj-1', 'teamId': 'team-1', 'version': bad_version})
+        account_stub.deployments_deploy.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('bad_version', [True, False])
+    async def test_artifact_rejects_bool_version(self, account_stub, bad_version):
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError, match='version is required and must be an integer'):
+            await conn._deploy_artifact({}, {'projectId': 'proj-1', 'version': bad_version})
+        account_stub.deployments_artifact.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('bad_version', [True, False])
+    async def test_failures_rejects_bool_version(self, account_stub, bad_version):
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError, match='version must be an integer'):
+            await conn._deploy_failures({}, {'projectId': 'proj-1', 'version': bad_version})
+        account_stub.deployments_history.assert_not_awaited()

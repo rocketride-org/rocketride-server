@@ -325,7 +325,7 @@ class DeployPipeCommands(_DeployBase):
         """Point an audience (a team, '@me' or '@public') at a published version — promotion and rollback alike."""
         project_id = self._registry_id(args.get('projectId'))
         version = args.get('version')
-        if not isinstance(version, int):
+        if not isinstance(version, int) or isinstance(version, bool):
             raise ValueError('version is required and must be an integer')
 
         # The org and the actor of one session, read before the first await:

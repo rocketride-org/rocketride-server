@@ -2049,7 +2049,7 @@ async def _caller_entitled_to_version(
 # =============================================================================
 
 
-def publish_block_of(name: str, version: int, state: str, public: bool, review_ladder: bool) -> str:
+def publish_block_of(name: str, version: Optional[int], state: str, public: bool, review_ladder: bool) -> str:
     """
     Why a version may not be pointed at an audience, or '' when it may.
 
@@ -2065,7 +2065,8 @@ def publish_block_of(name: str, version: int, state: str, public: bool, review_l
 
     Args:
         name: The registry name, for the refusal sentence.
-        version: The registry version being pointed at.
+        version: The registry version being pointed at, or ``None`` for an
+            unversioned pre-write check.
         state: The version's review state.
         public: The audience is the store.
         review_ladder: The server reviews store versions.
@@ -2073,15 +2074,16 @@ def publish_block_of(name: str, version: int, state: str, public: bool, review_l
     Returns:
         The refusal sentence, or '' when the pointer may move.
     """
+    subject = f'Version {version} of {name}' if version is not None else name
     if public and review_ladder:
         if state != 'ready':
             return (
-                f'Version {version} of {name} is not approved for the store yet '
+                f'{subject} is not approved for the store yet '
                 f'(state {state!r}) — submit it for review and get it to "ready" first'
             )
         return ''
     if state == 'failed':
-        return f'Version {version} of {name} failed processing — not publishable'
+        return f'{subject} failed processing — not publishable'
     return ''
 
 

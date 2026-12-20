@@ -509,29 +509,32 @@ class _DeployBase(DAPConn):
         return out
 
     @staticmethod
-    def _require_public_add_allowed(project_id: str, artifact: Dict[str, Any]) -> None:
-        """Refuse a one-step ``add(..., deployTo='@public')`` before storing a version when the store gate cannot pass.
-
-        Checks every store-gate condition already known before ``deployments_publish``
-        runs (artifact kind, declared roots, and a review-ladder server where every
-        newly added version is born 'private'), so a refused one-step publish never
-        leaves an orphaned registry version, withdrawn reviews, or audit rows behind.
-        """
-        if str(artifact.get('kind') or 'pipe') not in ('pipe', 'node'):
+    def _require_public_artifact_rules(subject: str, *, kind: Any = None, artifact: Any = None) -> None:
+        """Store-gate rules that need no stored version: artifact kind and declared roots."""
+        if kind is not None and str(kind or 'pipe') not in ('pipe', 'node'):
             raise ValueError(
-                f'{project_id} is an app: point the store at an app with the app door '
+                f'{subject} is an app: point the store at an app with the app door '
                 '(rrext_deploy_app publish), which keeps its manifest'
             )
         if isinstance(artifact, dict) and artifact.get('roots'):
             raise ValueError(
-                f'{project_id} declares roots ({", ".join(map(str, artifact["roots"]))}): '
+                f'{subject} declares roots ({", ".join(map(str, artifact["roots"]))}): '
                 'a pipeline that reaches team or org files cannot be published to @public'
             )
-        if bool(account.review_ladder):
-            raise ValueError(
-                f'A newly added version of {project_id} is not approved for the store yet '
-                '(state \'private\') — add it without deployTo, submit it for review and get it to "ready" first'
-            )
+
+    @classmethod
+    def _require_public_add_allowed(cls, project_id: str, artifact: Dict[str, Any]) -> None:
+        """Refuse a one-step ``add(..., deployTo='@public')`` before storing a version when the store gate cannot pass.
+
+        Checks every store-gate condition already known before ``deployments_publish``
+        runs (artifact kind, declared roots, and the review-ladder gate on the born
+        state ``'private'``), so a refused one-step publish never leaves an orphaned
+        registry version, withdrawn reviews, or audit rows behind.
+        """
+        cls._require_public_artifact_rules(project_id, kind=artifact.get('kind') or 'pipe', artifact=artifact)
+        refusal = publish_block_of(project_id, None, DEFAULT_REVIEW_STATE, True, bool(account.review_ladder))
+        if refusal:
+            raise ValueError(refusal)
 
     async def _require_store_publishable(self, org_id: str, project_id: str, version: int) -> None:
         """Refuse pointing the store at ``version`` unless the store gate passes.
@@ -556,17 +559,13 @@ class _DeployBase(DAPConn):
         entry = next((e for e in entries if int(e.get('version', 0)) == version), None)
         if entry is None:
             raise ValueError(f'version {version} is not published for {project_id}')
-        if str(entry.get('kind') or 'pipe') not in ('pipe', 'node'):
-            raise ValueError(
-                f'Version {version} of {project_id} is an app: point the store at an app with the app door '
-                '(rrext_deploy_app publish), which keeps its manifest'
-            )
+        subject = f'Version {version} of {project_id}'
+        self._require_public_artifact_rules(subject, kind=entry.get('kind') or 'pipe')
         state = str(entry.get('state') or DEFAULT_REVIEW_STATE)
         refusal = publish_block_of(project_id, version, state, True, bool(account.review_ladder))
         if not refusal and state != 'ready':
             refusal = (
-                f'Version {version} of {project_id} is not ready for the store (state {state!r}): '
-                'its deploy did not finish, so deploy it again'
+                f'{subject} is not ready for the store (state {state!r}): its deploy did not finish, so deploy it again'
             )
         if refusal:
             raise ValueError(refusal)
@@ -579,7 +578,7 @@ class _DeployBase(DAPConn):
         build_status = str(build.get('status') or '')
         if build_status and build_status != 'ok':
             raise ValueError(
-                f'Version {version} of {project_id} is not complete (build {build_status!r}): '
+                f'{subject} is not complete (build {build_status!r}): '
                 'its files were not all stored, so the store cannot serve it'
             )
 
@@ -587,11 +586,7 @@ class _DeployBase(DAPConn):
         # publisher's org: the store serves callers of every org, so it is
         # refused there (plan 2.5)
         artifact = await account.deployments_artifact(org_id, project_id, version)
-        if isinstance(artifact, dict) and artifact.get('roots'):
-            raise ValueError(
-                f'Version {version} of {project_id} declares roots ({", ".join(map(str, artifact["roots"]))}): '
-                'a pipeline that reaches team or org files cannot be published to @public'
-            )
+        self._require_public_artifact_rules(subject, artifact=artifact)
 
     def _billing_team_of(self, team_id: str) -> str:
         """The ABSOLUTE billing team stamped onto a publish at pointer time (plan 8.3).
@@ -1215,7 +1210,7 @@ class DeployCommands(_DeployBase):
         """
         project_id = self._registry_id(args.get('projectId'))
         version = args.get('version')
-        if not isinstance(version, int):
+        if not isinstance(version, int) or isinstance(version, bool):
             raise ValueError('version is required and must be an integer')
 
         # The artifact BODY is the full pipeline JSON: prompts and node configuration that can carry
@@ -1356,7 +1351,7 @@ class DeployCommands(_DeployBase):
         """
         project_id = self._registry_id(args.get('projectId'))
         version = args.get('version')
-        if version is not None and not isinstance(version, int):
+        if version is not None and (not isinstance(version, int) or isinstance(version, bool)):
             raise ValueError('version must be an integer')
         org_id = self._org_id()
         standing, _actor = self._session_snapshot()
