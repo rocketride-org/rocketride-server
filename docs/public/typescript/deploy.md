@@ -14,16 +14,20 @@ Persist pipelines server-side and run them on a schedule. Accessed via
 `deploy.add` snapshots a pipeline as an **immutable, sha256-locked artifact
 version** in the org registry; `deploy.deploy` points a **team** (the environment:
 Staging, Production, …) at a version. Promotion and rollback are the same pointer
-move. Deploy targets are always explicit; there is no default-team fallback. Every
+move. Deploy targets are always explicit; there is no default-team fallback. A deploy
+reads the version's stored artifact first, and is refused when it is missing, changed
+or cannot be read, or when another request moved or removed the deployment meanwhile. Every
 registry add and pointer change lands in an immutable audit history (`deploy.history`,
 rows carry `seq` as the stable append-order identity).
 
-`deploy.add` refuses a pipe that can never start, naming why: no format marker
+`deploy.add` refuses a pipe that cannot work, naming why: no format marker
 (`"schema": 2`), a `$ENV[...]` macro, `NaN` or an infinity, a component its node
 refuses, a shape the engine refuses at every start (two components with one id, an
-input, a control or a `source` naming no component), no source any address can
-start, lanes nested deeper than the engine's 64 calls, more than 2,000 components or
-10,000 lane inputs, or an invalid `parameters` map. A wiring fault only `validate`
+input, a control or a `source` naming no component), a `source` that is not text or
+whose node is not a source, a `roots` that is not a list of team or org paths, no
+source any address can start, lanes nested deeper than the engine's 64 calls (a
+response node makes one call itself, so at most 63 lanes lead to it), more than 2,000
+components or 10,000 lane inputs, or an invalid `parameters` map. A wiring fault only `validate`
 reports (a lane a node does not take, say) does not refuse it.
 
 ```typescript
