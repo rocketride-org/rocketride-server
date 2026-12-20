@@ -549,6 +549,7 @@ public final class TikaApi {
 			System.setProperty("java.awt.headless","true");
 		}
 		
+		Exception parseFailure = null;
 		try {
 			// Inputs larger than the native rewind buffer must be spooled to a temp
 			// file first, so type detection and parsing can seek back over the whole
@@ -676,9 +677,19 @@ public final class TikaApi {
 			} else {
 				e.printStackTrace();
 			}
+			parseFailure = e;
+			throw e;
 		} finally {
-			// Close the input stream
-			stream.close();
+			// Close the input stream without masking a parse exception
+			try {
+				stream.close();
+			} catch (Exception closeEx) {
+				if (parseFailure != null) {
+					parseFailure.addSuppressed(closeEx);
+				} else {
+					throw closeEx;
+				}
+			}
 		}
 
 		return true;
