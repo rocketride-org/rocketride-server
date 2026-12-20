@@ -1033,15 +1033,17 @@ class DataConn(DAPConn):
             IServiceEndpoint: The bound source target.
 
         Raises:
-            RuntimeError: The connection closed or the task was cancelled while
-                waiting, or no source bound a target within the wait.
+            RequestNotTaken: The engine is ending: the request took no pipe.
+            RuntimeError: The connection closed while waiting, or no source
+                bound a target within the wait.
         """
         deadline = time.monotonic() + CONST_DATA_OPEN_TARGET_WAIT
         while True:
             target = self._target
             if target is not None:
                 return target
-            if self._shutdown_event.is_set() or isCancelled():
+            _refuse_when_ending()
+            if self._shutdown_event.is_set():
                 raise RuntimeError(
                     'The task stopped before its source node was ready, so the data operation was dropped.'
                 )
@@ -1072,6 +1074,7 @@ class DataConn(DAPConn):
             asyncio.Semaphore: The semaphore limiting concurrent pipes.
 
         Raises:
+            RequestNotTaken: The engine is ending; see :pyfunc:`_wait_for_target`.
             RuntimeError: No source bound a target; see :pyfunc:`_wait_for_target`.
         """
         if self._pipe_sem is not None:

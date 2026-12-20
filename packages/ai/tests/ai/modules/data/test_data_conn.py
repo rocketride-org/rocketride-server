@@ -1109,6 +1109,24 @@ def test_an_ending_engine_refuses_a_new_request_before_it_takes_a_pipe(monkeypat
     conn._server._target.getPipe.assert_not_called()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subcommand', ['open', 'process', 'tool'])
+async def test_a_request_that_waits_for_the_source_when_the_engine_ends_is_not_taken(monkeypatch, subcommand):
+    """E3. It has no pipe yet, so nothing of it ran: never the "may have run" of a request the end cut."""
+    conn = DataConn(server=MagicMock(_target=None), transport=MagicMock())
+    given = {'object': {'name': 'a.txt'}, 'mimeType': 'text/plain', 'data': b'x', 'tool': 'search'}
+    try:
+        waits = asyncio.ensure_future(conn.on_rrext_process({'arguments': {'subcommand': subcommand, **given}}))
+        await asyncio.sleep(0)
+        assert not waits.done()
+        _ending(monkeypatch)
+        with pytest.raises(RequestNotTaken) as told:
+            await waits
+        assert told.value.code == 'ENGINE_ENDING'
+    finally:
+        await conn.disconnect()
+
+
 # ---------------------------------------------------------------------------
 # _open / _tool / _cleanup_pipe — the caller rides the PIPE and the hold is booked
 # ---------------------------------------------------------------------------

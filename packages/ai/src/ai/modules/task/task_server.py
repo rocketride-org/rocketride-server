@@ -1201,8 +1201,11 @@ class TaskServer(DAPBase):
         # connection it was handed still reaches it (_stop_engine_now, connection_changed)
         self._engines_stopping: Set[TaskEngine] = set()
         self._engine_unavailable: Dict[str, Tuple[str, str]] = {}  # Control key -> (engineKey, reason)
-        # Open pipes an unpublish or a deletion cut: (control key, slot, opener) -> (when, what the opener is told)
-        self._cut_pipes: OrderedDict[Tuple[str, Any, Tuple[str, str, str]], Tuple[float, TaskError]] = OrderedDict()
+        # Open pipes an unpublish or a deletion cut: (control key, slot, opener, traceId) -> (when, what it is told).
+        # A slot is numbered per engine, so a run a restart moved may have two pipes on one slot
+        self._cut_pipes: OrderedDict[Tuple[str, Any, Tuple[str, str, str], str], Tuple[float, TaskError]] = (
+            OrderedDict()
+        )
         # Which control each live request tree belongs to, by wire traceId (plan 7.5)
         self.trace_owners = TraceOwners()
         # Deployments whose holds were released (disabled/removed), by the monotonic
@@ -5394,7 +5397,7 @@ class TaskServer(DAPBase):
         for slot, records in control.open_pipes.items():
             for record in records:
                 told = record.engine.ended_under() or self.withdrawn(control, reason)
-                self._cut_pipes.setdefault((control.key, slot, record.opener), (now, told))
+                self._cut_pipes.setdefault((control.key, slot, record.opener, record.trace_id), (now, told))
                 if len(self._cut_pipes) > CONST_CUT_PIPES_KEPT:
                     self._cut_pipes.popitem(last=False)
 
@@ -5451,11 +5454,24 @@ class TaskServer(DAPBase):
             return error
         return self.withdrawn(control, control.cut_by, ran=ran)
 
-    def refuse_cut_pipe(self, token: Any, slot: Any, opener: Tuple[str, str, str]) -> None:
-        """Tell the opener of a pipe that was cut why, on every later frame of it; anyone else learns nothing here."""
-        kept = self._cut_pipes.get((token, slot, opener)) if isinstance(slot, (int, str)) else None
-        if kept is not None and time.monotonic() - kept[0] < CONST_CUT_PIPE_SECONDS:
-            raise _own_copy(kept[1])
+    def refuse_cut_pipe(self, token: Any, slot: Any, opener: Tuple[str, str, str], trace_id: Any) -> None:
+        """
+        Tell the opener of a pipe that was cut why, on every later frame of it; anyone else learns nothing here.
+
+        The pipe is found as it was while its run lived (``DataCommands._attached_binding``): by its request tree, or,
+        when the frame names none or the pipe has none, by its slot, if that was the slot's only pipe.
+        """
+        since = time.monotonic() - CONST_CUT_PIPE_SECONDS
+        cut = {
+            key[3]: told
+            for key, (when, told) in self._cut_pipes.items()
+            if key[:3] == (token, slot, opener) and when > since
+        }
+        told = cut.get(str(trace_id))
+        if told is None and len(cut) == 1 and (trace_id is None or '' in cut):
+            (told,) = cut.values()
+        if told is not None:
+            raise _own_copy(told)
 
     def _refuse_if_revoked(self, control: TaskControl, state_epoch: float, when: str = 'while it started') -> None:
         """

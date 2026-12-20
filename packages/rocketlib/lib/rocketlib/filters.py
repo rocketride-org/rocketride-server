@@ -415,6 +415,8 @@ _FAILED_STARTS_LOCK = threading.Lock()
 
 #: Where an error was raised, as the engine ends its text with: after the last `` at (``
 _RAISED_AT = re.compile(r'[^\n]*:\d+\)')
+#: Every place in a text that is not between two letters of one word
+_NOT_INSIDE_A_WORD = re.compile(r'(?<!\w)|(?!\w)')
 
 
 def _note_failed_start(node_global: 'IGlobalBase', failure: BaseException) -> None:
@@ -461,13 +463,8 @@ def _is_said(text: str, answer: str) -> bool:
         words = words.partition(': ')[2] or words
     if not words:
         return not said or said.endswith(': ')
-    at = said.find(words)
-    while at >= 0:
-        end = at + len(words)
-        if not re.search(r'\w', said[max(at - 1, 0) : at] + said[end : end + 1]):
-            return True
-        at = said.find(words, at + 1)
-    return False
+    # One search for the words between two marks, not a look at each place they begin: the engine's event loop waits
+    return words in said and _NOT_INSIDE_A_WORD.sub('\0', words) in _NOT_INSIDE_A_WORD.sub('\0', said)
 
 
 def take_failed_start(request: Any, answer: Any) -> Optional[Dict[str, str]]:

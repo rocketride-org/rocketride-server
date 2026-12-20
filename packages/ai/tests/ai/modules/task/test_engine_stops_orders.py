@@ -34,6 +34,7 @@ import asyncio
 import itertools
 import os
 import random
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -66,25 +67,6 @@ SECONDS = [0.04, 0.06, 0.1, 0.2, 0.36, 1.0, 2.96, 3.0, 3.01, 3.04, 3.06, 3.2, 19
 NODE_ERROR = 'the node threw'
 
 INNER_WORDS = ('belongs to a call', 'endpoint is ending', 'Task is not running', 'Connection closed', '.py')
-
-
-class _Loop(asyncio.SelectorEventLoop):
-    """An event loop on a made-up clock: when only timers are left, the clock is moved to the next one."""
-
-    def __init__(self, now: float) -> None:
-        super().__init__()
-        self._now = now
-
-    def time(self) -> float:
-        """No two reads are of the same instant, as the server's own clock is taken to be."""
-        self._now += 1e-6
-        return self._now
-
-    def _run_once(self) -> None:
-        waiting = [timer.when() for timer in self._scheduled if not timer.cancelled()]
-        if not self._ready and waiting:
-            self._now = max(self._now, min(waiting))
-        super()._run_once()
 
 
 class _Round:
@@ -345,7 +327,7 @@ def play(request, monkeypatch):
     """Play one round on a loop of its own."""
     world = request.getfixturevalue('engine_world')
     loops = []
-    clock = SimpleNamespace(**{name: getattr(stops.time, name) for name in dir(stops.time) if name[0] != '_'})
+    clock = SimpleNamespace(**{name: getattr(time, name) for name in dir(time) if name[0] != '_'})
     clock.monotonic = clock.time = lambda: loops[-1].time()
     for module in (task_control, task_engine, task_server):
         monkeypatch.setattr(module, 'time', clock)
@@ -404,7 +386,7 @@ def play(request, monkeypatch):
     monkeypatch.setattr(TaskEngine, '_forward_task_event', AsyncMock())
 
     def played(door, how, events):
-        loops.append(_Loop(loops[-1].time() + 1 if loops else 1000.0))
+        loops.append(stops.Loop(loops[-1].time() + 1 if loops else 1000.0))
         loop = loops[-1]
         world.ts._restarts_stopped = False
         world.made.clear()

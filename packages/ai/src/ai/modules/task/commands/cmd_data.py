@@ -362,7 +362,7 @@ class DataCommands(DAPConn):
                     control = self.get_control(request, 'task.data')
                 except TaskError:
                     # The run is gone: its opener is told when an unpublish or a deletion cut the pipe
-                    self._server.refuse_cut_pipe(arguments.get('token'), pipe_id, caller)
+                    self._server.refuse_cut_pipe(arguments.get('token'), pipe_id, caller, arguments.get('traceId'))
                     raise
                 frame = self._attached_binding(control, pipe_id, arguments.get('traceId'), caller)
 

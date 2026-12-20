@@ -12,6 +12,7 @@ from ai.modules.task.task_control import TaskControl
 from ai.modules.task.task_engine import AdmittedBinding, TaskEngine
 
 from .test_engine_stops import DOORS, _started, _until, catalog, deployments, engines, rungs, serving, ticking  # noqa: F401
+from .test_engine_stops import on_the_made_up_clock
 from .test_engine_stops import world as world  # noqa: F401
 from .test_resolve_target import TEAM, _call, _caller
 from .test_task_engine_sharing import ADDRESS
@@ -20,7 +21,7 @@ SECRET = 'hunter2-hunter2'
 SAID = f'could not connect to db.example as reporting:{SECRET}'
 
 
-@pytest.mark.asyncio
+@on_the_made_up_clock
 @pytest.mark.parametrize(
     'door, answered',
     [(door, answered) for door in DOORS for answered in (False, True) if (door, answered) != ('open', True)],
@@ -85,11 +86,12 @@ class _Store:
 STAYS = 'stays'
 
 
-def _chosen(scope, node='db_1'):
-    return {node: SimpleNamespace(account=SimpleNamespace(scope=scope))} if scope else {}
+def _chosen(scope, node='db_1', row=1):
+    account = SimpleNamespace(scope=scope, row_id=f'{scope}-{row}')
+    return {node: SimpleNamespace(account=account)} if scope else {}
 
 
-@pytest.mark.asyncio
+@on_the_made_up_clock
 @pytest.mark.parametrize(
     'caller, scope, moves_to, has_text',
     [
@@ -103,6 +105,8 @@ def _chosen(scope, node='db_1'):
         ('user-b', 'user', None, False),
         ('user-a', 'user', None, False),
         ('user-a', None, 'user', False),
+        # To another connection of the same team: the failed start may have been of either
+        ('user-a', 'team', 'another team connection', False),
     ],
 )
 async def test_the_row_is_of_the_request_that_failed(world, monkeypatch, caller, scope, moves_to, has_text):  # noqa: F811
@@ -126,7 +130,9 @@ async def test_the_row_is_of_the_request_that_failed(world, monkeypatch, caller,
     call = asyncio.ensure_future(_call(world.rungs, 'process', control.key, _caller(caller)))
     await _until(lambda: world.ran, 'the request runs')
     if moves_to != STAYS:
-        control.version, control.credentials = 2, _chosen(moves_to, 'db_renamed')
+        another = moves_to == 'another team connection'
+        chosen = _chosen('team', 'db_renamed', row=2) if another else _chosen(moves_to, 'db_renamed')
+        control.version, control.credentials = 2, chosen
         control.index_cache = IndexMap(['src', 'db_renamed'], 2, engine_indexes=True)
     world.process[engine].gate.set()
     with pytest.raises(RuntimeError, match='could not connect') as told:

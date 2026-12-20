@@ -336,7 +336,7 @@ async def test_dataconn_wait_for_target_fails_fast_when_task_is_cancelled(monkey
 
         canceller = asyncio.create_task(_cancel_soon())
         started = time.monotonic()
-        with pytest.raises(RuntimeError, match='task stopped'):
+        with pytest.raises(data_conn_mod.RequestNotTaken):
             await conn._wait_for_target()
         assert time.monotonic() - started < 5
         await canceller

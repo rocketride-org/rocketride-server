@@ -300,21 +300,21 @@ def connection_of(
     Returns:
         ``(scope, own)``: ``user``, ``team`` or ``org``, or ``''`` for a node that has none; and whether it is
         known to be of the control's own caller. Another caller's connection is theirs to choose, so its scope is read
-        as ``user``; so is one that changed since the request was admitted, as the node may have had either.
+        as ``user``; so is one that changed since the request was admitted, for another of the same scope too, as the
+        node may have had either.
     """
     own = _speaks_for_control(control, binding.caller)
     then, now = (
-        str(chosen[node].account.scope) if chosen and node in chosen else ''
+        (str(chosen[node].account.scope), chosen[node].account.row_id) if chosen and node in chosen else ('', '')
         for chosen, node in (
             (binding.credentials, _author_node(task, control, node_id, binding.index_map)),
             (control.credentials, _author_node(task, control, node_id)),
         )
     )
-    if not then and not now:
-        return '', own
     if then != now:
         return 'user', False
-    return (then if own else 'user'), own
+    scope, _ = then
+    return (scope if own or not scope else 'user'), own
 
 
 def _literal(host: str) -> Optional[_Address]:

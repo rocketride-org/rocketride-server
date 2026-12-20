@@ -65,6 +65,7 @@ def test_a_start_that_failed_a_request_is_told_once(failure, words):
         (RuntimeError('refused at (db.example)'), 'Exception: refused at (db.example) at (/n/x.py:4)', True),
         (RuntimeError('refused at (db.example)'), 'Exception: refused at (db.other) at (/n/x.py:4)', False),
         (RuntimeError('host'), 'Exception: hosts, ghost, no such host at (/n/x.py:4)', True),
+        (RuntimeError('host'), 'Exception: hosts, ghost, a_host at (/n/x.py:4)', False),
         # An agent that gives up over it, in words of its own
         (RuntimeError('no such host'), 'Exception: the tool failed: no such host, giving up at (/n/a.py:9)', True),
         # An error of the engine's own inside the start
@@ -78,12 +79,22 @@ def test_the_answer_is_compared_in_the_words_the_engine_gives_it(failure, answer
     assert bool(take_failed_start('cid-1', answer)) is told
 
 
-def test_a_long_error_is_compared_at_once():
-    """It runs on the engine's event loop. A text of nothing but places took half a second."""
-    text = ' at (' * 200_000
+@pytest.mark.full
+@pytest.mark.parametrize(
+    'text, said, told',
+    [
+        (' at (' * 200_000, ' at (' * 200_000, True),
+        # Found at every place, and a part of a longer word at each
+        ('a' * 400_000, 'a' * 800_000, False),
+        ('a-' + 'aa-' * 130_000, 'aa-' * 260_000, False),
+    ],
+    ids=['places', 'one letter', 'a pattern'],
+)
+def test_a_long_error_is_compared_at_once(text, said, told):
+    """It runs on the engine's event loop. The time grows with the text, not with its square."""
     _fail(RuntimeError(text))
     began = time.monotonic()
-    assert take_failed_start('cid-1', f'Exception: {text} at (/n/x.py:4)')
+    assert bool(take_failed_start('cid-1', f'Exception: {said} at (/n/x.py:4)')) is told
     assert time.monotonic() - began < 5
 
 

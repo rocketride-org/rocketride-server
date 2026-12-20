@@ -29,8 +29,9 @@ answers. ``world.ran`` lists every request a node ran, so a request that ran twi
 """
 
 import asyncio
+import functools
+import inspect
 import os
-import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -52,8 +53,6 @@ from .test_task_engine_sharing import ADDRESS, _caller, _pipeline
 catalog, engines, deployments, serving = sharing.catalog, sharing.engines, sharing.deployments, sharing.serving
 ticking, rungs = by_name.ticking, by_name.rungs
 
-pytestmark = pytest.mark.asyncio
-
 #: The engine's own methods, which the borrowed fixtures replace
 _SEND, _RUNNING, _ENDED = TaskEngine._send_data, TaskEngine.wait_for_running, TaskEngine.wait_terminated
 
@@ -68,12 +67,54 @@ CRASH = 0xC0000005 if os.name == 'nt' else -9
 ENDS = ['crash', 'unseen', 'idle']
 
 
+class Loop(asyncio.SelectorEventLoop):
+    """An event loop on a made-up clock: when only timers are left, the clock is moved to the next one."""
+
+    def __init__(self, now: float = 1000.0) -> None:
+        super().__init__()
+        self._now = now
+
+    def time(self) -> float:
+        """No two reads are of the same instant, as the server's own clock is taken to be."""
+        self._now += 1e-6
+        return self._now
+
+    def _run_once(self) -> None:
+        waiting = [timer.when() for timer in self._scheduled if not timer.cancelled()]
+        if not self._ready and waiting:
+            self._now = max(self._now, min(waiting))
+        super()._run_once()
+
+    def run_in_executor(self, executor, func, *args):
+        """Run ``func`` here and now: the clock would not wait for a thread."""
+        done = self.create_future()
+        try:
+            done.set_result(func(*args))
+        except Exception as error:
+            done.set_exception(error)
+        return done
+
+
+def on_the_made_up_clock(test):
+    """Run an async test on a ``Loop``: its waits take no time, and none of them depends on how busy the machine is."""
+
+    @functools.wraps(test)
+    def run(*args, **kwargs):
+        with asyncio.Runner(loop_factory=Loop) as runner:
+            runner.run(test(*args, **kwargs))
+
+    return run
+
+
+def _now() -> float:
+    return asyncio.get_running_loop().time()
+
+
 class _Clock(by_name._Ticking):
-    """The real clock, and no two reads of it at the same instant on any platform."""
+    """The clock of the loop that runs, for the server's own reads."""
 
     def monotonic(self) -> float:
-        self._now += 0.0001
-        return time.monotonic() + self._now
+        return _now()
 
 
 class _Process:
@@ -130,7 +171,9 @@ class _Process:
         self.world.ran.append((self.engine, subcommand))
         answer = self.world.answers.get(subcommand) or {'body': {'answer': 'ok'}}
         if subcommand == 'open' and answer.get('success') is not False:
-            answer = {'body': {'pipeId': len(self.world.ran), 'traceId': f'1.1.{len(self.world.ran)}'}}
+            # Each engine numbers its own pipes
+            mine = [ran for ran, _ in self.world.ran].count(self.engine)
+            answer = {'body': {'pipeId': mine, 'traceId': f'1.{self.world.made.index(self.engine)}.{mine}'}}
         if self.gate is not None:
             held = asyncio.ensure_future(self.gate.wait())
             await asyncio.wait({held, self.lost}, return_when=asyncio.FIRST_COMPLETED)
@@ -217,9 +260,9 @@ def _pipe(opened):
 
 async def _until(condition, what, seconds=5.0):
     """Wait for ``condition``, never for ever."""
-    end = time.monotonic() + seconds
+    end = _now() + seconds
     while not condition():
-        assert time.monotonic() < end, f'never happened: {what}'
+        assert _now() < end, f'never happened: {what}'
         await asyncio.sleep(0.005)
 
 
@@ -563,15 +606,15 @@ async def test_an_engine_that_does_not_finish_ending_is_waited_for_so_long_and_n
         world.process[old].gate = asyncio.Event()
         call = asyncio.ensure_future(_call(world.rungs))
         await _until(lambda: world.ran, 'the request runs')
-        began = time.monotonic()
+        began = _now()
         world.exit(old, until=gone)
     else:
         world.exit(old, until=gone)
-        began = time.monotonic()
+        began = _now()
         call = asyncio.ensure_future(_call(world.rungs))
     with pytest.raises(TaskError) as told:
         await asyncio.wait_for(call, 5)
-    assert 0.25 < time.monotonic() - began < 2
+    assert 0.25 < _now() - began < 2
     if held == 'a running request':
         assert _cut(told.value, 'The shared engine stopped')
     else:
@@ -592,7 +635,7 @@ async def test_the_wait_is_for_the_whole_call_however_often_it_looks(world, monk
 
     monkeypatch.setattr(world, 'up', up)
     world.exit(world.engine, until=gone)
-    began = time.monotonic()
+    began = _now()
     call = asyncio.ensure_future(_call(world.rungs, 'process', name))
     await asyncio.sleep(0.4)
     gone.set()
@@ -601,7 +644,7 @@ async def test_the_wait_is_for_the_whole_call_however_often_it_looks(world, monk
     with pytest.raises(TaskError) as told:
         await asyncio.wait_for(call, 5)
     assert _cut(told.value)
-    assert time.monotonic() - began < 0.85 and len(world.made) == 2
+    assert _now() - began < 0.85 and len(world.made) == 2
 
 
 @pytest.mark.parametrize('how', ['name', 'run id'])
@@ -635,11 +678,11 @@ async def test_a_connection_that_breaks_while_its_engine_lives_keeps_todays_erro
         return _Process(self, world)
 
     monkeypatch.setattr(TaskEngine, '_dial', dial)
-    began = time.monotonic()
+    began = _now()
     world.lose(engine)
     with pytest.raises(ConnectionError, match='Connection lost'):
         await asyncio.wait_for(call, 5)
-    assert time.monotonic() - began < 1 and len(world.ran) == 1
+    assert _now() - began < 1 and len(world.ran) == 1
     await _call(world.rungs)
     assert world.made == [engine]
 
@@ -683,11 +726,11 @@ async def test_an_error_of_the_pipeline_is_never_taken_for_the_engines_end(world
     world.answers[subcommand] = {'success': False, 'message': 'the pipeline the node calls stopped'}
     if code:
         world.answers[subcommand]['code'] = code
-    began = time.monotonic()
+    began = _now()
     with pytest.raises(Exception, match='the pipeline the node calls stopped') as told:
         await asyncio.wait_for(_call(world.rungs, door, name), 5)
     assert getattr(told.value, 'code', None) == code and not getattr(told.value, 'wire_fields', dict)()
-    assert time.monotonic() - began < 1 and len(world.made) == 1 and world.engine.is_live
+    assert _now() - began < 1 and len(world.made) == 1 and world.engine.is_live
 
 
 async def test_a_send_that_fails_on_a_standing_connection_is_told_at_once(world, monkeypatch):
@@ -695,10 +738,10 @@ async def test_a_send_that_fails_on_a_standing_connection_is_told_at_once(world,
     await _started(world)
     process = world.process[world.engine]
     process.dap_request = AsyncMock(side_effect=ValueError('the message is too large'))
-    began = time.monotonic()
+    began = _now()
     with pytest.raises(ValueError, match='too large'):
         await asyncio.wait_for(_call(world.rungs), 5)
-    assert time.monotonic() - began < 1 and len(world.made) == 1
+    assert _now() - began < 1 and len(world.made) == 1
 
 
 @pytest.mark.parametrize('dies', [True, False])
@@ -863,9 +906,9 @@ async def test_a_new_start_of_a_deployment_run_does_not_wait_for_an_engine_that_
     """E6. As before: only a person's own pipeline, played again, waits; a scheduled run gets an engine of its own."""
     first = await sharing._start(world.ts, _pipeline(), run_kind='deploy')
     world.exit(world.engine, until=asyncio.Event())
-    began = time.monotonic()
+    began = _now()
     second = await asyncio.wait_for(sharing._start(world.ts, _pipeline(), run_kind='deploy'), 5)
-    assert time.monotonic() - began < 1 and second is not first and len(world.made) == 2
+    assert _now() - began < 1 and second is not first and len(world.made) == 2
 
 
 @pytest.mark.parametrize('end', ENDS)
@@ -1189,6 +1232,7 @@ async def test_nobody_but_the_opener_hears_of_a_cut_pipe(world):
         ('write', None, {**pipe, 'pipeId': pipe['pipeId'] + 1}),
         ('write', None, {'pipeId': None}),
         ('write', None, {**pipe, 'pipeId': [pipe['pipeId']]}),
+        ('write', None, {**pipe, 'traceId': '1.0.99'}),
         ('process', None, {}),
         ('open', None, {}),
     ):
@@ -1246,6 +1290,46 @@ async def test_a_pipe_a_crash_cut_before_the_unpublish_is_told_of_the_crash(worl
         with pytest.raises(TaskError) as told:
             await _call(world.rungs, 'write', control.key, **pipe, data=b'x')
         assert _cut(told.value, SHARED_EXIT_CRASHED)
+
+
+async def test_two_pipes_on_one_slot_are_each_told_their_own_reason(world):
+    """A3. A slot is numbered per engine: one pipe finishes on the engine the run left, one is open on its new one."""
+    control, _ = await _started(world)
+    old = _pipe(await _call(world.rungs, 'open'))
+    ended = world.engine
+    world.rungs.publish(ME, 2, pipeline=_pipeline(extra=by_name._PROMPT_2))
+    new = _pipe(await _call(world.rungs, 'open'))
+    assert world.engine is not ended and control.version == 2
+    assert old['pipeId'] == new['pipeId'] and old['traceId'] != new['traceId']
+    await world.exit(ended)
+    await world.rungs.unpublish(ME)
+
+    async def told(**named):
+        with pytest.raises(TaskError) as error:
+            await _call(world.rungs, 'write', control.key, data=b'x', **named)
+        return error.value
+
+    for _ in range(2):
+        assert _cut(await told(**old), SHARED_EXIT_CRASHED)
+        assert _withdrawn(await told(**new), ran=True)
+    # A frame that names no request cannot say which of the two it is; one that names another is of neither
+    for named in ({'pipeId': old['pipeId']}, {**old, 'traceId': 'n.e.999'}):
+        assert (await told(**named)).code == TaskError.PERMISSION_DENIED
+
+
+@pytest.mark.parametrize('tree', [None, ''], ids=['the frame names no request', 'the pipe has none'])
+async def test_a_cut_pipe_alone_on_its_slot_is_found_without_its_request(world, tree):
+    """A3. As while the run lived: a client that does not send the request's id is told the reason too."""
+    control, _ = await _started(world)
+    pipe = _pipe(await _call(world.rungs, 'open'))
+    if tree is None:
+        del pipe['traceId']
+    else:
+        control.open_pipes[pipe['pipeId']][0].trace_id = tree
+    await world.rungs.unpublish(ME)
+    with pytest.raises(TaskError) as told:
+        await _call(world.rungs, 'write', control.key, **pipe, data=b'x')
+    assert _withdrawn(told.value, ran=True)
 
 
 @pytest.mark.parametrize('end', ENDS)
@@ -1572,3 +1656,8 @@ async def test_a_shared_engine_and_a_scan_keep_the_counts_they_reported(world, m
     await world.exit(engine)
     await asyncio.gather(call, return_exceptions=True)
     assert _counts(engine) == (4, 4, 0)
+
+
+for _name, _test in list(globals().items()):
+    if _name.startswith('test_') and inspect.iscoroutinefunction(_test):
+        globals()[_name] = on_the_made_up_clock(_test)
