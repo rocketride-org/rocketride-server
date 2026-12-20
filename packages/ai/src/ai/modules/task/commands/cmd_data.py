@@ -532,7 +532,7 @@ class DataCommands(DAPConn):
             require_session(self, epoch, _SESSION_CHANGED)
             # What _new_binding checks (payment, params) stands for this version; a name that gives one is held to it
             version = control.version if may_look_again else only_version
-            frame = await self._new_binding(control, arguments, account, epoch)
+            frame = await self._new_binding(control, arguments, account, epoch, version)
             if may_look_again:
                 # The wait for a starting engine comes before the admission, not after it: a copy withdrawn or
                 # moved during it has not had the request, so the call may still go to another
@@ -582,7 +582,12 @@ class DataCommands(DAPConn):
         return await admitted(self.get_control(request, 'task.data'), False)
 
     async def _new_binding(
-        self, control: 'TaskControl', arguments: Dict[str, Any], account: Any, epoch: int
+        self,
+        control: 'TaskControl',
+        arguments: Dict[str, Any],
+        account: Any,
+        epoch: int,
+        version: Optional[int] = None,
     ) -> '_Frame':
         """
         Start a binding: an open, or a standalone tool call.
@@ -596,6 +601,8 @@ class DataCommands(DAPConn):
                 dormant engine's start (its databases authorized with the
                 session's credential) run only while it is still the
                 connection's (``engine_for``).
+            version: The version the binding is for, as ``TaskServer.admit_binding``
+                takes it: no engine of another is started for it.
 
         Returns:
             The frame: the engine under the control's hold, a fresh request id,
@@ -629,7 +636,15 @@ class DataCommands(DAPConn):
         # access is re-checked; refused first if the gate's await saw the
         # session replaced
         # session replaced; the data check is made again on the shape that starts
-        engine = await engine_for(self, control, 'task.data', epoch=epoch, refusal=_SESSION_CHANGED, data=carries_data)
+        engine = await engine_for(
+            self,
+            control,
+            'task.data',
+            epoch=epoch,
+            refusal=_SESSION_CHANGED,
+            data=carries_data,
+            recheck=lambda: self._server.refuse_lost(control, version),
+        )
 
         # Step 3: per-call params enter by the open: admitted by public name
         # against the control's parameters map, then by value against the

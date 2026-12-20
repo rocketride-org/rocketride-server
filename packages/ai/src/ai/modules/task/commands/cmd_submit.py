@@ -355,7 +355,15 @@ class SubmitCommands(DAPConn):
         # re-check), ready; the request is in flight through this control
         # until it returns, so its ttl cannot expire it mid-flight, the wait
         # for running included
-        task = await engine_for(self, control, 'task.data', epoch=epoch, refusal=_SESSION_CHANGED, data=True)
+        task = await engine_for(
+            self,
+            control,
+            'task.data',
+            epoch=epoch,
+            refusal=_SESSION_CHANGED,
+            data=True,
+            recheck=lambda: self._server.refuse_lost(control, version),
+        )
         # One server-minted request id for the whole round trip: the open is
         # idempotent on it (ALB seam 7) and every frame's _caller carries it
         correlation_id = uuid.uuid4().hex

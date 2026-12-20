@@ -139,12 +139,13 @@ name that gives the version (`:1`) or by run id: it is refused with
 delete has reached it, normally a moment later.
 Requests already open finish.
 
-Call the pipe by name without a version to use the published one. A run that
-such a call started earlier moves to it and keeps its id. A separate run, started
-with `:1` while another version was published, does not move: use the run id the
-new call returns. A run is not moved either when its source, or the one that
-replaces it, drives itself (a listener, a scan): a call by name that finds it is
-then refused with `TASK_ENGINE_UNAVAILABLE` until you stop that run.
+To use the version published in one place now, call the pipe by that place and its
+name, without a version (`@me/acme.docBrain`), and go on with the run id the call
+returns. That can be the id you had: a run such a call started earlier on the
+same source is moved to the published version. A run is never moved when its
+source, or the one that replaces it, drives itself (a listener, a scan): a call
+by name that finds such a run on the old version is refused with
+`TASK_ENGINE_UNAVAILABLE` until you stop that run.
 
 ## Permissions
 

@@ -2286,6 +2286,55 @@ async def test_a_run_on_another_version_is_not_prepared_for_the_data_of_a_stream
     assert prepared == []
 
 
+@pytest.mark.parametrize(
+    ('door', 'wait'),
+    # A submit asks for the access before it has the run
+    [('submit', 'settle_drains')]
+    + [(door, wait) for door in ('open', 'process', 'tool', 'id') for wait in ('require_access', 'settle_drains')],
+)
+@pytest.mark.parametrize('versioned', [True, False])
+async def test_no_engine_of_another_version_is_started_for_a_call_that_names_one(
+    rungs, monkeypatch, versioned, door, wait
+):
+    """D4. The engine of the run of ``:1`` stopped, and version 2 goes on the run before the call starts it again."""
+    from ai.modules.task import store_gate, task_server
+    from ai.modules.task.types import EngineState
+
+    rungs.publish(ME)
+    await _call(rungs)
+    mine = rungs.control('me')
+    mine.task.state, mine.task.dormant_reason = EngineState.STOPPED, 'ttl'
+    rungs.ts._drop_engine(mine.task)
+    rungs.sent.clear()
+    started, build = [], rungs.ts._new_engine
+
+    def built(control, shape):
+        started.append(control.version)
+        return build(control, shape)
+
+    async def moved():
+        rungs.publish(ME, 2)
+        await rungs.ts.resolve_target(_caller(), ADDRESS, 'task.data')
+        assert mine.version == 2 and started == []
+
+    monkeypatch.setattr(rungs.ts, '_new_engine', built)
+    _once(monkeypatch, store_gate if wait == 'require_access' else task_server.TaskServer, wait, moved)
+    if door == 'id':
+        door, name, extra = 'open', mine.control_id, {'version': 1} if versioned else {}
+    else:
+        name, extra = f'{ADDRESS}:1' if versioned else ADDRESS, {}
+    if versioned:
+        with pytest.raises(TaskError, match='send the request again') as refused:
+            await _call(rungs, door, name, **extra)
+        assert refused.value.code == TaskError.ENGINE_UNAVAILABLE
+        assert (started, rungs.sent) == ([], [])
+    else:
+        # A call that gives no version starts the engine of the version the run is on
+        await _call(rungs, door, name, **extra)
+        assert started == [2] and "'v2'" in repr(rungs.sent[-1][2])
+    _nothing_left(rungs)
+
+
 async def test_an_open_that_gives_no_version_is_answered_by_the_run_as_it_is(rungs):
     """An older SDK, or a submit by a name that gives no version: the run's id is all the open names."""
     token, _, moved = await _told_then(rungs, ADDRESS)

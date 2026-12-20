@@ -25,7 +25,7 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -236,6 +236,26 @@ async def test_a_stopped_engine_is_not_started_again_for_a_deleted_version(rungs
         await _call(rungs, door, token)
     _refused_as_deleted(refused.value)
     woken.assert_not_awaited()
+
+
+@pytest.mark.parametrize('door', ['submit', 'open', 'process', 'tool'])
+async def test_a_delete_while_a_stopped_engine_is_about_to_start_starts_none(rungs, history, monkeypatch, door):
+    """D7: the version is deleted in the last wait before the engine's start."""
+    from ai.modules.task.task_server import TaskServer
+    from ai.modules.task.types import EngineState
+
+    token = await _run_on_1(rungs)
+    control = rungs.ts._task_control[token]
+    control.task.state, control.task.dormant_reason = EngineState.STOPPED, 'ttl'
+    rungs.ts._drop_engine(control.task)
+    build = MagicMock()
+    monkeypatch.setattr(rungs.ts, '_new_engine', build)
+    _once(monkeypatch, TaskServer, 'settle_drains', lambda: _delete(rungs, history))
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, door, token)
+    _refused_as_deleted(refused.value)
+    build.assert_not_called()
+    assert not control.inflight
 
 
 # ---- A run that deploy.run or a schedule fired --------------------------------

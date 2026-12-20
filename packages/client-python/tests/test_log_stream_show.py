@@ -1806,6 +1806,75 @@ def test_a_runs_end_is_followed_by_one_more_read_of_the_disk_for_the_run_end_mar
 
 
 @pytest.mark.full
+@pytest.mark.parametrize('told', [{'action': 'restart'}, {'action': 'end', 'reason': 'restart'}])
+@pytest.mark.parametrize('moves', [1, 2])
+def test_a_run_put_on_another_version_is_followed_by_one_more_read_of_the_disk_for_the_restart_marker(told, moves):
+    async def body():
+        client = _recorded_run()
+        session, items = LogEventStream(client, PROJECT, SOURCE), []
+        await session.show('live', 0, items.append)
+        await _settle()
+        for seq in range(7, 7 + moves):
+            # The marker is recorded first; what the server tells of the move has no place in the sequence
+            client.segments[0] += _line('apaevt_log_lifecycle', seq, 6, action='restart', toVersion=2) + '\n'
+            client.push('apaevt_task', _live(None, **told))
+        assert _seqs(items) == []
+        await _settle(1.2)
+        assert _seqs(items) == list(range(7, 7 + moves))
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+@pytest.mark.full
+@pytest.mark.parametrize('during', ['the first read', 'the last read'])
+def test_a_move_told_while_the_stream_reads_is_not_forgotten(during):
+    async def body():
+        client = _recorded_run()
+        session, items = LogEventStream(client, PROJECT, SOURCE), []
+        await session.show('live', 0, items.append)
+        await _settle()
+        # A gap sends the stream to the disk: it reads the segment, delivers, and reads it once more before it goes live
+        _record_more(client, 7)
+        client.segments[0] += _line('output', 8, 7, output='after a gap\n') + '\n'
+        client.read_log.clear()
+        release = client.stall()
+        client.push('output', _live(8, output='after a gap\n'))
+        await _stalled(client)
+        if during == 'the last read':
+            first, release = release, client.stall()
+            first.set()
+            await _stalled(client)
+            assert _seqs(items) == [7, 8]
+        # Recorded after that read was asked, so its answer does not hold the marker
+        client.segments[0] += _line('apaevt_log_lifecycle', 9, 8, action='restart', toVersion=2) + '\n'
+        client.push('apaevt_task', _live(None, action='restart'))
+        release.set()
+        await _settle(1.3)
+        assert _seqs(items) == [7, 8, 9]
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+@pytest.mark.full
+def test_an_unstamped_event_that_comes_with_no_marker_reads_nothing():
+    async def body():
+        client = _recorded_run()
+        session = LogEventStream(client, PROJECT, SOURCE)
+        await session.show('live', 0, _ignore)
+        await _settle()
+        reads = client.reads
+        client.push('apaevt_task', _live(None, action='begin'))
+        client.push('apaevt_status_update', _live(None, completedCount=3))
+        await _settle(1.2)
+        assert client.reads == reads
+        session.close_event_stream()
+
+    asyncio.run(body())
+
+
+@pytest.mark.full
 def test_two_reads_of_one_segment_at_once_append_what_was_recorded_once():
     async def body():
         client = _recorded_run()
