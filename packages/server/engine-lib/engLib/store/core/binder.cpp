@@ -677,8 +677,8 @@ Error Binder::writeQuestions(const pybind11::object &question) noexcept {
     };
 
     // callMethods is noexcept: a question the trace cannot serialize (such
-    // as an integer outside the 64-bit range) leaves an error in the trace
-    // instead of ending the engine (#3714)
+    // as an integer outside the IEEE-754 double range) leaves an error in the
+    // trace instead of ending the engine (#3714)
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
         if (level >= PIPELINE_TRACE_LEVEL::FULL) {
             try {
