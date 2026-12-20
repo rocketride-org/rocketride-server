@@ -234,6 +234,7 @@ class SubmitCommands(DAPConn):
                 epoch,
                 lambda: self._stamps(control, converged=converged, ignored=ignored),
                 may_look_again=takes_any_rung(target),
+                only_version=target.version,
             )
 
         return await call_by_name(self, info, target, begin, epoch=epoch, refusal=_SESSION_CHANGED)
@@ -294,6 +295,7 @@ class SubmitCommands(DAPConn):
         stamps: Callable[[], Dict[str, Any]],
         *,
         may_look_again: bool = False,
+        only_version: Optional[int] = None,
     ) -> _Begun:
         """
         Begin the request on ``control``: its params, its engine and its admission. No frame goes out.
@@ -312,6 +314,8 @@ class SubmitCommands(DAPConn):
             stamps: Reads the reply's stamps off the control, called once the request is admitted.
             may_look_again: The request came by bare name: a control on another version by its admission refuses
                 it, so the name is looked up, and everything checked, again.
+            only_version: The version the request's name gives, or None: a control on another by its admission
+                refuses it.
 
         Returns:
             The begun request: the caller must ``_deliver`` one that has an engine.
@@ -329,7 +333,7 @@ class SubmitCommands(DAPConn):
         # never dropped). They ride the inline open's _caller, resolved per
         # node by the stamp against the control as it is then; the streaming
         # fallback carries them on the SDK's own open.
-        version = control.version if may_look_again else None
+        version = control.version if may_look_again else only_version
         admitted = caller_stamp.admit_params(control, args.get('params'))
         if data is None:
             return _Begun(control, stamps(), admitted)

@@ -46,7 +46,14 @@ from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, is_control_id
 from ..types import SessionChanged, require_session, session_standing, standing_holds
-from .engine_access import call_by_name, engine_for, refuse_data_to_self_driven, takes_any_rung, wait_running
+from .engine_access import (
+    call_by_name,
+    engine_for,
+    named_version,
+    refuse_data_to_self_driven,
+    takes_any_rung,
+    wait_running,
+)
 
 #: The refusal of a frame whose session was replaced before it went out (R314).
 _SESSION_CHANGED = 'The session changed while the request was prepared: send it again'
@@ -486,15 +493,17 @@ class DataCommands(DAPConn):
                 or a bad target; as ``resolve_target`` and ``_new_binding`` otherwise.
         """
 
-        async def admitted(control: 'TaskControl', may_look_again: bool) -> Tuple['TaskControl', '_Frame']:
+        async def admitted(
+            control: 'TaskControl', may_look_again: bool, only_version: Optional[int] = None
+        ) -> Tuple['TaskControl', '_Frame']:
             """The binding on ``control``, refused when the session, or the control's engine or version, changed meanwhile."""
             # The control was resolved for that session (an address awaits the
             # resolver): one a second `auth` replaced meanwhile is refused
             # here, before the store gate, the team re-check or a dormant
             # engine's start can run under the next session (R314)
             require_session(self, epoch, _SESSION_CHANGED)
-            # What _new_binding checks (payment, params) stands for this version
-            version = control.version if may_look_again else None
+            # What _new_binding checks (payment, params) stands for this version; a name that gives one is held to it
+            version = control.version if may_look_again else only_version
             frame = await self._new_binding(control, arguments, account, epoch)
             if may_look_again:
                 # The wait for a starting engine comes before the admission, not after it: a copy withdrawn or
@@ -524,7 +533,7 @@ class DataCommands(DAPConn):
                     self,
                     account,
                     name,
-                    lambda resolution: admitted(resolution.control, takes_any_rung(name)),
+                    lambda resolution: admitted(resolution.control, takes_any_rung(name), named_version(name)),
                     epoch=epoch,
                     refusal=_SESSION_CHANGED,
                 )

@@ -1006,14 +1006,16 @@ class LeftCopy(NamedTuple):
     Attributes:
         copy: The copy as the server log names it (``@me v2``, ``@team team-1 v1``).
         why: Why it was left.
-        on_its_rung: It was left while the call moved the run (its rung published another version or nothing, or
-            the run ended), so a call that names its rung or its version looks again too: on that rung, and for
-            that version.
+        rung: Its rung, when it was left while the call moved the run (its rung published another version or
+            nothing, or the run ended): a call that names its rung or its version looks again too, on that rung,
+            and for that version. Else ''.
+        team: That rung's team, on ``team``.
     """
 
     copy: str
     why: str
-    on_its_rung: bool = False
+    rung: str = ''
+    team: str = ''
 
 
 def _engine_failure(error: BaseException, engine: Optional[TaskEngine]) -> bool:
@@ -2510,6 +2512,10 @@ class TaskServer(DAPBase):
         version = f' v{copy.version}' if copy.version is not None else ''
         return f'@{copy.rung}{team}{version}'
 
+    def _left_on_its_rung(self, copy: Union[TaskControl, Pin], why: str) -> LeftCopy:
+        """A copy any call by name looks again for, on the copy's own rung when the name gives a rung or a version."""
+        return LeftCopy(self.copy_label(copy), why, copy.rung, copy.deployment.team if copy.rung == 'team' else '')
+
     def _is_withdrawn(self, control: TaskControl) -> bool:
         """Whether the publication ``control`` runs was unpublished or disabled after the run was registered."""
         return self._revoked_after(control, control.registered_at) == 'unpublished'
@@ -3669,7 +3675,9 @@ class TaskServer(DAPBase):
                 # being moved (``left``): the call then looks at the same rung again, if it named it
                 why = await self._no_longer_serves(pin, parsed, source, account_info) or left
                 if why:
-                    refused.left_copy = LeftCopy(self.copy_label(pin), why, bool(left))
+                    refused.left_copy = (
+                        self._left_on_its_rung(pin, why) if left else LeftCopy(self.copy_label(pin), why)
+                    )
                 raise refused
             # Starting a listener or a scan is controlling a task: on the team
             # rung it needs task.control on the pipe's team, whatever the
@@ -4653,13 +4661,14 @@ class TaskServer(DAPBase):
                 what an account with no credential reads as, and the doors
                 refuse that for anyone but the dispatch.
             version: The version the request was checked on, for one that can
-                look again (``engine_access.call_by_name``): a control on
-                another by now refuses it. None checks none.
+                look again (``engine_access.call_by_name``), or the one its name
+                gives: a control on another by now refuses it. None checks none.
 
         Raises:
             TaskError: TASK_ENGINE_UNAVAILABLE when the control was restarted
                 onto another engine, or removed, since the request resolved
-                ``engine``, or runs another version than ``version``;
+                ``engine``, or runs another version than ``version``, or when
+                its publication was withdrawn and its run has yet to end;
                 TASK_NOT_REGISTERED when its version was deleted.
         """
         # Step 1: the control as it is now, after every await of the request
@@ -4678,7 +4687,9 @@ class TaskServer(DAPBase):
                 address=control.address,
                 engineKey=control.spec_engine_key,
             )
-        self.refuse_deleted(control)
+        # Its version may be deleted by now. And a withdrawal is stamped before it ends its runs one by one: this one
+        # may still be registered
+        self._refuse_if_revoked(control, control.registered_at, 'while this request was being admitted')
 
         # Step 2: recorded on the engine in the same step, with its caller:
         # from here a drain of this engine waits for this binding's close.
@@ -5301,14 +5312,17 @@ class TaskServer(DAPBase):
                     return CONST_DELETED_REASON
         return None
 
-    def _refuse_if_revoked(self, control: TaskControl, state_epoch: float) -> None:
+    def _refuse_if_revoked(self, control: TaskControl, state_epoch: float, when: str = 'while it started') -> None:
         """
-        Refuse to register a control through a deployment revoked, or of a team or org deleted, since ``state_epoch``.
+        Refuse a control whose deployment was revoked, or whose team or org was deleted, since ``state_epoch``.
+
+        Asked as a start registers its control, and as a request is admitted on one.
 
         Args:
-            control: The control about to be registered.
+            control: The control.
             state_epoch: When its deployment's state was last read as enabled
                 (when the start began, for a run through no deployment).
+            when: When the refusal says it happened.
 
         Raises:
             TaskError: TASK_ENGINE_UNAVAILABLE with ``reason`` 'unpublished'
@@ -5321,7 +5335,7 @@ class TaskServer(DAPBase):
             return
         raise TaskError(
             TaskError.ENGINE_UNAVAILABLE,
-            f'{_revoked_cause(revoked, control.address)} while it started',
+            f'{_revoked_cause(revoked, control.address)} {when}',
             address=control.address,
             engineKey='',
             reason=revoked,
@@ -5373,7 +5387,7 @@ class TaskServer(DAPBase):
             address=name,
             version=version,
         )
-        refused.left_copy = LeftCopy(self.copy_label(copy), 'its version was deleted', True)
+        refused.left_copy = self._left_on_its_rung(copy, 'its version was deleted')
         return refused
 
     async def release_deployment_holds(self, deployment: DeploymentRef) -> int:
