@@ -78,6 +78,8 @@ class DeployArtifact(TypedDict, total=False):
     publishedAt: float
     # Optional "what changed" note supplied at publish time.
     comment: str
+    # Where the version is in review: 'private' | 'submit' | 'ready' | 'rejected' | 'failed'.
+    state: str
     # Whether ``deploy.delete`` would take this version right now: no rung
     # pins it, it is not in review, its build is not queued/running. Computed
     # by the server on every read; the version card shows its delete mark

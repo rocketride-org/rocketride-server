@@ -57,6 +57,8 @@ export interface DeployArtifact {
 	publishedAt?: number;
 	/** Optional "what changed" note supplied at publish time. */
 	comment?: string;
+	/** Where the version is in review: 'private' | 'submit' | 'ready' | 'rejected' | 'failed'. */
+	state?: string;
 	/**
 	 * Whether `deploy.delete` would take this version right now: no rung pins
 	 * it, it is not in review, its build is not queued/running. Computed by

@@ -101,6 +101,22 @@ function printDeployment(out: Output, deployment: Deployment): void {
 }
 
 /**
+ * Say what one-step `deploy add --deploy-to` left the target serving, as the
+ * server answered. A publication switched off earlier stays off when it is
+ * pointed at a new version.
+ *
+ * @param deployment - The row the reply carries.
+ * @returns One line.
+ */
+function whereItServes(deployment: Deployment): string {
+	const where = deployment.handle || deployment.teamId || '?';
+	const version = `v${deployment.version ?? '?'}`;
+	const state = deployment.state || '?';
+	if (state === 'enabled') return `Published to ${where}: ${version} is live there.`;
+	return `${where} now points to ${version}, but it is ${state}, so nothing serves it.`;
+}
+
+/**
  * Adds the display `teamName` (the server's `handle`) to a deployment row
  * for `--json` (the raw `teamId`, its audience, stays — scripts pass it back).
  *
@@ -354,7 +370,7 @@ Examples:
 	// ── deploy add ───────────────────────────────────────────────────────
 	const addCmd = deployCmd
 		.command('add <path>')
-		.description('Deploy a pipeline (.pipe) or a node package as the next registry version (deploying activates nothing)')
+		.description('Deploy a pipeline (.pipe) or a node package as the next registry version (activates nothing without --deploy-to)')
 		.option('--kind <kind>', 'Artifact kind: pipe or node', 'pipe')
 		.option('--comment <text>', 'What-changed note kept in the registry')
 		.option('--deploy-to <team>', 'Also point this team (@me, @<team>, =team/<tid>, or @public) at the new version in the same call')
@@ -389,8 +405,10 @@ Examples:
 				if (artifact?.projectId) {
 					out.line(`Project: ${artifact.projectId}`);
 				}
-				out.line('Deploying activates nothing - publish a rung to serve it.');
-				out.result({ projectId: artifact?.projectId, version: artifact?.version, name: artifact?.name });
+				// --deploy-to pointed a rung at the version in the same call
+				const deployment = result.deployment as Deployment | undefined;
+				out.line(deployment ? whereItServes(deployment) : 'Deploying activates nothing - publish a rung to serve it.');
+				out.result({ projectId: artifact?.projectId, version: artifact?.version, name: artifact?.name, ...(deployment && { deployment: withTeamName(deployment) }) });
 				return 0;
 			});
 		});
@@ -465,7 +483,7 @@ Examples:
 					for (const row of rows) {
 						const publishedBy = row.publishedBy as { name?: string; email?: string } | undefined;
 						const who = publishedBy?.name || publishedBy?.email || '';
-						out.line(`v${row.version ?? '?'}  ${formatWhen(row.publishedAt)}${who ? `  by ${who}` : ''}${row.comment ? `  ${row.comment}` : ''}`);
+						out.line(`v${row.version ?? '?'}  ${formatWhen(row.publishedAt)}${row.state ? `  ${row.state}` : ''}${who ? `  by ${who}` : ''}${row.comment ? `  ${row.comment}` : ''}`);
 					}
 				}
 				out.result({ versions: rows, total: envelope.total });
