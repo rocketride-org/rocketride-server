@@ -560,6 +560,28 @@ def is_cli_name(name: str) -> bool:
     return name.upper() in CLI_ENV_NAMES
 
 
+# Variables carrying a host directory path unless explicitly mounted via docker.mounts or k8s.mounts.
+# Kept outside is_host_only so mount validation still accepts them.
+_UNMOUNTED_HOST_PATH_ENV_NAMES = frozenset({'RR_MOCK'})
+
+
+def filter_isolated_task_env(env: Mapping[str, str], *, drop_cli_names: bool = False) -> Dict[str, str]:
+    """
+    Filter ``spec.env`` for an isolated runtime (docker container or k8s pod).
+
+    Drops host-only variables and unmounted host-directory variables (such as ``RR_MOCK``); when a mount
+    names such a variable, the caller puts the container/pod path back via overrides. Docker also drops
+    CLI-owned names.
+    """
+    return {
+        name: value
+        for name, value in env.items()
+        if not is_host_only(name)
+        and name.upper() not in _UNMOUNTED_HOST_PATH_ENV_NAMES
+        and not (drop_cli_names and is_cli_name(name))
+    }
+
+
 def rootless_daemon(info: Mapping[str, Any]) -> bool:
     """
     Whether ``docker info`` describes a rootless daemon.
@@ -1427,11 +1449,7 @@ class DockerLauncher(Launcher):
         """
         # docker create gives the CLI's own value to a name it needs itself: none goes in, in any spelling.
         # Unmounted RR_MOCK carries a host directory path; when mounted via docker.mounts it is added by overrides below.
-        env = {
-            name: value
-            for name, value in spec.env.items()
-            if not is_host_only(name) and not is_cli_name(name) and name.upper() != 'RR_MOCK'
-        }
+        env = filter_isolated_task_env(spec.env, drop_cli_names=True)
         if self.config['models']:
             env['HF_HOME'] = '/models'
         # Only where the operator turned it on; by default the task keeps the engine's own UV_OFFLINE, if it passes
