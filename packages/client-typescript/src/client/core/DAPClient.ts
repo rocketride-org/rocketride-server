@@ -44,7 +44,20 @@ import { SDK_VERSION } from '../constants.js';
  * @extends DAPBase
  */
 export class DAPClient extends DAPBase {
+	private static readonly _MAX_ABANDONED_OPENS = 1024;
 	private _eventTransportEpochs = new WeakMap<DAPMessage, number>();
+
+	/**
+	 * Timed-out `rrext_process` open requests whose late grant still needs cancel+close cleanup.
+	 */
+	private _abandonedOpens = new Map<
+		number,
+		{
+			token: string;
+			transport: TransportBase;
+			epoch: number;
+		}
+	>();
 
 	/**
 	 * Map of outstanding requests awaiting a server response.
@@ -59,6 +72,7 @@ export class DAPClient extends DAPBase {
 			reject: (reason: unknown) => void;
 			transport: TransportBase;
 			epoch: number;
+			openToken?: string;
 			timer?: ReturnType<typeof setTimeout>;
 		}
 	>();
@@ -155,6 +169,11 @@ export class DAPClient extends DAPBase {
 			this._pendingRequests.delete(seq);
 			request.reject(reason);
 		}
+		for (const [seq, abandoned] of this._abandonedOpens) {
+			if (abandoned.epoch === epoch) {
+				this._abandonedOpens.delete(seq);
+			}
+		}
 	}
 
 	/**
@@ -247,6 +266,12 @@ export class DAPClient extends DAPBase {
 
 				// Settle the promise with the server's response message
 				pendingRequest.resolve(message);
+			} else if (requestSeq !== undefined && this._abandonedOpens.get(requestSeq)?.epoch === epoch) {
+				const abandoned = this._abandonedOpens.get(requestSeq)!;
+				this._abandonedOpens.delete(requestSeq);
+				if (this._isCurrentTransport(abandoned.transport, abandoned.epoch)) {
+					this._scheduleAbandonedPipeRelease(message, abandoned.token, abandoned.transport, abandoned.epoch);
+				}
 			} else {
 				// Response arrived for a request we no longer track (timed out, or spurious)
 				this.debugMessage(`Response received for unknown request: ${requestSeq ?? 'missing request_seq'}`);
@@ -306,13 +331,23 @@ export class DAPClient extends DAPBase {
 		// Return a promise whose resolve/reject are stored in _pendingRequests
 		// and will be called when a matching response arrives (or on timeout/error)
 		return new Promise((resolve, reject) => {
+			const openToken =
+				message.command === 'rrext_process' && message.arguments?.subcommand === 'open'
+					? (typeof message.token === 'string' && message.token
+							? message.token
+							: typeof message.arguments.token === 'string'
+								? message.arguments.token
+								: '')
+					: undefined;
+
 			const entry: {
 				resolve: typeof resolve;
 				reject: typeof reject;
 				transport: TransportBase;
 				epoch: number;
+				openToken?: string;
 				timer?: ReturnType<typeof setTimeout>;
-			} = { resolve, reject, transport, epoch };
+			} = { resolve, reject, transport, epoch, openToken };
 
 			// Determine the effective timeout: per-call override takes priority over
 			// the instance-level default; undefined means no timeout.
@@ -324,8 +359,11 @@ export class DAPClient extends DAPBase {
 				// Schedule automatic rejection after the timeout expires
 				entry.timer = setTimeout(() => {
 					if (this._pendingRequests.get(seq) === entry) {
-						// Remove the entry so the response (if it ever arrives) is silently ignored
+						// Remove the entry; if this was a pipe open, remember it so a late grant releases its slot
 						this._pendingRequests.delete(seq);
+						if (entry.openToken !== undefined) {
+							this._trackAbandonedOpen(seq, entry.openToken, entry.transport, entry.epoch);
+						}
 						reject(new Error(`Request timed out after ${effectiveTimeout}ms`));
 					}
 				}, effectiveTimeout);
@@ -349,6 +387,65 @@ export class DAPClient extends DAPBase {
 				}
 			});
 		});
+	}
+
+	private _trackAbandonedOpen(seq: number, token: string, transport: TransportBase, epoch: number): void {
+		if (this._abandonedOpens.size >= DAPClient._MAX_ABANDONED_OPENS) {
+			const oldest = this._abandonedOpens.keys().next().value;
+			if (oldest !== undefined) {
+				this._abandonedOpens.delete(oldest);
+			}
+		}
+		this._abandonedOpens.set(seq, { token, transport, epoch });
+	}
+
+	private _scheduleAbandonedPipeRelease(
+		message: DAPMessage,
+		fallbackToken: string,
+		transport: TransportBase,
+		epoch: number
+	): void {
+		if (message.success !== true) {
+			return;
+		}
+		const body = message.body;
+		if (!body || typeof body !== 'object' || body.pipeId === undefined || body.pipeId === null) {
+			return;
+		}
+		const controlToken = typeof body.controlId === 'string' && body.controlId ? body.controlId : fallbackToken;
+		if (!controlToken) {
+			return;
+		}
+		void this._releaseAbandonedPipe(controlToken, body.pipeId, body.traceId, transport, epoch);
+	}
+
+	private async _releaseAbandonedPipe(
+		token: string,
+		pipeId: unknown,
+		traceId: unknown,
+		transport: TransportBase,
+		epoch: number
+	): Promise<void> {
+		const binding: Record<string, unknown> = { pipeId };
+		if (traceId !== undefined && traceId !== null) {
+			binding.traceId = traceId;
+		}
+		for (const subcommand of ['cancel', 'close'] as const) {
+			if (!this._isCurrentTransport(transport, epoch) || !transport.isConnected()) {
+				return;
+			}
+			try {
+				const req = this.buildRequest('rrext_process', {
+					arguments: { subcommand, ...binding },
+					token,
+				});
+				await this.request(req, 5_000);
+			} catch (error) {
+				this.debugMessage(
+					`Abandoned pipe ${String(pipeId)} ${subcommand} failed: ${error instanceof Error ? error.message : String(error)}`
+				);
+			}
+		}
 	}
 
 	/**

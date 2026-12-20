@@ -296,3 +296,76 @@ describe('DAPClient send refusals', () => {
 		expect((next as { error: Error }).error.message).toBe('Server is not connected');
 	});
 });
+
+describe('DAPClient abandoned pipe open cleanup', () => {
+	test('late open grant after timeout sends cancel then close to release the pipe slot', async () => {
+		const transport = new ControlledTransport();
+		const client = new ObservableDAPClient(transport);
+
+		const openReq = client.buildRequest('rrext_process', {
+			arguments: { subcommand: 'open', mimeType: 'text/plain' },
+			token: 'addr-token',
+		});
+		const openOutcome = await requestOutcome(client.request(openReq, 20));
+		expect(openOutcome.status).toBe('rejected');
+		expect(String((openOutcome as { error: unknown }).error)).toMatch(/timed out after 20ms/);
+
+		// Auto-reply to follow-up cancel/close frames so the cleanup sequence runs to completion.
+		const origSend = transport.send.bind(transport);
+		transport.send = async (msg: DAPMessage) => {
+			await origSend(msg);
+			if (msg.command === 'rrext_process' && (msg.arguments?.subcommand === 'cancel' || msg.arguments?.subcommand === 'close')) {
+				setImmediate(() => {
+					void transport.receive(responseFor(msg, {}));
+				});
+			}
+		};
+
+		// Deliver the late open grant; controlId overrides the fallback token.
+		await transport.receive(responseFor(transport.sent[0], { pipeId: 7, traceId: 'tr-1', controlId: 'ctrl-42' }));
+		await new Promise((resolve) => setTimeout(resolve, 25));
+
+		const followUps = transport.sent.slice(1);
+		expect(followUps.map((m) => m.arguments)).toEqual([
+			{ subcommand: 'cancel', pipeId: 7, traceId: 'tr-1', token: 'ctrl-42' },
+			{ subcommand: 'close', pipeId: 7, traceId: 'tr-1', token: 'ctrl-42' },
+		]);
+	});
+
+	test('late failed open reply or reply on a replaced transport sends no cleanup', async () => {
+		const transport = new ControlledTransport();
+		const client = new ObservableDAPClient(transport);
+
+		const failedOpenReq = client.buildRequest('rrext_process', {
+			arguments: { subcommand: 'open' },
+			token: 'tok-1',
+		});
+		const firstOutcome = await requestOutcome(client.request(failedOpenReq, 20));
+		expect(firstOutcome.status).toBe('rejected');
+
+		await transport.receive({
+			type: 'response',
+			seq: 2001,
+			request_seq: transport.sent[0].seq,
+			command: 'rrext_process',
+			success: false,
+			message: 'busy',
+		});
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(transport.sent).toHaveLength(1);
+
+		// Second timed-out open followed by transport replacement: old reply must not touch new transport.
+		const replacedOpenReq = client.buildRequest('rrext_process', {
+			arguments: { subcommand: 'open' },
+			token: 'tok-2',
+		});
+		const secondOutcome = await requestOutcome(client.request(replacedOpenReq, 20));
+		expect(secondOutcome.status).toBe('rejected');
+
+		const replacement = new ControlledTransport();
+		client.bindTransport(replacement);
+		await transport.receive(responseFor(transport.sent[1], { pipeId: 9, controlId: 'ctrl-9' }));
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(replacement.sent).toHaveLength(0);
+	});
+});
