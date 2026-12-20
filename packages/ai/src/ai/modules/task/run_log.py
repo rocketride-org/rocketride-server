@@ -58,7 +58,7 @@ import asyncio
 import tempfile
 import weakref
 from collections import deque
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from ai.constants import (
     CONST_LOG_SEGMENT_BYTES,
@@ -699,6 +699,11 @@ def _utf8_json_bytes(value: Any) -> int:
     return len(_dumps_jsonl(value).encode('utf-8'))
 
 
+def _stored_json_bytes(value: Any, *, sealed: bool) -> int:
+    """Return the UTF-8 byte length of ``value`` after unstamped seal-escaping is applied."""
+    return _utf8_json_bytes(value if sealed else escape_record(value))
+
+
 def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAYLOAD_BYTES) -> Dict[str, Any]:
     """
     Cap an event's serialized size, preserving metadata + timestamps.
@@ -735,9 +740,11 @@ def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAY
     Returns:
         The original message if within the cap, else a truncated copy.
     """
+    sealed = is_sealed_record(message)
     line = _dumps_jsonl(message)
     original_bytes = len(line.encode('utf-8'))
-    if original_bytes <= max_bytes:
+    measured_bytes = original_bytes if sealed else _utf8_json_bytes(escape_record(message))
+    if measured_bytes <= max_bytes:
         return message
 
     # Deep-copy via JSON round trip (cheap at these sizes) then blank the
@@ -753,14 +760,13 @@ def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAY
         # other is still raw text, where a private-use character is the text's own.
         if 'output' in body and isinstance(body['output'], str):
             output = body['output']
-            body['output'] = (_cut_whole(output, 1024) if is_sealed_record(message) else output[:1024]) + '…[truncated]'
+            body['output'] = (_cut_whole(output, 1024) if sealed else output[:1024]) + '…[truncated]'
         # Status snapshots: notes/pipeflow can balloon.
         if 'pipeflow' in body:
             body['pipeflow'] = {'__truncated': True}
     # Status snapshots: the run's message history and its status line, which no cap bounds at their source
     status = clipped.get('event') == 'apaevt_status_update' and isinstance(body, dict)
     if status:
-        sealed = is_sealed_record(message)
         # The newest messages of each list; how many older ones were left out rides beside the lists, never in them
         dropped: Dict[str, int] = {}
         for name in ('errors', 'warnings'):
@@ -775,7 +781,7 @@ def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAY
             if isinstance(body.get(name), str):
                 body[name] = _cut_message(body[name], sealed)
     clipped['__truncated'] = True
-    if isinstance(body, dict) and _utf8_json_bytes(clipped) > max_bytes:
+    if isinstance(body, dict) and _stored_json_bytes(clipped, sealed=sealed) > max_bytes:
         if status:
             # A status is a reader's whole snapshot: it keeps its counts and state, losing its largest fields only
             _shrink_status(clipped, max_bytes, sealed)
@@ -810,7 +816,7 @@ def _shrink_status(clipped: Dict[str, Any], max_bytes: int, sealed: bool) -> Non
 
     def size(value: Any) -> int:
         """The serialized UTF-8 byte length of ``value``, as the line will hold it."""
-        return _utf8_json_bytes(value)
+        return _stored_json_bytes(value, sealed=sealed)
 
     # Every text field at most as long as a status message, the identity's short ones untouched by it
     for name, value in list(body.items()):
@@ -942,6 +948,58 @@ from rocketride._log_codec import (  # noqa: E402  (import placed with its secti
 # =============================================================================
 # RUN LOG WRITER
 # =============================================================================
+
+
+def _first_held_seq(
+    control: Mapping[str, Any],
+    writer: Optional['RunLogWriter'] = None,
+    *,
+    spool_path: Optional[Callable[[int], str]] = None,
+) -> int:
+    """First sequence number still held by the log after segments are dropped, or 0 if nothing was logged."""
+    segments = control.get('segments') or []
+    if segments:
+        return int(segments[0].get('seq') or 0)
+    if writer is not None and writer._active_file is not None and writer._active_start_seq:
+        return int(writer._active_start_seq)
+    if (
+        writer is None
+        and spool_path is not None
+        and isinstance(control.get('active'), dict)
+        and control['active'].get('id') is not None
+        and control['active'].get('seq')
+        and os.path.exists(spool_path(int(control['active']['id'])))
+    ):
+        return int(control['active']['seq'])
+    last_seq = int(control.get('lastSeq') or 0)
+    return last_seq + 1 if last_seq else 0
+
+
+def _trim_chapters(
+    chapters: List[Dict[str, Any]],
+    first_kept_seq: Optional[int],
+    first_is_continuation: bool,
+    horizon_time: float,
+) -> List[Dict[str, Any]]:
+    """Keep chapters that are open or still overlap the retained segments."""
+    if first_kept_seq is None:
+        return [ch for ch in chapters if ch.get('endTime') is None or float(ch['endTime']) > horizon_time]
+
+    kept: List[Dict[str, Any]] = []
+    for idx, ch in enumerate(chapters):
+        end_time = ch.get('endTime')
+        if end_time is None or int(ch.get('beginSeq') or 0) >= first_kept_seq:
+            kept.append(ch)
+            continue
+        next_begin = int(chapters[idx + 1].get('beginSeq') or 0) if idx + 1 < len(chapters) else None
+        if next_begin is not None:
+            # Contiguous chapter sequences mean beginSeq < first_kept_seq < next_begin overlaps the
+            # retained segment even when that segment was resumed with a later run-begin or shares horizon_time.
+            if next_begin > first_kept_seq:
+                kept.append(ch)
+        elif first_is_continuation or float(end_time) > horizon_time:
+            kept.append(ch)
+    return kept
 
 
 class RunLogWriter:
@@ -1953,39 +2011,20 @@ class RunLogWriter:
             self._control['startTime'] = segments[0].get('startTime') if segments else None
 
         if evicted_any:
-            chapters = self._control.get('chapters', [])
-            if segments:
-                # The horizon is the first seq still held: a read from below it (the
-                # begin of a run whose first segments went) is told so, also when the
-                # evicted segment began exactly at that seq
-                first_kept_seq = int(segments[0].get('seq') or 0)
-                self._control['horizonSeq'] = max(int(self._control.get('horizonSeq', 0)), first_kept_seq)
-                first_is_continuation = not segments[0].get('chapterStart')
-                kept_chapters: List[Dict[str, Any]] = []
-                for idx, ch in enumerate(chapters):
-                    end_time = ch.get('endTime')
-                    if end_time is None or int(ch.get('beginSeq') or 0) >= first_kept_seq:
-                        kept_chapters.append(ch)
-                        continue
-                    # Closed chapter starting below first_kept_seq survives only if
-                    # it straddles into segments[0] (no later chapter starts <= first_kept_seq).
-                    next_begin = int(chapters[idx + 1].get('beginSeq') or 0) if idx + 1 < len(chapters) else None
-                    if (next_begin is None or next_begin > first_kept_seq) and (
-                        first_is_continuation or float(end_time) > horizon_time
-                    ):
-                        kept_chapters.append(ch)
-                self._control['chapters'] = kept_chapters
-            else:
-                if self._active_file is not None and self._active_start_seq:
-                    first_held = int(self._active_start_seq)
-                else:
-                    last_seq = int(self._control.get('lastSeq') or 0)
-                    first_held = last_seq + 1 if last_seq else 0
-                if first_held:
-                    self._control['horizonSeq'] = max(int(self._control.get('horizonSeq', 0)), first_held)
-                self._control['chapters'] = [
-                    ch for ch in chapters if ch.get('endTime') is None or float(ch['endTime']) > horizon_time
-                ]
+            # Step 2: move horizonSeq to the first sequence number still held
+            first_held = _first_held_seq(self._control, self)
+            if first_held:
+                self._control['horizonSeq'] = max(int(self._control.get('horizonSeq', 0)), first_held)
+
+            # Step 3: trim chapters that no longer overlap any retained segment
+            first_kept_seq = int(segments[0].get('seq') or 0) if segments else None
+            first_is_continuation = bool(segments) and not segments[0].get('chapterStart')
+            self._control['chapters'] = _trim_chapters(
+                self._control.get('chapters', []),
+                first_kept_seq,
+                first_is_continuation,
+                horizon_time,
+            )
 
     async def _delete_store_segment(self, seg_id: int) -> None:
         """Delete one evicted segment object from the store (best-effort)."""
@@ -2871,21 +2910,7 @@ class RunLogReader:
         # (RunLogWriter._apply_retention): a read from inside the dropped range
         # is told where the kept events begin
         if to_drop:
-            if control['segments']:
-                first_held = int(control['segments'][0].get('seq') or 0)
-            elif writer is not None and writer._active_file is not None and writer._active_start_seq:
-                first_held = int(writer._active_start_seq)
-            elif (
-                writer is None
-                and isinstance(control.get('active'), dict)
-                and control['active'].get('id') is not None
-                and control['active'].get('seq')
-                and os.path.exists(self._spool_path(int(control['active']['id'])))
-            ):
-                first_held = int(control['active']['seq'])
-            else:
-                last_seq = int(control.get('lastSeq') or 0)
-                first_held = last_seq + 1 if last_seq else 0
+            first_held = _first_held_seq(control, writer, spool_path=self._spool_path)
             if first_held:
                 control['horizonSeq'] = max(int(control.get('horizonSeq', 0)), first_held)
 

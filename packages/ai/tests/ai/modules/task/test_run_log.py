@@ -2367,3 +2367,40 @@ async def test_writer_and_reader_preserve_unicode_line_separators_across_store_r
     events = (await reader.read())['events']
     outputs = [e['body']['output'] for e in events if e.get('event') == 'output']
     assert outputs == payloads
+
+
+def test_truncate_event_measures_unstamped_escape_expansion_without_double_escaping_sealed():
+    """Unstamped records whose seal-escaped form exceeds the cap are truncated; already-sealed records are not."""
+    from ai.modules.task.run_log_seal import ESCAPE, escape_record
+
+    # 20,000 U+E002 chars = 60,000 raw UTF-8 bytes (< 64 KiB), but escape_record doubles them to 120,000 bytes (> 64 KiB).
+    unstamped = output_event(ESCAPE * 20_000)
+    clipped = truncate_event(unstamped)
+    assert clipped is not unstamped
+    assert clipped['__truncated'] is True
+    assert len(run_log._dumps_jsonl(escape_record(clipped)).encode('utf-8')) <= run_log.CONST_LOG_EVENT_PAYLOAD_BYTES
+
+    # Already-sealed record of 20,000 U+E002 chars (~60 KB) must not be escaped a second time.
+    already_sealed = {**output_event(ESCAPE * 20_000), 'seal': 1}
+    assert truncate_event(already_sealed) is already_sealed
+
+
+def test_trim_chapters_keeps_chapter_overlapping_resumed_segment_and_drops_wholly_evicted():
+    """A chapter straddling into a resumed segment survives even when endTime == horizon_time and chapterStart is True."""
+    # Chapter A (seq 1..10) overlaps retained segment (starts at seq 10, resumed with B's run-begin at seq 11).
+    chapters = [
+        {'beginSeq': 1, 'beginTime': 90.0, 'endTime': 100.0, 'outcome': 'ok'},
+        {'beginSeq': 11, 'beginTime': 100.0, 'endTime': 105.0, 'outcome': 'ok'},
+    ]
+    kept = run_log._trim_chapters(chapters, first_kept_seq=10, first_is_continuation=False, horizon_time=100.0)
+    assert [ch['beginSeq'] for ch in kept] == [1, 11]
+
+    # When chapter B begins right at first_kept_seq (seq 10), chapter A is wholly evicted and dropped.
+    chapters_exact = [
+        {'beginSeq': 1, 'beginTime': 90.0, 'endTime': 100.0, 'outcome': 'ok'},
+        {'beginSeq': 10, 'beginTime': 100.0, 'endTime': 105.0, 'outcome': 'ok'},
+    ]
+    kept_exact = run_log._trim_chapters(
+        chapters_exact, first_kept_seq=10, first_is_continuation=False, horizon_time=100.0
+    )
+    assert [ch['beginSeq'] for ch in kept_exact] == [10]
