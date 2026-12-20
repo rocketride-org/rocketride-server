@@ -208,6 +208,15 @@ def test_without_an_open_pipe_it_is_refused_as_the_tool_is_and_nothing_is_sent(g
     assert glb.connections.opened == 0
 
 
+@pytest.mark.parametrize('control', ['BEGIN', 'COMMIT', 'ROLLBACK'])
+@pytest.mark.parametrize('around', ['\u00a0{}', '{}\u00a0', '\u2003{};\u3000', '\x1f{}\x85'])
+def test_a_space_the_database_never_sees_hides_nothing(glb, control, around):
+    """The text is sent trimmed of every Unicode space, so it is read trimmed: BEGIN after one answered a success."""
+    with pytest.raises(ValueError, match=f'^{control.lower()} needs an open pipe'):
+        _run(pipe(glb, opened=False), around.format(control))
+    assert glb.connections.opened == 0
+
+
 def test_without_an_open_pipe_everything_else_still_reaches_the_database(glb):
     """A row is saved by a call with no pipe, and a savepoint is the database's to answer, as before."""
     assert _run(pipe(glb, opened=False), _insert('a'))['affected_rows'] == 1

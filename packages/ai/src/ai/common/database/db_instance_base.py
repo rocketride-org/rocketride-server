@@ -638,6 +638,8 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         if not sql or not isinstance(sql, str) or not sql.strip():
             raise ValueError('"sql" is required and must be a non-empty string')
         self._requireExecute()
+        # The text is trimmed here, once, so what Step 3 reads is what Step 4 sends
+        sql = sql.strip()
 
         # Step 2: the arguments, checked before anything is sent; a removed session_id is refused, not ignored
         self._refuseSessionId(args)
@@ -655,7 +657,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
                 raise ValueError(_NEEDS_OPEN_PIPE.format(tool=control[0]))
 
         # Step 4: one path whether or not a transaction is open, so a failure reads the same either way
-        result = self._executeRawQuery(sql.strip(), params, row_mode)
+        result = self._executeRawQuery(sql, params, row_mode)
         rows = [self._sanitize_row(row) for row in result['rows']]
         return {'rows': rows, 'affected_rows': result['affected_rows']}
 
