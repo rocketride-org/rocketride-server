@@ -149,7 +149,8 @@ class TaskError(RuntimeError):
     Codes:
     - TASK_NOT_REGISTERED: the address or project/source names no live task
       on any rung the caller may reach — never started, terminated,
-      replaced, or the engine restarted and rebuilt its in-memory registry
+      replaced, or the engine restarted and rebuilt its in-memory registry;
+      or the version it names, or the run it names is on, was deleted
     - TASK_COMPLETED: the task finished before the request could be served
     - TASK_STOPPED: the task was stopped or cancelled before the request
     - TASK_PERMISSION_DENIED: the caller may not do what the request asks

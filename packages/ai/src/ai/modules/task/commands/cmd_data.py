@@ -561,7 +561,8 @@ class DataCommands(DAPConn):
 
         Raises:
             TaskError: TASK_PARAM_REJECTED; TASK_INVALID_ARGUMENT (``field='token'``)
-                for data sent to a run whose source drives itself; or the
+                for data sent to a run whose source drives itself;
+                TASK_NOT_REGISTERED for a run of a deleted version; or the
                 engine could not start.
             OutOfCreditsError: The paying unit is out of credit.
             PermissionError: A scoped key on a publication that is not free.
