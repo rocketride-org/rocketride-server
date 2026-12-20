@@ -39,7 +39,6 @@ import os
 import tempfile
 from typing import Any, Dict
 
-import rocketlib
 from rocketlib import warning
 
 from ai.common.server_env import check_server_environment
@@ -47,6 +46,7 @@ from ai.constants import CONST_TASK_DATA_PATH
 from ai.modules.task.launcher import RUNTIMES
 from ai.proc_privacy import make_process_private, should_make_private
 from ai.web import WebServer
+from ai.web.server import is_engine_cancelled
 
 
 def _make_engine_private() -> None:
@@ -298,20 +298,9 @@ Examples:
     return parser
 
 
-def _is_cancelled() -> bool:
-    """Return whether the engine received a stop signal (SIGTERM/SIGINT)."""
-    check = getattr(rocketlib, 'isCancelled', None)
-    if check is None:
-        return False
-    try:
-        return bool(check())
-    except Exception:
-        return False
-
-
 async def _watch_cancel(target: asyncio.Task[Any], interval: float = 0.05) -> None:
     """Cancel ``target`` as soon as the engine's global cancel flag is set."""
-    while not _is_cancelled():
+    while not is_engine_cancelled():
         await asyncio.sleep(interval)
     target.cancel()
 
@@ -329,20 +318,19 @@ async def _shutdown_prepared_server(server: Any) -> None:
 
 async def _prepare_server(
     config: Dict[str, Any],
-    *,
-    _prepared: Dict[str, Any] | None = None,
+    prepared: Dict[str, Any],
 ) -> WebServer | None:
-    """Run startup checks and register modules, stopping early if cancelled."""
-    if _is_cancelled():
+    """Run startup checks and register modules, recording the server for ``run()`` rollback on abort."""
+    if is_engine_cancelled():
         return None
 
     _require_writable_task_data()
-    if _is_cancelled():
+    if is_engine_cancelled():
         return None
 
     # Create the server
     server = WebServer(config=config, standardEndpoints=False)
-    if _is_cancelled():
+    if is_engine_cancelled():
         return None
 
     # After WebServer, which loads the engine's .env: a retired ROCKETRIDE_*
@@ -356,13 +344,13 @@ async def _prepare_server(
     # After WebServer, which loads the engine's .env (RR_PROC_PRIVATE may live
     # there), and before serving, so before any task exists.
     _make_engine_private()
-    if _is_cancelled():
+    if is_engine_cancelled():
         return None
 
     # After the .env is loaded (RR_STORE_URL may live there), before any module reads the store: a missing or
     # unreachable store stops the start here, naming it, instead of failing every file operation later
     await _require_store()
-    if _is_cancelled():
+    if is_engine_cancelled():
         return None
 
     # Add our modules
@@ -379,7 +367,7 @@ async def _prepare_server(
     from rocketlib import loadInstalledNodes
 
     loadInstalledNodes([])
-    if _is_cancelled():
+    if is_engine_cancelled():
         return None
 
     try:
@@ -387,67 +375,53 @@ async def _prepare_server(
     except OutboundStartError as e:
         raise SystemExit(str(e)) from None
 
-    if _prepared is not None:
-        _prepared['server'] = server
+    prepared['server'] = server
 
-    try:
-        server.use('task_http')
-        server.use('shell')
-        server.use('mcp')
-        if _is_cancelled():
-            if _prepared is None:
-                await _shutdown_prepared_server(server)
-            return None
+    server.use('task_http')
+    server.use('shell')
+    server.use('mcp')
+    if is_engine_cancelled():
+        return None
 
-        # Uniform entry point — OSS is a no-op; SaaS registers all HTTP routes
-        # (Zitadel callback, Stripe webhook, Stripe Connect, Marketplace) and
-        # initialises the database schema before the server starts accepting connections.
-        from ai.account import account
+    # Uniform entry point — OSS is a no-op; SaaS registers all HTTP routes
+    # (Zitadel callback, Stripe webhook, Stripe Connect, Marketplace) and
+    # initialises the database schema before the server starts accepting connections.
+    from ai.account import account
 
-        await account.init_account(server)
-        if _is_cancelled():
-            if _prepared is None:
-                await _shutdown_prepared_server(server)
-            return None
+    await account.init_account(server)
+    if is_engine_cancelled():
+        return None
 
-        # The credential declarations of the platform's public nodes, from the rail's rows: the credential types
-        # are settled from them. After init_account, which makes the rail readable and, on OSS, seeds it
-        from ai.modules.task import node_store
+    # The credential declarations of the platform's public nodes, from the rail's rows: the credential types
+    # are settled from them. After init_account, which makes the rail readable and, on OSS, seeds it
+    from ai.modules.task import node_store
 
-        await node_store.refresh_declarations()
-        if _is_cancelled():
-            if _prepared is None:
-                await _shutdown_prepared_server(server)
-            return None
-        # A rail that cannot be read at the start stops the start, as a store that cannot be reached does: the
-        # reason is in the log line above. A rail that is read and holds no node yet (a seed still running)
-        # does not: a request that names a node whose type is not held reads them again (node_store._learn_types)
-        unreadable = node_store.unavailable()
-        if unreadable:
-            raise SystemExit(f'{unreadable}. Start the server again once the rail can be read.')
+    await node_store.refresh_declarations()
+    if is_engine_cancelled():
+        return None
+    # A rail that cannot be read at the start stops the start, as a store that cannot be reached does: the
+    # reason is in the log line above. A rail that is read and holds no node yet (a seed still running)
+    # does not: a request that names a node whose type is not held reads them again (node_store._learn_types)
+    unreadable = node_store.unavailable()
+    if unreadable:
+        raise SystemExit(f'{unreadable}. Start the server again once the rail can be read.')
 
-        # The hold releases of the other server processes, on the bus
-        # init_account just installed (SaaS's Redis one; OSS keeps the in-process
-        # bus), before any command is served
-        server.app.state.task.subscribe_server_bus()
+    # The hold releases of the other server processes, on the bus
+    # init_account just installed (SaaS's Redis one; OSS keeps the in-process
+    # bus), before any command is served
+    server.app.state.task.subscribe_server_bus()
 
-        # The public-page catch-all registers LAST, after every module and account
-        # route, so every real route wins (FastAPI matches in registration order).
-        # It then builds the first page aggregate from the published app manifests.
-        # Bounded: a slow store starts the engine on the legacy page list while the
-        # build finishes in the background; a failed build keeps the legacy list
-        # until the next platform app deploy event or the refresh backstop.
-        from ai.modules.shell import register_public_pages
+    # The public-page catch-all registers LAST, after every module and account
+    # route, so every real route wins (FastAPI matches in registration order).
+    # It then builds the first page aggregate from the published app manifests.
+    # Bounded: a slow store starts the engine on the legacy page list while the
+    # build finishes in the background; a failed build keeps the legacy list
+    # until the next platform app deploy event or the refresh backstop.
+    from ai.modules.shell import register_public_pages
 
-        await register_public_pages(server)
-        if _is_cancelled():
-            if _prepared is None:
-                await _shutdown_prepared_server(server)
-            return None
-    except BaseException:
-        if _prepared is None:
-            await _shutdown_prepared_server(server)
-        raise
+    await register_public_pages(server)
+    if is_engine_cancelled():
+        return None
 
     return server
 
@@ -462,7 +436,7 @@ async def run(config: Dict[str, Any] = None) -> None:
     Args:
         config: Configuration dict (from argparse or programmatic use)
     """
-    if _is_cancelled():
+    if is_engine_cancelled():
         return
 
     if config is None:
@@ -497,9 +471,9 @@ async def run(config: Dict[str, Any] = None) -> None:
     server: WebServer | None = None
     pending_exc: BaseException | None = None
     try:
-        server = await _prepare_server(config, _prepared=prepared)
+        server = await _prepare_server(config, prepared)
     except asyncio.CancelledError as exc:
-        if _is_cancelled():
+        if is_engine_cancelled():
             if current is not None:
                 current.uncancel()
         else:
@@ -513,7 +487,7 @@ async def run(config: Dict[str, Any] = None) -> None:
                 await watcher
             except asyncio.CancelledError:
                 if current is not None and current.cancelling() > 0:
-                    if _is_cancelled():
+                    if is_engine_cancelled():
                         current.uncancel()
                     elif pending_exc is None:
                         pending_exc = asyncio.CancelledError()
@@ -529,7 +503,7 @@ async def run(config: Dict[str, Any] = None) -> None:
             await _shutdown_prepared_server(rollback_target)
         raise pending_exc
 
-    if server is None or _is_cancelled():
+    if server is None or is_engine_cancelled():
         if rollback_target is not None:
             await _shutdown_prepared_server(rollback_target)
         return

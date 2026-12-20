@@ -155,7 +155,7 @@ def _url_host(host: str) -> str:
     return f'[{bare}]' if ':' in bare else bare
 
 
-def _is_engine_cancelled() -> bool:
+def is_engine_cancelled() -> bool:
     """Return whether the C++ engine has already received a stop signal."""
     check = getattr(rocketlib, 'isCancelled', None)
     if check is None:
@@ -642,7 +642,7 @@ class WebServer:
         if callable(original_serve):
 
             async def _serve_unless_cancelled(sockets=None):
-                if _is_engine_cancelled() or server.should_exit:
+                if is_engine_cancelled() or server.should_exit:
                     return
                 await original_serve(sockets=sockets)
 
@@ -654,7 +654,7 @@ class WebServer:
         if callable(original_on_tick):
 
             async def _on_tick_or_cancelled(counter: int) -> bool:
-                if _is_engine_cancelled():
+                if is_engine_cancelled():
                     server.should_exit = True
                     return True
                 return await original_on_tick(counter)
@@ -1372,7 +1372,7 @@ class WebServer:
         if self.server is None:
             raise RuntimeError('Server is not configured. Something went wrong during initialization.')
 
-        if _is_engine_cancelled():
+        if is_engine_cancelled():
             return
 
         # Get the server start time
@@ -1401,7 +1401,7 @@ class WebServer:
 
         self._lifespan_started = False
         try:
-            if _is_engine_cancelled():
+            if is_engine_cancelled():
                 return
 
             # Record the wall-clock time at which the server began serving; used by
