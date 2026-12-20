@@ -774,6 +774,68 @@ Error init() noexcept {
         }
     }
 
+    // Wrap os._exit under the output sink so Python hard exits flush
+    // sys.stdout/sys.stderr and drain the in-process fd 1 / fd 2 pipes before
+    // kernel _exit(2) kills the reader threads (R14-C11-02-b1).
+    if (engine::monitor::sink::installed()) {
+        try {
+            py::module_ os = py::module_::import("os");
+            py::object origExit = os.attr("_exit");
+#if !ROCKETRIDE_PLAT_WIN
+            const auto ownerPid = ::getpid();
+#endif
+            os.attr("_exit") = py::cpp_function(
+                [origExit
+#if !ROCKETRIDE_PLAT_WIN
+                 ,
+                 ownerPid
+#endif
+            ](py::object status) {
+                    // Validate integer status first so a caught TypeError never
+                    // latches exitBegun(); origExit still enforces CPython's
+                    // exact int range check.
+                    if (PyIndex_Check(status.ptr())) {
+                        bool sameProcess = true;
+#if !ROCKETRIDE_PLAT_WIN
+                        sameProcess = (::getpid() == ownerPid);
+#endif
+                        static thread_local bool settling = false;
+                        if (sameProcess && !settling) {
+                            settling = true;
+                            util::Guard resetSettling{
+                                [] {}, [&] { settling = false; }};
+                            engine::monitor::sink::exitBegun();
+                            try {
+                                py::module_ sys = py::module_::import("sys");
+                                for (const char *name : {"stdout", "stderr"}) {
+                                    try {
+                                        py::object stream = sys.attr(name);
+                                        if (!stream.is_none())
+                                            stream.attr("flush")();
+                                    } catch (...) {
+                                        // Flush each stream independently
+                                    }
+                                }
+                            } catch (...) {
+                                // Best-effort flush before _exit
+                            }
+                            {
+                                py::gil_scoped_release release;
+                                engine::monitor::sink::settle(1000);
+                            }
+                            origExit(status);
+                            return;
+                        }
+                    }
+                    origExit(status);
+                },
+                py::arg("status"));
+        } catch (const py::error_already_set &e) {
+            LOG(Python, "Warning: could not wrap os._exit for output sink",
+                e.what());
+        }
+    }
+
     // Release the GIL
     g_threadState = ::PyEval_SaveThread();
 

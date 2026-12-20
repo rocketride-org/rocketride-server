@@ -1053,3 +1053,22 @@ print('ENDING', flush=True)
     assert 'ENDING' in child.lines, child.lines[-15:]
     _assert_exits_with_its_frame(child, code)
     assert any(_STALLED in line for line in child.before_frame()), child.lines[-15:]
+
+
+def test_os_exit_delivers_stdout_and_stderr_through_sink(tmp_path):
+    """Verify os._exit settles the output sink so stdout and stderr lines reach the reader (R14-C11-02-b1)."""
+    lines = _server_lines(
+        tmp_path,
+        """
+import os, sys
+sys.stderr.write('C1102_EXIT stderr: refusing to load\\n')
+sys.stderr.flush()
+sys.stdout.write('C1102_EXIT stdout: refusing to load\\n')
+sys.stdout.flush()
+os._exit(1)
+""",
+    )
+    assert 'C1102_EXIT stdout: refusing to load' in lines, lines
+    assert 'C1102_EXIT stderr: refusing to load' in lines, lines
+    # os._exit bypasses Py_RunMain teardown, so no >EXIT* frame is emitted
+    assert not _frames(lines, 'EXIT*'), lines

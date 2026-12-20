@@ -1157,6 +1157,21 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
     //-------------------------------------------------------------
     /// @details
+    ///		Marks exit begun and drains the output sink's fd 1 / fd 2
+    ///		pipes up to boundMs so buffered node output is delivered
+    ///		before a hard exit (R14-C11-02-b1).
+    ///------------------------------------------------------------
+    engLib.PYBIND_FUNCTION(
+        _settleOutputSink,
+        [](uint32_t boundMs) {
+            py::gil_scoped_release release;
+            engine::monitor::sink::exitBegun();
+            engine::monitor::sink::settle(boundMs);
+        },
+        py::arg("boundMs") = 1000);
+
+    //-------------------------------------------------------------
+    /// @details
     ///		Writes a monitor line with a tag node code may still
     ///		write itself; the message parts MUST be convertable to
     ///		python strings and are separated by spaces. Every other
