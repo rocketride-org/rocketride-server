@@ -655,16 +655,17 @@ class DeployApi:
         """
         A deployment's failure record, newest first, as the standard list
         envelope: why its shared engine failed to start, stopped
-        unexpectedly or exited with an error, or why its schedule was
-        refused.
+        unexpectedly or exited with an error, why a node could not start
+        for a request, or why its schedule was refused.
 
         Each row is a history row (action ``engine_failed``) with its record
         in ``data``: ``kind``, ``sentence``, ``text`` (the engine's own text
-        of a failed start the publishing side started, or the server's own
-        refusal of a scheduled run) or ``startedBy`` (in its place, on a
-        failed start a caller outside the publishing team started),
-        ``audience``, ``source`` and ``repeated``. A crash or an error exit
-        carries neither ``text`` nor ``startedBy``. ``history`` shows the same
+        or the node's error, when the publishing side started the engine or
+        the run, or the server's own refusal of a scheduled run) or
+        ``startedBy`` (in its place, when a caller outside the publishing
+        side started it), ``audience``, ``source`` and ``repeated``. A crash,
+        an error exit, and a node that failed on a connection that is, or may be,
+        a colleague's own carry neither ``text`` nor ``startedBy``. ``history`` shows the same
         rows without ``data``.
 
         A version's rows are readable by an org admin. Any other caller

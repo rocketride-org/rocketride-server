@@ -4682,7 +4682,7 @@ async def test_the_one_holder_of_a_shared_engine_reads_how_it_ended_and_the_ops_
     from ai.modules.task.types import TaskError
 
     t = _ending_task(0 if exit_event is None else 1, was_running=was_running)
-    t.shared = True
+    t.shared, t._ran = True, was_running
     t._stop_reason = stop_reason
     t._server.broadcast_server_event = AsyncMock()
     run_log = AsyncMock()
@@ -4741,7 +4741,7 @@ async def test_a_shared_engines_failure_is_recorded_for_the_team_that_publishes_
     starter = SimpleNamespace(name='starter')
     other = SimpleNamespace(name='other')
     t = _ending_task(0 if exit_event is None else 1, was_running=was_running)
-    t.shared = True
+    t.shared, t._ran = True, was_running
     t._stop_reason = stop_reason
     t._server.broadcast_server_event = AsyncMock()
     t._server.control_by_key = {'starter-key': starter, 'other-key': other}.__getitem__
@@ -4761,6 +4761,48 @@ async def test_a_shared_engines_failure_is_recorded_for_the_team_that_publishes_
     assert (got_kind, got_sentence) == (kind, sentence)
     assert controls == [starter, other] and got_starter is starter
     assert text == t._status.exitMessage
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('how', ['crash', 'exit', 'failed start', 'clean end'])
+@pytest.mark.parametrize('stop', ['before', 'once the exit was told', 'during the cleanup', None])
+async def test_an_end_first_seen_while_the_server_stops_is_no_failure(stop, how, monkeypatch):
+    """
+    F1, F2. An engine that goes because its server goes leaves no row. One whose end the server had already seen
+    keeps its row, though the stop begins while it is being cleaned up. One that ended with 0 completed, though it
+    never said that it runs: no row.
+    """
+    from ai.modules.task import deployment_failures
+
+    recorded = AsyncMock(return_value=1)
+    monkeypatch.setattr(deployment_failures, 'record_engine_end', recorded)
+    server_stops = [stop == 'before']
+    code = {'crash': -9, 'clean end': 0}.get(how, 1)
+    t = _ending_task(code, was_running=how in ('crash', 'exit'))
+    t._ran = how in ('crash', 'exit')
+    t.shared = True
+    t._server.broadcast_server_event = AsyncMock()
+    t._server.control_by_key = {'key': SimpleNamespace()}.__getitem__
+    t._server._is_stopping = lambda: server_stops[0]
+    t._holds, t._first_holder, t._run_logs = {'key': False}, 'key', {}
+
+    async def send(*_, **__):
+        server_stops[0] = server_stops[0] or stop is not None
+
+    t._send_status_update = send
+    if how == 'crash':
+        await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
+    elif stop == 'once the exit was told':
+        await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': {'exitCode': code}})
+    if stop == 'once the exit was told':
+        # The stop also asks this engine to end, which it finds still listed
+        server_stops[0], t._stop_reason = True, 'server stop'
+    await TaskEngine._terminated(t)
+
+    assert server_stops == [stop is not None]
+    # Of the same kind, whatever came meanwhile
+    kind = {'crash': 'stopped_unexpectedly', 'exit': 'exited_with_error', 'failed start': 'failed_to_start'}.get(how)
+    assert [call.args[2] for call in recorded.await_args_list] == ([kind] if kind and stop != 'before' else [])
 
 
 @pytest.mark.asyncio
@@ -5689,8 +5731,8 @@ async def test_start_task_clears_the_previous_runs_crash_state(monkeypatch):
     t._crash = 'SIGSEGV (code 11)'
     t._process_killed = True
     t._gave_up = True
-    # Nor is it one that ran, and it counts its cut requests from zero
-    t._ran, t._failed_seen = True, 3
+    # Nor is it one that ran, or that ended in a server stop, and it counts its cut requests from zero
+    t._ran, t._failed_seen, t._ended_in_server_stop = True, 3, True
 
     with pytest.raises(_LaunchStop):
         await TaskEngine.start_task(t)
@@ -5698,7 +5740,7 @@ async def test_start_task_clears_the_previous_runs_crash_state(monkeypatch):
     assert t._crash is None
     assert t._process_killed is False
     assert t._gave_up is False
-    assert (t._ran, t._failed_seen) == (False, 0)
+    assert (t._ran, t._failed_seen, t._ended_in_server_stop) == (False, 0, None)
 
 
 async def test_an_engine_that_ends_while_the_run_log_opens_ends_the_start(monkeypatch):

@@ -1,0 +1,176 @@
+"""A published pipe's node cannot start for a request: what the caller is told, and what the server records (F3, F4)."""
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from ai.modules.task import credential_scrub, deployment_failures, node_credentials
+from ai.modules.task.engine_key import IndexMap
+from ai.modules.task.task_control import TaskControl
+from ai.modules.task.task_engine import AdmittedBinding, TaskEngine
+
+from .test_engine_stops import DOORS, _started, _until, catalog, deployments, engines, rungs, serving, ticking  # noqa: F401
+from .test_engine_stops import world as world  # noqa: F401
+from .test_resolve_target import TEAM, _call, _caller
+from .test_task_engine_sharing import ADDRESS
+
+SECRET = 'hunter2-hunter2'
+SAID = f'could not connect to db.example as reporting:{SECRET}'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'door, answered',
+    [(door, answered) for door in DOORS for answered in (False, True) if (door, answered) != ('open', True)],
+)
+async def test_the_caller_is_told_as_before_and_waits_for_no_record(world, monkeypatch, door, answered):  # noqa: F811
+    """F3, F5. The server takes the mark off the answer, and writes while the caller already has its error."""
+    control, _ = await _started(world)
+    control.credentials = _chosen('team')
+    credential_scrub.register_values(control.key, [SECRET])
+    go = asyncio.Event()
+    recorded = []
+
+    async def record(*args):
+        await go.wait()
+        recorded.append(args)
+
+    monkeypatch.setattr(deployment_failures, 'record_node_start', record)
+    failed = {'body': {'error': SAID}} if answered else {'success': False, 'message': SAID}
+    subcommand = 'process' if door == 'submit' else door
+    world.answers[subcommand] = {**failed, 'failedStart': {'node': 'db_1', 'text': SAID}}
+
+    send, answers = TaskEngine._send_data, []
+
+    async def sent(engine, *args, **kwargs):
+        answers.append(await send(engine, *args, **kwargs))
+        return answers[-1]
+
+    monkeypatch.setattr(TaskEngine, '_send_data', sent)
+    try:
+        told = await asyncio.wait_for(_call(world.rungs, door, ADDRESS), 5)
+    except RuntimeError as error:
+        told = str(error)
+    assert 'could not connect' in str(told) and 'failedStart' not in str((told, answers))
+    assert not recorded
+    go.set()
+    await asyncio.sleep(0.01)
+    ((_, whose, version, connection, own, text),) = recorded
+    assert (whose, version, connection, own) == (control, 1, 'team', True)
+    assert 'reporting' in text and SECRET not in text
+
+
+class _Store:
+    """The account calls a row needs: who published each version, and the rows."""
+
+    def __init__(self):
+        self.rows = []
+
+    async def deployments_versions(self, *_):
+        return [{'version': version, 'publishedBy': {'userId': 'user-a'}} for version in (1, 2)]
+
+    async def person_teams(self, *_):
+        return [{'id': TEAM}]
+
+    async def deployments_history(self, *_):
+        return {'rows': []}
+
+    async def deployments_history_append(self, org, project, action, actor, version=None, data=None):
+        self.rows.append((version, data))
+
+
+#: The run stays on its version
+STAYS = 'stays'
+
+
+def _chosen(scope, node='db_1'):
+    return {node: SimpleNamespace(account=SimpleNamespace(scope=scope))} if scope else {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'caller, scope, moves_to, has_text',
+    [
+        ('user-a', 'user', STAYS, True),  # the publisher's own
+        ('user-a', None, STAYS, True),
+        ('user-a', 'team', STAYS, True),
+        ('user-b', 'team', STAYS, False),  # a colleague calls the same run, on a connection of their own
+        ('user-b', None, STAYS, True),
+        # The run moves to version 2, with other connections and another name for the node, while its request still runs on version 1
+        ('user-a', 'team', 'team', True),
+        ('user-b', 'user', None, False),
+        ('user-a', 'user', None, False),
+        ('user-a', None, 'user', False),
+    ],
+)
+async def test_the_row_is_of_the_request_that_failed(world, monkeypatch, caller, scope, moves_to, has_text):  # noqa: F811
+    """F3, F4. Its version, its node, its caller and its connection, and no secret, through the server's own code."""
+    from ai.account import account
+
+    store = _Store()
+    for call in ('versions', 'history', 'history_append'):
+        monkeypatch.setattr(account, f'deployments_{call}', getattr(store, f'deployments_{call}'), raising=False)
+    monkeypatch.setattr(account, 'person_teams', store.person_teams, raising=False)
+    world.rungs.publish(TEAM, 1)
+    name = f'{TEAM}/{ADDRESS}'
+    await _call(world.rungs, 'process', name)
+    control, engine = world.rungs.control('team'), world.engine
+    control.credentials = _chosen(scope)
+    engine._index_cache = control.index_cache = IndexMap(['src', 'db_1'], 2, engine_indexes=True)
+    credential_scrub.register_values(control.key, [SECRET])
+    world.answers['process'] = {'success': False, 'message': SAID, 'failedStart': {'node': 'db_1', 'text': SAID * 60}}
+    world.process[engine].gate = asyncio.Event()
+    world.ran.clear()
+    call = asyncio.ensure_future(_call(world.rungs, 'process', control.key, _caller(caller)))
+    await _until(lambda: world.ran, 'the request runs')
+    if moves_to != STAYS:
+        control.version, control.credentials = 2, _chosen(moves_to, 'db_renamed')
+        control.index_cache = IndexMap(['src', 'db_renamed'], 2, engine_indexes=True)
+    world.process[engine].gate.set()
+    with pytest.raises(RuntimeError, match='could not connect') as told:
+        await asyncio.wait_for(call, 5)
+    assert SECRET not in str(told.value)
+    await _until(lambda: store.rows, 'the row')
+    ((version, row),) = store.rows
+    assert (version, row['kind'], row['audience']) == (1, 'failed_to_start', control.deployment.team_id)
+    assert bool(row.get('text')) is has_text and 'startedBy' not in row
+    if has_text:
+        assert 'reporting' in row['text'] and SECRET not in str(row) and len(row['text']) < 60 * len(SAID)
+
+
+@pytest.mark.parametrize('names', [['src', 'db_1'], ['src', 'db_main']], ids=['the same name', 'renamed'])
+@pytest.mark.parametrize('scope, expected', [('user', ('user', False)), ('team', ('user', False)), (None, ('', True))])
+def test_whose_connection_the_node_used_is_read_by_the_name_it_had(scope, names, expected):
+    """F4. A version that renames its nodes may run on the same engine: the request's own names find its connection."""
+    engine = MagicMock(spec=TaskEngine, index_map=IndexMap(['src', 'db_1'], 2, engine_indexes=True))
+    before = IndexMap(['src', 'db_1'], 2, engine_indexes=True)
+    binding = AdmittedBinding('run-1', None, credentials=_chosen(scope), index_map=before)
+    after = IndexMap(names, 2, engine_indexes=True)
+    control = MagicMock(
+        spec=TaskControl, credentials={}, caller_id='user-1', orgId='org-1', draining=[], index_map=after
+    )
+    assert node_credentials.connection_of(engine, control, binding, 'db_1') == expected
+
+
+@pytest.mark.parametrize(
+    'caller, scope, expected',
+    [
+        (None, 'team', ('team', True)),
+        ('user-1', 'user', ('user', True)),
+        # Another caller's connection is theirs, whatever the run's own start chose
+        ('user-2', 'team', ('user', False)),
+        ('user-2', None, ('', False)),
+    ],
+)
+def test_whose_connection_the_node_used(caller, scope, expected):
+    """F4. The run's own choice for its own caller; a connection of their own for anyone else."""
+    person = caller and SimpleNamespace(userId=caller, organization={'id': 'org-1'})
+    credentials = _chosen(scope)
+    binding = AdmittedBinding('run-1', person, credentials=credentials)
+    control = MagicMock(spec=TaskControl, credentials=credentials, caller_id='user-1', orgId='org-1')
+    engine = MagicMock(spec=TaskEngine)  # whose id of the node is the control's own here
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(node_credentials, '_author_node', lambda task, control, node, names=None: node)
+        assert node_credentials.connection_of(engine, control, binding, 'db_1') == expected

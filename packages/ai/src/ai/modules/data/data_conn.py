@@ -74,6 +74,7 @@ STREAM_VALUE_MAX_BYTES = CONST_WEB_WS_MAX_SIZE
 # this module or of ai.web.metrics redirects nothing data_conn books (R389)
 from ai.web.metrics import metrics as _metrics
 from ai.web.metrics.cpu import _REQUEST_PIPES
+from rocketlib.filters import take_failed_start
 from rocketlib.process import _HELD
 from .caller_context import set_pending_caller
 from rocketlib import (
@@ -1897,6 +1898,7 @@ class DataConn(DAPConn):
             RequestCut: The engine was told to stop while the request ran, and it did not complete
         """
         # What a request says while its engine ends is about the engine, never about the request
+        caller = (request.get('arguments') or {}).get('_caller') or {}
         try:
             response = await self._run_subcommand(request)
         except (RequestCancelled, RequestNotTaken):
@@ -1904,10 +1906,17 @@ class DataConn(DAPConn):
         except Exception as exc:
             if isCancelled():
                 raise RequestCut('The engine stopped') from exc
-            raise
+            failed_start = take_failed_start(caller.get('correlationId'), str(exc))
+            if failed_start is None:
+                raise
+            return {**self.build_exception(request, exc), 'failedStart': failed_start}
         body = response.get('body')
-        if isinstance(body, dict) and 'error' in body and isCancelled():
-            raise RequestCut('The engine stopped')
+        if isinstance(body, dict) and 'error' in body:
+            if isCancelled():
+                raise RequestCut('The engine stopped')
+            failed_start = take_failed_start(caller.get('correlationId'), body['error'])
+            if failed_start is not None:
+                return {**response, 'failedStart': failed_start}
         return response
 
     async def _run_subcommand(self, request: Dict[str, Any]) -> Dict[str, Any]:

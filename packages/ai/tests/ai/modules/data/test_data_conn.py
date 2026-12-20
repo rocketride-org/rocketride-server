@@ -3286,3 +3286,39 @@ def test_the_worker_pool_is_two_per_engine_thread_and_never_smaller_than_asyncio
         data_conn._size_worker_pool(loop, not_a_count)
 
     assert loop.sizes == [28, 128]
+
+
+# ---------------------------------------------------------------------------
+# A node that could not start failed the request
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subcommand', ['write', 'close', 'process', 'tool', 'open'])
+@pytest.mark.parametrize('answered', [False, True], ids=['raised', 'in the body'])
+async def test_a_request_a_failed_node_start_failed_says_so_to_the_server(monkeypatch, subcommand, answered):
+    """F3. The caller's error is the same one; the mark beside it is the server's to take."""
+    from rocketlib import filters
+
+    conn = _make_conn()
+    conn.build_exception = lambda request, exc: {'success': False, 'message': str(exc)}
+    result = (
+        {'return_value': {'body': {'error': {'message': 'no such host\n\t"db"', 'code': 19}}}}
+        if answered
+        else {'side_effect': RuntimeError('no such host\n\t"db"')}
+    )
+    monkeypatch.setattr(conn, f'_{subcommand}', AsyncMock(**result), raising=False)
+    request = {'arguments': {'subcommand': subcommand, 'pipeId': 1, '_caller': {'correlationId': 'cid-1'}}}
+    mark = {'node': 'db_1', 'text': 'no such host\n\t"db"'}
+    monkeypatch.setitem(filters._FAILED_STARTS, 'cid-1', [dict(mark)])
+
+    answer = await conn.on_rrext_process(request)
+    same = result['return_value'] if answered else {'success': False, 'message': mark['text']}
+    assert answer == {**same, 'failedStart': mark}
+
+    # The next failure of the same request is not that one's
+    if answered:
+        assert await conn.on_rrext_process(request) == same
+    else:
+        with pytest.raises(RuntimeError, match='no such host'):
+            await conn.on_rrext_process(request)

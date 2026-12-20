@@ -303,6 +303,10 @@ class AdmittedBinding(NamedTuple):
             ``credential_limits`` (``deploy``) when a handle opens (R7 C21).
         running: True from the send of an open or a one-frame request until the engine answered that it completed:
             one that ends while True failed or was cut, and counts in the run's failures (``_count_cut``).
+        version: The version the control ran when the binding was admitted: the control may move on to a newer one
+            while the binding still runs on this engine.
+        credentials: The connections the control's start had chosen then, by node.
+        index_map: How the control's pipeline named its nodes then.
     """
 
     control_key: str
@@ -310,6 +314,9 @@ class AdmittedBinding(NamedTuple):
     trace_id: Optional[int] = None
     dispatch: bool = False
     running: bool = False
+    version: Optional[int] = None
+    credentials: Optional[Mapping[str, Any]] = None
+    index_map: Any = None
 
 
 # Environment the task subprocess inherits from the engine. The engine process
@@ -3529,6 +3536,11 @@ class TaskEngine(DAPBase):
         frame_control = stamp.get('controlId') if isinstance(stamp, dict) else None
         keys = [frame_control] if isinstance(frame_control, str) and frame_control else self.masking_keys()
 
+        # A node that could not start for this request: its publisher reads why (deployment_failures), the caller's
+        # answer is as it was and waits for nothing
+        if response.get('failedStart'):
+            self._note_failed_start(response.pop('failedStart'), stamp, keys)
+
         # Propagate subprocess failures so callers don't silently
         # receive success for a failed operation.
         if client.did_fail(response):
@@ -3667,7 +3679,15 @@ class TaskEngine(DAPBase):
         return self._trace_numbers
 
     def admit_binding(
-        self, correlation_id: str, control_key: str, caller: Optional['AccountInfo'], *, dispatch: bool = False
+        self,
+        correlation_id: str,
+        control_key: str,
+        caller: Optional['AccountInfo'],
+        *,
+        dispatch: bool = False,
+        version: Optional[int] = None,
+        credentials: Optional[Mapping[str, Any]] = None,
+        index_map: Any = None,
     ) -> None:
         """
         Record a binding EaaS is about to send this engine, before its first frame goes out.
@@ -3682,8 +3702,13 @@ class TaskEngine(DAPBase):
                 server opens with no caller.
             dispatch: The request came from the trusted in-process deploy
                 dispatch, which holds no credential (``binding_is_dispatch``, R7 C21).
+            version: The version the control runs now.
+            credentials: The connections its start chose, by node.
+            index_map: How its pipeline names its nodes.
         """
-        self._bindings[correlation_id] = AdmittedBinding(control_key, caller, dispatch=dispatch)
+        self._bindings[correlation_id] = AdmittedBinding(
+            control_key, caller, dispatch=dispatch, version=version, credentials=credentials, index_map=index_map
+        )
         # The metrics learn it from the server's own record: it is one request
         # of that control, counted under who the control is now, so the count
         # survives the control being gone by the report. An admitted binding
@@ -4145,6 +4170,7 @@ class TaskEngine(DAPBase):
         """
         # Block new operations (e.g. data requests) during teardown, and wake the ones waiting for a connection
         self._is_terminating = True
+        self._note_end_seen()
         self._data_connected.set()
 
         # This run's end is on its way: a server stop that finds its writers
@@ -5393,23 +5419,49 @@ class TaskEngine(DAPBase):
         warning(text)
         await self._emit_ops('frame_refused', {'level': 'warning', 'frame': frame, 'count': count, 'message': text})
 
+    def _note_failed_start(self, failed: Dict[str, str], stamp: Dict[str, Any], keys: List[str]) -> None:
+        """Record in the background that a node of a published pipe could not start for a request (best effort)."""
+        try:
+            binding = self._bindings[stamp.get('correlationId')]
+            control = self._server.control_by_key(stamp.get('controlId'))
+            connection, own = node_credentials.connection_of(self, control, binding, failed['node'])
+        except Exception as e:
+            self.debug_message(f'A failed node start was not recorded: {e}')
+            return
+        from ai.account import account
+
+        text = credential_scrub.mask(failed['text'], keys)
+        self._server._in_background(
+            deployment_failures.record_node_start(account, control, binding.version, connection, own, text),
+            'record of a node start',
+        )
+
+    def _note_end_seen(self, told: bool = False) -> None:
+        """Keep, at the first sign of this run's end, whether the server was stopping, or the exit ``told`` unasked."""
+        if getattr(self, '_ended_in_server_stop', None) is None:
+            stopping = getattr(self._server, '_is_stopping', None)
+            self._ended_in_server_stop = stopping is not None and stopping() is True
+            self._told_unasked = told and self._stop_reason is None
+
     async def _record_failure(self, stop_reason: Optional[str], start_failed: bool) -> None:
         """
         Write a shared engine's failure to the deployment history of each control that held it (deployment_failures).
 
         The kind follows the end's own classification (``holder_exit_text``): a crash, a start that never confirmed
-        running, or a non-zero exit after running. A requested stop or a ttl end is no failure and writes nothing.
+        running, or a non-zero exit after running. A requested stop, a ttl end or a clean exit is no failure and writes nothing,
+        nor does an end first seen while the server stops: it cannot be told from one the stop caused.
         Best-effort: nothing here stops the teardown.
 
         Args:
-            stop_reason: Why a stop was requested, or None for an end nobody asked for.
+            stop_reason: Why a stop was requested, or None for an end nobody asked for. One requested once the process
+                had told of its exit is not why it ended.
             start_failed: The engine never confirmed running.
         """
-        if stop_reason is not None:
+        if self._ended_in_server_stop or (stop_reason is not None and not self._told_unasked):
             return
         if self._crash:
             kind, sentence = deployment_failures.KIND_STOPPED_UNEXPECTEDLY, SHARED_EXIT_CRASHED
-        elif start_failed or self.state is EngineState.FAILED:
+        elif start_failed or self.state is EngineState.FAILED or (not self._ran and self._status.exitCode):
             kind, sentence = deployment_failures.KIND_FAILED_TO_START, SHARED_EXIT_START_FAILED
         elif self._status.exitCode:
             kind, sentence = deployment_failures.KIND_EXITED_WITH_ERROR, SHARED_EXIT_STOPPED
@@ -5876,6 +5928,7 @@ class TaskEngine(DAPBase):
                 self._status.exitCode = exit_code
                 self._status.exitMessage = exit_message
             self._exit_event_seen = True
+            self._note_end_seen(told=True)
 
             # The engine's handlers caught a crash: its >EXIT code is Crash
             if body.get('crash'):
@@ -6657,6 +6710,7 @@ class TaskEngine(DAPBase):
             # the run they happened in: a relaunch that exits cleanly must read
             # Completed, and one that crashes must be classified on its own exit
             self._crash = None
+            self._ended_in_server_stop = None
             self._process_killed = False
             self._start_failed = False
             self._gave_up = False

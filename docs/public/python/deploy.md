@@ -49,17 +49,30 @@ JSON, sha256-verified server-side.
 ## Failures
 
 `deploy.failures(project_id, version=None)` says why a deployment failed: its
-shared engine failed to start, stopped unexpectedly or exited with an error, or
-its schedule was refused. It returns the same envelope as `deploy.history`,
+shared engine failed to start, stopped unexpectedly or exited with an error, one
+of its nodes could not start for a request, or its schedule was refused. It returns the same envelope as `deploy.history`,
 newest first, and takes the same paging and filter arguments. Each row is a
 history row with the action `engine_failed` and its record in `data`: `kind`,
 `sentence`, and when known `text`, `startedBy`, `audience`, `source` and
-`repeated` (how many more of the same kind were held back since the last row).
+`repeated` (how many more like it were held back since the last row).
 
-`text` is the engine's own text of a failed start the publishing side
-started, or the server's own refusal of a scheduled run. `startedBy` stands in
-place of `text` on a failed start that a caller outside the publishing team
-started. A crash or an error exit carries neither.
+A `failed_to_start` row is for the whole engine, or for one node whose failed
+start failed a request while the engine ran on ("A node failed to start for a
+request"): the caller got the error, and the row tells the side that publishes
+the pipe. A node that the server gave no connection, or that failed on one in a
+run that a caller outside the publishing side started, leaves no row: the
+caller's error says which to fix. An engine that ended because the server
+stopped is no failure and leaves no row.
+
+`text` is the engine's own text, or the node's error, when the publishing side
+started the engine or the run, or the server's own refusal of a scheduled run.
+`startedBy` stands in place of `text` when a caller outside the publishing side
+started it. A crash or an error exit carries neither, and nor does a node that
+failed on a connection that is, or may be, a colleague's own: its error could
+name their host or user.
+
+One server process writes at most one row in ten minutes for the same version,
+kind and sentence, with text and without it counted apart.
 
 A version's rows are readable by an org admin. Any other caller needs
 `task.monitor` on at least one team, and then reads a version it published

@@ -28,10 +28,12 @@ never reaches a row), one row per deployment and version, and at most one row of
 the store, with the rows held back counted into the next one.
 """
 
+import asyncio
 import shutil
 import tempfile
 import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -310,7 +312,7 @@ async def test_a_write_that_fails_keeps_the_held_back_count_for_the_next_row(bac
     # nothing of the four failures held back before it
     await _published(backend)
     account = _Account(backend, {})
-    key = ('org-1', NAME, 1, failures.KIND_STOPPED_UNEXPECTEDLY)
+    key = ('org-1', NAME, 1, failures.KIND_STOPPED_UNEXPECTEDLY, 'crashed', False)
     failures._held_back[key] = 4
     real_append = account.deployments_history_append
     calls = []
@@ -336,14 +338,122 @@ async def test_a_write_that_fails_keeps_the_held_back_count_for_the_next_row(bac
 async def test_a_row_another_process_wrote_holds_this_one_back(backend):
     """The window is read from the store: a row this process never wrote still holds the next one back."""
     await _published(backend)
-    await backend.history_append(
-        'org-1', NAME, failures.FAILURE_ACTION, failures.SYSTEM_ACTOR, version=1, data={'kind': 'stopped_unexpectedly'}
-    )
+    data = {'kind': 'stopped_unexpectedly', 'sentence': 'x'}
+    await backend.history_append('org-1', NAME, failures.FAILURE_ACTION, failures.SYSTEM_ACTOR, version=1, data=data)
 
     written = await failures.record(_Account(backend, {}), 'org-1', NAME, 1, failures.KIND_STOPPED_UNEXPECTEDLY, 'x')
 
     assert written is False
     assert len(await _rows(backend)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('other', [('failed', {'text': 'why'}), ('a node failed', {})], ids=['text', 'sentence'])
+async def test_a_row_holds_back_only_the_ones_like_it(backend, other):
+    """F5. A row without text never hides one with it, nor a node's row an engine's, though both failed to start."""
+    await _published(backend)
+    account = _Account(backend, {})
+    sentence, fields = other
+    for _ in range(2):
+        await failures.record(account, 'org-1', NAME, 1, failures.KIND_FAILED_TO_START, 'failed')
+        await failures.record(account, 'org-1', NAME, 1, failures.KIND_FAILED_TO_START, sentence, **fields)
+    rows = [row['data'] for row in await _rows(backend)]
+    assert [(row['sentence'], row.get('text')) for row in rows] == [('failed', None), (sentence, fields.get('text'))]
+
+
+@pytest.mark.asyncio
+async def test_failures_at_once_write_one_row_and_read_the_history_once(backend):
+    """F5. Before: each read the history before any had written, and each wrote a row."""
+    await _published(backend)
+    account = _Account(backend, {})
+    account.deployments_history = AsyncMock(side_effect=account.deployments_history)
+    crash = ('org-1', NAME, 1, failures.KIND_STOPPED_UNEXPECTEDLY, 'crashed')
+    written = await asyncio.gather(*(failures.record(account, *crash) for _ in range(20)))
+    assert written.count(True) == 1 and len(await _rows(backend)) == 1
+    assert account.deployments_history.await_count == 1
+    assert (await _rows(backend))[0]['data']['repeated'] == 19
+    assert not failures._held_back and not failures._recording
+
+
+# ============================================================================
+# A node that could not start for a request
+# ============================================================================
+
+#: Who ran the pipe: no one (a schedule), the version's publisher, a member of its team, anyone else
+RUNNERS = {'': True, 'user-pub': True, 'user-mate': True, 'user-out': False}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('own', [True, False], ids=['own', 'another'])
+@pytest.mark.parametrize('connection', ['', 'user', 'team', 'org'])
+@pytest.mark.parametrize('runner', RUNNERS)
+async def test_who_reads_what_of_a_node_that_could_not_start(backend, runner, connection, own):
+    """F3, F4. Every combination of who ran the pipe, whose connection the node used and who called."""
+    await _published(backend)
+    inside = RUNNERS[runner]
+    control = _control(runner)
+    control.key = 'run-1'
+    account = _Account(backend, {'user-mate': [TEAM]})
+    # The run has moved on to a newer version since
+    control.version = 2
+    written = await failures.record_node_start(account, control, 1, connection, own, START_TEXT + 'x' * 9000)
+    kept = await _rows(backend)
+    rows = [row['data'] for row in kept]
+    if connection and not inside:
+        # The connection of someone outside the publishing side is theirs to fix
+        assert not written and not rows
+        return
+    assert written and len(rows) == 1
+    row = rows[0]
+    assert (row['kind'], row['sentence']) == ('failed_to_start', failures.NODE_START_SENTENCE)
+    assert (kept[0]['version'], row['audience']) == (1, f'=team/{TEAM}')
+    # A personal connection's words go into the list only when they are the publisher's own
+    personal = connection == 'user' and not (own and runner == 'user-pub')
+    assert row.get('text') == (failures.clip_text(START_TEXT + 'x' * 9000) if inside and not personal else None)
+    assert row.get('startedBy') == (None if inside else failures.STARTED_BY_OUTSIDE)
+
+
+@pytest.mark.asyncio
+async def test_a_private_run_whose_node_could_not_start_writes_no_row(backend):
+    """F5. Its owner reads the error in the answer and in the run's own log."""
+    control = SimpleNamespace(deployment=None, key='run-1', caller_id='user-pub', version=None)
+    assert not await failures.record_node_start(_Account(backend, {}), control, None, '', True, START_TEXT)
+    assert not await _rows(backend)
+
+
+@pytest.mark.asyncio
+async def test_calls_that_fail_at_once_on_a_node_read_the_store_once(backend):
+    """F5. One row, the rest counted into the next, and what decides it asked of the store once."""
+    await _published(backend)
+    account = _Account(backend, {})
+    account.deployments_history = AsyncMock(side_effect=account.deployments_history)
+    account.deployments_versions = AsyncMock(side_effect=account.deployments_versions)
+    control = _control('user-pub')
+    control.key = 'run-1'
+    await asyncio.gather(
+        *(failures.record_node_start(account, control, 1, 'team', True, START_TEXT) for _ in range(20))
+    )
+    assert len(await _rows(backend)) == 1
+    assert (account.deployments_history.await_count, account.deployments_versions.await_count) == (1, 1)
+    assert list(failures._held_back.values()) == [19] and not failures._node_starts
+
+    # A caller whose failures leave no row leaves no count either
+    outside = _control('user-out')
+    outside.key = 'run-2'
+    await asyncio.gather(*(failures.record_node_start(account, outside, 1, 'org', True, START_TEXT) for _ in range(5)))
+    assert len(await _rows(backend)) == 1 and list(failures._held_back.values()) == [19]
+
+
+@pytest.mark.asyncio
+async def test_a_colleagues_failure_never_stands_in_for_the_publishers_own(backend):
+    """F4, F5. Two calls of one run fail at the same moment: each has its own row, as only one may have the text."""
+    await _published(backend)
+    account, control = _Account(backend, {}), _control('user-pub')
+    control.key = 'run-1'
+    await asyncio.gather(
+        *(failures.record_node_start(account, control, 1, 'user', own, START_TEXT) for own in (False, True))
+    )
+    assert sorted(bool(row['data'].get('text')) for row in await _rows(backend)) == [False, True]
 
 
 @pytest.mark.asyncio

@@ -70,7 +70,7 @@ if TYPE_CHECKING:
     from ai.account.models import AccountInfo
 
     from .task_control import TaskControl
-    from .task_engine import TaskEngine
+    from .task_engine import AdmittedBinding, TaskEngine
 
 #: The command's name on the data channel
 COMMAND = 'credential.get'
@@ -122,7 +122,7 @@ def _control_of(task: 'TaskEngine', arguments: Mapping[str, Any]) -> Tuple['Task
     return control, None
 
 
-def _author_node(task: 'TaskEngine', control: 'TaskControl', node_id: str) -> str:
+def _author_node(task: 'TaskEngine', control: 'TaskControl', node_id: str, names: Optional[IndexMap] = None) -> str:
     """
     The id the control's own pipeline gives the component the engine calls ``node_id``.
 
@@ -135,6 +135,7 @@ def _author_node(task: 'TaskEngine', control: 'TaskControl', node_id: str) -> st
         task: The engine the request came from.
         control: The control the fetch is answered for.
         node_id: The component id the node sent: the engine's.
+        names: How the control's pipeline named its nodes, when not as this engine runs them for it now.
 
     Returns:
         The control's id for the same stack index; ``node_id`` itself where there is no stack to translate
@@ -154,7 +155,7 @@ def _author_node(task: 'TaskEngine', control: 'TaskControl', node_id: str) -> st
     drained = next(
         (drain.index_map for drain in getattr(control, 'draining', None) or () if drain.engine is task), None
     )
-    own = drained if drained is not None else getattr(control, 'index_map', None)
+    own = names or (drained if drained is not None else getattr(control, 'index_map', None))
     if not isinstance(own, IndexMap):
         return node_id
 
@@ -282,6 +283,38 @@ async def _callers_account(
     if ctype is None or lists_no_target(ctype, account.scopes, scopes) or needs_beyond(ctype, account.scopes, scopes):
         raise _refused(*_NO_CONNECTION)
     return account
+
+
+def connection_of(
+    task: 'TaskEngine', control: 'TaskControl', binding: 'AdmittedBinding', node_id: str
+) -> Tuple[str, bool]:
+    """
+    Whose connection a node used for a request, for the record of its failed start.
+
+    Args:
+        task: The engine the node runs on.
+        control: The control the request came through.
+        binding: The request, as it was admitted.
+        node_id: The node, by the engine's id.
+
+    Returns:
+        ``(scope, own)``: ``user``, ``team`` or ``org``, or ``''`` for a node that has none; and whether it is
+        known to be of the control's own caller. Another caller's connection is theirs to choose, so its scope is read
+        as ``user``; so is one that changed since the request was admitted, as the node may have had either.
+    """
+    own = _speaks_for_control(control, binding.caller)
+    then, now = (
+        str(chosen[node].account.scope) if chosen and node in chosen else ''
+        for chosen, node in (
+            (binding.credentials, _author_node(task, control, node_id, binding.index_map)),
+            (control.credentials, _author_node(task, control, node_id)),
+        )
+    )
+    if not then and not now:
+        return '', own
+    if then != now:
+        return 'user', False
+    return (then if own else 'user'), own
 
 
 def _literal(host: str) -> Optional[_Address]:

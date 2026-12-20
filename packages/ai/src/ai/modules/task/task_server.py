@@ -4706,7 +4706,15 @@ class TaskServer(DAPBase):
         # from here a drain of this engine waits for this binding's close.
         # Whether it is the deploy dispatch's, as its connection said: the
         # doors tell the account so when the binding's handles open (R7 C21)
-        engine.admit_binding(correlation_id, control.key, caller, dispatch=caller is not None and dispatch)
+        engine.admit_binding(
+            correlation_id,
+            control.key,
+            caller,
+            dispatch=caller is not None and dispatch,
+            version=control.version,
+            credentials=control.credentials,
+            index_map=control.index_map,
+        )
 
     def refuse_lost(self, control: TaskControl, version: Optional[int] = None, *, on_engine: bool = True) -> None:
         """
