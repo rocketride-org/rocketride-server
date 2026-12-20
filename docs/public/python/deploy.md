@@ -102,10 +102,10 @@ run has no run window (the schedule's `ttl` applies to scheduled fires only): it
 runs until the pipeline finishes or its token is terminated.
 
 A run started by `deploy.run` or by a schedule keeps the version it started on.
-When another version is published in your personal space while it runs, a call
-by name is refused with `TASK_ENGINE_UNAVAILABLE` until that run stops; on a
-server with one user, the same holds for `@public`. Anywhere else it is in
-nobody's way: each caller has a run of their own there.
+While it runs and your personal space publishes another version, a call to the
+published version of the same source is refused with `TASK_ENGINE_UNAVAILABLE`
+until that run ends; on a server with one user, the same holds for `@public`.
+Anywhere else it is in nobody's way: each caller has a run of their own there.
 
 ## States
 
