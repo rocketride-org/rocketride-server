@@ -3475,6 +3475,7 @@ async def test_a_credentialed_node_id_longer_than_max_node_id_is_refused_up_fron
     with pytest.raises(TaskError) as refused:
         await resolve_credentials(control)
     assert refused.value.code == TaskError.INVALID_ARGUMENT
+    assert refused.value.field == long_id
     assert str(MAX_NODE_ID) in str(refused.value)
 
 
@@ -3534,3 +3535,118 @@ async def test_connection_owned_field_refused_in_connection_mode_and_allowed_for
         await resolve_credentials(control)
     assert refused.value.code == TaskError.INVALID_ARGUMENT
     assert 'Node "tool_guild_1":' in str(refused.value) and "its endpoint is the connection's" in str(refused.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('node_id', 'provider', 'custom_cfg', 'default_cfgs', 'inline_cfg', 'expected_phrase'),
+    [
+        (
+            'tool_daytona_1',
+            'rocketride.tool_daytona',
+            {'api_url': 'https://self-hosted.daytona.example/api'},
+            [
+                {'api_url': ''},
+                {'api_url': 'https://app.daytona.io/api'},
+                {'api_url': 'HTTPS://App.Daytona.IO:443/api/'},
+                {'api_url': 'app.daytona.io/api'},
+            ],
+            {'apikey': 'dtn_key', 'api_url': 'https://self-hosted.daytona.example/api'},
+            "its API URL is the connection's",
+        ),
+        (
+            'tool_masky_1',
+            'rocketride.tool_masky',
+            {'baseUrl': 'https://staging.masky.ai/api'},
+            [
+                {'baseUrl': ''},
+                {'baseUrl': 'https://masky.ai/api'},
+                {'baseUrl': 'HTTPS://Masky.AI:443/api/'},
+            ],
+            {'apikey': 'mky_key', 'baseUrl': 'https://staging.masky.ai/api'},
+            "its endpoint is the connection's",
+        ),
+        (
+            'tool_mem0_1',
+            'rocketride.tool_mem0',
+            {'base_url': 'https://self-hosted.mem0.local'},
+            [
+                {'base_url': ''},
+                {'base_url': 'https://api.mem0.ai'},
+                {'base_url': 'HTTPS://API.MEM0.AI:443/'},
+            ],
+            {'api_key': 'm0-key', 'base_url': 'https://self-hosted.mem0.local'},
+            "its base URL is the connection's",
+        ),
+        (
+            'tool_tenki_1',
+            'rocketride.tool_tenki',
+            {'base_url': 'https://staging.luxor.ai'},
+            [
+                {'base_url': ''},
+                {'base_url': 'https://api.luxor.ai'},
+                {'base_url': 'api.luxor.ai'},
+                {'base_url': 'https://api.tenki.cloud'},
+                {'base_url': 'api.tenki.cloud'},
+                {'base_url': 'HTTPS://API.TENKI.CLOUD:443/'},
+            ],
+            {'apikey': 'lx_key', 'base_url': 'https://staging.luxor.ai'},
+            "its API URL and sandbox gateway are the connection's",
+        ),
+        (
+            'tool_tenki_gw_1',
+            'rocketride.tool_tenki',
+            {'gateway_url': 'wss://custom.gateway.example'},
+            [
+                {'gateway_url': ''},
+            ],
+            {'apikey': 'lx_key', 'gateway_url': 'wss://custom.gateway.example'},
+            "its API URL and sandbox gateway are the connection's",
+        ),
+    ],
+)
+async def test_sibling_nodes_connection_owned_endpoints_refused_in_connection_mode(
+    keyring, node_id, provider, custom_cfg, default_cfgs, inline_cfg, expected_phrase
+):
+    from ai.modules.task.component_checks import publish_problem
+    from ai.modules.task.task_credentials import connection_owned_problems, resolve_credentials
+
+    custom_comp = {'id': node_id, 'provider': provider, 'config': custom_cfg}
+    problems = connection_owned_problems(provider, custom_cfg, node_id)
+    assert len(problems) == 1
+    assert f'Node "{node_id}":' in problems[0] and expected_phrase in problems[0]
+
+    for default_cfg in default_cfgs:
+        assert connection_owned_problems(provider, default_cfg, node_id) == [], (provider, default_cfg)
+
+    check = await _bindings([custom_comp])
+    assert [(e['id'], e['status'], e.get('reason')) for e in check.bindings] == [(node_id, 'unchecked', 'node_error')]
+    assert len(check.errors) == 1 and check.errors[0]['id'] == node_id
+    assert expected_phrase in check.errors[0]['message']
+    assert keyring.calls == []
+
+    source = {
+        'id': 'webhook_1',
+        'provider': 'rocketride.webhook',
+        'config': {'mode': 'Source', 'type': 'rocketride.webhook'},
+    }
+    pipe = {'schema': 2, 'source': 'webhook_1', 'components': [source, custom_comp]}
+    pub = publish_problem(pipe) or ''
+    assert f'Node "{node_id}":' in pub and expected_phrase in pub
+
+    for default_cfg in default_cfgs:
+        ok_comp = {'id': node_id, 'provider': provider, 'config': default_cfg}
+        assert publish_problem({**pipe, 'components': [source, ok_comp]}) is None
+
+    inline_comp = {'id': node_id, 'provider': provider, 'config': inline_cfg}
+    assert publish_problem({**pipe, 'components': [source, inline_comp]}) is None
+
+    control = TaskControl(
+        developer_id='acme', project_id='docBrain', orgId='org-1', userId='user-a', env_team='team-1', pipeline=pipe
+    )
+    control.config = [c['config'] for c in control.index_map.order(pipe['components'])]
+    with pytest.raises(TaskError) as refused:
+        await resolve_credentials(control)
+    assert refused.value.code == TaskError.INVALID_ARGUMENT
+    assert refused.value.field == node_id
+    assert expected_phrase in str(refused.value)

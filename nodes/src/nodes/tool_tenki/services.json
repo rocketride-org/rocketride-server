@@ -46,14 +46,20 @@
 			"title": "API URL",
 			"description": "Luxor Sandbox API endpoint. The default is Luxor's public endpoint. https://api.tenki.cloud is read as https://api.luxor.ai; another tenki.cloud endpoint still works until 2027-01-01.",
 			"default": "https://api.luxor.ai",
-			"minLength": 1
+			"minLength": 1,
+			"connectionOwned": {
+				"message": "tool_tenki runs on a Luxor Sandbox connection, so its API URL and sandbox gateway are the connection's; clear the node's API URL (or set it back to https://api.luxor.ai) and its Sandbox gateway URL, and set them on the connection instead",
+				"defaults": ["https://api.luxor.ai", "https://api.tenki.cloud"],
+				"defaultScheme": "https"
+			}
 		},
 		"tenki.gateway_url": {
 			"type": "string",
 			"title": "Sandbox gateway URL",
 			"description": "Luxor's sandbox gateway, a wss:// (or ws://) URL. Leave blank to derive it from the API URL as Luxor's SDK does, such as wss://sandbox-gateway.luxor.ai for https://api.luxor.ai. Set it only for a gateway of your own: it is where the LUXORAI_SANDBOX_GATEWAY_URL and TENKI_SANDBOX_GATEWAY_URL environment variables used to point, which the node no longer reads.",
 			"default": "",
-			"optional": true
+			"optional": true,
+			"connectionOwned": "tool_tenki runs on a Luxor Sandbox connection, so its API URL and sandbox gateway are the connection's; clear the node's API URL (or set it back to https://api.luxor.ai) and its Sandbox gateway URL, and set them on the connection instead"
 		},
 		"tenki.cpu_cores": {
 			"type": "integer",

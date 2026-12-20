@@ -39,7 +39,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import urllib.parse
 
 from rocketlib import IGlobalBase, debug
 
@@ -77,18 +76,9 @@ def _endpoint_of(api_url: str) -> tuple:
     The API a URL names, for comparing two spellings: scheme (https when none) and host in any case, the default port
     as none, the path without its trailing slash; empty is Daytona's cloud API.
     """
-    url = api_url.strip() or DEFAULT_API_URL
-    if '://' not in url:
-        url = f'https://{url}'
-    try:
-        parts = urllib.parse.urlsplit(url)
-        port = parts.port
-    except ValueError:
-        return (url,)
-    scheme = parts.scheme.lower()
-    if port == {'https': 443, 'http': 80}.get(scheme):
-        port = None
-    return (scheme, (parts.hostname or '').lower(), port, parts.path.rstrip('/'))
+    from ai.common.utils.outbound import endpoint_identity
+
+    return endpoint_identity(api_url, DEFAULT_API_URL, default_scheme='https')
 
 
 class IGlobal(IGlobalBase):

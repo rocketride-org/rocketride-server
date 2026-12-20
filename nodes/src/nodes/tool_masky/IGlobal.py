@@ -52,16 +52,9 @@ def _endpoint_of(base_url: str) -> tuple:
     The endpoint a base URL names, for comparing two spellings: scheme and host in any case, the default port as
     none, the path without its trailing slash; empty is Masky's own API (``normalize_base_url``).
     """
-    url = normalize_base_url(base_url)
-    try:
-        parts = urllib.parse.urlsplit(url)
-        port = parts.port
-    except ValueError:
-        return (url,)
-    scheme = parts.scheme.lower()
-    if port == {'https': 443, 'http': 80}.get(scheme):
-        port = None
-    return (scheme, (parts.hostname or '').lower(), port, parts.path.rstrip('/'))
+    from ai.common.utils.outbound import endpoint_identity
+
+    return endpoint_identity(normalize_base_url(base_url))
 
 
 def check_api_key(value: Any, *, connection: bool = False) -> str:

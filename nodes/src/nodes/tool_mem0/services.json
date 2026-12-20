@@ -54,7 +54,8 @@
 			"title": "Base URL",
 			"description": "Mem0 REST API base URL. Defaults to the hosted endpoint; override for self-hosted / enterprise deployments.",
 			"default": "https://api.mem0.ai",
-			"minLength": 1
+			"minLength": 1,
+			"connectionOwned": "tool_mem0 runs on a Mem0 connection, so its base URL is the connection's; clear the node's base URL (or set it back to https://api.mem0.ai), and set it on the connection instead"
 		},
 		"mem0.agent_id": {
 			"param": true,

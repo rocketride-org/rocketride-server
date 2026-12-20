@@ -32,10 +32,9 @@ endpoint and CA come from the node's Guild connection, held on the instance. Too
 
 from __future__ import annotations
 
-import urllib.parse
 from typing import Any
 
-from ai.common.utils.outbound import MAX_CONNECTION_CA, ca_problem
+from ai.common.utils.outbound import MAX_CONNECTION_CA, ca_problem, endpoint_identity
 from rocketlib import IGlobalBase
 
 from . import guild_client
@@ -51,16 +50,7 @@ def _endpoint_of(base_url: str) -> tuple:
     The endpoint a base URL names, for comparing two spellings: scheme and host in any case, the default port as
     none, the path without its trailing slash; empty is Guild Cloud.
     """
-    url = (base_url or '').strip() or DEFAULT_BASE_URL
-    try:
-        parts = urllib.parse.urlsplit(url)
-        port = parts.port
-    except ValueError:
-        return (url,)
-    scheme = parts.scheme.lower()
-    if port == {'https': 443, 'http': 80}.get(scheme):
-        port = None
-    return (scheme, (parts.hostname or '').lower(), port, parts.path.rstrip('/'))
+    return endpoint_identity(base_url, DEFAULT_BASE_URL)
 
 
 #: The session cap when the configuration gives none (the schema's default).

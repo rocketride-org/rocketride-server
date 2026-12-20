@@ -54,7 +54,12 @@
 			"title": "API URL",
 			"description": "Daytona API endpoint. Leave empty for the default cloud (https://app.daytona.io/api); set for self-hosted Daytona.",
 			"default": "",
-			"optional": true
+			"optional": true,
+			"connectionOwned": {
+				"message": "Daytona runs on a Daytona connection, so its API URL is the connection's; clear the node's API URL and set it on the connection instead",
+				"defaults": ["https://app.daytona.io/api"],
+				"defaultScheme": "https"
+			}
 		},
 		"tool_daytona.target": {
 			"type": "string",

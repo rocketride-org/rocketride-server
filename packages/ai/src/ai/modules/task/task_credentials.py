@@ -100,7 +100,6 @@ from __future__ import annotations
 
 import asyncio
 import re
-import urllib.parse
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple, Union
 
@@ -108,6 +107,7 @@ from rocketlib import warning
 from rocketlib.config import CREDENTIAL_KEY, _enum_values, _index_schema, _param_paths
 
 from ai.common import node_config
+from ai.common.utils.outbound import endpoint_identity
 from ai.credentials.credential_types import (
     LOGIN_TYPES,
     CredentialType,
@@ -1713,17 +1713,46 @@ def overlong_node_errors(components: Any) -> List[Dict[str, Any]]:
     return problems
 
 
-def _endpoint_identity(url: str) -> Tuple[Any, ...]:
-    """Normalized URL endpoint tuple (case-insensitive scheme/host, default port stripped, no trailing slash)."""
-    try:
-        parts = urllib.parse.urlsplit(url)
-        port = parts.port
-    except ValueError:
-        return (url,)
-    scheme = parts.scheme.lower()
-    if port == {'https': 443, 'http': 80}.get(scheme):
-        port = None
-    return (scheme, (parts.hostname or '').lower(), port, parts.path.rstrip('/'))
+def _parse_connection_owned(spec: Any, prop_default: Any) -> Optional[Tuple[str, Tuple[str, ...], str]]:
+    """Parse a property's ``connectionOwned`` declaration into ``(message, defaults, default_scheme)``."""
+    if isinstance(spec, str):
+        message = spec
+        extra_defaults: List[str] = []
+        default_scheme = ''
+    elif isinstance(spec, Mapping):
+        raw_message = spec.get('message')
+        if not isinstance(raw_message, str):
+            return None
+        message = raw_message
+        raw_defaults = spec.get('defaults')
+        extra_defaults = (
+            [d.strip() for d in raw_defaults if isinstance(d, str) and d.strip()]
+            if isinstance(raw_defaults, list)
+            else []
+        )
+        raw_scheme = spec.get('defaultScheme')
+        default_scheme = raw_scheme.strip().lower() if isinstance(raw_scheme, str) else ''
+    else:
+        return None
+    if not message:
+        return None
+    defaults: List[str] = []
+    base_default = str(prop_default or '').strip()
+    if base_default:
+        defaults.append(base_default)
+    for item in extra_defaults:
+        if item not in defaults:
+            defaults.append(item)
+    return message, tuple(defaults), default_scheme
+
+
+def _matches_connection_owned_default(value: str, default: str, default_scheme: str) -> bool:
+    """Whether ``value`` names the same default endpoint (or literal string) as ``default``."""
+    if default_scheme or default.lower().startswith(('http://', 'https://')):
+        return endpoint_identity(value, default_scheme=default_scheme) == endpoint_identity(
+            default, default_scheme=default_scheme
+        )
+    return value == default
 
 
 def connection_owned_problems(provider: str, stored: Mapping[str, Any], node_id: str) -> List[str]:
@@ -1736,19 +1765,20 @@ def connection_owned_problems(provider: str, stored: Mapping[str, Any], node_id:
     for prop in props:
         if not isinstance(prop, Mapping):
             continue
-        message = prop.get('connectionOwned')
+        parsed = _parse_connection_owned(prop.get('connectionOwned'), prop.get('default'))
         path = prop.get('path') or prop.get('name')
-        if not isinstance(message, str) or not message or not isinstance(path, str) or not path:
+        if parsed is None or not isinstance(path, str) or not path:
             continue
         raw = _config_value(stored, path)
         if not isinstance(raw, str) or not raw.strip():
             continue
-        value, default = raw.strip(), str(prop.get('default') or '').strip()
-        if default:
-            is_url = default.lower().startswith(('http://', 'https://'))
-            if (_endpoint_identity(value) == _endpoint_identity(default)) if is_url else (value == default):
-                continue
-        problems.append(f'Node "{node_id}": {message}')
+        message, defaults, default_scheme = parsed
+        value = raw.strip()
+        if any(_matches_connection_owned_default(value, default, default_scheme) for default in defaults):
+            continue
+        problem = f'Node "{node_id}": {message}'
+        if problem not in problems:
+            problems.append(problem)
     return problems
 
 
@@ -2669,7 +2699,7 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
             continue
         overlong_node = overlong_node_id(node_id)
         if overlong_node:
-            raise TaskError(TaskError.INVALID_ARGUMENT, overlong_node, field='nodeId')
+            raise TaskError(TaskError.INVALID_ARGUMENT, overlong_node, field=node_id)
         owned_problems = connection_owned_problems(provider, stored, node_id)
         if owned_problems:
             raise TaskError(TaskError.INVALID_ARGUMENT, owned_problems[0], field=node_id)

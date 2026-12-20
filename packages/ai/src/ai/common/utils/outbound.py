@@ -58,6 +58,7 @@ __all__ = [
     'OutboundSettingError',
     'PROXY_VARIABLE',
     'current',
+    'endpoint_identity',
     'httpx_kwargs',
     'normalize_environment',
     'outbound_session',
@@ -92,6 +93,28 @@ MAX_CA_BYTES = 256 * 1024
 
 class OutboundSettingError(ValueError):
     """A setting the server cannot use; its message names the variable and never the value."""
+
+
+def endpoint_identity(url: str, default: str = '', *, default_scheme: str = '') -> tuple[Any, ...]:
+    """
+    Normalized URL endpoint identity for comparing two spellings of the same endpoint.
+
+    Lowercases scheme and host, drops the default port (443 for https, 80 for http), and strips trailing
+    slashes from the path. When ``url`` is blank, ``default`` is used. When ``default_scheme`` is given
+    (for example ``'https'``) and the URL has no ``scheme://``, that scheme is prepended before splitting.
+    """
+    raw = (url or '').strip() or default.strip()
+    if default_scheme and raw and '://' not in raw:
+        raw = f'{default_scheme}://{raw}'
+    try:
+        parts = urlsplit(raw)
+        port = parts.port
+    except ValueError:
+        return (raw,)
+    scheme = parts.scheme.lower()
+    if port == {'https': 443, 'http': 80}.get(scheme):
+        port = None
+    return (scheme, (parts.hostname or '').lower(), port, parts.path.rstrip('/'))
 
 
 @dataclass(frozen=True)

@@ -57,7 +57,8 @@
 			"title": "API base URL",
 			"description": "Masky API root. Change only to point at a staging environment.",
 			"default": "https://masky.ai/api",
-			"minLength": 1
+			"minLength": 1,
+			"connectionOwned": "tool_masky runs on a Masky connection, so its endpoint is the connection's; clear the node's base URL, and set a custom endpoint on the connection instead"
 		},
 		"tool_masky.defaultAvatar": {
 			"param": true,

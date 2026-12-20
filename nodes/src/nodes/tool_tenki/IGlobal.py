@@ -105,18 +105,10 @@ def _endpoint_of(base_url: str) -> tuple:
     The API a URL names, for comparing two spellings: scheme (https when none) and host in any case, the default port
     as none, the path without its trailing slash; empty and Tenki's API host are Luxor's public API.
     """
+    from ai.common.utils.outbound import endpoint_identity
+
     url = _effective_base_url(base_url.strip() or _DEFAULT_BASE_URL)
-    if '://' not in url:
-        url = f'https://{url}'
-    try:
-        parts = urllib.parse.urlsplit(url)
-        port = parts.port
-    except ValueError:
-        return (url,)
-    scheme = parts.scheme.lower()
-    if port == {'https': 443, 'http': 80}.get(scheme):
-        port = None
-    return (scheme, (parts.hostname or '').lower(), port, parts.path.rstrip('/'))
+    return endpoint_identity(url, default_scheme='https')
 
 
 def _gateway_url(base_url: str) -> str:

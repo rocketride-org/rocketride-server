@@ -14,7 +14,6 @@ options are each call's settings (``IInstance._call_options``).
 
 from __future__ import annotations
 
-import urllib.parse
 from typing import Any
 
 import requests
@@ -35,16 +34,10 @@ def _endpoint_of(base_url: str) -> tuple:
     The API a base URL names, for comparing two spellings: scheme and host in any case, the default port as none,
     the path without its trailing slash; empty is the hosted Mem0 Platform.
     """
-    url = base_url.strip() or MEM0_BASE_URL
-    try:
-        parts = urllib.parse.urlsplit(url)
-        port = parts.port
-    except ValueError:
-        return (url,)
-    scheme = parts.scheme.lower()
-    if port == {'https': 443, 'http': 80}.get(scheme):
-        port = None
-    return (scheme, (parts.hostname or '').lower(), port, parts.path.rstrip('/'))
+    # deferred: an engine-path import (a test may stand in for ai while the node loads)
+    from ai.common.utils.outbound import endpoint_identity
+
+    return endpoint_identity(base_url, MEM0_BASE_URL)
 
 
 class _SystemTrustAdapter(HTTPAdapter):

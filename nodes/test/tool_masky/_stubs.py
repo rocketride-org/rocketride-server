@@ -45,6 +45,7 @@ STUB_MODULE_NAMES = (
     'ai',
     'ai.common',
     'ai.common.utils',
+    'ai.common.utils.outbound',
     'ai.common.tools',
     'ai.common.avi',
     'ai.common.avi.descriptor',
@@ -285,7 +286,7 @@ def install_stubs(*, real_tools_base: bool = False, stub_network: bool = True) -
 
     for name in ('ai', 'ai.common', 'ai.common.utils', 'ai.common.tools', 'ai.common.avi'):
         sys.modules[name] = types.ModuleType(name)
-    for name in ('ai', 'ai.common', 'ai.common.avi'):
+    for name in ('ai', 'ai.common', 'ai.common.utils', 'ai.common.avi'):
         sys.modules[name].__path__ = []
 
     # tool_args binds ``from rocketlib import warning`` at load, so it loads after rocketlib is installed.
@@ -294,6 +295,9 @@ def install_stubs(*, real_tools_base: bool = False, stub_network: bool = True) -
     tool_args = _load_source('_tool_masky_test_tool_args', _COMMON / 'utils' / 'tool_args.py')
     for name in _TOOL_ARGS_NAMES:
         setattr(utils, name, getattr(tool_args, name))
+    outbound = _load_source('_tool_masky_test_outbound', _COMMON / 'utils' / 'outbound.py')
+    utils.outbound = outbound
+    sys.modules['ai.common.utils.outbound'] = outbound
 
     if real_tools_base:
         tools_base = _load_source('_tool_masky_test_tools', _COMMON / 'tools.py').ToolsBase
