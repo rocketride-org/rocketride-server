@@ -248,6 +248,9 @@ public:
     static bool endingHere(const IServiceFilterInstancePipe *pipe,
                            uint64_t generation) noexcept;
 
+    /// The pipe of the calling thread's innermost ending scope, or nullptr.
+    static const IServiceFilterInstancePipe *innermost() noexcept;
+
 private:
     const IServiceFilterInstancePipe *m_pipe;
     uint64_t m_generation;

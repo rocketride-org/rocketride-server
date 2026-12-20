@@ -2400,6 +2400,11 @@ class TaskEngine(DAPBase):
         # ends it
         self._holds: Dict[str, bool] = {}
 
+        # Per-control status notes emitted inside a request binding (stamped with traceId),
+        # kept separate from engine-level source notes in self._status.notes so one control
+        # cannot leak into or wipe another control's (or engine-level) notes (R14-C01-18-b2).
+        self._control_notes: Dict[str, List[Any]] = {}
+
         # The control whose hold came first: the one that started the engine. A failed start's text goes to the
         # publishing team's record only when this control's run was the publisher side's own (deployment_failures)
         self._first_holder = ''
@@ -4442,6 +4447,39 @@ class TaskEngine(DAPBase):
         metrics = self._task_metrics
         return metrics.control_in_flight(control_key) if metrics is not None else 0
 
+    def notes_for_control(self, control_key: str, base_notes: List[Any]) -> List[Any]:
+        """Merge engine-level notes with per-control notes emitted inside ``control_key``'s requests."""
+        control_notes = getattr(self, '_control_notes', None)
+        own = control_notes.get(control_key) if isinstance(control_notes, dict) else None
+        if not own:
+            return base_notes
+        # Keyed per-control notes override matching nodeIds in base_notes; unkeyed
+        # per-control notes append alongside engine-level unkeyed source notes
+        # (Endpoint URL / Discord / Telegram) rather than replacing them.
+        keyed_own: Dict[str, Any] = {}
+        unkeyed_own: List[Any] = []
+        for note in own:
+            nid = _note_node_id(note)
+            if nid is None:
+                unkeyed_own.append(note)
+            else:
+                keyed_own.setdefault(nid, note)
+        merged: List[Any] = []
+        placed: set = set()
+        for note in base_notes:
+            nid = _note_node_id(note)
+            if nid is not None and nid in keyed_own:
+                if nid not in placed:
+                    merged.append(keyed_own[nid])
+                    placed.add(nid)
+            else:
+                merged.append(note)
+        for nid, note in keyed_own.items():
+            if nid not in placed:
+                merged.append(note)
+        merged.extend(unkeyed_own)
+        return merged
+
     def control_advisory(self, control_key: str) -> Optional[Dict[str, int]]:
         """
         What was measured for one control on this engine so far, by counter name: shown, never charged (R520).
@@ -5299,6 +5337,9 @@ class TaskEngine(DAPBase):
             tokens=self.control_tokens(key) if self.shared else None,
             advisory=control.own_advisory(),
             in_flight=self.control_in_flight(key) if self.shared else None,
+            notes=self.notes_for_control(key, body['notes'])
+            if not self.shared and isinstance(body.get('notes'), list)
+            else None,
         )
 
     async def _run_log_for(self, key: str) -> Optional[RunLogWriter]:
@@ -5535,16 +5576,43 @@ class TaskEngine(DAPBase):
         # Handle user notes
         elif event_type == 'apaevt_status_user':
             notes = body.get('notes', [])
+            incoming = list(notes) if isinstance(notes, list) else []
+            trace_id = body.get('traceId')
+            if isinstance(trace_id, int) and not isinstance(trace_id, bool):
+                wire_trace_id: Optional[str] = self.trace_ref(trace_id)
+            elif isinstance(trace_id, str) and trace_id:
+                wire_trace_id = trace_id
+            else:
+                wire_trace_id = None
 
-            # The notes are stored AS EMITTED, placeholders intact: {token} /
-            # {address}, {project_id} and {source} name a CONTROL's identity,
-            # and one engine may serve several controls (a private engine of
-            # one owner with two addresses of identical content; a shared one
-            # scrubs notes altogether). TaskControl.project_status expands
-            # them with each holder's own address (plan 7.5). Every node
-            # writes this one slot, so a message merges by nodeId
-            # (merge_status_notes) instead of replacing the list.
-            self._status.notes = merge_status_notes(self._status.notes or [], list(notes) if notes else [])
+            if wire_trace_id is not None:
+                if self.shared:
+                    return
+                # Stamped note from inside a request binding: scope exclusively to the owning
+                # control so one control never leaks into or wipes another's (or engine-level) notes.
+                owners = getattr(self._server, 'trace_owners', None)
+                owner = owners.owner(wire_trace_id) if owners is not None else None
+                target_key: Optional[str] = None
+                if owner is not None:
+                    if owner.control_key in self._holds:
+                        target_key = owner.control_key
+                elif len(self._holds) == 1:
+                    target_key = next(iter(self._holds))
+                if target_key is not None:
+                    control_notes = getattr(self, '_control_notes', None)
+                    if control_notes is None:
+                        control_notes = {}
+                        self._control_notes = control_notes
+                    merged = merge_status_notes(control_notes.get(target_key, []), incoming)
+                    if merged:
+                        control_notes[target_key] = merged
+                    else:
+                        control_notes.pop(target_key, None)
+            else:
+                # Engine-level notes (e.g. webhook/discord/telegram source startup/shutdown).
+                # Stored AS EMITTED, placeholders intact; TaskControl.project_status expands
+                # them per holder and merges any per-control notes on top.
+                self._status.notes = merge_status_notes(self._status.notes or [], incoming)
 
         # Handle info data from >INF* output
         elif event_type == 'apaevt_status_info':
@@ -6126,6 +6194,9 @@ class TaskEngine(DAPBase):
         # Step 1: the hold, if the control had one here, and every binding of the control
         held = control_key in self._holds
         self._holds.pop(control_key, None)
+        control_notes = getattr(self, '_control_notes', None)
+        if isinstance(control_notes, dict):
+            control_notes.pop(control_key, None)
         for correlation_id in [cid for cid, binding in self._bindings.items() if binding.control_key == control_key]:
             self.end_binding(correlation_id)
 
@@ -6278,6 +6349,9 @@ class TaskEngine(DAPBase):
         self._status.errors = []
         self._status.warnings = []
         self._status.notes = []
+        control_notes = getattr(self, '_control_notes', None)
+        if isinstance(control_notes, dict):
+            control_notes.clear()
         self._status.currentObject = ''
         self._status.currentSize = 0
         self._status.totalSize = 0

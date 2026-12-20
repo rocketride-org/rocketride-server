@@ -198,6 +198,10 @@ bool EndingScope::endingHere(const IServiceFilterInstancePipe *pipe,
     return false;
 }
 
+const IServiceFilterInstancePipe *EndingScope::innermost() noexcept {
+    return t_innermostEnding ? t_innermostEnding->m_pipe : nullptr;
+}
+
 /**
  * @brief Invokes all bound service filter instances for the given method.
  *

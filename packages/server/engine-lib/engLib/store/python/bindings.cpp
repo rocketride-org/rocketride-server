@@ -1208,10 +1208,12 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
     //-------------------------------------------------------------
     /// @details
-    ///		Publishes a source's notes for the status panel (a `>USR`
-    ///		line): a list of note objects, or None to clear them when
-    ///		the source shuts down. The engine writes the line, so a
-    ///		note list is all a node can put on it
+    ///		Publishes a source's or node's notes for the status panel
+    ///		(a `>USR` line): a list of note objects, or None to clear
+    ///		them. Outside a pipe binding (engine-level sources), emits
+    ///		a bare array; inside a binding (InChain or EndingScope),
+    ///		wraps as `{"traceId": <id>, "notes": [...]}` so the server
+    ///		scopes them to the owning control (R14-C01-18-b2).
     ///------------------------------------------------------------
     engLib.PYBIND_FUNCTION(
         monitorUser,
@@ -1223,7 +1225,16 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 throw std::invalid_argument(
                     "monitorUser takes a list of notes, or None to clear "
                     "them");
-            MONITOR(other, "USR", value.stringify(false));
+            const auto *pipe = InChain::innermost() ? InChain::innermost()
+                                                    : EndingScope::innermost();
+            if (pipe && pipe->traceId != 0) {
+                json::Value envelope(json::objectValue);
+                envelope["traceId"] = static_cast<json::UInt64>(pipe->traceId);
+                envelope["notes"] = _mv(value);
+                MONITOR(other, "USR", envelope.stringify(false));
+            } else {
+                MONITOR(other, "USR", value.stringify(false));
+            }
         },
         py::arg("notes") = py::none());
 
