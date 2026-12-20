@@ -395,16 +395,10 @@ _WORD = re.compile(r'[^\W_]')
 #: A first object in an explicit code expression is data, even with name/args keys.
 _CODE_OBJECT_PREFIX = re.compile(r'(?:^[ \t]*(?:return|yield)\b|(?:[=(]|=>)\s*$)')
 
-#: After an answer that never closed only a tool call matters, so another `final` is passed over unread when it
-#: opens with its type, or with its content and then its type. Reading each to the end of the reply would take the
-#: square of its length.
-_FINAL_FIRST = re.compile(
-    r"""\{\s*(?:["']?content["']?\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*)?"""
-    r"""["']?type["']?\s*:\s*["']final["']""",
-    re.S,
-)
+#: An object as the value of a key, or as the first item of its list, when the text before its brace ends so.
+_KEYED_OBJECT = re.compile(r'"\s*:\s*\[?\s*\Z')
 #: How many answers that never close are read to the end of the reply, the first one included. The time to read a
-#: reply with more of them, opening in another way, must not take the square of its length either.
+#: reply must not take the square of its length. One that names its type before the next brace is not read at all.
 _UNCLOSED_READS = 8
 #: A brace whose first quote is an escaped one, as in JSON that is the text of a string. The next plain quote can
 #: be far away.
@@ -615,6 +609,20 @@ def _unread_tool_call(text: str, at: int) -> bool:
     return bool(_MISWRITTEN_TYPE.match(text, at) or (loose and _type_first(loose) in _TOOL_CALL_KINDS))
 
 
+def _passed_over(text: str, at: int, mentions: Tuple[List[int], List[str], List[int], List[int]]) -> bool:
+    """
+    Whether the object at `at` is one more `final` that needs no reading after an answer that never closed.
+
+    It names its type before the next brace. When that brace opens its content, the content is read with it:
+    a tool call in there is part of the answer.
+    """
+    following = text.find('{', at + 1)
+    stop = following if following >= 0 else len(text)
+    if not _LOOSE_FINAL_OPEN.match(text, at) and _named(mentions, at, stop)[0] != 'final':
+        return False
+    return following < 0 or not _KEYED_OBJECT.search(text[max(at, stop - 80) : stop])
+
+
 def _type_first(loose: 're.Match[str]') -> Optional[str]:
     """The type an object opens with, as ``_TYPE_FIRST`` matched it."""
     return loose.group(1) or loose.group(2) or loose.group(3)
@@ -750,9 +758,14 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
                 read_to = fenced[1]
                 continue
         if cut:
-            # The rest of the reply after an answer that never closed: only a tool call counts. Past a closing
-            # that was doubted, a quote before it may be the answer's own text and hides nothing
-            if (open_quote and not 0 < doubted <= at) or _FINAL_FIRST.match(text, at):
+            # The rest of the reply after an answer that never closed: only a tool call counts. After a closing
+            # that was doubted, up to the next answer, a quote may be the first one's own text and hides nothing
+            mentions = mentions or _mentions(text)
+            if _passed_over(text, at, mentions):
+                if 0 < doubted <= at:
+                    doubted, open_quote = 0, False
+                continue
+            if open_quote and not 0 < doubted <= at:
                 continue
         if cut and _ESCAPED_OPEN.match(text, at):
             members, end, stray = {}, None, False

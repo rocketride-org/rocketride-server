@@ -2036,8 +2036,9 @@ NEVER_CLOSING_FINALS = [
     '{"content":"Acme reported","type":"final"',
     '{\n  "type": "final",\n  "content": "Acme reported',
 ]
-#: One more that breaks off, opening with neither its type nor its content
+#: Two more that break off, opening with neither their type nor their content
 NUMBERED_FINAL = '{"id":7,"type":"final","content":"Acme reported'
+NESTED_FINAL = '{"meta":{"id":7},"type":"final","content":"Acme reported'
 CUT_OFF_TOOL_CALL = '{"type":"tool_call","name":"crm.create","args":{"name":"Ac'
 #: Calls whose arguments hold JSON text or a brace of their own
 CALL_WITH_JSON_TEXT = '{"type":"tool_call","name":"crm.create","args":{"body":"{\\"a\\":1}"}}'
@@ -2061,7 +2062,7 @@ def assert_answer_delivered(raw):
 @pytest.mark.parametrize(
     'call', [TOOL_CALL, BROKEN_TOOL_CALL, CUT_OFF_TOOL_CALL, PARALLEL_CALLS, CALL_WITH_JSON_TEXT, CALL_WITH_A_BRACE]
 )
-@pytest.mark.parametrize('broken', NEVER_CLOSING_FINALS + [NUMBERED_FINAL])
+@pytest.mark.parametrize('broken', NEVER_CLOSING_FINALS + [NUMBERED_FINAL, NESTED_FINAL])
 @pytest.mark.parametrize('times', [1, 3])
 def test_a_tool_call_behind_an_answer_that_never_closes_is_pending_work(broken, call, times):
     """The bug: the claim that the work was done was delivered, and the call it came with was lost."""
@@ -2077,7 +2078,7 @@ def test_a_tool_call_behind_an_answer_that_never_closes_is_pending_work(broken, 
     assert len(feedback) == 2
 
 
-@pytest.mark.parametrize('broken', NEVER_CLOSING_FINALS + [NUMBERED_FINAL])
+@pytest.mark.parametrize('broken', NEVER_CLOSING_FINALS + [NUMBERED_FINAL, NESTED_FINAL])
 @pytest.mark.parametrize('first', ['', CUT_OFF_FINAL + '\n', NUMBERED_FINAL + '\n'])
 @pytest.mark.parametrize('call', [UNTYPED_CALL, "{'type':'tool_call','name':'crm.create','args':{}}"])
 def test_a_call_written_another_way_is_pending_behind_several_broken_answers(first, broken, call):
@@ -2126,13 +2127,39 @@ def test_a_call_whose_members_cannot_be_read_does_not_close_the_broken_answer(br
     assert_asked_again(FINISHED_ANSWER + '\n' + broken + '\n' + call)
 
 
-def test_a_call_after_a_broken_answer_that_closes_on_its_line_is_still_pending():
+@pytest.mark.parametrize('rest', [' 5" pipe', ' \n'])
+def test_a_call_after_a_broken_answer_that_closes_on_its_line_is_still_pending(rest):
     """As before: a quote in that answer's own text does not hide the call."""
-    assert_asked_again(FINISHED_ANSWER + '\n{"type":"final","content":"{"a":"x } y"} 5" pipe"} ' + TOOL_CALL)
+    assert_asked_again(FINISHED_ANSWER + '\n{"type":"final","content":"{"a":"x } y"}' + rest + '"} ' + TOOL_CALL)
 
 
-def test_a_call_is_pending_behind_more_broken_answers_than_are_read():
-    assert_asked_again(FINISHED_ANSWER + '\n' + (NUMBERED_FINAL + '\n') * 12 + TOOL_CALL)
+@pytest.mark.parametrize('broken', [NUMBERED_FINAL, NESTED_FINAL])
+def test_a_call_is_pending_behind_more_broken_answers_than_are_read(broken):
+    assert_asked_again(FINISHED_ANSWER + '\n' + (broken + '\n') * 12 + TOOL_CALL)
+
+
+@pytest.mark.parametrize('second', [CUT_OFF_FINAL, CUT_OFF_FINAL.replace('"type"', 'type', 1)])
+@pytest.mark.parametrize('join', ['\n', ' '])
+def test_a_doubted_closing_does_not_open_the_quote_of_a_later_broken_answer(join, second):
+    """The call stands in the text of the second broken answer, whatever the first one's closing was."""
+    data = '\n{"note":"a } b"}' + join
+    assert_answer_delivered(FINISHED_ANSWER + '\n' + CUT_OFF_FINAL + data + second + ' ' + TOOL_CALL)
+
+
+@pytest.mark.parametrize(
+    'whole',
+    [
+        '{"type":"final","content":' + TOOL_CALL + '}',
+        '{\n  "type": "final",\n  "content": [\n    ' + TOOL_CALL + '\n  ]\n}',
+        '{"id":7,"type":"final","content":[' + TOOL_CALL + ']}',
+    ],
+)
+def test_a_call_that_is_the_content_of_a_whole_answer_is_not_pending_work(whole):
+    assert_answer_delivered(FINISHED_ANSWER + '\n' + CUT_OFF_FINAL + '\n' + whole)
+
+
+def test_a_call_behind_an_answer_whose_listed_content_breaks_off_is_pending():
+    assert_asked_again(FINISHED_ANSWER + '\n' + CUT_OFF_FINAL + '\n{"type":"final","content":{"a":1,\n' + TOOL_CALL)
 
 
 @pytest.mark.parametrize('between', ['', CUT_OFF_FINAL + '\n'])
@@ -2165,8 +2192,8 @@ def test_a_call_on_the_same_line_counts_once_the_quotes_before_it_are_closed(bet
 
 @pytest.mark.parametrize(
     ('broken', 'times'),
-    [(broken, times) for broken in NEVER_CLOSING_FINALS for times in (1, 2, 12)]
-    + [(NUMBERED_FINAL, times) for times in (1, 2, 8)],
+    [(broken, times) for broken in NEVER_CLOSING_FINALS + [NUMBERED_FINAL] for times in (1, 2, 12)]
+    + [(NESTED_FINAL, times) for times in (1, 2, 8)],
 )
 @pytest.mark.parametrize(
     'rest',
@@ -2221,9 +2248,21 @@ def test_the_marker_before_any_json_answer_still_decides(call):
         ('{type:"final" {"a":', ' ', ''),
         ('{"type":"final","content":"a "b" c\\" \\\\" {', ' ', TOOL_CALL),
         (NUMBERED_FINAL, '\n', TOOL_CALL),
+        (NESTED_FINAL, '\n', TOOL_CALL),
+        ('{"type":"final","content":[', ' ', TOOL_CALL),
         (CUT_OFF_FINAL + '\n{"a":"x} y', '\n', CALL_WITH_JSON_TEXT),
     ],
-    ids=['cut_off', 'on_one_line', 'type_last', 'loose_keys', 'quotes_out_of_place', 'number_first', 'braces_in_text'],
+    ids=[
+        'cut_off',
+        'on_one_line',
+        'type_last',
+        'loose_keys',
+        'quotes_out_of_place',
+        'number_first',
+        'nested_first',
+        'content_list',
+        'braces_in_text',
+    ],
 )
 def test_thousands_of_answers_that_never_close_are_read_in_linear_time(broken, end, join):
     def read(count):
