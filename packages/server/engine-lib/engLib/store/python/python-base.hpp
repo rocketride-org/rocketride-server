@@ -150,6 +150,11 @@ public:
     virtual Error scanObjects(Path &path,
                               const ScanAddObject &callback) noexcept override;
 
+protected:
+    virtual Error setConfig(const json::Value &jobConfig,
+                            const json::Value &taskConfig,
+                            const json::Value &serviceConfig) noexcept override;
+
 private:
     //-------------------------------------------------------------
     /// @details
