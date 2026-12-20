@@ -2710,6 +2710,24 @@ Error IServices::settleCredentialTypes(Scan &scan) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		The refusal of a second services file for a node type
+///	@param[in] logicalType
+///		The node type
+///	@param[in] held
+///		The file that defined it first
+///	@param[in] second
+///		The file that defines it again
+//-------------------------------------------------------------------------
+static Error definedTwice(const iText &logicalType, const Path &held,
+                          const Path &second) noexcept {
+    return APERR(Ec::InvalidParam, "The node type", logicalType,
+                 "is defined in", held, "and in", second,
+                 "- one services file defines each node type; remove "
+                 "or rename one of them");
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Walks one directory of service definitions, recursively, into
 ///		scan: a property definition file's property definitions
 ///		(readSharedFile), and every service definition,
@@ -2800,11 +2818,8 @@ Error IServices::scanServices(const Path &path, const Text &mask, Scan &scan) {
         const auto logicalType = (*def)->logicalType;
         if (auto held = scan.services.find(logicalType);
             held != scan.services.end())
-            return APERR(Ec::InvalidParam, "The node type", logicalType,
-                         "is defined in", held->second.definitionPath, "and in",
-                         definitionPath,
-                         "- one services file defines each node type; remove "
-                         "or rename one of them");
+            return definedTwice(logicalType, held->second.definitionPath,
+                                definitionPath);
         scan.services[logicalType] = _mv(**def);
     }
 
@@ -2949,16 +2964,40 @@ Error IServices::loadSources() {
             sources, "- nodes come from the installed nodes");
         return {};
     }
+    return loadNodeSources(sources, installedNodesRoot(application::execDir()));
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Loads a folder of node sources (see the declaration)
+///	@param[in] sources
+///		The folder of node sources
+///	@param[in] installed
+///		The installed nodes, whose core stands in for a missing one
+//-------------------------------------------------------------------------
+Error IServices::loadNodeSources(const Path &sources,
+                                 const Path &installed) noexcept {
     // A node's definition is resolved with the shared fields the core
     // holds. A source tree carries its own core, which then is the one
     // used; a folder of nodes without one (a build's seed folder) is
     // resolved with the installed core, loaded first
     if (!file::exists(sources / SharedCredentialsDir)) {
-        if (auto ccode = loadNodeFolders(
-                installedNodesRoot(application::execDir()), {}))
-            return ccode;
+        if (auto ccode = loadNodeFolders(installed, {})) return ccode;
     }
-    if (auto ccode = loadServices(sources, (Text) "*", true)) return ccode;
+
+    Scan scan;
+    scan.root = sources;
+    if (auto ccode = scanServices(sources, (Text) "*", scan)) return ccode;
+
+    // What is registered by now is the installed core, where it was needed. A
+    // second file for one of its types is refused, as a second file in one
+    // walk is: keeping the core's would drop the folder's without a word
+    for (const auto &[logicalType, def] : scan.services)
+        if (auto held = m_services.find(logicalType); held != m_services.end())
+            return definedTwice(logicalType, held->second.definitionPath,
+                                def.definitionPath);
+
+    if (auto ccode = registerScan(scan, true)) return ccode;
     return resolveRegistered();
 }
 

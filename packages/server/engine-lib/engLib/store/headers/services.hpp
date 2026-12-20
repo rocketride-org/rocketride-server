@@ -240,7 +240,8 @@ public:
     ///		installed nodes, under execDir/nodes. It registers the node
     ///		types that are not registered yet and keeps the ones that
     ///		are, so it can be called again after more nodes are
-    ///		installed, and the sources win over an installed copy.
+    ///		installed, and the sources win over an installed copy
+    ///		(but not over the core's: see loadNodeSources).
     ///
     ///		With folders, the installed nodes it loads are the shared
     ///		core and the folders named, and no other: a run names the
@@ -269,6 +270,19 @@ public:
     //-----------------------------------------------------------------
     static Error loadNodeFolders(const Path &root,
                                  const std::vector<Text> &folders) noexcept;
+
+    //-----------------------------------------------------------------
+    ///	@details
+    ///		Loads a folder of node sources (--nodes=<folder>) and
+    ///		resolves what it added. One with no core of its own is
+    ///		resolved with the core of the installed nodes, loaded first,
+    ///		and is refused when it defines a node type that core defines
+    ///		(rocketride.filesys, .null, .zip): the error names both files.
+    ///		loadInstalled runs it once, over application::nodesSourceDir;
+    ///		public so a fixture directory can be loaded in a test
+    //-----------------------------------------------------------------
+    static Error loadNodeSources(const Path &sources,
+                                 const Path &installed) noexcept;
 
     //-----------------------------------------------------------------
     ///	@details

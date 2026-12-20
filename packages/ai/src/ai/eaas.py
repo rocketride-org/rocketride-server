@@ -155,6 +155,32 @@ def _require_writable_task_data(path: str = CONST_TASK_DATA_PATH) -> None:
         )
 
 
+def _require_nodes_folder() -> None:
+    """Refuse to serve when the folder of node sources the engine was given cannot be read.
+
+    The folder is the one ``--nodes=<folder>`` or ``RR_NODES`` names. Every
+    start of a run reads it (``node_store``), so with a missing one the server
+    would look healthy and refuse every pipeline. Asked here and not in the
+    engine: a run in a container is given a folder that it makes after its
+    engine has started.
+
+    Raises:
+        SystemExit: The folder does not exist, is not a folder, or cannot be read; the message names it.
+    """
+    from rocketlib import nodesSourceDir
+
+    folder = nodesSourceDir()
+    if not folder:
+        return
+    try:
+        os.scandir(folder).close()
+    except OSError as e:
+        raise SystemExit(
+            f'The folder of node sources (--nodes or RR_NODES) cannot be read: {folder}: {e.strerror}. '
+            'Name a folder that exists, or leave the option out, then start the server again.'
+        ) from None
+
+
 async def _require_store() -> None:
     """Refuse to serve when the store RR_STORE_URL names is missing or cannot be reached.
 
@@ -368,6 +394,7 @@ async def run(config: Dict[str, Any] = None) -> None:
     # the nodes it needs from the rail. A server started --nodes=<folder> (a developer's, a test suite's)
     # also reads that folder of node sources, so a node that exists only there, a test node or one being
     # written, can be run: such a node is the engine's own
+    _require_nodes_folder()
     from rocketlib import loadInstalledNodes
 
     loadInstalledNodes([])

@@ -2773,3 +2773,88 @@ TEST_CASE("store::Services::loadServices keeps what is registered") {
     REQUIRE(added);
     CHECK((*added)->serviceDefinition["title"].asString() == "Only installed");
 }
+
+//-----------------------------------------------------------------------------
+// A folder of node sources with no core of its own is loaded beside the
+// installed core. A type that core defines is refused, naming both files: the
+// core's would be kept and the folder's node dropped without a word
+//-----------------------------------------------------------------------------
+TEST_CASE("store::Services::loadNodeSources refuses a second file for a core node type") {
+    const auto node = [](const char *title, const char *protocol) {
+        return _ts(R"js({ "title": ")js", title, R"js(", "protocol": ")js",
+                   protocol, R"js(://", "properties": [] })js");
+    };
+    const auto title = [](const char *type) -> Text {
+        auto def = IServices::getServiceDefinition((Text)type);
+        if (!def) return {};
+        return (*def)->serviceDefinition["title"].asString().c_str();
+    };
+    // The first read of the registry loads the nodes of this build: made here,
+    // so it comes before the fixtures whichever case runs first
+    buildLoadedSchemas();
+
+    SECTION("in any letter case, and the folder registers nothing") {
+        const auto installed = writeFixture(
+            "core-twice-installed",
+            {{"core/services.fx.json", node("Core", "fxcoretwice")}});
+        const auto sources = writeFixture(
+            "core-twice-sources",
+            {{"fx_mine/services.json", node("Mine", "FxCoreTwice")},
+             {"fx_beside/services.json", node("Beside", "fxcorebeside")}});
+
+        const auto refused = refusal(IServices::loadNodeSources(sources, installed));
+        INFO(refused);
+        CHECK(refused.contains("is defined in"));
+        CHECK(refused.contains(_ts(installed / "core" / "services.fx.json")));
+        CHECK(refused.contains(_ts(sources / "fx_mine" / "services.json")));
+        CHECK(refused.contains("one services file defines each node type"));
+        CHECK(title("fxcoretwice") == "Core");
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxcorebeside"));
+    }
+
+    SECTION("a node beside the core is added, resolved with the core's shared settings, and wins over an installed copy") {
+        const auto shared = [](const char *label) {
+            return _ts(R"js({ "propertyDefinitions": { "fxcoreshared.x": { "type": "string", "title": ")js",
+                       label, R"js(" } } })js");
+        };
+        const auto installed = writeFixture(
+            "core-beside-installed",
+            {{"core/services.fx.json", node("Core", "fxcoreone")},
+             {"core/services.common.fx.json", shared("The core's setting")},
+             {"fx_node/services.json", node("Installed", "fxcorenode")}});
+        const auto sources = writeFixture(
+            "core-beside-sources",
+            {{"fx_node/services.json",
+              R"js({ "title": "Mine", "protocol": "fxcorenode://", "properties": ["fxcoreshared.x"] })js"},
+             {"fx_node/services.common.fx.json", shared("The folder's setting")}});
+
+        REQUIRE_NO_ERROR(IServices::loadNodeSources(sources, installed));
+        REQUIRE_NO_ERROR(IServices::loadNodeFolders(installed, {(Text) "fx_node"}));
+        CHECK(title("fxcoreone") == "Core");
+        CHECK(title("fxcorenode") == "Mine");
+
+        // Resolved by the load itself, and a setting the core shares stays the core's
+        auto def = IServices::getServiceDefinition((Text) "fxcorenode");
+        REQUIRE(def);
+        const Text schema{(*def)->serviceSchema.stringify(false).c_str()};
+        INFO(schema);
+        CHECK(schema.contains("The core's setting"));
+        CHECK_FALSE(schema.contains("The folder's setting"));
+    }
+
+    SECTION("a folder with its own core uses that one, beside an installed core with the same types") {
+        const auto installed = writeFixture(
+            "core-own-installed",
+            {{"core/services.fx.json", node("Installed", "fxcoreown")}});
+        const auto sources = writeFixture(
+            "core-own-sources",
+            {{"core/services.fx.json", node("Mine", "fxcoreown")}});
+
+        REQUIRE_NO_ERROR(IServices::loadNodeSources(sources, installed));
+        REQUIRE_NO_ERROR(IServices::loadNodeFolders(installed, {}));
+        CHECK(title("fxcoreown") == "Mine");
+    }
+
+    // Every later case reads a registry whose definitions have their schema
+    buildLoadedSchemas();
+}
