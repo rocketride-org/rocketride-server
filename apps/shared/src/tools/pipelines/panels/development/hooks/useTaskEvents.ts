@@ -335,6 +335,37 @@ export function isRunBegin(message: TaskEventMessage): boolean {
 	return (message.event === 'apaevt_log_lifecycle' && action === 'run-begin') || (message.event === 'apaevt_task' && action === 'begin');
 }
 
+/** The trace levels, from the least detailed. Any other word counts as the least, as on the server. */
+const TRACE_LEVELS = ['none', 'metadata', 'summary', 'full'];
+
+/** Where a trace level stands; the case of its letters does not count. */
+function levelRank(level: unknown): number {
+	return Math.max(0, TRACE_LEVELS.indexOf(String(level).toLowerCase()));
+}
+
+/**
+ * A chapter at the highest trace level its run was recorded at up to the position.
+ *
+ * The server raises a chapter's level when it records a request at a higher
+ * one. The chapter held here is from the run's begin or the last refresh, so
+ * the events held raise it meanwhile. A chapter that names no level stays so.
+ *
+ * @param chapter - The chapter held.
+ * @param fold - The events held, by time.
+ * @param position - The cursor's time.
+ * @returns The same chapter when nothing raises it, else a copy.
+ */
+function raisedLevel(chapter: TaskChapter, fold: TaskEventMessage[], position: number): TaskChapter {
+	if (!('traceLevel' in chapter)) return chapter;
+	let level = chapter.traceLevel;
+	const end = upperBound(fold, Math.min(position, chapter.endTime ?? position));
+	for (let i = lowerBound(fold, chapter.beginTime); i < end; i++) {
+		const { traceId, traceLevel } = fold[i].body;
+		if (traceId && typeof traceLevel === 'string' && levelRank(traceLevel) > levelRank(level)) level = traceLevel;
+	}
+	return level === chapter.traceLevel ? chapter : { ...chapter, traceLevel: level };
+}
+
 /**
  * The chapter of a run that is under way and not in the chapters cache yet.
  *
@@ -344,8 +375,8 @@ export function isRunBegin(message: TaskEventMessage): boolean {
  * stream).
  *
  * Only a run-begin marker names the run's trace level. On any other event
- * `traceLevel` is the level of that one request, so the key stays ABSENT:
- * a request that asked for none must not say that tracing is off.
+ * `traceLevel` is the level of that one request, so without a marker the key
+ * stays ABSENT: a request that asked for none must not say that tracing is off.
  *
  * @param fold - The events held, by time.
  * @param firstIdx - Index of the first one after the last chapter.
@@ -379,7 +410,7 @@ export function trackAt(chapters: TaskChapter[], fold: TaskEventMessage[], posit
 	for (const chapter of chapters) {
 		const end = chapter.endTime ?? Number.POSITIVE_INFINITY;
 		if (chapter.beginTime <= position && position <= end) {
-			return { chapter, active: chapter.endTime == null || position < chapter.endTime };
+			return { chapter: raisedLevel(chapter, fold, position), active: chapter.endTime == null || position < chapter.endTime };
 		}
 		if (end <= position && (lastEnded === null || end >= (lastEnded.endTime ?? 0))) {
 			lastEnded = chapter;
@@ -391,7 +422,7 @@ export function trackAt(chapters: TaskChapter[], fold: TaskEventMessage[], posit
 	const afterTime = lastEnded?.endTime ?? Number.NEGATIVE_INFINITY;
 	const firstIdx = lastEnded === null ? (fold.length > 0 ? 0 : -1) : lowerBound(fold, afterTime + 0.001);
 	if (firstIdx >= 0 && firstIdx < fold.length && fold[firstIdx].body.eventTime <= position) {
-		return { chapter: openChapter(fold, firstIdx, position), active: true };
+		return { chapter: raisedLevel(openChapter(fold, firstIdx, position), fold, position), active: true };
 	}
 
 	if (lastEnded !== null) return { chapter: lastEnded, active: false };

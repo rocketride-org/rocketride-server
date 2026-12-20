@@ -881,11 +881,13 @@ async def task_Data(
         curl -X POST "http://localhost:8000/webhook"              -H "Authorization: Bearer $ROCKETRIDE_APIKEY"              -H "Content-Type: text/plain"              -d "Some text content"
     """
     client = None
+    address = None
 
     try:
         # Step 1: the target (path, or the scoped key's one endpoint) and
         # the query string — both refused before any connection opens
         target = _target_of(request)
+        address = format_target(target)
         pairs = _query_of(request)
 
         # Step 2: a scoped key is bound to its endpoints here, before the
@@ -893,7 +895,6 @@ async def task_Data(
         # selector (a control id is re-checked by its own lookup)
         if target.address is not None:
             check_endpoint_scope(getattr(request.state.account, 'endpoints', None), target.dotted)
-        address = format_target(target)
 
         # Get the WebServer instance from application state
         server: WebServer = request.app.state.server
@@ -922,7 +923,7 @@ async def task_Data(
 
     except Exception as e:
         # A request this door refused itself leaves its line in the server's log, as the server's own refusals do
-        refusal_log.write_at_door(request, e)
+        refusal_log.write_at_door(request, address, e)
         # Handle any unexpected errors during processing
         return exception(e)
 

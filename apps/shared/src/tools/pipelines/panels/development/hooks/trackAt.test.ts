@@ -22,7 +22,8 @@
 
 /**
  * The chapter the development panes make for a run whose own chapter is not
- * there yet: it says a trace level only when the run's begin does.
+ * there yet: it says a trace level only when the run's begin does. And the
+ * level of any chapter they hold, raised by the requests recorded since.
  */
 
 import assert from 'node:assert/strict';
@@ -85,4 +86,41 @@ test("the level of one request is not taken for the run's", () => {
 		assert.ok(!('traceLevel' in chapter(event('apaevt_sse', { traceId: '1.0.3', type: 'thinking', traceLevel }))));
 		assert.ok(!('traceLevel' in chapter(event('apaevt_flow', { traceId: '1.0.3', op: 'enter', traceLevel }))));
 	}
+});
+
+/** A run that began without tracing, and the events of its requests, each at its own level. */
+const UNTRACED = event('apaevt_log_lifecycle', { action: 'run-begin', traceLevel: 'none' });
+const ROWS = ['metadata', 'Full', 'loud', 'none', 'summary'].map((traceLevel, i) => event('apaevt_flow', { eventTime: 20 + i, logSeq: 4 + i, traceId: `1.0.${i}`, traceLevel }));
+const LEVELS = [
+	[19, 'none'],
+	[20, 'metadata'],
+	[21, 'Full'],
+	[40, 'Full'],
+] as const;
+
+test("a request recorded at a higher level raises the run's, as on the server, and none lowers it", () => {
+	for (const [position, level] of LEVELS) {
+		assert.equal(trackAt([], [UNTRACED, ...ROWS], position)!.chapter.traceLevel, level);
+	}
+});
+
+test('a chapter held from before the request is raised too, and stays the one held where nothing raises it', () => {
+	for (const traceLevel of ['none', null]) {
+		const held = { beginTime: 10, beginSeq: 3, endTime: null, outcome: null, traceLevel };
+		for (const [position, level] of LEVELS) {
+			assert.equal(trackAt([held], [UNTRACED, ...ROWS], position)!.chapter.traceLevel, level === 'none' ? traceLevel : level);
+		}
+		assert.equal(trackAt([held], [UNTRACED, ...ROWS], 19)!.chapter, held);
+		assert.equal(held.traceLevel, traceLevel);
+	}
+});
+
+test('only the requests of that run raise it, and an old chapter that names no level stays without one', () => {
+	const first = { beginTime: 10, beginSeq: 3, endTime: 15, outcome: 'ok', traceLevel: 'none' };
+	const second = { beginTime: 30, beginSeq: 20, endTime: null, outcome: null, traceLevel: 'none' };
+	assert.equal(trackAt([first, second], [UNTRACED, ...ROWS], 12)!.chapter.traceLevel, 'none');
+	assert.equal(trackAt([first, second], [UNTRACED, ...ROWS], 40)!.chapter.traceLevel, 'none');
+	assert.ok(!('traceLevel' in trackAt([{ beginTime: 10, beginSeq: 3, endTime: null, outcome: null }], ROWS, 40)!.chapter));
+	// As on the server, an event that belongs to no request raises nothing
+	assert.equal(trackAt([second], [event('output', { eventTime: 35, traceLevel: 'full' })], 40)!.chapter, second);
 });

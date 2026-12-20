@@ -2890,6 +2890,7 @@ class RunLogReader:
 
         Raises:
             FileNotFoundError: When it is not in the spool, and the store has none that the log lists.
+            ValueError: When it is not in the spool, and the log's stored catalog is damaged.
         """
         limit = int(max_bytes) if max_bytes else CONST_LOG_SEGMENT_FETCH_BYTES
         limit = max(1, min(limit, CONST_LOG_SEGMENT_FETCH_BYTES))
@@ -2928,9 +2929,14 @@ class RunLogReader:
 
         Raises:
             FileNotFoundError: When it is not in the spool, and the store has none that the log lists.
+            ValueError: When it is not in the spool, and the log's stored catalog is damaged.
         """
         # Found with the catalog: how this stream's files are named
-        control = await self._load_control()
+        try:
+            control = await self._load_control()
+        except (FileNotFoundError, ValueError):
+            # The store took no catalog of the run, or holds a damaged one: the names are found all the same
+            control = {}
 
         local_path = self._spool_path(seg_id)
         if os.path.exists(local_path):

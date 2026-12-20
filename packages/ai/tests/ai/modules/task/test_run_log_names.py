@@ -439,6 +439,23 @@ async def test_a_segment_no_catalog_lists_is_nobodys(ignoring, tmp_path, monkeyp
         await twin.segment_raw(7)
 
 
+@pytest.mark.parametrize('damaged', [False, True])
+async def test_a_segment_the_store_refused_is_served_from_the_spool(ignoring, tmp_path, damaged):
+    """The store took nothing of the run, not even a catalog: its file waits in the spool, and is its own log's only."""
+    ignoring.full = True
+    writer = await start(ignoring, tmp_path, LOWER)
+    writer.say('low')
+    assert not await writer.end_run('ok')
+    if damaged:
+        ignoring.files[writer._control_path()] = b'{not json'
+    reader = reader_of(ignoring, tmp_path, LOWER)
+    assert 'low' in (await reader.segment_raw(0))['data']
+    with pytest.raises(ValueError if damaged else FileNotFoundError):
+        await reader.segment_raw(1)
+    with pytest.raises(FileNotFoundError):
+        await reader_of(ignoring, tmp_path, UPPER).segment_raw(0)
+
+
 async def test_a_left_over_segment_is_not_a_live_runs_next_one(ignoring, tmp_path):
     """Between two segments a live run has none open: what lies under its next number is another log's."""
     live = await start(ignoring, tmp_path, UPPER)

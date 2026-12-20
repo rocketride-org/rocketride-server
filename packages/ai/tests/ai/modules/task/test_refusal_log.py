@@ -37,7 +37,7 @@ import pytest
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.modules.task import refusal_log
 from ai.modules.task.task_conn import TaskConn
-from ai.modules.task.task_server_facade import _InProcessConn, _InProcessTransport
+from ai.modules.task.task_server_facade import _InProcessConn, _InProcessTransport, start_server_task
 from ai.modules.task.types import SessionChanged, TaskError, TaskPermissionDenied
 
 from . import test_task_engine as engine_tests
@@ -255,6 +255,15 @@ async def test_the_servers_own_connection_leaves_it_to_the_callers(lines, monkey
     monkeypatch.setattr(TaskConn, 'on_rrext_submit', submit)
     assert (await _call(_conn(server), 'rrext_submit', {'name': 'acme.docBrain'}))['code'] == 'TASK_AUTH_REQUIRED'
     assert lines == [f'Refused: submit TASK_AUTH_REQUIRED, acme.docBrain, {WHO}']
+
+
+async def test_the_servers_own_connection_leaves_a_key_that_may_not_start_runs_to_the_caller_too(lines):
+    """The same refusal before any handler: raised to who asked for the start, and no line of the inner connection."""
+    server = _server()
+    server._server.authenticate_credential = AsyncMock(return_value=_account(endpoints=['acme.docBrain.*']))
+    with pytest.raises(RuntimeError, match='not permitted for an API key with an endpoints scope'):
+        await start_server_task(server, 'rr_key', {'project_id': 'docBrain', 'source': 'webhook_1'})
+    assert lines == []
 
 
 async def test_the_owner_of_the_pipe_called_sees_nothing_of_it(lines, run):

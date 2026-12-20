@@ -878,6 +878,15 @@ async def _door_lines(monkeypatch, path_address, *, endpoints=None, query='', co
         ('acme.billing:' + '9' * 5000, {}, None),
         ('acme.billing', {'query': 'token=rr_secret'}, 'TASK_INVALID_ARGUMENT, acme.billing'),
         ('acme.billing', {'query': 'size=1&size=2'}, 'TASK_PARAM_REJECTED, acme.billing'),
+        # No address in the path: the one the key is scoped to was called
+        (None, {'endpoints': _SCOPED, 'query': 'auth=x'}, 'TASK_INVALID_ARGUMENT, acme.billing.webhook_1'),
+        (None, {'endpoints': _SCOPED, 'query': 'size=1&size=2'}, 'TASK_PARAM_REJECTED, acme.billing.webhook_1'),
+        (
+            None,
+            {'endpoints': ['globex.other.webhook_1'], 'query': 'auth=x'},
+            'TASK_INVALID_ARGUMENT, address not shown',
+        ),
+        (None, {'endpoints': ['acme.billing.*'], 'query': 'auth=x'}, 'TASK_INVALID_ARGUMENT, address not shown'),
         ('acme.rr_aB3dE5fG7hJ9kL1mN3', {'query': 'auth=x'}, 'TASK_INVALID_ARGUMENT, acme.(not shown)'),
     ],
 )

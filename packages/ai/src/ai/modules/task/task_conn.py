@@ -272,8 +272,8 @@ class TaskConn(
     # No connection a client opens is the deploy dispatch
     deploy_dispatch: bool = False
 
-    #: A refused call is written to the server's log here; not on the server's own in-process connection: its refusal
-    #: is raised to who asked for the start, and a call that starts work (``refusal_log``) has its line there
+    #: A refused call is written to the server's log (``refusal_log.write``); not on the server's own in-process
+    #: connection: its refusal is raised to who asked for the start, and a call that starts work has its line there
     logs_refusals: bool = True
 
     def __init__(
@@ -484,7 +484,7 @@ class TaskConn(
             handled, response = await super()._call_method(message, method_name, default_name)
 
         # Step 2b: a refused call leaves one line in the server's log, on the caller's own connection only
-        if errors and self.logs_refusals:
+        if errors:
             refusal_log.write(self, message, account, errors[-1])
 
         # Step 3: nothing to withhold, or the handler's own refusal, which stays

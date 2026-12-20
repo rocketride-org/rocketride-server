@@ -101,17 +101,20 @@ def write(conn: 'TaskConn', request: Dict[str, Any], account: Any, error: BaseEx
     """
     Write the line for one refused call, if it is a call that starts work and a refusal of the server's own.
 
+    The server's own in-process connection writes none (``TaskConn.logs_refusals``).
+
     Args:
         conn: The connection the call came in on.
         request: The call.
         account: Who sent it, read before its handler ran: the session may have changed since.
         error: What it was refused with.
     """
-    with _never_raises():
-        _write(_called(request), conn._server, request, account, error, conn._connection_id)
+    if conn.logs_refusals:
+        with _never_raises():
+            _write(_called(request), conn._server, request, account, error, conn._connection_id)
 
 
-def write_at_door(request: 'Request', error: BaseException) -> None:
+def write_at_door(request: 'Request', address: Optional[str], error: BaseException) -> None:
     """
     Write the line for a request the HTTP data door refused itself, before or beside its connection to the server.
 
@@ -119,12 +122,13 @@ def write_at_door(request: 'Request', error: BaseException) -> None:
     its own, so it is none of the two the door's own checks raise.
 
     Args:
-        request: The HTTP request; its path names the address called.
+        request: The HTTP request.
+        address: The address called: the path's, or the one the caller's key is scoped to; None when neither names one.
         error: What the door answers with.
     """
     if isinstance(error, (TaskError, PermissionError)):
         with _never_raises():
-            call = {'arguments': {'token': request.path_params.get('address')}}
+            call = {'arguments': {'token': address}}
             server = getattr(request.app.state, 'task', None)
             _write('webhook', server, call, request.state.account, error, 'http')
 
