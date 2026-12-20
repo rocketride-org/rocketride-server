@@ -22,9 +22,27 @@
  * SOFTWARE.
  */
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { DAPClient } from '../src/client/core/DAPClient';
-import { redactProtocolMessage, TransportBase } from '../src/client/core/TransportBase';
+import {
+	redactProtocolMessage,
+	SENSITIVE_PROTOCOL_KEYS,
+	SENSITIVE_PROTOCOL_SUFFIXES,
+	TransportBase,
+} from '../src/client/core/TransportBase';
 import type { DAPMessage } from '../src/client/types';
+
+interface RedactionFixture {
+	sensitive_keys: string[];
+	sensitive_suffixes: string[];
+	redact: string[];
+	preserve: string[];
+}
+
+const REDACTION_FIXTURE: RedactionFixture = JSON.parse(
+	readFileSync(join(__dirname, '../../client-python/tests/fixtures/protocol_redaction_fields.json'), 'utf8'),
+);
 
 class ControlledTransport extends TransportBase {
 	readonly sent: DAPMessage[] = [];
@@ -278,6 +296,29 @@ describe('DAPClient transport epochs', () => {
 		expect(traces.join('\n')).toContain('"apiKeySecret":"<redacted>"');
 		expect(delivered).toBe(response);
 		expect(((delivered?.body as { pipeline: { components: Array<{ config: { apiKeySecret: string } }> } }).pipeline.components[0].config.apiKeySecret)).toBe('sec-guild-secret');
+	});
+
+	test('matches the shared cross-SDK redaction fixture', () => {
+		expect(Array.from(SENSITIVE_PROTOCOL_KEYS).sort()).toEqual([...REDACTION_FIXTURE.sensitive_keys].sort());
+		expect([...SENSITIVE_PROTOCOL_SUFFIXES].sort()).toEqual([...REDACTION_FIXTURE.sensitive_suffixes].sort());
+
+		const payload: Record<string, string> = {};
+		REDACTION_FIXTURE.redact.forEach((field, index) => {
+			payload[field] = `secret-${index}`;
+		});
+		REDACTION_FIXTURE.preserve.forEach((field, index) => {
+			payload[field] = `public-${index}`;
+		});
+
+		const redacted = redactProtocolMessage({ config: payload }).config;
+
+		REDACTION_FIXTURE.redact.forEach((field, index) => {
+			expect(redacted[field]).toBe('<redacted>');
+			expect(payload[field]).toBe(`secret-${index}`);
+		});
+		REDACTION_FIXTURE.preserve.forEach((field, index) => {
+			expect(redacted[field]).toBe(`public-${index}`);
+		});
 	});
 });
 

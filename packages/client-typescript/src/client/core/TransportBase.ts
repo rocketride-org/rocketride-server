@@ -24,7 +24,7 @@
 
 import { DAPMessage, TransportCallbacks } from '../types';
 
-const SENSITIVE_PROTOCOL_KEYS = new Set([
+export const SENSITIVE_PROTOCOL_KEYS: ReadonlySet<string> = new Set([
 	'auth',
 	'authorization',
 	'credential',
@@ -49,7 +49,7 @@ const SENSITIVE_PROTOCOL_KEYS = new Set([
 
 // Canonical endings (lower-case alphanumeric) that identify credential-bearing fields
 // such as apiKeySecret, keySecret, readPassword, x-api-key, and sshPassphrase.
-const SENSITIVE_PROTOCOL_SUFFIXES = [
+export const SENSITIVE_PROTOCOL_SUFFIXES = [
 	'token',
 	'secret',
 	'password',
