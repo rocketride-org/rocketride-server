@@ -51,11 +51,14 @@ here from validated ids, never from caller-supplied path strings.
 """
 
 import asyncio
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 import hashlib
 import json
 import time
 import unicodedata
-from typing import Any, AsyncGenerator, Dict, List, Optional, Sequence, Tuple
+import uuid
+from typing import Any, AsyncGenerator, AsyncIterator, Dict, List, Optional, Sequence, Tuple
 
 from rocketlib import error
 
@@ -74,9 +77,93 @@ class _CorruptMetaError(StorageError):
     """A project's meta.json could not be parsed or normalized into a valid object."""
 
 
+class _SkipRecovery(Exception):
+    """Internal control-flow sentinel when a candidate row no longer qualifies for recovery."""
+
+
 # How many CAS retries a meta.json read-modify-write attempts before failing.
 # Mirrors the store's own retry posture for read-modify-write records.
 _CAS_ATTEMPTS = 5
+
+# Upload lease lifetime for in-flight OSS deploys on shared stores (S3/Azure):
+# a starting peer skips any 'private' row whose lease file is still unexpired.
+_UPLOAD_LEASE_TTL = 60.0
+
+# Current async task's active (org_id, lease_id) pair, stamped onto newly
+# published 'private' entries by FileDeploymentBackend.publish.
+_ACTIVE_UPLOAD_LEASE: ContextVar[Optional[Tuple[str, str]]] = ContextVar('_ACTIVE_UPLOAD_LEASE', default=None)
+
+
+def _upload_lease_path(org_id: str, lease_id: str) -> str:
+    """Flat lease file under the org's .deployments tree (invisible to _project_ids directory scans)."""
+    _safe_id(org_id, 'org_id')
+    _safe_id(lease_id, 'lease_id')
+    return f'orgs/{org_id}/files/.deployments/.upload-{lease_id}.lease'
+
+
+@asynccontextmanager
+async def upload_lease(
+    org_id: str,
+    *,
+    account: Any = None,
+    store: Optional[IStore] = None,
+    ttl: float = _UPLOAD_LEASE_TTL,
+) -> AsyncIterator[Optional[str]]:
+    """Hold a renewable upload lease in the shared store across an OSS deploy's publish -> upload -> ready flow.
+
+    Written before ``publish()`` allocates the version and deleted only after the version leaves ``'private'``,
+    so a peer starting up during a rolling update never mistakes an active upload for an abandoned one.
+    """
+    target_store = store
+    if target_store is None and account is not None:
+        if getattr(account, 'review_ladder', False):
+            yield None
+            return
+        backend_getter = getattr(account, '_deployment_backend', None)
+        backend = backend_getter() if callable(backend_getter) else None
+        if isinstance(backend, FileDeploymentBackend):
+            target_store = backend._store
+        else:
+            yield None
+            return
+    if target_store is None:
+        from .store import Store
+
+        target_store = Store.instance().raw_store()
+
+    lease_id = uuid.uuid4().hex
+    lease_path = _upload_lease_path(org_id, lease_id)
+
+    async def _write_lease() -> None:
+        await target_store.write_file(lease_path, json.dumps({'expiresAt': time.time() + ttl}))
+
+    await _write_lease()
+    renew_interval = max(ttl / 3.0, 0.05)
+
+    async def _renew_loop() -> None:
+        while True:
+            await asyncio.sleep(renew_interval)
+            try:
+                await _write_lease()
+            except Exception as exc:
+                error(f'deployments: upload lease renewal failed for {org_id}/{lease_id}: {exc}')
+
+    renew_task = asyncio.create_task(_renew_loop())
+    ctx_token = _ACTIVE_UPLOAD_LEASE.set((org_id, lease_id))
+    try:
+        yield lease_id
+    finally:
+        _ACTIVE_UPLOAD_LEASE.reset(ctx_token)
+        renew_task.cancel()
+        try:
+            await renew_task
+        except asyncio.CancelledError:
+            pass
+        try:
+            await target_store.delete_file(lease_path)
+        except Exception:
+            pass
+
 
 # The restart-recovery scan's retries of an org whose tree could not be read:
 # the seconds to wait before each further pass over the failed orgs. The
@@ -547,12 +634,13 @@ class FileDeploymentBackend:
             meta['kind'] = kind
             version = int(meta.get('nextVersion') or (1 + max((v['version'] for v in meta['versions']), default=0)))
             meta['nextVersion'] = version + 1
+            born_state = state or 'private'
             entry = {
                 'version': version,
                 'sha256': sha,
                 'bytes': len(data.encode('utf-8')),
                 'kind': kind,
-                'state': state or 'private',
+                'state': born_state,
                 'metadata': artifact_metadata(pipeline, metadata),
                 'pipelineName': str(pipeline.get('name') or ''),
                 'publishedBy': who,
@@ -560,6 +648,9 @@ class FileDeploymentBackend:
                 'comment': str(comment or ''),
                 'artifactPath': artifact_path(org_id, project_id, version, sha),
             }
+            active_lease = _ACTIVE_UPLOAD_LEASE.get()
+            if born_state == 'private' and active_lease is not None and active_lease[0] == org_id:
+                entry['uploadLeaseId'] = active_lease[1]
             # Write the artifact BEFORE committing the meta: an orphaned
             # artifact file is harmless; a registry entry without its
             # artifact would be a broken deploy target. The content hash in
@@ -1568,6 +1659,8 @@ class FileDeploymentBackend:
             old_state = str(entry.get('state') or DEFAULT_REVIEW_STATE)
             _assert_review_transition(old_state, new_state)
             entry['state'] = new_state
+            if new_state != 'private':
+                entry.pop('uploadLeaseId', None)
             meta['history'].append(
                 {
                     'at': time.time(),
@@ -1694,16 +1787,34 @@ class FileDeploymentBackend:
                     out.append({'orgId': org_id, 'projectId': project_id, 'version': int(entry.get('version', 0))})
         return out
 
+    async def _is_upload_lease_active(self, org_id: str, lease_id: str) -> bool:
+        """Return True if the upload lease file is unexpired or cannot be checked safely."""
+        try:
+            raw = await self._store.read_file(_upload_lease_path(org_id, lease_id))
+        except StorageNotFoundError:
+            return False
+        except StorageError as exc:
+            error(f'deployments: could not read upload lease {lease_id} for {org_id}; keeping row: {exc}')
+            return True
+        try:
+            expires_at = float(json.loads(raw).get('expiresAt', 0))
+        except (ValueError, TypeError, AttributeError):
+            return False
+        return time.time() < expires_at
+
     async def fail_incomplete_deploys(self, org_id: str, actor: Dict[str, Any]) -> int:
         """Mark pipe/node/app versions left explicitly ``'private'`` as ``'failed'`` and drop their partial content.
 
         On a server without a review ladder (OSS), deploy doors publish a
         version ``'private'``, write its content, and promote it to ``'ready'``
-        in the same request; a process killed in between leaves it ``'private'``
-        with incomplete bytes. Run once at startup before serving and before
-        the app build worker sweeps. Legacy rows without a ``state`` key and
-        withdrawn versions are left alone.
+        in the same request while holding a renewable upload lease; a process
+        killed in between leaves it ``'private'`` with an expired (or absent)
+        lease. Active leases owned by live peers on a shared S3/Azure store are
+        left untouched, and both the review state and any in-flight app build
+        status are transitioned in one CAS write so recovery can never corrupt
+        a concurrently promoted version's build record.
         """
+        who = _actor_record(actor)
         recovered = 0
         for project_id in await self._project_ids(org_id):
             try:
@@ -1725,28 +1836,72 @@ class FileDeploymentBackend:
                 version = int(entry.get('version', 0))
                 if version < 1 or version in withdrawn:
                     continue
-                if kind == 'app':
-                    metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
-                    build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
-                    if str(build.get('status') or '') in _BUILD_IN_FLIGHT:
-                        try:
-                            await self.set_build(
-                                org_id, project_id, version, {**build, 'status': 'failed', 'endedAt': time.time()}
-                            )
-                        except Exception as exc:
-                            error(f'deployments: could not fail interrupted build for {project_id} v{version}: {exc}')
-                            continue
+                candidate_lease = entry.get('uploadLeaseId')
+                if isinstance(candidate_lease, str) and candidate_lease:
+                    if await self._is_upload_lease_active(org_id, candidate_lease):
+                        continue
+
+                async def _fail_entry(
+                    fresh_meta: Dict[str, Any],
+                    *,
+                    _version: int = version,
+                ) -> Tuple[str, Optional[str]]:
+                    fresh_entry = next(
+                        (v for v in fresh_meta['versions'] if int(v.get('version', 0)) == _version), None
+                    )
+                    if fresh_entry is None or fresh_entry.get('state') != 'private':
+                        raise _SkipRecovery()
+                    fresh_withdrawn = {
+                        int(row.get('version') or 0)
+                        for row in fresh_meta.get('history', ())
+                        if row.get('action') == 'withdrawn'
+                    }
+                    if _version in fresh_withdrawn:
+                        raise _SkipRecovery()
+                    fresh_lease = fresh_entry.get('uploadLeaseId')
+                    lease_to_clean: Optional[str] = None
+                    if isinstance(fresh_lease, str) and fresh_lease:
+                        if await self._is_upload_lease_active(org_id, fresh_lease):
+                            raise _SkipRecovery()
+                        lease_to_clean = fresh_lease
+                    now = time.time()
+                    if str(fresh_entry.get('kind') or 'pipe') == 'app':
+                        metadata = fresh_entry.get('metadata') if isinstance(fresh_entry.get('metadata'), dict) else {}
+                        build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
+                        if str(build.get('status') or '') in _BUILD_IN_FLIGHT:
+                            metadata['build'] = {**build, 'status': 'failed', 'endedAt': now}
+                            fresh_entry['metadata'] = metadata
+                    fresh_entry['state'] = 'failed'
+                    fresh_entry.pop('uploadLeaseId', None)
+                    fresh_meta['history'].append(
+                        {
+                            'at': now,
+                            'action': _REVIEW_ACTION.get('failed', 'failed'),
+                            'teamId': '',
+                            'version': _version,
+                            'actor': who,
+                            'data': {'from': 'private', 'to': 'failed'},
+                        }
+                    )
+                    return str(fresh_entry.get('artifactPath') or ''), lease_to_clean
+
                 try:
-                    await self.set_artifact_state(org_id, project_id, version, 'failed', actor)
+                    artifact_file, stale_lease = await self._mutate_meta(org_id, project_id, _fail_entry)
+                except _SkipRecovery:
+                    continue
                 except Exception as exc:
                     error(f'deployments: could not fail interrupted {project_id} v{version}: {exc}')
                     continue
-                artifact_file = str(entry.get('artifactPath') or '')
                 if artifact_file:
                     try:
                         await self._store.delete_tree(artifact_content_dir(artifact_file))
                     except StorageError as exc:
                         error(f'deployments: could not remove partial content for {project_id} v{version}: {exc}')
+                if stale_lease:
+                    try:
+                        await self._store.delete_file(_upload_lease_path(org_id, stale_lease))
+                    except Exception:
+                        pass
                 recovered += 1
         return recovered
 
@@ -2119,4 +2274,5 @@ __all__ = [
     'audience_display',
     'audience_handle',
     'delete_block_of',
+    'upload_lease',
 ]

@@ -1976,7 +1976,7 @@ class TestFailIncompleteDeploys:
         assert await backend.scan_builds(('queued', 'building')) == []
 
     @pytest.mark.asyncio
-    async def test_fail_incomplete_deploys_keeps_private_when_set_build_fails(self, backend, monkeypatch):
+    async def test_fail_incomplete_deploys_keeps_private_when_atomic_write_fails(self, backend, monkeypatch):
         await backend.publish(
             'local',
             'rocketride.retry',
@@ -1984,17 +1984,17 @@ class TestFailIncompleteDeploys:
             ACTOR,
             metadata={'build': {'status': 'queued', 'queuedAt': 1.0, 'attempt': 0}},
         )
-        real_set_build = backend.set_build
+        real_mutate = backend._mutate_meta
         failed_once = False
 
-        async def flaky_set_build(*args, **kwargs):
+        async def flaky_mutate(*args, **kwargs):
             nonlocal failed_once
             if not failed_once:
                 failed_once = True
                 raise StorageError('boom')
-            return await real_set_build(*args, **kwargs)
+            return await real_mutate(*args, **kwargs)
 
-        monkeypatch.setattr(backend, 'set_build', flaky_set_build)
+        monkeypatch.setattr(backend, '_mutate_meta', flaky_mutate)
         assert await backend.fail_incomplete_deploys('local', ACTOR) == 0
         entry = (await backend.versions('local', 'rocketride.retry'))[0]
         assert entry['state'] == 'private'
@@ -2004,6 +2004,105 @@ class TestFailIncompleteDeploys:
         entry = (await backend.versions('local', 'rocketride.retry'))[0]
         assert entry['state'] == 'failed'
         assert entry['metadata']['build']['status'] == 'failed'
+
+    @pytest.mark.asyncio
+    async def test_fail_incomplete_deploys_skips_active_peer_upload_lease_and_recovers_expired(self, backend, store):
+        from ai.account.deployment_backend import _upload_lease_path, upload_lease
+
+        peer_backend = FileDeploymentBackend(store)
+        async with upload_lease('local', store=store, ttl=30.0) as lease_id:
+            assert lease_id is not None
+            entry = await backend.publish(
+                'local',
+                'rocketride.live',
+                {'kind': 'app', 'id': 'live'},
+                ACTOR,
+                metadata={'build': {'status': 'queued', 'queuedAt': 1.0, 'attempt': 0}},
+            )
+            content_file = f'{artifact_content_dir(entry["artifactPath"])}/source/live/index.ts'
+            await store.write_file(content_file, 'export const live = true;')
+
+            # Peer replica starting during a rolling update sees the active lease and leaves the upload intact.
+            assert await peer_backend.fail_incomplete_deploys('local', ACTOR) == 0
+            current = (await backend.versions('local', 'rocketride.live'))[0]
+            assert current['state'] == 'private'
+            assert current['metadata']['build']['status'] == 'queued'
+            assert await store.read_file(content_file) == 'export const live = true;'
+
+            # Promote inside the lease; lease file is removed on exit and uploadLeaseId cleared on ready.
+            await backend.set_artifact_state('local', 'rocketride.live', entry['version'], 'ready', ACTOR)
+
+        promoted = (await backend.versions('local', 'rocketride.live'))[0]
+        assert promoted['state'] == 'ready'
+        assert 'uploadLeaseId' not in promoted
+        with pytest.raises(StorageNotFoundError):
+            await store.read_file(_upload_lease_path('local', lease_id))
+
+        # A crashed replica leaves a 'private' entry whose lease expired: peer startup recovers it and cleans the lease.
+        expired_lease_id = 'deadpeerlease1234'
+        expired_lease_path = _upload_lease_path('local', expired_lease_id)
+        await store.write_file(expired_lease_path, json.dumps({'expiresAt': 1.0}))
+        crashed = await backend.publish(
+            'local',
+            'rocketride.crashed',
+            {'kind': 'app', 'id': 'crashed'},
+            ACTOR,
+            metadata={'build': {'status': 'queued', 'queuedAt': 1.0, 'attempt': 0}},
+        )
+        meta_path = backend._meta_path('local', 'rocketride.crashed')
+        meta = json.loads(await store.read_file(meta_path))
+        meta['versions'][0]['uploadLeaseId'] = expired_lease_id
+        await store.write_file(meta_path, json.dumps(meta))
+        crashed_file = f'{artifact_content_dir(crashed["artifactPath"])}/source/crashed/index.ts'
+        await store.write_file(crashed_file, 'partial')
+
+        assert await peer_backend.fail_incomplete_deploys('local', ACTOR) == 1
+        recovered = (await backend.versions('local', 'rocketride.crashed'))[0]
+        assert recovered['state'] == 'failed'
+        assert recovered['metadata']['build']['status'] == 'failed'
+        assert 'uploadLeaseId' not in recovered
+        with pytest.raises(StorageNotFoundError):
+            await store.read_file(crashed_file)
+        with pytest.raises(StorageNotFoundError):
+            await store.read_file(expired_lease_path)
+
+    @pytest.mark.asyncio
+    async def test_fail_incomplete_deploys_does_not_overwrite_concurrently_promoted_ok_build(
+        self, backend, store, monkeypatch
+    ):
+        """If a peer promotes and builds an app after recovery's scan read, recovery must not clobber build.status."""
+        app = await backend.publish(
+            'local',
+            'rocketride.raced',
+            {'kind': 'app', 'id': 'raced'},
+            ACTOR,
+            metadata={'build': {'status': 'queued', 'queuedAt': 1.0, 'attempt': 0}},
+        )
+        content_file = f'{artifact_content_dir(app["artifactPath"])}/dist/index.js'
+        await store.write_file(content_file, 'built')
+
+        peer_backend = FileDeploymentBackend(store)
+        real_read_meta = backend._read_meta
+        raced = False
+
+        async def read_then_peer_promotes(org_id, project_id):
+            nonlocal raced
+            meta = await real_read_meta(org_id, project_id)
+            if not raced and project_id == 'rocketride.raced':
+                raced = True
+                await peer_backend.set_artifact_state(org_id, project_id, app['version'], 'ready', ACTOR)
+                await peer_backend.set_build(
+                    org_id, project_id, app['version'], {'status': 'ok', 'endedAt': 2.0, 'attempt': 1}
+                )
+            return meta
+
+        monkeypatch.setattr(backend, '_read_meta', read_then_peer_promotes)
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 0
+
+        final_entry = (await peer_backend.versions('local', 'rocketride.raced'))[0]
+        assert final_entry['state'] == 'ready'
+        assert final_entry['metadata']['build']['status'] == 'ok'
+        assert await store.read_file(content_file) == 'built'
 
     @pytest.mark.asyncio
     async def test_scan_org_builds_skips_corrupt_meta_and_keeps_healthy(self, store, backend):
