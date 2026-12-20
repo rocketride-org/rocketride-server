@@ -369,10 +369,15 @@ async def test_a_fatal_error_before_the_monitor_stops_its_task(server):
 async def test_log_file_keeps_monitor_protocol_on_stdout(server, tmp_path):
     """Verify --log.file writes engine logs to the file while monitor protocol frames stay on stdout (R14-C02-08-b1)."""
     log_file = tmp_path / 'engine.log'
+    # pipeline_arg_tokens runs shlex.split only when ' ' is in the arg; quoting a
+    # space-free Windows path leaves literal single quotes in argv.
+    log_arg = f'--log.file={log_file}'
+    if ' ' in log_arg:
+        log_arg = shlex.quote(log_arg)
     client = await _connect(server['uri'], None)
     try:
         run = await asyncio.wait_for(
-            client.use(pipeline=_pipeline(server['provider']), args=[shlex.quote(f'--log.file={log_file}')]),
+            client.use(pipeline=_pipeline(server['provider']), args=[log_arg]),
             timeout=30,
         )
         await client.terminate(run['token'])
