@@ -51,7 +51,7 @@ the repository is a chat agent wired to this node's tools.
 
 | Function | Description |
 | --- | --- |
-| `search` | Searches the store for a non-empty `query`; accepts optional `top_k` and a metadata `filter` (`objectId`, `nodeId`, `parent`) and returns matching content, metadata, and scores. Needs the node's Embedding setting (the embedding sub-block under Parameters) configured; without it the tool returns a failure object naming the node. |
+| `search` | Not usable yet: it is listed, and takes a non-empty `query`, an optional `top_k` and a metadata `filter` (`objectId`, `nodeId`, `parent`), but the node cannot embed the query of a tool call and has no setting for it, so every call returns a failure object that says semantic search is not available. To search by meaning, send the question to the node's `questions` lane through an embedding node. |
 | `objdir` | Lists the distinct parent paths in the table as a map of parent path to one object ID each; accepts optional `parent`, `offset`, and `limit`, and pages count paths. Documents that share a parent path appear as one entry; `list_documents` lists them all. Deleted documents are not listed. Neither listing has an index to use, so every `objdir` and `list_documents` page scans the whole table (`list_documents` a second time for `total`); ask for large pages. |
 | `list_documents` | Lists the documents one by one, ordered by object ID, each with `object_id`, `parent`, and `chunk_count`; accepts optional `parent` (exact match), `deleted` (true lists the trash), `offset`, and `limit`. The reply carries `total` (documents matching the filter), `offset`, and `has_more`. |
 | `get` | Returns up to `limit` chunks of one document by `object_id`, sorted by chunk ID; use `offset` to retrieve subsequent pages. Each call reads at most 10,000 chunks. The reply carries `total` (the number of chunks fetched), `has_more` (whether another page exists within that fetched set), and `truncated`. When `truncated=true`, the read ceiling was reached: `total` may be incomplete, and even `has_more=false` does not guarantee the whole document was retrieved. The tool pages the document itself, ordering chunks by chunk ID and then content, so `offset` behaves the same on every store. An object ID the table does not hold returns a failure object, and so does a document in the trash: the message says that `restore` makes it readable again while writes through tools are allowed, and that this node does not offer `restore` while they are off. |
@@ -62,10 +62,10 @@ the repository is a chat agent wired to this node's tools.
 | `restore` | Takes the documents of a non-empty `object_ids` array out of the trash, with the same reply as `soft_delete`. A document removed with `delete` cannot be restored. Offered only while writes are allowed. |
 
 The functions return `{"success": false, "error": "..."}` for a missing or
-invalid input, a missing embedding provider, a refused write, or an object ID
-`get` does not find. `upsert` reports database errors the same way. `search`
-falls back to a keyword search when the semantic search fails and reports a
-failure object only if that fails too; `delete`, `soft_delete`, `restore`,
+invalid input, an `upsert` document without an embedding, a refused write, or an
+object ID `get` does not find, and for every `search` (see its row), which does
+not fall back to a keyword search. `upsert` reports database errors the same
+way; `delete`, `soft_delete`, `restore`,
 `objdir`, `list_documents`, `get`, and `stats` raise database errors. `get`,
 `objdir`, and `list_documents` require integer pagination values (integer
 strings are accepted; booleans and floats are rejected), with `offset` at
@@ -95,7 +95,8 @@ runs the operation there. RocketRide provisions a database for each owner the
 first time one is used. A self-hosted server without a database broker keeps
 each owner's vectors in a local SQLite file and ranks them in the server; set
 `RR_DB_BROKER_URL` and `RR_DB_BROKER_TOKEN` to use PostgreSQL with pgvector as
-RocketRide Cloud does. Bind an embedding module for semantic search; the
+RocketRide Cloud does. Semantic search needs an embedding node in front of this
+node's `questions` lane, with the model that embedded the documents; the
 embedding dimension is taken from the first stored document rather than from a
 configuration field.
 
