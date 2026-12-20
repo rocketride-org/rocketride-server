@@ -2220,6 +2220,11 @@ def test_data_out_of_step_does_not_hide_an_untyped_call(between):
         'Example: {"name":"crm.create","args":{}}',
         '{"args":{"text":"' + 'x' * 600 + '"}}',
         '{"name":"Acme","note":"' + 'x' * 600 + '"}',
+        '{"args":{"text":"' + 'x' * 600 + '","name":"Acme"}}',
+        '{"args":{"text":"' + 'x' * 600 + '"}}\n{"name":"Acme"}',
+        '{"args":{"text":"' + 'x' * 600 + '"},"name":"Acme","type":"record"}',
+        '{"name":"Acme","args":{"text":"' + 'x' * 600 + '"},"type":"record"}',
+        '{"args":{"text":"' + 'x' * 600 + '"},"name":7}',
         '{"type":"record","note":"' + 'x' * 600 + '","name":"Acme","args":{}}',
         'Example: {"args":{"text":"' + 'x' * 600 + '"},"name":"crm.create"}',
     ],
@@ -2243,10 +2248,54 @@ def test_data_behind_any_number_of_broken_answers_is_not_a_call(times, broken, d
         '{"args":{"text":"' + 'x' * 2000 + '"},"name":"crm.create"}',
         '{"note":"' + 'x' * 2000 + '","name":"crm.create","args":{}}',
         '{"note":{"text":"' + 'x' * 2000 + '"},"args":{},"name":"crm.create"}',
+        '{"args":{"text":"' + 'x' * 2000 + '"},"n\\u0061me":"crm.create"}',
+        '{"args":{"text":"' + 'x' * 2000 + '"},"name":"crm.create"',
+        ('{"rows":["' + 'x' * 600 + '"]}\n') * 12 + '{"args":{"text":"' + 'x' * 600 + '"},"name":"crm.create"}',
+        ('{"rows":["' + 'x' * 600 + '\n') * 12 + '{"args":{"text":"' + 'x' * 600 + '"},"name":"crm.create"}',
     ],
 )
 def test_a_long_call_is_pending_behind_more_broken_answers_than_are_read(call):
     assert_asked_again(FINISHED_ANSWER + '\n' + (NESTED_FINAL + '\n') * 12 + call)
+
+
+@pytest.mark.parametrize(
+    ('tail', 'pending'),
+    [
+        ('{"type":"final","content":[' + TOOL_CALL + ']}', False),
+        ('{type:"final",content:[' + TOOL_CALL + ']}', False),
+        ('{"note":{"type":"tool_call"}}', False),
+        ('{"note":{"type":"tool_call","text":"' + 'x' * 600 + '"}}', False),
+        ('{"args":{"type":"tool_call"},"name":"Acme","type":"record"}', False),
+        ('{"name":"crm.create","args":{"text":"' + 'x' * 600, True),
+        ('{"type":"final","content":"' + 'x' * 600 + '\n' + TOOL_CALL, True),
+        ('{type:"tool_call",name:"crm.create"', True),
+    ],
+)
+@pytest.mark.parametrize('broken', [NESTED_FINAL, '{"type":"final","content":[', '{type:"final",content:["cut'])
+@pytest.mark.parametrize('times', [1, 2, 8, 9, 10, 30])
+def test_the_number_of_broken_answers_before_it_changes_nothing(times, broken, tail, pending):
+    raw = FINISHED_ANSWER + '\n' + (broken + '\n') * times + tail
+    (assert_asked_again if pending else assert_answer_delivered)(raw)
+
+
+@pytest.mark.parametrize(
+    'call',
+    [
+        TOOL_CALL,
+        UNTYPED_CALL,
+        '{type:"tool_call",name:"crm.create"',
+        '{"args":{"a":1},"name":"crm.create","x":"' + 'x' * 600,
+    ],
+)
+def test_a_call_is_pending_behind_any_number_of_objects_that_break_off(call):
+    data = '{"rows":["' + 'x' * 600 + '\n'
+    assert_asked_again(FINISHED_ANSWER + '\n' + (NESTED_FINAL + '\n') * 12 + data * 12 + call)
+
+
+@pytest.mark.parametrize(('times', 'tail'), [(12, '{"name":"Acme"}'), (8, '{"args":{}}')])
+def test_data_that_closes_behind_many_objects_that_break_off_is_not_a_call(times, tail):
+    data = '{"rows":["' + 'x' * 600 + '\n'
+    assert_answer_delivered(FINISHED_ANSWER + '\n' + (NESTED_FINAL + '\n') * 12 + data * times + tail)
 
 
 @pytest.mark.parametrize('text', ['a } b', 'a }} b', 'a ]} b', 'a ]}}} b', '{', '{[', "it's ]}"])
@@ -2459,6 +2508,19 @@ def test_thousands_of_answers_that_never_close_are_read_in_linear_time(broken, e
             pass
 
     assert_linear_time(read, 2000, 8000)
+
+
+@pytest.mark.parametrize('end', ['"]}', ''], ids=['closed', 'cut_off'])
+def test_long_data_behind_many_broken_answers_is_read_in_linear_time(end):
+    def read(count):
+        raw = FINISHED_ANSWER + '\n' + (NESTED_FINAL + '\n{"rows":["' + 'x' * 600 + end + '\n') * count
+        ask, _feedback = scripted(raw + TOOL_CALL)
+        try:
+            reply._run_model_turn(ask)
+        except ValueError:
+            pass
+
+    assert_linear_time(read, 250, 1000)
 
 
 def test_objects_out_of_step_inside_one_another_in_a_broken_answer_are_read_in_linear_time():

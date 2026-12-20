@@ -404,7 +404,7 @@ _LOOSE_NESTED_VALUE = re.compile(r"""(?<!\\)["'\w]\s*:\s*[\[{]""")
 #: After an answer that never closes, how many more objects that never close are read to the end of the reply. The
 #: time to read a reply must not take the square of its length. A `final` that holds no object is not read at all.
 _UNCLOSED_READS = 8
-#: How much of an object is read after that many. Enough for what a tool call opens with.
+#: How much of an object is looked at after that many, to tell one more `final` that never closes from the rest.
 _SHORT_READ = 500
 #: A brace whose first quote is an escaped one, as in JSON that is the text of a string. The next plain quote can
 #: be far away.
@@ -655,25 +655,16 @@ def _loose_end(text: str, at: int) -> Tuple[Optional[int], bool]:
     return None, stray
 
 
-def _opens_as_tool_call(text: str, at: int, may_lack_type: bool, named_later: bool) -> Tuple[bool, int]:
-    """
-    Whether the object at `at` is a tool call by what it opens with, and where it closes, 0 when that is not known.
-
-    Only its first ``_SHORT_READ`` characters are read. With no type it needs both a name and arguments. When it
-    is longer than that and shows no type, it counts as a call when `named_later`: the rest of the text names both.
-    """
-    if _unread_tool_call(text, at):
-        return True, 0
+def _short_read(text: str, at: int) -> Tuple[bool, bool]:
+    """Whether the first ``_SHORT_READ`` characters of the object at `at` show it to be a `final`, and to close."""
     if _ESCAPED_OPEN.match(text, at):
-        return False, 0
+        return False, False
     opening = text[at : at + _SHORT_READ]
     members, end, stray = _own_members(opening, 0)
-    if members and not stray:
+    loose_final = bool(_LOOSE_FINAL_OPEN.match(opening))
+    if loose_final or (members and not stray):
         end, stray = _loose_end(opening, 0)
-    untyped = may_lack_type and 'type' not in members and isinstance(members.get('name'), str) and 'args' in members
-    cut_short = end is None and len(opening) == _SHORT_READ
-    untyped = untyped or bool(may_lack_type and named_later and cut_short and members and 'type' not in members)
-    return untyped or members.get('type') in _TOOL_CALL_KINDS, at + end if end and not stray else 0
+    return loose_final or members.get('type') == 'final', end is not None and not stray
 
 
 def _type_first(loose: 're.Match[str]') -> Optional[str]:
@@ -790,15 +781,14 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
 
     A brace that opens no object costs a look at what follows it. An object is read a fixed
     number of times, with what is inside it, and the reply is searched once for what it names.
-    Only a few objects that never close are read as the rest of the reply (``_UNCLOSED_READS``),
-    and the others by their first characters (``_SHORT_READ``). So the time this takes grows
-    with the length of the reply and no faster.
+    Only a few objects that never close are read as the rest of the reply (``_UNCLOSED_READS``).
+    After those, one more `final` is known by its first characters (``_SHORT_READ``). So the time
+    this takes grows with the length of the reply and no faster.
     """
     first, read_to, looked_to, word_before = text.find('{'), 0, 0, False
-    final_end, cut, open_quote, doubted, followed = 0, 0, False, 0, 0
+    final_end, cut, open_quote, doubted, followed, unclosed = 0, 0, False, 0, 0, 0
     fences, fenced = _closed_fences(text), (0, 0)
     mentions: Optional[Tuple[List[int], List[str], List[int], List[int]]] = None
-    last_name = text.rfind('"name"')
     for opening in _OBJECT_OPENING.finditer(text):
         at = opening.start()
         # Whether a word stands before the brace on its line. The text between one brace and the next is
@@ -832,14 +822,17 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
             if open_quote and not 0 < doubted <= at:
                 continue
             if cut > _UNCLOSED_READS:
-                # Too many to read each one's rest again: what the rest names, or how an object opens, decides
-                named_type, names_args = _named(mentions, at, len(text))
-                is_call, closed = _opens_as_tool_call(text, at, no_word_before, names_args and at < last_name)
-                if named_type in _TOOL_CALL_KINDS or is_call:
-                    yield named_type if named_type in _TOOL_CALL_KINDS else 'tool_call', None, at
-                    return
-                read_to = closed
-                continue
+                # Too many to read each one to the end of the reply, so one more is not read
+                is_final, closes = _short_read(text, at)
+                if is_final and not closes:
+                    continue
+                if unclosed >= _UNCLOSED_READS and not closes:
+                    # Nor is anything else after a few more that never close: what the rest names decides
+                    named_type, names_args = _named(mentions, at, len(text))
+                    if named_type in _TOOL_CALL_KINDS or names_args or _unread_tool_call(text, at):
+                        yield named_type if named_type in _TOOL_CALL_KINDS else 'tool_call', None, at
+                        return
+                    continue
         if cut and _ESCAPED_OPEN.match(text, at):
             members, end, stray = {}, None, False
         else:
@@ -853,6 +846,7 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
             if stray and end is not None and _closing_is_a_later_one(text, at, end):
                 # Out of step, so the closing may be a later object's. Then this one never closed.
                 doubted, end = end if answer else doubted, None
+        unclosed += end is None and cut > _UNCLOSED_READS
         miswritten = None if 'type' in members else _MISWRITTEN_TYPE.match(text, at)
         if miswritten:
             yield miswritten.group(1), None, at
