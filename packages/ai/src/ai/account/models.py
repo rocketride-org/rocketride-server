@@ -189,6 +189,10 @@ class AccountInfo(BaseModel):
     # nothing is gated on a plan there, and the field is left out of the reply.
     platformPlan: Optional[dict] = None
 
+    # The person's Desktop groups for the active org: {'version': 1, 'rev': int, 'groups': [...]}.
+    # Set by a server that stores groups; None elsewhere (open source), and then left out of the reply.
+    desktopLayout: Optional[dict] = None
+
     # True when the user is authenticated but not yet granted app access
     # (email did not match any allowed pattern in the user_grants table)
     waitlisted: bool = False
@@ -266,6 +270,11 @@ class AccountInfo(BaseModel):
         # an absent platformPlan as "no plan gates anything here".
         if data.get('platformPlan') is None:
             data.pop('platformPlan', None)
+
+        # A server that stores no Desktop groups says nothing about them: the
+        # client then draws its plain grid.
+        if data.get('desktopLayout') is None:
+            data.pop('desktopLayout', None)
 
         # Stamp each team's audience, composed by the one composer. A team id
         # the grammar cannot carry gets none: it is addressable by no client.

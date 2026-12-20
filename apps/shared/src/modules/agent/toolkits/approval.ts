@@ -450,6 +450,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	'account.removeTeamMember': never(ACCOUNT),
 	'account.setEnv': never(STORED_ENV),
 	'account.setTeamOrder': never(ACCOUNT),
+	'account.setDesktop': never(ACCOUNT),
 
 	'billing.getDetails': FREE,
 	'billing.getProductPrices': FREE,

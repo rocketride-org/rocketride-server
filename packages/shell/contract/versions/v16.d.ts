@@ -23,10 +23,10 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-20T23:13:02.594Z
-// Source commit: 885ce71974313203c16cbc4fd65a144e292cdeb3
+// Generated:     2026-12-20T23:21:13.994Z
+// Source commit: a5c4254c30342254e7cc13707fdaac950f4d2a45
 // Generator:     dts-bundle-generator@9.5.1
-// Produced by:   ./builder shell:freeze
+// Produced by:   ./builder shell:remint
 // =============================================================================
 
 // ===== BEGIN FROZEN BUNDLE — do not edit =====
@@ -3150,6 +3150,24 @@ export interface OrgInfo {
  * an `apaext_account` event (e.g. after a plan change). The `userToken`
  * field is used for subsequent reconnects in persist mode.
  */
+/** One app in a Desktop group. `by`: who put it there ('me', 'team:<id>', 'org'); an app can carry several. */
+export interface DesktopGroupApp {
+    id: string;
+    by: string[];
+}
+/** One Desktop group. The first group of a layout has id 'mine'. */
+export interface DesktopGroup {
+    id: string;
+    name: string;
+    collapsed: boolean;
+    apps: DesktopGroupApp[];
+}
+/** The person's Desktop groups in the active organization. Pass `rev` back to `account.setDesktop()`. */
+export interface DesktopLayout {
+    version: 1;
+    rev: number;
+    groups: DesktopGroup[];
+}
 export interface ConnectResult {
     /**
      * Short-lived RocketRide session token (`rr_…`) that can be replayed on
@@ -3244,6 +3262,11 @@ export interface ConnectResult {
         status: string;
         plan: string | null;
     };
+    /**
+     * The person's Desktop groups. Absent from a server that does not store
+     * groups (open source): draw today's grid.
+     */
+    desktopLayout?: DesktopLayout;
     /**
      * True when the user is authenticated but not yet granted full app access.
      * The shell should show a waitlist page instead of the main workspace.
@@ -5256,6 +5279,16 @@ declare class AccountApi {
      * @param order - Team IDs, the home team first (it must carry `task.control`).
      */
     setTeamOrder(order: string[]): Promise<void>;
+    /**
+     * Saves the person's Desktop groups for the active organization.
+     *
+     * @param layout - The groups to store (`rev` inside it is ignored).
+     * @param rev - The `rev` this layout was built from; a stale one is refused with an error starting `desktop_stale`.
+     * @returns The new `rev`.
+     */
+    setDesktop(layout: Pick<DesktopLayout, "version" | "groups">, rev: number): Promise<{
+        rev: number;
+    }>;
     /**
      * Makes a team the user's HOME team: moves it to the front of their team order.
      *

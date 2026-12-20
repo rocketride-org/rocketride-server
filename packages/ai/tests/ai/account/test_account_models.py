@@ -84,6 +84,38 @@ def test_is_new_user_defaults_to_unknown_and_reaches_connect_result():
 
 
 # =============================================================================
+# DESKTOP LAYOUT
+# =============================================================================
+
+_LAYOUT = {
+    'version': 1,
+    'rev': 2,
+    'groups': [{'id': 'mine', 'name': 'My apps', 'collapsed': False, 'apps': [{'id': 'app-a', 'by': ['me']}]}],
+}
+
+
+def test_desktop_layout_is_left_out_of_connect_result_when_none():
+    """A server that stores no Desktop groups sends no desktopLayout at all."""
+    info = AccountInfo(userId='u1', auth='rr_k', userToken='rr_k')
+    assert info.desktopLayout is None
+    assert 'desktopLayout' not in info.to_connect_result()
+
+
+def test_desktop_layout_reaches_connect_result_unchanged():
+    """A stored layout reaches the connect result exactly as it was set."""
+    info = AccountInfo(userId='u1', auth='rr_k', userToken='rr_k', desktopLayout=_LAYOUT)
+    assert info.to_connect_result()['desktopLayout'] == _LAYOUT
+
+
+def test_desktop_layout_reaches_push_result():
+    """A pushed account update carries the layout too."""
+    info = AccountInfo(userId='u1', auth='rr_k', userToken='rr_k', desktopLayout=_LAYOUT)
+    out = info.to_push_result()
+    assert out['desktopLayout'] == _LAYOUT
+    assert out['userToken'] == ''
+
+
+# =============================================================================
 # TEAM ORDER (B39)
 # =============================================================================
 

@@ -1057,6 +1057,12 @@ import type { DesktopFirstUse as Frozen_DesktopFirstUse } from '../contract/vers
 import type { DesktopFirstUse as Current_DesktopFirstUse } from './api';
 import type { PlatformPlan as Frozen_PlatformPlan } from '../contract/versions/v15';
 import type { PlatformPlan as Current_PlatformPlan } from './api';
+import type { DesktopGroupApp as Frozen_DesktopGroupApp } from '../contract/versions/v16';
+import type { DesktopGroupApp as Current_DesktopGroupApp } from './api';
+import type { DesktopGroup as Frozen_DesktopGroup } from '../contract/versions/v16';
+import type { DesktopGroup as Current_DesktopGroup } from './api';
+import type { DesktopLayout as Frozen_DesktopLayout } from '../contract/versions/v16';
+import type { DesktopLayout as Current_DesktopLayout } from './api';
 
 // VALUE floors — the live surface must still satisfy every frozen version.
 const _floor_v0: ShellApiV0 = {} as ShellApiShape;
@@ -2123,3 +2129,9 @@ const _t_DesktopFirstUse: Frozen_DesktopFirstUse = {} as Current_DesktopFirstUse
 void _t_DesktopFirstUse;
 const _t_PlatformPlan: Frozen_PlatformPlan = {} as Current_PlatformPlan;
 void _t_PlatformPlan;
+const _t_DesktopGroupApp: Frozen_DesktopGroupApp = {} as Current_DesktopGroupApp;
+void _t_DesktopGroupApp;
+const _t_DesktopGroup: Frozen_DesktopGroup = {} as Current_DesktopGroup;
+void _t_DesktopGroup;
+const _t_DesktopLayout: Frozen_DesktopLayout = {} as Current_DesktopLayout;
+void _t_DesktopLayout;

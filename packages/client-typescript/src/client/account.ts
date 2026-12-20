@@ -31,7 +31,7 @@
  */
 
 import type { RocketRideClient } from './client.js';
-import type { ConnectResult } from './types/client.js';
+import type { ConnectResult, DesktopLayout } from './types/client.js';
 import type { OrgDetail, DeleteOrgPrecheck, ApiKeyRecord, MemberRecord, TeamRecord, TeamDetail, ProfileUpdate, CreateKeyParams, InviteMemberParams, InvitedMember, TeamMemberParams } from './types/account.js';
 import { CommandException } from './exceptions/index.js';
 
@@ -84,6 +84,18 @@ export class AccountApi {
 	 */
 	async setTeamOrder(order: string[]): Promise<void> {
 		await this.client.call('rrext_account_me', { subcommand: 'set_team_order', teamOrder: [...order] });
+	}
+
+	/**
+	 * Saves the person's Desktop groups for the active organization.
+	 *
+	 * @param layout - The groups to store (`rev` inside it is ignored).
+	 * @param rev - The `rev` this layout was built from; a stale one is refused with an error starting `desktop_stale`.
+	 * @returns The new `rev`.
+	 */
+	async setDesktop(layout: Pick<DesktopLayout, 'version' | 'groups'>, rev: number): Promise<{ rev: number }> {
+		const body = await this.client.call<{ updated: boolean; rev: number }>('rrext_account_me', { subcommand: 'set_desktop', layout, rev });
+		return { rev: body.rev };
 	}
 
 	/**

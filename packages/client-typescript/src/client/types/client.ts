@@ -356,6 +356,27 @@ export interface OrgInfo {
  */
 
 
+/** One app in a Desktop group. `by`: who put it there ('me', 'team:<id>', 'org'); an app can carry several. */
+export interface DesktopGroupApp {
+	id: string;
+	by: string[];
+}
+
+/** One Desktop group. The first group of a layout has id 'mine'. */
+export interface DesktopGroup {
+	id: string;
+	name: string;
+	collapsed: boolean;
+	apps: DesktopGroupApp[];
+}
+
+/** The person's Desktop groups in the active organization. Pass `rev` back to `account.setDesktop()`. */
+export interface DesktopLayout {
+	version: 1;
+	rev: number;
+	groups: DesktopGroup[];
+}
+
 export interface ConnectResult {
 	/**
 	 * Short-lived RocketRide session token (`rr_…`) that can be replayed on
@@ -467,6 +488,12 @@ export interface ConnectResult {
 	 * source): nothing is gated on a plan there.
 	 */
 	platformPlan?: { appId: string; status: string; plan: string | null };
+
+	/**
+	 * The person's Desktop groups. Absent from a server that does not store
+	 * groups (open source): draw today's grid.
+	 */
+	desktopLayout?: DesktopLayout;
 
 	/**
 	 * True when the user is authenticated but not yet granted full app access.
