@@ -205,14 +205,16 @@ A form part with a filename is sent on under its own type. So is a part without
 one when its type is a question, JSON (an object or an array), an image (but not
 SVG, which is text), audio, video, PDF or `lane/<name>`. Any other part without a
 filename is sent on as plain text, unless its type is not a text type and its
-bytes are not text.
+bytes are not text. A part without a filename that names no charset is read in
+the one the form's own `Content-Type` names.
 
 A body sent with `Content-Encoding: gzip` is unpacked as it arrives. It is
-stopped once more than 100 MiB, and more than 100 times the bytes received so
-far, has come out. A gzip body that is damaged, cut short or stopped is never
-taken for a whole one: a raw body answers `200` with the `error` on the object,
-and nodes may already have worked on part of it; a form answers `400`, and
-nothing ran.
+stopped once more than 100 MiB (a form, whose fields are held in memory: 1 MiB),
+and more than 100 times the bytes received so far, has come out. A raw body sent
+with gzip or without a length (in chunks) reaches the pipeline once all of it has
+arrived, with its real size. A gzip body that is damaged, cut short or stopped is
+never taken for a whole one, and nothing runs on it: a raw body answers `200`
+with the `error` on the object; a form answers `400`.
 
 Another known packing (`br`, `zstd`, `deflate`, `zip` and the like) is refused
 with `400`, also when the header is there by mistake and the body is plain. To

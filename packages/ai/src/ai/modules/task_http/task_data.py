@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from rocketlib import Entry, getObject
 from rocketlib.config import coerce
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
+from ai.constants import CONST_HTTP_UNPACK_WRITE_BYTES
 from ai.web import WebServer, response, Request, Result, Header, formatException
 from ai.modules.task.address import Target, check_endpoint_scope, format_target, parse_target
 from ai.modules.task.types import TaskError
@@ -16,7 +17,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.datastructures import UploadFile
 from starlette.requests import ClientDisconnect
 from rocketride import RocketRideClient
-from .body import BrokenBody, FormField, body_of, is_gzip, pieces_of, read_form, typed_field, write_body
+from .body import FormField, body_of, is_gzip, pieces_of, read_form, spooled, typed_field, write_body
 
 # The codes the server refuses an object's open with: the target, the caller's
 # rights, the plan and credits, the engine. Raised at the open, no node has
@@ -116,10 +117,9 @@ class RequestProcessing:
         self._token = address
         self.params: Dict[str, Any] = dict(params or {})
 
-        # The pipes this request holds open right now, and whether it was
-        # aborted (see _abort): a caller who disconnects has every one of them
-        # cancelled, because nobody is left to receive what they produce, and
-        # so has a packed body that breaks off
+        # The pipes this request holds open right now, and whether its caller
+        # has gone away: a caller who disconnects has every one of them aborted
+        # (see _abort), because nobody is left to receive what they produce
         self._pipes: Set[Any] = set()
         self._abandoned = False
 
@@ -129,24 +129,21 @@ class RequestProcessing:
 
     async def _abort(self) -> None:
         """
-        Abort the request: cancel every pipe it holds open.
+        Abort the request because its caller has gone: cancel every pipe it holds open.
 
-        Its caller has gone, and their HTTP connection is the only place the
-        results could go, so the work stops instead of finishing for nobody. Or
-        its packed body broke off, and what arrived is not the whole of it.
-
-        Each pipe is cancelled the way an SDK caller stops a request
-        (``DataPipe.cancel``): the engine refuses the request's next node, and
-        the close that follows only releases the pipe (``DataConn._close``):
-        the text body it still holds is dropped, no END framing marks a partial
-        stream whole, the object is failed, and the close answers
-        ``TASK_CANCELLED``. A cancel that lands inside the close, while the text
-        is worked on or the nodes flush their output, ends it the same way. A
-        pipe that finishes opening after this is cancelled as it opens (see
-        ``_pipe``).
+        The caller's HTTP connection is the only place the results could go, so
+        the work stops instead of finishing for nobody. Each pipe is cancelled
+        the way an SDK caller stops a request (``DataPipe.cancel``): the engine
+        refuses the request's next node, and the close that follows only
+        releases the pipe (``DataConn._close``): the text body it still holds
+        is dropped, no END framing marks a partial stream whole, the object is
+        failed, and the close answers ``TASK_CANCELLED``. A cancel that lands
+        inside the close, while the text is worked on or the nodes flush their
+        output, ends it the same way. A pipe that finishes opening after this
+        is cancelled as it opens (see ``_pipe``).
         """
-        # Step 1: remember the abort, so a pipe whose open is still in flight
-        # is cancelled the moment it opens
+        # Step 1: remember that the caller has gone, so a pipe whose open is
+        # still in flight is cancelled the moment it opens
         self._abandoned = True
 
         # Step 2: cancel every pipe open now. A pipe whose close finished in the
@@ -286,29 +283,35 @@ class RequestProcessing:
         # Generate an object for tracking
         obj = getObject(filename)
 
-        # Why a packed body broke off, when it did
-        broken: Optional[BrokenBody] = None
+        # A body whose length is not known before it ends, kept until it does
+        spool: Optional[UploadFile] = None
 
         try:
-            # Get content length if available
+            # The body's length: a packed body's is not the size of the object, and one beside
+            # Transfer-Encoding counts for nothing, since the body ends where its chunks do
+            size: Optional[int] = None
             content_length = request.headers.get('Content-Length')
-            if content_length:
+            if content_length and not is_gzip(request.headers) and 'Transfer-Encoding' not in request.headers:
                 try:
-                    obj.size = int(content_length)
-                    obj.storeSize = obj.size
+                    size = int(content_length)
                 except ValueError:
                     pass
+
+            # Any other body is kept until it ends: the engine takes the object's size at its open,
+            # and the parser skips an object of size 0 as empty
+            pieces = body_of(request)
+            if size is None:
+                spool = await spooled(pieces)
+                size = spool.size
+                pieces = pieces_of(spool, CONST_HTTP_UNPACK_WRITE_BYTES)
+            obj.size = obj.storeSize = size
 
             # Create object metadata
             obj_metadata = {
                 'name': filename,
                 'objectId': obj.objectId,
-                'size': getattr(obj, 'size', None),
+                'size': size,
             }
-            # The length of a packed body is not the size of the object, and one beside
-            # Transfer-Encoding counts for nothing: the body ends where its chunks do
-            if is_gzip(request.headers) or 'Transfer-Encoding' in request.headers:
-                obj_metadata.pop('size', None)
 
             self._client.debug_message(f'Starting stream for {filename} with MIME type: {mime_type}')
 
@@ -317,20 +320,13 @@ class RequestProcessing:
                 self._client.debug_message(f'Opened pipe {pipe.pipe_id} for stream {filename}')
 
                 # Stream the request body directly through the pipe. A caller
-                # who disconnects mid-body, or a packed body that breaks off,
-                # leaves only part of the object: it is aborted, never closed
-                # as if what arrived were the whole of it
+                # who disconnects mid-body leaves only part of the object: it is
+                # aborted, never closed as if what arrived were the whole of it
                 try:
-                    total_bytes = await write_body(pipe, body_of(request), obj_metadata.get('size'))
-                except (ClientDisconnect, BrokenBody) as e:
-                    broken = e if isinstance(e, BrokenBody) else None
+                    total_bytes = await write_body(pipe, pieces, size)
+                except ClientDisconnect:
                     await self._abort()
                     raise
-
-                # Update object size if we didn't have it before
-                if not hasattr(obj, 'size') or obj.size is None:
-                    obj.size = total_bytes
-                    obj.storeSize = total_bytes
 
                 # Get result before context manager closes. A text body's
                 # pipeline work runs inside this close, so a caller who
@@ -345,11 +341,13 @@ class RequestProcessing:
                 return (unique_key, results, obj)
 
         except Exception as e:
-            # The close on the way out fails with "the request was cancelled"
-            # and hides what the caller has to know: why it was
-            error = broken or e
-            self._client.debug_message(f'Error streaming {filename}: {str(error)}')
-            return (unique_key, error, obj)
+            # A body that broke off while it was kept (BrokenBody, ClientDisconnect) opened nothing
+            self._client.debug_message(f'Error streaming {filename}: {str(e)}')
+            return (unique_key, e, obj)
+
+        finally:
+            if spool is not None:
+                await spool.close()
 
     async def _send_file(self, file: UploadFile, unique_key: str = '') -> tuple[str, Union[Dict, Exception], Entry]:
         """
@@ -481,7 +479,7 @@ class RequestProcessing:
 
         # Step 2: the declared charset, read as the standard library reads a Content-Type header: a quoted
         # value is taken whole, so a ';' or a 'charset=' inside another parameter's quotes declares nothing
-        # (as the data path reads it, data_conn._declared_charset)
+        # (as the data path reads it, data_conn.declared_charset)
         header = Message()
         header['content-type'] = mimeType
         value = header.get_param('charset')
@@ -552,7 +550,7 @@ class RequestProcessing:
             declared = ''
         # In a thread, so other requests get their turn between the parts of a large form. Parsing one JSON
         # part holds Python's lock, so a part of the full 1 MiB can still hold them up for a moment
-        return await asyncio.to_thread(typed_field, declared, field.content)
+        return await asyncio.to_thread(typed_field, declared, field.content, field.form_charset)
 
     async def _processMultipart(self, request: Request) -> DataResult:
         """

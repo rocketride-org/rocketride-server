@@ -16,6 +16,7 @@ lane an object reaches and what it reads there.
 
 import asyncio
 import bz2
+import dataclasses
 import gzip
 import json
 import random
@@ -29,12 +30,14 @@ import httpx
 import pytest
 from fastapi import FastAPI, Request
 
-from ai.modules.data.data_conn import DataConn, _declared_charset, _text_decoder
+from ai.modules.data.data_conn import DataConn, declared_charset, text_decoder
 from ai.modules.task.store_gate import require_account_key
 from ai.modules.task.task_control import Listing
 from ai.modules.task.types import TaskError
 from ai.modules.task_http import body as body_mod
 from ai.modules.task_http import task_data as task_data_mod
+from starlette.datastructures import Headers
+from starlette.formparsers import MultiPartParser, MultipartPart
 from starlette.requests import ClientDisconnect
 
 from rocketlib import IJson
@@ -146,7 +149,7 @@ class _Pipe:
         if reader not in self.pipeline.reads:
             return None
         if self.lane == 'text':
-            return _text_decoder(_declared_charset(self.mime_type) or 'utf-8').decode(self.data, True)
+            return text_decoder(declared_charset(self.mime_type) or 'utf-8').decode(self.data, True)
         return self.data.decode('latin-1')
 
 
@@ -587,10 +590,10 @@ def test_a_part_is_parsed_outside_the_event_loop(send, monkeypatch):
     """So other requests get their turn between the JSON parts of a large form."""
     threads = []
 
-    def typed(mime_type, content):
+    def typed(mime_type, content, form_charset):
         """Note the thread."""
         threads.append(threading.current_thread())
-        return body_mod.typed_field(mime_type, content)
+        return body_mod.typed_field(mime_type, content, form_charset)
 
     monkeypatch.setattr(task_data_mod, 'typed_field', typed)
     _read(send, ['json'], 'application/json', JSON)
@@ -611,6 +614,75 @@ def test_the_size_limit_of_a_part_without_a_filename_stays(send):
         status, answer = send(_Pipeline(), *_form(('p', content_type, None, big)))
         assert status == 400 and 'maximum size' in answer['error']['message']
     assert send(_Pipeline(), *_form(('p', 'application/pdf', 'f.pdf', big)))[0] == 200
+
+
+def _in_charset(charset, *parts):
+    """A form (``_form``) whose own Content-Type names ``charset``."""
+    _, body = _form(*parts)
+    return [('Content-Type', f'multipart/form-data; boundary=BB; charset={charset}')], body
+
+
+@pytest.mark.parametrize(
+    ('charset', 'text'),
+    [('windows-1251', 'привет'), ('cp1251', 'привет'), ('shift_jis', '日本'), ('Shift_JIS', '日本')],
+)
+@pytest.mark.parametrize('content_type', [None, 'text/plain'])
+def test_a_part_that_names_no_charset_is_read_in_the_forms(send, charset, text, content_type):
+    """As Starlette read a field up to 1.10: the charset of the form stands for the one the part does not name."""
+    pipeline = _Pipeline('text')
+    status, _ = send(pipeline, *_in_charset(charset, ('p', content_type, None, text.encode(charset))))
+    assert status == 200 and [one.read for one in pipeline.objects] == [text]
+
+
+def test_json_that_names_no_charset_is_read_in_the_forms(send):
+    """The json lane gets it in UTF-8, as JSON in any charset the part names."""
+    pipeline = _Pipeline('json')
+    content = '{"a": "привет"}'.encode('cp1251')
+    status, _ = send(pipeline, *_in_charset('windows-1251', ('p', 'application/json', None, content)))
+    assert status == 200 and [(one.lane, one.data) for one in pipeline.objects] == [
+        ('json', '{"a": "привет"}'.encode())
+    ]
+
+
+def test_the_charset_a_part_names_outranks_the_forms(send):
+    """UTF-8 text that says so is UTF-8 in a windows-1251 form, though windows-1251 reads its bytes too."""
+    pipeline = _Pipeline('text')
+    part = ('p', 'text/plain; charset=utf-8', None, 'привет'.encode('utf-8'))
+    status, _ = send(pipeline, *_in_charset('windows-1251', part))
+    assert status == 200 and [one.read for one in pipeline.objects] == ['привет']
+
+
+def test_the_parts_of_starlettes_parser_the_form_reader_uses_are_still_there():
+    """``_FormParser`` reads Starlette's part being parsed, which Starlette does not publish: a change fails here, by name."""
+    # The part and the four of its fields it reads
+    assert dataclasses.is_dataclass(MultipartPart), 'starlette.formparsers.MultipartPart is no longer a dataclass'
+    fields = {field.name for field in dataclasses.fields(MultipartPart)}
+    assert {'field_name', 'data', 'file', 'item_headers'} <= fields, f'MultipartPart has only {sorted(fields)}'
+
+    # The parser keeps the part on `_current_part`, the parsed parts on `items`, and ends a part in `on_part_end`
+    async def empty():
+        """No body."""
+        yield b''
+
+    parser = MultiPartParser(Headers({'Content-Type': 'multipart/form-data; boundary=BB'}), empty())
+    assert isinstance(getattr(parser, '_current_part', None), MultipartPart), 'MultiPartParser._current_part is gone'
+    assert isinstance(getattr(parser, 'items', None), list), 'MultiPartParser.items is gone'
+    assert 'on_part_end' in vars(MultiPartParser), 'MultiPartParser.on_part_end is gone'
+
+    # And through a real parse: a part without a filename keeps its type and bytes, the first of two types
+    headers, body = _form(('a', 'application/json', None, JSON), ('b', 'text/plain', 'b.txt', b'file'))
+    body = body.replace(
+        b'Content-Type: application/json\r\n', b'Content-Type: application/json\r\nContent-Type: x/y\r\n'
+    )
+
+    async def arriving():
+        """The form in one chunk."""
+        yield body
+
+    form = asyncio.run(body_mod._FormParser(Headers(dict(headers)), arriving()).parse())
+    (name, field), (_, upload) = form.multi_items()
+    assert (name, field) == ('a', body_mod.FormField(JSON, 'application/json', ''))
+    assert upload.filename == 'b.txt' and upload.content_type == 'text/plain'
 
 
 # ---------------------------------------------------------------------------
@@ -636,11 +708,11 @@ def _body_read(pipeline):
     ids=['one-member', 'two-members', 'padded', 'members-and-padding'],
 )
 def test_a_gzip_body_is_read_as_the_same_body_sent_plain(send, word, packed):
-    """The pipeline gets the content, and is never told the packed length is its size."""
+    """The pipeline gets the content, and its size: never the packed length, never none (the parser skips size 0)."""
     pipeline = _Pipeline()
     status, answer = send(pipeline, [TEXT, ('Content-Encoding', word)], packed)
     assert (status, answer['data']['objectsCompleted']) == (200, 1)
-    assert _body_read(pipeline) == ('hello', None)
+    assert _body_read(pipeline) == ('hello', 5)
 
 
 def test_a_gzip_form_is_read_as_the_same_form_sent_plain(send):
@@ -662,7 +734,7 @@ def _in_members(content, size):
 )
 @pytest.mark.parametrize('size', [100, 1 << 20], ids=['many-members', 'one-member'])
 def test_a_gzip_value_reaches_its_lane_whole(send, lane, content_type, size):
-    """The json and questions lanes take one value per write, and many small members cost no round trip each."""
+    """The json and questions lanes take one value per write, and many small members cost no write each."""
     content = json.dumps([{'text': f'line {n}'} for n in range(12_000)]).encode()
     assert 64 * 1024 * 3 < len(content) < 1024 * 1024
     pipeline = _Pipeline(lane)
@@ -670,8 +742,24 @@ def test_a_gzip_value_reaches_its_lane_whole(send, lane, content_type, size):
     assert (status, answer['data']['objectsCompleted']) == (200, 1)
     (one,) = pipeline.objects
     assert one.data == content and one.writes == [len(content)] and len(one.values) == 1
-    # One round trip for all the members, and one that ends the write
-    assert one.parts == [(len(content), False), (0, True)]
+    # Kept until it ended, so its size is known: one ordinary write for all the members
+    assert one.parts == [] and one.meta['size'] == len(content)
+
+
+def test_many_small_members_in_one_chunk_come_out_as_one_piece():
+    """What one chunk unpacks to is put together, up to 1 MiB: no write for each member."""
+    content = b'x' * 300_000
+
+    async def go():
+        """The body in one chunk; the pieces that come out."""
+
+        async def arriving():
+            """One chunk of 3000 members."""
+            yield _in_members(content, 100)
+
+        return [piece async for piece in body_mod._unpacked(arriving())]
+
+    assert asyncio.run(go()) == [content]
 
 
 def test_a_slow_gzip_body_goes_on_as_it_arrives():
@@ -701,10 +789,24 @@ def test_a_slow_gzip_body_goes_on_as_it_arrives():
 def test_a_large_gzip_body_goes_on_in_writes_of_at_most_1_mib(send):
     """It is put together no further than that, so a large file is never held whole."""
     content = random.Random(1).randbytes(2_500_000)
+    packed = gzip.compress(content)
     pipeline = _Pipeline('tags')
-    send(pipeline, [('Content-Type', 'application/octet-stream'), GZIP], gzip.compress(content))
+    send(pipeline, [('Content-Type', 'application/octet-stream'), GZIP], packed)
     (one,) = pipeline.objects
     assert one.data == content and len(one.writes) == 3 and max(one.writes) <= 1024 * 1024
+
+    async def pieces():
+        """What the body unpacks to when it arrives in one chunk."""
+
+        async def arriving():
+            """The whole body at once."""
+            yield packed
+
+        return [len(piece) async for piece in body_mod._unpacked(arriving())]
+
+    # Even one chunk is unpacked in pieces of at most 1 MiB
+    out = asyncio.run(pieces())
+    assert sum(out) == len(content) and max(out) <= 1024 * 1024
 
 
 # ---------------------------------------------------------------------------
@@ -722,20 +824,16 @@ async def _in_chunks(content, size=50_000):
 
 
 def _ways(content_type):
-    """Every way ``VALUE`` can be sent: name, headers, body, and the pieces' last one carrying data or not."""
+    """Every way ``VALUE`` can be sent: name, headers and body."""
     raw = ('Content-Type', content_type)
     form, body = _form(('p', content_type, 'v.json', VALUE))
     return {
-        'length-known': ([raw, ('Content-Length', str(len(VALUE)))], _in_chunks(VALUE), True),
-        'length-unknown': ([raw], _in_chunks(VALUE), False),
-        'length-unreadable': ([raw, ('Content-Length', 'many')], _in_chunks(VALUE), False),
-        'length-overruled': (
-            [raw, ('Content-Length', '8'), ('Transfer-Encoding', 'chunked')],
-            _in_chunks(VALUE),
-            False,
-        ),
-        'gzip': ([raw, GZIP], gzip.compress(VALUE), False),
-        'file-part': (form, body, True),
+        'length-known': ([raw, ('Content-Length', str(len(VALUE)))], _in_chunks(VALUE)),
+        'length-unknown': ([raw], _in_chunks(VALUE)),
+        'length-unreadable': ([raw, ('Content-Length', 'many')], _in_chunks(VALUE)),
+        'length-overruled': ([raw, ('Content-Length', '8'), ('Transfer-Encoding', 'chunked')], _in_chunks(VALUE)),
+        'gzip': ([raw, GZIP], gzip.compress(VALUE)),
+        'file-part': (form, body),
     }
 
 
@@ -746,16 +844,18 @@ def _ways(content_type):
     'way', ['length-known', 'length-unknown', 'length-unreadable', 'length-overruled', 'gzip', 'file-part']
 )
 def test_a_large_value_reaches_its_lane_whole_however_it_is_sent(send, way, lane, content_type):
-    """A lane of values parses each write by itself: a body cut into writes was no JSON."""
-    headers, body, last_has_data = _ways(content_type)[way]
+    """A lane of values parses each write by itself: a body cut into writes was no JSON. Its object has its size."""
+    headers, body = _ways(content_type)[way]
     pipeline = _Pipeline(lane)
     status, answer = send(pipeline, headers, body)
     assert (status, answer['data']['objectsCompleted']) == (200, 1)
     (one,) = pipeline.objects
     assert one.writes == [len(VALUE)] and one.data == VALUE and len(one.values) == 1
-    # One streamed write: only its last piece says it ends
+    # One streamed write: only its last piece says it ends, and it carries data, since the length is known
     assert [last for _, last in one.parts] == [False] * (len(one.parts) - 1) + [True]
-    assert (one.parts[-1][0] > 0) is last_has_data
+    assert one.parts[-1][0] > 0
+    # A body without a usable length was kept until it ended: the object opens with its real size
+    assert one.meta['size'] == len(VALUE)
 
 
 @pytest.mark.parametrize('content', [b'{"a": 1}', b'x' * 30])
@@ -777,6 +877,32 @@ def test_an_empty_body_writes_nothing(send):
         assert one.parts == [] and one.writes == []
 
 
+@pytest.mark.parametrize('way', ['length', 'gzip', 'chunks', 'gzip-in-chunks', 'empty-in-chunks'])
+def test_a_file_opens_with_its_size_however_it_is_sent(send, way):
+    """The parser skips an object of size 0 as empty: a file sent packed or in chunks opens with its real size."""
+    content = b'' if way == 'empty-in-chunks' else PDF * 3000
+    packed = gzip.compress(content) if 'gzip' in way else content
+    body = packed if way in ('length', 'gzip') else _in_chunks(packed, 7000)
+    headers = [('Content-Type', 'application/pdf'), *([GZIP] if 'gzip' in way else [])]
+    pipeline = _Pipeline('tags')
+    kept = []
+    spooled = body_mod.spooled
+
+    async def noted(pieces):
+        """Note where the body was kept."""
+        kept.append(await spooled(pieces))
+        return kept[-1]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(task_data_mod, 'spooled', noted)
+        status, answer = send(pipeline, headers, body)
+    assert (status, answer['data']['objectsCompleted']) == (200, 1)
+    (one,) = pipeline.objects
+    assert (one.lane, one.data, one.meta['size']) == ('raw', content, len(content))
+    # Only a body without a usable length is kept, and what kept it is let go
+    assert len(kept) == (way != 'length') and all(file.file.closed for file in kept)
+
+
 def test_another_lane_gets_each_piece_as_it_arrives():
     """A file is not kept for its end, and no piece waits for the next one."""
     pipe = _Pipe(_Pipeline('tags'), {}, 'application/octet-stream', None)
@@ -792,6 +918,16 @@ def test_another_lane_gets_each_piece_as_it_arrives():
     assert asyncio.run(body_mod.write_body(pipe, arriving(), None)) == 11
     assert seen == [b'one', b'one', b'onetwo', b'onetwothree']
     assert pipe.writes == [3, 3, 5]
+
+
+@pytest.mark.parametrize('length', [None, 0], ids=['none', 'zero'])
+def test_a_value_whose_length_is_not_known_is_ended_after_its_last_piece(length):
+    """No length, or 0, says nothing: the write ends with an empty piece once the body has, and the value is whole."""
+    pipe = _Pipe(_Pipeline('json'), {}, 'application/json', None)
+    pipe.lane = 'json'
+    assert asyncio.run(body_mod.write_body(pipe, _in_chunks(VALUE), length)) == len(VALUE)
+    assert pipe.values and pipe.data == VALUE and len(pipe.values) == 1
+    assert pipe.parts[-1] == (0, True) and all(not last for _, last in pipe.parts[:-1])
 
 
 def test_a_body_its_sender_cuts_short_never_ends_its_value():
@@ -901,13 +1037,13 @@ BROKEN = {
 
 
 @pytest.mark.parametrize('name', BROKEN)
-def test_a_broken_gzip_body_is_cancelled_never_completed(send, name):
-    """What arrived is not the whole body: the object fails with a clear error and is not processed as if it were."""
+def test_a_broken_gzip_body_opens_nothing_and_says_why(send, name):
+    """What arrived is not the whole body: the object fails with a clear error, and nothing ran on any of it."""
     pipeline = _Pipeline()
     status, answer = send(pipeline, [TEXT, GZIP], BROKEN[name])
     assert (status, answer['data']['objectsCompleted']) == (200, 0)
     assert 'gzip body' in answer['data']['objects']['body']['error']['message']
-    assert pipeline.objects[0].cancelled
+    assert pipeline.objects == []
 
 
 @pytest.mark.parametrize('broken', ['cut', 'damaged'])
@@ -929,21 +1065,36 @@ def _bomb(mib):
 
 
 def test_a_small_body_that_unpacks_to_gigabytes_is_stopped(send):
-    """It is stopped at the limit, in writes of at most 1 MiB, without ever holding what it unpacks to."""
+    """It is stopped at the limit while it is kept, before its object opens, without ever holding what it unpacks to."""
     bomb = _bomb(2048)
     pipeline = _Pipeline(keep=False)
-    tracemalloc.start()
-    try:
-        status, answer = send(pipeline, [('Content-Type', 'application/octet-stream'), GZIP], bomb)
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    (one,) = pipeline.objects
+    kept = []
+    spooled = body_mod.spooled
+
+    async def counted(pieces):
+        """Note the size of each piece kept."""
+
+        async def each():
+            """The pieces, as they come."""
+            async for piece in pieces:
+                kept.append(len(piece))
+                yield piece
+
+        return await spooled(each())
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(task_data_mod, 'spooled', counted)
+        tracemalloc.start()
+        try:
+            status, answer = send(pipeline, [('Content-Type', 'application/octet-stream'), GZIP], bomb)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
     message = answer['data']['objects']['body']['error']['message']
-    assert status == 200 and one.cancelled
+    assert status == 200 and pipeline.objects == []
     assert '100 MiB' in message and 'send it unpacked' in message
-    assert max(one.writes) <= 1024 * 1024
-    assert sum(one.writes) <= max(100 * 1024 * 1024, 100 * len(bomb))
+    assert max(kept) <= 1024 * 1024
+    assert sum(kept) <= max(100 * 1024 * 1024, 100 * len(bomb))
     assert peak < 32 * 1024 * 1024
 
 
@@ -957,6 +1108,37 @@ def test_a_form_that_unpacks_to_gigabytes_is_refused(send):
     status, answer = send(pipeline, [*headers, GZIP], packed)
     assert status == 400 and 'send it unpacked' in answer['error']['message']
     assert pipeline.objects == []
+
+
+def test_a_small_gzip_form_of_many_fields_is_stopped_before_it_fills_memory(send):
+    """Fields without a filename are held in memory: a form may unpack past the ratio by 1 MiB only, not 100 MiB."""
+    headers, body = _form(*[(f'f{n}', None, None, b'x' * 1_000_000) for n in range(99)])
+    packed = gzip.compress(body, 9)
+    assert len(packed) < 200_000
+    del body
+    pipeline = _Pipeline()
+    tracemalloc.start()
+    try:
+        status, answer = send(pipeline, [*headers, GZIP], packed)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert status == 400 and '1 MiB' in answer['error']['message'] and 'send it unpacked' in answer['error']['message']
+    assert pipeline.objects == []
+    assert peak < 48 * 1024 * 1024
+
+
+def test_a_small_gzip_form_that_packs_very_well_still_passes(send):
+    """Up to 1 MiB, the ratio does not count: ten fields of 50 KB that pack to a few hundred bytes go on."""
+    headers, body = _form(*[(f'f{n}', None, None, b'x' * 50_000) for n in range(10)])
+    pipeline = _Pipeline()
+    status, answer = send(pipeline, [*headers, GZIP], gzip.compress(body, 9))
+    assert (status, answer['data']['objectsCompleted']) == (200, 10)
+
+
+def test_the_limit_of_a_form_is_1_mib():
+    """The number the docs page and the CHANGELOG give."""
+    assert body_mod.CONST_HTTP_UNPACK_FORM_MAX_BYTES == 1024 * 1024
 
 
 @pytest.mark.parametrize(

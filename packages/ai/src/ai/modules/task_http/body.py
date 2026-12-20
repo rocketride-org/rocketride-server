@@ -10,6 +10,9 @@ given right:
 - the ``Content-Type`` of a form part without a filename: the form parser of
   Starlette keeps it for a part with a filename only, so the part is read here
   with its type (``read_form``), and ``typed_field`` says what it goes on as.
+
+A raw body whose length is not known before it ends (``spooled``) is kept
+until it ends, so its object opens with its real size.
 """
 
 import asyncio
@@ -17,6 +20,7 @@ import codecs
 import json
 import math
 import re
+import tempfile
 import zlib
 from typing import Any, AsyncIterator, Mapping, NamedTuple, Optional, Tuple
 
@@ -29,11 +33,12 @@ from rocketlib import IJson
 
 from ai.constants import (
     CONST_HTTP_CHUNK_SIZE,
+    CONST_HTTP_UNPACK_FORM_MAX_BYTES,
     CONST_HTTP_UNPACK_MAX_BYTES,
     CONST_HTTP_UNPACK_MAX_RATIO,
     CONST_HTTP_UNPACK_WRITE_BYTES,
 )
-from ai.modules.data.data_conn import _declared_charset, _is_text_format, _text_decoder
+from ai.modules.data.data_conn import declared_charset, is_text_format, text_decoder
 from ai.modules.task.types import TaskError
 
 # ==== Compressed bodies ========================================================
@@ -106,7 +111,7 @@ def is_gzip(headers: Mapping[str, str]) -> bool:
     )
 
 
-async def _unpacked(stream: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+async def _unpacked(stream: AsyncIterator[bytes], floor: Optional[int] = None) -> AsyncIterator[bytes]:
     """
     A gzip body's content, as it arrives, in pieces of at most ``CONST_HTTP_UNPACK_WRITE_BYTES``.
 
@@ -115,22 +120,27 @@ async def _unpacked(stream: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
     does not begin as gzip does is passed on as it came: a proxy that unpacks
     a body and leaves the header on it sends one.
 
-    Each piece is one round trip to the pipe. So what one chunk of the body
-    unpacks to goes on together, however many small members it holds, and goes
-    on before the next chunk is waited for: a pipe that gets nothing for a
-    minute is taken back.
+    Each piece is one write to where the body goes (``spooled``, or the form
+    parser). So what one chunk of the body unpacks to goes on together,
+    however many small members it holds, and goes on before the next chunk is
+    waited for.
 
     Args:
         stream: The body as it arrives.
+        floor: The bytes the body may always unpack to, beyond which the ratio
+            stops it: ``CONST_HTTP_UNPACK_MAX_BYTES`` when None (a raw body),
+            ``CONST_HTTP_UNPACK_FORM_MAX_BYTES`` for a form, whose fields are
+            held in memory.
 
     Yields:
         The content. A body that is not gzip keeps the chunks it came in.
 
     Raises:
         BrokenBody: The body is damaged, ends early, has something else after
-            it, or unpacks to more than ``CONST_HTTP_UNPACK_MAX_BYTES`` and
+            it, or unpacks to more than ``floor`` and
             ``CONST_HTTP_UNPACK_MAX_RATIO`` times what was received by then.
     """
+    floor = CONST_HTTP_UNPACK_MAX_BYTES if floor is None else floor
     received = 0
     produced = 0
     rest = b''
@@ -172,9 +182,9 @@ async def _unpacked(stream: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
             if piece:
                 # Step 3: a small body that unpacks without end is stopped, not stored
                 produced += len(piece)
-                if produced > CONST_HTTP_UNPACK_MAX_BYTES and produced > CONST_HTTP_UNPACK_MAX_RATIO * received:
+                if produced > floor and produced > CONST_HTTP_UNPACK_MAX_RATIO * received:
                     raise BrokenBody(
-                        f'The gzip body unpacked to more than {CONST_HTTP_UNPACK_MAX_BYTES // (1024 * 1024)} MiB and '
+                        f'The gzip body unpacked to more than {floor // (1024 * 1024)} MiB and '
                         f'{CONST_HTTP_UNPACK_MAX_RATIO} times the bytes received by then: send it unpacked'
                     )
                 if held and len(held) + len(piece) > CONST_HTTP_UNPACK_WRITE_BYTES:
@@ -252,18 +262,48 @@ def body_of(request: Request) -> AsyncIterator[bytes]:
     return _unpacked(stream) if is_gzip(request.headers) else stream
 
 
-async def pieces_of(file: UploadFile) -> AsyncIterator[bytes]:
+async def pieces_of(file: UploadFile, size: int = CONST_HTTP_CHUNK_SIZE) -> AsyncIterator[bytes]:
     """
-    A form part's file in pieces of ``CONST_HTTP_CHUNK_SIZE``.
+    A form part's file, or a spooled body, in pieces of ``size``.
 
     Args:
         file: The part, read from where it stands to its end.
+        size: The most one piece holds.
 
     Yields:
         The pieces, in order.
     """
-    while piece := await file.read(CONST_HTTP_CHUNK_SIZE):
+    while piece := await file.read(size):
         yield piece
+
+
+async def spooled(pieces: AsyncIterator[bytes]) -> UploadFile:
+    """
+    A body kept whole until it ends, as Starlette keeps a form part's file: in memory up to 1 MiB, on disk past it.
+
+    For a body whose length is not known before it ends (sent with gzip, or
+    in chunks): its object opens with the size it then has. The engine takes
+    an object's size at its open, and the parser skips an object of size 0
+    as empty.
+
+    Args:
+        pieces: The body, as it arrives.
+
+    Returns:
+        The body, read from its start; ``size`` is its length. The caller closes it.
+
+    Raises:
+        Whatever reading the body raises (``ClientDisconnect``, ``BrokenBody``); nothing is kept then.
+    """
+    file = UploadFile(tempfile.SpooledTemporaryFile(max_size=MultiPartParser.spool_max_size), size=0)
+    try:
+        async for piece in pieces:
+            await file.write(piece)
+        await file.seek(0)
+    except BaseException:
+        await file.close()
+        raise
+    return file
 
 
 # ==== Form parts without a filename ============================================
@@ -283,14 +323,27 @@ _WESTERN = frozenset({'iso8859-1', 'iso8859-15', 'cp1252'})
 
 
 class FormField(NamedTuple):
-    """A form part without a filename: its bytes, and the type it was sent with ('' for none)."""
+    """A form part without a filename: its bytes, the type it was sent with ('' for none), and the form's charset."""
 
     content: bytes
     content_type: str
+    #: The charset the form's own Content-Type names ('' for none): a part that names none is read in it
+    form_charset: str = ''
 
 
 class _FormParser(MultiPartParser):
-    """Starlette's form parser, except that a part without a filename keeps its type and bytes (``FormField``)."""
+    """
+    Starlette's form parser, except that a part without a filename keeps its type and bytes (``FormField``).
+
+    It reads the part being parsed (``_current_part``: its ``file``, ``data``,
+    ``field_name`` and ``item_headers``), which Starlette does not publish;
+    ``test_http_refusals`` fails by name should any of them change.
+    """
+
+    def __init__(self, headers: Any, stream: AsyncIterator[bytes], **limits: Any) -> None:
+        """Starlette's parser, and the charset the form names, which Starlette 1.11 no longer reads fields in."""
+        super().__init__(headers, stream, **limits)
+        self._form_charset = declared_charset(headers.get('Content-Type')) or ''
 
     def on_part_end(self) -> None:
         """Keep the part; a part with a filename is kept as Starlette does."""
@@ -300,7 +353,8 @@ class _FormParser(MultiPartParser):
             return
         # The first, should a sender write two, as Starlette reads a part with a filename
         content_type = next((value for name, value in part.item_headers if name == b'content-type'), b'')
-        self.items.append((part.field_name, FormField(bytes(part.data), content_type.decode('latin-1'))))
+        field = FormField(bytes(part.data), content_type.decode('latin-1'), self._form_charset)
+        self.items.append((part.field_name, field))
 
 
 async def read_form(request: Request) -> FormData:
@@ -320,20 +374,22 @@ async def read_form(request: Request) -> FormData:
         HTTPException: The form is broken or over a limit.
         BrokenBody: The form was sent with gzip and cannot be unpacked to its end.
     """
-    # A stand-in that only has a `form` (the tests of the endpoint use one) is read through it
-    if not isinstance(request, Request):
-        return await request.form()
     try:
-        stream = _unpacked(request.stream()) if is_gzip(request.headers) else request.stream()
+        # Its fields are held in memory, so a packed form may unpack past the ratio by 1 MiB only
+        stream = (
+            _unpacked(request.stream(), CONST_HTTP_UNPACK_FORM_MAX_BYTES)
+            if is_gzip(request.headers)
+            else request.stream()
+        )
         return await _FormParser(request.headers, stream).parse()
     except MultiPartException as e:
         raise HTTPException(status_code=400, detail=e.message) from e
 
 
 def _can_read(charset: str, content: bytes) -> bool:
-    """Whether the text lane reads the whole part in ``charset`` (``data_conn._text_decoder``)."""
+    """Whether the text lane reads the whole part in ``charset`` (``data_conn.text_decoder``)."""
     try:
-        _text_decoder(charset).decode(content, True)
+        text_decoder(charset).decode(content, True)
     except (LookupError, UnicodeError):
         return False
     return True
@@ -382,7 +438,7 @@ def _as_json(mime_type: str, content: bytes) -> Optional[bytes]:
     takes: one nested too deep, or with a number past 64 bits, fails there.
     """
     try:
-        text = _text_decoder(_declared_charset(mime_type) or 'utf-8').decode(content, True)
+        text = text_decoder(declared_charset(mime_type) or 'utf-8').decode(content, True)
         value = json.loads(text, parse_float=_finite, parse_constant=_finite)
         if not isinstance(value, (dict, list)):
             return None
@@ -392,7 +448,7 @@ def _as_json(mime_type: str, content: bytes) -> Optional[bytes]:
         return None
 
 
-def typed_field(mime_type: str, content: bytes) -> Tuple[str, bytes]:
+def typed_field(mime_type: str, content: bytes, form_charset: str = '') -> Tuple[str, bytes]:
     """
     What a form part without a filename goes on as.
 
@@ -405,12 +461,14 @@ def typed_field(mime_type: str, content: bytes) -> Tuple[str, bytes]:
         mime_type: The part's type and charset, normalized
             (``RequestProcessing._getDeclaredMimeType``).
         content: The part's bytes.
+        form_charset: The charset the form names, for a part that names none ('' for none).
 
     Returns:
         ``(mime type, bytes)`` for the part's pipe.
     """
     base = mime_type.split(';', 1)[0]
-    charset = _declared_charset(mime_type)
+    # The part's own charset decides; the form's stands for it when it names none, as Starlette read fields up to 1.10
+    charset = declared_charset(mime_type) or form_charset or None
 
     # Step 1: a question is read by the questions lane alone
     if base.startswith('application/rocketride-question'):
@@ -424,7 +482,7 @@ def typed_field(mime_type: str, content: bytes) -> Tuple[str, bytes]:
 
     # Step 3: text of any kind is plain text. Under its own type the file parser would read it as XML
     # or HTML, and drop its tags and attributes
-    if base.startswith('text/') or _is_text_format(base) or base.endswith(('+json', '+xml', '+yaml')):
+    if base.startswith('text/') or is_text_format(base) or base.endswith(('+json', '+xml', '+yaml')):
         return _as_text(charset, content), content
 
     # Step 4: a type that is read by its name

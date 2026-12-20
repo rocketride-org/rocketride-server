@@ -134,7 +134,9 @@ class _WorkingPipe(_FakePipe):
 class _Request:
     """An HTTP request as the door reads it: its body (a stream or a form), then the connection's next message."""
 
-    def __init__(self, chunks=(), *, fields=(), content_type='text/plain', disconnect_mid_body=False, leaves=None):
+    def __init__(
+        self, chunks=(), *, fields=(), content_type='text/plain', disconnect_mid_body=False, leaves=None, length=None
+    ):
         """
         Describe the caller.
 
@@ -145,11 +147,15 @@ class _Request:
             disconnect_mid_body: The caller goes away after the chunks, before the body ends.
             leaves: Awaited before the caller goes away once the body is read;
                 None for a caller who stays connected.
+            length: The Content-Length the caller declares; None for that of
+                the chunks, or for none when the caller goes away mid-body.
         """
         # What the door reads (headers, then a body stream or a form), and how the caller behaves
         self.headers = {'Content-Type': content_type}
         self._chunks = list(chunks)
-        if self._chunks and not disconnect_mid_body:
+        if length is not None:
+            self.headers['Content-Length'] = str(length)
+        elif self._chunks and not disconnect_mid_body:
             self.headers['Content-Length'] = str(sum(map(len, self._chunks)))
         self._fields = list(fields)
         self._disconnect_mid_body = disconnect_mid_body
@@ -175,6 +181,20 @@ class _Request:
             await asyncio.Event().wait()
         await self._leaves()
         return {'type': 'http.disconnect'}
+
+
+@pytest.fixture(autouse=True)
+def _a_stand_in_hands_its_form_over(monkeypatch):
+    """A stand-in request (``_Request``) hands its form over whole; a real one is parsed (``body.read_form``)."""
+    from ai.modules.task_http import task_data as task_data_mod
+
+    read_form = task_data_mod.read_form
+
+    async def form_of(request):
+        """The stand-in's form, or the real parse."""
+        return await request.form() if isinstance(request, _Request) else await read_form(request)
+
+    monkeypatch.setattr(task_data_mod, 'read_form', form_of)
 
 
 class _GatedEnginePipe:
@@ -866,7 +886,9 @@ async def test_a_caller_who_disconnects_mid_body_aborts_the_object_instead_of_co
     client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
     proc = RequestProcessing(client, 'acme.docBrain.parsePDF')
 
-    results = await proc._processSingle(_Request([b'half of the '], disconnect_mid_body=True))
+    results = await proc._processSingle(
+        _Request([b'half of the '], disconnect_mid_body=True, length=len(b'half of the whole body'))
+    )
 
     # Cancelled first, so the close only released the pipe: the pipeline never saw the partial body
     assert pipe.calls == ['write', 'cancel', 'close']
@@ -879,6 +901,20 @@ async def test_a_caller_who_disconnects_mid_body_aborts_the_object_instead_of_co
     assert results.objectsCompleted == 0
     assert results.objects['body']['status'] == 'Error'
     assert results.objects['body']['error']['code'] == 'TASK_CANCELLED'
+
+
+@pytest.mark.asyncio
+async def test_a_caller_who_leaves_while_a_body_without_a_length_arrives_opens_nothing(monkeypatch):
+    """Such a body is kept until it ends, so its object opens with its size: one that never ends opens nothing."""
+    _stub_objects(monkeypatch)
+    client = _make_client()
+    proc = RequestProcessing(client, 'acme.docBrain.parsePDF')
+
+    results = await proc._processSingle(_Request([b'half of the '], disconnect_mid_body=True))
+
+    client.pipe.assert_not_called()
+    assert results.objectsCompleted == 0
+    assert results.objects['body']['status'] == 'Error'
 
 
 @pytest.mark.asyncio
