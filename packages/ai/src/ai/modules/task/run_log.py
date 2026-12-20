@@ -61,6 +61,8 @@ import weakref
 from collections import deque
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
+from rocketlib import extended_length_path
+
 from ai.constants import (
     CONST_LOG_SEGMENT_BYTES,
     CONST_LOG_BACKSTOP_SEAL_SECONDS,
@@ -241,14 +243,18 @@ def spool_path(spool_dir: str, scope_id: str, stream: str, segment_id: int, tag:
     flat name so equal streams in different scopes never collide in one
     folder. ``spool_dir`` is the folder itself: the server process's own
     (``process_spool_dir``) for every writer and reader of a server. With a
-    ``tag`` (``find_log``) the ids are cut and the tag follows them.
+    ``tag`` (``find_log``) the ids are cut and the tag follows them. On Windows,
+    where a whole path of 260 characters is refused though each name in it fits,
+    the path is in the form that has no such limit (``extended_length_path``).
     """
     scope = _sanitize(scope_id)
     if tag:
         project_id, source, rest = stream.split('.', 2)
         cut = (part[:_TAGGED_ID_CHARS] for part in (scope, project_id, source))
-        return os.path.join(spool_dir, f'{".".join(cut)}.{tag}.{rest}.{segment_id:06d}.jsonl')
-    return os.path.join(spool_dir, f'{scope}.{stream}.{segment_id:06d}.jsonl')
+        name = f'{".".join(cut)}.{tag}.{rest}.{segment_id:06d}.jsonl'
+    else:
+        name = f'{scope}.{stream}.{segment_id:06d}.jsonl'
+    return extended_length_path(os.path.join(spool_dir, name))
 
 
 def scope_paths(owner: str) -> 'tuple[str, str]':
@@ -757,7 +763,8 @@ def sweep_spool_root(spool_root: Optional[str] = None) -> None:
                     continue
             elif _server_running(pid):
                 continue
-            shutil.rmtree(path, ignore_errors=True)
+            # Its files' paths may be over Windows' 260 characters (spool_path)
+            shutil.rmtree(extended_length_path(path), ignore_errors=True)
         elif _SPOOL_FILE_RE.match(name) and stat.S_ISREG(status.st_mode):
             # A file in the root itself: its server is unknown, so only its age decides
             if now - status.st_mtime >= _FLAT_SPOOL_STALE_SECONDS:

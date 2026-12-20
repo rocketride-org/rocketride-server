@@ -41,6 +41,7 @@ import shutil
 import tempfile
 
 import pytest
+from rocketlib import extended_length_path
 
 import ai.modules.task.run_log as run_log
 from ai.modules.task.run_log import (
@@ -903,7 +904,8 @@ def test_the_continuum_is_named_by_the_stable_identity_never_the_control_id():
     assert stream_name(PROJECT, SOURCE, KIND) == 'proj-1.chat_1.dev'
     assert control_store_path(PROJECT, SOURCE, KIND) == '.logs/proj-1/chat_1.dev.json'
     assert segment_store_path(PROJECT, SOURCE, KIND, 7) == '.logs/proj-1/chat_1.dev.000007.jsonl'
-    assert spool_path('/spool', CLIENT, STREAM, 7) == os.path.join('/spool', 'user-1.proj-1.chat_1.dev.000007.jsonl')
+    spooled = os.path.join('/spool', 'user-1.proj-1.chat_1.dev.000007.jsonl')
+    assert spool_path('/spool', CLIENT, STREAM, 7) == extended_length_path(spooled)
     # Nothing in the writer's signature takes a control id: the identity is (owner, project, source, kind)
     import inspect
 
@@ -1761,7 +1763,7 @@ async def test_a_server_spools_under_a_folder_of_its_own_that_its_reader_reads(i
 
     # The active segment is in this server's folder, not beside other servers' files in the root
     folder = os.path.dirname(writer._spool_path(0))
-    assert os.path.dirname(folder) == str(tmp_path)
+    assert os.path.dirname(folder) == extended_length_path(str(tmp_path))
     assert os.path.basename(folder).startswith(f'rocketride-log-spool-{os.getpid()}-')
     assert os.listdir(folder) == [f'{SCOPE_ID}.{STREAM}.000000.jsonl']
 

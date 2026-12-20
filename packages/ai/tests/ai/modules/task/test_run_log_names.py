@@ -23,9 +23,10 @@
 """
 A run log's file names: ids of any length, and ids that differ only by letter case.
 
-Each kind of disk is imitated (``Disk``), so every test runs the same on macOS, Linux and Windows: one that ignores
-case and one that does not, both refusing a name over 255 bytes. ``_ignores_case`` is answered for the spool folder
-the same way. The tests named ``real`` use the disk they run on.
+The store's disk is imitated (``Disk``): one that ignores case and one that does not, both refusing a name over 255
+bytes. The spool folder is on the disk the test runs on; what the run log asks it about case is answered as the
+imitated one would. The tests named ``real`` use the disk they run on for both. Windows also refuses a whole path of
+260 characters, which many tests with long ids meet there.
 """
 
 import asyncio
@@ -33,6 +34,7 @@ import os
 from unittest.mock import AsyncMock
 
 import pytest
+from rocketlib import extended_length_path
 
 import ai.modules.task.run_log as run_log
 from ai.account.store import StorageError
@@ -40,7 +42,7 @@ from ai.account.store_providers.filesystem import FilesystemStore
 from ai.modules.task.run_log import control_store_path, segment_store_path
 
 from .run_log_helpers import Disk, reader_of, start
-from .test_run_log import OWNER, SCOPE_ID, make_file_store
+from .test_run_log import OWNER, SCOPE_ID, dead_pid, make_file_store
 
 LOWER, UPPER = 'qalog', 'QALOG'
 
@@ -54,7 +56,14 @@ def fresh_process(monkeypatch):
 
 @pytest.fixture
 def ignoring(monkeypatch):
+    real = os.path.exists
+
+    def exists(path):
+        folder, name = os.path.split(path)
+        return real(path) or (real(folder) and name.lower() in [other.lower() for other in os.listdir(folder)])
+
     monkeypatch.setattr(run_log, '_ignores_case', lambda folder: True)
+    monkeypatch.setattr(os.path, 'exists', exists)
     return Disk(fold=True)
 
 
@@ -88,7 +97,7 @@ def restart(spool):
     run_log.WRITERS.clear()
     run_log._SPOOL_HOLDERS.clear()
     for name in os.listdir(spool):
-        os.remove(os.path.join(spool, name))
+        os.remove(extended_length_path(os.path.join(spool, name)))
 
 
 # ==== Length ========================================================================================================
@@ -147,6 +156,39 @@ async def test_a_tagged_spool_file_is_still_swept(telling, tmp_path):
     await start(telling, tmp_path, 'p' * 300, 's' * 300, kind='deploy', version=2)
     (name,) = os.listdir(tmp_path)
     assert len(name) <= 255 and run_log._SPOOL_FILE_RE.match(name)
+
+
+async def test_every_use_of_a_spool_file_is_by_the_path_without_a_length_limit(telling, tmp_path, monkeypatch):
+    """Windows' two forms of one path, imitated: the plain one leads nowhere, the long one to the files."""
+    plain, long = tmp_path / 'plain', tmp_path / 'long'
+    plain.mkdir()
+    long.mkdir()
+    # The real form is kept too: on Windows these paths are over its limit themselves
+    monkeypatch.setattr(
+        run_log, 'extended_length_path', lambda path: extended_length_path(path.replace(str(plain), str(long)))
+    )
+    ids = 'p' * 300, 's' * 300
+    writer = await start(telling, plain, *ids)
+    writer.say('one')
+    assert await said(telling, plain, *ids) == (['one'], [None])
+    assert (await reader_of(telling, plain, *ids).segment_raw(0))['size'] > 0
+    telling.full = True
+    assert not await writer.end_run('ok')
+    assert os.listdir(long)
+    telling.full = False
+    await run(telling, plain, *ids, says='two')
+    assert (await said(telling, plain, *ids))[0] == ['one', 'two']
+    assert os.listdir(long) == os.listdir(plain) == []
+
+
+def test_the_folder_of_a_server_that_is_gone_is_removed_by_the_path_without_a_length_limit(tmp_path, monkeypatch):
+    gone = tmp_path / f'{run_log._SPOOL_DIR_PREFIX}{dead_pid()}-abcd1234'
+    gone.mkdir()
+    removed = []
+    monkeypatch.setattr(run_log, 'extended_length_path', lambda path: f'long:{path}')
+    monkeypatch.setattr(run_log.shutil, 'rmtree', lambda path, **how: removed.append(path))
+    run_log.sweep_spool_root(str(tmp_path))
+    assert removed == [f'long:{gone}']
 
 
 @pytest.mark.parametrize('project, source', [('never', 'chat_1'), *LONG])
@@ -689,7 +731,7 @@ async def test_real_this_disks_own_answer_about_case(tmp_path):
 
 @pytest.mark.parametrize('fold', [True, False])
 def test_the_disk_is_asked_about_case(monkeypatch, fold):
-    there = '/srv/spool/rr-Log-7'
+    there = os.path.abspath('/srv/spool/rr-Log-7')
     monkeypatch.setattr(os.path, 'exists', lambda path: path == there or (fold and path.lower() == there.lower()))
     assert run_log._ignores_case(there) == fold
 
