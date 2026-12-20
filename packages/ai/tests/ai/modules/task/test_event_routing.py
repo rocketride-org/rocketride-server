@@ -588,7 +588,8 @@ async def test_a_direct_delivery_needs_no_subscription_but_still_the_permission(
 
 
 @pytest.mark.asyncio
-async def test_ops_is_masked_at_delivery_for_a_non_operator():
+async def test_ops_is_masked_at_delivery_for_a_non_operator(monkeypatch):
+    monkeypatch.setattr('ai.account.account.single_operator', False, raising=False)  # a cloud server
     conn = MonitorCommands.__new__(MonitorCommands)
     conn._task_order = asyncio.Lock()
     conn._monitors = {'*': EVENT_TYPE.OPS | EVENT_TYPE.SUMMARY}

@@ -222,7 +222,7 @@ class MonitorCommands(DAPConn):
         # Step 3b: the platform-wide streams (OPS, DASHBOARD) are masked at
         # DELIVERY too (plan 7.5, B31): a permission that lapsed mid-session
         # stops them at once, whatever the retained subscription says
-        if event_type & (EVENT_TYPE.OPS | EVENT_TYPE.DASHBOARD) and not self._is_platform_operator():
+        if event_type & (EVENT_TYPE.OPS | EVENT_TYPE.DASHBOARD) and not self._is_platform_operator(event_type):
             return
         # Step 4: org scoping
         if org_id is not None and hasattr(self, '_account_info') and self._account_info:
@@ -238,13 +238,23 @@ class MonitorCommands(DAPConn):
                 return
         await self.send_event(event.get('event', 'unknown'), body=event.get('body'))
 
-    def _is_platform_operator(self) -> bool:
+    def _is_platform_operator(self, event_type: EVENT_TYPE) -> bool:
         """
         Whether this connection may see platform-wide streams (``OPS``, ``DASHBOARD`` on ``*``).
 
+        Args:
+            event_type: The streams asked for, or the event's.
+
         Returns:
-            True for ``sys.admin`` or the server's own ``internal`` identity.
+            True for ``sys.admin`` or the server's own ``internal`` identity; and, for ``OPS`` without
+            ``DASHBOARD``, for a signed-in user of a server whose account says its one user operates it
+            (``AccountBase.single_operator``, the open-source server).
         """
+        if event_type & EVENT_TYPE.OPS and not event_type & EVENT_TYPE.DASHBOARD and self._account_info:
+            from ai.account import account
+
+            if account.single_operator is True:
+                return True
         perms = getattr(getattr(self, '_account_info', None), 'sysPermissions', None) or []
         return 'sys.admin' in perms or 'internal' in perms
 
@@ -736,7 +746,7 @@ class MonitorCommands(DAPConn):
         # OPS is engine-level and reachable only through the wildcard, by an
         # operator (plan 7.5): a control-scoped subscription never carries it
         if token != '*' and type & EVENT_TYPE.OPS:
-            raise PermissionError('OPS is subscribed on the wildcard, by sys.admin')
+            raise PermissionError('OPS is subscribed on the wildcard, by an operator')
 
         # If we are supposed to monitor all tasks...
         if token == '*':
@@ -745,7 +755,7 @@ class MonitorCommands(DAPConn):
                 raise ValueError('You must specifiy either token or project_id/source, not both')
             # Platform-wide bits on the wildcard are an operator's (plan 7.5):
             # OPS is every shared engine's internals, DASHBOARD every connection
-            if type & (EVENT_TYPE.OPS | EVENT_TYPE.DASHBOARD) and not self._is_platform_operator():
+            if type & (EVENT_TYPE.OPS | EVENT_TYPE.DASHBOARD) and not self._is_platform_operator(type):
                 raise PermissionError('OPS and DASHBOARD subscriptions require sys.admin')
 
             event_key = '*'

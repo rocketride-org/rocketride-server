@@ -144,6 +144,9 @@ class Account(AccountBase):
     # gate; the 'failed'/built gates still apply).
     review_ladder = False
 
+    # The one user of this server is its operator (the OPS stream).
+    single_operator = True
+
     # =========================================================================
     # AUTH
     # =========================================================================

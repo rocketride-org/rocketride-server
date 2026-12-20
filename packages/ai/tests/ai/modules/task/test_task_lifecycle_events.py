@@ -584,7 +584,7 @@ async def test_a_subscriber_that_never_answers_holds_back_no_removal_and_no_next
     staying = await _start(ts, _copy())
     hung = _task_listener(ts)
     hung._monitors = {'*': EVENT_TYPE.TASK | EVENT_TYPE.DASHBOARD}
-    hung._is_platform_operator = lambda: True  # the dashboard stream is an operator's
+    hung._is_platform_operator = lambda event_type: True  # the dashboard stream is an operator's
     hung.send_event = AsyncMock(side_effect=_never)
     healthy = _second_listener(ts)
     ts.broadcast_server_event = MethodType(TaskServer.broadcast_server_event, ts)

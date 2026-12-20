@@ -371,8 +371,9 @@ no caller: each holder still receives the status, projected to its own
 counts, and the task lifecycle, but counts, errors, warnings, downloads, exit
 codes and plain output leave the server as **`apaevt_ops`**, body
 `{ engineKey, kind, ... }` (`kind` is the original event name), on the `OPS`
-event type (`1 << 10`). Only `sys.admin` may subscribe `OPS`, on the `*`
-wildcard only, and `ALL` does not include it.
+event type (`1 << 10`). Only `sys.admin` may subscribe `OPS`, or the signed-in
+user of a self-hosted open-source server, on the `*` wildcard only, and `ALL`
+does not include it.
 
 A request tree is released when its pipe closes. For
 `CONST_BINDING_GRACE_SECONDS` (5 seconds) after that, an event of the tree

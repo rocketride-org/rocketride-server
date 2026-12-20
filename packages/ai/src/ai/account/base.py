@@ -163,6 +163,11 @@ class AccountBase(ABC):
     # the safe, gated behavior.
     review_ladder: bool = True
 
+    # Whether every signed-in user is the server's operator, and so may read
+    # the OPS stream (cmd_monitor). Only the OSS account says so: it knows one
+    # user. The DEFAULT is the safe one: the operator is whoever holds sys.admin.
+    single_operator: bool = False
+
     # =========================================================================
     # ABSTRACT — must be implemented by both OSS and SaaS
     # =========================================================================

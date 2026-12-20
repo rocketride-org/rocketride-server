@@ -135,12 +135,88 @@ async def test_send_server_event_dispatches_when_subscribed():
 
 
 @pytest.mark.asyncio
-async def test_a_retained_dashboard_subscription_is_masked_once_the_operator_permission_lapses():
+async def test_a_retained_dashboard_subscription_is_masked_once_the_operator_permission_lapses(monkeypatch):
     """DASHBOARD, like OPS, is checked at DELIVERY: the subscription outlives the permission, the stream does not (B31)."""
+    monkeypatch.setattr('ai.account.account.single_operator', False, raising=False)  # a cloud server
     conn = _make_conn(monitors={'*': EVENT_TYPE.DASHBOARD | EVENT_TYPE.OPS}, account_info=_account_info())
     await MonitorCommands.send_server_event(conn, EVENT_TYPE.DASHBOARD, {'event': 'evt', 'body': {}})
     await MonitorCommands.send_server_event(conn, EVENT_TYPE.OPS, {'event': 'apaevt_ops', 'body': {}})
     conn.send_event.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('single_operator', 'permissions', 'asked', 'allowed'),
+    [
+        # The one user of an open-source server: OPS, and nothing more than before
+        (True, [], EVENT_TYPE.OPS, True),
+        (True, [], EVENT_TYPE.OPS | EVENT_TYPE.ALL & ~EVENT_TYPE.DASHBOARD, True),
+        (True, [], EVENT_TYPE.DASHBOARD, False),
+        (True, [], EVENT_TYPE.OPS | EVENT_TYPE.DASHBOARD, False),
+        # A cloud server: sys.admin alone, as before
+        (False, [], EVENT_TYPE.OPS, False),
+        (False, ['org.admin'], EVENT_TYPE.OPS, False),
+        (False, [], EVENT_TYPE.OPS | EVENT_TYPE.SUMMARY, False),
+        (False, ['sys.admin'], EVENT_TYPE.OPS | EVENT_TYPE.DASHBOARD, True),
+        # A truthy value that is not the account's own word opens nothing
+        ('yes', [], EVENT_TYPE.OPS, False),
+    ],
+)
+async def test_who_may_read_the_operator_stream(monkeypatch, single_operator, permissions, asked, allowed):
+    """OPS on '*': the one user of an open-source server, else sys.admin; asked at the subscription and at delivery."""
+    monkeypatch.setattr('ai.account.account.single_operator', single_operator, raising=False)
+    server = MagicMock(broadcast_server_event=AsyncMock())
+    conn = _make_conn(account_info=_account_info(sys_permissions=permissions), server=server)
+    if allowed:
+        await MonitorCommands.set_monitor(conn, token='*', type=asked)
+        assert conn._monitors == {'*': asked}
+    else:
+        with pytest.raises(PermissionError, match='require sys.admin'):
+            await MonitorCommands.set_monitor(conn, token='*', type=asked)
+        assert conn._monitors == {}
+
+    # Delivery asks again, whatever is subscribed
+    conn._monitors = {'*': EVENT_TYPE.OPS | EVENT_TYPE.DASHBOARD}
+    for sent in (EVENT_TYPE.OPS, EVENT_TYPE.DASHBOARD):
+        conn.send_event.reset_mock()
+        await MonitorCommands.send_server_event(conn, sent, {'event': 'evt', 'body': {}})
+        hears = 'sys.admin' in permissions or (single_operator is True and sent is EVENT_TYPE.OPS)
+        assert conn.send_event.await_count == int(hears), sent
+
+
+@pytest.mark.asyncio
+async def test_the_operator_stream_stays_on_the_wildcard_and_for_who_signed_in(monkeypatch):
+    """Nothing else about OPS opens on an open-source server: not a run's subscription, ALL, or no session."""
+    monkeypatch.setattr('ai.account.account.single_operator', True, raising=False)
+    conn = _make_conn(account_info=_account_info())
+    for target in ({'token': ADDRESS}, {'project_id': 'proj-1', 'source': 'src-1'}):
+        with pytest.raises(PermissionError, match='OPS is subscribed on the wildcard'):
+            await MonitorCommands.set_monitor(conn, type=EVENT_TYPE.OPS, **target)
+    assert not EVENT_TYPE.ALL & EVENT_TYPE.OPS
+
+    nobody = _make_conn(monitors={'*': EVENT_TYPE.OPS})
+    with pytest.raises(PermissionError):
+        await MonitorCommands.set_monitor(nobody, token='*', type=EVENT_TYPE.OPS)
+    await MonitorCommands.send_server_event(nobody, EVENT_TYPE.OPS, {'event': 'evt', 'body': {}})
+    nobody.send_event.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_only_the_account_with_one_user_says_that_user_operates_the_server(monkeypatch):
+    """The default is the closed one, so an account that says nothing (the cloud's) opens nothing; OSS signs in one user."""
+    from ai.account.base import AccountBase
+    from ai.account.oss import Account
+
+    assert AccountBase.single_operator is False and Account.single_operator is True
+
+    account = Account()
+    monkeypatch.setattr(account, '_assemble_apps', AsyncMock(return_value=[]))
+    for name in ('RR_APIKEY', 'ROCKETRIDE_APIKEY'):
+        monkeypatch.delenv(name, raising=False)
+    signed_in = [await account.authenticate(key) for key in ('', 'one', 'another', 'rr_x')]
+    assert {info.userId for info in signed_in} == {'local'}
+    # It gains no other right by this
+    assert all(not {'sys.admin', 'internal'} & set(info.sysPermissions or []) for info in signed_in)
 
 
 @pytest.mark.asyncio

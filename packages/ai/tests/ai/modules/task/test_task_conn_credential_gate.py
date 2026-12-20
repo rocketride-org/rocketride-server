@@ -568,8 +568,9 @@ async def test_scoped_wildcard_subscription_still_receives_task_events_in_scope(
 
 
 @pytest.mark.asyncio
-async def test_a_plain_full_credential_cannot_subscribe_the_dashboard_on_the_wildcard():
+async def test_a_plain_full_credential_cannot_subscribe_the_dashboard_on_the_wildcard(monkeypatch):
     """DASHBOARD (and OPS) on '*' are platform-wide: without sys.admin the subscription is refused (B31)."""
+    monkeypatch.setattr('ai.account.account.single_operator', False, raising=False)  # a cloud server
     conn = await _monitor_conn(_make_account_info(auth=FULL_KEY, user_id='owner-1'))
     for types in (['DASHBOARD'], ['OPS'], ['DASHBOARD', 'SUMMARY']):
         with pytest.raises(PermissionError):

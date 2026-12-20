@@ -181,7 +181,7 @@ Valid values:
 | `BILLING`   | 256 | Billing ledger events (credits/debits), org-scoped                                |
 | `DEPLOY`    | 512 | Deployment-change invalidations (pointer, state, schedule, run mutations), org-scoped |
 | `ALL`       | 1023 | Everything above (`OPS` excluded)                                                |
-| `OPS`       | 1024 | Engine-level output of a SHARED engine as `apaevt_ops` (§5.3b); `sys.admin` only, wildcard only |
+| `OPS`       | 1024 | Engine-level output of a SHARED engine as `apaevt_ops` (§5.3b); `sys.admin`, or the user of an open-source server; wildcard only |
 
 You may also send the bitmask as an integer (`"types": 36` = SUMMARY|TASK).
 
@@ -190,6 +190,8 @@ wildcard requires `sys.admin` (or the server's internal identity) and is
 otherwise refused with a `PermissionError`, and `OPS` on anything but `*` is
 refused for everyone. Because `ALL` includes `DASHBOARD`, a non-admin
 subscribing `*` with `ALL` is refused too: name the types you want (§4.3).
+On a self-hosted open-source server the signed-in user may subscribe `OPS` on
+`*` without `sys.admin`; `DASHBOARD` keeps its rule.
 
 ### 4.2 Subscription scopes
 
@@ -468,7 +470,7 @@ slot serves many requests in turn. The engine emits the underlying `>DBG`
 line only for a binding whose own trace level asked for it, so on an engine
 several controls hold, each one's flow follows its own `pipelineTraceLevel`.
 
-### 5.3b `apaevt_ops`: engine-level output of a SHARED engine (subscribe to `OPS`, `sys.admin` only)
+### 5.3b `apaevt_ops`: engine-level output of a SHARED engine (subscribe to `OPS`, operators only)
 
 On a shared engine (the one engine of a published pipe's shape, held by every
 caller's control on `@me`, `@team` and `@public`), counts, errors, warnings,
@@ -477,7 +479,8 @@ no single caller.
 They leave the server as `apaevt_ops` with body `{ engineKey, kind, ... }`
 (`kind` = the original event name), on the `*` wildcard subscription, bit
 `OPS` (`1 << 10`). `ALL` does NOT include `OPS`: an operator opts in, and the
-subscription is refused without `sys.admin`. On a private engine the same
+subscription is refused without `sys.admin`, except to the signed-in user of an
+open-source server. On a private engine the same
 output reaches the owner's own controls as before.
 
 What decides the path is the event's `traceId`. A pipe-tagged event (flow,
