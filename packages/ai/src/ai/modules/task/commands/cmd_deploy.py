@@ -1128,8 +1128,9 @@ class DeployCommands(_DeployBase):
         sibling content dir, the registry entry — leaving the history's
         deploy line plus a delete line; the number is never reused.
 
-        A run still on the version takes no new request once this returns
-        (``refuse_deleted_version``); what is open on it finishes.
+        A run still on the version takes no new request in this process once
+        this returns (``refuse_deleted_version``), and in another one once the
+        server bus has told it; what is open on it finishes.
 
         Permission: the deploy permission on the artifact's org, i.e. the
         gate ``add`` applies — ``task.control`` on at least one membership

@@ -128,10 +128,16 @@ one. The CLI form is `rocketride deploy delete <project> <version>`, confirmed o
 a terminal and `--yes` in scripts.
 
 A run still on the version takes no new request once the delete returns, by name
-or by run id: it is refused with `TASK_NOT_REGISTERED`. Requests already open
-finish. Call the pipe by name without a version, and the run moves to the
-published one. A run that drives itself (a listener, a scan) is never moved:
-stop it first.
+or by run id: it is refused with `TASK_NOT_REGISTERED`. Another process of the
+same server refuses it once the delete has reached it, normally a moment later.
+Requests already open finish.
+
+Call the pipe by name without a version to use the published one. A run that
+such a call started earlier moves to it and keeps its id. A separate run, started
+with `:1` while another version was published, does not move: use the run id the
+new call returns. A run is not moved either when its source, or the one that
+replaces it, drives itself (a listener, a scan): a call by name is then refused
+with `TASK_ENGINE_UNAVAILABLE` until you stop that run.
 
 ## Permissions
 

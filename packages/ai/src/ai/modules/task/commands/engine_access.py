@@ -69,6 +69,13 @@ def _names_a_run(target: Union[str, Target]) -> bool:
     return bool(target) and (target if isinstance(target, Target) else parse_target(target)).root == KIND_CONTROL
 
 
+def named_version(target: Union[str, Target]) -> Optional[int]:
+    """The version a target names, or None: a request that names one is never run on another."""
+    if not target:
+        return None
+    return (target if isinstance(target, Target) else parse_target(target)).version
+
+
 async def call_by_name(
     conn,
     info: Any,
@@ -130,11 +137,15 @@ async def call_by_name(
             lost = None
             if look < CALL_LOOKS:
                 lost = server.copy_withdrawn(error, control, since) or server.copy_moved(error, control, chosen)
-            if lost is None or not (takes_any_rung(target) or (lost.on_its_rung and not _names_a_run(target))):
+            if lost is None or not (takes_any_rung(target) or (lost.rung and not _names_a_run(target))):
                 raise
             if left is not None:
                 server.log_call_moved(target, left, lost.copy)
             left = lost
+            # A version named without a rung stays on the rung this look chose
+            named = target if isinstance(target, Target) else parse_target(target)
+            if named.version is not None and named.root == KIND_NONE:
+                target = named._replace(root=lost.rung, ref=lost.team, by_id=bool(lost.team))
 
         # Step 2: the next look is for the same session
         require_session(conn, epoch, refusal)
