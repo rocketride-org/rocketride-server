@@ -83,3 +83,61 @@ test('a subscription app keeps its own subscribe, open and add routes', () => {
 	assert.equal(catalogActionRoute({ ...paid, appStatus: 'subscribed' }, viewer('active')), 'add');
 	assert.equal(catalogActionRoute({ ...paid, appStatus: 'canceled', mode: 'free' }, viewer('active')), 'none');
 });
+
+// -- Request permission ---------------------------------------------------------
+
+/**
+ * A signed-in viewer on a server that takes app requests (or not).
+ *
+ * @param push - The sign-in reply's `desktopLayout.push`.
+ * @param admin - Whether their workspace grants them 'org.admin'.
+ * @returns The sign-in reply's fields the picker reads.
+ */
+const member = (push: boolean, admin = false) => ({
+	organization: { developerId: 'acme', name: 'Workspace One', permissions: admin ? ['org.admin'] : [] },
+	desktopLayout: { push },
+	apps: [],
+});
+
+const paidApp = entry({ id: 'pub.paid', name: 'Paid App', mode: 'subscription', appStatus: 'unsubscribed', categories: ['tools'] });
+
+test('a member asks the workspace for a paid app that does not reach them', () => {
+	assert.equal(catalogActionLabel(paidApp, member(true)), 'Request permission');
+	assert.equal(catalogActionRoute(paidApp, member(true)), 'request');
+	// A lapsed plan, and a subscribed app shared with no team of theirs, are asked for too
+	assert.equal(catalogActionRoute({ ...paidApp, appStatus: 'canceled' }, member(true)), 'request');
+	assert.equal(catalogActionRoute({ ...paidApp, appStatus: 'subscribed', rung: 'public' } as AppManifestEntry, member(true)), 'request');
+});
+
+test('an open request shows its day and the click does nothing', () => {
+	assert.equal(catalogActionLabel(paidApp, member(true), '2026-12-20T10:00:00Z'), 'Requested · 20 Dec');
+	assert.equal(catalogActionRoute(paidApp, member(true), '2026-12-20T10:00:00Z'), 'none');
+});
+
+test('with requests off the member keeps Subscribe', () => {
+	assert.equal(catalogActionLabel(paidApp, member(false)), 'Subscribe');
+	assert.equal(catalogActionRoute(paidApp, member(false)), 'checkout');
+	const noLayout = { organization: { developerId: 'acme', permissions: [] }, apps: [] };
+	assert.equal(catalogActionRoute(paidApp, noLayout), 'checkout');
+});
+
+test('an admin subscribes rather than asks', () => {
+	assert.equal(catalogActionLabel(paidApp, member(true, true)), 'Subscribe');
+	assert.equal(catalogActionRoute(paidApp, member(true, true)), 'checkout');
+});
+
+test('a free app is added, and a paid app shared with their team is added', () => {
+	const free = entry({ id: 'pub.free', name: 'Free App', categories: ['tools'] });
+	assert.equal(catalogActionLabel(free, member(true)), 'Get App');
+	assert.equal(catalogActionRoute(free, member(true)), 'add');
+	const shared = { ...paidApp, appStatus: 'subscribed', rung: 'team' } as AppManifestEntry;
+	assert.equal(catalogActionLabel(shared, member(true)), 'Get App');
+	assert.equal(catalogActionRoute(shared, member(true)), 'add');
+	const paywall = entry({ id: 'pub.wall', name: 'Wall App', mode: 'paywall', categories: ['tools'] });
+	assert.equal(catalogActionRoute(paywall, member(true)), 'add');
+});
+
+test('the request labels carry no em-dash', () => {
+	assert.doesNotMatch(catalogActionLabel(paidApp, member(true)), /\u2014/);
+	assert.doesNotMatch(catalogActionLabel(paidApp, member(true), '2026-12-20T10:00:00Z'), /\u2014/);
+});

@@ -14,7 +14,7 @@
 //
 // What the picker owns: the catalog read (`rrext_public_catalog`, every page
 // of it, see catalogPaging), the category filter (over the entries held),
-// an entry's action (sign in, open, subscribe, add to the
+// an entry's action (sign in, open, subscribe, ask the workspace, add to the
 // desktop) and the detail panel. What the HOST owns: everything around it
 // (navigation, a heading, the grid/list toggle, a footer), the colours
 // (`palette`; none = the shell theme), how a sign-in is asked for, and what
@@ -31,6 +31,7 @@ import { canLaunchEntry, isAgentEntry, isAnonymousEntry, launchEntry, type Launc
 import { catalogActionLabel, catalogActionRoute } from './catalogAction';
 import { SHELL_PALETTE, type CatalogView, type ICatalogPalette } from './palette';
 import { useCatalogApps } from './useCatalogApps';
+import { useMyAppRequests } from './useMyAppRequests';
 
 // Shell runtime access flows through the single curated contract accessor.
 // The launch rule (switchAppRequestOf) postdates the shell contract a host
@@ -105,6 +106,8 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 	const query = useMemo(() => (shell ? { shell } : undefined), [shell]);
 	const { apps: catalogApps, loading, loadingMore, timedOut, failed, patchApp, retry } = useCatalogApps(query);
 	const cm = ConnectionManager.getInstance();
+	// The member's open requests to the workspace (Request permission)
+	const { byApp: requests, ask, cancel } = useMyAppRequests(identity);
 
 	const [activeCategory, setActiveCategory] = useState('all');
 
@@ -227,7 +230,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 	}, []);
 
 	/** The action's label for an entry (catalogActionLabel). */
-	const getCtaLabel = useCallback((app: AppManifestEntry): string => catalogActionLabel(app, identity), [identity]);
+	const getCtaLabel = useCallback((app: AppManifestEntry): string => catalogActionLabel(app, identity, requests.get(app.id)?.createdAt), [identity, requests]);
 
 	/**
 	 * Opens an entry. An agent this host cannot open is not sent: its detail
@@ -243,8 +246,8 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 	}, [cm, detailSnapshot, handleAppClick, panelOpen]);
 
 	const handleCta = useCallback((app: AppManifestEntry) => {
-		// Where the click goes is decided by catalogActionRoute (sign-in, checkout, nothing, open, add)
-		const route = catalogActionRoute(app, identity);
+		// Where the click goes is decided by catalogActionRoute (sign-in, checkout, request, nothing, open, add)
+		const route = catalogActionRoute(app, identity, requests.get(app.id)?.createdAt);
 		if (route === 'signin') {
 			onEvent?.({ type: 'signin', appId: app.id });
 			if (onSignIn) onSignIn(app);
@@ -255,6 +258,16 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 			// The entry's own checkout, or the platform plan's for a RocketRide dev tool (checkoutAppOf)
 			onEvent?.({ type: 'subscribe', appId: app.id });
 			cm.emit('shell:subscribe', { app: checkoutAppOf(app) });
+			return;
+		}
+		if (route === 'request') {
+			// Sent at once; the requests reload and the label turns to "Requested"
+			const workspace = (identity as { organization?: { name?: string } | null } | null)?.organization?.name ?? 'your workspace';
+			void ask(app).then(() => {
+				const message = `Request sent to ${workspace}.`;
+				cm.emit('shell:statusMessage', { message });
+				window.setTimeout(() => cm.emit('shell:statusMessage', { message: null }), 5000);
+			}, (err: unknown) => console.log('[CatalogPicker] request failed:', err));
 			return;
 		}
 		if (route === 'none') return;
@@ -284,7 +297,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		// written: it opens at once, as Open would, and a refused add takes
 		// back only the desktop tile (above)
 		if (isAgentEntry(app)) openEntry(app);
-	}, [cm, patchApp, identity, onSignIn, onEvent, openEntry]);
+	}, [cm, patchApp, identity, requests, ask, onSignIn, onEvent, openEntry]);
 
 	return (
 		<div style={{ fontFamily: t.font, color: t.textPri }}>
@@ -353,6 +366,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 				ctaLabel={detailApp ? getCtaLabel(detailApp) : ''}
 				justAdded={detailApp ? justAddedId === detailApp.id : false}
 				onCta={handleCta}
+				onCancelRequest={detailApp && requests.has(detailApp.id) ? () => void cancel(detailApp.id).catch((err: unknown) => console.log('[CatalogPicker] cancel failed:', err)) : undefined}
 				notice={detailApp && !canLaunchEntry(shellApi, detailApp) ? AGENT_HOST_NOTICE : undefined}
 				isMobile={isMobile}
 			/>

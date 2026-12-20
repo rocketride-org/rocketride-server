@@ -57,6 +57,8 @@ interface AppDetailPanelProps {
 	ctaLabel: string;
 	/** Called when the CTA button is clicked. */
 	onCta: (app: AppManifestEntry) => void;
+	/** Cancels the viewer's open request for the app; set only while one is open. */
+	onCancelRequest?: () => void;
 	/** A warning shown under the CTA (an agent this host cannot open says so); absent = none. */
 	notice?: string;
 	/** Render full-screen (mobile) instead of the 60%-width slide-in. */
@@ -168,7 +170,7 @@ const ApiGroup: React.FC<ApiGroupProps> = ({ s, title, hint, rows, idOf, onEndpo
  * an agent's panel ends with its API (its address, its sources, its other nodes).
  */
 export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
-	app, t, open, onClose, ctaLabel, onCta, notice, isMobile = false, justAdded = false,
+	app, t, open, onClose, ctaLabel, onCta, onCancelRequest, notice, isMobile = false, justAdded = false,
 }) => {
 	const apiS = useMemo(() => apiStyles(t), [t]);
 	const [readmeContent, setReadmeContent] = useState('');
@@ -402,6 +404,19 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 								? <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Check size={15} /> Added</span>
 								: ctaLabel}
 						</button>
+
+						{/* The viewer's open request can be taken back */}
+						{onCancelRequest && (
+							<div style={{ marginTop: 8 }}>
+								<button
+									type="button"
+									onClick={onCancelRequest}
+									style={{ padding: 0, border: 'none', background: 'none', color: t.textMuted, fontSize: 13, fontFamily: t.font, cursor: 'pointer' }}
+								>
+									Cancel request
+								</button>
+							</div>
+						)}
 
 						{/* Why the action cannot open the entry here (an agent on a host that predates agents) */}
 						{notice && (

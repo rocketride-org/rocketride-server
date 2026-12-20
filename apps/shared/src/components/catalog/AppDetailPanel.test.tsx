@@ -80,3 +80,11 @@ test("a raw <img> whose path hides another host behind a tab is refused, not fet
 	assert.doesNotMatch(html, /tracker\.example/);
 	assert.match(html, />tab<\/span>/);
 });
+
+test('an open request offers Cancel request under the action; without one it is not there', () => {
+	const app = { id: 'pub.paid', moduleId: 'pub_paid', name: 'Paid App', description: '' } as AppManifestEntry;
+	const panel = (onCancelRequest?: () => void) =>
+		renderToStaticMarkup(<AppDetailPanel t={SHELL_PALETTE} app={app} open onClose={() => {}} ctaLabel="Requested · 20 Dec" onCta={() => {}} onCancelRequest={onCancelRequest} />);
+	assert.match(panel(() => {}), />Cancel request<\/button>/);
+	assert.doesNotMatch(panel(), /Cancel request/);
+});
