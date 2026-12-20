@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional, TypeVar, U
 from ai.account.roots import KIND_CONTROL, KIND_NONE
 
 from ..address import Target, parse_target
-from ..types import EngineState, TaskError, require_session
+from ..types import EngineState, SessionChanged, TaskError, require_session
 
 if TYPE_CHECKING:
     from ..task_control import TaskControl
@@ -133,6 +133,9 @@ async def call_by_name(
                 server.log_call_moved(target, left, chosen.label)
                 left = None
             return await begin(resolution)
+        except SessionChanged:
+            # The whole request is refused, whatever became of the run it had found
+            raise
         except Exception as error:
             # A run that went on to another version refuses by that one's rules (its parameters, its payment, its
             # engine): not an answer to a name that gives a version

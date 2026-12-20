@@ -2235,7 +2235,7 @@ class TaskServer(DAPBase):
                 )
             control = self._verify_control(live[0], account_info, require)
             check_endpoint_scope(getattr(account_info, 'endpoints', None), control.address)
-            control = self._check_engine_available(control)
+            control = await self._available(control)
             if mode == RESOLVE_START:
                 await store_gate.require_access(control, account_info)
             return Resolution(target, control, None, False)
