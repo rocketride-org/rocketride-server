@@ -188,14 +188,6 @@
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
-				"claude-fable-latest": {
-					"title": "Anthropic: Claude Fable Latest",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
 				"claude-opus-4": {
 					"title": "Anthropic: Claude Opus 4",
 					"properties": [
@@ -220,14 +212,6 @@
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
-				"claude-opus-latest": {
-					"title": "Anthropic: Claude Opus Latest",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
 				"claude-sonnet-4": {
 					"title": "Anthropic: Claude Sonnet 4",
 					"properties": [
@@ -238,14 +222,6 @@
 				},
 				"claude-sonnet-5": {
 					"title": "Anthropic: Claude Sonnet 5",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"claude-sonnet-latest": {
-					"title": "Anthropic Claude Sonnet Latest",
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
