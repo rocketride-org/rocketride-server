@@ -32,8 +32,10 @@ without asking whether they are still on the team; this is where that question
 is asked.
 """
 
+import asyncio
 import time
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional, TypeVar, Union
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Optional, TypeVar, Union
 
 from ai.account.roots import KIND_CONTROL, KIND_NONE
 
@@ -348,9 +350,11 @@ def _refuse_withdrawn(of: Any, control: Optional['TaskControl'], error: Exceptio
 
 
 async def send_data(conn, control: 'TaskControl', engine: 'TaskEngine', frame: Any, **kwargs: Any) -> Any:
-    """``TaskEngine._send_data`` for a request through ``control``: one its run's withdrawal cut is told so."""
+    """``TaskEngine._send_data`` for a request through ``control``: one its run's withdrawal or stop cut is told so."""
+    opened = (frame.get('arguments') or {}).get('pipeId') is not None
     try:
-        return await engine._send_data(frame, **kwargs)
+        async with _until_stopped(control, engine, refused_ran=opened, cut_ran=True):
+            return await engine._send_data(frame, **kwargs)
     except Exception as error:
         if isinstance(error, EngineEnding):
             error.control = control
@@ -358,6 +362,54 @@ async def send_data(conn, control: 'TaskControl', engine: 'TaskEngine', frame: A
         if told is error:
             raise
         raise told from error
+
+
+@asynccontextmanager
+async def _until_stopped(
+    control: Optional['TaskControl'], engine: 'TaskEngine', *, refused_ran: bool, cut_ran: bool
+) -> AsyncIterator[None]:
+    """
+    Wait for ``engine`` inside this only until the run is stopped there (``TaskControl.cut_on``), never by time.
+
+    Args:
+        control: The control the request came through; None for a wait no run's stop ends.
+        engine: The engine waited for.
+        refused_ran: The request may have run in part already when it comes here after the stop.
+        cut_ran: It may have when the stop ends its wait.
+
+    Raises:
+        TaskError: TASK_STOPPED; nothing is sent when the run was stopped before.
+    """
+    if control is None:
+        yield
+        return
+    if engine in control.cut_engines:
+        raise _stopped(control, ran=refused_ran)
+    wait = asyncio.timeout(None)
+    waiting = (engine, wait)
+    control.waiting.add(waiting)
+    try:
+        async with wait:
+            yield
+    except TimeoutError:
+        if not wait.expired():
+            raise
+        raise _stopped(control, ran=cut_ran) from None
+    finally:
+        control.waiting.discard(waiting)
+
+
+def _stopped(control: 'TaskControl', ran: bool) -> TaskError:
+    """What a request is told whose run was stopped on an engine that goes on for others; ``ran``: it had the request."""
+    if not ran:
+        return TaskError(
+            TaskError.STOPPED, f'{control.address!r} was stopped before this request ran; nothing of it ran'
+        )
+    return TaskError(
+        TaskError.STOPPED,
+        f'{control.address!r} was stopped while this request was running; it may have run in part',
+        mayHaveRun=True,
+    )
 
 
 async def wait_running(engine: 'TaskEngine', control: Optional['TaskControl'] = None, *, opened: bool = False) -> None:
@@ -383,10 +435,12 @@ async def wait_running(engine: 'TaskEngine', control: Optional['TaskControl'] = 
     Raises:
         TaskError: TASK_ENGINE_START_FAILED with ``engineKey``.
         TaskError: TASK_ENGINE_UNAVAILABLE with the reason: the run was withdrawn during the wait.
+        TaskError: TASK_STOPPED: the run was stopped during the wait, and the engine goes on for others.
         EngineEnding: The engine ran and is ending, or ended, by itself.
     """
     try:
-        await engine.wait_for_running()
+        async with _until_stopped(control, engine, refused_ran=opened, cut_ran=opened):
+            await engine.wait_for_running()
     except EngineEnding as ended:
         ended.control = control
         raise

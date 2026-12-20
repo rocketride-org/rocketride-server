@@ -16,6 +16,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Optional, Protocol, runtime_checkable
 
+from ai.common.stopped_requests import refuse_stopped
 from ai.common.utils import flatten_content_blocks
 from ai.llm_usage import llm_usage_name
 
@@ -566,6 +567,7 @@ class LangChainAdapter:
         def _open(kw: dict):
             # Pull the first chunk here: a 400 on stream_options.include_usage raises on
             # this call, before anything has been yielded downstream, so the retry is safe.
+            refuse_stopped()
             gen = self.llm.stream(self.history, **kw)
             return gen, next(gen)
 
@@ -668,6 +670,7 @@ class LangChainAdapter:
         Retries once without ``stop`` if the provider rejects it. On retry the model may
         emit past the stop sequence; agent-level truncation is the backstop.
         """
+        refuse_stopped()
         had_history = bool(self.history)
         if user_text is not None:
             self.history.append({'role': 'user', 'content': user_text})

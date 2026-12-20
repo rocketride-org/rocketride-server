@@ -48,6 +48,7 @@ def _make_conn():
     # what runs once a request's reply has been sent
     conn._open_by_correlation = {}
     conn._closing = {}
+    conn._unlisted = set()
     return conn
 
 

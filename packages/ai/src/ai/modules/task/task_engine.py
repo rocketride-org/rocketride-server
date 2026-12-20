@@ -3583,7 +3583,7 @@ class TaskEngine(DAPBase):
             body['traceId'] = f'{launch_prefix}{body["traceId"]}'
         return response
 
-    async def release_globals(self, control_id: str, global_key: Optional[str] = None) -> bool:
+    async def release_globals(self, control_id: str, global_key: Optional[str] = None, *, cancel: bool = False) -> bool:
         """
         Tell this engine to end a control's IGlobals, every caller's, on every node.
 
@@ -3617,6 +3617,7 @@ class TaskEngine(DAPBase):
                 which is its ``control_id`` - not its display address).
             global_key: The retired configuration's fingerprint, or None for
                 every configuration of the control.
+            cancel: The control was stopped: the engine also cancels its requests.
 
         Returns:
             True when the engine answered the release; False when it was not
@@ -3632,6 +3633,8 @@ class TaskEngine(DAPBase):
         arguments: Dict[str, Any] = {'subcommand': 'release', 'controlId': control_id}
         if global_key:
             arguments['globalKey'] = global_key
+        if cancel:
+            arguments['cancel'] = True
         frame = {'command': 'rrext_process', 'arguments': arguments}
         try:
             await self._send_data(frame)

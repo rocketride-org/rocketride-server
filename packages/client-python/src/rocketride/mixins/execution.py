@@ -663,9 +663,9 @@ class ExecutionMixin(DAPClient):
         """
         Terminate a running pipeline.
 
-        Stops the execution of a pipeline gracefully. The pipeline will complete
-        any currently processing items but won't accept new data. Use this when
-        you need to stop a long-running or problematic pipeline.
+        Stops the execution of a pipeline at once: items in flight are not
+        finished, and a call still waiting for one fails. Use this when you
+        need to stop a long-running or problematic pipeline.
 
         Args:
             token: The control id of the pipeline to terminate (a ``use()``/

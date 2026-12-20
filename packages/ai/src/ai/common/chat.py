@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from typing import Dict, Any, Callable, Hashable, Iterator, Mapping, Optional, Tuple
 from rocketlib import debug, warning
 from ai.common.schema import Answer, Question
+from ai.common.stopped_requests import refuse_stopped
 from ai.common.egress_chat import sanitize_provider_message
 from ai.common.util import EmptyResponseError, ThinkTruncatedError, parseJson
 from ai.common.utils import no_cookies
@@ -744,6 +745,7 @@ class ChatBase:
         max_delay = CONST_CHAT_MAX_DELAY
 
         for attempt in range(max_network_retries):
+            refuse_stopped()
             try:
                 # Call the actual chat implementation provided by the subclass
                 return call()
@@ -843,6 +845,9 @@ class ChatBase:
         """Run a string prompt with token checks and retry; when callbacks are given,
         stream visible/reasoning deltas as they arrive. Returns the full answer.
         """
+        # A repeat for valid JSON comes here too: not for a run stopped meanwhile
+        refuse_stopped()
+
         # The call's context window bounds the prompt and the truncation checks
         total_tokens = self.getTotalTokens()
 

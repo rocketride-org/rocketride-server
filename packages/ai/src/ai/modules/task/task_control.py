@@ -1134,6 +1134,11 @@ class TaskControl:
     # Why the server took this control away ('unpublished', or its team or org deleted): told to the requests it cut
     cut_by: str = field(default='', repr=False, compare=False)
 
+    # The calls waiting for an engine's answer, each with the timeout a stop ends its wait by, and the engines that go
+    # on for other holders after a stop took this control's requests off them (cut_on)
+    waiting: Set[Tuple[Any, asyncio.Timeout]] = field(default_factory=set, repr=False, compare=False)
+    cut_engines: Set[Any] = field(default_factory=set, repr=False, compare=False)
+
     # Held while one task-lifecycle event of this control (begin, end,
     # restart) goes out to every connection, so the next one starts only
     # after it: no connection hears two of them in another order
@@ -2019,6 +2024,24 @@ class TaskControl:
         """The request finished (any way): activity again, and the idle clock runs from now."""
         self.inflight = max(0, self.inflight - 1)
         self.touch()
+
+    def cut_on(self, engine: Any) -> None:
+        """
+        End the wait of every call this control has on ``engine``, and take no more there: the run was stopped.
+
+        The engine goes on for its other holders, so nothing else would end them. Each caller is told by the code that
+        waits for it (``engine_access.send_data``); an answer that comes later has nobody waiting for it.
+
+        Args:
+            engine: An engine the control's requests run on.
+        """
+        if engine in self.cut_engines:
+            return
+        self.cut_engines.add(engine)
+        now = asyncio.get_running_loop().time()
+        for waited_on, wait in self.waiting:
+            if waited_on is engine:
+                wait.reschedule(now)
 
     @property
     def dormant(self) -> bool:

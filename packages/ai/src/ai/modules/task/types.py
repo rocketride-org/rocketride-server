@@ -153,8 +153,9 @@ class TaskError(RuntimeError):
       or the version it names, or the run it names is on, was deleted
     - TASK_COMPLETED: the task finished before the request could be served
     - TASK_STOPPED: the task was stopped or cancelled before the request, or
-      its engine ended while it ran: then ``mayHaveRun`` is true, the request
-      may have run in part, and the server never sends it again by itself
+      its engine ended, or its run was stopped, while it ran: then
+      ``mayHaveRun`` is true, the request may have run in part, and the server
+      never sends it again by itself
     - TASK_PERMISSION_DENIED: the caller may not do what the request asks
       (``TaskPermissionDenied``, also a ``PermissionError``): rrext_monitor's
       refusals for want of permission carry it, and so does every access

@@ -91,7 +91,7 @@ def released(monkeypatch) -> List[Tuple[TaskEngine, str]]:
     """Every ``release`` the server sends, as ``(engine, control key)``, in order; ``.keys`` the fingerprints named."""
     sent = _Released()
 
-    async def release(self, control_id, global_key=None):
+    async def release(self, control_id, global_key=None, *, cancel=False):
         sent.append((self, control_id))
         sent.keys.append(global_key)
         return True
@@ -305,20 +305,21 @@ async def test_each_control_releases_its_own_iglobals_when_it_ends(catalog, engi
     other = await _start(ts, _other())
     engine = a.task
 
-    # The first control goes, and its own IGlobals go with it at once
+    # The first control goes, and its own IGlobals go with it at once: asked for with the cancel of its requests,
+    # and again as its hold goes
     await ts.stop_task(a.key)
     await _drain(ts)
-    assert released == [(engine, a.key)]
+    assert released == [(engine, a.key)] * 2
 
     # The second's are its own too
     await ts.stop_task(b.key)
     await _drain(ts)
-    assert released == [(engine, a.key), (engine, b.key)]
+    assert released == [(engine, a.key)] * 2 + [(engine, b.key)] * 2
 
     # The engine's last hold stops it: nothing is sent to a stopping engine
     await ts.stop_task(other.key)
     await _drain(ts)
-    assert released == [(engine, a.key), (engine, b.key)]
+    assert released == [(engine, a.key)] * 2 + [(engine, b.key)] * 2
     assert engines == [(engine, 'user')]
 
 
@@ -618,14 +619,15 @@ async def test_a_stop_never_waits_on_a_release_that_hangs(catalog, engines, monk
     await _start(ts, _other())
     gate = asyncio.Event()
 
-    async def hang(self, control_id, global_key=None):
+    async def hang(self, control_id, global_key=None, *, cancel=False):
         await gate.wait()
         return True
 
     monkeypatch.setattr(TaskEngine, 'release_globals', hang)
     await asyncio.wait_for(ts.stop_task(a.key), timeout=5)
 
-    assert a.key not in ts._task_control and len(ts._release_tasks) == 1
+    # The one that cancels its requests, and the one of its hold
+    assert a.key not in ts._task_control and len(ts._release_tasks) == 2
     gate.set()
     await _drain(ts)
     assert ts._release_tasks == set()
