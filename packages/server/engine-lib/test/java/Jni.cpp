@@ -94,5 +94,41 @@ TEST_CASE("java::detectJvmGcSelection") {
             {"-Xmx2g", "-XX:+UseSerialGC"}, ""_tv, ""_tv);
         REQUIRE(sel.explicitGc);
         REQUIRE(sel.explicitNonG1Gc);
+        REQUIRE_FALSE(sel.explicitHeapFreeRatio);
+    }
+
+    SECTION("ignores non-collector Use*GC tuning flags") {
+        const auto sel = java::detectJvmGcSelection(
+            {}, "-XX:+UseMaximumCompactionOnSystemGC -XX:+UseGCOverheadLimit"_tv,
+            ""_tv);
+        REQUIRE_FALSE(sel.explicitGc);
+        REQUIRE_FALSE(sel.explicitNonG1Gc);
+    }
+
+    SECTION("tracks effective collector state in HotSpot application order") {
+        const auto reenabledG1 = java::detectJvmGcSelection(
+            {}, "-XX:-UseG1GC"_tv, "-XX:+UseG1GC"_tv);
+        REQUIRE(reenabledG1.explicitGc);
+        REQUIRE_FALSE(reenabledG1.explicitNonG1Gc);
+
+        const auto overriddenByUnderscore = java::detectJvmGcSelection(
+            {"-XX:+UseG1GC"}, ""_tv, "-XX:+UseSerialGC"_tv);
+        REQUIRE(overriddenByUnderscore.explicitGc);
+        REQUIRE(overriddenByUnderscore.explicitNonG1Gc);
+
+        const auto overriddenByArgs = java::detectJvmGcSelection(
+            {"-XX:+UseG1GC"}, "-XX:-UseG1GC"_tv, ""_tv);
+        REQUIRE(overriddenByArgs.explicitGc);
+        REQUIRE_FALSE(overriddenByArgs.explicitNonG1Gc);
+    }
+
+    SECTION("detects explicit heap free-ratio overrides") {
+        const auto minRatio = java::detectJvmGcSelection(
+            {"-XX:MinHeapFreeRatio=40"}, ""_tv, ""_tv);
+        REQUIRE(minRatio.explicitHeapFreeRatio);
+
+        const auto maxRatio = java::detectJvmGcSelection(
+            {}, ""_tv, "-XX:MaxHeapFreeRatio=5"_tv);
+        REQUIRE(maxRatio.explicitHeapFreeRatio);
     }
 }

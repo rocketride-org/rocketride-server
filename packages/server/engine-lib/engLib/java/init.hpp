@@ -149,27 +149,44 @@ inline std::vector<Text> parseJvmEnvOptions(TextView value) {
 struct JvmGcSelection {
     bool explicitGc = false;
     bool explicitNonG1Gc = false;
+    bool explicitHeapFreeRatio = false;
 };
+
+inline bool isJvmCollectorOption(const Text &arg) noexcept {
+    return arg == "-XX:+UseG1GC" || arg == "-XX:+UseSerialGC" ||
+           arg == "-XX:+UseParallelGC" || arg == "-XX:+UseParallelOldGC" ||
+           arg == "-XX:+UseConcMarkSweepGC" || arg == "-XX:+UseZGC" ||
+           arg == "-XX:+UseShenandoahGC" || arg == "-XX:+UseEpsilonGC";
+}
 
 //-------------------------------------------------------------------------
 /// @details
-///		Inspects explicit JVM args alongside JAVA_TOOL_OPTIONS and
-///		_JAVA_OPTIONS (which JNI_CreateJavaVM reads directly) to decide
-///		whether the caller or environment already selected a collector.
+///		Inspects JVM args alongside JAVA_TOOL_OPTIONS and _JAVA_OPTIONS
+///		(which JNI_CreateJavaVM reads directly) in HotSpot application
+///		order to decide whether the caller or environment already selected
+///		a collector or heap free-ratio bounds.
 ///------------------------------------------------------------------------
 inline JvmGcSelection detectJvmGcSelection(
     const std::vector<Text> &explicitArgs, TextView javaToolOptions,
     TextView underscoreJavaOptions) {
     JvmGcSelection result;
     const auto inspect = [&](const Text &arg) {
-        const bool isUseGc = arg.startsWith("-XX:+Use") && arg.endsWith("GC");
-        if (isUseGc || arg == "-XX:-UseG1GC") {
+        if (isJvmCollectorOption(arg)) {
             result.explicitGc = true;
-            if (arg != "-XX:+UseG1GC") result.explicitNonG1Gc = true;
+            result.explicitNonG1Gc = (arg != "-XX:+UseG1GC");
+        } else if (arg == "-XX:-UseG1GC") {
+            result.explicitGc = true;
+            result.explicitNonG1Gc = true;
+        }
+        if (arg.startsWith("-XX:MinHeapFreeRatio=") ||
+            arg.startsWith("-XX:MaxHeapFreeRatio=")) {
+            result.explicitHeapFreeRatio = true;
         }
     };
-    for (const auto &arg : explicitArgs) inspect(arg);
+    // HotSpot applies JAVA_TOOL_OPTIONS first, then explicit JVM args, then
+    // _JAVA_OPTIONS last; track the effective collector state in that order.
     for (const auto &arg : parseJvmEnvOptions(javaToolOptions)) inspect(arg);
+    for (const auto &arg : explicitArgs) inspect(arg);
     for (const auto &arg : parseJvmEnvOptions(underscoreJavaOptions))
         inspect(arg);
     return result;
