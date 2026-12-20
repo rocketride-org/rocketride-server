@@ -1334,3 +1334,83 @@ class TestCrashedRunTraces:
         assert tr['open'] == []
         assert len(tr['closed']) == 1 and tr['closed'][0]['beginSeq'] == 2
         session.close_event_stream()
+
+    @pytest.mark.asyncio
+    async def test_keyframe_seeded_closure_uses_trace_begin_time_or_omits_elapsed(self):
+        """Keyframe-seeded traces compute elapsed from trace beginTime and omit elapsed when only enterTime exists."""
+        import json as _json
+
+        base = 3000.0
+        # Trace 1 has true beginTime=base (entered component at base+10); trace 2 is legacy (only enterTime=base+10).
+        seg_ch_end = (
+            _json.dumps(
+                {
+                    'type': 'keyframe',
+                    'ver': 2,
+                    'status': {},
+                    'openFrames': [
+                        {'id': 1, 'beginSeq': 1, 'beginTime': base, 'enterSeq': 2, 'enterTime': base + 10, 'doc': 'a'},
+                        {'id': 2, 'enterSeq': 3, 'enterTime': base + 10, 'doc': 'b'},
+                    ],
+                    'closedRecent': [],
+                    'console': {'lines': []},
+                }
+            )
+            + '\n'
+        )
+        seg_run_end = seg_ch_end + (
+            _json.dumps(
+                {
+                    'type': 'event',
+                    'event': 'apaevt_log_lifecycle',
+                    'body': {'action': 'run-end', 'logSeq': 4, 'eventTime': base + 20},
+                }
+            )
+            + '\n'
+        )
+
+        class _Reader:
+            def __init__(self, data, ch_end):
+                self._data = data
+                self._ch_end = ch_end
+
+            async def chapters(self):
+                return {
+                    'chapters': [{'beginSeq': 1, 'beginTime': base, 'endTime': self._ch_end, 'outcome': 'ok'}],
+                    'segments': [
+                        {
+                            'id': 0,
+                            'startTime': base,
+                            'endTime': base + 20,
+                            'seq': 1,
+                            'state': 'uploaded',
+                            'bytes': len(self._data),
+                        }
+                    ],
+                    'horizonSeq': 1,
+                    'completed': True,
+                }
+
+            async def segment_raw(self, seg_id, offset=0, max_bytes=None):
+                raw = self._data.encode('utf-8')
+                return {'data': raw[offset:].decode('utf-8'), 'size': len(raw), 'nextOffset': None, 'final': True}
+
+        # Chapter-end closure path (get_traces)
+        s1 = open_session(_Reader(seg_ch_end, base + 20))
+        await s1.seek(base + 20)
+        tr1 = await s1.get_traces(50)
+        by_id_1 = {e['id']: e for e in tr1['closed']}
+        assert tr1['open'] == []
+        assert by_id_1[1]['elapsed'] == pytest.approx(20.0)
+        assert 'elapsed' not in by_id_1[2]
+        s1.close_event_stream()
+
+        # Run-end lifecycle closure path (_fold_traces)
+        s2 = open_session(_Reader(seg_run_end, None))
+        await s2.seek(base + 20)
+        tr2 = await s2.get_traces(50)
+        by_id_2 = {e['id']: e for e in tr2['closed']}
+        assert tr2['open'] == []
+        assert by_id_2[1]['elapsed'] == pytest.approx(20.0)
+        assert 'elapsed' not in by_id_2[2]
+        s2.close_event_stream()

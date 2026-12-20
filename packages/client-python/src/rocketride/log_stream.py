@@ -890,7 +890,7 @@ class LogEventStream:
             raise ValueError(f'get_traces: n must be <= {_MAX_TRACES}')
         pos = self.position()
         seg = await self._ensure_covering_segment(pos)
-        open_map, closed = self._fold_traces(seg, pos)
+        open_map, closed, approx_begin = self._fold_traces(seg, pos)
         chapters = (self._timeline or {}).get('chapters') or []
         if open_map and chapters:
             for pid, entry in list(open_map.items()):
@@ -900,7 +900,7 @@ class LogEventStream:
                     open_map.pop(pid, None)
                     done_entry = dict(entry)
                     done_entry['open'] = False
-                    if entry.get('beginTime') is not None:
+                    if entry.get('beginTime') is not None and pid not in approx_begin:
                         done_entry['elapsed'] = max(0.0, ch_end - entry['beginTime'])
                     closed.append(done_entry)
         return {'open': list(open_map.values()), 'closed': closed[-max(0, n) :] if n > 0 else []}
@@ -2023,19 +2023,24 @@ class LogEventStream:
         """Fold open/closed trace state from the keyframe + interior <= pos."""
         open_map: Dict[Any, LogTraceSummary] = {}
         closed: List[LogTraceSummary] = []
+        # Keys whose beginTime fell back to a component frame's enterTime (legacy keyframes lacking beginTime)
+        approx_begin: set = set()
 
         # Seed from the keyframe: open frames collapse to one summary per
         # trace id; closedRecent maps straight into the closed window.
         for frame in (seg.keyframe or {}).get('openFrames', []) if seg else []:
             if frame.get('id') not in open_map:
+                has_begin_time = frame.get('beginTime') is not None
                 open_map[frame['id']] = {
                     'id': frame['id'],
-                    'beginSeq': frame.get('enterSeq'),
+                    'beginSeq': frame.get('beginSeq') if frame.get('beginSeq') is not None else frame.get('enterSeq'),
                     'doc': frame.get('doc'),
-                    'beginTime': frame.get('enterTime'),
+                    'beginTime': frame.get('beginTime') if has_begin_time else frame.get('enterTime'),
                     'open': True,
                     'touched': frame.get('touched'),
                 }
+                if not has_begin_time:
+                    approx_begin.add(frame['id'])
         for done in (seg.keyframe or {}).get('closedRecent', []) if seg else []:
             closed.append(
                 {
@@ -2061,15 +2066,17 @@ class LogEventStream:
                 if action == 'run-begin':
                     open_map.clear()
                     closed.clear()
+                    approx_begin.clear()
                 elif action == 'run-end':
                     end_time = _time_of(ev)
-                    for entry in open_map.values():
+                    for pid_key, entry in open_map.items():
                         done_entry = dict(entry)
                         done_entry['open'] = False
-                        if entry.get('beginTime') is not None:
+                        if entry.get('beginTime') is not None and pid_key not in approx_begin:
                             done_entry['elapsed'] = max(0.0, end_time - entry['beginTime'])
                         closed.append(done_entry)
                     open_map.clear()
+                    approx_begin.clear()
                 continue
             if event_name != 'apaevt_flow':
                 continue
@@ -2093,6 +2100,8 @@ class LogEventStream:
                 begin_key: Any = (control_id, pid) if control_id is not None else pid
                 if entry is not None and key != begin_key:
                     open_map.pop(key, None)
+                approx_begin.discard(key)
+                approx_begin.discard(begin_key)
                 open_map[begin_key] = {
                     'id': pid,
                     # The trace's PERMANENT identity — what get_trace resolves.
@@ -2108,13 +2117,15 @@ class LogEventStream:
                     entry['calls'] = (entry.get('calls') or 0) + 1
             elif op == 'end':
                 entry = open_map.pop(key, None)
+                was_approx = key in approx_begin
+                approx_begin.discard(key)
                 if entry is not None:
                     done_entry = dict(entry)
                     done_entry['open'] = False
-                    if entry.get('beginTime') is not None:
+                    if entry.get('beginTime') is not None and not was_approx:
                         done_entry['elapsed'] = max(0.0, _time_of(ev) - entry['beginTime'])
                     closed.append(done_entry)
-        return open_map, closed
+        return open_map, closed, approx_begin
 
     def _last_seq_at_or_before(self, seg: Optional[_CachedSegment], pos: float) -> int:
         """Highest seq at-or-before ``pos`` in the segment (0 when none)."""
