@@ -4030,7 +4030,7 @@ class TaskServer(DAPBase):
         # RuntimeError on the next iteration; matches broadcast_server_event.
         # Deliver concurrently so one slow monitor cannot head-of-line block
         # healthy subscribers behind it.
-        control = self._task_control.get(key)
+        control = getattr(self, '_task_control', {}).get(key)
         prepared = (
             PreparedBroadcastEvent.for_task(control, event)
             if control is not None and hasattr(control, 'run_kind')

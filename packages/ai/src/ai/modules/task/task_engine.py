@@ -6664,9 +6664,9 @@ class TaskEngine(DAPBase):
             self._status.state = TASK_STATE.STARTING.value
             self.state = EngineState.STARTING
 
-            prechecked_hosted = self._prechecked_hosted
+            prechecked_hosted = getattr(self, '_prechecked_hosted', False)
             self._prechecked_hosted = False
-            prechecked_args = self._prechecked_args
+            prechecked_args = getattr(self, '_prechecked_args', False)
             self._prechecked_args = False
 
             # The engine's VIEW of the spec for the checks below: a copy, which

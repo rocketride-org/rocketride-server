@@ -112,7 +112,7 @@ async def test_post_completion_metrics_settlement_marks_owning_control_dirty(cat
     # Simulate post-completion advisory count mutation with zero requests in flight
     usage = TraceUsage(control_key=a.key)
     ctrl_usage = metrics._control(usage)
-    metrics._add_advisory(ctrl_usage, {'llm.input_tokens:openai/gpt-4o': 42})
+    metrics._add_advisory(ctrl_usage, {'llm.input_tokens:openai:gpt-4o': 42})
     engine._on_metrics_updated()
 
     assert engine._status_updated is True
