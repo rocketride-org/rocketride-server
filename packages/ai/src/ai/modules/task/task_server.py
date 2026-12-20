@@ -2375,7 +2375,7 @@ class TaskServer(DAPBase):
                     break
                 rungs[:] = tried + [rung for rung in rungs if rung not in tried]
                 if control is not None and _held(control):
-                    return Resolution(target, self._check_engine_available(control), None, False)
+                    return Resolution(target, await self._available(control), None, False)
             raise self._not_registered(target.dotted, rungs, plan)
         # The candidates in the ladder's order; read answers the one a start
         # would act on, without acting: a pinned artifact without the named
@@ -2522,7 +2522,7 @@ class TaskServer(DAPBase):
 
     async def _available(self, control: TaskControl) -> TaskControl:
         """
-        ``_check_engine_available`` for a start: a withdrawn run it drops is told ended first.
+        ``_check_engine_available`` for a name: a withdrawn run it drops is told ended first.
 
         The withdrawal tells each run it ends as it reaches it (``remove_task``);
         one a call drops before that has left the registry by then, and its
