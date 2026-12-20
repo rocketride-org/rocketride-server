@@ -26,14 +26,21 @@ def _refused(monkeypatch, folder) -> str:
     return sentence
 
 
+def _why(folder) -> str:
+    """What this system says when the folder is read: the reason differs between systems (Windows has its own)."""
+    with pytest.raises(OSError) as failed:
+        os.scandir(folder).close()
+    return failed.value.strerror
+
+
 def test_a_missing_folder_is_refused_by_name(monkeypatch, tmp_path):
-    assert 'No such file or directory' in _refused(monkeypatch, tmp_path / 'nodez')
+    assert _why(tmp_path / 'nodez') in _refused(monkeypatch, tmp_path / 'nodez')
 
 
 def test_a_file_is_refused_by_name(monkeypatch, tmp_path):
     path = tmp_path / 'nodes'
     path.write_text('')
-    assert 'Not a directory' in _refused(monkeypatch, path)
+    assert _why(path) in _refused(monkeypatch, path)
 
 
 @needs_non_root
@@ -41,7 +48,7 @@ def test_a_folder_the_server_cannot_read_is_refused_by_name(monkeypatch, tmp_pat
     path = tmp_path / 'nodes'
     path.mkdir(mode=0o000)
     try:
-        assert 'Permission denied' in _refused(monkeypatch, path)
+        assert _why(path) in _refused(monkeypatch, path)
     finally:
         path.chmod(0o700)
 
