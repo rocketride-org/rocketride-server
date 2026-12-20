@@ -542,7 +542,7 @@ def test_host_launch_and_io_errors_return_structured_response(monkeypatch):
     def _fail_popen(*args, **kwargs):
         raise OSError(errno.EMFILE, 'Too many open files')
 
-    monkeypatch.setattr(sandbox.subprocess, 'Popen', _fail_popen)
+    monkeypatch.setattr(sandbox, 'MeteredPopen', _fail_popen)
     launch_err = execute_sandboxed('result = 1')
     assert launch_err['timed_out'] is False
     assert launch_err['exit_code'] == 1
@@ -574,7 +574,7 @@ def test_host_launch_and_io_errors_return_structured_response(monkeypatch):
             self.returncode = -9
             return -9
 
-    monkeypatch.setattr(sandbox.subprocess, 'Popen', _FakeProc)
+    monkeypatch.setattr(sandbox, 'MeteredPopen', _FakeProc)
     monkeypatch.setattr(sandbox, '_kill_process_group', lambda proc: events.append('kill'))
     io_err = execute_sandboxed('result = 1')
     assert io_err['timed_out'] is False
