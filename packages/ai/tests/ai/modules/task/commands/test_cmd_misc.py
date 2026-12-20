@@ -50,6 +50,10 @@ def _no_rail_nodes(monkeypatch):
     monkeypatch.setattr(cmd_misc.node_store, 'resolve', resolve)
 
 
+#: A source for a pipeline whose test is about another of its nodes
+_HOOK = {'id': 'hook_1', 'provider': 'rocketride.webhook', 'config': {}}
+
+
 def _make_conn(*, account_info=None, server=None, connection_id=1):
     """Build a MiscCommands instance with __init__ bypassed."""
     conn = MiscCommands.__new__(MiscCommands)
@@ -670,7 +674,7 @@ async def test_on_rrext_validate_answers_a_secret_where_it_was_sent_never_sealed
     # chroma's included, are their connections')
     pipeline = {
         'schema': 2,
-        'source': 'q1',
+        'source': 'hook_1',
         'components': [
             {
                 'id': 'q1',
@@ -687,6 +691,7 @@ async def test_on_rrext_validate_answers_a_secret_where_it_was_sent_never_sealed
             },
             # tool_oura: a node whose secret is its own config at the root (tool_deepl's key is its connection's)
             {'id': 'o1', 'provider': 'rocketride.tool_oura', 'config': {'token': root_secret}},
+            _HOOK,
         ],
     }
     sent = copy.deepcopy(pipeline)
@@ -697,7 +702,7 @@ async def test_on_rrext_validate_answers_a_secret_where_it_was_sent_never_sealed
     body = result['body']
     assert 'errors' not in body, body.get('errors')
     assert 'secureParameters' not in json.dumps(body)
-    keyed, unselected, oura = (c['config'] for c in body['pipeline']['components'])
+    keyed, unselected, oura, _hook = (c['config'] for c in body['pipeline']['components'])
     assert keyed['redis'] == {'redis_host': 'redis.example.com', 'redis_password': branch_secret}
     assert unselected['redis'] == {'redis_password': unselected_secret}
     assert oura == {'token': root_secret}
@@ -2163,8 +2168,8 @@ async def test_on_rrext_validate_by_reference_answers_a_credential_error_without
     loaded = {
         'schema': 2,
         'name': 'P',
-        'source': 'db_1',
-        'components': [{'id': 'db_1', 'provider': 'rocketride.qdrant', 'name': 'DB', 'config': {}}],
+        'source': 'hook_1',
+        'components': [{'id': 'db_1', 'provider': 'rocketride.qdrant', 'name': 'DB', 'config': {}}, _HOOK],
     }
 
     async def resolve(conn, args):
@@ -2600,8 +2605,8 @@ async def test_on_rrext_validate_answers_nothing_a_lookup_found_once_the_session
         return original(**arguments)
 
     connections.choice = signed_in_again
-    components = [_qdrant('slash_1', 'a/b'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky')]
-    pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'unchosen_1', 'components': components}
+    components = [_qdrant('slash_1', 'a/b'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky'), _HOOK]
+    pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'hook_1', 'components': components}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
@@ -2642,8 +2647,8 @@ async def test_on_rrext_validate_answers_the_keyring_across_a_refresh_but_not_ac
         return original(**arguments)
 
     connections.choice = refreshed
-    components = [_qdrant('slash_1', 'a/b'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky')]
-    pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'unchosen_1', 'components': components}
+    components = [_qdrant('slash_1', 'a/b'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky'), _HOOK]
+    pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'hook_1', 'components': components}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
@@ -2664,8 +2669,8 @@ async def test_on_rrext_validate_answers_no_keyring_finding_when_the_session_cha
         conn._account_info = SimpleNamespace(userId='user-2', devTeam='team-1', organization={'id': 'org-1'})
 
     monkeypatch.setattr(cmd_misc, 'record_requirements', signed_in_again)
-    components = [_qdrant('slash_1', 'a/b'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky')]
-    pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'unchosen_1', 'components': components}
+    components = [_qdrant('slash_1', 'a/b'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky'), _HOOK]
+    pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'hook_1', 'components': components}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
@@ -2717,8 +2722,8 @@ async def test_on_rrext_validate_answers_nothing_a_lookup_found_once_a_refresh_m
         return original(**arguments)
 
     connections.choice = refreshed
-    components = [_qdrant('slash_1', 'a/b'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky')]
-    pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'unchosen_1', 'components': components}
+    components = [_qdrant('slash_1', 'a/b'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky'), _HOOK]
+    pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'hook_1', 'components': components}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
@@ -2744,8 +2749,8 @@ async def test_on_rrext_validate_warns_when_the_keyring_does_not_answer_and_keep
         return original(**arguments)
 
     connections.choice = silent
-    components = [_qdrant('slash_1', 'a/b'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky')]
-    pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'unchosen_1', 'components': components}
+    components = [_qdrant('slash_1', 'a/b'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky'), _HOOK]
+    pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'hook_1', 'components': components}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
@@ -2771,8 +2776,8 @@ async def test_on_rrext_validate_reads_no_connection_once_the_session_is_another
     pipeline = {
         'schema': 2,
         'project_id': 'docBrain',
-        'source': 'unchosen_1',
-        'components': [_qdrant('unchosen_1', 'docs')],
+        'source': 'hook_1',
+        'components': [_qdrant('unchosen_1', 'docs'), _HOOK],
     }
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})

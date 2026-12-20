@@ -77,6 +77,7 @@ from ai.account.audience import (
     user_audience,
 )
 from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, audience_handle
+from ai.account.file_store import roots_problem, roots_text
 from ai.account.store import StorageError
 from ai.account.models import PUBLISH_PERMISSIONS, resolve_team_permissions, team_id_of_name
 from ai.account.pipe_bundle import (
@@ -562,9 +563,13 @@ class _DeployBase(DAPConn):
         # publisher's org: the store serves callers of every org, so it is
         # refused there (plan 2.5)
         artifact = await account.deployments_artifact(org_id, project_id, version)
-        if isinstance(artifact, dict) and artifact.get('roots'):
+        roots = artifact.get('roots') if isinstance(artifact, dict) else None
+        problem = roots_problem(roots)
+        if problem:
+            raise ValueError(f'Version {version} of {project_id} can never start: {problem}')
+        if roots:
             raise ValueError(
-                f'Version {version} of {project_id} declares roots ({", ".join(map(str, artifact["roots"]))}): '
+                f'Version {version} of {project_id} declares roots ({roots_text(roots)}): '
                 'a pipeline that reaches team or org files cannot be published to @public'
             )
 

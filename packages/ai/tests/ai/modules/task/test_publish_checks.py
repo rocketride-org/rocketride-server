@@ -23,14 +23,26 @@
 """What every start refuses in a pipeline's ``roots``, ``source`` and depth, refused at validate and at publish."""
 
 import json
+import re
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import json5
 import pytest
+from rocketlib import IJson
 
+from ai.account.file_store import MAX_CHECKED_ROOTS, declared_roots, roots_problem
 from ai.modules.pipe.pipe_validate import pipe_Validate
+from ai.modules.task import component_checks
 from ai.modules.task.commands.cmd_misc import MiscCommands
-from ai.modules.task.component_checks import MAX_BIND_DEPTH, chain_depth_problems, publish_problem
+from ai.modules.task.component_checks import (
+    MAX_BIND_DEPTH,
+    SOURCE_NOT_TEXT,
+    _loads_as_source,
+    chain_depth_problems,
+    publish_problem,
+)
 
 from .commands.test_cmd_misc import _make_conn
 
@@ -59,6 +71,289 @@ async def _validated(pipeline, source=None):
     over_http = [(entry.get('id'), entry['message']) for entry in answer['data'].get('errors') or []]
     assert sorted(errors, key=str) == sorted(over_http, key=str)
     return errors, reply
+
+
+# ==== roots ================================================================
+
+BAD_ROOTS = [
+    0,
+    5,
+    True,
+    False,
+    '',
+    '@org/kb',
+    {},
+    {'a': 1},
+    [''],
+    [5],
+    [None],
+    ['kb'],
+    ['@me/kb'],
+    ['@public/kb'],
+    ['=team/'],
+    ['@/kb'],
+    ['@org/../x'],
+    ['@org/.logs'],
+    ['@org/.Deployments/x'],
+    ['@org/kb.'],
+    ['@org/CONTEN~1'],
+    ['@org/kb', ''],
+]
+GOOD_ROOTS = [None, [], ['@org/kb'], ['@Development/kb'], ['=team/team-9/kb'], ['@NoSuchTeam/kb', '@org/docs']]
+
+
+def _as_a_start_says(roots):
+    """What the start of a person who reaches every tree answers of ``roots``, or None."""
+    teams = [{'id': t, 'name': n, 'permissions': ['task.data']} for t, n in (('team-9', 'x'), ('d', 'Development'))]
+    info = SimpleNamespace(
+        userId='u-1',
+        devTeam='d',
+        endpoints=None,
+        organization={'id': 'org-1', 'permissions': ['org.admin', 'org.owner'], 'teams': teams},
+    )
+    try:
+        declared_roots(roots, owner_kind='user', owner_id='u-1', org_id='org-1', account_info=info)
+    except (ValueError, PermissionError) as error:
+        return str(error)
+    return None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('roots', BAD_ROOTS, ids=repr)
+async def test_roots_every_start_refuses_are_refused_at_publish_and_validate_in_the_starts_words(roots):
+    said = _as_a_start_says(roots)
+    assert said, 'a start takes it'
+    assert publish_problem(_pipe(roots=roots)) == said
+    assert (None, said) in (await _validated(_pipe(roots=roots)))[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('roots', GOOD_ROOTS, ids=repr)
+async def test_roots_a_start_may_take_pass_whoever_publishes(roots):
+    """Whether the person reaches them is the start's question: the team named here is nobody's."""
+    assert roots_problem(roots) is None
+    assert publish_problem(_pipe(roots=roots)) is None
+    assert (await _validated(_pipe(roots=roots)))[0] == []
+
+
+def test_the_checks_read_a_bounded_number_of_roots_and_the_start_every_one():
+    """They run on the server's request loop, so a very long list must not hold it."""
+    roots = ['@org/kb'] * MAX_CHECKED_ROOTS
+
+    assert roots_problem([*roots[1:], '@me/kb']) == _as_a_start_says([*roots[1:], '@me/kb'])
+    assert roots_problem([*roots, '@me/kb']) is None
+    assert 'names no team or org tree' in _as_a_start_says([*roots, '@me/kb'])
+
+
+@pytest.mark.asyncio
+async def test_roots_are_judged_in_a_pipeline_that_has_no_components_too():
+    errors, _reply = await _validated({'schema': 2, 'project_id': 'p1', 'roots': 5})
+    assert (None, _as_a_start_says(5)) in errors
+
+
+def test_a_pipeline_with_no_roots_passes():
+    assert publish_problem(_pipe()) is None
+
+
+# ==== the source ===========================================================
+
+
+def _not_a_source(component_id, provider):
+    return (
+        f'"{component_id}" is not a source: its node {provider} cannot start a pipeline. '
+        'Name a source component as the source'
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_source_whose_node_is_none_is_refused_at_publish_and_validate():
+    said = _not_a_source('response_text_1', 'rocketride.response_text')
+
+    assert publish_problem(_pipe(source='response_text_1')) == said
+    assert (await _validated(_pipe(source='response_text_1')))[0] == [('response_text_1', said)]
+
+
+@pytest.mark.asyncio
+async def test_validate_judges_only_the_source_the_request_names():
+    said = _not_a_source('response_text_1', 'rocketride.response_text')
+
+    assert (await _validated(_pipe(source='response_text_1'), source='webhook_1'))[0] == []
+    assert (await _validated(_pipe(source=['x']), source='webhook_1'))[0] == []
+    assert (await _validated(_pipe(), source='response_text_1'))[0] == [('response_text_1', said)]
+
+
+@pytest.mark.asyncio
+async def test_the_source_a_pipeline_marks_is_judged_as_the_one_it_names():
+    """With no ``source``, a start enters at the component whose mode is Source, whatever its node is."""
+    marked = {**ANSWER, 'config': {'laneName': 'text', 'mode': 'Source'}}
+    pipeline = _pipe(source=None, components=[{**HOOK, 'config': {}}, marked])
+    said = _not_a_source('response_text_1', 'rocketride.response_text')
+
+    # Publish names its ``mode`` first, which a response node does not take
+    assert component_checks._default_source(pipeline) == 'response_text_1'
+    assert ('response_text_1', said) in (await _validated(pipeline))[0]
+
+
+def test_the_pipeline_tool_as_the_source_is_refused():
+    tool = {'id': 'tool_1', 'provider': 'rocketride.tool_pipe', 'config': {}}
+
+    assert publish_problem(_pipe(source='tool_1', components=[HOOK, ANSWER, tool])) == _not_a_source(
+        'tool_1', 'rocketride.tool_pipe'
+    )
+
+
+#: Every node of the repository a run can start from, by its definition (two are fixtures of the server's own tests)
+SOURCES = {
+    'rocketride.aws',
+    'rocketride.azure',
+    'rocketride.chat',
+    'rocketride.discord',
+    'rocketride.dropper',
+    'rocketride.filestore_source',
+    'rocketride.filesys',
+    'rocketride.local_text_output',
+    'rocketride.ms_sharepointcpp',
+    'rocketride.objstore',
+    'rocketride.scraper_beautifulsoup_source',
+    'rocketride.telegram',
+    'rocketride.test_doors_listen',
+    'rocketride.test_doors_scan',
+    'rocketride.tools',
+    'rocketride.webhook',
+}
+
+
+def test_every_source_of_the_repository_is_read_as_one_and_no_other_node_is():
+    """
+    Read from the definition files themselves, so the nodes this platform's engine leaves out are tested too, and
+    written out by name, so that a new node or a changed definition is looked at.
+
+    Azure and SharePoint carry no class at all. The Pipeline Tool declares a sourceKind and is no source a run starts
+    from: it is a filter, with no endpoint to load.
+    """
+    definitions, read = {}, 0
+    for path in (Path(__file__).parents[6] / 'nodes/src/nodes').glob('*/services*.json'):
+        text = path.read_text(encoding='utf-8-sig')
+        read += 1
+        # Parsing one takes a tenth of a second, and one that holds none of these can be no source
+        if not re.search(r'["\'](source|_source|sourceKind|endpoint)["\']', text):
+            continue
+        definition = json5.loads(text)
+        # The common files define shared fields, no node
+        if 'protocol' in definition:
+            definitions[definition['protocol'].split('://')[0]] = definition
+
+    found = {name for name, definition in definitions.items() if _loads_as_source(definition)}
+
+    assert read > 150 and 'rocketride.tool_pipe' in definitions
+    assert found == SOURCES, found ^ SOURCES
+
+
+@pytest.mark.parametrize(
+    ('definition', 'expected'),
+    [
+        ({'classType': ['source']}, True),
+        ({'classType': 'source'}, True),
+        ({'classType': [], 'register': 'endpoint'}, True),
+        ({'classType': [], 'sourceKind': 'request'}, True),
+        ({'lanes': {'_source': ['text']}}, True),
+        ({'register': 'filter', 'sourceKind': 'request', 'lanes': {'_source': ['text']}}, False),
+        ({'register': 'filter', 'classType': ['text']}, False),
+        ({'classType': ['tool'], 'sourceKind': 'nothing known'}, False),
+        ({'lanes': {'text': ['text']}}, False),
+        ({'lanes': ['_source'], 'classType': 7}, False),
+        ({}, False),
+    ],
+)
+def test_what_makes_a_definition_a_source(definition, expected):
+    assert _loads_as_source(definition) is expected
+
+
+def test_a_node_this_server_does_not_know_is_not_judged():
+    components = [{'id': 'a', 'provider': 'acme.unknown', 'config': {}}, 'no component', {'id': 'b'}]
+
+    assert component_checks.not_a_source_sentence('a', components) is None
+    assert component_checks.not_a_source_sentence('absent', components) is None
+    assert component_checks.not_a_source_sentence(None, components) is None
+    assert component_checks.not_a_source_sentence('a', None) is None
+    # No source, and a component with no id, are not the same component
+    assert component_checks.not_a_source_sentence(None, [{'provider': 'rocketride.prompt'}]) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('component_id', [['webhook_1'], {'a': 1}, 5, None, ''], ids=repr)
+async def test_a_marked_source_whose_id_is_no_text_is_named_and_stops_no_other_check(component_id):
+    marked = {**HOOK, 'id': component_id}
+    errors, reply = await _validated({**_pipe(components=[marked, ANSWER], roots=5), 'source': None})
+
+    assert any("'id' must be a non-empty string" in message for _id, message in errors), errors
+    assert (None, _as_a_start_says(5)) in errors
+    # A component is marked, so nothing says that none is
+    assert not [w for w in reply.get('warnings') or [] if 'no source component' in w['message']]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('source', [True, 5, 0.5, ['webhook_1'], [[]], {'id': 'webhook_1'}], ids=repr)
+async def test_a_source_that_is_no_text_is_refused_in_the_engines_words(source):
+    assert publish_problem(_pipe(source=source)) == SOURCE_NOT_TEXT
+    assert (await _validated(_pipe(source=source)))[0] == [(None, SOURCE_NOT_TEXT)]
+    # The one a request names is judged by the same rule, and neither is also told as a source that is missing
+    errors, reply = await _validated(_pipe(), source=source)
+    assert errors == [(None, SOURCE_NOT_TEXT)]
+    assert not [w for w in reply.get('warnings') or [] if 'source' in w['message']]
+
+
+@pytest.mark.asyncio
+async def test_a_source_of_0_is_a_number_in_the_pipeline_and_not_given_in_a_request():
+    assert publish_problem(_pipe(source=0)) == SOURCE_NOT_TEXT
+    assert (await _validated(_pipe(source=0)))[0] == [(None, SOURCE_NOT_TEXT)]
+    assert (await _validated(_pipe(), source=0))[0] == []
+
+
+@pytest.mark.asyncio
+async def test_a_source_that_is_no_text_is_named_beside_several_marked_ones():
+    """The marked ones are not asked then: two of them would raise instead."""
+    second = {**HOOK, 'id': 'webhook_2'}
+    errors, _reply = await _validated(_pipe(components=[HOOK, second, ANSWER], source=['webhook_1']))
+    assert (None, SOURCE_NOT_TEXT) in errors
+
+
+@pytest.mark.asyncio
+async def test_a_source_that_is_no_text_is_not_also_told_as_missing():
+    errors, reply = await _validated(_pipe(components=[{**HOOK, 'config': {}}, ANSWER], source=['webhook_1']))
+    assert (None, SOURCE_NOT_TEXT) in errors
+    assert not [w for w in reply.get('warnings') or [] if 'no source component' in w['message']]
+
+
+def test_the_sentence_for_a_source_that_is_no_text_is_the_engines_own():
+    """A change of the engine's wording turns this red rather than leaving publish's sentence stale."""
+    from rocketlib import validatePipeline
+
+    data = IJson.toDict(validatePipeline({'pipeline': {**_pipe(source=5), 'version': 1}}, []))
+    assert SOURCE_NOT_TEXT in [str(entry.get('message')) for entry in data.get('errors') or []]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('source', [None, '', False, [], {}], ids=repr)
+async def test_an_empty_source_means_not_given(source):
+    """The pipeline's marked source is then the one a run starts from, as a start reads it."""
+    assert publish_problem(_pipe(source=source)) is None
+    assert (await _validated(_pipe(source=source)))[0] == []
+    assert (await _validated(_pipe(), source=source))[0] == []
+
+
+def test_a_node_outside_the_class_source_is_an_entry_only_when_named():
+    """A run can start from it, but an address that names an unmarked one finds a source by its class alone."""
+    pipeline = _pipe(
+        components=[{'id': 'out_1', 'provider': 'rocketride.local_text_output', 'config': {}}], source=None
+    )
+
+    assert component_checks.start_sources(pipeline) == []
+    assert component_checks.start_sources({**pipeline, 'source': 'out_1'}) == ['out_1']
+
+
+def test_a_source_naming_no_component_keeps_its_sentence():
+    assert publish_problem(_pipe(source='nope')) == "'pipeline.source' references unknown component id: nope"
 
 
 # ==== a component with no config ===========================================
@@ -179,3 +474,8 @@ async def test_with_no_source_named_or_marked_every_source_is_measured():
 
     errors, _reply = await _validated({**_pipe(components=[{**hook, 'config': {}}, *rest]), 'source': None})
     assert [entry for entry in errors if 'nested lane calls' in entry[1]], errors
+
+
+def test_a_pipeline_with_several_marked_sources_and_none_named_is_published():
+    """An address names the one to start; its plain name asks for one."""
+    assert publish_problem({**_pipe(components=[HOOK, {**HOOK, 'id': 'webhook_2'}, ANSWER]), 'source': None}) is None

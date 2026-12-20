@@ -158,6 +158,7 @@ from .engine_key import (
     stack_order,
     written_config_digest,
 )
+from .component_checks import not_a_source_sentence
 from .interfaces import source_kind
 from .pipeline import (
     _holds_engine_env_macro,
@@ -2099,6 +2100,12 @@ class TaskEngine(DAPBase):
 
     # The runtime's start while it runs (start_task): a stop cancels it, and the runtime removes what it made
     _launching: Optional[asyncio.Task] = None
+
+    # Why this start may fail to load its source, when its node is none (start_task): as the owner reads it, and as
+    # the holders of a shared engine do; and what the engine said when it could not, which the sentence stands for
+    _not_a_source: Optional[str] = None
+    _node_no_source: Optional[str] = None
+    _engine_said: Optional[str] = None
 
     class TaskDbgStdio(DbgStdio):
         """DAP client for stdio communication with subprocess."""
@@ -4311,7 +4318,11 @@ class TaskEngine(DAPBase):
         if self.shared:
             await self._emit_ops(
                 'apaevt_engine_end',
-                {'outcome': outcome, 'exitMessage': self._status.exitMessage or '', 'reason': stop_reason},
+                {
+                    'outcome': outcome,
+                    'exitMessage': self._engine_said or self._status.exitMessage or '',
+                    'reason': stop_reason,
+                },
             )
             # The publishing team reads why its shared engine failed in its deployment's history. The write is
             # bounded: a failed start waits for this teardown while it holds its key's start lock, so a history
@@ -5272,7 +5283,8 @@ class TaskEngine(DAPBase):
         if self._crash:
             return SHARED_EXIT_CRASHED
         if self._start_failed or self.state is EngineState.FAILED:
-            return SHARED_EXIT_START_FAILED
+            # A node that is no source is the same in every holder's pipeline; the component's id is each holder's own
+            return self._node_no_source if self._engine_said and self._node_no_source else SHARED_EXIT_START_FAILED
         return SHARED_EXIT_STOPPED
 
     def _project_status(self, key: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -5665,6 +5677,11 @@ class TaskEngine(DAPBase):
             # A line the teardown reports goes by the stop that teardown read (R219)
             stop_reason = self._settling_stop[0] if self._settling_stop else self._stop_reason
             if stop_reason is None:
+                # A node that is no source mostly has no endpoint to load: the engine says so as a Python import error
+                # or a missing factory, and the run says which component is at fault. Any other failure keeps its text
+                if self._not_a_source and 'iendpoint' in str(exit_message).lower():
+                    self.debug_message(f'The source could not be loaded: {exit_message}')
+                    self._engine_said, exit_message = exit_message, self._not_a_source
                 self._status.exitCode = exit_code
                 self._status.exitMessage = exit_message
             self._exit_event_seen = True
@@ -6445,6 +6462,10 @@ class TaskEngine(DAPBase):
             self._crash = None
             self._process_killed = False
             self._start_failed = False
+            components = (self._pipeline or {}).get('components')
+            self._not_a_source = not_a_source_sentence(self.source, components)
+            self._node_no_source = not_a_source_sentence(self.source, components, shown="The pipeline's source")
+            self._engine_said = None
             self._gave_up = False
             self._stop_reason = None
             self._ended_stop = None

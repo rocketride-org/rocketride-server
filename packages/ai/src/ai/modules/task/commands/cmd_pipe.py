@@ -70,7 +70,7 @@ from ai.account import account
 from ai.account.app_deploy import publish_block_of
 from ai.account.audience import PUBLIC_AUDIENCE, org_audience, team_audience, user_audience
 from ai.account.deployment_backend import DEFAULT_REVIEW_STATE
-from ai.account.file_store import normalize_path, parse_scope
+from ai.account.file_store import normalize_path, parse_scope, roots_problem
 from ai.account.roots import KIND_TEAM
 from ai.account.pipe_deploy import listing_of, version_deploy_failed
 from ai.common.dap import TransportBase
@@ -270,6 +270,9 @@ class DeployPipeCommands(_DeployBase):
 
         # Step 3: an unattended run resolves no team name
         if unattended:
+            problem = roots_problem(pipeline.get('roots'))
+            if problem:
+                raise ValueError(f'Version {dep["version"]} of {project_id} can never start: {problem}')
             named = [text for text in pipeline.get('roots') or [] if isinstance(text, str) and _names_a_team(text)]
             if named:
                 raise ValueError(
