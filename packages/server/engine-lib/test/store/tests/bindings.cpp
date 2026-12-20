@@ -511,6 +511,96 @@ TEST_CASE("store::bindings") {
         REQUIRE((*pipe)->currentEntry == nullptr);
     }
 
+    SECTION("END trace reports cancel/error instead of response for failed objects (R08-C04-05-b1)") {
+        auto capture = new CaptureMonitor(
+            engine::monitor::Monitor::FactoryArgs{"TestConsole"});
+        ap::Ptr<engine::monitor::Monitor> mine(
+            capture, [](engine::monitor::Monitor *p) { delete p; });
+        auto saved = _mv(::engine::config::monitor());
+        ::engine::config::monitor() = _mv(mine);
+        util::Guard restore{[] {}, [&] {
+                                ::engine::config::monitor() = _mv(saved);
+                            }};
+
+        auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::FULL);
+        REQUIRE_NO_ERROR(pipe);
+
+        auto findEndPayload = [&]() -> json::Value {
+            for (const auto &line : capture->lines) {
+                auto f = fields(line);
+                if (f.size() == 5 && f[0] == "END") {
+                    auto parsed = json::parse(f[4]);
+                    REQUIRE_NO_ERROR(parsed);
+                    return *parsed;
+                }
+            }
+            FAIL("No END trace line captured");
+            return {};
+        };
+
+        // Cancelled object with populated response must emit cancelled error, not response
+        {
+            capture->lines.clear();
+            auto entry = test.getDummyEntry("cancelled-with-response.txt");
+            REQUIRE_NO_ERROR((*pipe)->open(entry));
+            json::Value resp;
+            resp["documents"] = json::Value(json::arrayValue);
+            resp["documents"].append("leaked-doc");
+            entry.response(resp);
+            REQUIRE((*pipe)->requestCancel());
+            REQUIRE_ERROR((*pipe)->close(), Ec::Cancelled,
+                          "Pipeline request cancelled");
+
+            auto end = findEndPayload();
+            REQUIRE(end["result"].asString() == "cancelled");
+            REQUIRE_FALSE(end["error"].asString().empty());
+            REQUIRE(end["code"].asString() == "Cancelled");
+            REQUIRE_FALSE(end.isMember("documents"));
+        }
+
+        // Re-acquire clean pipe for non-cancelled failed object
+        REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
+        pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::FULL);
+        REQUIRE_NO_ERROR(pipe);
+        {
+            capture->lines.clear();
+            auto entry = test.getDummyEntry("failed-with-response.txt");
+            REQUIRE_NO_ERROR((*pipe)->open(entry));
+            json::Value resp;
+            resp["documents"] = json::Value(json::arrayValue);
+            resp["documents"].append("leaked-doc");
+            entry.response(resp);
+            entry.completionCode(APERR(Ec::Failed, "downstream boom"));
+            REQUIRE_NO_ERROR((*pipe)->close());
+
+            auto end = findEndPayload();
+            REQUIRE(end["result"].asString() == "error");
+            REQUIRE(end["error"].asString().find("downstream boom") !=
+                    std::string::npos);
+            REQUIRE(end["code"].asString() == "Failed");
+            REQUIRE_FALSE(end.isMember("documents"));
+        }
+
+        // Completed object still includes its response at FULL trace level
+        {
+            capture->lines.clear();
+            auto entry = test.getDummyEntry("completed-with-response.txt");
+            REQUIRE_NO_ERROR((*pipe)->open(entry));
+            json::Value resp;
+            resp["documents"] = json::Value(json::arrayValue);
+            resp["documents"].append("ok-doc");
+            entry.response(resp);
+            REQUIRE_NO_ERROR((*pipe)->close());
+
+            auto end = findEndPayload();
+            REQUIRE(end.isMember("documents"));
+            REQUIRE(end["documents"].size() == 1);
+            REQUIRE_FALSE(end.isMember("result"));
+        }
+
+        REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
+    }
+
     REQUIRE_NO_ERROR(test.disconnect());
 }
 
