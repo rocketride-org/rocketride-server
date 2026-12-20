@@ -482,6 +482,25 @@ def test_a_refused_pipe_keeps_its_code_in_the_http_envelope(code):
     assert results.objectsCompleted == 0
 
 
+@pytest.mark.parametrize(
+    ('sent', 'told'),
+    [({'mayHaveRun': True}, {'mayHaveRun': True}), ({}, {}), ({'mayHaveRun': False}, {}), ({'mayHaveRun': 'yes'}, {})],
+)
+def test_a_cut_request_says_at_the_http_door_that_it_may_have_run(sent, told):
+    """The field the WebSocket carries is in the envelope too, and only when the server said so (E8)."""
+    from rocketride.core.exceptions import PipeException
+
+    proc = RequestProcessing(_make_client(), 'acme.docBrain.parsePDF')
+    results = DataResult()
+    cut = PipeException({'success': False, 'message': 'The engine stopped', 'code': 'TASK_STOPPED', **sent})
+
+    proc._processSingleResult(cut, SimpleNamespace(objectId='oid'), results, 'body')
+
+    error = results.objects['body']['error']
+    assert error['code'] == 'TASK_STOPPED'
+    assert {name: value for name, value in error.items() if name == 'mayHaveRun'} == told
+
+
 def test_an_uncoded_failure_carries_no_code():
     """A failure without a code is reported as before."""
     proc = RequestProcessing(_make_client(), 'acme.docBrain.parsePDF')

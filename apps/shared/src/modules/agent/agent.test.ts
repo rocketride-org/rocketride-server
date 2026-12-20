@@ -586,6 +586,50 @@ test("a server refusal with a code, such as out of credit, is sent once, keeps n
 	assert.deepEqual({ shown: failed.message, requests: failed.turn.usage.modelRequests, uncounted: failed.turn.usage.uncounted }, { shown: refusal, requests: 0, uncounted: undefined });
 });
 
+test('a model call the engine cut while it ran is billed and asked once more; a refusal, or an answer of an older server without the field, is as before', async () => {
+	const question = { role: '', instructions: [], history: [], goals: [], context: [], question: 'Hi.', expectJson: false, cachePrefix: false };
+	const gone = 'TASK_ENGINE_UNAVAILABLE';
+	const cases: [Record<string, unknown>, { retryable: boolean; billed: boolean }][] = [
+		// step: the request may have run, so the provider may have charged for it
+		[
+			{ code: 'TASK_STOPPED', mayHaveRun: true },
+			{ retryable: true, billed: true },
+		],
+		[
+			{ code: gone, reason: 'unpublished', mayHaveRun: true },
+			{ retryable: true, billed: true },
+		],
+		// step: refused before the model was asked, so the reserved money goes back
+		[
+			{ code: gone, reason: 'stopping' },
+			{ retryable: true, billed: false },
+		],
+		[{ code: 'OUT_OF_CREDITS' }, { retryable: false, billed: false }],
+		// step: only the field's own true counts
+		[
+			{ code: 'TASK_STOPPED', mayHaveRun: false },
+			{ retryable: false, billed: false },
+		],
+		[
+			{ code: 'TASK_STOPPED', mayHaveRun: 'yes' },
+			{ retryable: false, billed: false },
+		],
+		// step: an older server sends no field and no code for a cut request
+		[{ code: 'TASK_STOPPED' }, { retryable: false, billed: false }],
+		[{}, { retryable: true, billed: true }],
+	];
+	const [{ id: provider, models }] = providersOf(summariesOf(SERVICES) as never, SERVICES as never);
+	const model = models.kind === 'listed' ? models.offers[0].model : 'my-llama';
+	for (const [sent, told] of cases) {
+		const client = { ...MODEL_READS, submit: async () => Promise.reject(new PipeException({ message: 'The engine stopped', ...sent })) };
+		const failure = await openChatModel({ provider, model }, () => client as never)
+			.send({ kind: 'text', spec: question })
+			.catch((error: unknown) => error);
+		assert.ok(failure instanceof ModelFailure);
+		assert.deepEqual({ retryable: failure.retryable, billed: failure.billed }, told, JSON.stringify(sent));
+	}
+});
+
 test('a refusal a new control repeats ends on the refused card, and after the fix Continue ends that control and starts another, which answers', async () => {
 	const key = { now: 'wrong' };
 	const engine = connectedEngine(key, [doneReply('Answered.')]);

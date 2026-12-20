@@ -1,0 +1,1029 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+"""
+An engine that ends under its callers: what a cut request is told, and where the next one goes.
+
+The server, its doors and the engine's own teardown are the real ones. Only the process is not: ``_Process`` stands for
+it behind the engine's data connection, and the test says when it loses the connection, when it is gone, and what it
+answers. ``world.ran`` lists every request a node ran, so a request that ran twice shows.
+"""
+
+import asyncio
+import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from ai.constants import CONST_STOP_WAIT_TIMEOUT
+from ai.modules.task import caller_stamp, task_control, task_engine, task_server
+from ai.modules.task.commands.cmd_data import DataCommands
+from ai.modules.task.task_engine import SHARED_EXIT_CRASHED, TaskEngine
+from ai.modules.task.types import EngineState, SessionChanged, TaskError
+from rocketride.types.task import TASK_STATE
+
+from . import test_resolve_target as by_name
+from . import test_task_engine_sharing as sharing
+from .test_resolve_target import ME, _call
+from .test_task_engine_sharing import ADDRESS, _pipeline
+
+catalog, engines, deployments, serving = sharing.catalog, sharing.engines, sharing.deployments, sharing.serving
+ticking, rungs = by_name.ticking, by_name.rungs
+
+pytestmark = pytest.mark.asyncio
+
+#: The engine's own methods, which the borrowed fixtures replace
+_SEND, _RUNNING, _ENDED = TaskEngine._send_data, TaskEngine.wait_for_running, TaskEngine.wait_terminated
+
+#: Every way a caller starts a request
+DOORS = ['submit', 'open', 'process', 'tool']
+
+#: How an engine ends by itself (``_World.exit``)
+ENDS = ['crash', 'unseen', 'idle']
+
+
+class _Clock(by_name._Ticking):
+    """The real clock, and no two reads of it at the same instant on any platform."""
+
+    def monotonic(self) -> float:
+        self._now += 0.0001
+        return time.monotonic() + self._now
+
+
+class _Process:
+    """An engine's process, seen from its data connection."""
+
+    def __init__(self, engine, world) -> None:
+        self.engine, self.world = engine, world
+        self.connected, self.channel_id = True, 'c1'
+        #: Set by a test: the process holds each request it runs until then
+        self.gate = None
+        #: The process was told to end: it takes no new request
+        self.ending = False
+        self.lost = asyncio.get_running_loop().create_future()
+        self.lost.add_done_callback(lambda f: f.exception())
+        self.cut = asyncio.Event()
+
+    def is_connected(self):
+        return self.connected
+
+    def cut_running(self):
+        """The process answers each request it runs as cut, as the data door does while the process ends."""
+        self.cut.set()
+
+    def did_fail(self, response):
+        return response.get('success') is False
+
+    def build_event(self, name, body=None):
+        return body
+
+    async def _send(self, body):
+        self.world.ran.append((self.engine, body['subcommand']))
+
+    def cancel_handlers(self):
+        pass
+
+    async def disconnect(self):
+        self.connected = False
+
+    async def dap_request(self, *, command, arguments, token):
+        """Run one request, unless the connection is lost first."""
+        subcommand = arguments['subcommand']
+        words = [] if subcommand == 'release' else self.world.told  # the server's own frame, no request
+        self.world.sent.extend([subcommand] * (subcommand != 'release'))
+        await self.world.wait_point(self.engine)
+        if not self.connected:
+            raise ConnectionError('Not connected')
+        if self.ending and arguments.get('pipeId') is None:
+            words.append('refused')
+            return {
+                'success': False,
+                'code': 'ENGINE_ENDING',
+                'message': 'The engine is ending and takes no new request',
+            }
+        self.world.ran.append((self.engine, subcommand))
+        answer = self.world.answers.get(subcommand) or {'body': {'answer': 'ok'}}
+        if subcommand == 'open' and answer.get('success') is not False:
+            answer = {'body': {'pipeId': len(self.world.ran), 'traceId': f'1.1.{len(self.world.ran)}'}}
+        if self.gate is not None:
+            held = asyncio.ensure_future(self.gate.wait())
+            await asyncio.wait({held, self.lost}, return_when=asyncio.FIRST_COMPLETED)
+            if not held.done():
+                held.cancel()
+                await self.lost
+        await self.world.wait_point(self.engine)
+        if not self.connected:
+            raise ConnectionError('Connection lost')
+        words.append('cut' if self.cut.is_set() else 'failed' if answer.get('success') is False else 'done')
+        if self.cut.is_set():
+            return {'success': False, 'code': 'ENGINE_CUT', 'message': 'The engine stopped'}
+        return {'success': True, **answer}
+
+
+class _World:
+    """One pipe, its publisher and its engines, whose processes the test ends."""
+
+    def __init__(self, rungs) -> None:
+        self.rungs, self.ts = rungs, rungs.ts
+        self.made, self.ran, self.answers = [], [], {}
+        #: Each request that went out, and each that came back, with the process's word for how it went
+        self.sent, self.told = [], []
+        self.process = {}
+        self.ends = []
+
+    async def wait_point(self, engine):
+        """A wait of a request; the replay test acts here."""
+
+    def up(self, engine):
+        """The engine's process is up and connected."""
+        process = self.process[engine] = _Process(engine, self)
+        engine._data_client = process
+        engine._data_token = 'token'
+        engine._launch = SimpleNamespace(
+            returncode=None, lost='', cleanup=AsyncMock(), oom_killed=AsyncMock(return_value=False), address='-'
+        )
+        engine._data_connected.set()
+        return process
+
+    def lose(self, engine):
+        """The data connection breaks."""
+        process = self.process[engine]
+        process.connected = False
+        engine._on_data_client_gone(process)
+        if not process.lost.done():
+            process.lost.set_exception(ConnectionError('Connection lost'))
+
+    def exit(self, engine, code=-9, *, until=None, how='crash'):
+        """The engine's real teardown runs, and ends once ``until`` is set.
+
+        ``how``: 'crash' is a process that is gone with ``code``; 'unseen' one whose exit the server learns only at the
+        end; 'idle' a stop for inactivity, whose process leaves at the end.
+        """
+        if how == 'idle':
+            engine._stop_reason = engine.dormant_reason = 'ttl'
+        self.lose(engine)
+        engine._launch.returncode = code if how == 'crash' else None
+
+        async def exit_code():
+            if until is not None:
+                await until.wait()
+            engine._launch.returncode = code
+            return code
+
+        engine._process_exit_code = exit_code
+        ending = asyncio.ensure_future(engine._terminated())
+        self.ends.append(ending)
+        return ending
+
+    @property
+    def engine(self):
+        return self.made[-1]
+
+    def called_by(self, control, how):
+        """What a call names: the pipe, its place, its version, or the run by id."""
+        return {'name': ADDRESS, 'place': f'@me/{ADDRESS}', 'version': f'{ADDRESS}:1'}.get(how, control.key)
+
+
+def _pipe(opened):
+    """What the later frames of a pipe name it by: its slot, and the request its open began."""
+    return {'pipeId': opened['pipeId'], 'traceId': opened['traceId']}
+
+
+async def _until(condition, what, seconds=5.0):
+    """Wait for ``condition``, never for ever."""
+    end = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < end, f'never happened: {what}'
+        await asyncio.sleep(0.005)
+
+
+@pytest.fixture
+def world(rungs, monkeypatch):
+    """The world, with one published pipe whose engine runs."""
+    for module in (task_control, task_engine, task_server):
+        monkeypatch.setattr(module, 'time', _Clock())
+    made = _World(rungs)
+
+    async def start(self):
+        made.made.append(self)
+        self.state = EngineState.STARTING
+        self._ran, self._stop_reason, self._ended_stop, self.dormant_reason = False, None, None, None
+        await made.wait_point(self)
+        if self._stop_reason is not None:
+            self._status.state = TASK_STATE.CANCELLED.value
+            raise RuntimeError('the task was stopped before it started')
+        made.up(self)
+        self._confirm_running()
+
+    async def stop(self, reason='user', **_):
+        """A stop somebody asked for: the process goes at once."""
+        if self._stop_reason is None:
+            self._stop_reason = reason
+        if reason == 'ttl':
+            self.dormant_reason = 'ttl'
+        if self.state in (EngineState.STARTING, EngineState.RUNNING) and self in made.process:
+            await made.exit(self, 0)
+        elif self.state is EngineState.STOPPING:
+            # The real one gives up after so long, and the engine stays stopping
+            for _ in range(int(CONST_STOP_WAIT_TIMEOUT / 0.1)):
+                if self.is_task_complete():
+                    break
+                await asyncio.sleep(0.1)
+        elif not self.is_task_complete():
+            self.state = EngineState.STOPPED
+
+    async def dial(self):
+        raise ConnectionError('Connection refused')
+
+    monkeypatch.setattr(TaskEngine, 'start_task', start)
+    monkeypatch.setattr(TaskEngine, 'stop_task', stop)
+    monkeypatch.setattr(TaskEngine, '_dial', dial)
+    monkeypatch.setattr(TaskEngine, '_send_data', _SEND)
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', _RUNNING)
+    monkeypatch.setattr(TaskEngine, 'wait_terminated', _ENDED)
+    monkeypatch.setattr(TaskEngine, '_send_status_update', AsyncMock())
+    monkeypatch.setattr(TaskEngine, '_forward_task_event', AsyncMock())
+    rungs.publish(ME)
+    return made
+
+
+def _cut(error, sentence=None):
+    """``error`` is what a request an engine may have had is told."""
+    assert isinstance(error, TaskError), repr(error)
+    assert (error.code, error.wire_fields()) == (TaskError.STOPPED, {'mayHaveRun': True}), repr(error)
+    assert sentence is None or str(error) == sentence
+    return True
+
+
+async def _started(world, how='name'):
+    """The caller's run, its engine up, and the name a call uses for it."""
+    await _call(world.rungs)
+    control = world.rungs.control('me')
+    world.ran.clear()
+    return control, world.called_by(control, how)
+
+
+# =============================================================================
+# A REQUEST THE ENGINE MAY HAVE HAD
+# =============================================================================
+
+
+@pytest.mark.parametrize('how', ['name', 'place', 'version', 'run id'])
+@pytest.mark.parametrize('door', DOORS)
+async def test_a_request_an_engines_end_cuts_is_told_so_and_never_runs_twice(world, door, how):
+    """E1, E3. Before: an error without a code; a second send would have run the nodes twice."""
+    control, name = await _started(world, how)
+    old = world.engine
+    world.process[old].gate = asyncio.Event()
+    call = asyncio.ensure_future(_call(world.rungs, door, name))
+    await _until(lambda: world.ran, 'the request runs')
+    world.exit(old)
+    with pytest.raises(TaskError) as cut:
+        await asyncio.wait_for(call, 5)
+    assert _cut(cut.value, SHARED_EXIT_CRASHED)
+    assert len(world.ran) == 1 and world.made == [old]
+
+    # The next call works, on the same run and one fresh engine
+    await _call(world.rungs, door, name)
+    assert [engine for engine, _ in world.ran] == world.made and len(world.made) == 2
+    assert world.rungs.control('me') is control
+
+
+async def test_a_cut_request_waits_to_learn_how_the_engine_ended(world):
+    """E2. The connection breaks first; a crash is known only once the process is gone."""
+    await _started(world)
+    old, gone = world.engine, asyncio.Event()
+    world.process[old].gate = asyncio.Event()
+    call = asyncio.ensure_future(_call(world.rungs))
+    await _until(lambda: world.ran, 'the request runs')
+    world.lose(old)
+    await asyncio.sleep(0.15)
+    assert not call.done()
+    old._crash = 'SIGSEGV (code 11)'
+    world.exit(old, -11, until=gone)
+    await asyncio.sleep(0.1)
+    assert not call.done()
+    gone.set()
+    with pytest.raises(TaskError) as cut:
+        await asyncio.wait_for(call, 5)
+    assert _cut(cut.value, SHARED_EXIT_CRASHED)
+
+
+@pytest.mark.parametrize(
+    ('said', 'told'),
+    [
+        ('', 'The engine stopped'),
+        ('Out of disk at (/srv/rocketride/nodes/x.py:12)', 'Out of disk'),
+        ('The model is missing', 'The model is missing'),
+    ],
+)
+async def test_the_owner_of_a_private_run_reads_its_own_exit_text_without_a_path(world, said, told):
+    """E1, E2. A private run is its owner's: its last words are told, the server's file paths are not."""
+    control = await sharing._start(world.ts, _pipeline())
+    old = world.engine
+    old.shared = False
+    world.process[old].gate = asyncio.Event()
+    call = asyncio.ensure_future(_call(world.rungs, 'process', control.key))
+    await _until(lambda: world.ran, 'the request runs')
+    old._status.exitMessage = said
+    old._exit_event_seen, old._status.exitCode = True, 1
+    world.exit(old, 1)
+    with pytest.raises(TaskError) as cut:
+        await asyncio.wait_for(call, 5)
+    assert _cut(cut.value, told)
+
+
+@pytest.mark.parametrize('frame', ['write', 'close', 'tool'])
+@pytest.mark.parametrize('when', ['ending', 'ended', 'restarted'])
+async def test_the_next_frame_of_a_pipe_whose_engine_ended_is_told_so(world, frame, when):
+    """E1, A3. Before: "Task is not running", or a text of the engine's own. The pipe is never moved to another engine."""
+    control, _ = await _started(world)
+    old, gone = world.engine, asyncio.Event()
+    pipe = _pipe(await _call(world.rungs, 'open'))
+    ending = world.exit(old, until=gone)
+    if when != 'ending':
+        gone.set()
+        await ending
+    if when == 'restarted':
+        await _call(world.rungs)
+    ran = len(world.ran)
+    call = asyncio.ensure_future(_call(world.rungs, frame, control.key, **pipe, data=b'x'))
+    await asyncio.sleep(0.05)
+    gone.set()
+    with pytest.raises(TaskError) as cut:
+        await asyncio.wait_for(call, 5)
+    assert _cut(cut.value) and len(world.ran) == ran
+
+
+async def test_an_answer_that_names_the_end_in_words_alone_is_passed_on_as_it_is(world):
+    """E3. Whether a request may go to another engine is read from a field, never from a text."""
+    await _started(world)
+    world.answers['process'] = {'success': False, 'message': 'Task is terminating: ENGINE_ENDING'}
+    with pytest.raises(RuntimeError, match='ENGINE_ENDING') as failed:
+        await _call(world.rungs)
+    assert not isinstance(failed.value, TaskError)
+    assert len(world.ran) == 1 and len(world.made) == 1
+
+
+# =============================================================================
+# A REQUEST NO ENGINE HAD
+# =============================================================================
+
+
+@pytest.mark.parametrize('how', ['name', 'place', 'version', 'run id'])
+@pytest.mark.parametrize('door', DOORS)
+async def test_a_call_that_meets_an_ending_engine_is_answered_by_a_fresh_one(world, door, how):
+    """E4. Before: "Task is terminating", "Pipeline is already running", or a wait for a connection that never came."""
+    control, name = await _started(world, how)
+    old, gone = world.engine, asyncio.Event()
+    world.exit(old, until=gone)
+    calls = [asyncio.ensure_future(_call(world.rungs, door, name)) for _ in range(3)]
+    await asyncio.sleep(0.1)
+    assert not any(call.done() for call in calls) and world.made == [old]
+    gone.set()
+    await asyncio.wait_for(asyncio.gather(*calls), 5)
+    assert len(world.made) == 2 and [engine for engine, _ in world.ran] == [world.engine] * 3
+    assert world.rungs.control('me') is control and control.task is world.engine
+
+
+@pytest.mark.parametrize('how', ['name', 'place', 'run id'])
+@pytest.mark.parametrize('door', ['open', 'process', 'tool'])
+async def test_an_end_that_begins_during_a_calls_checks_is_waited_for_once(world, monkeypatch, door, how):
+    """E4. The engine ran when the call looked and is ending after its credit check: that is one end, not two."""
+    control, name = await _started(world, how)
+    old, gone = world.engine, asyncio.Event()
+
+    async def checked(self, control):
+        if world.engine is old and not world.ends:
+            world.exit(old, until=gone)
+            await asyncio.sleep(0)
+
+    monkeypatch.setattr(DataCommands, '_require_credit', checked)
+    call = asyncio.ensure_future(_call(world.rungs, door, name))
+    await asyncio.sleep(0.2)
+    assert world.ends and not call.done() and world.made == [old]
+    gone.set()
+    await asyncio.wait_for(call, 5)
+    assert len(world.made) == 2 and [engine for engine, _ in world.ran] == [world.engine]
+    assert world.rungs.control('me') is control
+
+
+@pytest.mark.parametrize('door', DOORS)
+async def test_the_second_look_is_the_whole_request_again(world, monkeypatch, door):
+    """E4, S1. Its parameters are checked again on the run that answers, not lost with the first look."""
+    _, name = await _started(world)
+    checked = []
+    monkeypatch.setattr(caller_stamp, 'admit_params', lambda control, params: checked.append(params) or {})
+    world.process[world.engine].ending = True
+    call = asyncio.ensure_future(_call(world.rungs, door, name, params={'tone': 'dry'}))
+    await asyncio.sleep(0.05)
+    world.exit(world.engine)
+    await asyncio.wait_for(call, 5)
+    assert checked == [{'tone': 'dry'}] * 2
+
+
+@pytest.mark.parametrize('door', DOORS)
+async def test_a_connection_that_signs_in_as_another_during_the_wait_gets_no_second_look(world, monkeypatch, door):
+    """S1. The call is of the session it began in."""
+    from .commands import test_cmd_submit
+
+    _, name = await _started(world)
+    conns, real = [], test_cmd_submit._conn
+    monkeypatch.setattr(test_cmd_submit, '_conn', lambda *args: conns.append(real(*args)) or conns[-1])
+    old, gone = world.engine, asyncio.Event()
+    world.exit(old, until=gone)
+    call = asyncio.ensure_future(_call(world.rungs, door, name))
+    await asyncio.sleep(0.1)
+    conns[0]._session_epoch += 1
+    gone.set()
+    with pytest.raises(SessionChanged):
+        await asyncio.wait_for(call, 5)
+    assert world.made == [old] and not world.ran
+
+
+@pytest.mark.parametrize('looks', [1, 2])
+@pytest.mark.parametrize('door', DOORS)
+async def test_a_connection_that_signs_in_as_another_is_never_told_how_the_wait_ended(world, monkeypatch, door, looks):
+    """S1. The first wait runs out, or the second engine ends too, for a caller who is gone."""
+    from .commands import test_cmd_submit
+
+    _, name = await _started(world)
+    conns, real = [], test_cmd_submit._conn
+    monkeypatch.setattr(test_cmd_submit, '_conn', lambda *args: conns.append(real(*args)) or conns[-1])
+    gone, up = asyncio.Event(), world.up
+
+    def refusing(engine):
+        up(engine).ending = True
+
+    monkeypatch.setattr(world, 'up', refusing)
+    if looks == 1:
+        monkeypatch.setattr(task_engine, 'CONST_ENGINE_END_WAIT', 0.3)
+        world.exit(world.engine, until=gone)
+        call = asyncio.ensure_future(_call(world.rungs, door, name))
+        await asyncio.sleep(0.1)
+    else:
+        await world.exit(world.engine)
+        call = asyncio.ensure_future(_call(world.rungs, door, name))
+        await asyncio.sleep(0.1)
+        await world.exit(world.engine)
+        await _until(lambda: len(world.made) == 3, 'the second look')
+        await asyncio.sleep(0.1)
+        world.exit(world.engine, until=gone)
+    assert not call.done()
+    conns[0]._session_epoch += 1
+    if looks == 2:
+        gone.set()
+    with pytest.raises(SessionChanged):
+        await asyncio.wait_for(call, 5)
+    assert not world.ran
+
+
+@pytest.mark.parametrize('door', DOORS)
+async def test_a_request_the_engines_door_refused_goes_to_a_fresh_engine_and_counts_once(world, door):
+    """E3, E4. The process was told to end and the server has not seen it yet: the door says so, in a code."""
+    control, name = await _started(world, 'run id')
+    old, gone = world.engine, asyncio.Event()
+    world.process[old].ending = True
+    total = control.stats.totalCount
+    call = asyncio.ensure_future(_call(world.rungs, door, name))
+    await asyncio.sleep(0.05)
+    world.exit(old, until=gone)
+    gone.set()
+    await asyncio.wait_for(call, 5)
+    assert [engine for engine, _ in world.ran] == [world.engine] and len(world.made) == 2
+    assert control.stats.totalCount - total == (0 if door == 'tool' else 1)
+    assert control.stats.failedCount == 0
+
+
+async def test_a_call_that_waits_for_a_connection_does_not_wait_past_the_end(world, monkeypatch):
+    """E4. The end wakes it: it does not sit out the wait for a connection that will not come."""
+    monkeypatch.setattr(task_engine, 'CONST_CHANNEL_DATA_WAIT', 30.0)
+    await _started(world)
+    old = world.engine
+    old._channel_signalled = True
+    world.lose(old)
+    call = asyncio.ensure_future(_call(world.rungs))
+    await asyncio.sleep(0.05)
+    world.exit(old)
+    await asyncio.wait_for(call, 5)
+    assert [engine for engine, _ in world.ran] == [world.engine] and len(world.made) == 2
+
+
+async def test_use_of_a_pipeline_whose_engine_is_ending_waits_and_keeps_the_run_id(world):
+    """E4. Play on a run whose engine crashed a moment ago: the same run, one fresh engine."""
+    control = await sharing._start(world.ts, _pipeline())
+    old, gone = world.engine, asyncio.Event()
+    world.exit(old, until=gone)
+    again = asyncio.ensure_future(sharing._start(world.ts, _pipeline(), useExisting=True))
+    await asyncio.sleep(0.1)
+    assert not again.done() and world.made == [old]
+    gone.set()
+    assert await asyncio.wait_for(again, 5) is control
+    assert len(world.made) == 2 and control.task is world.engine
+
+
+# =============================================================================
+# THE WAIT IS BOUNDED, AND NOTHING LOOPS
+# =============================================================================
+
+
+@pytest.mark.parametrize('held', ['a new call', 'a running request'])
+async def test_an_engine_that_does_not_finish_ending_is_waited_for_so_long_and_no_longer(world, monkeypatch, held):
+    """E5. A call that has not started may be sent again; one that was running may have run."""
+    monkeypatch.setattr(task_engine, 'CONST_ENGINE_END_WAIT', 0.3)
+    await _started(world)
+    old, gone = world.engine, asyncio.Event()
+    if held == 'a running request':
+        world.process[old].gate = asyncio.Event()
+        call = asyncio.ensure_future(_call(world.rungs))
+        await _until(lambda: world.ran, 'the request runs')
+        began = time.monotonic()
+        world.exit(old, until=gone)
+    else:
+        world.exit(old, until=gone)
+        began = time.monotonic()
+        call = asyncio.ensure_future(_call(world.rungs))
+    with pytest.raises(TaskError) as told:
+        await asyncio.wait_for(call, 5)
+    assert 0.25 < time.monotonic() - began < 2
+    if held == 'a running request':
+        assert _cut(told.value, 'The shared engine stopped')
+    else:
+        assert (told.value.code, told.value.reason) == (TaskError.ENGINE_UNAVAILABLE, 'stopping')
+        assert not told.value.wire_fields()
+    assert world.made == [old]
+    gone.set()
+
+
+async def test_the_wait_is_for_the_whole_call_however_often_it_looks(world, monkeypatch):
+    """E5. The first engine took most of the time to end; the fresh one is lost with the request, and does not end."""
+    monkeypatch.setattr(task_engine, 'CONST_ENGINE_END_WAIT', 0.6)
+    _, name = await _started(world, 'run id')
+    gone, real = asyncio.Event(), world.up
+
+    def up(engine):
+        real(engine).gate = asyncio.Event()
+
+    monkeypatch.setattr(world, 'up', up)
+    world.exit(world.engine, until=gone)
+    began = time.monotonic()
+    call = asyncio.ensure_future(_call(world.rungs, 'process', name))
+    await asyncio.sleep(0.4)
+    gone.set()
+    await _until(lambda: world.ran, 'the fresh engine runs it')
+    world.exit(world.engine, until=asyncio.Event())
+    with pytest.raises(TaskError) as told:
+        await asyncio.wait_for(call, 5)
+    assert _cut(told.value)
+    assert time.monotonic() - began < 0.85 and len(world.made) == 2
+
+
+@pytest.mark.parametrize('how', ['name', 'run id'])
+@pytest.mark.parametrize('door', DOORS)
+async def test_a_pipe_that_ends_every_engine_it_gets_is_not_started_in_a_loop(world, monkeypatch, door, how):
+    """E5. One call starts one fresh engine, then says what happened."""
+    _, name = await _started(world, how)
+    real = TaskEngine._confirm_running
+
+    def ends_too(self):
+        real(self)
+        world.exit(self)
+
+    monkeypatch.setattr(TaskEngine, '_confirm_running', ends_too)
+    world.exit(world.engine)
+    with pytest.raises(TaskError) as told:
+        await asyncio.wait_for(_call(world.rungs, door, name), 5)
+    assert told.value.code == TaskError.ENGINE_UNAVAILABLE and not told.value.wire_fields()
+    assert len(world.made) <= 3 and not world.ran
+
+
+async def test_a_connection_that_breaks_while_its_engine_lives_keeps_todays_error_and_does_not_wait(world, monkeypatch):
+    """E5. The engine takes a new connection at once, so the caller is not kept for an end that does not come."""
+    await _started(world)
+    engine = world.engine
+    world.process[engine].gate = asyncio.Event()
+    call = asyncio.ensure_future(_call(world.rungs))
+    await _until(lambda: world.ran, 'the request runs')
+
+    async def dial(self):
+        return _Process(self, world)
+
+    monkeypatch.setattr(TaskEngine, '_dial', dial)
+    began = time.monotonic()
+    world.lose(engine)
+    with pytest.raises(ConnectionError, match='Connection lost'):
+        await asyncio.wait_for(call, 5)
+    assert time.monotonic() - began < 1 and len(world.ran) == 1
+    await _call(world.rungs)
+    assert world.made == [engine]
+
+
+@pytest.mark.parametrize('door', DOORS)
+async def test_an_engine_that_lives_without_a_connection_is_not_called_stopping(world, monkeypatch, door):
+    """E5. Its process is there, so the caller gets today's error, and the next call the same engine."""
+    _, name = await _started(world)
+    engine = world.engine
+    monkeypatch.setattr(task_engine, 'CONST_ENGINE_END_WAIT', 0.2)
+    world.lose(engine)
+    with pytest.raises(Exception) as told:
+        await asyncio.wait_for(_call(world.rungs, door, name), 5)
+    assert not isinstance(told.value, TaskError) and 'stopping' not in str(told.value), repr(told.value)
+    assert engine.is_live and not world.ran
+    world.up(engine)
+    await _call(world.rungs, door, name)
+    assert world.made == [engine]
+
+
+@pytest.mark.parametrize('door', DOORS)
+async def test_an_engine_whose_process_is_gone_is_waited_for_before_its_teardown_starts(world, monkeypatch, door):
+    """E5. The connection breaks first and the process is seen to be gone later: the request was not taken."""
+    _, name = await _started(world)
+    engine = world.engine
+    monkeypatch.setattr(task_engine, 'CONST_ENGINE_END_WAIT', 0.2)
+    world.lose(engine)
+    engine._launch.returncode = -9
+    with pytest.raises(TaskError, match='still stopping') as told:
+        await asyncio.wait_for(_call(world.rungs, door, name), 5)
+    assert told.value.code == TaskError.ENGINE_UNAVAILABLE and not told.value.wire_fields()
+    assert world.made == [engine] and not world.ran
+
+
+@pytest.mark.parametrize('code', ['TASK_STOPPED', 'TASK_CANCELLED', None])
+@pytest.mark.parametrize('door', DOORS)
+async def test_an_error_of_the_pipeline_is_never_taken_for_the_engines_end(world, door, code):
+    """E1, E5. A node may call another pipeline and pass its error on, code and all: this engine lives."""
+    _, name = await _started(world)
+    subcommand = 'process' if door == 'submit' else door
+    world.answers[subcommand] = {'success': False, 'message': 'the pipeline the node calls stopped'}
+    if code:
+        world.answers[subcommand]['code'] = code
+    began = time.monotonic()
+    with pytest.raises(Exception, match='the pipeline the node calls stopped') as told:
+        await asyncio.wait_for(_call(world.rungs, door, name), 5)
+    assert getattr(told.value, 'code', None) == code and not getattr(told.value, 'wire_fields', dict)()
+    assert time.monotonic() - began < 1 and len(world.made) == 1 and world.engine.is_live
+
+
+async def test_a_send_that_fails_on_a_standing_connection_is_told_at_once(world, monkeypatch):
+    """E5. A request that cannot be written says nothing of the engine."""
+    await _started(world)
+    process = world.process[world.engine]
+    process.dap_request = AsyncMock(side_effect=ValueError('the message is too large'))
+    began = time.monotonic()
+    with pytest.raises(ValueError, match='too large'):
+        await asyncio.wait_for(_call(world.rungs), 5)
+    assert time.monotonic() - began < 1 and len(world.made) == 1
+
+
+@pytest.mark.parametrize('dies', [True, False])
+async def test_a_send_into_a_connection_that_just_broke_waits_to_learn_why(world, dies):
+    """E1, E5. The client says it is connected until it reads the end: the failed send is the first to know."""
+    await _started(world)
+    engine = world.engine
+    process = world.process[engine]
+    process.dap_request = AsyncMock(side_effect=ConnectionError('Could not send request'))
+    call = asyncio.ensure_future(_call(world.rungs))
+    await _until(lambda: process.dap_request.await_count, 'the send fails')
+    await asyncio.sleep(0.06)
+    assert not call.done() and process.is_connected()
+    if dies:
+        world.exit(engine)
+        with pytest.raises(TaskError) as told:
+            await asyncio.wait_for(call, 5)
+        assert _cut(told.value)
+    else:
+        world.lose(engine)
+        world.up(engine)
+        with pytest.raises(ConnectionError, match='Could not send'):
+            await asyncio.wait_for(call, 5)
+    assert world.made == [engine]
+
+
+# =============================================================================
+# STOPS SOMEBODY ASKED FOR
+# =============================================================================
+
+
+@pytest.mark.parametrize('end', ENDS)
+@pytest.mark.parametrize('how', ['name', 'run id'])
+@pytest.mark.parametrize('door', DOORS)
+async def test_a_run_stopped_while_a_call_waits_gets_no_new_engine(world, door, how, end):
+    """E6, S1. The call waits for the engine's end; somebody terminates the run meanwhile."""
+    control, name = await _started(world, how)
+    old, gone = world.engine, asyncio.Event()
+    world.exit(old, until=gone, how=end)
+    call = asyncio.ensure_future(_call(world.rungs, door, name))
+    await asyncio.sleep(0.1)
+    stopping = asyncio.ensure_future(world.ts.stop_task(control.key))
+    await asyncio.sleep(0.1)
+    # A stop that came before the server knew how the engine ended is the reason of that end: told at once
+    if end != 'crash':
+        await _until(call.done, 'the call is told')
+    assert call.done() is (end != 'crash')
+    gone.set()
+    with pytest.raises(TaskError, match='was stopped while this request waited; nothing of it ran') as told:
+        await asyncio.wait_for(call, 5)
+    assert told.value.code == TaskError.STOPPED and not told.value.wire_fields()
+    await asyncio.wait_for(stopping, 5)
+
+    # The end the stop met left nothing behind that a later call could start again
+    with pytest.raises((TaskError, PermissionError)):
+        await _call(world.rungs, door, control.key)
+    assert world.made == [old] and not world.ran
+
+
+def _hold_start(world):
+    """The next engine stays starting until the returned event is set."""
+    go = asyncio.Event()
+
+    async def wait_point(engine):
+        if engine not in world.process:
+            await go.wait()
+
+    world.wait_point = wait_point
+    return go
+
+
+@pytest.mark.parametrize('door', DOORS)
+async def test_a_run_stopped_while_a_call_starts_its_engine_is_not_started_again(world, door):
+    """E6, S1. The run is terminated during the start: that engine goes, and no later call by its id gets another."""
+    control, name = await _started(world, 'run id')
+    await world.exit(world.engine)
+    go = _hold_start(world)
+    call = asyncio.ensure_future(_call(world.rungs, door, name))
+    await _until(lambda: len(world.made) == 2, 'its engine starts')
+    stopping = asyncio.ensure_future(world.ts.stop_task(control.key))
+    await asyncio.sleep(0)
+    go.set()
+    with pytest.raises(RuntimeError, match='the task was stopped before it started'):
+        await asyncio.wait_for(call, 5)
+    assert await asyncio.wait_for(stopping, 5) is True
+    with pytest.raises(PermissionError):
+        await _call(world.rungs, door, name)
+    assert len(world.made) == 2 and not world.ran
+
+
+@pytest.mark.parametrize('door', DOORS)
+async def test_a_run_whose_stop_gave_up_on_a_stuck_crash_is_not_started_again(world, monkeypatch, door):
+    """E6, S1. The stop did not see the end; when it comes, the run is over, also for the cleanup pass."""
+    control, name = await _started(world, 'run id')
+    old, gone = world.engine, asyncio.Event()
+    world.exit(old, until=gone)
+    monkeypatch.setattr(task_server, 'CONST_TEARDOWN_WAIT_TIMEOUT', 0.05)
+    old.stop_task = AsyncMock()
+    assert await asyncio.wait_for(world.ts.stop_task(control.key), 5) is False
+    gone.set()
+    await asyncio.gather(*world.ends)
+    with pytest.raises(TaskError, match='was stopped') as told:
+        await asyncio.wait_for(_call(world.rungs, door, name), 5)
+    assert told.value.code == TaskError.STOPPED and not told.value.wire_fields()
+    assert old.dormant_reason == 'crash' and not control.dormant
+    assert world.made == [old] and not world.ran
+
+
+@pytest.mark.parametrize('door', DOORS)
+async def test_a_request_a_terminate_cuts_starts_nothing(world, door):
+    """E6. As today: the request ends with its run, and no engine is started for it."""
+    control, name = await _started(world, 'run id')
+    old = world.engine
+    world.process[old].gate = asyncio.Event()
+    call = asyncio.ensure_future(_call(world.rungs, door, name))
+    await _until(lambda: world.ran, 'the request runs')
+    await world.ts.stop_task(control.key)
+    with pytest.raises(ConnectionError, match='^Connection lost$'):
+        await asyncio.wait_for(call, 5)
+    assert world.made == [old] and len(world.ran) == 1
+
+
+@pytest.mark.parametrize('how', ['name', 'run id'])
+@pytest.mark.parametrize('door', DOORS)
+async def test_a_call_that_needs_an_engine_while_the_server_stops_gets_none(world, door, how):
+    """E6. Before: an engine started that the stop then had to end."""
+    _, name = await _started(world, how)
+    await world.exit(world.engine)
+    world.ts._restarts_stopped = True
+    with pytest.raises(TaskError, match='The server is stopping') as told:
+        await asyncio.wait_for(_call(world.rungs, door, name), 5)
+    assert told.value.code == TaskError.ENGINE_UNAVAILABLE and len(world.made) == 1
+
+
+async def test_a_call_waiting_when_the_server_stops_is_let_go(world):
+    """E5, E6. The stop does not wait for a call that waits for an engine's end."""
+    await _started(world)
+    world.exit(world.engine, until=asyncio.Event())
+    call = asyncio.ensure_future(_call(world.rungs))
+    await asyncio.sleep(0.1)
+    world.ts._restarts_stopped = True
+    with pytest.raises(TaskError) as told:
+        await asyncio.wait_for(call, 2)
+    assert told.value.code == TaskError.ENGINE_UNAVAILABLE and len(world.made) == 1
+
+
+async def test_a_call_that_meets_an_inactivity_stop_under_way_waits_and_is_answered(world):
+    """E4, E6. The timer's stop is treated as an end by itself."""
+    control, _ = await _started(world)
+    old, gone = world.engine, asyncio.Event()
+    old._stop_reason, old.dormant_reason = 'ttl', 'ttl'
+    world.exit(old, 0, until=gone)
+    call = asyncio.ensure_future(_call(world.rungs))
+    await asyncio.sleep(0.1)
+    assert not call.done()
+    gone.set()
+    await asyncio.wait_for(call, 5)
+    assert len(world.made) == 2 and world.rungs.control('me') is control
+
+
+async def test_a_new_start_of_a_deployment_run_does_not_wait_for_an_engine_that_ends(world):
+    """E6. As before: only a person's own pipeline, played again, waits; a scheduled run gets an engine of its own."""
+    first = await sharing._start(world.ts, _pipeline(), run_kind='deploy')
+    world.exit(world.engine, until=asyncio.Event())
+    began = time.monotonic()
+    second = await asyncio.wait_for(sharing._start(world.ts, _pipeline(), run_kind='deploy'), 5)
+    assert time.monotonic() - began < 1 and second is not first and len(world.made) == 2
+
+
+@pytest.mark.parametrize('end', ENDS)
+async def test_use_that_waits_for_a_run_somebody_stops_begins_a_new_one(world, end):
+    """E4. Play waits for its old engine; the old run is stopped meanwhile: as before, it is passed over."""
+    first = await sharing._start(world.ts, _pipeline())
+    old, gone = world.engine, asyncio.Event()
+    world.exit(old, until=gone, how=end)
+    again = asyncio.ensure_future(sharing._start(world.ts, _pipeline()))
+    await asyncio.sleep(0.1)
+    assert not again.done()
+    stopping = asyncio.ensure_future(world.ts.stop_task(first.key))
+    await asyncio.sleep(0.1)
+    gone.set()
+    second = await asyncio.wait_for(again, 5)
+    await asyncio.wait_for(stopping, 5)
+    assert second is not first and len(world.made) == 2 and second.task is world.engine
+
+
+@pytest.mark.parametrize('end', ENDS)
+@pytest.mark.parametrize('how', ['name', 'run id', 'use'])
+async def test_an_operators_stop_of_the_engine_is_never_told_as_still_stopping(world, how, end):
+    """E4. It goes on, on a new engine, or gets the operator's reason, which a run that could start again tells first."""
+    if how == 'use':
+        await sharing._start(world.ts, _pipeline())
+        again = lambda: sharing._start(world.ts, _pipeline())  # noqa: E731
+    else:
+        _, name = await _started(world, how)
+        again = lambda: _call(world.rungs, 'submit', name)  # noqa: E731
+    old, gone = world.engine, asyncio.Event()
+    world.exit(old, until=gone, how=end)
+    call = asyncio.ensure_future(again())
+    await asyncio.sleep(0.1)
+    stopping = asyncio.ensure_future(world.ts.stop_engine(old.engine_key))
+    await asyncio.sleep(0.1)
+    gone.set()
+    if how == 'run id' or (how == 'name' and end != 'unseen'):
+        with pytest.raises(TaskError) as told:
+            await asyncio.wait_for(call, 5)
+        assert told.value.reason == 'ops' and len(world.made) == 1
+    else:
+        await asyncio.wait_for(call, 5)
+        assert len(world.made) == 2
+    await asyncio.wait_for(asyncio.gather(stopping, return_exceptions=True), 5)
+
+
+async def test_use_whose_old_run_is_gone_after_the_wait_begins_a_new_one(world):
+    """E4. The stop has removed the old run by the time Play looks again: never a start of a run that is gone."""
+    first = await sharing._start(world.ts, _pipeline())
+    old, gone = world.engine, asyncio.Event()
+    world.exit(old, until=gone)
+    settled = old.settled
+
+    async def settled_late(*args, **kwargs):
+        gone.set()
+        await settled(*args, **kwargs)
+        await world.ts.remove_task(first.key)
+        return True
+
+    old.settled = settled_late
+    second = await asyncio.wait_for(sharing._start(world.ts, _pipeline()), 5)
+    assert second is not first and len(world.made) == 2 and second.task is world.engine
+
+
+@pytest.mark.parametrize('dies_too', [False, True])
+async def test_use_that_wakes_after_another_call_started_the_engine_again_keeps_the_run(world, dies_too):
+    """E4, E6. Two callers wait for one engine; the later one finds the run on its new engine, and leaves it there."""
+    first = await sharing._start(world.ts, _pipeline())
+    old, gone = world.engine, asyncio.Event()
+    world.exit(old, until=gone)
+    settled = old.settled
+
+    async def settled_late(*args, **kwargs):
+        gone.set()
+        await settled(*args, **kwargs)
+        assert await world.ts.ensure_engine(first) is world.engine is not old
+        if dies_too:
+            leaves = asyncio.Event()
+            world.exit(world.engine, until=leaves)
+            asyncio.get_running_loop().call_later(0.1, leaves.set)
+            await asyncio.sleep(0.01)
+            assert first.ending
+        return True
+
+    old.settled = settled_late
+    again = await asyncio.wait_for(sharing._start(world.ts, _pipeline()), 5)
+    assert again is first and first.task is world.engine and world.ts._task_control.get(first.key) is first
+    assert len(world.made) == 2 + dies_too and first.task.is_live
+
+
+async def test_use_beside_a_live_run_returns_it_and_never_stops_an_ending_one(world):
+    """E6. Play of the same pipeline again: today's answer; and an engine on its way out is left to finish."""
+    control = await sharing._start(world.ts, _pipeline())
+    assert await sharing._start(world.ts, _pipeline(), useExisting=True) is control
+    old, gone = world.engine, asyncio.Event()
+    old.stop_task = AsyncMock()
+    world.exit(old, until=gone)
+    again = asyncio.ensure_future(sharing._start(world.ts, _pipeline()))
+    await asyncio.sleep(0.1)
+    gone.set()
+    await asyncio.wait_for(again, 5)
+    old.stop_task.assert_not_awaited()
+
+
+@pytest.mark.parametrize('door', DOORS)
+async def test_a_completed_run_stays_completed(world, door):
+    """E7. A later call by its id is told so; the request it cut may have run."""
+    control, name = await _started(world, 'run id')
+    old = world.engine
+    world.process[old].gate = asyncio.Event()
+    running = asyncio.ensure_future(_call(world.rungs, door, name))
+    await _until(lambda: world.ran, 'the request runs')
+    old._exit_event_seen, old._status.exitCode = True, 0
+    await world.exit(old, 0)
+    with pytest.raises(TaskError) as cut:
+        await asyncio.wait_for(running, 5)
+    assert _cut(cut.value)
+    assert old._status.state == TASK_STATE.COMPLETED.value
+    with pytest.raises(TaskError) as told:
+        await asyncio.wait_for(_call(world.rungs, door, name), 5)
+    assert told.value.code == TaskError.COMPLETED and world.made == [old]
+
+
+@pytest.mark.parametrize('end', ['stopped', 'completed', 'crashed', 'still ending'])
+@pytest.mark.parametrize('door', DOORS)
+async def test_a_request_in_line_for_the_start_gate_looks_again_at_its_run(world, monkeypatch, door, end):
+    """
+    E4, E6, E7. Another caller's start holds the gate of the shared engine, and two requests of this run stand in line.
+    The first starts an engine, which ends at once: the second started one more beside it, or ran a finished scan again.
+    """
+    control, name = await _started(world, 'run id')
+    await world.exit(world.engine)
+    start, gone = TaskEngine.start_task, asyncio.Event()
+    stopping = []
+
+    async def starts(engine):
+        assert not [made for made in world.made if made.state is EngineState.STOPPING], 'beside one still ending'
+        if len(world.made) > 1:
+            return await start(engine)
+        if end == 'stopped':
+            stopping.append(asyncio.ensure_future(world.ts.stop_task(control.key)))
+            await asyncio.sleep(0)
+            return await start(engine)
+        await start(engine)
+        if end == 'completed':
+            engine._exit_event_seen, engine._status.exitCode = True, 0
+        ended = world.exit(engine, 0 if end == 'completed' else -9, until=gone if end == 'still ending' else None)
+        await (asyncio.sleep(0.01) if end == 'still ending' else ended)
+
+    monkeypatch.setattr(TaskEngine, 'start_task', starts)
+    async with world.ts._engines.start_lock(world.engine.engine_key):
+        calls = [asyncio.ensure_future(_call(world.rungs, door, name)) for _ in range(2)]
+        await asyncio.sleep(0.05)
+        assert len(world.made) == 1 and control.engine_starting == 2
+    await _until(lambda: len(world.made) > 1, 'the first starts an engine')
+    await asyncio.sleep(0.1)
+    assert end != 'still ending' or len(world.made) == 2
+    gone.set()
+    told = await asyncio.wait_for(asyncio.gather(*calls, return_exceptions=True), 5)
+    await asyncio.gather(*stopping)
+    if end in ('crashed', 'still ending'):
+        assert not [error for error in told if isinstance(error, Exception)], told
+        assert len(world.made) == 3 and len(world.ran) == 2
+    else:
+        assert len(world.made) == 2 and not world.ran, told
+        assert all(isinstance(error, Exception) for error in told)
+        assert told[1].code == (TaskError.ENGINE_UNAVAILABLE if end == 'stopped' else TaskError.COMPLETED), told

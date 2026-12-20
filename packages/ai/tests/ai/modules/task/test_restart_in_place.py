@@ -1139,7 +1139,7 @@ async def test_a_submit_whose_engine_a_restart_moved_off_while_it_waited_for_run
     sent_before = len(data_path)
     waited = cmd_submit.wait_running
 
-    async def a_restart_after_the_wait(engine):
+    async def a_restart_after_the_wait(engine, control=None):
         """The wait for running, and a restart moving the control just after it."""
         # The engine is running; the restart lands before the binding is admitted
         await waited(engine)

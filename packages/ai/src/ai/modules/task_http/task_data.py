@@ -459,6 +459,9 @@ class RequestProcessing:
             code = getattr(result, 'code', None)
             if isinstance(code, str) and code and isinstance(envelope.get('error'), dict):
                 envelope['error']['code'] = code
+                # Whether it may have run in part: repeating it is then the caller's decision
+                if (getattr(result, 'dap_result', None) or {}).get('mayHaveRun') is True:
+                    envelope['error']['mayHaveRun'] = True
             dataResults.objects[unique_key] = envelope
         else:
             # Get the data returned (it was in binary)

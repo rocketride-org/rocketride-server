@@ -151,7 +151,7 @@ def _control(
         'spec' if run_kind == 'dev' else {'user': 'me', 'team': 'team', 'org': 'org'}[control.owner_kind]
     )
     control.control_id = control.key = mint_control_id()
-    control.task = MagicMock()
+    control.task = MagicMock(ends_unasked=False)
     control.task.is_task_complete.return_value = False
     control.task.dormant_reason = None
     control.task.stop_task = AsyncMock()

@@ -68,11 +68,19 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 from ai.common.dap import DAPConn, TransportBase
 from .. import caller_stamp
-from .engine_access import call_by_name, engine_for, refuse_data_to_self_driven, takes_any_rung, wait_running
+from .engine_access import (
+    call_by_name,
+    engine_for,
+    look_again,
+    refuse_data_to_self_driven,
+    send_data,
+    takes_any_rung,
+    wait_running,
+)
 from ai.constants import CONST_SUBMIT_INLINE_MAX
 
 from ..address import parse_target, refuse_team_option
-from ..types import TaskError, require_session
+from ..types import EngineEnding, TaskError, require_session
 
 if TYPE_CHECKING:
     from ..task_control import TaskControl
@@ -188,19 +196,28 @@ class SubmitCommands(DAPConn):
         # Step 3: resolve to a control and begin the request on it, up to its
         # admission. A name whose copy is withdrawn or moved meanwhile begins
         # again on the copy that serves it now (call_by_name)
-        if name is not None:
-            begun = await self._begin_name(args, data, info, epoch)
-        else:
-            control, stamps = await self._resolve_spec(request, args)
-            begun = await self._begin(control, args, data, info, epoch, lambda: stamps)
+        seq = request.get('seq')
+        for second_look in (False, True):
+            try:
+                if name is not None:
+                    begun = await self._begin_name(args, data, info, epoch)
+                else:
+                    control, stamps = await self._resolve_spec(request, args)
+                    begun = await self._begin(control, args, data, info, epoch, lambda: stamps)
 
-        # Step 4: deliver inline, or hand the control id back for streaming
-        body: Dict[str, Any] = {}
-        if data is not None:
-            seq = request.get('seq')
-            body = await self._deliver(
-                begun, args, data, caller=info, request_seq=seq if isinstance(seq, int) else None
-            )
+                # Step 4: deliver inline, or hand the control id back for streaming
+                body: Dict[str, Any] = {}
+                if data is not None:
+                    body = await self._deliver(
+                        begun, args, data, caller=info, request_seq=seq if isinstance(seq, int) else None
+                    )
+                break
+            except EngineEnding as ended:
+                # One more look, no more: a pipe that ends each engine it gets is never started in a loop
+                if second_look:
+                    require_session(self, epoch, _SESSION_CHANGED)
+                    raise
+                await look_again(self, ended, name, epoch, _SESSION_CHANGED)
         # The control (and the delivery's answer) are the snapshot session's:
         # a session that replaced it during any await above gets neither
         require_session(self, epoch, _SESSION_CHANGED)
@@ -369,7 +386,7 @@ class SubmitCommands(DAPConn):
         correlation_id = uuid.uuid4().hex
         control.begin_request()
         try:
-            await wait_running(task)
+            await wait_running(task, control)
             # Step 4: admitted with no await since the wait for running, so a
             # restart that moved the control meanwhile refuses it (send again)
             # instead of racing the drain of the engine it resolved. The
@@ -485,9 +502,15 @@ class SubmitCommands(DAPConn):
             )
             task.bind_tree(correlation_id, trace_id)
             control.stats.totalCount += 1
-            succeeded = False
+            succeeded, taken = False, True
             try:
-                answered = await task._send_data(_stamped(process_arguments))
+                try:
+                    answered = await send_data(self, control, task, _stamped(process_arguments))
+                except EngineEnding:
+                    # No engine had it: it counts on the one that takes it
+                    taken = False
+                    control.stats.totalCount -= 1
+                    raise
                 closed_body = dict(answered.get('body') or {})
                 # The tree ran under another id than the one claimed (the
                 # engine was relaunched between the claim and the send, so its
@@ -518,7 +541,7 @@ class SubmitCommands(DAPConn):
                 if succeeded:
                     control.stats.completedCount += 1
                     control.stats.completedSize += len(data)
-                else:
+                elif taken:
                     control.stats.failedCount += 1
                     control.stats.failedSize += len(data)
                 owners.release(trace_id)

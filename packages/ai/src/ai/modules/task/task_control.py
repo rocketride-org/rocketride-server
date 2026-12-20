@@ -2027,8 +2027,11 @@ class TaskControl:
         confirmed running (``'crash'``), and a control a restart moved to
         another engine (``moved``). The control is still the caller's: the
         next request through it starts the engine again, or starts or joins
-        the engine its spec moved to (``TaskServer.ensure_engine``).
+        the engine its spec moved to (``TaskServer.ensure_engine``). Not one
+        a stop is ending: nothing starts it again.
         """
+        if self.stopping:
+            return False
         # A moved spec waits for its next request like a stopped engine does
         if self.moved:
             return self.task is not None
@@ -2036,8 +2039,13 @@ class TaskControl:
 
     @property
     def live(self) -> bool:
-        """True while the control can serve: its engine runs, or it is dormant."""
-        return self.task is not None and (self.task.is_live or self.dormant)
+        """True while the control can serve: its engine runs, or it is dormant, or will be once its engine has ended."""
+        return self.task is not None and (self.task.is_live or self.dormant or self.ending)
+
+    @property
+    def ending(self) -> bool:
+        """True while the engine it runs on is on its way out unasked (``TaskEngine.ending``): the next request waits for it."""
+        return not self.moved and not self.stopping and getattr(self.task, 'ending', False) is True
 
     @property
     def engine_state(self) -> str:

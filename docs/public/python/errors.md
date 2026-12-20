@@ -79,7 +79,9 @@ error context, plus `code` and `hint`:
   run first if the answer says so),
   `TASK_AMBIGUOUS`, `TASK_COMPLETED` (the run finished before the request
   could be served; a start of a scan or listener source whose run finished
-  cleanly counts as started and raises nothing), `TASK_STOPPED`,
+  cleanly counts as started and raises nothing), `TASK_STOPPED` (the run was
+  stopped, or its engine ended while it had the request: see
+  [A request that may have run](#a-request-that-may-have-run)),
   `TASK_PERMISSION_DENIED` (the address or control id names something you may
   not reach: a control id not yours or gone, a team or org root that is not
   yours, an address outside a scoped key's endpoints, a version you may not
@@ -141,3 +143,26 @@ except PipeException as e:
 failures surface as the builtin `ConnectionError`, a refused pipeline start
 or validation as `CommandException`, and a refused `submit()` as
 `PipeException`. Don't write handlers that rely on them.
+
+## A request that may have run
+
+An engine can end while it has your request: it crashed, or the system killed
+it. The call then raises `TASK_STOPPED`, and `e.dap_result.get('mayHaveRun')` is true
+(`send_files` raises nothing and puts only the message in the file's result). The
+request may have run in part. The server does not send it again: whether to repeat it is
+yours to decide, and is safe when running it twice does no harm.
+
+Your connection stays up, but an open pipe is lost. A new request waits for the
+old engine to finish ending and runs on a new one, under the same control id,
+unless the run completed, was stopped, or was unpublished, disabled or deleted.
+After 20 seconds of waiting it is refused with `TASK_ENGINE_UNAVAILABLE`: send
+it again.
+
+```python
+try:
+    result = await client.submit(name='acme.docBrain', data=text)
+except PipeException as e:
+    if not (e.dap_result.get('mayHaveRun') and safe_to_repeat):
+        raise                         # another error, or one request too many would do harm
+    result = await client.submit(name='acme.docBrain', data=text)
+```

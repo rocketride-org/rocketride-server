@@ -244,6 +244,22 @@ describe('RocketRideClient.call() failure', () => {
 	});
 });
 
+describe('a request its engine cut', () => {
+	it('says in the details both submit() and a pipe keep that it may have run', async () => {
+		const cut = { success: false, message: 'The shared engine stopped unexpectedly', code: 'TASK_STOPPED', mayHaveRun: true };
+		const client = new RocketRideClient({ env: {} });
+		(client as unknown as Record<string, unknown>).request = async () => cut;
+
+		const submitted = (await client.submit({ name: 'acme.docBrain', data: 'x' }).catch((e: unknown) => e)) as DAPException;
+		const piped = (await (await client.pipe('tk')).open().catch((e: unknown) => e)) as DAPException;
+
+		for (const caught of [submitted, piped]) {
+			expect(caught).toBeInstanceOf(DAPException);
+			expect([caught.code, caught.dapResult.mayHaveRun]).toEqual(['TASK_STOPPED', true]);
+		}
+	});
+});
+
 describe('RocketRideClient.validate() and restart() failure', () => {
 	const notEntitled = { success: false, message: 'acme.echo is not published to you', code: 'NODE_NOT_ENTITLED' };
 

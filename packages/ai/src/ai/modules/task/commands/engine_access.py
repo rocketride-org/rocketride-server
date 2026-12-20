@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional, TypeVar, U
 from ai.account.roots import KIND_CONTROL, KIND_NONE
 
 from ..address import Target, parse_target
-from ..types import EngineState, SessionChanged, TaskError, require_session
+from ..types import EngineEnding, EngineState, SessionChanged, TaskError, require_session
 
 if TYPE_CHECKING:
     from ..task_control import TaskControl
@@ -304,7 +304,55 @@ def _team_self_driven(control: 'TaskControl', shape: Any) -> bool:
     return getattr(control, 'rung', '') == 'team' and bool(getattr(shape, 'self_driven', False))
 
 
-async def wait_running(engine: 'TaskEngine') -> None:
+async def look_again(conn, ended: EngineEnding, target: Any, epoch: int, refusal: str) -> None:
+    """
+    Let a call whose engine ended before it had the request begin again, once, for the same session.
+
+    An end still under way is waited for first, so the second look does not meet the same one. Every check is made again
+    on that look. A run id whose run was taken away during the wait is not looked for: the call is told why here
+    (``TaskServer.refuse_ended``).
+
+    Args:
+        conn: The command connection.
+        ended: The error of the first look.
+        target: What the call named, if anything.
+        epoch: The session the call began in.
+        refusal: What a call whose session changed is told.
+
+    Raises:
+        SessionChanged: Another principal holds the connection.
+        TaskError: The run was stopped while the call waited; or its engine did not finish ending in time.
+    """
+    control = ended.control
+    engine = control.task if control is not None and control.ending else None
+    ended_in_time = engine is None or await engine.settled()
+    require_session(conn, epoch, refusal)
+    # A stop ends the wait early, and is the reason then: of the run, or of its engine, which the second look tells
+    if control is not None:
+        conn._server.refuse_ended(control, conn._account_info)
+    if not ended_in_time and engine.ends_unasked:
+        raise engine.still_ending()
+
+
+def _refuse_withdrawn(of: Any, control: Optional['TaskControl'], error: Exception, ran: bool = False) -> None:
+    """Give an unpublish or a deletion as the reason of ``error``, when it ended the engine a request waited for.
+
+    ``of`` is the connection or the engine of the request, which knows the server; ``ran``: its pipe was open already.
+    """
+    if getattr(control, 'cut_by', '') and not isinstance(error, EngineEnding):
+        raise of._server.withdrawn(control, control.cut_by, ran=ran) from error
+
+
+async def send_data(conn, control: 'TaskControl', engine: 'TaskEngine', frame: Any, **kwargs: Any) -> Any:
+    """``TaskEngine._send_data`` for a request through ``control``, which a second look then knows."""
+    try:
+        return await engine._send_data(frame, **kwargs)
+    except EngineEnding as ended:
+        ended.control = control
+        raise
+
+
+async def wait_running(engine: 'TaskEngine', control: Optional['TaskControl'] = None) -> None:
     """
     Wait until ``engine`` confirmed running; a start that never confirms is ``engine_start_failed``.
 
@@ -321,12 +369,17 @@ async def wait_running(engine: 'TaskEngine') -> None:
 
     Args:
         engine: The engine a request is about to run on.
+        control: The control it came through.
 
     Raises:
         TaskError: TASK_ENGINE_START_FAILED with ``engineKey``.
+        EngineEnding: The engine ran and is ending, or ended, by itself.
     """
     try:
         await engine.wait_for_running()
+    except EngineEnding as ended:
+        ended.control = control
+        raise
     except TimeoutError as exc:
         raise TaskError(
             TaskError.ENGINE_START_FAILED,
@@ -343,4 +396,7 @@ async def wait_running(engine: 'TaskEngine') -> None:
                 f'The engine {engine.engine_key!r} ended before it confirmed running: {exc}',
                 engineKey=engine.engine_key,
             ) from exc
+        # One that ran and stopped by itself has not had the request, which looks for the run's engine again
+        if exc.code == TaskError.STOPPED and getattr(engine, 'dormant_reason', None) in ('ttl', 'crash'):
+            raise EngineEnding(engine.engine_key, control) from exc
         raise

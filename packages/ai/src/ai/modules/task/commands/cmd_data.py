@@ -45,12 +45,14 @@ from ai.constants import CONST_DATA_SHUTDOWN_TIMEOUT
 from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, is_control_id
-from ..types import SessionChanged, TaskError, require_session, session_standing, standing_holds
+from ..types import EngineEnding, SessionChanged, TaskError, require_session, session_standing, standing_holds
 from .engine_access import (
     call_by_name,
     engine_for,
+    look_again,
     named_version,
     refuse_data_to_self_driven,
+    send_data,
     takes_any_rung,
     wait_running,
 )
@@ -268,7 +270,7 @@ class DataCommands(DAPConn):
         """
         pass
 
-    async def on_rrext_process(self, request: Dict[str, Any]) -> Dict[str, Any]:
+    async def on_rrext_process(self, request: Dict[str, Any], *, second_look: bool = False) -> Dict[str, Any]:
         """
         Handle DAP 'rrext_process': one frame of the data path (open, write, close, cancel, tool).
 
@@ -352,9 +354,9 @@ class DataCommands(DAPConn):
             # binding is admitted and the frame's _caller minted
             if pipe_id is None:
                 control, frame = await self._begin_binding(request, subcommand, arguments, info, epoch)
-                # Admitted above, on the control that answers; the frame carries their stamped form
-                arguments.pop('params', None)
-                arguments.pop('version', None)
+                # Admitted above, on the control that answers; the frame carries their stamped form. The request
+                # keeps its own, for a second look
+                arguments = {name: value for name, value in arguments.items() if name not in ('params', 'version')}
             else:
                 control = self.get_control(request, 'task.data')
                 frame = self._attached_binding(control, pipe_id, arguments.get('traceId'), caller)
@@ -367,6 +369,7 @@ class DataCommands(DAPConn):
             succeeded = False
             body = None
             kept = False
+            taken = True
             # A new binding's request tree is the control's BEFORE its frame
             # goes out: the server numbered it, so an event its nodes emit
             # while the open still runs already finds its owner (on a shared
@@ -384,6 +387,10 @@ class DataCommands(DAPConn):
                 try:
                     body = await self._forward(control, frame, request, arguments)
                     succeeded = True
+                except EngineEnding:
+                    # No engine had it: it counts on the one that takes it
+                    taken = False
+                    raise
                 finally:
                     if subcommand == 'close' and frame.record is not None:
                         # Transport success is not object success: a close the
@@ -392,7 +399,7 @@ class DataCommands(DAPConn):
                         # one the frame resolved to: another engine's pipe on the
                         # same slot stays open
                         self._retire(control, frame.record, succeeded and not _object_failed(body))
-                    elif subcommand == 'process':
+                    elif subcommand == 'process' and taken:
                         # A binding that opened and closed in the one frame: it
                         # counts in the control's own totals as an open and its
                         # close do, by what the engine answered
@@ -468,6 +475,13 @@ class DataCommands(DAPConn):
             # DAPConn correlates it to the originating client (_send_data
             # builds its own outbound packet with a fresh seq)
             return self.build_response(request, body=body)
+        except EngineEnding as ended:
+            # One more look, no more: a pipe that ends each engine it gets is never started in a loop
+            if second_look:
+                require_session(self, epoch, _SESSION_CHANGED)
+                raise
+            await look_again(self, ended, arguments.get('token'), epoch, _SESSION_CHANGED)
+            return await self.on_rrext_process(request, second_look=True)
         except SessionChanged:
             self.debug_message('A data request was refused: the session changed')
             raise
@@ -538,7 +552,7 @@ class DataCommands(DAPConn):
                 # moved during it has not had the request, so the call may still go to another
                 control.begin_request()
                 try:
-                    await wait_running(frame.engine)
+                    await wait_running(frame.engine, control)
                 finally:
                     control.end_request()
             require_session(self, epoch, _SESSION_CHANGED)
@@ -815,8 +829,13 @@ class DataCommands(DAPConn):
         control.begin_request()
         seq = arguments.get('streamSeq')
         try:
-            # A start that never confirms running is engine_start_failed
-            await wait_running(frame.engine)
+            # A start that never confirms running is engine_start_failed. A pipe's engine ran when it opened: one
+            # that ended since is told by the send, as any request that was running on it
+            try:
+                await wait_running(frame.engine, control)
+            except TaskError as error:
+                if frame.record is None or not (isinstance(error, EngineEnding) or error.code == TaskError.COMPLETED):
+                    raise
             # In flight from the send to the answer, per control and engine:
             # the engine's CPU meanwhile is billable work (R190), and only
             # then; an open pipe between frames is idle
@@ -826,9 +845,9 @@ class DataCommands(DAPConn):
                 if streamed:
                     if frame.record is not None:
                         _stream_began(control.key, frame.record, seq)
-                    response = await frame.engine._send_data(forwarded, stream=True)
+                    response = await send_data(self, control, frame.engine, forwarded, stream=True)
                 else:
-                    response = await frame.engine._send_data(forwarded)
+                    response = await send_data(self, control, frame.engine, forwarded)
         finally:
             # An acknowledged write of the stream that came back, sent after every event so far:
             # the engine has taken them all (or the stream failed), so they are in flight no more.

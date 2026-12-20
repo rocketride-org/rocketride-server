@@ -90,7 +90,9 @@ context (mirroring Python's `dap_result`), plus two fields:
   the old run first if the answer says so),
   `TASK_AMBIGUOUS`, `TASK_COMPLETED` (the run finished before the request
   could be served; a start of a scan or listener source whose run finished
-  cleanly counts as started and throws nothing), `TASK_STOPPED`,
+  cleanly counts as started and throws nothing), `TASK_STOPPED` (the run was
+  stopped, or its engine ended while it had the request: see
+  [A request that may have run](#a-request-that-may-have-run)),
   `TASK_PERMISSION_DENIED` (the address or control id names something you may
   not reach: a control id not yours or gone, a team or org root that is not
   yours, an address outside a scoped key's endpoints, a version you may not
@@ -150,3 +152,27 @@ a `PipeException`; argument errors are plain `Error` — write handlers that cat
 the specific classes above first and fall back to `Error`. `ExecutionException` and
 `ValidationException` exist and are exported but the SDK does not currently throw
 them; don't write handlers that rely on them.
+
+## A request that may have run
+
+An engine can end while it has your request: it crashed, or the system killed
+it. The call then throws `TASK_STOPPED`, and `err.dapResult.mayHaveRun` is true
+(`sendFiles` throws nothing and puts only the message in the file's result). The
+request may have run in part. The server does not send it again: whether to repeat it is
+yours to decide, and is safe when running it twice does no harm.
+
+Your connection stays up, but an open pipe is lost. A new request waits for the
+old engine to finish ending and runs on a new one, under the same control id,
+unless the run completed, was stopped, or was unpublished, disabled or deleted.
+After 20 seconds of waiting it is refused with `TASK_ENGINE_UNAVAILABLE`: send
+it again.
+
+```typescript
+try {
+	result = await client.submit({ name: 'acme.docBrain', data: text });
+} catch (err) {
+	// Another error, or one request too many would do harm
+	if (!(err instanceof PipeException && err.dapResult.mayHaveRun && safeToRepeat)) throw err;
+	result = await client.submit({ name: 'acme.docBrain', data: text });
+}
+```

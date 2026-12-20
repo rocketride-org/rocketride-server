@@ -193,7 +193,7 @@ from .task_engine import (
     pipeline_args_macro_refusal,
 )
 from .launcher import Launcher, create_launcher
-from .types import LAUNCH_TYPE, EngineState, TaskError, TaskPermissionDenied
+from .types import LAUNCH_TYPE, EngineEnding, EngineState, TaskError, TaskPermissionDenied
 from .task_credentials import resolve_credentials
 from .pipeline import MultipleSourcesError, resolve_implied_source
 from .commands.cmd_monitor import owner_key
@@ -1633,6 +1633,17 @@ class TaskServer(DAPBase):
         self._ttl_stops.add(task)
         task.add_done_callback(self._ttl_stops.discard)
         await asyncio.wait({task}, timeout=0)
+
+    def _is_stopping(self) -> bool:
+        """True once the server stop has begun (restart seal set, or uvicorn exiting before lifespan shutdown)."""
+        if getattr(self, '_restarts_stopped', False):
+            return True
+        web_server = getattr(self, '_server', None)
+        uvicorn_server = getattr(web_server, 'server', None)
+        return (
+            getattr(uvicorn_server, 'should_exit', False) is True
+            or getattr(uvicorn_server, 'force_exit', False) is True
+        )
 
     def stop_listener_restarts(self) -> None:
         """
@@ -5336,6 +5347,29 @@ class TaskServer(DAPBase):
                     return CONST_DELETED_REASON
         return None
 
+    def refuse_ended(self, control: TaskControl, account_info: Any) -> None:
+        """
+        Refuse a call that waited for a run somebody stopped meanwhile, if its caller may still know.
+
+        Args:
+            control: The run, checked as the caller's when the wait began.
+            account_info: The caller's account now.
+
+        Raises:
+            TaskError: TASK_STOPPED, without ``mayHaveRun``: no engine had the request. A run that was withdrawn is
+                looked up again, which refuses it.
+        """
+        if self._revoked_after(control, control.registered_at):
+            return
+        try:
+            self._verify_control(control, account_info, 'task.data')
+        except PermissionError:
+            return
+        if control.stopping or self._task_control.get(control.key) is not control:
+            raise TaskError(
+                TaskError.STOPPED, f'{control.address!r} was stopped while this request waited; nothing of it ran'
+            )
+
     def _refuse_if_revoked(self, control: TaskControl, state_epoch: float, when: str = 'while it started') -> None:
         """
         Refuse a control whose deployment was revoked, or whose team or org was deleted, since ``state_epoch``.
@@ -6666,6 +6700,15 @@ class TaskServer(DAPBase):
         # left alone, another control. A deployment run is one per index
         # key: the pin path attaches before it starts
         for existing_control in self._task_control.lookup(control.index_key):
+            # A caller's own pipeline whose engine is ending by itself is waited for: no second one starts beside it, and
+            # this run goes on; unless somebody stops it or its engine meanwhile, which passes it over
+            while control.rung == 'spec' and existing_control.ending and (use_existing or _same_spec(existing_control)):
+                engine = existing_control.task
+                if not await engine.settled() and engine.ends_unasked:
+                    raise engine.still_ending()
+            if self._task_control.get(existing_control.key) is not existing_control:
+                continue
+            # Read after the wait: another call may have started the run's engine again
             engine = existing_control.task
             if engine.state is EngineState.STOPPING and not existing_control.dormant:
                 # A listener its stop left running still takes the input: no second one starts beside it
@@ -7721,8 +7764,15 @@ class TaskServer(DAPBase):
             if engine is not None and not engine.accepting_holds:
                 engine = None
 
-            # Step 3: hold it, building one when none is live
+            # Step 3: hold it, building one when none is live, and none once the server is stopping
             started = engine is None
+            if started and self._is_stopping():
+                raise TaskError(
+                    TaskError.ENGINE_UNAVAILABLE,
+                    'The server is stopping; send the request again once it is back',
+                    address=address,
+                    engineKey=key,
+                )
             if started:
                 engine = build()
             hold(engine)
@@ -7784,6 +7834,8 @@ class TaskServer(DAPBase):
         Raises:
             TaskError: TASK_ENGINE_UNAVAILABLE when the control was removed,
                 or restarted onto another engine, while this request waited.
+            EngineEnding: The run no longer waits for an engine: it was stopped, it completed, or an engine
+                started for it meanwhile is ending.
         """
         # Step 1: an engine a restart moved the control off lets go once its
         # requests there have ended; anything but a dormant control is then
@@ -7852,6 +7904,11 @@ class TaskServer(DAPBase):
         def _build() -> TaskEngine:
             """Build the engine of the captured shape for the captured spec, unless a restart replaced either meanwhile."""
             nonlocal built
+            # Another caller's start of a shared engine can hold the gate for long, and an earlier request of this
+            # run may have started an engine since: a run that was stopped, completed, or whose engine is ending
+            # gets none here. The request looks again
+            if not control.dormant:
+                raise EngineEnding(shape.key, control)
             # Step 1: the pair captured before the gate must still be the control's
             _require_captured()
             # Step 2: the engine of that shape, for this control
@@ -8394,8 +8451,9 @@ class TaskServer(DAPBase):
         if control.launch_type != LAUNCH_TYPE.EXECUTE:
             return True
 
-        # Marked before the first await: a restart landing
-        # while this stop runs is refused (_refuse_stopping)
+        # Marked before the first await: a restart landing while this stop runs
+        # is refused (_refuse_stopping), and no request starts its engine again
+        asleep = control.dormant or control.engine_starting
         control.stopping += 1
         left_to_cleanup = False
         try:
@@ -8403,8 +8461,9 @@ class TaskServer(DAPBase):
             engine = control.task
 
             # Other controls hold the engine (it keeps serving them), or
-            # the engine already stopped: the control goes, that is all
-            if self._shares_engine(control) or control.dormant:
+            # the engine already stopped, or is being started again (that start
+            # ends with its last hold): the control goes, that is all
+            if self._shares_engine(control) or asleep:
                 await self.remove_task(control.key, reason=reason)
                 self.debug_message(f'Task "{control.id}" released its engine (reason: {reason})')
                 return True
@@ -8424,7 +8483,10 @@ class TaskServer(DAPBase):
             # The wait is bounded: a stalled terminal-event forward must not
             # hold this caller; on a timeout the control is left to the
             # cleanup pass instead, and the stop says it did not finish.
-            if control.run_kind == 'dev':
+            # A run whose engine was ending by itself as it was stopped goes the
+            # same way when that end left it dormant: its next request would
+            # start it again.
+            if control.run_kind == 'dev' or engine.ends_unasked:
                 try:
                     await asyncio.wait_for(engine.wait_terminated(), timeout=CONST_TEARDOWN_WAIT_TIMEOUT)
                 except asyncio.TimeoutError:
@@ -8434,7 +8496,9 @@ class TaskServer(DAPBase):
                     left_to_cleanup = True
                     return False
                 # The engine stopped above: the removal only drops the control
-                if self._task_control.get(control.key) is control:
+                if self._task_control.get(control.key) is control and (
+                    control.run_kind == 'dev' or engine.dormant_reason
+                ):
                     await self.remove_task(control.key)
             return True
 

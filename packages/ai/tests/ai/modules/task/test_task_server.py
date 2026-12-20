@@ -1678,6 +1678,7 @@ def _seed_running_task(ts):
         orgId=None,
         task=task,
         dormant=False,
+        ending=False,
         # The spec runs on its own engine (no restart moved it), with no
         # environment values and nothing left finishing elsewhere
         spec_engine_key=task.engine_key,

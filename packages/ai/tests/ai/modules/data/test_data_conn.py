@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import asyncio
+import inspect
 import json
 import threading
 
@@ -25,7 +26,7 @@ import pytest
 from rocketlib import APERR, Ec
 
 from ai.modules.data import data_conn
-from ai.modules.data.data_conn import DataConn, DataConnPipe
+from ai.modules.data.data_conn import DataConn, DataConnPipe, RequestCancelled, RequestCut, RequestNotTaken
 
 
 # ---------------------------------------------------------------------------
@@ -1010,6 +1011,102 @@ def test_a_streamed_value_the_server_refuses_fails_the_object():
 
     assert entry.objectFailed and 'The write was refused' in entry.completionError['message']
     binding.pipe.writeJson.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# The engine is told to stop while requests run (a stop from the operating system)
+# ---------------------------------------------------------------------------
+
+
+def _ending(monkeypatch, *, ending=True):
+    """The whole engine was told to stop, as ``isCancelled`` says, or only one request was cancelled."""
+    monkeypatch.setattr('ai.modules.data.data_conn.isCancelled', lambda: ending)
+
+
+def _refusal_of_a_cancel():
+    """What the binder raises for a step of a request that is cancelled, or whose engine is."""
+    error = RuntimeError('this instance belongs to a call that has finished')
+    error.code = int(Ec.Cancelled)
+    return error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subcommand', ['write', 'close', 'process', 'tool', 'open'])
+@pytest.mark.parametrize(
+    'failure', [RuntimeError('the endpoint is ending'), _refusal_of_a_cancel(), ValueError('Pipe 1 is not open')]
+)
+async def test_what_fails_while_the_engine_ends_is_told_as_the_engines_end(monkeypatch, subcommand, failure):
+    """E1, E2. Before: the engine's inner words, or TASK_CANCELLED for a request nobody cancelled."""
+    conn = _make_conn()
+    monkeypatch.setattr(conn, f'_{subcommand}', AsyncMock(side_effect=failure), raising=False)
+    _ending(monkeypatch)
+    with pytest.raises(RequestCut, match='^The engine stopped$') as told:
+        await conn.on_rrext_process({'arguments': {'subcommand': subcommand, 'pipeId': 1}})
+    assert told.value.code == 'ENGINE_CUT'
+
+    # The same failure of an engine that lives on is the request's own, as before
+    _ending(monkeypatch, ending=False)
+    with pytest.raises(type(failure), match=str(failure)):
+        await conn.on_rrext_process({'arguments': {'subcommand': subcommand, 'pipeId': 1}})
+
+
+def test_a_binder_that_refuses_a_step_says_cancelled_only_for_the_callers_own_cancel(monkeypatch):
+    """E2. The binder refuses with the same code when the whole engine ends, which nobody cancelled."""
+    _ending(monkeypatch)
+    data_conn._raise_if_cancelled(_refusal_of_a_cancel(), 1)
+    _ending(monkeypatch, ending=False)
+    with pytest.raises(RequestCancelled):
+        data_conn._raise_if_cancelled(_refusal_of_a_cancel(), 1)
+
+
+@pytest.mark.asyncio
+async def test_a_request_its_caller_cancelled_is_told_so_also_while_the_engine_ends(monkeypatch):
+    """E2. TASK_CANCELLED is for the caller who cancelled, and they still get it."""
+    conn = _make_conn()
+    monkeypatch.setattr(conn, '_close', AsyncMock(side_effect=RequestCancelled('Pipe 1: the request was cancelled')))
+    _ending(monkeypatch)
+    with pytest.raises(RequestCancelled):
+        await conn.on_rrext_process({'arguments': {'subcommand': 'close', 'pipeId': 1}})
+
+
+@pytest.mark.asyncio
+async def test_a_close_the_engines_end_cut_is_never_a_success(monkeypatch):
+    """E2. The close raised before the engine marked the object: before, the caller got a clean, empty answer."""
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    conn.build_response = MagicMock(side_effect=lambda request, body=None: {'body': body})
+    conn_pipe.pipe.close.side_effect = _refusal_of_a_cancel()
+    _ending(monkeypatch)
+    answered = conn._close_sync(conn_pipe)
+    assert answered['error'] == 'The engine stopped'
+
+    monkeypatch.setattr(conn, '_close', AsyncMock(return_value={'body': answered}))
+    with pytest.raises(RequestCut):
+        await conn.on_rrext_process({'arguments': {'subcommand': 'close', 'pipeId': 1}})
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_completed_while_the_engine_ends_keeps_its_answer(monkeypatch):
+    """E6. The work was done: its result goes to the caller."""
+    conn = _make_conn()
+    monkeypatch.setattr(conn, '_process', AsyncMock(return_value={'body': {'answers': ['done']}}))
+    _ending(monkeypatch)
+    answer = await conn.on_rrext_process({'arguments': {'subcommand': 'process'}})
+    assert answer == {'body': {'answers': ['done']}}
+
+
+@pytest.mark.parametrize('taking', ['_open_sync', '_tool_call'])
+def test_an_ending_engine_refuses_a_new_request_before_it_takes_a_pipe(monkeypatch, taking):
+    """E3. Nothing of it ran, and the refusal says so in its code: the server may give it to another engine."""
+    conn = _make_conn()
+    _ending(monkeypatch)
+    sync = getattr(conn, taking)
+    given = {name: MagicMock() for name, at in inspect.signature(sync).parameters.items() if at.default is at.empty}
+    if 'conn_pipe' in given:
+        given['conn_pipe'] = None
+    with pytest.raises(RequestNotTaken) as told:
+        sync(**given)
+    assert told.value.code == 'ENGINE_ENDING'
+    conn._server._target.getPipe.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

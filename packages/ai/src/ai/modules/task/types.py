@@ -152,7 +152,9 @@ class TaskError(RuntimeError):
       replaced, or the engine restarted and rebuilt its in-memory registry;
       or the version it names, or the run it names is on, was deleted
     - TASK_COMPLETED: the task finished before the request could be served
-    - TASK_STOPPED: the task was stopped or cancelled before the request
+    - TASK_STOPPED: the task was stopped or cancelled before the request, or
+      its engine ended while it ran: then ``mayHaveRun`` is true, the request
+      may have run in part, and the server never sends it again by itself
     - TASK_PERMISSION_DENIED: the caller may not do what the request asks
       (``TaskPermissionDenied``, also a ``PermissionError``): rrext_monitor's
       refusals for want of permission carry it, and so does every access
@@ -242,6 +244,8 @@ class TaskError(RuntimeError):
         # argument a refusal names when it names several (T1: each field an
         # update moved), ``field`` the first
         INVALID_ARGUMENT: ('field', 'fields', 'requires'),
+        # True when an engine may have had the request: it may have run in part, and cost money
+        STOPPED: ('mayHaveRun',),
     }
 
     def __init__(self, code: str, message: str, **fields: Any):
@@ -281,6 +285,21 @@ class TaskError(RuntimeError):
             value = getattr(self, name)
             fields[name] = list(value) if isinstance(value, (list, tuple)) else value
         return fields
+
+
+class EngineEnding(TaskError):
+    """
+    The engine ended, unasked, before it took the request: the command looks once more and everything is checked again.
+
+    Never raised for a request an engine may have: "not taken" means it was not passed to the engine's connection, or the
+    engine refused its first pipe and said so in a field. A caller reads it only when the second look met the same.
+    """
+
+    def __init__(self, engine_key: str, control: Any = None):
+        """Keep the engine's key and the control the request came through; the request can be sent again as it is."""
+        message = 'The engine stopped before it took this request; send it again'
+        super().__init__(TaskError.ENGINE_UNAVAILABLE, message, engineKey=engine_key)
+        self.control = control
 
 
 class TaskPermissionDenied(TaskError, PermissionError):

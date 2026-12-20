@@ -2365,7 +2365,7 @@ async def test_a_control_whose_engine_is_stopping_is_passed_over_not_reused(cata
     ts = _server()
     a = await _start(ts, _pipeline(instructions=['Be brief.']), user='user-a')
     stopping = a.task
-    stopping.state = EngineState.STOPPING
+    stopping.state, stopping._stop_reason = EngineState.STOPPING, 'user'
 
     again = await _start(ts, _pipeline(instructions=['Be brief.']), user='user-a')
 

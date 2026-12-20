@@ -38,6 +38,8 @@ from ai.constants import (
     CONST_DATA_OPEN_TARGET_WAIT,
     CONST_DATA_PIPE_TIMEOUT,
     CONST_DATA_SHUTDOWN_TIMEOUT,
+    CONST_ENGINE_CUT_CODE,
+    CONST_ENGINE_ENDING_CODE,
     CONST_TASK_CANCELLED_CODE,
     CONST_WEB_WS_MAX_SIZE,
 )
@@ -354,6 +356,24 @@ class RequestCancelled(RuntimeError):
     code = CONST_TASK_CANCELLED_CODE
 
 
+class RequestCut(RuntimeError):
+    """The engine is ending (a stop from outside) and the request it was running did not complete; it may have run in part."""
+
+    code = CONST_ENGINE_CUT_CODE
+
+
+class RequestNotTaken(RuntimeError):
+    """The engine is ending and took no pipe for this request: nothing of it ran, so the server may send it elsewhere."""
+
+    code = CONST_ENGINE_ENDING_CODE
+
+
+def _refuse_when_ending() -> None:
+    """Refuse a new request before its first pipe is taken, once the whole engine was told to stop."""
+    if isCancelled():
+        raise RequestNotTaken('The engine is ending and takes no new request')
+
+
 def _raise_if_cancelled(exc: BaseException, pipe_id: Any) -> None:
     """
     Turn the engine's ``Ec.Cancelled`` into ``RequestCancelled``; any other error passes.
@@ -364,9 +384,9 @@ def _raise_if_cancelled(exc: BaseException, pipe_id: Any) -> None:
         pipe_id: The slot, for the message.
 
     Raises:
-        RequestCancelled: ``exc`` is the binder refusing a cancelled request.
+        RequestCancelled: ``exc`` is the binder refusing a cancelled request, not a request the engine's own end cut.
     """
-    if getattr(exc, 'code', None) == int(Ec.Cancelled):
+    if getattr(exc, 'code', None) == int(Ec.Cancelled) and not isCancelled():
         raise RequestCancelled(f'Pipe {pipe_id}: the request was cancelled') from exc
 
 
@@ -1874,7 +1894,24 @@ class DataConn(DAPConn):
         Raises:
             ValueError: When required parameters are missing or invalid
             Exception: When pipe operations fail or system errors occur
+            RequestCut: The engine was told to stop while the request ran, and it did not complete
         """
+        # What a request says while its engine ends is about the engine, never about the request
+        try:
+            response = await self._run_subcommand(request)
+        except (RequestCancelled, RequestNotTaken):
+            raise
+        except Exception as exc:
+            if isCancelled():
+                raise RequestCut('The engine stopped') from exc
+            raise
+        body = response.get('body')
+        if isinstance(body, dict) and 'error' in body and isCancelled():
+            raise RequestCut('The engine stopped')
+        return response
+
+    async def _run_subcommand(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Run the data operation the request names; see :meth:`on_rrext_process`."""
         # Extract arguments from the request for processing
         # All subcommands use the arguments structure for parameters
         args = request.get('arguments', {})
@@ -1929,6 +1966,7 @@ class DataConn(DAPConn):
         hold_started = None
         stopwatch = None  # set once the thread works for the binding's request tree
         step = None  # the step's mark on this thread (_metrics._begin_step)
+        _refuse_when_ending()
 
         try:
             # Create an entry object from the provided object metadata
@@ -2222,6 +2260,9 @@ class DataConn(DAPConn):
         # Surface pipeline error to the client if the object failed
         if conn_pipe.entry.objectFailed:
             results['error'] = conn_pipe.entry.completionError
+        elif conn_pipe.has_failed and isCancelled():
+            # Cut by the engine's end before its close marked the object: never answered as a success
+            results['error'] = 'The engine stopped'
 
         # Mark pipe as closed
         conn_pipe.is_open = False
@@ -3171,6 +3212,7 @@ class DataConn(DAPConn):
         # Step 2: a borrowed pipe is a binding like any other: the caller is
         # stamped on it, its gate asks about this caller's paying unit and its
         # hold is billed (plan 5.3, 8.1, 8.3)
+        _refuse_when_ending()
         hold_started = time.perf_counter()
         set_pending_caller(caller)
         # Held for a request from before getPipe until the hold is booked (R106)

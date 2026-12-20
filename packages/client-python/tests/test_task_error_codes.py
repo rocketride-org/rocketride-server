@@ -29,9 +29,13 @@ failure without matching the English message; a ``TASK_AUTH_REQUIRED``
 refusal's ``missing`` nodes, ``authUrl`` and ``pipelineKey`` likewise.
 """
 
+import asyncio
 import inspect
 import os
 
+import pytest
+
+from rocketride import RocketRideClient
 from rocketride.core.dap_base import DAPBase
 from rocketride.core.exceptions import DAPException, PipeException
 
@@ -362,3 +366,33 @@ def test_an_empty_or_null_message_keeps_the_default_text(monkeypatch):
 
     monkeypatch.setitem(sys.modules, 'ai.web', None)
     assert _Base().get_web_response({'success': False, 'message': ''})['message'] == 'Unknown error'
+
+
+def test_a_cut_request_says_in_its_details_that_it_may_have_run():
+    """``mayHaveRun`` of a ``TASK_STOPPED`` is read from ``dap_result``, by ``submit()`` and by a pipe alike."""
+    cut = {
+        'success': False,
+        'message': 'The shared engine stopped unexpectedly',
+        'code': 'TASK_STOPPED',
+        'mayHaveRun': True,
+    }
+    client = RocketRideClient(uri='http://127.0.0.1:1', auth='k', env={})
+
+    async def answered(*_, **__):
+        return cut
+
+    client.request = answered
+
+    async def caught(call):
+        with pytest.raises(DAPException) as error:
+            await call
+        return error.value
+
+    async def both():
+        return [
+            await caught(client.submit(name='acme.docBrain', data='x')),
+            await caught((await client.pipe('tk')).open()),
+        ]
+
+    for error in asyncio.run(both()):
+        assert (error.code, error.dap_result.get('mayHaveRun')) == ('TASK_STOPPED', True)

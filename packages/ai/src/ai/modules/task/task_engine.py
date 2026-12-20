@@ -61,8 +61,10 @@ import socket
 import hashlib
 import secrets
 import shlex
+import re
 import signal
 from collections import deque
+from contextvars import ContextVar
 from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
@@ -97,6 +99,9 @@ from ai.constants import (
     CONST_TASK_DATA_PATH,
     CONST_BILLING_UNAVAILABLE,
     CONST_CHANNEL_DATA_WAIT,
+    CONST_ENGINE_END_WAIT,
+    CONST_ENGINE_CUT_CODE,
+    CONST_ENGINE_ENDING_CODE,
     CONST_CHANNEL_DIAL_LIMIT,
     CONST_CHANNEL_DIAL_WINDOW,
     CONST_CHANNEL_MAX_INFLIGHT,
@@ -163,7 +168,7 @@ from .pipeline import (
     _holds_engine_env_macro,
     engine_env_macro_errors,
 )
-from .types import LAUNCH_TYPE, EngineState, TaskError
+from .types import LAUNCH_TYPE, EngineEnding, EngineState, TaskError
 from .task_conn import TaskConn
 from . import credential_scrub, node_credentials, run_log, run_log_seal  # noqa: F401 (node_credentials registers credential.get)
 from . import node_fetch  # noqa: F401 (registers node.manifests and node.fetch)
@@ -189,6 +194,9 @@ CONST_TRACE_PREVIEW_BYTES = CONST_TRACE_PAYLOAD_CAP - 1_024
 # Step 3). Each pass after the first opens the stream's next writer, so a
 # second pass settles unless runs keep ending under it.
 _RUN_LOG_RESOLVE_PASSES = 4
+
+# The codes an ending engine's data door answers with, which nothing else says: it took no pipe for the request, or cut it
+ENGINE_ENDS = (CONST_ENGINE_ENDING_CODE, CONST_ENGINE_CUT_CODE)
 
 # What a holder of a shared engine reads of the engine's end (TaskEngine.holder_exit_text), by how it ended: the
 # engine's own exit text names whatever it did last, which may be another holder's work or the internals of a pipe
@@ -2044,6 +2052,10 @@ def merge_status_notes(existing: List[Any], incoming: List[Any]) -> List[Any]:
     return merged
 
 
+#: Seconds the call that runs has waited for ending engines: each message, and each scheduled start, runs in a task of its own
+END_WAITED: ContextVar[float] = ContextVar('END_WAITED', default=0.0)
+
+
 class TaskEngine(DAPBase):
     """
     Pipeline task execution and lifecycle management system.
@@ -3289,7 +3301,123 @@ class TaskEngine(DAPBase):
         except Exception as e:
             self.debug_message(f'Could not answer the task: {e}')
 
-    async def _send_data(self, data: Dict[str, Any], *, stream: bool = False) -> None:
+    async def _send_data(self, data: Dict[str, Any], *, stream: bool = False) -> Dict[str, Any]:
+        """
+        Send one data request to the engine (:meth:`_exchange_data`); an end nobody asked for is told as what it is.
+
+        Args:
+            data: The data request.
+            stream: The frame is one of a pipe's stream.
+
+        Returns:
+            The engine's answer.
+
+        Raises:
+            EngineEnding: The engine ended before it took the request, which may be sent to a fresh one.
+            TaskError: TASK_STOPPED with ``mayHaveRun``: the engine ended and may have had it. It is never sent again.
+            Exception: As :meth:`_exchange_data`, for an engine that lives on or was asked to stop.
+        """
+        progress: List[Any] = []
+        try:
+            return await self._exchange_data(data, progress, stream=stream)
+        except Exception as error:
+            args = data.get('arguments') or {}
+            told = await self._end_told(error, args, progress)
+            if told is error:
+                raise
+            raise told from error
+
+    async def _end_told(self, error: Exception, args: Dict[str, Any], progress: List[Any]) -> Exception:
+        """
+        What a failed data request is told: ``error`` itself, or that the engine ended under it or before it.
+
+        Args:
+            error: What :meth:`_exchange_data` raised.
+            args: The request's arguments.
+            progress: The connection the request was passed to, then the engine's answer, as far as it came.
+
+        Returns:
+            The error to raise.
+        """
+        # Step 1: an answer of a living engine, or a refusal before the send, stands
+        code = getattr(error, 'code', None)
+        if len(progress) > 1 and code not in ENGINE_ENDS:
+            return error
+        if not progress and (not self._ran or (self._data_client is not None and not self._is_terminating)):
+            return error
+
+        # Step 2: how the engine ended, if it did. One that does not say so itself lives on while its connection stands,
+        # or it takes a new one (asked for at once, since an ending engine closes its door before its connections), or
+        # its process is there when the time is up
+        says_so = code in ENGINE_ENDS
+        lost = progress[0] if len(progress) == 1 else None
+        broken = isinstance(error, ConnectionError)  # and the client may not have noticed yet
+        if lost is not None and self._data_client is lost and lost.is_connected() and not broken:
+            return error
+        if not says_so:
+            self._redial_later(0)
+        ended = await self.settled(gone=None if says_so else (None, lost))
+        there = self.is_live and self._launch is not None and self._launch.returncode is None
+        if not self.ends_unasked or (not ended and there and not says_so):
+            return error if not isinstance(error, TaskError) else RuntimeError(str(error))
+
+        # Step 3: a request no engine took goes to a fresh one; any other may have run, and is never sent again
+        if (not progress or code == CONST_ENGINE_ENDING_CODE) and args.get('pipeId') is None:
+            return EngineEnding(self.engine_key) if ended else self.still_ending()
+        return self._end_error(ended)
+
+    def _end_error(self, ended: bool) -> TaskError:
+        """TASK_STOPPED for a request this engine may have had, with how it ended; its own text to its owner alone."""
+        text = self.holder_exit_text() if ended or self.shared else ''
+        text = re.sub(r'\s+at \([^()]*:\d+\)', '', text) or 'The engine stopped'
+        return TaskError(TaskError.STOPPED, text, mayHaveRun=True)
+
+    @property
+    def ends_unasked(self) -> bool:
+        """Whether nobody asked for the engine's end: a crash, a kill, or its own inactivity timer."""
+        reason = self._ended_stop[0] if self._ended_stop else self._stop_reason
+        return reason is None or self.dormant_reason == 'ttl'
+
+    @property
+    def ending(self) -> bool:
+        """True while an engine that ran is on its way out unasked: its holders' next call waits and starts it again."""
+        return self._ran and self.state is EngineState.STOPPING and self.ends_unasked and not self.left_running
+
+    async def settled(self, gone: Optional[tuple] = None) -> bool:
+        """
+        Wait for an end nobody asked for, at most ``CONST_ENGINE_END_WAIT`` in all for one call.
+
+        Args:
+            gone: What an engine without a connection has for one; the wait is over once it has another, so it lives on.
+
+        Returns:
+            True once the engine has ended, its final state set.
+        """
+        spent, began = END_WAITED.get(), time.monotonic()
+        while not self.is_task_complete() and self.ends_unasked and not self._server._is_stopping():
+            if gone is not None and not self._is_terminating and self._data_client not in gone:
+                break
+            if spent + time.monotonic() - began >= CONST_ENGINE_END_WAIT:
+                break
+            await asyncio.sleep(0.05)
+        END_WAITED.set(spent + time.monotonic() - began)
+        return self.is_task_complete()
+
+    def still_ending(self) -> TaskError:
+        """The refusal of a call whose engine did not finish ending in time: nothing of the call ran."""
+        return TaskError(
+            TaskError.ENGINE_UNAVAILABLE,
+            'The engine is still stopping; send the request again in a moment',
+            engineKey=self.engine_key,
+            reason='stopping',
+        )
+
+    #: Whether this run ever confirmed running: an end before that is a failed start
+    _ran = False
+
+    async def _exchange_data(
+        self, data: Dict[str, Any], progress: List[Any], *, stream: bool = False
+    ) -> Dict[str, Any]:
         """
         Send data requests to task's data communication channel.
 
@@ -3303,6 +3431,7 @@ class TaskEngine(DAPBase):
 
         Args:
             data: Data processing request
+            progress: Filled with the connection just before the send, then with the answer.
 
         Returns:
             Response from pipeline's data processing system
@@ -3319,6 +3448,8 @@ class TaskEngine(DAPBase):
             # Outside the lock: the dial the signal started runs under the lock
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._data_connected.wait(), CONST_CHANNEL_DATA_WAIT)
+            if self._is_terminating:
+                raise RuntimeError('Task is terminating, cannot process data requests')
 
         # No connection yet, or the signalled dial failed: dial here
         async with self._data_lock:
@@ -3349,6 +3480,7 @@ class TaskEngine(DAPBase):
                 raise RuntimeError(f'You are looking for a "{provider}", but this pipeline isn\'t it')
 
         # A stream frame: an event of this connection's own numbering (build_event), no reply
+        progress.append(client)
         if stream:
             await client._send(client.build_event(STREAM_EVENT, body=args))
             return {}
@@ -3367,6 +3499,7 @@ class TaskEngine(DAPBase):
             arguments=args,
             token=args.get('token'),
         )
+        progress.append(response)
 
         # Error text a caller receives can quote a credential a fetch handed out: masked before the caller sees it,
         # with the values of the frame's own control only, never another holder's (another caller's value echoed
@@ -3959,8 +4092,9 @@ class TaskEngine(DAPBase):
         state, send the final status and terminal events, and close the
         run-log chapter. Called once per run, from _terminated() only.
         """
-        # Block new operations (e.g. data requests) during teardown
+        # Block new operations (e.g. data requests) during teardown, and wake the ones waiting for a connection
         self._is_terminating = True
+        self._data_connected.set()
 
         # This run's end is on its way: a server stop that finds its writers
         # now lets this teardown write its own outcome (end_live_runs)
@@ -3982,6 +4116,8 @@ class TaskEngine(DAPBase):
         # ended, so the reason is read again after that wait
         stop_reason = self._stop_reason
         end_observed = self._crash is not None or self._launch is None or self._launch.returncode is not None
+        if end_observed:
+            self._ended_stop = (stop_reason,)
 
         # Refused output lines still waiting for their window's summary: a run
         # that ended reports nothing more, and leaves no task behind. Only
@@ -5804,6 +5940,7 @@ class TaskEngine(DAPBase):
         self._status.state = TASK_STATE.RUNNING.value
         if self.state in (EngineState.NEW, EngineState.STARTING):
             self.state = EngineState.RUNNING
+            self._ran = True
 
     def send_scheduled_updates(self):
         """Mark status as updated for next broadcast cycle."""
@@ -5877,11 +6014,16 @@ class TaskEngine(DAPBase):
 
         Raises:
             TimeoutError: If no subprocess events for 30 seconds
+            EngineEnding: A request met an engine that ran and is ending by itself
             TaskError: ``TASK_COMPLETED`` for a completion that is no start
                 (see above); ``TASK_STOPPED`` with the exit message for a run
                 stopped or failed before it confirmed running
         """
         while True:
+            # It ran and is ending by itself: nothing has the request, which looks for the run's engine again
+            if not start and self.ending:
+                raise EngineEnding(self.engine_key)
+
             # Check current state
             current_state = self._status.state
 
@@ -6469,6 +6611,7 @@ class TaskEngine(DAPBase):
             self._stop_reason = None
             self._ended_stop = None
             self.dormant_reason = None
+            self._ran = False
 
             # Every start is a new launch: a new engineId, so the trace ids
             # of a dormant restart never alias the previous launch's (plan 7.4)
