@@ -8,7 +8,7 @@ import sys
 import asyncio
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 # Remove auto-added script directory to avoid import conflicts with the ai package
 if sys.path and (sys.path[0].endswith('ai') or sys.path[0].endswith('ai\\') or sys.path[0].endswith('ai/')):
@@ -739,7 +739,7 @@ def _install_nodes() -> Optional[List[str]]:
                 raise TaskNodesError(f'Refusing to run: node {provider} could not be installed ({e})') from e
             # Only a folder this run wrote: unpack keeps a folder with no digest mark (the engine's own copy)
             if _digest(folder, provider) == sha256:
-                _installed_now.append(folder)
+                _installed_now.append((folder, sha256))
             debug(f'installed node {provider} v{node.get("version")} into {folder}')
         finally:
             try:
@@ -749,8 +749,8 @@ def _install_nodes() -> Optional[List[str]]:
     return list(modules)
 
 
-#: The node folders this run unpacked (``_install_nodes``), for ``_remove_installed``
-_installed_now: List[str] = []
+#: The node folders (and their installed digests) this run unpacked (``_install_nodes``), for ``_remove_installed``
+_installed_now: List[Union[Tuple[str, str], str]] = []
 
 
 def _remove_installed() -> None:
@@ -759,12 +759,42 @@ def _remove_installed() -> None:
     Every engine process compiles its constraints from all of the nodes folder as it starts, the server's
     too. A node this run brought that cannot be installed with what is there would refuse every one of
     them, not only this run, until someone deleted the folder by hand: the run that brought it takes it
-    away again. A folder that was there before this run stays.
+    away again. A folder that was there before this run, or that another run replaced since, stays.
     """
+    from ai.common import node_packages
+
     while _installed_now:
-        folder = _installed_now.pop()
-        shutil.rmtree(folder, ignore_errors=True)
-        debug(f'removed {folder}: its requirements could not be compiled with the nodes already here')
+        entry = _installed_now.pop()
+        if isinstance(entry, tuple):
+            folder, expected_sha = entry
+        else:
+            folder, expected_sha = entry, None
+        parent = os.path.dirname(folder)
+        module = os.path.basename(folder)
+        if not parent or not module or not os.path.exists(folder):
+            continue
+        lock = os.path.join(parent, f'.rrnode-lock-{module}')
+        try:
+            _acquire_node_lock(lock)
+        except (OSError, TaskNodesError) as e:
+            debug(f'skipped removing {folder}: could not lock shared folder ({e})')
+            continue
+        try:
+            if expected_sha is not None:
+                try:
+                    current = node_packages.digest_of(folder)
+                except (OSError, UnicodeDecodeError):
+                    current = None
+                if current != expected_sha:
+                    debug(f'kept {folder}: replaced by another run since this run installed it')
+                    continue
+            shutil.rmtree(folder, ignore_errors=True)
+            debug(f'removed {folder}: its requirements could not be compiled with the nodes already here')
+        finally:
+            try:
+                os.remove(lock)
+            except OSError:
+                pass
 
 
 def _open_channel_and_install(server: Optional[Any], future: Optional[Any] = None) -> Optional[List[str]]:

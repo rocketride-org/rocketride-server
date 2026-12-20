@@ -1566,3 +1566,51 @@ def test_a_node_package_replaces_the_requirement_files_written_for_it(monkeypatc
     monkeypatch.setattr(node, '_env_holds_nodes', False)
     node._install_nodes()
     assert node_packages.digest_of(str(stub)) is None
+
+
+def test_failure_cleanup_preserves_node_replaced_by_another_run_and_removes_unreplaced_one(monkeypatch, tmp_path):
+    """When a later node fails (e.g. non-UTF-8 digest), cleanup keeps a shared node another run replaced."""
+    from ai.common import node_packages
+
+    rail = _rail(
+        monkeypatch,
+        tmp_path,
+        {'acme.first': 'acme__first', 'acme.second': 'acme__second'},
+        ['acme.first', 'acme.second'],
+    )
+    monkeypatch.setattr(node, '_channel_signal', lambda *args: None)
+    listening = SimpleNamespace(server=SimpleNamespace(started=True))
+
+    # Corrupt acme__second's digest marker with non-UTF-8 bytes so reading it raises TaskNodesError
+    second_dir = rail.nodes_dir / 'acme__second'
+    second_dir.mkdir(parents=True)
+    (second_dir / node_packages.DIGEST_FILE).write_bytes(b'\xff\xfe')
+
+    # Intercept digest_of on acme__second to simulate another run replacing acme__first after Run 1 released its lock
+    first_dir = rail.nodes_dir / 'acme__first'
+    real_digest = node_packages.digest_of
+    replaced = False
+
+    def digest_with_concurrent_replace(folder: str):
+        nonlocal replaced
+        if folder == str(second_dir) and not replaced and first_dir.exists():
+            replaced = True
+            (first_dir / node_packages.DIGEST_FILE).write_text('sha-from-second-run\n', encoding='utf-8')
+            (first_dir / 'v2_marker.txt').write_text('run2', encoding='utf-8')
+        return real_digest(folder)
+
+    monkeypatch.setattr(node_packages, 'digest_of', digest_with_concurrent_replace)
+    monkeypatch.setattr(node, '_installed_now', [])
+    with pytest.raises(node.TaskNodesError, match='acme.second'):
+        node._open_channel_and_install(listening)
+    assert first_dir.exists(), 'replacement installed by another run must not be removed'
+    assert (first_dir / 'v2_marker.txt').read_text(encoding='utf-8') == 'run2'
+    assert real_digest(str(first_dir)) == 'sha-from-second-run'
+
+    # Complementary case: when nobody replaced acme__first, cleanup removes the folder this run installed
+    shutil.rmtree(first_dir)
+    monkeypatch.setattr(node_packages, 'digest_of', real_digest)
+    monkeypatch.setattr(node, '_installed_now', [])
+    with pytest.raises(node.TaskNodesError, match='acme.second'):
+        node._open_channel_and_install(listening)
+    assert not first_dir.exists(), 'unreplaced folder installed by the failing run is removed'
