@@ -2280,9 +2280,7 @@ class TaskMetrics:
                 if counts_state is None:
                     m_cnt, o_cnt = count_llm_names(advisory)
                     counts_state = [m_cnt, o_cnt]
-                booked = llm_model_name_within(
-                    advisory, name, held=counts_state[0], overflow_held=counts_state[1]
-                )
+                booked = llm_model_name_within(advisory, name, held=counts_state[0], overflow_held=counts_state[1])
                 if booked not in advisory:
                     if is_llm_model_name(booked):
                         counts_state[0] += 1
@@ -3116,7 +3114,11 @@ class TaskMetrics:
                 # figure of the copy that is not a figure leaves the held one
                 earlier = self._orphans.get(trace_id)
                 earlier_bucket = earlier[0] if earlier else self._unclaimed_buckets.get(trace_id)
-                held = _finite_figures(earlier_bucket.get('timers')) if earlier_bucket else self._unclaimed.get(trace_id, {})
+                held = (
+                    _finite_figures(earlier_bucket.get('timers'))
+                    if earlier_bucket
+                    else self._unclaimed.get(trace_id, {})
+                )
                 held_counts = (
                     _finite_figures(earlier_bucket.get('counters'), CONST_COUNTER_MAX) if earlier_bucket else {}
                 )

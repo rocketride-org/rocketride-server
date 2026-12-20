@@ -2061,7 +2061,9 @@ async def test_unmarked_pipeline_skips_node_store_resolve_and_verify_plans(monke
 
     # 3. DAP execute skips node_store.resolve for unmarked pipes before handing off to start_task
     server = MagicMock()
-    server.start_task = AsyncMock(side_effect=TaskError(TaskError.INVALID_ARGUMENT, FORMAT_MARKER_MISSING, field='pipeline'))
+    server.start_task = AsyncMock(
+        side_effect=TaskError(TaskError.INVALID_ARGUMENT, FORMAT_MARKER_MISSING, field='pipeline')
+    )
     exec_conn = SimpleNamespace(
         _account_info=SimpleNamespace(devTeam='t1', userId='u1'),
         _trusted_attribution=None,
@@ -2352,7 +2354,9 @@ async def test_on_rrext_validate_skips_recording_requirements_for_invalid_pipeli
 
     # Pipeline-level schema/structural error: must not persist requirements
     monkeypatch.setattr(
-        cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [{'message': 'invalid config'}], 'warnings': []}
+        cmd_misc,
+        'validatePipeline',
+        lambda payload, custom: {'errors': [{'message': 'invalid config'}], 'warnings': []},
     )
     await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
     assert recorded == []
@@ -2399,7 +2403,11 @@ async def test_on_rrext_validate_skips_recording_requirements_for_invalid_pipeli
         cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [{'message': 'schema error'}], 'warnings': []}
     )
     await MiscCommands._record_validated_requirements(
-        conn, pipeline, ('user-1', 'org-1'), key='app:store.viewer/badPipe', served_org='org-1',
+        conn,
+        pipeline,
+        ('user-1', 'org-1'),
+        key='app:store.viewer/badPipe',
+        served_org='org-1',
         errors=[{'message': 'schema error'}],
     )
     assert recorded == [('org-1', 'app:store.viewer/badPipe', [], 'user-1')]

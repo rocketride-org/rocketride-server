@@ -6288,7 +6288,11 @@ def test_unclaimed_open_trace_adopted_with_full_figures_when_claim_lands_while_i
 
     # Also verify end_tree() adopts a newly claimable unclaimed open trace directly
     tm.merge_subprocess_metrics(
-        {'traces': {'43': {'timers': {'cpu_thread': 5.0, 'gpu_compute': 20.0}, 'counters': {'requests': 1}, 'closed': False}}}
+        {
+            'traces': {
+                '43': {'timers': {'cpu_thread': 5.0, 'gpu_compute': 20.0}, 'counters': {'requests': 1}, 'closed': False}
+            }
+        }
     )
     owners[43] = task_metrics.TraceUsage(
         control_key='ctrl-1',

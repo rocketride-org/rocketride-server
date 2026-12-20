@@ -722,7 +722,8 @@ def test_the_typescript_clients_fixture_is_what_the_view_serves():
 def test_stamped_users_dedups_and_caches_across_chunks(monkeypatch):
     """Regression R14-C07-05-b2: _stamped_users deduplicates repeated userIds before
     json.loads, and reader_view_segment caches the full segment's stamped-user set
-    by content digest so multi-chunk single-user reads scan once instead of O(K^2)."""
+    by content digest so multi-chunk single-user reads scan once instead of O(K^2).
+    """
     from ai.modules.task import run_log_view as view_mod
 
     # 1. Deduplication: 500 identical userIds -> 1 json.loads call
@@ -765,7 +766,9 @@ def test_stamped_users_dedups_and_caches_across_chunks(monkeypatch):
 
     # 2. Multi-user segment: a second user at the end still allows early single-user chunks to fast-path
     #    and still strips/filters once the second user appears.
-    bob_status = b'{"type":"event","event":"apaevt_status_update","body":{"userId":"bob","shared":true,"totalCount":5}}\n'
+    bob_status = (
+        b'{"type":"event","event":"apaevt_status_update","body":{"userId":"bob","shared":true,"totalCount":5}}\n'
+    )
     raw_mixed = one_line * 500 + bob_status
     chunk_early = reader_view_segment(raw_mixed, 0, step, 'alice', view=VIEW_FULL)
     assert chunk_early == raw_mixed[0:step].decode('utf-8')

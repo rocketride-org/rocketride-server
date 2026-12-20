@@ -1088,7 +1088,9 @@ def test_lifecycle_regions_linear_time_on_adversarial_many_sources_and_roots():
         prev = cid
     for i in range(400):
         rid = f'r{i}'
-        components.append({'id': rid, 'provider': 'rocketride.tool_pipe', 'control': [{'classType': 'tool', 'from': f'm{i}'}]})
+        components.append(
+            {'id': rid, 'provider': 'rocketride.tool_pipe', 'control': [{'classType': 'tool', 'from': f'm{i}'}]}
+        )
         components.append({'id': f'sub{i}', 'provider': 'rocketride.prompt', 'input': [{'lane': 'text', 'from': rid}]})
 
     t0 = time.perf_counter()
@@ -1098,9 +1100,17 @@ def test_lifecycle_regions_linear_time_on_adversarial_many_sources_and_roots():
 
     # 2) 500 sources feeding one hub with 100 control roots
     multi = [{'id': f's{i}', 'provider': 'rocketride.chat'} for i in range(500)]
-    multi.append({'id': 'hub', 'provider': 'rocketride.prompt', 'input': [{'lane': 'questions', 'from': f's{i}'} for i in range(500)]})
+    multi.append(
+        {
+            'id': 'hub',
+            'provider': 'rocketride.prompt',
+            'input': [{'lane': 'questions', 'from': f's{i}'} for i in range(500)],
+        }
+    )
     for i in range(100):
-        multi.append({'id': f'r{i}', 'provider': 'rocketride.tool_pipe', 'control': [{'classType': 'tool', 'from': 'hub'}]})
+        multi.append(
+            {'id': f'r{i}', 'provider': 'rocketride.tool_pipe', 'control': [{'classType': 'tool', 'from': 'hub'}]}
+        )
         multi.append({'id': f'sub{i}', 'provider': 'rocketride.prompt', 'input': [{'lane': 'text', 'from': f'r{i}'}]})
 
     t0 = time.perf_counter()
@@ -1112,7 +1122,11 @@ def test_lifecycle_regions_linear_time_on_adversarial_many_sources_and_roots():
     too_many = {
         'components': [
             {'id': 's0', 'provider': 'rocketride.chat'},
-            {'id': 'r0', 'provider': 'rocketride.tool_pipe', 'control': [{'classType': 'tool', 'from': 's0'}] * (MAX_CHECKED_INPUTS + 1)},
+            {
+                'id': 'r0',
+                'provider': 'rocketride.tool_pipe',
+                'control': [{'classType': 'tool', 'from': 's0'}] * (MAX_CHECKED_INPUTS + 1),
+            },
         ]
     }
     capped = lifecycle_region_problems(too_many, ['s0'])

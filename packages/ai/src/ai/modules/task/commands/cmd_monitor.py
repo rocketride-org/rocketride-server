@@ -473,10 +473,19 @@ class MonitorCommands(DAPConn):
                 return
 
         # Get the task by its registry key (reuse pre-resolved control when broadcast provided it)
-        control = prepared.control if (prepared is not None and prepared.control is not None) else self._server.control_by_key(key)
+        control = (
+            prepared.control
+            if (prepared is not None and prepared.control is not None)
+            else self._server.control_by_key(key)
+        )
 
         # Fast-path subscription check before visibility/permission work when keys are precomputed
-        if not direct and prepared is not None and prepared.keys is not None and not prepared.matches_monitors(self._monitors, event_type):
+        if (
+            not direct
+            and prepared is not None
+            and prepared.keys is not None
+            and not prepared.matches_monitors(self._monitors, event_type)
+        ):
             return
 
         # Whether this person sees the run at all is THE one rule (run_view):

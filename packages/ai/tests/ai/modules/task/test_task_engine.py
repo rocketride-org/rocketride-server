@@ -3691,7 +3691,8 @@ async def test_on_event_engine_event_records_pipeline_activity_for_a_dev_task(ev
 @pytest.mark.asyncio
 async def test_on_event_status_metrics_merges_without_forwarding():
     """Regression R14-C07-03-b1: apaevt_status_metrics updates _task_metrics and
-    dev activity without forwarding to _forward_task_event / run logs."""
+    dev activity without forwarding to _forward_task_event / run logs.
+    """
     t = _event_task()
     t._update_status = lambda msg: TaskEngine._update_status(t, msg)
     t._task_metrics = MagicMock()

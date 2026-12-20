@@ -822,7 +822,8 @@ def test_rrext_handlers_still_dispatch_by_name():
 async def test_log_segment_response_offloads_to_send_text_raw_and_enforces_r324(monkeypatch):
     """Regression R14-C07-05-b2: large successful rrext_log segment responses offload
     backstop + JSON encoding to send_text_raw and withhold the reply if the session
-    standing changes during the offload (R324)."""
+    standing changes during the offload (R324).
+    """
     import asyncio
     import json
     from ai.modules.task import run_log_seal

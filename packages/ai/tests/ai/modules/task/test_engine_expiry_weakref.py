@@ -135,17 +135,19 @@ async def test_message_handler_transport_context_does_not_pin_closed_transport()
     captured_ctx = None
     transport = TransportWebSocket('ws://localhost:1')
     transport._connected = True
+    ref = weakref.ref(transport)
 
     async def on_receive(_msg):
         nonlocal captured_ctx
-        assert handling_a_message_of(transport) is True
+        current = ref()
+        assert current is not None
+        assert handling_a_message_of(current) is True
         captured_ctx = contextvars.copy_context()
 
     transport.bind(on_receive=on_receive)
     await transport._receive_data('{"type":"event","event":"x"}')
     assert captured_ctx is not None
 
-    ref = weakref.ref(transport)
     del transport
     gc.collect()
     assert ref() is None

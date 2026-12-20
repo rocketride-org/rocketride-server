@@ -693,8 +693,7 @@ def lifecycle_region_problems(pipeline: Dict[str, Any], sources: Iterable[str]) 
                     {
                         'id': first,
                         'message': (
-                            'Cycle detected in the pipeline connections reachable from lifecycle root '
-                            f'{label(None)}'
+                            f'Cycle detected in the pipeline connections reachable from lifecycle root {label(None)}'
                         ),
                     }
                     if single_source is not None
@@ -775,7 +774,9 @@ def lifecycle_region_problems(pipeline: Dict[str, Any], sources: Iterable[str]) 
         owner: Dict[str, str] = {}
         has_region: Set[str] = set()
         for root in root_order:
-            pending = [nxt for nxt in data_adj.get(root, ()) if nxt in reachable and nxt != root and nxt != single_source]
+            pending = [
+                nxt for nxt in data_adj.get(root, ()) if nxt in reachable and nxt != root and nxt != single_source
+            ]
             while pending:
                 node = pending.pop()
                 if node == root or node == single_source or node in head_claimed:

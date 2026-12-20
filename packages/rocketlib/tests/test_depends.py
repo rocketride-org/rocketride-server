@@ -3350,9 +3350,7 @@ class TestRunEnvironment:
         assert run.installs == []
         assert not (run.env / 'cache' / 'file-constraints.txt').exists()
 
-    def test_zero_install_fast_path_still_runs_exclude_hooks_and_does_not_leak_other_nodes(
-        self, run, exe_dir
-    ):
+    def test_zero_install_fast_path_still_runs_exclude_hooks_and_does_not_leak_other_nodes(self, run, exe_dir):
         """Skipping file closure compile still invokes exclude hooks with [] when everything is installed,
         and falls back to per-file compile (without passing another node's uninstalled pin to hooks) when
         nodes-constraints.txt still has uninstalled pins.
@@ -3392,9 +3390,7 @@ class TestRunEnvironment:
             depends.depends(str(node_c))
         assert len(run.calls) == before_calls
 
-    def test_extra_file_overlapping_uninstalled_base_requirement_rebuilds_nodes_scope_and_installs(
-        self, run, exe_dir
-    ):
+    def test_extra_file_overlapping_uninstalled_base_requirement_rebuilds_nodes_scope_and_installs(self, run, exe_dir):
         """A non-base requirements file whose requirement line already appears in base_files (e.g. an
         optional uninstalled ai/ dependency) must still invalidate nodes-constraints.txt via nodes.hash
         and install into site-libs rather than being skipped by the zero-install fast path.

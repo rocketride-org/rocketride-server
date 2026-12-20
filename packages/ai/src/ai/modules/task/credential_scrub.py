@@ -692,7 +692,9 @@ _MATCHER_SHARD = 2048
 _MATCHER_MAX_MEM = 16 * 1024 * 1024
 
 #: Exceptions from RE2 or UTF-8 encoding (e.g. lone surrogates) that fall back to the plain Python substring scan.
-_MATCHER_ERRORS: Tuple[type, ...] = (_re2.error, UnicodeEncodeError, ValueError) if _re2 is not None else (UnicodeEncodeError, ValueError)
+_MATCHER_ERRORS: Tuple[type, ...] = (
+    (_re2.error, UnicodeEncodeError, ValueError) if _re2 is not None else (UnicodeEncodeError, ValueError)
+)
 
 
 class _Matcher:
@@ -808,6 +810,7 @@ def _invalidate_merged_cache() -> None:
     global _cache_epoch
     _cache_epoch += 1
     _merged_cache.clear()
+
 
 #: The engines each control held whose output may still quote its values, and the controls that ended meanwhile
 _pins: Dict[str, Set[str]] = {}

@@ -544,7 +544,7 @@ class TaskConn(
 
                 text = await asyncio.to_thread(_encode_log_response)
                 if getattr(self, '_session_epoch', 0) != epoch and holding_standing(self) != standing:
-                    self.debug_message('The reply to \'rrext_log\' was withheld: the session changed')
+                    self.debug_message("The reply to 'rrext_log' was withheld: the session changed")
                     refusal = self.build_exception(
                         {'seq': message.get('request_seq'), 'command': message.get('command')},
                         SessionChanged(REPLY_SESSION_CHANGED),

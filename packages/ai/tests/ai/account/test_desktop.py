@@ -1131,7 +1131,10 @@ async def test_oss_handle_public_scans_each_meta_at_most_once(monkeypatch):
                 ],
             },
             actor,
-            metadata={'kind': 'pipe', 'manifest': {'listed': True, 'name': f'Pipe {i}', 'mode': 'free', 'tagline': 't'}},
+            metadata={
+                'kind': 'pipe',
+                'manifest': {'listed': True, 'name': f'Pipe {i}', 'mode': 'free', 'tagline': 't'},
+            },
             state='ready',
         )
         await backend.publish_set(
@@ -1233,5 +1236,8 @@ async def test_push_account_computes_desktop_pipe_tiles_once_across_many_connect
     assert tile_calls == 1
     assert removed_calls == 1
     assert len(sent) == 6
-    assert all([a['id'] for a in body['apps']] == ['rocketride.playground', 'rocketride.bot1', 'rocketride.removed1'] for _, _, body in sent)
+    assert all(
+        [a['id'] for a in body['apps']] == ['rocketride.playground', 'rocketride.bot1', 'rocketride.removed1']
+        for _, _, body in sent
+    )
     assert conns[0]._account_info.apps is not conns[1]._account_info.apps

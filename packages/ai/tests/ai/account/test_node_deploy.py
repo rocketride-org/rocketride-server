@@ -1371,12 +1371,12 @@ async def test_summary_cache_resists_scan_thrashing_and_coalesces_concurrent_mis
     def fake_summary(node):
         nonlocal calls
         calls += 1
-        return {'summary': {'protocol': f"{node['nodeId']}://"}}
+        return {'summary': {'protocol': f'{node["nodeId"]}://'}}
 
     monkeypatch.setattr(node_deploy, 'summary_record', fake_summary)
     rows = [{'nodeId': f'acme.n{i}', 'sha256': f's{i}', 'services': {'services.json': {}}} for i in range(55)]
     for row in rows:
-        assert await node_deploy._summary_of_row(row) == {'protocol': f"{row['nodeId']}://"}
+        assert await node_deploy._summary_of_row(row) == {'protocol': f'{row["nodeId"]}://'}
     calls = 0
     for _ in range(3):
         for row in rows:

@@ -2075,7 +2075,8 @@ async def test_a_keyframe_after_an_oversized_status_carries_that_statuss_counts(
 @pytest.mark.asyncio
 async def test_run_log_drops_status_metrics_and_samples_status_counts(istore, spool_root, monkeypatch):
     """Regression R14-C07-03-b1: apaevt_status_metrics is never persisted and
-    apaevt_status_counts obeys CONST_LOG_STATUS_SAMPLE_SECONDS."""
+    apaevt_status_counts obeys CONST_LOG_STATUS_SAMPLE_SECONDS.
+    """
     monkeypatch.setattr(run_log, 'WRITERS', {})
     monkeypatch.setattr(run_log, 'CONST_LOG_STATUS_SAMPLE_SECONDS', 5.0)
     stamp, raise_floor, _ = make_stamp()
@@ -2101,7 +2102,8 @@ async def test_run_log_drops_status_metrics_and_samples_status_counts(istore, sp
 @pytest.mark.asyncio
 async def test_segment_bytes_releases_lease_when_cancelled(istore, spool_root, monkeypatch):
     """Regression R14-C07-05-b2: cancelling _segment_bytes mid-read still releases
-    its spool lease after the worker thread closes the file handle."""
+    its spool lease after the worker thread closes the file handle.
+    """
     import builtins
     import threading
 

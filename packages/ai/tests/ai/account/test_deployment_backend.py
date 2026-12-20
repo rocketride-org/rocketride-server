@@ -1874,7 +1874,15 @@ async def test_meta_json_stays_bounded_across_publish_delete_cycles_and_migrates
 
     store = FilesystemStore(f'filesystem://{tmp_path}')
     backend = FileDeploymentBackend(store)
-    pipe = {'schema': 2, 'project_id': 'churn', 'name': 'Churn', 'source': 'w1', 'components': [{'id': 'w1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source', 'type': 'rocketride.webhook'}}]}
+    pipe = {
+        'schema': 2,
+        'project_id': 'churn',
+        'name': 'Churn',
+        'source': 'w1',
+        'components': [
+            {'id': 'w1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source', 'type': 'rocketride.webhook'}}
+        ],
+    }
 
     meta_path = tmp_path / 'orgs' / 'org-1' / 'files' / '.deployments' / 'acme.churn' / 'meta.json'
     first_size = None

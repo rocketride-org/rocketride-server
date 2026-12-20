@@ -969,7 +969,9 @@ def _stored_when_values(
     try:
         if schema is None:
             schema = node_config.node_schema(provider)
-        index = _index_schema(schema if isinstance(schema, dict) else dict(schema)) if isinstance(schema, Mapping) else None
+        index = (
+            _index_schema(schema if isinstance(schema, dict) else dict(schema)) if isinstance(schema, Mapping) else None
+        )
     except Exception:
         index = None
     values: Dict[str, Any] = {}
@@ -2588,7 +2590,9 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
             # global key hashes it), never one another control's caller built
             value = {'node': node_id, 'control': control.control_id, 'type': decl.type, 'scopes': list(scopes.names)}
 
-            needs.append(requirement(node_id, decl, scopes, component.get('name'), (control.pipeline or {}).get('name')))
+            needs.append(
+                requirement(node_id, decl, scopes, component.get('name'), (control.pipeline or {}).get('name'))
+            )
             resolved_nodes.append((node_id, decl, scopes, value, stored))
 
     # Step 5: what the pipeline's nodes need, recorded before any refusal, so

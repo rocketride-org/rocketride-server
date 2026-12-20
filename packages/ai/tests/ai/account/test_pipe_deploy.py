@@ -766,7 +766,9 @@ async def test_desktop_pipe_tiles_batches_publish_and_version_reads():
             _pub('zeta.public0', PUBLIC, org='org-9', version=3, artifact_state='ready'),
         ],
         versions={
-            **{('org-1', f'acme.pipe{i}'): [_listed(2, name=f'Own {i}'), _listed(1, name=f'Pub {i}')] for i in range(6)},
+            **{
+                ('org-1', f'acme.pipe{i}'): [_listed(2, name=f'Own {i}'), _listed(1, name=f'Pub {i}')] for i in range(6)
+            },
             ('org-9', 'zeta.public0'): [_listed(3, name='Public Zero')],
         },
     )

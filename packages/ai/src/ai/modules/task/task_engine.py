@@ -1393,8 +1393,7 @@ def pipeline_arg_refusal(arg: str) -> Optional[str]:
     """
     if len(arg) > CONST_PIPELINE_ARGS_MAX_BYTES or len(arg.encode('utf-8')) > CONST_PIPELINE_ARGS_MAX_BYTES:
         return (
-            f'The pipeline arguments are over the cap of {CONST_PIPELINE_ARGS_MAX_BYTES} bytes. '
-            'Shorten the arguments.'
+            f'The pipeline arguments are over the cap of {CONST_PIPELINE_ARGS_MAX_BYTES} bytes. Shorten the arguments.'
         )
     refusal = _arg_macro_refusal(arg)
     if refusal:
@@ -5818,10 +5817,7 @@ class TaskEngine(DAPBase):
                 return
 
             detail_targets: Optional[Set[str]] = None
-            if (
-                event_type in ('apaevt_status_object', 'apaevt_status_counts')
-                and len(self._holds) > 1
-            ):
+            if event_type in ('apaevt_status_object', 'apaevt_status_counts') and len(self._holds) > 1:
                 active = self._active_status_controls()
                 self._mark_controls_dirty(active)
                 if not self.shared:

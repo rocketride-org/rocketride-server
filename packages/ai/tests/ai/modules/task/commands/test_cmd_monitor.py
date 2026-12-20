@@ -1276,7 +1276,8 @@ def test_the_permission_refusal_rides_the_error_packet_as_code():
 async def test_prepared_broadcast_event_serializes_once_across_many_subscribers(monkeypatch):
     """Regression R14-C07-04-b2: fan-out across N TaskConn subscribers serializes JSON
     and runs run_log_seal.backstop once per protocol instead of N times, produces valid
-    per-connection seq frames, handles body=None, and skips unsubscribed connections."""
+    per-connection seq frames, handles body=None, and skips unsubscribed connections.
+    """
     import json
     from ai.modules.task import run_log_seal
     from ai.modules.task.commands import cmd_monitor as cm_mod
@@ -1300,7 +1301,9 @@ async def test_prepared_broadcast_event_serializes_once_across_many_subscribers(
     ts.control_by_key = lambda k: control
 
     sent_raw: list[tuple[int, str]] = []
-    project_key = owner_key(control.run_kind, control.owner_id, control.project_id, control.source, control.pinned_version)
+    project_key = owner_key(
+        control.run_kind, control.owner_id, control.project_id, control.source, control.pinned_version
+    )
 
     for idx in range(25):
         conn = TaskConn.__new__(TaskConn)

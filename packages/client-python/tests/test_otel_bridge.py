@@ -950,10 +950,10 @@ class TestOtelLogRedaction:
         # Signed urllib3 relative path (report repro shape)
         assert (
             scrub_urls(
-                'Transient error HTTPConnectionPool(host=\'127.0.0.1\', port=1): '
+                "Transient error HTTPConnectionPool(host='127.0.0.1', port=1): "
                 'Max retries exceeded with url: /otel?sig=qa-r14-secret/v1/traces (Caused by NewConnectionError)'
             )
-            == 'Transient error HTTPConnectionPool(host=\'127.0.0.1\', port=1): '
+            == "Transient error HTTPConnectionPool(host='127.0.0.1', port=1): "
             'Max retries exceeded with url: /otel?<redacted> (Caused by NewConnectionError)'
         )
 
@@ -970,7 +970,9 @@ class TestOtelLogRedaction:
         )
 
         # Pathless URL with '@' in fragment must not mis-redact host as userinfo
-        assert scrub_urls('https://collector.example.com:4318#frag@ment') == 'https://collector.example.com:4318#frag@ment'
+        assert (
+            scrub_urls('https://collector.example.com:4318#frag@ment') == 'https://collector.example.com:4318#frag@ment'
+        )
 
         # Idempotent on already-redacted URLs and leaves normal prose question marks untouched
         already = 'endpoint http://<redacted>@127.0.0.1:4318/otel?<redacted> failed? yes'

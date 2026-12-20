@@ -1137,7 +1137,9 @@ def test_lines_of_and_handed_forms_cap_derived_lines(control):
     assert deduped[1] == 'unique-line-0000-xyz'
 
     # Across many JSON secret members, derived lines stay bounded by MAX_LINES
-    doc = json.dumps({f'secret_key_{k}': '\n'.join(f'm{k:02d}-line-{i:04d}-abcdef' for i in range(50)) for k in range(10)})
+    doc = json.dumps(
+        {f'secret_key_{k}': '\n'.join(f'm{k:02d}-line-{i:04d}-abcdef' for i in range(50)) for k in range(10)}
+    )
     values = credential_scrub.handed_forms([doc], [])
     credential_scrub.register_values(control, values)
     # 1 whole doc + 10 JSON members + at most MAX_LINES distinct lines
@@ -1146,8 +1148,10 @@ def test_lines_of_and_handed_forms_cap_derived_lines(control):
 
     # Pretty-printed JSON metadata lines do not crowd out a multi-line secret member's lines
     pretty = json.dumps(
-        {**{f'meta_{i:03d}': f'public-metadata-value-{i:03d}' for i in range(credential_scrub.MAX_LINES + 10)},
-         'private_key': 'secret-pem-line-0001\nsecret-pem-line-0002'},
+        {
+            **{f'meta_{i:03d}': f'public-metadata-value-{i:03d}' for i in range(credential_scrub.MAX_LINES + 10)},
+            'private_key': 'secret-pem-line-0001\nsecret-pem-line-0002',
+        },
         indent=2,
     )
     pretty_values = credential_scrub.handed_forms([pretty], [])
@@ -1241,7 +1245,10 @@ def test_snapshot_deduplicates_shared_controls_and_clears_merged_cache_on_drop()
         merged = credential_scrub.held_forms([*controls, extra])
         assert len(merged) == len(set(merged))
         assert [len(f) for f in merged] == sorted((len(f) for f in merged), reverse=True)
-        assert credential_scrub.mask(f'{shared_secrets[-1]} and extra-only-secret-987654', [*controls, extra]) == '*** and ***'
+        assert (
+            credential_scrub.mask(f'{shared_secrets[-1]} and extra-only-secret-987654', [*controls, extra])
+            == '*** and ***'
+        )
         assert len(credential_scrub._merged_cache) == 1
         # Order-independent cache hit and caller mutation isolation
         reordered = credential_scrub.held_forms([extra, *controls])

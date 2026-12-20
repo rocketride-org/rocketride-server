@@ -332,9 +332,7 @@ def seal_copies(value: Any, forms: Sequence[str], seal: Callable[[str], str]) ->
             for name, item in node.items():
                 # A key holding a held value is masked in both copies: readers never unseal a key
                 spans = (
-                    held_spans(name, forms)
-                    if forms and isinstance(name, str) and name and len(name) >= min_len
-                    else []
+                    held_spans(name, forms) if forms and isinstance(name, str) and name and len(name) >= min_len else []
                 )
                 key = replace_spans(name, spans, lambda _held: MASK) if spans else name
                 client[key], stored[key] = _walk_seal(item)
