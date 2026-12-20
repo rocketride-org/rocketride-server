@@ -158,12 +158,42 @@ fields left out:
 A webhook call is one HTTP request and one answer: the reply to the `POST`
 carries the pipeline's result. A webhook call is not retried or deduplicated by RocketRide:
 if your caller retries, the pipeline processes the body again. An error inside the
-pipeline is reported in the body of that reply, not delivered later: the object
-gets an `error` key and still has `"status": "OK"`, so check for `error`, not
-`status`. A failed model call is different: the LLM node returns it as the
-answer, a string that starts with `**LLM error**`, and the object has no
-`error` key, so also check the answer text. Each
+pipeline is reported in the body of that reply, not delivered later: the reply is
+`200`, the object gets an `error` key and its `status` can be `"OK"` or
+`"Error"`, so check for `error`, not `status`. A failed model call is different:
+the LLM node returns it as the answer, a string that starts with `**LLM error**`,
+and the object has no `error` key, so also check the answer text. Each
 result list under `body` has one entry per result the response node collected.
+
+### When a call is refused
+
+A call the server refuses answers `400` (other fields left out here):
+
+```json
+{
+  "status": "Error",
+  "error": {
+    "message": "Your pipeline is not running ('rocketride.webhook-example.source_1'; tried @spec, @me)",
+    "code": "TASK_NOT_REGISTERED"
+  }
+}
+```
+
+- `error.code` says why: no such pipeline (`TASK_NOT_REGISTERED`), one you may
+  not call (`TASK_PERMISSION_DENIED`), a plan or credits that do not cover it
+  (`SUBSCRIPTION_REQUIRED`, `OUT_OF_CREDITS`), an engine that could not serve it
+  (`TASK_ENGINE_UNAVAILABLE`, `TASK_ENGINE_START_FAILED`).
+- A `400` whose `error` has a `code` means no node received any of the body, so
+  sending it again processes nothing twice. It can help after
+  `TASK_ENGINE_UNAVAILABLE`, `TASK_ENGINE_START_FAILED`, `TASK_STOPPED` or
+  `TASK_COMPLETED`; the other codes need something changed first.
+- A form is refused this way only when every part was. Otherwise it answers
+  `200`, and each part that failed has its own `error`.
+- Two refusals stay `200` with the `error` on the object: a parameter value the
+  pipeline does not accept (`TASK_PARAM_REJECTED`), and one without a `code`.
+- A form that is broken or over a limit, and an unsupported packing, also answer
+  `400`.
+- The refused objects are also listed under `data.objects`.
 
 ### Form parts and compressed bodies
 
@@ -176,8 +206,9 @@ bytes are not text.
 A body sent with `Content-Encoding: gzip` is unpacked as it arrives. It is
 stopped once more than 100 MiB, and more than 100 times the bytes received so
 far, has come out. A gzip body that is damaged, cut short or stopped is never
-taken for a whole one: a raw body has the `error` on its object, and nodes may
-already have worked on part of it; a form answers `400`, and nothing ran.
+taken for a whole one: a raw body answers `200` with the `error` on the object,
+and nodes may already have worked on part of it; a form answers `400`, and
+nothing ran.
 
 Another known packing (`br`, `zstd`, `deflate`, `zip` and the like) is refused
 with `400`, also when the header is there by mistake and the body is plain. To
