@@ -1468,6 +1468,67 @@ describe('LogEventStream disk first', () => {
 		session.closeEventStream();
 	});
 
+	it.each([
+		[{ action: 'restart' }, 1],
+		[{ action: 'restart' }, 2],
+		[{ action: 'end', reason: 'restart' }, 1],
+	])('a run put on another version (%j, %i times) is followed by one more read of the disk for the restart marker', async (told, moves) => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show('live', 0, (item) => items.push(item));
+		await settle();
+		const seqs = Array.from({ length: moves }, (_, i) => 7 + i);
+		for (const seq of seqs) {
+			// The marker is recorded first; what the server tells of the move has no place in the sequence
+			client.segments.set(0, client.segments.get(0)! + line('apaevt_log_lifecycle', seq, 6, { action: 'restart', toVersion: 2 }) + '\n');
+			client.push('apaevt_task', live(0, { ...told, logSeq: undefined }));
+		}
+		expect(seqsOf(items)).toEqual([]);
+		await settle(1200);
+		expect(seqsOf(items)).toEqual(seqs);
+		session.closeEventStream();
+	});
+
+	it.each(['the first read', 'the last read'])('a move told during %s of a stream catching up is not forgotten', async (during) => {
+		const client = recordedRun();
+		const { session, items } = open(client);
+		await session.show('live', 0, (item) => items.push(item));
+		await settle();
+		// A gap sends the stream to the disk: it reads the segment, delivers, and reads it once more before it goes live
+		recordMore(client, 7);
+		client.segments.set(0, client.segments.get(0)! + line('output', 8, 7, { output: 'after a gap\n' }) + '\n');
+		let release = client.stall();
+		client.push('output', live(8, { output: 'after a gap\n' }));
+		await settle();
+		if (during === 'the last read') {
+			const first = release;
+			release = client.stall();
+			first();
+			await settle();
+			expect(seqsOf(items)).toEqual([7, 8]);
+		}
+		// Recorded after that read was asked, so its answer does not hold the marker
+		client.segments.set(0, client.segments.get(0)! + line('apaevt_log_lifecycle', 9, 8, { action: 'restart', toVersion: 2 }) + '\n');
+		client.push('apaevt_task', live(0, { action: 'restart', logSeq: undefined }));
+		release();
+		await settle(1300);
+		expect(seqsOf(items)).toEqual([7, 8, 9]);
+		session.closeEventStream();
+	});
+
+	it('an unstamped event that comes with no marker reads nothing', async () => {
+		const client = recordedRun();
+		const { session } = open(client);
+		await session.show('live', 0, () => undefined);
+		await settle();
+		const reads = client.reads;
+		client.push('apaevt_task', live(0, { action: 'begin', logSeq: undefined }));
+		client.push('apaevt_status_update', live(0, { completedCount: 3, logSeq: undefined }));
+		await settle(1200);
+		expect(client.reads).toBe(reads);
+		session.closeEventStream();
+	});
+
 	it('two reads of one segment at once append what was recorded once', async () => {
 		const client = recordedRun();
 		const { session } = open(client);

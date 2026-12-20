@@ -120,9 +120,8 @@ _SHOW_RETRY_S = 1.0
 # turn a burst of gaps into one read.
 _CATCH_UP_S = 0.25
 
-# How long, in seconds, after a run's end is delivered the disk is read once
-# more, for the run-end marker the server records after it and never sends
-# (see _arm_tail_read).
+# How long, in seconds, after a run's end or a restart the disk is read once
+# more, for the marker the server records and never sends (see _arm_tail_read).
 _TAIL_READ_S = 1.0
 
 # Live-bucket split trigger (approx serialized bytes retained): crossing it
@@ -271,7 +270,8 @@ class LogEventStream:
       on the catalog its own walk used, never on one stored meanwhile;
     - a run's end is followed by one more read of the disk a moment later:
       the run-end marker is recorded after the last event sent, so no
-      arrival would ever reveal it.
+      arrival would ever reveal it. A run put on another version is too, for
+      its restart marker.
 
     A gap the disk does not fill either (a seq the server gave an event it
     sent to no one) is then crossed. The disk reads a gap asks for are paced
@@ -1238,17 +1238,20 @@ class LogEventStream:
         # connection's protocol counter — meaningless here). An event without
         # body stamps is not a stamped task event; drop it.
         body = msg.get('body')
+        if self._closed or not isinstance(body, dict):
+            return
         if (
-            self._closed
-            or not isinstance(body, dict)
             # A seq is a whole number (the continuum counts events): anything
             # else is not a continuum stamp, in either SDK
-            or not isinstance(body.get('logSeq'), int)
+            not isinstance(body.get('logSeq'), int)
             or isinstance(body.get('logSeq'), bool)
             or not isinstance(body.get('eventTime'), (int, float))
             or isinstance(body.get('eventTime'), bool)
             or not math.isfinite(body['eventTime'])
         ):
+            # The server tells a run's move to another version without a stamp,
+            # and has recorded its restart marker before that
+            self._arm_tail_read(msg)
             return
         seq = body['logSeq']
         # A duplicate of something already bucketed: nothing new.
@@ -1384,20 +1387,23 @@ class LogEventStream:
 
     def _arm_tail_read(self, delivered: Optional[LogEvent] = None) -> None:
         """
-        After a run's end was delivered: read the disk once more, a moment later.
+        After a run's end, or its move to another version: read the disk once more, a moment later.
 
         The server records the run-end marker AFTER the last event it sends
         (the task's end), and never sends the marker. No later arrival
         reveals it, so without this a live stream would deliver it only with
         the next run or the next reconnect. One read, ``_TAIL_READ_S`` after
         the hand-over that follows the end; a marker not there yet is found
-        by whichever of those comes first, as before.
+        by whichever of those comes first, as before. The same holds for the
+        restart marker of a run that a call put on another version: the server
+        sends ``restart``, or ``end`` when the run left its engine, without a
+        place in the sequence.
 
         Args:
-            delivered: The event just delivered, when there is one (the pump
-                calls with none at its hand-over).
+            delivered: The event just delivered or told, when there is one (the
+                pump calls with none at its hand-over).
         """
-        if delivered is not None and _is_run_end(delivered):
+        if delivered is not None and _owes_marker(delivered):
             self._tail_due = True
         if not self._tail_due or not self._direct or self._tail_task is not None:
             return
@@ -1568,7 +1574,7 @@ class LogEventStream:
 
             self._watermark = _seq_of(nxt)
             self._base_pos = max(self._base_pos, event_time)
-            if _is_run_end(nxt):
+            if _owes_marker(nxt):
                 self._tail_due = True
             self._deliver(self._callback, {'event': nxt})
 
@@ -2049,9 +2055,9 @@ def _current_task() -> Optional['asyncio.Task']:
         return None
 
 
-def _is_run_end(ev: LogEvent) -> bool:
-    """Whether an event is a task's end: the last event the server SENDS of a run (the run-end marker it records afterwards is never sent)."""
-    return ev.get('event') == 'apaevt_task' and (ev.get('body') or {}).get('action') == 'end'
+def _owes_marker(ev: LogEvent) -> bool:
+    """Whether an event comes with a marker the server records and never SENDS: a run's end, or a restart."""
+    return ev.get('event') == 'apaevt_task' and (ev.get('body') or {}).get('action') in ('end', 'restart')
 
 
 def _first_seq_above(events: List[LogEvent], after_seq: int) -> int:
