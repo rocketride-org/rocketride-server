@@ -34,11 +34,38 @@ is asked.
 
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
-from ..types import EngineState, TaskError, require_session
+from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
+
+from ..types import EngineState, SessionChanged, TaskError, require_session
 
 if TYPE_CHECKING:
     from ..task_control import TaskControl
     from ..task_engine import TaskEngine
+    from ..task_server import TaskServer
+
+#: Intentional refusal exceptions that must not be rewritten to TASK_STOPPED when a task stops mid-flight.
+_PASS_THROUGH = (SessionChanged, TaskError, PermissionError, OutOfCreditsError, SubscriptionRequiredError)
+
+
+def stopped_in_flight(server: 'TaskServer', control: 'TaskControl') -> Callable[[], bool]:
+    """Snapshot the control's registration now; the returned check is True once a stop removed it."""
+    registry = getattr(server, '_task_control', None)
+    was_registered = registry is not None and registry.get(control.key) is control
+    return lambda: was_registered and registry.get(control.key) is not control
+
+
+def stopped_error(control: 'TaskControl') -> TaskError:
+    """The TASK_STOPPED error a request in flight gets when its control was stopped."""
+    return TaskError(
+        TaskError.STOPPED,
+        f'Task "{control.id}" was stopped while this request was in flight',
+        address=control.address,
+    )
+
+
+def is_stop_pass_through(exc: BaseException) -> bool:
+    """Return True when ``exc`` is an intentional refusal rather than a stop-induced transport error."""
+    return isinstance(exc, _PASS_THROUGH)
 
 
 async def engine_for(

@@ -65,14 +65,20 @@ the caller's decision, made on the client.
 import uuid
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.common.dap import DAPConn, TransportBase
 from .. import caller_stamp
-from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
+from .engine_access import (
+    engine_for,
+    is_stop_pass_through,
+    refuse_data_to_self_driven,
+    stopped_error,
+    stopped_in_flight,
+    wait_running,
+)
 from ai.constants import CONST_SUBMIT_INLINE_MAX
 
 from ..address import parse_target, refuse_team_option
-from ..types import SessionChanged, TaskError, require_session
+from ..types import TaskError, require_session
 
 if TYPE_CHECKING:
     from ..task_control import TaskControl
@@ -392,30 +398,16 @@ class SubmitCommands(DAPConn):
             task.bind_tree(correlation_id, trace_id)
             control.stats.totalCount += 1
             succeeded = False
-            registry = getattr(self._server, '_task_control', None)
-            was_registered = registry is not None and registry.get(control.key) is control
-
-            def _stopped_mid_flight() -> bool:
-                return was_registered and registry.get(control.key) is not control
+            stopped = stopped_in_flight(self._server, control)
 
             try:
                 try:
                     answered = await task._send_data(_stamped(process_arguments))
                 except Exception as exc:
-                    if (
-                        not isinstance(
-                            exc,
-                            (SessionChanged, TaskError, PermissionError, OutOfCreditsError, SubscriptionRequiredError),
-                        )
-                        and _stopped_mid_flight()
-                    ):
+                    if not is_stop_pass_through(exc) and stopped():
                         if session is not None:
                             require_session(self, epoch, _SESSION_CHANGED)
-                        raise TaskError(
-                            TaskError.STOPPED,
-                            f'Task "{control.id}" was stopped while this request was in flight',
-                            address=control.address,
-                        ) from None
+                        raise stopped_error(control) from None
                     raise
                 closed_body = dict(answered.get('body') or {})
                 # The tree ran under another id than the one claimed (the
@@ -443,14 +435,10 @@ class SubmitCommands(DAPConn):
                 # failed. A write or close the engine refused raised above:
                 # the engine has already put the pipe back (DataConn._process)
                 succeeded = 'error' not in closed_body
-                if not succeeded and _stopped_mid_flight():
+                if not succeeded and stopped():
                     if session is not None:
                         require_session(self, epoch, _SESSION_CHANGED)
-                    raise TaskError(
-                        TaskError.STOPPED,
-                        f'Task "{control.id}" was stopped while this request was in flight',
-                        address=control.address,
-                    )
+                    raise stopped_error(control)
                 return closed_body
             finally:
                 if succeeded:
