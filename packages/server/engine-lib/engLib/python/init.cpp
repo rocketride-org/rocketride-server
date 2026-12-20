@@ -122,6 +122,8 @@ Error preInitialize() {
 ///------------------------------------------------------------------------
 Error setPaths() {
     // Setup our paths
+    file::Path customNodesDir;
+
     auto python = localfcn()->Error {
         // Get our root directory to the python files1
         const auto root = engine::python::rootDir();
@@ -170,11 +172,18 @@ Error setPaths() {
         if (paths.empty()) LOG(Python, "Python production path:", root);
 
         // The node sources an engine is started with (--nodes=<folder>): a
-        // node imports as nodes.<name>, so it is the folder's parent that
-        // goes on the path, ahead of the installed nodes
+        // node imports as nodes.<name>. When the folder itself is named
+        // "nodes", its parent goes on sys.path (the normal PEP 420 namespace
+        // layout). When it has any other name, pushing its parent would
+        // import a sibling <parent>/nodes/ or fail, so register a meta_path
+        // finder mapping the "nodes" namespace package directly to it.
         if (const auto nodes = application::nodesSourceDir()) {
             LOG(Python, "Python node sources:", nodes);
-            paths.push_back(nodes.parent());
+            if (Text{nodes.fileName()} == "nodes") {
+                paths.push_back(nodes.parent());
+            } else {
+                customNodesDir = nodes;
+            }
         }
 
         // The production path, last in every build: it holds the installed
@@ -225,7 +234,10 @@ Error setPaths() {
     };
 
     // Call it
-    return callPython(python);
+    if (auto ccode = callPython(python)) return ccode;
+    if (customNodesDir)
+        return engine::python::registerNodesSourceFinder(customNodesDir);
+    return {};
 }
 
 //---------------------------------------------------------------------
@@ -583,6 +595,91 @@ std::vector<Text> stripRetiredPythonOpts(const std::vector<Text> &args,
     }
 
     return out;
+}
+
+//---------------------------------------------------------------------
+/// @details
+///		Registers a sys.meta_path finder that resolves the top-level
+///		"nodes" namespace package from nodesDir first, followed by any
+///		"<entry>/nodes" directories on sys.path (evaluated dynamically so
+///		later sys.path additions are picked up after invalidate_caches).
+///		Used when --nodes / RR_NODES points to a folder whose basename is
+///		not "nodes", avoiding putting nodesDir.parent() onto sys.path.
+//---------------------------------------------------------------------
+Error registerNodesSourceFinder(const file::Path &nodesDir) noexcept {
+    if (!nodesDir) return {};
+
+    const auto python = localfcn()->Error {
+        const std::string rawPath = nodesDir.str().c_str();
+        py::object pathlib = py::module_::import("pathlib");
+        const std::string resolved =
+            py::str(pathlib.attr("Path")(rawPath).attr("resolve")());
+
+        py::dict ns;
+        ns["source_dir"] = py::str(resolved);
+        py::exec(R"PY(
+import importlib.machinery
+import os
+import sys
+
+class _NodesNamespacePath:
+    def __init__(self, source_dir):
+        self._source_dir = source_dir
+
+    def _entries(self):
+        out = []
+        seen = set()
+
+        def _add(p):
+            key = os.path.normcase(os.path.realpath(p))
+            if key not in seen and os.path.isdir(p):
+                seen.add(key)
+                out.append(p)
+
+        _add(self._source_dir)
+        for entry in sys.path:
+            if entry:
+                _add(os.path.join(entry, 'nodes'))
+        return out
+
+    def __iter__(self):
+        return iter(self._entries())
+
+    def __len__(self):
+        return len(self._entries())
+
+    def __getitem__(self, index):
+        return self._entries()[index]
+
+    def __contains__(self, item):
+        return item in self._entries()
+
+    def __repr__(self):
+        return f'_NodesNamespacePath({self._entries()!r})'
+
+class _NodesSourceFinder:
+    _rr_nodes_source_finder = True
+
+    def __init__(self, source_dir):
+        self._path = _NodesNamespacePath(source_dir)
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == 'nodes' and path is None and self._path._entries():
+            spec = importlib.machinery.ModuleSpec('nodes', None, is_package=True)
+            spec.submodule_search_locations = self._path
+            return spec
+        return None
+
+sys.meta_path[:] = [
+    f for f in sys.meta_path if not getattr(f, '_rr_nodes_source_finder', False)
+]
+sys.meta_path.insert(0, _NodesSourceFinder(source_dir))
+)PY",
+                 ns);
+        return {};
+    };
+
+    return callPython(python);
 }
 
 //---------------------------------------------------------------------
