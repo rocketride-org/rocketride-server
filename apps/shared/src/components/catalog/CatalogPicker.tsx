@@ -26,9 +26,11 @@ import type { AppManifestEntry } from 'shell';
 import { AppDetailPanel } from './AppDetailPanel';
 import { AppListRowSkeleton } from './AppListRowSkeleton';
 import { CatalogBody } from './CatalogBody';
+import { CatalogParts, partsLabel } from './CatalogPartsView';
 import { CategoryFilter } from './CategoryFilter';
 import { canLaunchEntry, isAgentEntry, isAnonymousEntry, launchEntry, type LaunchSurface } from './agentEntry';
 import { catalogActionLabel, catalogActionRoute } from './catalogAction';
+import type { Shelf } from './catalogParts';
 import { SHELL_PALETTE, type CatalogView, type ICatalogPalette } from './palette';
 import { useCatalogApps } from './useCatalogApps';
 import { useMyAppRequests } from './useMyAppRequests';
@@ -87,6 +89,14 @@ export interface ICatalogPickerProps {
 	onReadyChange?: (ready: boolean) => void;
 	/** Drawn under the entries once the first load settles (a host's own section). */
 	footer?: React.ReactNode;
+	/**
+	 * The body's layout (default 'store'): 'store' is the category pills and
+	 * the host's grid or list; 'parts' is the signed-in Catalog page (the
+	 * switch, Made here, Start here, the plain list), which ignores `view`.
+	 */
+	layout?: 'store' | 'parts';
+	/** The signed-in viewer's workspace: its name, and its developer id once it has claimed one. */
+	viewerWorkspace?: { name: string; developerId?: string };
 }
 
 // =============================================================================
@@ -99,7 +109,7 @@ export interface ICatalogPickerProps {
  *
  * @param props - {@link ICatalogPickerProps}.
  */
-export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, view = 'grid', palette, excludeIds, onSignIn, onEvent, onReadyChange, footer }) => {
+export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, view = 'grid', palette, excludeIds, onSignIn, onEvent, onReadyChange, footer, layout = 'store', viewerWorkspace }) => {
 	// The host's colours, and the catalog read: every page of it, under the
 	// host's shell filter (the one filter the server applies)
 	const t = palette ?? SHELL_PALETTE;
@@ -110,6 +120,12 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 	const { byApp: requests, ask, cancel } = useMyAppRequests(identity);
 
 	const [activeCategory, setActiveCategory] = useState('all');
+	// The 'parts' layout's switch, and the entries added on this visit (they
+	// stay where they were pressed until the page is left)
+	const parts = layout === 'parts';
+	const [shelf, setShelf] = useState<Shelf>('all');
+	const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set());
+	const keep = useCallback((id: string) => setKept((prev) => (prev.has(id) ? prev : new Set(prev).add(id))), []);
 
 	// The width, only to tell the detail panel when it is the whole screen
 	// (the body itself is one responsive grid at every width).
@@ -202,9 +218,9 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 	}, [categories, activeCategory]);
 
 	const filteredApps = useMemo(() => {
-		if (activeCategory === 'all') return shownApps;
+		if (parts || activeCategory === 'all') return shownApps;
 		return shownApps.filter((a) => a.categories?.includes(activeCategory));
-	}, [shownApps, activeCategory]);
+	}, [shownApps, activeCategory, parts]);
 
 	// A signed-out viewer keeps only what an anonymous read answers: the panel
 	// showing anything else closes with the session
@@ -299,12 +315,19 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		if (isAgentEntry(app)) openEntry(app);
 	}, [cm, patchApp, identity, requests, ask, onSignIn, onEvent, openEntry]);
 
+	// The 'parts' layout records an add before it is sent, so the entry stays
+	// where it was pressed (the row, the tile or its open panel)
+	const partsCta = useCallback((app: AppManifestEntry) => {
+		if (catalogActionRoute(app, identity) === 'add') keep(app.id);
+		handleCta(app);
+	}, [identity, keep, handleCta]);
+
 	return (
 		<div style={{ fontFamily: t.font, color: t.textPri }}>
 			<style>{KEYFRAMES}</style>
 
 			{/* Category pills */}
-			{!isInitialLoad && categories.length > 0 && (
+			{!parts && !isInitialLoad && categories.length > 0 && (
 				<div style={{ margin: '0 0 4px' }}>
 					<CategoryFilter t={t} categories={categories} active={activeCategory} onChange={setActiveCategory} />
 				</div>
@@ -331,6 +354,21 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 				) : (
 					<p style={{ padding: '40px 0', color: t.textMuted, fontSize: 14, textAlign: 'center' }}>{activeCategory !== 'all' ? 'Nothing in this category.' : 'Nothing in the catalog yet.'}</p>
 				)
+			) : parts ? (
+				<CatalogParts
+					t={t}
+					entries={filteredApps}
+					identity={identity}
+					isMobile={isMobile}
+					shelf={shelf}
+					onShelfChange={setShelf}
+					kept={kept}
+					ownDeveloperId={viewerWorkspace?.developerId}
+					workspaceName={viewerWorkspace?.name}
+					onOpen={handleAppClick}
+					getCtaLabel={getCtaLabel}
+					onCta={partsCta}
+				/>
 			) : (
 				<CatalogBody apps={filteredApps} t={t} view={view} onOpen={handleAppClick} getCtaLabel={getCtaLabel} onCta={handleCta} />
 			)}
@@ -363,9 +401,9 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 				t={t}
 				open={panelOpen}
 				onClose={handleDetailClose}
-				ctaLabel={detailApp ? getCtaLabel(detailApp) : ''}
+				ctaLabel={detailApp ? (parts ? partsLabel(getCtaLabel(detailApp)) : getCtaLabel(detailApp)) : ''}
 				justAdded={detailApp ? justAddedId === detailApp.id : false}
-				onCta={handleCta}
+				onCta={parts ? partsCta : handleCta}
 				onCancelRequest={detailApp && requests.has(detailApp.id) ? () => void cancel(detailApp.id).catch((err: unknown) => console.log('[CatalogPicker] cancel failed:', err)) : undefined}
 				notice={detailApp && !canLaunchEntry(shellApi, detailApp) ? AGENT_HOST_NOTICE : undefined}
 				isMobile={isMobile}
