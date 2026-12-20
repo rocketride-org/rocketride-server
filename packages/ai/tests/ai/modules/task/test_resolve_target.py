@@ -2204,6 +2204,108 @@ async def test_a_streamed_submit_is_not_told_a_run_of_another_version(rungs, mon
     _nothing_left(rungs)
 
 
+async def _told_then(rungs, name=f'{ADDRESS}:1'):
+    """A submit by ``name`` that streams its data: the run's id and version, and how that run goes on to version 2."""
+    rungs.publish(ME)
+    body = await _call(rungs, name=name, data=None)
+    rungs.sent.clear()
+
+    async def moved():
+        rungs.publish(ME, 2)
+        await rungs.ts.resolve_target(_caller(), ADDRESS, 'task.data')
+        assert rungs.control('me').version == 2
+
+    return body['token'], body['version'], moved
+
+
+@pytest.mark.parametrize('door', ['open', 'process', 'tool'])
+@pytest.mark.parametrize('wait', [None, 'store_gate.require_access', 'engine_for', 'DataCommands._require_credit'])
+async def test_the_data_of_a_streamed_submit_is_not_sent_to_another_version(rungs, monkeypatch, wait, door):
+    """D4. The run of ``:1`` goes on to version 2 after the submit's answer: before the open, or at a wait of it."""
+    from ai.modules.task.commands import cmd_data
+
+    token, version, moved = await _told_then(rungs)
+    if wait is None:
+        await moved()
+    else:
+        *owner, waited = wait.split('.')
+        _once(monkeypatch, getattr(cmd_data, owner[0]) if owner else cmd_data, waited, moved)
+    with pytest.raises(TaskError, match='send the request again') as refused:
+        await _call(rungs, door, token, version=version)
+    assert refused.value.code == TaskError.ENGINE_UNAVAILABLE and rungs.sent == []
+    _nothing_left(rungs)
+    # Sent again, it has a run of version 1
+    again = await _call(rungs, name=f'{ADDRESS}:1', data=None)
+    await _call(rungs, 'open', again['token'], version=again['version'])
+    assert "'v1'" in repr(rungs.sent[-1][2]) and 'version' not in rungs.sent[-1][2]
+
+
+async def test_the_data_of_a_streamed_submit_is_not_refused_by_another_versions_rules(rungs, monkeypatch):
+    """D4. Version 2 asks what version 1 does not, and the run goes on to it while the open is checked."""
+    from ai.modules.task.commands.cmd_data import DataCommands
+
+    for refusal in (TaskError(TaskError.PARAM_REJECTED, 'v2'), PermissionError('v2'), SessionChanged('session')):
+        token, version, moved = await _told_then(rungs)
+
+        async def moved_and_refused(moved=moved, refusal=refusal):
+            await moved()
+            raise refusal
+
+        with monkeypatch.context() as patched:
+            _once(patched, DataCommands, '_require_credit', moved_and_refused)
+            session = isinstance(refusal, SessionChanged)
+            with pytest.raises(SessionChanged if session else TaskError) as refused:
+                await _call(rungs, 'open', token, version=version)
+        assert session or refused.value.code == TaskError.ENGINE_UNAVAILABLE
+        assert rungs.sent == []
+
+    # On its own version, its own refusal
+    token, version, _ = await _told_then(rungs)
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, 'open', token, version=version, params={'nope': 1})
+    assert refused.value.code == TaskError.PARAM_REJECTED
+    _nothing_left(rungs)
+
+
+async def test_a_run_on_another_version_is_not_prepared_for_the_data_of_a_streamed_submit(rungs, monkeypatch):
+    """D4. The run went on to version 2 before the open came: its access is not asked, and its engine not started."""
+    from ai.modules.task.commands.cmd_data import DataCommands
+
+    token, version, moved = await _told_then(rungs)
+    await moved()
+    prepared = []
+
+    async def noted(self, control, *_):
+        prepared.append(control.version)
+        raise AssertionError('prepared for a request that is refused')
+
+    monkeypatch.setattr(DataCommands, '_new_binding', noted)
+    with pytest.raises(TaskError, match='send the request again'):
+        await _call(rungs, 'open', token, version=version)
+    assert prepared == []
+
+
+async def test_an_open_that_gives_no_version_is_answered_by_the_run_as_it_is(rungs):
+    """An older SDK, or a submit by a name that gives no version: the run's id is all the open names."""
+    token, _, moved = await _told_then(rungs, ADDRESS)
+    await moved()
+    assert (await _call(rungs, 'open', token))['controlId'] == token
+    [(_, _, arguments)] = rungs.sent
+    assert "'v2'" in repr(arguments)
+
+
+@pytest.mark.parametrize('version', [0, -1, True, '1', 1.0])
+async def test_an_open_with_a_version_that_is_none_is_refused(rungs, version):
+    """``version`` is a registry version, and goes with a run's id only: an address gives its own."""
+    token, served, _ = await _told_then(rungs)
+    for name, value in ((token, version), (ADDRESS, served)):
+        with pytest.raises(TaskError) as refused:
+            await _call(rungs, 'open', name, version=value)
+        assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'version')
+    assert rungs.sent == []
+    _nothing_left(rungs)
+
+
 @pytest.mark.parametrize('door', ['submit', 'open', 'process', 'tool'])
 async def test_a_withdrawn_run_that_has_yet_to_end_is_not_sent_a_call(rungs, monkeypatch, door):
     """D1. An unpublish ends its runs one by one: this call's run is still registered when the request is admitted."""

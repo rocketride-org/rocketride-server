@@ -79,7 +79,9 @@ class _Client(ExecutionMixin):
         self.sent_levels.append(None)
         return {'answers': ['streamed']}
 
-    async def _send_through_pipe(self, token, buffer, objinfo, mimetype, on_sse, params, pipeline_trace_level=None):
+    async def _send_through_pipe(
+        self, token, buffer, objinfo, mimetype, on_sse, params, pipeline_trace_level=None, version=None
+    ):
         self.sent.append((token, buffer, on_sse))
         self.sent_params.append(params)
         self.sent_levels.append(pipeline_trace_level)
@@ -179,6 +181,41 @@ def test_a_streamed_payload_is_sent_on_the_control_id_the_server_answered():
     client = _Client()
     _run(client.submit(name='acme.docBrain', data=b'0' * (SUBMIT_INLINE_MAX + 1)))
     assert client.sent[0][0] == STAMPS['token'] and client.sent[0][0] != STAMPS['address']
+
+
+@pytest.mark.parametrize(
+    'name, version',
+    [
+        ('acme.docBrain:1', 1),
+        ('acme.docBrain.chat:12', 12),
+        ('@me/acme.docBrain:3', 3),
+        ('=team/t1/acme.docBrain:2', 2),
+        ('@me/acme.docBrain:3/', 3),
+        ('acme.docBrain', None),
+        ('@a:1/acme.docBrain', None),
+    ],
+)
+def test_a_streamed_payload_names_the_version_the_name_gives(monkeypatch, name, version):
+    """The control can move to another version before the open reaches it: the open says which one the data is for."""
+    from rocketride import RocketRideClient
+
+    monkeypatch.setattr(execution, 'SUBMIT_INLINE_MAX', 4)
+    client = RocketRideClient(uri='ws://127.0.0.1:9', auth='test')
+    sent = []
+
+    async def request(message, timeout=None):
+        sent.append(message['arguments'])
+        return {'success': True, 'body': {**STAMPS, 'version': 7, 'pipeId': 3}}
+
+    client.request = request
+    _run(client.submit(name=name, data=b'12345'))
+
+    submit, opened, *later = sent
+    assert submit['name'] == name and 'version' not in submit
+    assert opened['subcommand'] == 'open' and opened.get('version') == version
+    assert ('version' in opened) == (version is not None)
+    assert [frame['subcommand'] for frame in later] == ['write', 'close']
+    assert not any('version' in frame for frame in later)
 
 
 def test_an_old_server_says_submit_is_not_supported():

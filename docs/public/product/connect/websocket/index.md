@@ -118,7 +118,18 @@ The open may also carry `pipelineTraceLevel` (`none`, `metadata`, `summary` or
 to close, so its FLOW events follow it even on an engine shared by every caller
 of a published pipe. Without it the control's own level applies (`none` on a
 published pipe); any other value is refused with `TASK_INVALID_ARGUMENT`. A later
-frame cannot change it. For example:
+frame cannot change it.
+
+An open on a control id (or a `process` or a standalone `tool` request on one) may
+carry `version`, a registry version: the only version of the pipe it is for. The
+SDKs send it when `submit` by a name that gives one (`acme.docBrain:1`) streams
+its data, because the control can move to another version between the two
+requests. A control on another version refuses the open
+with `TASK_ENGINE_UNAVAILABLE`, to be sent again from the `submit`. Without
+`version` the control answers on whatever version it is. An address gives its
+version itself, so `version` beside one is refused with `TASK_INVALID_ARGUMENT`.
+
+For example, a write on the open pipe:
 
 ```json
 {
