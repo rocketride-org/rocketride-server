@@ -2660,7 +2660,7 @@ def _solve_iglobal_tainted_attrs(
                                     if is_crd:
                                         cred_attrs.add(t.attr)
                                 else:
-                                    written = assigned_names(t)
+                                    written = set(assigned_names(t))
                                     if is_cfg:
                                         cfg_taint.update(written)
                                         if parent_idx is not None and nonlocals:
@@ -2677,11 +2677,15 @@ def _solve_iglobal_tainted_attrs(
                                 sub.iter, cred_attrs, recv
                             )
                             if is_cfg or is_crd:
-                                written = assigned_names(sub.target)
+                                written = set(assigned_names(sub.target))
                                 if is_cfg:
                                     cfg_taint.update(written)
+                                    if isinstance(sub, ast.For) and parent_idx is not None and nonlocals:
+                                        cfg_taints[parent_idx].update(written & nonlocals)
                                 if is_crd:
                                     crd_taint.update(written)
+                                    if isinstance(sub, ast.For) and parent_idx is not None and nonlocals:
+                                        crd_taints[parent_idx].update(written & nonlocals)
                 if sum(len(s) for s in cfg_taints) + sum(len(s) for s in crd_taints) == taint_before:
                     break
         if (len(config_attrs), len(cred_attrs)) == before:
@@ -3237,18 +3241,33 @@ class FileLint:
                         yield name, (hit[0], False)
 
         def _subscript_yields_mutable(container_stmt: ast.AST, expr: ast.AST) -> bool:
-            if not (isinstance(expr, ast.Subscript) and isinstance(expr.slice, ast.Constant)):
+            keys: List[object] = []
+            cur: ast.AST = expr
+            while isinstance(cur, ast.Subscript):
+                if not isinstance(cur.slice, ast.Constant):
+                    return False
+                keys.append(cur.slice.value)
+                cur = cur.value
+            if not keys:
                 return False
-            init = assigned_value(container_stmt)
-            if isinstance(init, ast.Dict):
-                for k, v in zip(init.keys, init.values):
-                    if isinstance(k, ast.Constant) and k.value == expr.slice.value and is_mutable(v):
-                        return True
-            elif isinstance(init, ast.List) and isinstance(expr.slice.value, int):
-                idx = expr.slice.value
-                if -len(init.elts) <= idx < len(init.elts) and is_mutable(init.elts[idx]):
-                    return True
-            return False
+            node = assigned_value(container_stmt)
+            for key in reversed(keys):
+                if isinstance(node, ast.Dict):
+                    matched = None
+                    for k, v in zip(node.keys, node.values):
+                        if isinstance(k, ast.Constant) and k.value == key and type(k.value) is type(key):
+                            matched = v
+                            break
+                    if matched is None:
+                        return False
+                    node = matched
+                elif isinstance(node, (ast.List, ast.Tuple)) and type(key) is int:
+                    if not (-len(node.elts) <= key < len(node.elts)):
+                        return False
+                    node = node.elts[key]
+                else:
+                    return False
+            return is_mutable(node)
 
         def _collect_classes(node: ast.AST, cls_name: Optional[str] = None, bound: frozenset = frozenset()) -> None:
             for sub in own_nodes(node):

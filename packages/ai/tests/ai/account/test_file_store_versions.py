@@ -438,6 +438,17 @@ async def test_s3_conditional_delete_stays_coordinated_with_conditional_writes()
                 self.objects.pop(Key, None)
             return {}
 
+        def get_paginator(self, name):
+            assert name == 'list_objects_v2'
+
+            class _Paginator:
+                def paginate(p_self, Bucket, Prefix=''):
+                    with self.lock:
+                        keys = sorted(k for k in self.objects if k.startswith(Prefix))
+                    return [{'Contents': [{'Key': k} for k in keys]}] if keys else [{}]
+
+            return _Paginator()
+
         def get_object(self, Bucket, Key, Range=None):
             with self.lock:
                 existing = self.objects.get(Key)
@@ -470,6 +481,12 @@ async def test_s3_conditional_delete_stays_coordinated_with_conditional_writes()
     try:
         with pytest.raises(StorageError, match='open for writing'):
             await fs.delete(PATH, if_version=v1)
+        with pytest.raises(StorageError, match='open for writing'):
+            await fs.rename(PATH, '.staging/app/other.json')
+        with pytest.raises(StorageError, match='open for writing'):
+            await fs.rename('.staging', '.staging-renamed')
+        with pytest.raises(StorageError, match='open for writing'):
+            await fs.rmdir('.staging', recursive=True)
     finally:
         fake.pause_put = None
         put_release.set()

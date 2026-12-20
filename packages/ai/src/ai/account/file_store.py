@@ -1393,11 +1393,15 @@ class FileStore:
         """The Store-wide count of in-flight conditional writes per physical path."""
         return self._owner._shared_conditional_writes
 
-    def _has_exclusive_conflict(self, full_path: str) -> bool:
-        """Whether an exclusive write or rename conflicts with an in-flight writer on ``full_path``."""
+    def _has_exclusive_conflict(self, full_path: str, *, deletes: bool = False) -> bool:
+        """Whether an exclusive write, delete, or rename conflicts with an in-flight writer on ``full_path``."""
         if full_path in self._write_locks:
             return True
-        return not self._store.atomic_conditional_writes and full_path in self._conditional_writes
+        if full_path not in self._conditional_writes:
+            return False
+        if not self._store.atomic_conditional_writes:
+            return True
+        return deletes and not self._store.atomic_conditional_delete
 
     # =========================================================================
     # Handle-Based Write Operations
@@ -2251,7 +2255,7 @@ class FileStore:
         else:
             # File rename: check both source and destination locks, then
             # check destination existence unless overwrite was requested.
-            if self._has_exclusive_conflict(old_full):
+            if self._has_exclusive_conflict(old_full, deletes=True):
                 raise StorageError(f'Cannot rename file while it is open for writing: {old_path}')
             if self._has_exclusive_conflict(new_full):
                 raise StorageError(f'Cannot rename onto file that is open for writing: {new_path}')
@@ -2370,7 +2374,7 @@ class FileStore:
         for locked in self._write_locks:
             if locked == root or locked.startswith(prefix):
                 raise StorageError(f'Cannot modify: file open for writing under {prefix}')
-        if not self._store.atomic_conditional_writes:
+        if not (self._store.atomic_conditional_writes and self._store.atomic_conditional_delete):
             for locked in self._conditional_writes:
                 if locked == root or locked.startswith(prefix):
                     raise StorageError(f'Cannot modify: file open for writing under {prefix}')

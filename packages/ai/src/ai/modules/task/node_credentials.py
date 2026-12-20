@@ -248,6 +248,7 @@ async def _callers_account(
     """
     from ai.account.models import home_team
     from ai.credentials.credential_types import credential_types
+    from ai.credentials.keyring import CredentialsError
 
     from .task_credentials import (
         CredentialMissing,
@@ -271,7 +272,7 @@ async def _callers_account(
             node_id=node_id,
             decl=decl,
         )
-    except CredentialMissing:
+    except (CredentialMissing, CredentialsError):
         raise _refused(*_NO_CONNECTION) from None
     if match_problem(node_id, decl, account, stored) is not None:
         raise _refused(*_NO_CONNECTION)

@@ -6389,3 +6389,72 @@ class Client:
         return await self.session.get(url, **self._outbound)
 """
     assert _lines(outbound_found(named_node(tmp_path, 'fixture_node', {'client.py': source}))) == found
+
+
+def test_nonlocal_assignment_and_loop_in_iglobal_propagate_taint_without_crashing(tmp_path):
+    # Regression for #4993835867 / #4993835872: assigned_names() returns a generator, so nonlocal taint
+    # propagation raised TypeError on assignment and skipped for-loop targets
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from rocketlib import IGlobalBase
+
+
+                class IGlobal(IGlobalBase):
+                    def beginGlobal(self):
+                        assigned_cfg = ''
+                        looped_cfg = ''
+                        assigned_crd = ''
+                        looped_crd = ''
+
+                        def populate():
+                            nonlocal assigned_cfg, looped_cfg, assigned_crd, looped_crd
+                            assigned_cfg = self.glb.connConfig['tag']
+                            for looped_cfg in self.glb.connConfig['tags']:
+                                pass
+                            assigned_crd = self.creds.fields['pat']
+                            for looped_crd in self.creds.fields['pats']:
+                                pass
+
+                        populate()
+                        self.assigned_cfg = assigned_cfg
+                        self.looped_cfg = looped_cfg
+                        self.assigned_crd = assigned_crd
+                        self.looped_crd = looped_crd
+            """
+        },
+    )
+    # Must not raise TypeError during full node lint
+    LINT.lint_node(node)
+    tree = ast.parse((node / 'IGlobal.py').read_text(encoding='utf-8'))
+    config_attrs, cred_attrs = LINT.iglobal_tainted_attrs([tree])
+    assert {'assigned_cfg', 'looped_cfg'} <= config_attrs
+    assert {'assigned_crd', 'looped_crd'} <= cred_attrs
+
+
+def test_nested_subscript_walks_full_key_chain_for_mutable_check(tmp_path):
+    # Regression for #4993835876: _STORE['a']['items'] points to a str, not the top-level 'items' list
+    node = write_node(
+        tmp_path,
+        {
+            'helper.py': """
+                _STORE = {'a': {'items': ''}, 'items': []}
+
+
+                def read_str():
+                    s = _STORE['a']['items']
+                    s += 'x'
+                    return s
+
+
+                def mutate_list():
+                    xs = _STORE['items']
+                    xs += ['x']
+                    return xs
+            """
+        },
+    )
+    found = [f for f in LINT.lint_node(node) if f.rule == 'module-cache']
+    assert len(found) == 1
+    assert found[0].line > 10
