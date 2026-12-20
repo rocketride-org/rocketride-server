@@ -35,7 +35,7 @@ def _endpoint_of(base_url: str) -> tuple:
     the path without its trailing slash; empty is the hosted Mem0 Platform.
     """
     # deferred: an engine-path import (a test may stand in for ai while the node loads)
-    from ai.common.utils.outbound import endpoint_identity
+    from ai.common.utils.connection_origin import endpoint_identity
 
     return endpoint_identity(base_url, MEM0_BASE_URL)
 

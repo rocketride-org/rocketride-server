@@ -73,13 +73,13 @@ from __future__ import annotations
 
 import ipaddress
 import unicodedata
-from typing import Tuple
+from typing import Any, Tuple
 from urllib.parse import SplitResult, urlsplit
 
 # Not declared on its own: requests and httpx (both in ai's requirements) depend on it, and it is their encoder
 import idna
 
-__all__ = ['ConnectionOrigin', 'ConnectionOriginError']
+__all__ = ['ConnectionOrigin', 'ConnectionOriginError', 'endpoint_identity']
 
 #: The port each scheme a connection may name is reached on when its URL writes none
 _DEFAULT_PORTS = {'https': 443, 'http': 80}
@@ -269,3 +269,25 @@ class ConnectionOrigin:
     def __repr__(self) -> str:
         """The origin's URL."""
         return f'ConnectionOrigin({self.url!r})'
+
+
+def endpoint_identity(url: str, default: str = '', *, default_scheme: str = '') -> tuple[Any, ...]:
+    """
+    Normalized URL endpoint identity for comparing two spellings of the same endpoint.
+
+    Lowercases scheme and host, drops the default port (443 for https, 80 for http), and strips trailing
+    slashes from the path. When ``url`` is blank, ``default`` is used. When ``default_scheme`` is given
+    (for example ``'https'``) and the URL has no ``scheme://``, that scheme is prepended before splitting.
+    """
+    raw = (url or '').strip() or default.strip()
+    if default_scheme and raw and '://' not in raw:
+        raw = f'{default_scheme}://{raw}'
+    try:
+        parts = urlsplit(raw)
+        port = parts.port
+    except ValueError:
+        return (raw,)
+    scheme = parts.scheme.lower()
+    if port == _DEFAULT_PORTS.get(scheme):
+        port = None
+    return (scheme, (parts.hostname or '').lower(), port, parts.path.rstrip('/'))

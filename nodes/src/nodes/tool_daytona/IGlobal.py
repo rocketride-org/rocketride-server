@@ -76,7 +76,7 @@ def _endpoint_of(api_url: str) -> tuple:
     The API a URL names, for comparing two spellings: scheme (https when none) and host in any case, the default port
     as none, the path without its trailing slash; empty is Daytona's cloud API.
     """
-    from ai.common.utils.outbound import endpoint_identity
+    from ai.common.utils.connection_origin import endpoint_identity
 
     return endpoint_identity(api_url, DEFAULT_API_URL, default_scheme='https')
 

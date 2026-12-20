@@ -107,7 +107,7 @@ from rocketlib import warning
 from rocketlib.config import CREDENTIAL_KEY, _enum_values, _index_schema, _param_paths
 
 from ai.common import node_config
-from ai.common.utils.outbound import endpoint_identity
+from ai.common.utils.connection_origin import endpoint_identity
 from ai.credentials.credential_types import (
     LOGIN_TYPES,
     CredentialType,

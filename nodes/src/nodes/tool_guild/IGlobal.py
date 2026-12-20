@@ -34,7 +34,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from ai.common.utils.outbound import MAX_CONNECTION_CA, ca_problem, endpoint_identity
+from ai.common.utils.connection_origin import endpoint_identity
+from ai.common.utils.outbound import MAX_CONNECTION_CA, ca_problem
 from rocketlib import IGlobalBase
 
 from . import guild_client
