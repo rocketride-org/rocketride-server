@@ -102,6 +102,8 @@ export interface DesktopAppCardProps {
 	animStyle?: CSSProperties;
 	/** Hold the hover card open (the guided tour points at it). */
 	menuOpen?: boolean;
+	/** The tile's look: 'cards' (Details: the icon beside the name, a line of description; the default) or 'icons' (a big icon, the name under it). */
+	look?: 'cards' | 'icons';
 }
 
 // =============================================================================
@@ -135,6 +137,23 @@ const S = {
 	menuRow: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 26 } as CSSProperties,
 	menuLabel: { fontSize: 11, fontWeight: 500, color: 'var(--rr-text-secondary)', whiteSpace: 'nowrap' } as CSSProperties,
 	menuRemove: { marginLeft: 'auto' } as CSSProperties,
+	/** Icons: the tile's root, centred (margins, not flexbox gap). */
+	iconsRoot: { alignItems: 'center', padding: '12px 4px 6px', textAlign: 'center' } as CSSProperties,
+	/** Icons: the icon, then the name and the badge under it. */
+	iconsTop: { display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%' } as CSSProperties,
+	/** Icons: the name, up to two lines. */
+	iconsName: {
+		marginTop: 8,
+		fontSize: 13,
+		fontWeight: 600,
+		lineHeight: 1.25,
+		color: 'var(--rr-text-primary)',
+		wordBreak: 'break-word',
+		display: '-webkit-box',
+		WebkitLineClamp: 2,
+		WebkitBoxOrient: 'vertical',
+		overflow: 'hidden',
+	} as CSSProperties,
 };
 
 // =============================================================================
@@ -148,7 +167,7 @@ const S = {
  * confirmation.
  */
 export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
-	app, onLaunch, adapter, status, allowRemove, resolveIcon, popoverBoundarySelector, animStyle, menuOpen,
+	app, onLaunch, adapter, status, allowRemove, resolveIcon, popoverBoundarySelector, animStyle, menuOpen, look = 'cards',
 }) => {
 	const icon = resolveIcon ? resolveIcon(app) : app.icon;
 	const [hover, setHover] = useState(false);
@@ -357,6 +376,11 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 	const hasMenu = !!category || !!versionLabel || canRemove;
 	const showMenu = hasMenu && (hover || focusWithin || versionsOpen || confirmOpen || !!menuOpen);
 
+	// Icons: a big icon with the name under it, centred, no description
+	const icons = look === 'icons';
+	const radius = 12;
+	const chip = icons ? 64 : 52;
+
 	return (
 		<div
 			data-rr-desktop-tile={app.id}
@@ -366,8 +390,9 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 			onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocusWithin(false); }}
 			style={{
 				position: 'relative',
-				display: 'flex', flexDirection: 'column', gap: 14,
-				padding: 20, borderRadius: 12, boxSizing: 'border-box',
+				display: 'flex', flexDirection: 'column', gap: icons ? undefined : 14,
+				padding: 20, borderRadius: radius, boxSizing: 'border-box',
+				...(icons ? S.iconsRoot : null),
 				backgroundColor: surface,
 				fontFamily: 'var(--rr-font-family)',
 				transform: hover && !blocked && !REDUCE_MOTION ? 'translateY(-2px)' : 'none',
@@ -391,7 +416,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 				onClick={() => { if (!blocked && !confirmOpen) onLaunch(app.id); }}
 				style={{
 					position: 'absolute', inset: 0, zIndex: 0,
-					margin: 0, padding: 0, border: 'none', borderRadius: 12,
+					margin: 0, padding: 0, border: 'none', borderRadius: radius,
 					backgroundColor: 'transparent',
 					cursor: blocked ? 'default' : 'pointer',
 				}}
@@ -399,9 +424,9 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 
 			{/* Top row — icon chip + name. Borderless icon chip — the
 			    surface tint alone frames the icon. */}
-			<div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+			<div style={icons ? S.iconsTop : { display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 14 }}>
 				<div style={{
-					width: 52, height: 52, flexShrink: 0, borderRadius: 12, overflow: 'hidden',
+					width: chip, height: chip, flexShrink: 0, borderRadius: icons ? 14 : 12, overflow: 'hidden',
 					backgroundColor: 'var(--rr-bg-surface-alt)',
 					display: 'flex', alignItems: 'center', justifyContent: 'center',
 					color: 'var(--rr-brand)', fontSize: 22, fontWeight: 800,
@@ -425,8 +450,8 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 				</div>
 
 				{/* Name */}
-				<div style={{ flex: 1, minWidth: 0 }}>
-					<div style={{
+				<div style={icons ? { maxWidth: '100%' } : { flex: 1, minWidth: 0 }}>
+					<div style={icons ? S.iconsName : {
 						fontSize: 16, fontWeight: 700, color: 'var(--rr-text-primary)',
 						whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
 					}}>
@@ -437,7 +462,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 				{/* Payment blocked badge */}
 				{isPastDue && (
 					<span style={{
-						flexShrink: 0,
+						flexShrink: 0, marginTop: icons ? 4 : undefined,
 						padding: '4px 10px', borderRadius: 4,
 						fontSize: 12, fontWeight: 600,
 						backgroundColor: 'rgba(234,179,8,0.15)', color: '#eab308',
@@ -448,7 +473,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 			</div>
 
 			{/* Description — one full-width line; a blank one shows nothing */}
-			{app.description?.trim() && (
+			{!icons && app.description?.trim() && (
 				<div style={S.description} title={app.description}>
 					{app.description}
 				</div>

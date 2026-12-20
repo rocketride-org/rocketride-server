@@ -38,6 +38,8 @@ import { startAppName, startChanges } from './firstUseApps';
 import { drawnGroups, readLayout, showGroups, showHeadings } from './groups';
 import { RevealText } from './RevealText';
 import { useStaggerReveal } from './useStaggerReveal';
+import { APP_TRACK_MIN, tileGridStyle } from './tileStyle';
+import { useTileStyle } from './useTileStyle';
 import { createShellDesktopAdapter, defaultLaunch, launchAgent } from './adapter';
 import { isAgent } from './launch';
 import { getGreeting } from './greeting';
@@ -49,9 +51,6 @@ import type { DesktopAdapter, DesktopApp, DesktopViewProps } from './types';
 // =============================================================================
 // STYLES
 // =============================================================================
-
-/** The least width of an app grid track: a tile is never drawn narrower. */
-const APP_TRACK_MIN = 300;
 
 /** The plan box's column width beside the desktop. */
 const PLAN_COLUMN_WIDTH = 260;
@@ -159,15 +158,6 @@ const S = {
 		color: 'var(--rr-text-secondary)',
 	} as CSSProperties,
 
-	/** App grid — responsive columns, up to 3 per row. */
-	grid: {
-		display: 'grid',
-		gridTemplateColumns: `repeat(auto-fill, minmax(${APP_TRACK_MIN}px, 1fr))`,
-		gap: 24,
-		width: '100%',
-		maxWidth: 1080,
-	} as CSSProperties,
-
 	/** The person's groups, one under the other, where the single grid would be. */
 	groups: {
 		display: 'flex',
@@ -225,6 +215,9 @@ const S = {
 		maxWidth: 1080,
 	} as CSSProperties,
 };
+
+/** Icons: the add tile keeps its look and spans two cells, so its words fit. */
+const ADD_TILE_WIDE: CSSProperties = { ...S.addTile, gridColumn: 'span 2' };
 
 /** A host that passes no tour stops of its own (a stable reference, so the tour is not rebuilt each render). */
 const NO_STOPS: readonly never[] = [];
@@ -414,6 +407,9 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// under the id of the app hosting this desktop, as any app's would be, and
 	// that app's account menu offers it again ("Tour").
 	const record = useFirstUse();
+	// Tile style: Details (cards) or Icons, the person's choice in Settings > Appearance
+	const [tileStyle] = useTileStyle();
+	const gridStyle = useMemo(() => tileGridStyle(tileStyle), [tileStyle]);
 	const hostAppId = useOptionalWorkspace()?.activeAppId ?? '';
 	const asking = !!firstUse?.askMode && record.ready && !!hostAppId && !record.mode;
 	const appTour = useAppTour(firstUse ? hostAppId : '', asking);
@@ -468,6 +464,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			popoverBoundarySelector={popoverBoundarySelector}
 			animStyle={reveal.getItemStyle(i)}
 			menuOpen={tourStop === TILE_MENU_STOP && app.id === menuAppId}
+			look={tileStyle}
 		/>
 	);
 
@@ -475,7 +472,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const addTile = onAddApps && (
 		// Raw button: the shell has no tile control (a dashed, tile-sized
 		// drop-in for the grid); Button is a text button.
-		<button type="button" style={S.addTile} onClick={onAddApps} title="Browse the Catalog and add apps and agents to your desktop" {...{ [ADD_ATTR]: '' }}>
+		<button type="button" style={tileStyle === 'icons' ? ADD_TILE_WIDE : S.addTile} onClick={onAddApps} title="Browse the Catalog and add apps and agents to your desktop" {...{ [ADD_ATTR]: '' }}>
 			<Plus size={18} />
 			Add apps and agents
 		</button>
@@ -496,7 +493,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		return (
 			<div key={reveal.revealKey} style={S.groups}>
 				{drawn.map((group, g) => (
-					<DesktopGroup key={group.id} group={group} heading={heading} collapsed={heading && group.collapsed} gridStyle={S.grid} style={g > 0 ? S.groupAfter : undefined}>
+					<DesktopGroup key={group.id} group={group} heading={heading} collapsed={heading && group.collapsed} gridStyle={gridStyle} style={g > 0 ? S.groupAfter : undefined}>
 						{group.apps.map((app) => renderCard(app, index++))}
 						{group.mine && addTile}
 					</DesktopGroup>
@@ -552,7 +549,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 				layout ? (
 					renderGroups(layout)
 				) : (
-					<div key={reveal.revealKey} style={S.grid}>
+					<div key={reveal.revealKey} style={gridStyle}>
 						{apps.map(renderCard)}
 						{addTile}
 					</div>

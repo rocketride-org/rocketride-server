@@ -70,6 +70,7 @@ import { getRegisteredSettingsSections, onRegisteredSettingsSectionsChanged } fr
 import { useShellConnection } from '../connection/ConnectionContext';
 import { ConnectionManager } from '../connection/connection';
 import { PLATFORM_APP_ID, PLATFORM_APP_NAME } from '../modules/billing/platform';
+import { DesktopTilesCard } from '../modules/desktop/TileStyleSwitch';
 import { labelFromKey, settingStoreOf } from '../components/workspace/settingsRegistry';
 import type { RegistryEntry, RegistrySection, SettingsRegistry } from '../components/workspace/settingsRegistry';
 import type { SettingValue } from '../components/workspace/types';
@@ -967,6 +968,10 @@ const SettingsProvider: React.FC<ISettingsProviderProps> = ({ initialSectionId }
 				{
 					id: 'account:keys', title: 'API Keys', group: ACCOUNT_GROUP, order: 10,
 					render: (ctx) => <AccountProvider embeddedSection="api-keys" {...(ctx ? { onNavigateSection: ctx.navigate } : {})} />,
+				},
+				{
+					id: 'account:appearance', title: 'Appearance', group: ACCOUNT_GROUP, order: 10,
+					render: () => <DesktopTilesCard />,
 				},
 			);
 		}

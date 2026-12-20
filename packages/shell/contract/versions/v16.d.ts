@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-20T23:22:22.945Z
-// Source commit: df84ca432c1f986389c6508c57e0c2b9fce25c4c
+// Generated:     2026-12-20T23:46:23.379Z
+// Source commit: 4d49bdcd373517e2baed1fba09de9c2d9181d963
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -13720,6 +13720,8 @@ export interface ShellPrefsMap {
     tableLayouts?: Record<string, Record<string, unknown>>;
     /** What this workspace remembers about first use (see {@link FirstUseRecord}). */
     firstUse?: FirstUseRecord;
+    /** How the Desktop draws its tiles: 'cards' (Details, the default) or 'icons'. */
+    desktopTiles?: "cards" | "icons";
 }
 /**
  * The first-use record of one workspace: how its owner said they use

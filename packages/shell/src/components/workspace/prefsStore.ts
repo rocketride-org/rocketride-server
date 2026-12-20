@@ -79,6 +79,8 @@ export interface ShellPrefsMap {
 	tableLayouts?: Record<string, Record<string, unknown>>;
 	/** What this workspace remembers about first use (see {@link FirstUseRecord}). */
 	firstUse?: FirstUseRecord;
+	/** How the Desktop draws its tiles: 'cards' (Details, the default) or 'icons'. */
+	desktopTiles?: 'cards' | 'icons';
 }
 
 /**
