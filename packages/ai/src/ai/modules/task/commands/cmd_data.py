@@ -358,7 +358,12 @@ class DataCommands(DAPConn):
                 # keeps its own, for a second look
                 arguments = {name: value for name, value in arguments.items() if name not in ('params', 'version')}
             else:
-                control = self.get_control(request, 'task.data')
+                try:
+                    control = self.get_control(request, 'task.data')
+                except TaskError:
+                    # The run is gone: its opener is told when an unpublish or a deletion cut the pipe
+                    self._server.refuse_cut_pipe(arguments.get('token'), pipe_id, caller)
+                    raise
                 frame = self._attached_binding(control, pipe_id, arguments.get('traceId'), caller)
 
             # Step 3: forward with the caller stamped, as activity of this
@@ -412,6 +417,8 @@ class DataCommands(DAPConn):
                 # request, answered with its control as an open is
                 if subcommand == 'open':
                     kept = self._record_open(control, frame, body, caller, publication)
+                    # A run withdrawn while the open ran: the pipe is one it cut, for the next frame to be told
+                    self._server.note_cut(control, getattr(control, 'cut_by', ''))
                     if kept:
                         body['controlId'] = control.control_id
                         body['address'] = control.address
@@ -832,7 +839,7 @@ class DataCommands(DAPConn):
             # A start that never confirms running is engine_start_failed. A pipe's engine ran when it opened: one
             # that ended since is told by the send, as any request that was running on it
             try:
-                await wait_running(frame.engine, control)
+                await wait_running(frame.engine, control, opened=frame.record is not None)
             except TaskError as error:
                 if frame.record is None or not (isinstance(error, EngineEnding) or error.code == TaskError.COMPLETED):
                     raise

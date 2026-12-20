@@ -236,7 +236,11 @@ async def engine_for(
     # request asks for. Judged on the engine that will actually start, after
     # the waits a restart can move the control in (``authorize``); refused,
     # the run stays dormant
-    engine = await conn._server.ensure_engine(control, authorize=authorize)
+    try:
+        engine = await conn._server.ensure_engine(control, authorize=authorize)
+    except RuntimeError as error:
+        _refuse_withdrawn(conn, control, error)
+        raise
     # ``authorize`` is asked only when this call starts the engine. When another caller started it during the
     # waits (a restart moved the control to a listener or a scan, and its own request woke it), the engine is
     # returned without that question: a caller's data is refused for it here, as it would have been there
@@ -321,7 +325,7 @@ async def look_again(conn, ended: EngineEnding, target: Any, epoch: int, refusal
 
     Raises:
         SessionChanged: Another principal holds the connection.
-        TaskError: The run was stopped while the call waited; or its engine did not finish ending in time.
+        TaskError: The run was withdrawn, or stopped, while the call waited; or its engine did not finish ending in time.
     """
     control = ended.control
     engine = control.task if control is not None and control.ending else None
@@ -329,7 +333,7 @@ async def look_again(conn, ended: EngineEnding, target: Any, epoch: int, refusal
     require_session(conn, epoch, refusal)
     # A stop ends the wait early, and is the reason then: of the run, or of its engine, which the second look tells
     if control is not None:
-        conn._server.refuse_ended(control, conn._account_info)
+        conn._server.refuse_ended(control, conn._account_info, by_id=_names_a_run(target))
     if not ended_in_time and engine.ends_unasked:
         raise engine.still_ending()
 
@@ -344,15 +348,19 @@ def _refuse_withdrawn(of: Any, control: Optional['TaskControl'], error: Exceptio
 
 
 async def send_data(conn, control: 'TaskControl', engine: 'TaskEngine', frame: Any, **kwargs: Any) -> Any:
-    """``TaskEngine._send_data`` for a request through ``control``, which a second look then knows."""
+    """``TaskEngine._send_data`` for a request through ``control``: one its run's withdrawal cut is told so."""
     try:
         return await engine._send_data(frame, **kwargs)
-    except EngineEnding as ended:
-        ended.control = control
-        raise
+    except Exception as error:
+        if isinstance(error, EngineEnding):
+            error.control = control
+        told = conn._server.told_cut(control, error)
+        if told is error:
+            raise
+        raise told from error
 
 
-async def wait_running(engine: 'TaskEngine', control: Optional['TaskControl'] = None) -> None:
+async def wait_running(engine: 'TaskEngine', control: Optional['TaskControl'] = None, *, opened: bool = False) -> None:
     """
     Wait until ``engine`` confirmed running; a start that never confirms is ``engine_start_failed``.
 
@@ -370,9 +378,11 @@ async def wait_running(engine: 'TaskEngine', control: Optional['TaskControl'] = 
     Args:
         engine: The engine a request is about to run on.
         control: The control it came through.
+        opened: It is a frame of a pipe that was open already.
 
     Raises:
         TaskError: TASK_ENGINE_START_FAILED with ``engineKey``.
+        TaskError: TASK_ENGINE_UNAVAILABLE with the reason: the run was withdrawn during the wait.
         EngineEnding: The engine ran and is ending, or ended, by itself.
     """
     try:
@@ -387,6 +397,7 @@ async def wait_running(engine: 'TaskEngine', control: Optional['TaskControl'] = 
             engineKey=engine.engine_key,
         ) from exc
     except TaskError as exc:
+        _refuse_withdrawn(engine, control, exc, ran=opened)
         # A subprocess that completed or was stopped BEFORE it ever confirmed
         # running never started: that is the start failure too. An engine that
         # ran and then ended keeps its terminal code

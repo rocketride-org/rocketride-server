@@ -3323,6 +3323,11 @@ class TaskEngine(DAPBase):
         except Exception as error:
             args = data.get('arguments') or {}
             told = await self._end_told(error, args, progress)
+            # For who tells the caller of an unpublish (TaskServer.told_cut): whether the request may have run, or None
+            # when the engine answered it
+            code = getattr(error, 'code', None)
+            taken = args.get('pipeId') is not None or (bool(progress) and code != CONST_ENGINE_ENDING_CODE)
+            told.may_have_run = None if len(progress) > 1 and code not in ENGINE_ENDS else taken
             if told is error:
                 raise
             raise told from error
@@ -3371,6 +3376,16 @@ class TaskEngine(DAPBase):
         text = self.holder_exit_text() if ended or self.shared else ''
         text = re.sub(r'\s+at \([^()]*:\d+\)', '', text) or 'The engine stopped'
         return TaskError(TaskError.STOPPED, text, mayHaveRun=True)
+
+    def ended_under(self) -> Optional[TaskError]:
+        """What a pipe still open on this engine is told when the engine ended, or is ending, by itself; else None."""
+        if (
+            not self._ran
+            or not self.ends_unasked
+            or not (self.is_task_complete() or self.state is EngineState.STOPPING)
+        ):
+            return None
+        return self._end_error(self.is_task_complete())
 
     @property
     def ends_unasked(self) -> bool:

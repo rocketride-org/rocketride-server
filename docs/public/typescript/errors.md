@@ -158,7 +158,9 @@ them; don't write handlers that rely on them.
 An engine can end while it has your request: it crashed, or the system killed
 it. The call then throws `TASK_STOPPED`, and `err.dapResult.mayHaveRun` is true
 (`sendFiles` throws nothing and puts only the message in the file's result). The
-request may have run in part. The server does not send it again: whether to repeat it is
+same field comes with `TASK_ENGINE_UNAVAILABLE` when the run was unpublished or
+disabled, or its team or organization deleted, under your request. The request
+may have run in part. The server does not send it again: whether to repeat it is
 yours to decide, and is safe when running it twice does no harm.
 
 Your connection stays up, but an open pipe is lost. A new request waits for the

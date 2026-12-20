@@ -111,6 +111,8 @@ from ai.constants import (
     CONST_TEARDOWN_WAIT_TIMEOUT,
     CONST_DEFAULT_MAX_THREADS,
     CONST_DEFAULT_TTL,
+    CONST_CUT_PIPE_SECONDS,
+    CONST_CUT_PIPES_KEPT,
     CONST_ENGINE_IDLE_TTL,
     CONST_ENGINE_RESTART_BACKOFF,
     CONST_ENGINE_RESTART_MAX_PER_HOUR,
@@ -1199,6 +1201,8 @@ class TaskServer(DAPBase):
         # connection it was handed still reaches it (_stop_engine_now, connection_changed)
         self._engines_stopping: Set[TaskEngine] = set()
         self._engine_unavailable: Dict[str, Tuple[str, str]] = {}  # Control key -> (engineKey, reason)
+        # Open pipes an unpublish or a deletion cut: (control key, slot, opener) -> (when, what the opener is told)
+        self._cut_pipes: OrderedDict[Tuple[str, Any, Tuple[str, str, str]], Tuple[float, TaskError]] = OrderedDict()
         # Which control each live request tree belongs to, by wire traceId (plan 7.5)
         self.trace_owners = TraceOwners()
         # Deployments whose holds were released (disabled/removed), by the monotonic
@@ -3362,6 +3366,7 @@ class TaskServer(DAPBase):
         # already gone is left alone: a subscription made since waits for the
         # address's next run (``remove_task``)
         if self._task_control.get(control.key) is control:
+            self.note_cut(control, reason)
             self._forget_control(control, keep_hold=True)
             self._release_holds_soon(control, reason)
         raise TaskError(
@@ -4958,6 +4963,7 @@ class TaskServer(DAPBase):
         # replacement run during the await below must survive. Then every
         # hold (its engine's, and any engine it still finishes requests on),
         # through the one rule that stops an engine when it was the last
+        self.note_cut(control, reason)
         self._forget_control(control, keep_hold=True)
         await self.release_holds(control, reason)
 
@@ -5347,28 +5353,86 @@ class TaskServer(DAPBase):
                     return CONST_DELETED_REASON
         return None
 
-    def refuse_ended(self, control: TaskControl, account_info: Any) -> None:
+    def note_cut(self, control: TaskControl, reason: str) -> None:
         """
-        Refuse a call that waited for a run somebody stopped meanwhile, if its caller may still know.
+        Keep what the openers of a control's pipes are told once an unpublish or a deletion takes it away.
+
+        A request in flight reads ``cut_by`` off the control it holds; an open pipe's next frame finds no control, so
+        what it is told is kept here, for that opener and that pipe alone, a bounded number for a bounded time. A pipe
+        whose engine had ended by itself before is told that instead.
+
+        Args:
+            control: The control about to leave the registry.
+            reason: Why; a stop its own user, a timer or an operator asked for keeps nothing.
+        """
+        if reason not in ('unpublished', CONST_DELETED_REASON):
+            return
+        control.cut_by, now = reason, time.monotonic()
+        for slot, records in control.open_pipes.items():
+            for record in records:
+                told = record.engine.ended_under() or self.withdrawn(control, reason)
+                self._cut_pipes.setdefault((control.key, slot, record.opener), (now, told))
+                if len(self._cut_pipes) > CONST_CUT_PIPES_KEPT:
+                    self._cut_pipes.popitem(last=False)
+
+    @staticmethod
+    def withdrawn(control: TaskControl, reason: str, ran: bool = True) -> TaskError:
+        """What a request is told that an unpublish, a disable or a deletion cut, or (not ``ran``) kept from starting."""
+        why = (
+            'was unpublished or disabled'
+            if reason == 'unpublished'
+            else 'belonged to a team or an organization that was deleted'
+        )
+        when = 'was running; it may have run in part' if ran else 'waited; nothing of it ran'
+        told = TaskError(
+            TaskError.ENGINE_UNAVAILABLE,
+            f'{control.address!r} {why} while this request {when}',
+            address=control.address,
+            reason=reason,
+        )
+        if ran:
+            told.mayHaveRun = True
+        return told
+
+    def refuse_ended(self, control: TaskControl, account_info: Any, by_id: bool) -> None:
+        """
+        Refuse a call that waited through a run taken away meanwhile, with the reason, if its caller may still know.
 
         Args:
             control: The run, checked as the caller's when the wait began.
             account_info: The caller's account now.
+            by_id: The call named the run by its id. A name may go on to the copy that serves it once this one is
+                withdrawn, so it is looked up again.
 
         Raises:
-            TaskError: TASK_STOPPED, without ``mayHaveRun``: no engine had the request. A run that was withdrawn is
-                looked up again, which refuses it.
+            TaskError: TASK_ENGINE_UNAVAILABLE with the reason for a withdrawn run, TASK_STOPPED for one somebody
+                stopped. Neither says ``mayHaveRun``: no engine had the request.
         """
-        if self._revoked_after(control, control.registered_at):
-            return
-        try:
-            self._verify_control(control, account_info, 'task.data')
-        except PermissionError:
-            return
-        if control.stopping or self._task_control.get(control.key) is not control:
+        reason = self._revoked_after(control, control.registered_at)
+        if reason != CONST_DELETED_REASON:
+            try:
+                self._verify_control(control, account_info, 'task.data')
+            except PermissionError:
+                return
+        if reason and by_id:
+            raise self.withdrawn(control, reason, ran=False)
+        if not reason and (control.stopping or self._task_control.get(control.key) is not control):
             raise TaskError(
                 TaskError.STOPPED, f'{control.address!r} was stopped while this request waited; nothing of it ran'
             )
+
+    def told_cut(self, control: TaskControl, error: Exception) -> Exception:
+        """``error`` as the caller of a request in flight gets it: the withdrawal of its run, unless the engine answered it."""
+        ran = getattr(error, 'may_have_run', True)
+        if not getattr(control, 'cut_by', '') or ran is None or isinstance(error, TaskError):
+            return error
+        return self.withdrawn(control, control.cut_by, ran=ran)
+
+    def refuse_cut_pipe(self, token: Any, slot: Any, opener: Tuple[str, str, str]) -> None:
+        """Tell the opener of a pipe that was cut why, on every later frame of it; anyone else learns nothing here."""
+        kept = self._cut_pipes.get((token, slot, opener)) if isinstance(slot, (int, str)) else None
+        if kept is not None and time.monotonic() - kept[0] < CONST_CUT_PIPE_SECONDS:
+            raise _own_copy(kept[1])
 
     def _refuse_if_revoked(self, control: TaskControl, state_epoch: float, when: str = 'while it started') -> None:
         """

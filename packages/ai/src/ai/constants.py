@@ -117,6 +117,8 @@ CONST_ENGINE_ENDING_CODE = (
     'ENGINE_ENDING'  # a task's refusal to take a request's first pipe while it ends: nothing of it ran
 )
 CONST_ENGINE_CUT_CODE = 'ENGINE_CUT'  # a task's word for a request its own end cut: it may have run in part
+CONST_CUT_PIPES_KEPT = 1000  # open pipes an unpublish cut whose openers are still told why, the oldest going first
+CONST_CUT_PIPE_SECONDS = 600.0  # how long each is kept
 CONST_ENGINE_END_WAIT = 20.0  # seconds one call waits in all for engines that are ending by themselves
 CONST_SUBMIT_INLINE_MAX = 1024 * 1024  # bytes: submit() data delivered inline in one request (plan 3.1)
 CONST_WIRE_PROTOCOL = 2  # the wire protocol major this server speaks; the probe advertises it (plan 11.2)

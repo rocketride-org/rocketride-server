@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import itertools
 import asyncio
+from collections import OrderedDict
 from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -69,6 +70,7 @@ def _server() -> TaskServer:
     ts._task_control = ControlRegistry()
     ts._engines = EngineRegistry()
     ts._engine_unavailable = {}
+    ts._cut_pipes = OrderedDict()
     ts.trace_owners = TraceOwners()
     ts._deployment_revoked = {}
     ts._engine_ids = itertools.count(1)

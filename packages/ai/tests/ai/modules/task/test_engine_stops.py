@@ -38,14 +38,15 @@ import pytest
 from ai.constants import CONST_STOP_WAIT_TIMEOUT
 from ai.modules.task import caller_stamp, task_control, task_engine, task_server
 from ai.modules.task.commands.cmd_data import DataCommands
+from ai.modules.task.task_conn import TaskConn
 from ai.modules.task.task_engine import SHARED_EXIT_CRASHED, TaskEngine
-from ai.modules.task.types import EngineState, SessionChanged, TaskError
+from ai.modules.task.types import EngineEnding, EngineState, SessionChanged, TaskError, TaskPermissionDenied
 from rocketride.types.task import TASK_STATE
 
 from . import test_resolve_target as by_name
 from . import test_task_engine_sharing as sharing
-from .test_resolve_target import ME, _call
-from .test_task_engine_sharing import ADDRESS, _pipeline
+from .test_resolve_target import ME, TEAM, _call
+from .test_task_engine_sharing import ADDRESS, _caller, _pipeline
 
 catalog, engines, deployments, serving = sharing.catalog, sharing.engines, sharing.deployments, sharing.serving
 ticking, rungs = by_name.ticking, by_name.rungs
@@ -1027,3 +1028,410 @@ async def test_a_request_in_line_for_the_start_gate_looks_again_at_its_run(world
         assert len(world.made) == 2 and not world.ran, told
         assert all(isinstance(error, Exception) for error in told)
         assert told[1].code == (TaskError.ENGINE_UNAVAILABLE if end == 'stopped' else TaskError.COMPLETED), told
+
+
+# =============================================================================
+# A RUN WITHDRAWN UNDER ITS CALLERS
+# =============================================================================
+
+
+def _withdrawn(error, *, ran, reason='unpublished'):
+    """``error`` gives an unpublish, or a deletion, as the reason."""
+    assert isinstance(error, TaskError), repr(error)
+    assert (error.code, error.reason) == (TaskError.ENGINE_UNAVAILABLE, reason), repr(error)
+    said = 'was unpublished or disabled' if reason == 'unpublished' else 'a team or an organization that was deleted'
+    assert said in str(error)
+    assert error.wire_fields() == ({'mayHaveRun': True} if ran else {})
+    return True
+
+
+async def _withdraw(world, by):
+    """The publisher unpublishes, or an administrator deletes the caller's organization."""
+    if by == 'unpublished':
+        await world.rungs.unpublish(ME)
+    else:
+        await world.ts.release_org_holds('org-1')
+
+
+async def test_the_error_packet_of_a_cut_request_says_that_it_may_have_run(world):
+    """E8. As a client receives it; a call no engine took has no such field."""
+    conn = TaskConn.__new__(TaskConn)
+    control, _ = await _started(world)
+    cut = world.engine._end_error(True)
+    packet = conn.build_exception({'seq': 1, 'command': 'rrext_process'}, cut)
+    assert (packet['code'], packet['mayHaveRun']) == ('TASK_STOPPED', True)
+    for reason in ('unpublished', task_server.CONST_DELETED_REASON):
+        packet = conn.build_exception({'seq': 2}, world.ts.withdrawn(control, reason))
+        assert (packet['code'], packet['mayHaveRun']) == ('TASK_ENGINE_UNAVAILABLE', True)
+        assert 'mayHaveRun' not in conn.build_exception({'seq': 3}, world.ts.withdrawn(control, reason, ran=False))
+    for refused in (world.engine.still_ending(), EngineEnding('k'), TaskError(TaskError.STOPPED, 'stopped')):
+        assert 'mayHaveRun' not in conn.build_exception({'seq': 4}, refused)
+
+
+@pytest.mark.parametrize('by', ['unpublished', 'deleted'])
+@pytest.mark.parametrize('door', DOORS)
+async def test_a_request_in_flight_is_told_its_run_was_withdrawn(world, door, by):
+    """A1. Before: "Access denied: not your control, or it no longer exists"."""
+    control, _ = await _started(world)
+    world.process[world.engine].gate = asyncio.Event()
+    call = asyncio.ensure_future(_call(world.rungs, door, control.key))
+    await _until(lambda: world.ran, 'the request runs')
+    await _withdraw(world, by)
+    with pytest.raises(TaskError) as told:
+        await asyncio.wait_for(call, 5)
+    assert _withdrawn(told.value, ran=True, reason=by) and len(world.ran) == 1
+
+
+@pytest.mark.parametrize('frame', [False, True], ids=['a new request', 'a frame of an open pipe'])
+async def test_a_request_waiting_for_a_connection_when_its_run_goes(world, monkeypatch, frame):
+    """A1, A2. Nothing of a new request was sent; what the pipe's earlier frames did stands."""
+    control, _ = await _started(world)
+    pipe = _pipe(await _call(world.rungs, 'open', control.key)) if frame else {}
+    world.ran.clear()
+    monkeypatch.setattr(task_engine, 'CONST_CHANNEL_DATA_WAIT', 30.0)
+    world.engine._channel_signalled = True
+    world.lose(world.engine)
+    more = {**pipe, 'data': b'x'} if frame else {}
+    call = asyncio.ensure_future(_call(world.rungs, 'write' if frame else 'process', control.key, **more))
+    await asyncio.sleep(0.05)
+    assert not call.done()
+    await world.rungs.unpublish(ME)
+    with pytest.raises(TaskError) as told:
+        await asyncio.wait_for(call, 5)
+    assert _withdrawn(told.value, ran=frame) and not world.ran
+
+
+@pytest.mark.parametrize('by', ['unpublished', 'deleted'])
+@pytest.mark.parametrize('frame', ['write', 'write_stream', 'tool', 'close'])
+async def test_every_later_frame_of_a_pipe_is_told_its_run_was_withdrawn(world, frame, by):
+    """A1, A3. Not only the first one."""
+    control, _ = await _started(world)
+    pipe = _pipe(await _call(world.rungs, 'open'))
+    await _withdraw(world, by)
+    for _ in range(3):
+        with pytest.raises(TaskError) as told:
+            await _call(world.rungs, frame, control.key, **pipe, data=b'x')
+        assert _withdrawn(told.value, ran=True, reason=by)
+    assert [subcommand for _, subcommand in world.ran] == ['open']
+
+
+async def test_an_open_that_comes_back_after_the_unpublish_is_told_on_its_next_frame(world):
+    """A1. The engine had answered the open; the run was gone when the answer arrived."""
+    control, _ = await _started(world)
+    engine = world.engine
+    call = asyncio.ensure_future(_call(world.rungs, 'open', control.key))
+    real = engine._data_client.dap_request
+
+    async def then_unpublish(**kwargs):
+        answer = await real(**kwargs)
+        await world.rungs.unpublish(ME)
+        return answer
+
+    engine._data_client.dap_request = then_unpublish
+    pipe = _pipe(await asyncio.wait_for(call, 5))
+    with pytest.raises(TaskError) as told:
+        await _call(world.rungs, 'write', control.key, **pipe, data=b'x')
+    assert _withdrawn(told.value, ran=True)
+
+
+@pytest.mark.parametrize('door', DOORS)
+async def test_an_engine_another_caller_keeps_answers_for_itself(world, door):
+    """A1. The unpublish took this caller's run, not the engine: the pipeline's own error is the request's."""
+    control, _ = await _started(world)
+    world.rungs.publish(TEAM, 1)
+    await _call(world.rungs, 'process', f'{TEAM}/{ADDRESS}')
+    engine, world.ran[:] = world.engine, []
+    assert world.made == [engine]
+    world.process[engine].gate = asyncio.Event()
+    subcommand = 'process' if door == 'submit' else door
+    world.answers[subcommand] = {'success': False, 'message': 'the node threw'}
+    call = asyncio.ensure_future(_call(world.rungs, door, control.key))
+    await _until(lambda: world.ran, 'the request runs')
+    await world.rungs.unpublish(ME)
+    world.process[engine].gate.set()
+    with pytest.raises(Exception, match='the node threw') as told:
+        await asyncio.wait_for(call, 5)
+    assert not isinstance(told.value, TaskError) and engine.is_live
+
+
+@pytest.mark.parametrize('by', ['unpublished', 'deleted'])
+@pytest.mark.parametrize('door', DOORS)
+async def test_a_request_no_engine_took_is_told_of_the_withdrawal_and_that_nothing_ran(world, door, by):
+    """A1, A2. The ending engine refuses it, and the run goes in that same moment."""
+    control, _ = await _started(world)
+    process = world.process[world.engine]
+    process.ending, real = True, process.dap_request
+
+    async def then_withdraw(**kwargs):
+        answer = await real(**kwargs)
+        await _withdraw(world, by)
+        return answer
+
+    process.dap_request = then_withdraw
+    with pytest.raises(TaskError) as told:
+        await asyncio.wait_for(_call(world.rungs, door, control.key), 5)
+    assert _withdrawn(told.value, ran=False, reason=by) and not world.ran
+
+
+async def test_nobody_but_the_opener_hears_of_a_cut_pipe(world):
+    """A2. Another caller, another pipe and a new request get today's answer, word for word."""
+    control, _ = await _started(world)
+    pipe = _pipe(await _call(world.rungs, 'open'))
+    await world.rungs.unpublish(ME)
+    today = 'Access denied: not your control, or it no longer exists'
+    for door, account, named in (
+        ('write', _caller('user-b'), pipe),
+        ('write', None, {**pipe, 'pipeId': pipe['pipeId'] + 1}),
+        ('write', None, {'pipeId': None}),
+        ('write', None, {**pipe, 'pipeId': [pipe['pipeId']]}),
+        ('process', None, {}),
+        ('open', None, {}),
+    ):
+        with pytest.raises((PermissionError, ValueError)) as told:
+            await _call(world.rungs, door, control.key, account, data=b'x', **named)
+        if named.get('pipeId') is not None or door != 'write':
+            assert isinstance(told.value, TaskPermissionDenied) and str(told.value) == today
+    assert [subcommand for _, subcommand in world.ran] == ['open']
+
+
+async def test_a_terminated_run_keeps_todays_answer(world):
+    """A2. Only a withdrawal is remembered."""
+    control, _ = await _started(world)
+    pipe = _pipe(await _call(world.rungs, 'open'))
+    await world.ts.stop_task(control.key)
+    with pytest.raises(TaskError, match='The shared engine stopped') as told:
+        await _call(world.rungs, 'write', control.key, **pipe, data=b'x')
+    assert told.value.code == TaskError.STOPPED and not told.value.wire_fields() and not world.ts._cut_pipes
+
+
+async def test_a_pipe_cut_twice_keeps_its_first_reason_and_its_place(world):
+    """A3. A run that is withdrawn and then released again tells one story."""
+    control, _ = await _started(world)
+    pipe = _pipe(await _call(world.rungs, 'open'))
+    world.ts.note_cut(control, 'unpublished')
+    (kept,) = world.ts._cut_pipes.values()
+    world.ts.note_cut(control, 'deleted')
+    assert pipe and list(world.ts._cut_pipes.values()) == [kept] and kept[1].reason == 'unpublished'
+
+
+async def test_the_memory_of_cut_pipes_is_small_and_short(world, monkeypatch):
+    """A3. The oldest goes first, and each after its time."""
+    monkeypatch.setattr(task_server, 'CONST_CUT_PIPES_KEPT', 2)
+    control, _ = await _started(world)
+    pipes = [_pipe(await _call(world.rungs, 'open')) for _ in range(3)]
+    await world.rungs.unpublish(ME)
+
+    async def told(pipe):
+        with pytest.raises(TaskError) as error:
+            await _call(world.rungs, 'write', control.key, **pipe, data=b'x')
+        return error.value.code
+
+    assert [await told(pipe) for pipe in pipes] == [TaskError.PERMISSION_DENIED] + [TaskError.ENGINE_UNAVAILABLE] * 2
+    monkeypatch.setattr(task_server, 'CONST_CUT_PIPE_SECONDS', 0.0)
+    assert [await told(pipe) for pipe in pipes] == [TaskError.PERMISSION_DENIED] * 3
+
+
+async def test_a_pipe_a_crash_cut_before_the_unpublish_is_told_of_the_crash(world):
+    """A3. The first cause wins."""
+    control, _ = await _started(world)
+    pipe = _pipe(await _call(world.rungs, 'open'))
+    await world.exit(world.engine)
+    await world.rungs.unpublish(ME)
+    for _ in range(2):
+        with pytest.raises(TaskError) as told:
+            await _call(world.rungs, 'write', control.key, **pipe, data=b'x')
+        assert _cut(told.value, SHARED_EXIT_CRASHED)
+
+
+@pytest.mark.parametrize('end', ENDS)
+async def test_a_request_a_crash_cut_before_the_unpublish_is_told_of_the_crash(world, end):
+    """A3. The first cause wins, as for an open pipe."""
+    await _started(world)
+    old, gone = world.engine, asyncio.Event()
+    world.process[old].gate = asyncio.Event()
+    call = asyncio.ensure_future(_call(world.rungs))
+    await _until(lambda: world.ran, 'the request runs')
+    world.exit(old, until=gone, how=end)
+    await asyncio.sleep(0.1)
+    withdrawing = asyncio.ensure_future(world.rungs.unpublish(ME))
+    await asyncio.sleep(0.1)
+    gone.set()
+    with pytest.raises(TaskError) as told:
+        await asyncio.wait_for(call, 5)
+    assert _cut(told.value)
+    await asyncio.wait_for(withdrawing, 5)
+
+
+async def test_a_frame_that_waits_for_a_stop_when_its_run_is_withdrawn_may_have_run(world):
+    """A1. An operator stops the engine, then the pipe is unpublished: each frame is told the same."""
+    control, _ = await _started(world)
+    pipe = _pipe(await _call(world.rungs, 'open'))
+    old, gone = world.engine, asyncio.Event()
+    old._stop_reason = 'ops'
+    world.exit(old, 0, until=gone, how='unseen')
+    call = asyncio.ensure_future(_call(world.rungs, 'write', control.key, **pipe, data=b'x'))
+    await asyncio.sleep(0.05)
+    withdrawing = asyncio.ensure_future(world.rungs.unpublish(ME))
+    await asyncio.sleep(0.05)
+    assert not call.done()
+    gone.set()
+    for frame in (call, _call(world.rungs, 'write', control.key, **pipe, data=b'x')):
+        with pytest.raises(TaskError) as told:
+            await asyncio.wait_for(frame, 5)
+        assert _withdrawn(told.value, ran=True)
+    await withdrawing
+
+
+@pytest.mark.parametrize('end', ENDS)
+@pytest.mark.parametrize('by', ['unpublished', 'deleted'])
+@pytest.mark.parametrize('door', DOORS)
+async def test_a_call_by_id_waiting_when_its_run_is_withdrawn_is_told_so(world, door, by, end):
+    """A1. Nothing of it ran. Before: "Access denied: not your control, or it no longer exists"."""
+    control, name = await _started(world, 'run id')
+    old, gone = world.engine, asyncio.Event()
+    world.exit(old, until=gone, how=end)
+    call = asyncio.ensure_future(_call(world.rungs, door, name))
+    await asyncio.sleep(0.1)
+    withdrawing = asyncio.ensure_future(_withdraw(world, by))
+    await asyncio.sleep(0)
+    gone.set()
+    with pytest.raises(TaskError) as told:
+        await asyncio.wait_for(call, 5)
+    assert _withdrawn(told.value, ran=False, reason=by)
+    await asyncio.wait_for(withdrawing, 5)
+    assert world.made == [old] and not world.ran
+
+
+@pytest.mark.parametrize('by', ['unpublished', 'deleted'])
+@pytest.mark.parametrize('door', DOORS)
+async def test_a_call_by_id_whose_engine_is_starting_when_its_run_is_withdrawn_is_told_so(world, door, by):
+    """A1. Nothing of it ran. Before: "the task was stopped before it started"."""
+    _, name = await _started(world, 'run id')
+    await world.exit(world.engine)
+    go = _hold_start(world)
+    call = asyncio.ensure_future(_call(world.rungs, door, name))
+    await _until(lambda: len(world.made) == 2, 'its engine starts')
+    withdrawing = asyncio.ensure_future(_withdraw(world, by))
+    await asyncio.sleep(0)
+    go.set()
+    with pytest.raises(TaskError) as told:
+        await asyncio.wait_for(call, 5)
+    assert _withdrawn(told.value, ran=False, reason=by)
+    await asyncio.wait_for(withdrawing, 5)
+    assert len(world.made) == 2 and not world.ran
+
+
+@pytest.mark.parametrize('door', DOORS)
+async def test_a_call_that_waits_for_an_engine_another_starts_is_told_of_the_withdrawal_too(world, door):
+    """A1. The second caller joins the start of the first; both are told why it ended."""
+    _, name = await _started(world, 'run id')
+    await world.exit(world.engine)
+    go = _hold_start(world)
+    calls = [asyncio.ensure_future(_call(world.rungs, 'process', name))]
+    await _until(lambda: len(world.made) == 2, 'its engine starts')
+    calls.append(asyncio.ensure_future(_call(world.rungs, door, name)))
+    await asyncio.sleep(0.05)
+    withdrawing = asyncio.ensure_future(world.rungs.unpublish(ME))
+    await asyncio.sleep(0)
+    go.set()
+    told = await asyncio.wait_for(asyncio.gather(*calls, return_exceptions=True), 5)
+    assert all(_withdrawn(error, ran=False) for error in told)
+    await asyncio.wait_for(withdrawing, 5)
+    assert len(world.made) == 2 and not world.ran
+
+
+async def test_a_call_waiting_by_id_whose_caller_lost_access_learns_nothing(world, monkeypatch):
+    """A1, A2. The reason is for who may still use the run."""
+    control, name = await _started(world, 'run id')
+    old, gone = world.engine, asyncio.Event()
+    world.exit(old, until=gone)
+    call = asyncio.ensure_future(_call(world.rungs, 'process', name))
+    await asyncio.sleep(0.1)
+
+    def denied(*_):
+        raise TaskPermissionDenied('no permissions for this task')
+
+    monkeypatch.setattr(world.ts, '_verify_control', denied, raising=False)
+    withdrawing = asyncio.ensure_future(world.rungs.unpublish(ME))
+    await asyncio.sleep(0)
+    gone.set()
+    with pytest.raises(TaskPermissionDenied) as told:
+        await asyncio.wait_for(call, 5)
+    assert str(told.value) == 'Access denied: not your control, or it no longer exists'
+    await withdrawing
+
+
+@pytest.mark.parametrize('end', ENDS)
+@pytest.mark.parametrize('door', DOORS)
+async def test_a_call_by_name_waiting_when_its_copy_is_withdrawn_goes_to_the_next_place(world, door, end):
+    """S1. Everything is checked again after the wait: the team's copy answers, on its version."""
+    await _started(world)
+    world.rungs.publish(by_name.TEAM, 7)
+    old, gone = world.engine, asyncio.Event()
+    world.exit(old, until=gone, how=end)
+    call = asyncio.ensure_future(_call(world.rungs, door))
+    await asyncio.sleep(0.1)
+    withdrawing = asyncio.ensure_future(world.rungs.unpublish(ME))
+    await asyncio.sleep(0.1)
+    gone.set()
+    await asyncio.wait_for(call, 5)
+    await withdrawing
+    assert world.rungs.control('team').version == 7
+    assert [engine for engine, _ in world.ran] == [world.rungs.control('team').task]
+
+
+@pytest.mark.parametrize('end', ENDS)
+async def test_a_call_by_name_goes_on_when_its_copy_is_stopped_and_withdrawn_at_once(world, end):
+    """S1. There is nothing to wait for any more, and the team's copy answers."""
+    control, _ = await _started(world)
+    world.rungs.publish(by_name.TEAM, 7)
+    old, gone = world.engine, asyncio.Event()
+    world.exit(old, until=gone, how=end)
+    call = asyncio.ensure_future(_call(world.rungs))
+    await asyncio.sleep(0.1)
+    stopping = asyncio.ensure_future(world.ts.stop_task(control.key))
+    withdrawing = asyncio.ensure_future(world.rungs.unpublish(ME))
+    await asyncio.sleep(0.1)
+    gone.set()
+    await asyncio.wait_for(call, 5)
+    await asyncio.gather(stopping, withdrawing)
+    assert [engine for engine, _ in world.ran] == [world.rungs.control('team').task]
+
+
+@pytest.mark.parametrize(('how', 'version'), [('run id', 1), ('name', 2)])
+@pytest.mark.parametrize('door', DOORS)
+async def test_a_version_published_during_the_wait_changes_calls_by_name_only(world, door, how, version):
+    """S1. Today's rule, also across the wait."""
+    _, name = await _started(world, how)
+    old, gone = world.engine, asyncio.Event()
+    world.exit(old, until=gone)
+    call = asyncio.ensure_future(_call(world.rungs, door, name))
+    await asyncio.sleep(0.1)
+    world.rungs.publish(ME, 2, pipeline=_pipeline(extra=by_name._PROMPT_2))
+    gone.set()
+    await asyncio.wait_for(call, 5)
+    assert world.rungs.control('me').version == version
+    assert len(world.ran) == 1 and world.ran[0][0] is world.engine
+
+
+@pytest.mark.parametrize('moved', [False, True], ids=['stays', 'moved'])
+@pytest.mark.parametrize('door', ['open', 'process', 'tool'])
+async def test_data_for_one_version_keeps_its_version_across_the_wait(world, door, moved):
+    """S1. The data of a streamed submit by ``:1`` names its run and version 1: the second look holds it to that too."""
+    control, _ = await _started(world)
+    old, gone = world.engine, asyncio.Event()
+    world.exit(old, until=gone)
+    call = asyncio.ensure_future(_call(world.rungs, door, control.key, version=1))
+    await asyncio.sleep(0.1)
+    if moved:
+        world.rungs.publish(ME, 2, pipeline=_pipeline(extra=by_name._PROMPT_2))
+        control.version = 2
+    gone.set()
+    if not moved:
+        await asyncio.wait_for(call, 5)
+        assert [engine for engine, _ in world.ran] == [world.engine] and world.engine is not old
+        return
+    with pytest.raises(TaskError, match='send the request again') as told:
+        await asyncio.wait_for(call, 5)
+    assert told.value.code == TaskError.ENGINE_UNAVAILABLE
+    assert world.made == [old] and not world.ran

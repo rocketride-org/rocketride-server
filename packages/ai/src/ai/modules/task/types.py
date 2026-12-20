@@ -246,6 +246,7 @@ class TaskError(RuntimeError):
         INVALID_ARGUMENT: ('field', 'fields', 'requires'),
         # True when an engine may have had the request: it may have run in part, and cost money
         STOPPED: ('mayHaveRun',),
+        ENGINE_UNAVAILABLE: ('mayHaveRun',),
     }
 
     def __init__(self, code: str, message: str, **fields: Any):

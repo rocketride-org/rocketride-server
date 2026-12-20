@@ -1131,6 +1131,9 @@ class TaskControl:
     # while any is, a restart or a submit's values are refused
     stopping: int = field(default=0, repr=False, compare=False)
 
+    # Why the server took this control away ('unpublished', or its team or org deleted): told to the requests it cut
+    cut_by: str = field(default='', repr=False, compare=False)
+
     # Held while one task-lifecycle event of this control (begin, end,
     # restart) goes out to every connection, so the next one starts only
     # after it: no connection hears two of them in another order
