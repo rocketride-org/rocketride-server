@@ -247,3 +247,64 @@ TEST_CASE("python::an error code outside Ec fails only the call") {
         return {};
     }));
 }
+
+TEST_CASE("python::stripRetiredPythonOpts") {
+    SECTION("strips --node_path=<dir> and --node_path= before script") {
+        bool warn = false;
+        const auto out = engine::python::stripRetiredPythonOpts(
+            {"./engine", "--node_path=/tmp/custom", "./ai/eaas.py", "--help"},
+            warn);
+        REQUIRE(warn);
+        REQUIRE(out ==
+                std::vector<Text>{"./engine", "./ai/eaas.py", "--help"});
+
+        const auto emptyVal = engine::python::stripRetiredPythonOpts(
+            {"./engine", "--node_path=", "./ai/eaas.py", "--help"}, warn);
+        REQUIRE(warn);
+        REQUIRE(emptyVal ==
+                std::vector<Text>{"./engine", "./ai/eaas.py", "--help"});
+    }
+
+    SECTION("strips space-separated --node_path <dir> before script and -c") {
+        bool warn = false;
+        const auto out = engine::python::stripRetiredPythonOpts(
+            {"./engine", "--node_path", "/tmp/custom", "./ai/eaas.py",
+             "--help"},
+            warn);
+        REQUIRE(warn);
+        REQUIRE(out ==
+                std::vector<Text>{"./engine", "./ai/eaas.py", "--help"});
+
+        const auto withC = engine::python::stripRetiredPythonOpts(
+            {"./engine", "-W", "ignore", "--node_path", "/tmp/custom", "-c",
+             "print(1)"},
+            warn);
+        REQUIRE(warn);
+        REQUIRE(withC == std::vector<Text>{"./engine", "-W", "ignore", "-c",
+                                           "print(1)"});
+    }
+
+    SECTION("does not swallow script if --node_path has no value") {
+        bool warn = false;
+        const auto out = engine::python::stripRetiredPythonOpts(
+            {"./engine", "--node_path", "./ai/eaas.py", "--help"}, warn);
+        REQUIRE(warn);
+        REQUIRE(out ==
+                std::vector<Text>{"./engine", "./ai/eaas.py", "--help"});
+    }
+
+    SECTION("preserves --node_path verbatim after script or -c") {
+        bool warn = false;
+        const std::vector<Text> afterScript{"./engine", "./ai/eaas.py",
+                                            "--node_path=/tmp/custom",
+                                            "--help"};
+        REQUIRE(engine::python::stripRetiredPythonOpts(afterScript, warn) ==
+                afterScript);
+        REQUIRE_FALSE(warn);
+
+        const std::vector<Text> afterC{"./engine", "-c", "import sys",
+                                       "--node_path=/tmp/custom"};
+        REQUIRE(engine::python::stripRetiredPythonOpts(afterC, warn) == afterC);
+        REQUIRE_FALSE(warn);
+    }
+}

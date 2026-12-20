@@ -540,6 +540,53 @@ bool isPython() noexcept {
 
 //---------------------------------------------------------------------
 /// @details
+///		Strips retired C++ engine options (such as 3.6's --node_path) from
+///		CPython's interpreter-option prefix before the script / -c / -m
+///		target, leaving all arguments after the script untouched so
+///		eaas.py still handles --node_path when passed after ./ai/eaas.py.
+//---------------------------------------------------------------------
+std::vector<Text> stripRetiredPythonOpts(const std::vector<Text> &args,
+                                         bool &warnNodePath) {
+    warnNodePath = false;
+    std::vector<Text> out;
+    out.reserve(args.size());
+    if (args.empty()) return out;
+
+    out.push_back(args[0]);
+
+    for (size_t index = 1; index < args.size(); ++index) {
+        const Text &arg = args[index];
+
+        if (arg.startsWith("--node_path=") || arg == "--node_path") {
+            warnNodePath = true;
+            if (arg == "--node_path" && index + 1 < args.size()) {
+                const Text &next = args[index + 1];
+                if (!next.startsWith("-") && !next.endsWith(".py")) ++index;
+            }
+            continue;
+        }
+
+        if (arg == "-W" || arg == "-X") {
+            out.push_back(arg);
+            if (index + 1 < args.size()) out.push_back(args[++index]);
+            continue;
+        }
+
+        if (arg == "-" || arg == "--" || !arg.startsWith("-") ||
+            arg.startsWith("-c") || arg.startsWith("-m") ||
+            arg.startsWith("-Im")) {
+            for (; index < args.size(); ++index) out.push_back(args[index]);
+            break;
+        }
+
+        out.push_back(arg);
+    }
+
+    return out;
+}
+
+//---------------------------------------------------------------------
+/// @details
 ///		Init method for initializing the RocketRide Python subsystem
 ///--------------------------------------------------------------------
 Error init() noexcept {
@@ -552,16 +599,25 @@ Error init() noexcept {
 
     // Get the original arguments
     auto args = application::args();
+    const bool pythonMode = isPython();
+    if (pythonMode) {
+        bool warnNodePath = false;
+        args = stripRetiredPythonOpts(args, warnNodePath);
+        if (warnNodePath)
+            LOG(Always,
+                "Warning: --node_path is no longer read: use --nodes=<folder> "
+                "or put a custom node in the engine's nodes/ directory");
+    }
 
     // Wide characters we pass over to Py_Main
-    wchar_t **argv = new wchar_t *[application::argc()];
+    wchar_t **argv = new wchar_t *[args.size()];
     int argc = 0;
 
     // If we are actually running a python script, then send all the parameters
     // to python. Otherwise, only send the executable name
-    if (isPython()) {
+    if (pythonMode) {
         // Loop through all the arguments that are left
-        for (auto index = 0; index < args.size(); index++) {
+        for (size_t index = 0; index < args.size(); index++) {
             // Get the arg
             auto arg = args[index];
 
@@ -573,7 +629,7 @@ Error init() noexcept {
             // One more argument
             argc++;
         }
-    } else {
+    } else if (!args.empty()) {
         // Get the executable name and save it
         argv[0] = ::Py_DecodeLocale(args[0], nullptr);
         if (argv[argc] == nullptr)
