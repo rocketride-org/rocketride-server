@@ -153,8 +153,9 @@ class TaskError(RuntimeError):
       or the version it names, or the run it names is on, was deleted
     - TASK_COMPLETED: the task finished before the request could be served
     - TASK_STOPPED: the task was stopped or cancelled before the request, or
-      its engine ended while it ran: then ``mayHaveRun`` is true, the request
-      may have run in part, and the server never sends it again by itself
+      its engine ended, or was stopped, while it ran: then ``mayHaveRun`` is
+      true, the request may have run in part, and the server never sends it
+      again by itself
     - TASK_PERMISSION_DENIED: the caller may not do what the request asks
       (``TaskPermissionDenied``, also a ``PermissionError``): rrext_monitor's
       refusals for want of permission carry it, and so does every access
@@ -175,13 +176,18 @@ class TaskError(RuntimeError):
       boundary, and the pipe's close still runs
     - TASK_PAYLOAD_TOO_LARGE: inline ``submit()`` data over
       ``CONST_SUBMIT_INLINE_MAX``; ``limit``
-    - TASK_ENGINE_UNAVAILABLE: the engine under the caller's hold was stopped
-      by an operator; ``engineKey`` and ``reason`` say which and why. Told
-      once per control: the next call re-resolves. A start is refused with it
+    - TASK_ENGINE_UNAVAILABLE: no engine serves the request: the engine under
+      the caller's hold was stopped by an operator (told once per control: the
+      next call re-resolves), or it did not finish ending in time, or the run
+      was unpublished, disabled or its team or organization deleted while the
+      request waited or ran. The message says which; ``mayHaveRun`` is true
+      when an engine may have had the request. A start is refused with it
       too, and no control is dropped, so the same call works later:
       ``reason='superseded'`` while another version of the address still runs
       on its rung, ``reason='stopping'`` while an engine of the same pipeline
-      still runs a self-driven source after a stop its runtime did not take
+      still runs a self-driven source after a stop its runtime did not take.
+      ``engineKey`` and ``reason`` are attributes for the server's own code:
+      of its fields only ``mayHaveRun`` reaches a client (``WIRE_FIELDS``)
     - TASK_ENGINE_START_FAILED: an engine never confirmed running (plan 3.8,
       7.2): no event from the subprocess for ``CONST_MAX_READY_TIME``, a
       spec that cannot be keyed; ``engineKey``

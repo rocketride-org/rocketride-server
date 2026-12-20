@@ -39,7 +39,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from ai.constants import CONST_ENGINE_END_WAIT, CONST_MAX_READY_TIME, CONST_STOP_WAIT_TIMEOUT
+from ai.constants import CONST_CHANNEL_DATA_WAIT, CONST_ENGINE_END_WAIT, CONST_MAX_READY_TIME, CONST_STOP_WAIT_TIMEOUT
 from ai.modules.task import store_gate, task_control, task_engine, task_server
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.task_engine import TaskEngine
@@ -144,6 +144,31 @@ class _Round:
 
     async def crash_for_most_of_the_wait(self):
         return await self.crash(after=CONST_ENGINE_END_WAIT - 1, how='unseen')
+
+    async def late_connection_then_cut(self):
+        return await self.late_connection(lambda process: process.cut_running())
+
+    async def late_connection_then_refusal(self):
+        return await self.late_connection(lambda process: setattr(process, 'ending', True))
+
+    async def late_connection(self, end):
+        """The engine's connection comes late, half a second before the wait for it is over; the engine is ending by then.
+
+        Its process cuts or refuses the request, then is gone, and the server learns of the exit only after the call.
+        """
+        engine = self.world.engine
+        process = self.world.process[engine]
+        engine._channel_signalled, engine._data_client = True, None
+        engine._data_connected.clear()
+        end(process)
+        await asyncio.sleep(CONST_CHANNEL_DATA_WAIT - 0.5)
+        engine._data_client = process
+        engine._data_connected.set()
+        for _ in range(100):
+            if self.world.told:
+                break
+            await asyncio.sleep(0.01)
+        return await self.stuck_crash()
 
     async def node_fails(self):
         """From now on the pipeline fails each request."""
@@ -479,3 +504,13 @@ def test_waiting_for_a_connection_is_part_of_the_calls_one_wait(play, monkeypatc
     # Nor 5 more for the connection of the second engine, when the first one took most of the time to end
     took = play(door, how, [('crash_for_most_of_the_wait', -1)]).took
     assert CONST_ENGINE_END_WAIT <= took < CONST_ENGINE_END_WAIT + 1
+
+
+@pytest.mark.parametrize('end', ['late_connection_then_cut', 'late_connection_then_refusal'])
+@pytest.mark.parametrize('how', ['name', 'run id'])
+@pytest.mark.parametrize('door', DOORS)
+def test_a_connection_that_came_late_is_part_of_the_calls_one_wait(play, door, how, end):
+    """E5. 4.5 s for the connection, then the rest of the 20 for the engine's end: not 24.5, as when only a vain wait counted."""
+    game = play(door, how, [(end, -1)])
+    assert game.told == (['cut'] if end.endswith('cut') else ['refused'])
+    assert CONST_ENGINE_END_WAIT <= game.took < CONST_ENGINE_END_WAIT + 1

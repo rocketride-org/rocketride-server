@@ -5439,7 +5439,8 @@ class TaskServer(DAPBase):
     def told_cut(self, control: TaskControl, error: Exception) -> Exception:
         """``error`` as the caller of a request in flight gets it: the withdrawal of its run, unless the engine answered it."""
         ran = getattr(error, 'may_have_run', True)
-        if not getattr(control, 'cut_by', '') or ran is None or isinstance(error, TaskError):
+        own = isinstance(error, TaskError) and not getattr(error, 'asked_stop', False)
+        if not getattr(control, 'cut_by', '') or ran is None or own:
             return error
         return self.withdrawn(control, control.cut_by, ran=ran)
 

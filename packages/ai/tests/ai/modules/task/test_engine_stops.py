@@ -1209,6 +1209,39 @@ async def test_a_terminated_run_keeps_todays_answer(world):
     assert told.value.code == TaskError.STOPPED and not told.value.wire_fields() and not world.ts._cut_pipes
 
 
+@pytest.mark.parametrize('stop', ['terminate', 'operator', 'unpublished'])
+@pytest.mark.parametrize('door', DOORS)
+async def test_a_request_a_stop_somebody_asked_for_cut_is_told_so_with_the_code(world, monkeypatch, door, stop):
+    """E1. The engine said that the stop cut it. Before: the uncoded "The engine stopped"; before that, TASK_CANCELLED."""
+    control, _ = await _started(world)
+    engine, asked = world.engine, TaskEngine.stop_task
+    world.told.clear()
+
+    async def cutting(self, reason='user', **kwargs):
+        # As the engine's data door does while it is told to stop: what runs is answered as cut, then the process leaves
+        self._stop_reason = reason
+        world.process[self].cut_running()
+        world.process[self].gate.set()
+        await asyncio.sleep(0.05)
+        await asked(self, reason, **kwargs)
+
+    monkeypatch.setattr(TaskEngine, 'stop_task', cutting)
+    world.process[engine].gate = asyncio.Event()
+    call = asyncio.ensure_future(_call(world.rungs, door, control.key))
+    await _until(lambda: world.ran, 'the request runs')
+    if stop == 'terminate':
+        await world.ts.stop_task(control.key)
+    elif stop == 'operator':
+        await world.ts.stop_engine(engine.engine_key)
+    else:
+        await _withdraw(world, stop)
+    with pytest.raises(TaskError) as told:
+        await asyncio.wait_for(call, 5)
+    assert world.told == ['cut'] and len(world.ran) == 1
+    # An unpublish gives its reason, as for a request its connection's end cut
+    assert _withdrawn(told.value, ran=True) if stop == 'unpublished' else _cut(told.value, 'The engine stopped')
+
+
 async def test_a_pipe_cut_twice_keeps_its_first_reason_and_its_place(world):
     """A3. A run that is withdrawn and then released again tells one story."""
     control, _ = await _started(world)
@@ -1523,6 +1556,19 @@ async def test_a_request_the_engines_door_refused_is_no_failure_of_that_engine(w
     world.exit(engine)
     await asyncio.wait_for(call, 5)
     assert world.engine is not engine and _counts(engine) == (0, 0, 0)
+
+
+@pytest.mark.parametrize('code', ['OUT_OF_CREDITS', 'SUBSCRIPTION_REQUIRED'])
+@pytest.mark.parametrize('door', ['open', 'process'])
+async def test_a_request_the_engine_refused_before_it_took_a_pipe_is_no_failure(world, door, code):
+    """N2. The live counts never showed it; before, the last status counted it as failed."""
+    control, engine = await _private(world)
+    world.answers[door] = {'success': False, 'code': code, 'message': 'refused'}
+    with pytest.raises(RuntimeError, match='refused') as told:
+        await _call(world.rungs, door, control.key)
+    assert told.value.code == code
+    await world.exit(engine)
+    assert _counts(engine) == (0, 0, 0)
 
 
 @pytest.mark.parametrize('done', ['process', 'close'])
