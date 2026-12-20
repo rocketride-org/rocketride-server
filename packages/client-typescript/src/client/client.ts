@@ -30,7 +30,7 @@ import { DAPClient } from './core/DAPClient.js';
 import { observeRejection } from './core/DAPBase.js';
 import { DAPMessage, EventCallback, RocketRideClientConfig, ConnectCallback, DisconnectCallback, ConnectErrorCallback, ConnectResult, ServerInfoResult, TraceType } from './types/index.js';
 import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinition, ValidationResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
-import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, FEATURE_ONE_FRAME, FEATURE_STREAM, STREAM_ACKS_OUTSTANDING, STREAM_CHUNK, STREAM_EVENT, STREAM_WINDOW, SUBMIT_INLINE_MAX, UPLOAD_CHUNK_SIZE, WIRE_PROTOCOL } from './constants.js';
+import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, FEATURE_ONE_FRAME, FEATURE_STREAM, STREAM_ACKS_OUTSTANDING, STREAM_CHUNK, STREAM_EVENT, STREAM_WINDOW, SUBMIT_INLINE_MAX, WIRE_PROTOCOL } from './constants.js';
 import { Question } from './schema/Question.js';
 import { AccountApi } from './account.js';
 import { BillingApi } from './billing.js';
@@ -53,6 +53,9 @@ let clientId = 0;
 
 /** The first wait before a refused monitor restore is asked for again (R403); it doubles on each refusal. */
 const MONITOR_RESTORE_RETRY_FIRST_MS = 1000;
+
+/** Bytes per file-upload write chunk in `sendFiles()` (1 MiB, matching Python `send_files()`). */
+const UPLOAD_CHUNK_SIZE = 1024 * 1024;
 
 /** The longest wait between two asks for a refused monitor restore (R403). */
 const MONITOR_RESTORE_RETRY_MAX_MS = 30_000;
