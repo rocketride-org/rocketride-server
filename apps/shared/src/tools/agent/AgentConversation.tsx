@@ -46,6 +46,14 @@
 // hidden until the first message: the start screen IS this conversation, so
 // its first prompt continues the same session in place.
 //
+// Each conversation also REPORTS its live state to the agent-status store
+// (modules/agent/agentStatus): ready, listening (text in the prompt box),
+// thinking (a turn runs), needs-you (a card waits for an answer), done (a
+// turn just ended) or stuck (the last row is an error, or the load failed).
+// That drives the rail mascot and the mascot in this conversation's welcome.
+// The session is held open while a view of it is mounted; focus comes from
+// the agent sidebar (AgentTool), which knows the fronted document.
+//
 // Beside the composer, ApprovalModeSwitch sets the approval mode for every agent chat (the Settings setting),
 // and ModelPicker sets this conversation's model.
 //
@@ -60,11 +68,13 @@ import { Card, ChatView, ConnectionManager, ToggleGroup, getClient, useChatMessa
 import type { ChatCardAction, DevToolProps } from 'shell';
 import { AgentWatchSlot } from '../../components/agent-watch/AgentWatchSlot';
 import { AgentSession } from '../../modules/agent/agent';
+import { openAgentSession, reportAgentSession, useAgentSessionState } from '../../modules/agent/agentStatus';
+import type { AgentMascotState } from '../../modules/agent/agentStatus';
 import { findAgentHost, type ApprovalControls, type ApprovalMode } from '../../modules/agent/host';
 import { readModelOffers } from '../../modules/agent/modelEngine';
 import { openSettingsAt } from '../pipelines/authRequired';
 import { APPROVAL_MODE_TEXT } from '../toolSettings';
-import { AgentIcon } from './AgentIcon';
+import { AgentMascot } from './AgentMascot';
 import { ModelPicker } from './ModelPicker';
 
 // =============================================================================
@@ -90,6 +100,13 @@ const EXAMPLE_PROMPTS: Array<{ heading: string; prompt: string }> = [
 		prompt: 'Create a summarizer node that condenses long documents before they are indexed.',
 	},
 ];
+
+/**
+ * How long the mascot keeps 'listening' after the prompt box empties, so
+ * deleting the text and typing again never flickers through 'ready'. A send
+ * clears it at once ('thinking' takes over).
+ */
+const LISTEN_RELEASE_MS = 600;
 
 /** The start screen of a host that has none: never shown. */
 const NO_START_SCREEN = { shown: (): boolean => false, subscribe: (): (() => void) => () => {} };
@@ -242,6 +259,12 @@ export const AgentConversationTool: React.FC<DevToolProps> = ({ docKey }) => {
 	// again) shows at once, on the same session; else it loads once and every tab gets that instance
 	const [session, setSession] = useState<AgentSession | null>(() => (sessionId ? AgentSession.loaded(sessionId) : null));
 	const [loadError, setLoadError] = useState<string | null>(null);
+	// step: this view holds its session open in the agent-status store from mount to unmount; the loaded
+	// conversation refines the state, and a failed load is 'stuck'
+	useEffect(() => openAgentSession(sessionId), [sessionId]);
+	useEffect(() => {
+		if (sessionId && loadError) reportAgentSession(sessionId, { state: 'stuck' });
+	}, [sessionId, loadError]);
 	useEffect(() => {
 		if (!sessionId || session) return;
 		let disposed = false;
@@ -319,6 +342,72 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 	// step: a turn's end, Undo becoming ready or running, and the chat's adoption change the cards, not the rows
 	useEffect(() => session.subscribe(() => setEnds((n) => n + 1)), [session]);
 
+	// step: this view holds its session open in the agent-status store (before it reports: a report
+	// counts only while the session is held, and a child's effects run before its parent's hold)
+	useEffect(() => openAgentSession(session.sessionId), [session.sessionId]);
+
+	// step: report this session's state. 'listening' means the chat holds an unsent draft: read from the
+	// chat's shared draft (so every view of the conversation agrees), not from this view's box. The draft
+	// is not observable, so it is re-read after each keystroke in a prompt box here (the input events that
+	// bubble out of the chat; the box's own effect has stored the text by the time this one runs), and
+	// whenever the turn changes. The end of a turn reports 'done', which the store holds briefly and then
+	// turns to 'ready'; a turn that was stopped, or handed text back to the box, ends without it
+	const [inputs, setInputs] = useState(0);
+	const bump = useCallback(() => setInputs((n) => n + 1), []);
+	// The last box text seen, for a chat with no shared draft
+	const boxText = useRef('');
+	const handleInput = useCallback(
+		(e: React.FormEvent<HTMLDivElement>) => {
+			const box = e.target as HTMLTextAreaElement;
+			if (box.tagName !== 'TEXTAREA') return;
+			boxText.current = box.value;
+			bump();
+		},
+		[bump]
+	);
+	const releaseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	const cancelRelease = useCallback(() => {
+		if (releaseTimer.current !== undefined) clearTimeout(releaseTimer.current);
+		releaseTimer.current = undefined;
+	}, []);
+	useEffect(() => cancelRelease, [cancelRelease]);
+	const waiting = (controls.asks?.length ?? 0) > 0;
+	const lastIsError = messages.length > 0 && messages[messages.length - 1].isError === true;
+	const draft = controls.draft;
+	const listening = useRef(!!draft?.get().trim());
+	const wasTyping = useRef(isTyping);
+	const stopped = useRef(false);
+	const lastReturned = useRef(controls.returned);
+	useEffect(() => {
+		const started = !wasTyping.current && isTyping;
+		const ended = wasTyping.current && !isTyping;
+		wasTyping.current = isTyping;
+		if (started) stopped.current = false;
+		// Stop, or text handed back to the box (Stop's queued messages, Edit), means the turn did not just finish
+		if (controls.phase === 'stopping' || (controls.returned !== lastReturned.current && (isTyping || ended))) stopped.current = true;
+		lastReturned.current = controls.returned;
+		const drafted = (draft ? draft.get() : boxText.current).trim() !== '';
+		if (drafted) {
+			cancelRelease();
+			listening.current = true;
+		} else if (listening.current && !isTyping && !ended) {
+			// Emptied by the user: hold 'listening' for LISTEN_RELEASE_MS, so deleting and retyping never flickers
+			if (releaseTimer.current === undefined) {
+				releaseTimer.current = setTimeout(() => {
+					releaseTimer.current = undefined;
+					listening.current = false;
+					bump();
+				}, LISTEN_RELEASE_MS);
+			}
+		} else {
+			cancelRelease();
+			listening.current = false;
+		}
+		const base: AgentMascotState = waiting ? 'needs-you' : isTyping ? 'thinking' : listening.current ? 'listening' : lastIsError ? 'stuck' : 'ready';
+		reportAgentSession(session.sessionId, { state: ended && !stopped.current && base === 'ready' ? 'done' : base });
+	}, [session.sessionId, isTyping, waiting, lastIsError, draft, controls.phase, controls.returned, inputs, bump, cancelRelease]);
+	const mascotState = useAgentSessionState(session.sessionId);
+
 	/**
 	 * Composer submit. A key is redacted before the row is made; while an Undo runs, the message waits for it,
 	 * so the turn it opens reads Undo's note.
@@ -355,7 +444,7 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 	const welcome = (
 		<div style={styles.welcome}>
 			<div style={styles.welcomeHeader}>
-				<div style={styles.welcomeIcon}><AgentIcon size={64} /></div>
+				<div style={styles.welcomeIcon}><AgentMascot state={mascotState} size={60} zoom={1.35} /></div>
 				<div>
 					<div style={styles.welcomeTitle}>What do you want me to build for you today?</div>
 					<div style={styles.welcomeLede}>I work across your whole workspace — I can create and modify pipelines, apps, and nodes, run and validate them, and investigate failures. Try one of these, or describe your own task below.</div>
@@ -419,7 +508,7 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 	);
 
 	return (
-		<div ref={rootRef} style={styles.root}>
+		<div ref={rootRef} style={styles.root} onInput={handleInput}>
 			{watch && <AgentWatchSlot place={watch} variant="strip" />}
 			<ChatView messages={shown} isTyping={isTyping} isConnected={isConnected} onSend={handleSend} placeholder="Reply to the agent..." emptySlot={emptySlot} controlsRow={composerControls} turn={controls} onCardAction={handleCardAction} composerHidden={composerHidden} />
 		</div>

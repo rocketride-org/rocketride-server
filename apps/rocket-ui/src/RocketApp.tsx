@@ -34,7 +34,7 @@ import type { CSSProperties } from 'react';
 import type { ShellAppProps } from 'shell';
 import { commonStyles , parseToolDocUri } from 'shell';
 import { useShellConnection, useAuthUser, useWorkspace, useReport, DocTabs, DocSplitLayout, AppLayout, ConfirmDialog, Button, containerIdOf } from 'shell';
-import { AgentIcon } from 'shared/tools/agent/AgentIcon';
+import { LiveAgentMascot } from 'shared/tools/agent/LiveAgentMascot';
 import type { SidebarViewContainer } from 'shell';
 import { CodiconFiles, CodiconSourceControl, CodiconCircuitBoard, CodiconTypeHierarchy } from 'shared/components/icons/Codicon';
 import { AppsIcon } from 'shared/components/icons/AppsIcon';
@@ -472,7 +472,10 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		if (modeReady && !builder && manualCommit) offerModuleOnce(SOURCE_CONTROL_MODULE, SOURCE_CONTROL_OFFERED_KEY);
 	}, [modeReady, builder, manualCommit, offerModuleOnce]);
 	const sidebarViews = useMemo<SidebarViewContainer[]>(() => {
-		const agentView: SidebarViewContainer = { id: 'agent', title: 'Agent', icon: <AgentIcon size={20} />, isDefault: true };
+		// The Agent's icon is the live mascot: it follows the agent-status store itself, so the rail never
+		// redraws it to change state. zoom 1.35 draws the planet ~27px (the ring tips spill into the button's
+		// padding) inside the same 20px slot as its neighbours, so the layout does not change
+		const agentView: SidebarViewContainer = { id: 'agent', title: 'Agent', icon: <LiveAgentMascot size={20} zoom={1.35} />, isDefault: true };
 		if (builder) return [agentView];
 		const containers = new Map<string, SidebarViewContainer>([
 			['explorer', { id: 'explorer', title: 'Explorer', icon: <CodiconFiles size={20} />, content: explorerNode }],

@@ -31,7 +31,8 @@ import { AppWindow, FileText, LayoutDashboard, MessageSquareText, Plus } from 'l
 import { Button } from 'shell';
 import type { Documents, DocumentsState } from 'shell';
 import type { AgentStartScreen, AgentStartViewProps } from 'shared/modules/agent/host';
-import { AgentIcon } from 'shared/tools/agent/AgentIcon';
+import { useAgentSessionState } from 'shared/modules/agent/agentStatus';
+import { AgentMascot } from 'shared/tools/agent/AgentMascot';
 import { getDocs } from '../../docs';
 import { builderUri } from '../../agent/userView';
 import { appPrefsStore } from '../devtools/devToolPins';
@@ -380,6 +381,8 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 	// step: the box holds the conversation's draft, so a mode switch or a layout change keeps the text
 	const [value, setValue] = useState(() => draft?.get() ?? '');
 	const [focused, setFocused] = useState(false);
+	// The Ringlet shows this conversation's own state: 'listening' while the box holds text, and so on
+	const mascotState = useAgentSessionState(sessionId);
 	const hintId = useId();
 	const [apps, setApps] = useState<StoredApp[] | null>(null);
 	const boxRef = useRef<HTMLTextAreaElement>(null);
@@ -438,7 +441,7 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 		<div style={styles.root}>
 			<div style={styles.column}>
 				<div style={styles.hero}>
-					<AgentIcon size={48} />
+					<AgentMascot state={mascotState} size={48} />
 					<h1 style={styles.title}>What do you want to build?</h1>
 					<p style={styles.lede}>Describe it in plain words. The agent builds it and shows you a live preview as it goes.</p>
 				</div>

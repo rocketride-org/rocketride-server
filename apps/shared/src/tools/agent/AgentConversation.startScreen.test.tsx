@@ -22,6 +22,7 @@ import { test } from 'node:test';
 import React, { useCallback, useState } from 'react';
 
 import { AgentSession } from '../../modules/agent/agent';
+import { getAgentSessionState, setAgentConnection } from '../../modules/agent/agentStatus';
 import { setAgentHost, type AgentHost, type AgentStartViewProps } from '../../modules/agent/host';
 
 const load = createRequire(__filename);
@@ -42,6 +43,12 @@ const sent: string[] = [];
 let lastChat: { composerHidden?: boolean; messages: Row[] } | null = null;
 /** Starts or ends a turn on the mounted chat (a turn can run before its first row lands). */
 let setTyping: (typing: boolean) => void = () => undefined;
+/** Moves the mounted chat's turn phase (Stop makes it 'stopping'). */
+let setPhase: (phase: 'idle' | 'running' | 'stopping') => void = () => undefined;
+/** Hands text back to the box, as Stop and Edit do. */
+let setReturned: (returned: { id: number; text: string } | null) => void = () => undefined;
+/** The mounted chat's shared draft. */
+let chatDraft: { get(): string; set(text: string): void } | null = null;
 
 const shellStub = load('shell') as Record<string, unknown>;
 shellStub.useWorkspace = () => ({ activeAppId: 'agent.startScreen.test' });
@@ -51,15 +58,20 @@ const useStubChatMessages = ({ initialMessages }: { initialMessages: Row[] }) =>
 	const [messages, setMessages] = useState<Row[]>(initialMessages ?? []);
 	const [isTyping, setIsTyping] = useState(false);
 	setTyping = setIsTyping;
+	const [phase, setPhaseState] = useState<'idle' | 'running' | 'stopping'>('idle');
+	const [returned, setReturnedState] = useState<{ id: number; text: string } | null>(null);
+	setPhase = setPhaseState;
+	setReturned = setReturnedState;
 	const [draft] = useState(() => {
 		let text = '';
 		return { get: () => text, set: (next: string) => void (text = next) };
 	});
+	chatDraft = draft;
 	const sendMessage = useCallback(async (text: string) => {
 		sent.push(text);
 		setMessages((rows) => [...rows, { id: rows.length + 1, text, sender: 'user' }]);
 	}, []);
-	return { messages, isTyping, sendMessage, addSystemMessage: () => undefined, turn: { draft } };
+	return { messages, isTyping, sendMessage, addSystemMessage: () => undefined, turn: { draft, phase, returned } };
 };
 shellStub.useChatMessages = useStubChatMessages;
 // step: the view: the empty slot while there are no rows, the rows after; and the composer's state
@@ -272,6 +284,8 @@ async function mount(screen: AgentHost['startScreen'] | undefined): Promise<Moun
 		// top !== self: react-dom's DevTools hint then never reads `navigator` (absent before Node 21)
 		globals.window = { document: dom, event: undefined, HTMLIFrameElement: class {}, top: null, self: {} };
 		globals.document = dom;
+		// the welcome mascot reads its loop's pose as it changes state
+		globals.getComputedStyle = () => ({ transform: 'none' });
 		globals.IS_REACT_ACT_ENVIRONMENT = true;
 	}
 	// step: a store with no such file: the conversation loads as brand-new and empty
@@ -392,4 +406,43 @@ test('a turn running before the thread has a row shows only the composer, never 
 	assert.equal(tab.has('data-start-screen'), true, 'the turn ended with no rows: the start screen is back');
 	assert.equal(tab.composer(), 'hidden');
 	await tab.unmount();
+});
+
+// =============================================================================
+// THE MASCOT'S STATE
+// =============================================================================
+
+test("a turn that ends reports 'done'; one that was stopped does not", async () => {
+	setAgentConnection(true);
+	const tab = await mount(undefined);
+	assert.equal(getAgentSessionState(tab.sessionId), 'ready');
+	await tab.act(() => setTyping(true));
+	assert.equal(getAgentSessionState(tab.sessionId), 'thinking');
+	await tab.act(() => setTyping(false));
+	assert.equal(getAgentSessionState(tab.sessionId), 'done');
+	await tab.act(() => setTyping(true));
+	await tab.act(() => setPhase('stopping'));
+	await tab.act(() => {
+		setPhase('idle');
+		setTyping(false);
+	});
+	assert.equal(getAgentSessionState(tab.sessionId), 'ready', 'a stopped turn earns no star');
+	await tab.unmount();
+	setAgentConnection(false);
+});
+
+test("text handed back to the box when a turn ends reads as 'listening', from the chat's draft", async () => {
+	setAgentConnection(true);
+	const tab = await mount(undefined);
+	await tab.act(() => setTyping(true));
+	await tab.act(() => {
+		chatDraft?.set('half a message');
+		setReturned({ id: 1, text: 'half a message' });
+	});
+	assert.equal(getAgentSessionState(tab.sessionId), 'thinking');
+	await tab.act(() => setTyping(false));
+	assert.equal(getAgentSessionState(tab.sessionId), 'listening');
+	await tab.unmount();
+	assert.equal(getAgentSessionState(tab.sessionId), 'ready', 'the closed tab leaves no session behind');
+	setAgentConnection(false);
 });
