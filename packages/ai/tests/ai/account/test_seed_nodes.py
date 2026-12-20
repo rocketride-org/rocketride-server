@@ -747,3 +747,50 @@ def test_seed_lock_renews_while_held_and_fences_lost_lease(env, monkeypatch):
         assert acct.public_version == 2
 
     asyncio.run(run())
+
+
+def test_seed_lease_serializes_concurrent_renewals_and_waits_before_release(env, monkeypatch):
+    """Concurrent renew()/ensure_held() never spuriously lose the lease, and release waits for in-flight renewal."""
+    Store.reset()
+    monkeypatch.setattr(seed_nodes, '_SEED_LOCK_TTL', 0.3)
+
+    async def run():
+        raw = Store.instance().raw_store()
+        lock_path = 'orgs/local/files/.deployments/.seed-node-rocketride.serial.lock'
+        orig_write_if = raw.write_object_if_version
+        renew_started = asyncio.Event()
+        allow_renew_finish = asyncio.Event()
+        gate_next = False
+
+        async def slow_write_if(path, data, expected_version):
+            nonlocal gate_next
+            if gate_next and path == lock_path:
+                gate_next = False
+                renew_started.set()
+                await allow_renew_finish.wait()
+            return await orig_write_if(path, data, expected_version)
+
+        monkeypatch.setattr(raw, 'write_object_if_version', slow_write_if)
+
+        # 1. Concurrent renew() and ensure_held() serialize via the lease lock instead of racing CAS.
+        async with seed_nodes.seed_lock('local', 'node', 'rocketride.serial') as lease:
+            results = await asyncio.gather(lease.renew(), lease.renew(), lease.ensure_held(), lease.renew())
+            assert results == [True, True, None, True]
+            assert lease._lost is False
+
+            # 2. Exit while a background renewal is mid-CAS: release waits for renewal and removes the lock cleanly.
+            gate_next = True
+            await asyncio.wait_for(renew_started.wait(), timeout=2.0)
+
+            async def _release_gate():
+                await asyncio.sleep(0.02)
+                allow_renew_finish.set()
+
+            asyncio.create_task(_release_gate())
+
+        from ai.account.store import StorageNotFoundError
+
+        with pytest.raises(StorageNotFoundError):
+            await raw.read_file(lock_path)
+
+    asyncio.run(run())

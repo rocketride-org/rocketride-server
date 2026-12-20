@@ -3000,3 +3000,72 @@ async def test_delete_all_invalidates_pending_predecessor_behind_opening_replace
     ctrl_path = STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)
     final_ctrl = stored_control(await istore.read_file(ctrl_path))
     assert len(final_ctrl['chapters']) == 1
+
+
+def test_canonical_store_namespace_preserves_leading_prefix_slashes():
+    """Leading slashes in S3/Azure prefixes address distinct keys and must yield distinct store namespaces."""
+    assert run_log._canonical_store_namespace('s3://bucket/logs') != run_log._canonical_store_namespace(
+        's3://bucket//logs'
+    )
+    assert run_log._canonical_store_namespace('azure://container/logs') != run_log._canonical_store_namespace(
+        'azure://container//logs'
+    )
+
+
+@pytest.mark.asyncio
+async def test_delete_all_resets_live_active_segment_so_subsequent_appends_upload(istore, spool_root, monkeypatch):
+    """delete_all on a live writer with an open active file resets it so later appends open a fresh segment and upload."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, '_WORKER_INTERVAL_SECONDS', 10.0)
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    try:
+        old_stream_id = writer._control['streamId']
+        writer.append(stamp(output_event('before-delete')))
+        assert writer._active_file is not None
+
+        reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+        await reader.delete(delete_all=True)
+
+        assert writer._active_file is None
+        assert writer._control['streamId'] != old_stream_id
+
+        # Appending after delete_all must open a brand-new segment on disk and upload cleanly on end_run.
+        writer.append(stamp(output_event('after-delete')))
+        assert writer._active_file is not None
+        assert await writer.end_run('ok', '') is True
+    finally:
+        await writer._tear_down()
+
+    events = await read_stream_lines(istore, spool_root)
+    outputs = [e['body']['output'] for e in events if e.get('event') == 'output']
+    assert outputs == ['after-delete']
+
+
+@pytest.mark.asyncio
+async def test_delete_tombstone_retains_more_than_64_retired_stream_ids(istore, spool_root, monkeypatch):
+    """Deleting more than 64 stream incarnations retains earlier deleted streamIds in order."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    fs = make_file_store(istore)
+    reader = run_log.RunLogReader(fs, OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    tombstone_path = reader._scope_prefix + run_log.delete_tombstone_path(PROJECT, SOURCE, KIND)
+    initial_ids = [f'stream-{i:03d}' for i in range(70)]
+    await fs.put_bytes(
+        tombstone_path,
+        run_log.dumps_json({'deletedStreamIds': initial_ids, 'deletedAt': 100.0}, separators=(',', ':')).encode(
+            'utf-8'
+        ),
+    )
+
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    new_sid = writer._control['streamId']
+    try:
+        await reader.delete(delete_all=True)
+    finally:
+        await writer._tear_down()
+
+    retained_ids, _ = await run_log._read_delete_tombstone(fs, tombstone_path)
+    assert len(retained_ids) == 71
+    assert retained_ids[0] == 'stream-000'
+    assert retained_ids[-1] == new_sid

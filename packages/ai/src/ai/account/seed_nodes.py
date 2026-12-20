@@ -501,6 +501,7 @@ class SeedLease:
         self.token = token
         self._ttl = ttl
         self._lost = False
+        self._lock = asyncio.Lock()
 
     def _payload(self) -> bytes:
         return json.dumps({'token': self.token, 'expiresAt': time.time() + self._ttl}).encode('utf-8')
@@ -509,31 +510,32 @@ class SeedLease:
         """Atomically extend this lease if it is still held and unexpired; return False once lost."""
         from ai.account.store import StorageNotFoundError, VersionMismatchError
 
-        if self._lost:
-            return False
-        try:
-            raw, cas_version = await self._store.read_file_with_metadata(self._path)
-            parsed = json.loads(raw)
-        except (StorageNotFoundError, ValueError, TypeError):
-            self._lost = True
-            return False
-        if not isinstance(parsed, dict) or parsed.get('token') != self.token:
-            self._lost = True
-            return False
-        try:
-            expires_at = float(parsed.get('expiresAt', 0))
-        except (ValueError, TypeError):
-            self._lost = True
-            return False
-        if time.time() >= expires_at:
-            self._lost = True
-            return False
-        try:
-            await self._store.write_object_if_version(self._path, self._payload(), cas_version)
-            return True
-        except (VersionMismatchError, StorageNotFoundError):
-            self._lost = True
-            return False
+        async with self._lock:
+            if self._lost:
+                return False
+            try:
+                raw, cas_version = await self._store.read_file_with_metadata(self._path)
+                parsed = json.loads(raw)
+            except (StorageNotFoundError, ValueError, TypeError):
+                self._lost = True
+                return False
+            if not isinstance(parsed, dict) or parsed.get('token') != self.token:
+                self._lost = True
+                return False
+            try:
+                expires_at = float(parsed.get('expiresAt', 0))
+            except (ValueError, TypeError):
+                self._lost = True
+                return False
+            if time.time() >= expires_at:
+                self._lost = True
+                return False
+            try:
+                await self._store.write_object_if_version(self._path, self._payload(), cas_version)
+                return True
+            except (VersionMismatchError, StorageNotFoundError):
+                self._lost = True
+                return False
 
     async def ensure_held(self) -> None:
         """Verify ownership via CAS renewal right before committing; raise ``SeedLeaseLostError`` if lost."""
@@ -617,10 +619,15 @@ async def seed_lock(org_id: str, kind: str, name: str) -> AsyncIterator[SeedLeas
         await asyncio.sleep(_SEED_LOCK_POLL)
 
     renew_interval = max(ttl / 3.0, 0.02)
+    stop_renewal = asyncio.Event()
 
     async def _renew_loop() -> None:
-        while True:
-            await asyncio.sleep(renew_interval)
+        while not stop_renewal.is_set():
+            try:
+                await asyncio.wait_for(stop_renewal.wait(), renew_interval)
+                return
+            except asyncio.TimeoutError:
+                pass
             try:
                 if not await lease.renew():
                     return
@@ -633,10 +640,17 @@ async def seed_lock(org_id: str, kind: str, name: str) -> AsyncIterator[SeedLeas
         yield lease
     finally:
         _ACTIVE_SEED_LEASE.reset(ctx_token)
-        renew_task.cancel()
+        stop_renewal.set()
         try:
-            await renew_task
+            await asyncio.shield(renew_task)
         except asyncio.CancelledError:
+            try:
+                await renew_task
+            except BaseException:
+                pass
+            await _release()
+            raise
+        except Exception:
             pass
         await _release()
 

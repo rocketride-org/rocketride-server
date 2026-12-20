@@ -179,7 +179,7 @@ def _canonical_store_namespace(url: str, secret_key: Optional[str] = None) -> st
             .strip()
             .lower()
         )
-        return f's3|endpoint={endpoint}|region={region}|bucket={bucket}|prefix={prefix.strip("/")}'
+        return f's3|endpoint={endpoint}|region={region}|bucket={bucket}|prefix={prefix}'
 
     if low.startswith('azureblob://') or low.startswith('azure://'):
         path_part = url[len('azureblob://') :] if low.startswith('azureblob://') else url[len('azure://') :]
@@ -203,7 +203,7 @@ def _canonical_store_namespace(url: str, secret_key: Optional[str] = None) -> st
                 endpoint_suffix = kv['endpointsuffix'].lower()
         return (
             f'azure|account={account_name}|endpoint={blob_endpoint}|suffix={endpoint_suffix}'
-            f'|container={container}|prefix={prefix.strip("/")}'
+            f'|container={container}|prefix={prefix}'
         )
 
     return _normalize_endpoint_url(url) or url.rstrip('/')
@@ -939,19 +939,24 @@ def _reconcile_recovered_chapters(
         control['completed'] = all(ch.get('endTime') is not None for ch in chapters)
 
 
-async def _read_delete_tombstone(file_store: 'FileStore', tombstone_path: str) -> Tuple[set, Optional[float]]:
-    """Read a stream's delete-all tombstone; returns ``(deleted_stream_ids, deleted_at)`` or ``(set(), None)``."""
+async def _read_delete_tombstone(file_store: 'FileStore', tombstone_path: str) -> Tuple[List[str], Optional[float]]:
+    """Read a stream's delete-all tombstone; returns ``(deleted_stream_ids, deleted_at)`` or ``([], None)``."""
     try:
         raw = await file_store.read(tombstone_path)
     except StorageNotFoundError:
-        return set(), None
+        return [], None
     try:
         parsed = json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
     except (ValueError, UnicodeDecodeError):
-        return set(), None
+        return [], None
     if not isinstance(parsed, dict):
-        return set(), None
-    ids = {sid for sid in (parsed.get('deletedStreamIds') or ()) if isinstance(sid, str) and sid}
+        return [], None
+    seen: set = set()
+    ids: List[str] = []
+    for sid in parsed.get('deletedStreamIds') or ():
+        if isinstance(sid, str) and sid and sid not in seen:
+            seen.add(sid)
+            ids.append(sid)
     deleted_at_raw = parsed.get('deletedAt')
     deleted_at = (
         float(deleted_at_raw)
@@ -964,7 +969,7 @@ async def _read_delete_tombstone(file_store: 'FileStore', tombstone_path: str) -
 def _spool_is_deleted(
     spool_stream_id: Optional[str],
     spool_end_time: float,
-    deleted_ids: set,
+    deleted_ids: Any,
     deleted_at: Optional[float],
 ) -> bool:
     """Return True only when explicit delete-all evidence establishes that this spool was deleted."""
@@ -2644,6 +2649,24 @@ class RunLogWriter:
         self._upload_queue.append(seg_id)
         self._apply_retention()
 
+    def _discard_active_segment(self) -> Optional[str]:
+        """Close and reset the open active segment before delete-all removes its spool file."""
+        active = self._active_file
+        if active is not None:
+            try:
+                active.close()
+            except OSError:
+                pass
+            self._active_file = None
+        path = self._active_path
+        self._active_path = None
+        self._active_bytes = 0
+        self._active_start_time = None
+        self._active_start_seq = None
+        self._active_has_chapter_start = False
+        self._upload_queue.clear()
+        return path
+
     def _apply_retention(self) -> None:
         """
         Evict the oldest segments: past the byte budget, older than the history age, or past the catalog's length.
@@ -3699,7 +3722,7 @@ class RunLogReader:
                 if isinstance(old_sid, str) and old_sid and old_sid not in prior_ids:
                     deleted_ids.append(old_sid)
                 tombstone_payload = {
-                    'deletedStreamIds': deleted_ids[-64:],
+                    'deletedStreamIds': deleted_ids,
                     'deletedAt': time.time(),
                 }
                 await self._store.put_bytes(
@@ -3729,12 +3752,17 @@ class RunLogReader:
             raise first_error
 
         if delete_all:
+            active_spool_path: Optional[str] = None
+            if writer is not None and writer.is_live:
+                active_spool_path = writer._discard_active_segment()
             for seg in to_drop:
                 if seg.get('state') != 'uploaded':
                     LEASES.delete(self._spool_path(int(seg['id'])))
             active = control.pop('active', None)
             if isinstance(active, dict) and active.get('id') is not None:
                 LEASES.delete(self._spool_path(int(active['id'])))
+            if active_spool_path is not None:
+                LEASES.delete(active_spool_path)
             _apply_dropped(control, to_drop, None)
             control['chapters'] = []
             control['startTime'] = None
@@ -3743,8 +3771,10 @@ class RunLogReader:
                 writer._upload_queue.clear()
                 await writer._tear_down()
             elif writer is not None and writer.is_live:
-                # A live writer keeps running under a fresh stream incarnation so its
-                # subsequent spools are distinct from the deleted streamId.
+                # A live writer keeps running under a fresh stream incarnation and segment id so
+                # later appends open a fresh spool file and keyframe under the new streamId.
+                if active is not None or active_spool_path is not None:
+                    control['nextSegmentId'] = int(control.get('nextSegmentId', 0)) + 1
                 control['streamId'] = uuid.uuid4().hex
         else:
             candidate = dict(control)
