@@ -395,10 +395,12 @@ _WORD = re.compile(r'[^\W_]')
 #: A first object in an explicit code expression is data, even with name/args keys.
 _CODE_OBJECT_PREFIX = re.compile(r'(?:^[ \t]*(?:return|yield)\b|(?:[=(]|=>)\s*$)')
 
-#: An object as the value of a key, or as the first item of its list, when the text before its brace ends so.
-_KEYED_OBJECT = re.compile(r'"\s*:\s*\[?\s*\Z')
-#: How many answers that never close are read to the end of the reply, the first one included. The time to read a
-#: reply must not take the square of its length. One that names its type before the next brace is not read at all.
+#: A key whose value is an object or a list. In an answer written as a JavaScript object its key may have no quotes.
+_NESTED_VALUE = re.compile(r"""(?<!\\)["']\s*:\s*[\[{]""")
+_LOOSE_NESTED_VALUE = re.compile(r"""(?<!\\)["'\w]\s*:\s*[\[{]""")
+
+#: After an answer that never closes, how many more objects that never close are read to the end of the reply. The
+#: time to read a reply must not take the square of its length. A `final` that holds no object is not read at all.
 _UNCLOSED_READS = 8
 #: A brace whose first quote is an escaped one, as in JSON that is the text of a string. The next plain quote can
 #: be far away.
@@ -613,14 +615,31 @@ def _passed_over(text: str, at: int, mentions: Tuple[List[int], List[str], List[
     """
     Whether the object at `at` is one more `final` that needs no reading after an answer that never closed.
 
-    It names its type before the next brace. When that brace opens its content, the content is read with it:
-    a tool call in there is part of the answer.
+    It names its type before the next brace, its own closing included: what follows that says nothing of it. When
+    one of its keys holds an object or a list, that is read with it: a tool call in there is part of the answer.
     """
     following = text.find('{', at + 1)
     stop = following if following >= 0 else len(text)
-    if not _LOOSE_FINAL_OPEN.match(text, at) and _named(mentions, at, stop)[0] != 'final':
+    if _LOOSE_FINAL_OPEN.match(text, at):
+        return not _LOOSE_NESTED_VALUE.search(text, at, stop + 1)
+    closing = text.find('}', at, stop)
+    if _named(mentions, at, closing if closing >= 0 else stop)[0] != 'final':
         return False
-    return following < 0 or not _KEYED_OBJECT.search(text[max(at, stop - 80) : stop])
+    return not _NESTED_VALUE.search(text, at, stop + 1)
+
+
+def _loose_end(text: str, at: int) -> Optional[int]:
+    """Where the braces of the object at `at` close, whatever its keys are; None when they do not."""
+    depth = 0
+    for token in _TOKEN.finditer(text, at):
+        written = token.group()
+        if written == '"':
+            return None
+        if len(written) == 1:
+            depth += 1 if written in '{[' else -1
+            if depth == 0:
+                return token.end()
+    return None
 
 
 def _type_first(loose: 're.Match[str]') -> Optional[str]:
@@ -729,7 +748,7 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
     (``_MISWRITTEN_TYPE``).
 
     A brace that opens no object costs a look at what follows it. An object is read once, with
-    what is inside it, and the reply is searched once for what it names. Only a few answers that
+    what is inside it, and the reply is searched once for what it names. Only a few objects that
     never close are read again as the rest of the reply (``_UNCLOSED_READS``). So the time this
     takes grows with the length of the reply and no faster.
     """
@@ -767,6 +786,13 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
                 continue
             if open_quote and not 0 < doubted <= at:
                 continue
+            if cut > _UNCLOSED_READS:
+                # Too many to read each one's rest again: what the rest names, or how an object opens, decides
+                named_type, names_args = _named(mentions, at, len(text))
+                if named_type in _TOOL_CALL_KINDS or names_args or _unread_tool_call(text, at):
+                    yield named_type if named_type in _TOOL_CALL_KINDS else 'tool_call', None, at
+                    return
+                continue
         if cut and _ESCAPED_OPEN.match(text, at):
             members, end, stray = {}, None, False
         else:
@@ -785,6 +811,10 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
             # After a parsed final it is read past, as a broken final is below.
             if not final_end:
                 return
+            following = text.find('{', at + 1)
+            if end is None and following >= 0 and _LOOSE_NESTED_VALUE.search(text, at, following + 1):
+                # A key with no quotes stops the member walk, but what its content holds is still its own
+                end = _loose_end(text, at)
             cut, read_to = cut + (end is None), end or 0
             continue
         if not members:
@@ -843,18 +873,15 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
             if parsed is None and not (kind == 'final' and final_end):
                 return
             if parsed is None and end is None:
-                if cut == _UNCLOSED_READS:
-                    # Too many to read each one's rest again: what the rest names decides
-                    mentions = mentions or _mentions(text)
-                    named_type, _args = _named(mentions, at, len(text))
-                    if named_type in _TOOL_CALL_KINDS:
-                        yield named_type, None, at
-                    return
                 cut += 1
                 continue
         if end is None:
-            # It never closes, so the rest of the text is inside it.
-            break
+            # It never closes, so the rest of the text is inside it. After an answer that never closed it may be
+            # a part of that answer, and a tool call can still follow.
+            if not cut:
+                break
+            cut += 1
+            continue
         read_to = end
     return None
 

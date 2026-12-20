@@ -2085,6 +2085,32 @@ def test_a_call_written_another_way_is_pending_behind_several_broken_answers(fir
     assert_asked_again(FINISHED_ANSWER + '\n' + first + broken + '\n' + call)
 
 
+@pytest.mark.parametrize(
+    'call',
+    [
+        TOOL_CALL,
+        UNTYPED_CALL,
+        '{"name":"crm.create","args":{"name":"Ac',
+        '{type:"tool_call",name:"crm.create",args:{}}',
+        "{'type':'tool_call','name':'crm.create','args':{}}",
+        '{"type":"tool\\u005fcall","name":"crm.create","args":{}}',
+    ],
+)
+@pytest.mark.parametrize(
+    'broken',
+    [NESTED_FINAL, '{"type":"final","content":[1,{"text":"Acme reported', '{type:"final",content:{"id":7,'],
+)
+@pytest.mark.parametrize('times', [1, 8, 9, 10, 20])
+def test_a_call_is_pending_behind_any_number_of_broken_answers_with_objects(times, broken, call):
+    """A part of a broken answer that never closes does not hide the call, nor does the limit on reading them."""
+    assert_asked_again(FINISHED_ANSWER + '\n' + (broken + '\n') * times + call)
+
+
+@pytest.mark.parametrize('times', [1, 8, 9, 10, 20])
+def test_any_number_of_broken_answers_with_objects_and_no_call_keep_the_answer(times):
+    assert_answer_delivered(FINISHED_ANSWER + '\n' + (NESTED_FINAL + '\n') * times + 'Let me know {if} this helps.')
+
+
 @pytest.mark.parametrize('call', [TOOL_CALL, UNTYPED_CALL])
 @pytest.mark.parametrize(
     'after',
@@ -2152,10 +2178,23 @@ def test_a_doubted_closing_does_not_open_the_quote_of_a_later_broken_answer(join
         '{"type":"final","content":' + TOOL_CALL + '}',
         '{\n  "type": "final",\n  "content": [\n    ' + TOOL_CALL + '\n  ]\n}',
         '{"id":7,"type":"final","content":[' + TOOL_CALL + ']}',
+        '{"type":"final","content":[1,\n' + TOOL_CALL + ']}',
+        '{"type":"final","content":["x",\n' + TOOL_CALL + ']}',
+        '{"type":"final","content":' + ' ' * 81 + '\n' + TOOL_CALL + '}',
+        '{type:"final",content:[1,\n' + TOOL_CALL + ']}',
+        '{type:"final",content:\n' + TOOL_CALL + '}',
+        "{'type':'final','content':\n" + TOOL_CALL + '}',
     ],
 )
-def test_a_call_that_is_the_content_of_a_whole_answer_is_not_pending_work(whole):
-    assert_answer_delivered(FINISHED_ANSWER + '\n' + CUT_OFF_FINAL + '\n' + whole)
+@pytest.mark.parametrize('between', ['', CUT_OFF_FINAL + '\n'])
+def test_a_call_that_is_the_content_of_a_whole_answer_is_not_pending_work(whole, between):
+    assert_answer_delivered(FINISHED_ANSWER + '\n' + between + whole)
+
+
+def test_text_after_a_call_does_not_make_it_an_answer():
+    """The call's own type is written with an escape, and only the sentence after it names a `final`."""
+    call = '{"type":"tool\\u005fcall","name":"crm.create","args":null}'
+    assert_asked_again(FINISHED_ANSWER + '\n' + CUT_OFF_FINAL + '\n' + call + '\nExample: "type":"final"')
 
 
 def test_a_call_behind_an_answer_whose_listed_content_breaks_off_is_pending():
@@ -2249,6 +2288,8 @@ def test_the_marker_before_any_json_answer_still_decides(call):
         ('{"type":"final","content":"a "b" c\\" \\\\" {', ' ', TOOL_CALL),
         (NUMBERED_FINAL, '\n', TOOL_CALL),
         (NESTED_FINAL, '\n', TOOL_CALL),
+        ('{\'type\':\'final\',"m":{"a":1},"content":"x', '\n', TOOL_CALL),
+        ('{type:"final",content:{"a":1,', '\n', TOOL_CALL),
         ('{"type":"final","content":[', ' ', TOOL_CALL),
         (CUT_OFF_FINAL + '\n{"a":"x} y', '\n', CALL_WITH_JSON_TEXT),
     ],
@@ -2260,6 +2301,8 @@ def test_the_marker_before_any_json_answer_still_decides(call):
         'quotes_out_of_place',
         'number_first',
         'nested_first',
+        'loose_nested',
+        'loose_content_object',
         'content_list',
         'braces_in_text',
     ],
