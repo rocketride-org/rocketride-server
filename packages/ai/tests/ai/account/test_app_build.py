@@ -1215,3 +1215,96 @@ async def test_interrupted_build_at_max_attempts_preserves_full_large_log(monkey
     assert 'END-DIAGNOSTIC-LINE' in saved
     assert f'build interrupted after {app_build._MAX_ATTEMPTS} attempt(s)' in saved
     assert len(saved.encode('utf-8')) > len(large_log.encode('utf-8'))
+
+
+@pytest.mark.asyncio
+async def test_attempt_cap_does_not_fail_live_build_owned_by_another_worker(monkeypatch, build_store, toolchain):
+    """A booting worker must not stamp a live final-attempt build owned by another process as failed."""
+    import socket
+
+    now = time.time()
+    # Case 1: same host, different live worker with fresh heartbeat.
+    live_local_owner = {
+        'host': socket.gethostname(),
+        'pid': os.getpid(),
+        'workerId': 'other-live-worker',
+        'heartbeatAt': now,
+    }
+    rail = _FakeRail(
+        _app_source_zip(),
+        {'status': 'building', 'attempt': app_build._MAX_ATTEMPTS, 'phase': 'bundle', 'owner': live_local_owner},
+    )
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    fake = _FakeExec()
+    monkeypatch.setattr(app_build, '_exec', fake)
+
+    worker = AppBuildWorker(server=None)
+    assert await worker._run_job('org1', 'acme.brandy', 1) is False
+    assert rail.stamps == []
+    assert fake.calls == []
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    assert not (home / 'build.log').exists()
+
+    # Case 2: remote replica with fresh heartbeat is also fenced.
+    rail.entry['metadata']['build']['owner'] = {
+        'host': 'replica-pod-b',
+        'pid': 1,
+        'workerId': 'replica-worker-b',
+        'heartbeatAt': now,
+    }
+    assert await worker._run_job('org1', 'acme.brandy', 1) is False
+    assert rail.stamps == []
+    assert fake.calls == []
+
+    # Case 3: once the remote owner's lease expires, recovery fails the stalled final attempt.
+    rail.entry['metadata']['build']['owner']['heartbeatAt'] = now - app_build._OWNER_LEASE_SECONDS - 10
+    assert await worker._run_job('org1', 'acme.brandy', 1) is False
+    assert rail.stamps[-1]['status'] == 'failed'
+    assert 'owner' not in rail.stamps[-1]
+
+
+@pytest.mark.asyncio
+async def test_interruption_between_harvest_and_ok_stamp_on_final_attempt_recovers_as_ok(
+    monkeypatch, build_store, toolchain
+):
+    """An interruption after harvest completes on the final attempt recovers as ok on reboot, not failed."""
+    import asyncio
+
+    rail = _FakeRail(_app_source_zip(), {'status': 'queued', 'attempt': app_build._MAX_ATTEMPTS - 1})
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    fake = _FakeExec()
+    monkeypatch.setattr(app_build, '_exec', fake)
+
+    worker1 = AppBuildWorker(server=None)
+
+    async def interrupt_write_log(content_root, log_parts, scrub_roots=None):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(worker1, '_write_log', interrupt_write_log)
+    with pytest.raises(asyncio.CancelledError):
+        await worker1._run_job('org1', 'acme.brandy', 1)
+
+    # Harvest finished and landed dist/remoteEntry.js, while the row remained 'building' at max attempts.
+    assert rail.entry['metadata']['build']['status'] == 'building'
+    assert rail.entry['metadata']['build']['attempt'] == app_build._MAX_ATTEMPTS
+    assert rail.entry['metadata']['build']['phase'] == 'harvest'
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    assert (home / 'dist' / 'remoteEntry.js').is_file()
+
+    # Simulate the previous process dying before the next server boots (expired owner lease).
+    rail.entry['metadata']['build']['owner']['heartbeatAt'] = time.time() - app_build._OWNER_LEASE_SECONDS - 10
+
+    calls_before = len(fake.calls)
+    worker2 = AppBuildWorker(server=None)
+    requeue = await worker2._run_job('org1', 'acme.brandy', 1)
+
+    assert requeue is False
+    assert len(fake.calls) == calls_before
+    final = rail.stamps[-1]
+    assert final['status'] == 'ok'
+    assert final['attempt'] == app_build._MAX_ATTEMPTS
+    assert final['phase'] == 'harvest'
+    assert 'owner' not in final
+    assert (home / 'dist' / 'remoteEntry.js').is_file()

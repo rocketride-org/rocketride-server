@@ -72,11 +72,13 @@ import json
 import os
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 from rocketlib import debug, error
@@ -130,6 +132,13 @@ _HARVEST_MAX_TOTAL_BYTES = 512 * 1024 * 1024
 # a live job's dir is always younger than the bar.
 _SCRATCH_TTL_SECONDS = 24 * 3600
 
+# Lease window for cross-replica build ownership fencing in metadata.build.owner.
+# A live worker refreshes owner.heartbeatAt while building; another booting worker
+# treats a 'building' row as owned while its heartbeat is within this window (and,
+# on the same host, its process is still alive).
+_OWNER_LEASE_SECONDS = max(60, int(os.environ.get('RR_BUILD_OWNER_LEASE_SECONDS', '300') or 300))
+_OWNER_HEARTBEAT_SECONDS = max(5, min(60, _OWNER_LEASE_SECONDS // 4))
+
 # The platform toolchain pins — kept in LOCKSTEP with the app scaffold
 # (apps/shared/src/modules/appdev/templates.ts packageJson): the baked env
 # these produce is the bundler the store's artifact contract is built with.
@@ -180,6 +189,54 @@ def _scratch_root() -> str:
 def _engine_dir() -> str:
     """The engine's install dir — static client tgzs and the env cache live here."""
     return os.path.dirname(os.path.realpath(sys.executable))
+
+
+def _process_create_time(pid: int) -> Optional[float]:
+    """Best-effort OS start timestamp for ``pid`` (used to detect PID reuse)."""
+    if pid <= 0:
+        return None
+    try:
+        import psutil
+
+        return float(psutil.Process(pid).create_time())
+    except Exception:
+        return None
+
+
+def _process_is_alive(pid: int, expected_create_time: Optional[float] = None) -> bool:
+    """Return True when local OS process ``pid`` is still running the same incarnation."""
+    if pid <= 0:
+        return False
+    try:
+        import psutil
+
+        proc = psutil.Process(pid)
+        if proc.status() == psutil.STATUS_ZOMBIE:
+            return False
+        if expected_create_time is not None and abs(float(proc.create_time()) - expected_create_time) > 1.0:
+            return False
+        return True
+    except Exception as exc:
+        try:
+            import psutil
+
+            if isinstance(exc, psutil.NoSuchProcess):
+                return False
+            if isinstance(exc, psutil.AccessDenied):
+                return True
+        except Exception:
+            pass
+        if os.name != 'nt':
+            try:
+                os.kill(pid, 0)
+                return True
+            except ProcessLookupError:
+                return False
+            except PermissionError:
+                return True
+            except OSError:
+                return False
+        return False
 
 
 def _rmtree(path: str) -> None:
@@ -978,6 +1035,92 @@ class AppBuildWorker:
         self._inflight: set = set()
         self._loop_task: Optional[asyncio.Task] = None
         self._stopping = False
+        self._host = socket.gethostname()
+        self._worker_id = uuid.uuid4().hex
+        self._process_started_at = _process_create_time(os.getpid())
+
+    def _owner_record(self, now: Optional[float] = None) -> Dict[str, Any]:
+        """Identity + lease heartbeat written to ``metadata.build.owner`` while building."""
+        record: Dict[str, Any] = {
+            'host': self._host,
+            'pid': os.getpid(),
+            'workerId': self._worker_id,
+            'heartbeatAt': time.time() if now is None else now,
+        }
+        if self._process_started_at is not None:
+            record['processStartedAt'] = self._process_started_at
+        return record
+
+    def _owner_is_live(self, prior: Dict[str, Any], now: Optional[float] = None) -> bool:
+        """Return True when ``prior`` describes an active build owned by another live worker."""
+        if prior.get('status') != 'building':
+            return False
+        owner = prior.get('owner')
+        if not isinstance(owner, dict):
+            return False
+        current_time = time.time() if now is None else now
+        heartbeat = owner.get('heartbeatAt')
+        if not isinstance(heartbeat, (int, float)):
+            heartbeat = prior.get('startedAt')
+        if not isinstance(heartbeat, (int, float)) or (current_time - float(heartbeat)) >= _OWNER_LEASE_SECONDS:
+            return False
+        owner_worker = str(owner.get('workerId') or '')
+        if owner_worker and owner_worker == self._worker_id:
+            return False
+        owner_host = str(owner.get('host') or '')
+        if owner_host == self._host:
+            pid = owner.get('pid')
+            if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+                recorded_start = owner.get('processStartedAt')
+                expected_start = float(recorded_start) if isinstance(recorded_start, (int, float)) else None
+                if pid == os.getpid():
+                    if (
+                        expected_start is not None
+                        and self._process_started_at is not None
+                        and abs(expected_start - self._process_started_at) > 1.0
+                    ):
+                        return False
+                    return bool(owner_worker and owner_worker != self._worker_id)
+                return _process_is_alive(pid, expected_create_time=expected_start)
+        return True
+
+    async def _has_harvested_artifact(self, content_root: str) -> bool:
+        """Return True when ``dist/remoteEntry.js`` is already present in the store.
+
+        Harvest uploads ``remoteEntry.js`` last, so its presence proves every
+        file in ``dist/`` was written before an interruption prior to the ``ok`` stamp.
+        """
+        if not content_root:
+            return False
+        entry_path = f'{content_root}/dist/remoteEntry.js'
+        try:
+            from ai.account.store import StorageNotFoundError, Store
+
+            store = Store.instance()._store
+            opened = await store.open_read(entry_path)
+        except (StorageNotFoundError, FileNotFoundError):
+            return False
+        except Exception as exc:
+            debug(f'[app_build] harvest probe failed for {entry_path}: {exc}')
+            return False
+        context = opened.get('context')
+        size = int(opened.get('size') or 0)
+        try:
+            return size > 0
+        finally:
+            try:
+                await store.close_read(entry_path, context)
+            except Exception:
+                pass
+
+    async def _heartbeat_loop(self, org_id: str, app_id: str, version: int, build: Dict[str, Any]) -> None:
+        """Periodically refresh ``build['owner']['heartbeatAt']`` while a build runs."""
+        while True:
+            await asyncio.sleep(_OWNER_HEARTBEAT_SECONDS)
+            if build.get('status') != 'building':
+                return
+            build['owner'] = self._owner_record()
+            await self._stamp(org_id, app_id, version, build)
 
     # ── lifecycle ─────────────────────────────────────────────────────────
 
@@ -1104,14 +1247,38 @@ class AppBuildWorker:
         prior = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
         if prior.get('status') in ('ok', 'failed'):
             return False  # already terminal (requeue race) — nothing to do.
+        if self._owner_is_live(prior):
+            debug(f'[app_build] {app_id} v{version}: skipping active build owned by another live worker')
+            return False
         prior_attempt = int(prior.get('attempt') or 0)
+        content_root = artifact_content_dir(str(entry.get('artifactPath') or ''))
+        if (
+            prior.get('status') == 'building'
+            and prior.get('phase') == 'harvest'
+            and await self._has_harvested_artifact(content_root)
+        ):
+            now = time.time()
+            ok_build: Dict[str, Any] = {
+                'status': 'ok',
+                'attempt': prior_attempt,
+                'queuedAt': prior.get('queuedAt') or now,
+                'startedAt': prior.get('startedAt') or now,
+                'endedAt': now,
+                'phase': 'harvest',
+            }
+            if isinstance(prior.get('toolchain'), dict):
+                ok_build['toolchain'] = dict(prior['toolchain'])
+            await self._stamp(org_id, app_id, version, ok_build)
+            await _BuildFeed(self._server, org_id, app_id, version).status('')
+            await self._notify_success(org_id, app_id, entry)
+            debug(f'[app_build] {app_id} v{version}: adopted harvested artifact as ok')
+            return False
         if prior_attempt >= _MAX_ATTEMPTS:
             # Earlier attempts already spent the retry budget (e.g. a server crash cut the
             # last attempt short in 'building' and _startup_sweep requeued it): fail it
             # terminally instead of rerunning across restarts without bound.
             phase = str(prior.get('phase') or 'build')
             now = time.time()
-            content_root = artifact_content_dir(str(entry.get('artifactPath') or ''))
             existing_log = await self._read_log(content_root)
             interrupted = (
                 f'== failed ({phase}) ==\nbuild interrupted after {prior_attempt} attempt(s) (max {_MAX_ATTEMPTS})'
@@ -1139,16 +1306,17 @@ class AppBuildWorker:
             return False
         attempt = prior_attempt + 1
 
+        now = time.time()
         build: Dict[str, Any] = {
             'status': 'building',
             'attempt': attempt,
-            'queuedAt': prior.get('queuedAt') or time.time(),
-            'startedAt': time.time(),
+            'queuedAt': prior.get('queuedAt') or now,
+            'startedAt': now,
             'phase': 'materialize',
+            'owner': self._owner_record(now),
         }
         await self._stamp(org_id, app_id, version, build)
 
-        content_root = artifact_content_dir(str(entry.get('artifactPath') or ''))
         # The live feed carries BOTH channels for this job: batched output
         # lines (apaevt_build) and the coarse card ticker
         # (apaevt_build_status) — created here so the terminal arms below
@@ -1157,6 +1325,7 @@ class AppBuildWorker:
         log_parts: List[str] = []
         log_written = False
         job_dir = ''
+        heartbeat_task = asyncio.create_task(self._heartbeat_loop(org_id, app_id, version, build))
         try:
             # realpath is LOAD-BEARING (not hygiene): a short-path (8.3)
             # jobdir makes pnpm's --filter silently match nothing — see
@@ -1170,6 +1339,7 @@ class AppBuildWorker:
             log_written = True
             build.update({'status': 'ok', 'phase': 'harvest', 'endedAt': time.time()})
             build.pop('errors', None)
+            build.pop('owner', None)
             await self._stamp(org_id, app_id, version, build)
             await feed.status('')  # success clears the card
             await self._notify_success(org_id, app_id, entry)
@@ -1194,6 +1364,7 @@ class AppBuildWorker:
             log_written = True
             build.update({'status': 'failed', 'phase': phase, 'endedAt': time.time()})
             build.pop('errors', None)
+            build.pop('owner', None)
             await self._stamp(org_id, app_id, version, build)
             # Drain the failing phase's buffered lines BEFORE the terminal
             # tick — they are exactly the output that explains the failure.
@@ -1215,6 +1386,7 @@ class AppBuildWorker:
                 await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
                 log_written = True
                 build.update({'status': 'queued', 'phase': phase})
+                build.pop('owner', None)
                 await self._stamp(org_id, app_id, version, build)
                 await feed.flush()
                 await feed.status('queued')
@@ -1225,12 +1397,18 @@ class AppBuildWorker:
             log_written = True
             build.update({'status': 'failed', 'phase': phase, 'endedAt': time.time()})
             build.pop('errors', None)
+            build.pop('owner', None)
             await self._stamp(org_id, app_id, version, build)
             await feed.flush()
             await feed.status('failed')
             error(f'[app_build] {app_id} v{version}: infra failure (attempts exhausted): {exc}')
             return False
         finally:
+            heartbeat_task.cancel()
+            try:
+                await heartbeat_task
+            except (asyncio.CancelledError, Exception):
+                pass
             # Durable full log beside the artifacts — written before each
             # status stamp above so a delete racing the terminal stamp never
             # gets outlived by a late build.log; still flushed here on
@@ -1411,6 +1589,7 @@ class AppBuildWorker:
 
         # ── INSTALL ──────────────────────────────────────────────────────
         build['phase'] = 'install'
+        build['owner'] = self._owner_record()
         await self._stamp(org_id, app_id, version, build)
         argv = [pnpm, 'install', '--no-frozen-lockfile', '--ignore-scripts', '--prefer-offline']
         if app_root:
@@ -1436,6 +1615,7 @@ class AppBuildWorker:
 
         # ── TYPECHECK — the user's editor triple ─────────────────────────
         build['phase'] = 'typecheck'
+        build['owner'] = self._owner_record()
         await self._stamp(org_id, app_id, version, build)
         tsconfig = os.path.join(app_dir, 'tsconfig.json')
         if manifest.get('typecheck') is False:
@@ -1462,6 +1642,7 @@ class AppBuildWorker:
 
         # ── BUNDLE — the platform's rsbuild + MF ─────────────────────────
         build['phase'] = 'bundle'
+        build['owner'] = self._owner_record()
         await self._stamp(org_id, app_id, version, build)
         rsbuild = _resolve_bin(job_dir, '@rsbuild/core', ('rsbuild',))
         if not rsbuild:
@@ -1478,6 +1659,7 @@ class AppBuildWorker:
 
         # ── HARVEST — local -> store dist/ + manifest assets ─────────────
         build['phase'] = 'harvest'
+        build['owner'] = self._owner_record()
         await self._stamp(org_id, app_id, version, build)
         await feed.set_phase('harvest')
         # Manifest-referenced assets: rsbuild only emits what code imports,
@@ -1515,16 +1697,21 @@ class AppBuildWorker:
                 f'build output exceeds limits: {total_files} file(s), {total_bytes} bytes '
                 f'(limits {_HARVEST_MAX_FILES} files / {_HARVEST_MAX_TOTAL_BYTES} bytes)',
             )
+        harvest_files: List[Tuple[str, str]] = []
+        for dirpath, _dirs, files in os.walk(out_dir):
+            for filename in files:
+                abs_path = os.path.join(dirpath, filename)
+                rel = os.path.relpath(abs_path, out_dir).replace(os.sep, '/')
+                harvest_files.append((rel, abs_path))
+        # Upload remoteEntry.js last so its presence in dist/ proves every other file landed.
+        harvest_files.sort(key=lambda item: (item[0] == 'remoteEntry.js', item[0]))
         count = 0
         try:
-            for dirpath, _dirs, files in os.walk(out_dir):
-                for filename in files:
-                    abs_path = os.path.join(dirpath, filename)
-                    rel = os.path.relpath(abs_path, out_dir).replace(os.sep, '/')
-                    with open(abs_path, 'rb') as handle:
-                        data = handle.read()
-                    await raw.write_bytes(f'{content_root}/dist/{rel}', data)
-                    count += 1
+            for rel, abs_path in harvest_files:
+                with open(abs_path, 'rb') as handle:
+                    data = handle.read()
+                await raw.write_bytes(f'{content_root}/dist/{rel}', data)
+                count += 1
         except Exception as exc:
             raise BuildInfraFailure('harvest', f'store write failed after {count} file(s): {exc}')
         log_parts.append(f'== harvest ==\n{count} file(s) -> {content_root}/dist/')
