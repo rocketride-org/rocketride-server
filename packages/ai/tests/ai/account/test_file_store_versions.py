@@ -305,6 +305,203 @@ async def test_concurrent_conditional_delete_racing_versioned_write(fs):
         await fs.discard_write(handle)
 
 
+@pytest.mark.asyncio
+async def test_filesystem_unconditional_writers_cannot_race_conditional_write(monkeypatch):
+    """Filesystem non-conditional writers stay ordered against conditional writes in both directions."""
+    root = tempfile.mkdtemp()
+    try:
+        istore = FilesystemStore(f'filesystem://{root}')
+        fs = FileStore(Store(istore), 'user-1', RequestContext.internal('test'))
+        await fs.put_json(PATH, {'v': 1})
+        await fs.put_json('.staging/app/other.json', {'v': 'other'})
+        _, v1 = await fs.get_json_with_version(PATH)
+
+        # 1. Conditional write paused inside its check-and-replace window excludes all non-conditional writers
+        entered = threading.Event()
+        release = threading.Event()
+        real_replace_at_new = filesystem._replace_at_new_version
+
+        def paused_replace(*args, **kwargs):
+            entered.set()
+            assert release.wait(timeout=5)
+            return real_replace_at_new(*args, **kwargs)
+
+        monkeypatch.setattr(filesystem, '_replace_at_new_version', paused_replace)
+        cond_task = asyncio.create_task(fs.put_json_with_version(PATH, {'v': 'cond'}, if_version=v1))
+        await asyncio.to_thread(entered.wait, 5)
+        try:
+            with pytest.raises(StorageError, match='open for writing'):
+                await fs.put_json(PATH, {'v': 'uncond-json'})
+            with pytest.raises(StorageError, match='open for writing'):
+                await fs.put_bytes(PATH, b'{"v": "uncond-bytes"}')
+            with pytest.raises(StorageError, match='open for writing'):
+                await fs.open_write(PATH)
+            with pytest.raises(StorageError, match='open for writing'):
+                await fs.rename('.staging/app/other.json', PATH, overwrite=True)
+        finally:
+            release.set()
+        await cond_task
+        monkeypatch.setattr(filesystem, '_replace_at_new_version', real_replace_at_new)
+        assert await fs.get_json(PATH) == {'v': 'cond'}
+
+        # 2. Unconditional put_json in flight excludes a conditional write so it refuses to overwrite the newer file
+        _, v2 = await fs.get_json_with_version(PATH)
+        uncond_entered = threading.Event()
+        uncond_release = threading.Event()
+        real_replace_whole = filesystem._replace_whole
+
+        def paused_whole(*args, **kwargs):
+            uncond_entered.set()
+            assert uncond_release.wait(timeout=5)
+            return real_replace_whole(*args, **kwargs)
+
+        monkeypatch.setattr(filesystem, '_replace_whole', paused_whole)
+        uncond_task = asyncio.create_task(fs.put_json(PATH, {'v': 'uncond-newer'}))
+        await asyncio.to_thread(uncond_entered.wait, 5)
+        try:
+            with pytest.raises(StorageError, match='open for writing'):
+                await fs.put_json(PATH, {'v': 'stale-cond'}, if_version=v2)
+        finally:
+            uncond_release.set()
+        await uncond_task
+        monkeypatch.setattr(filesystem, '_replace_whole', real_replace_whole)
+        assert await fs.get_json(PATH) == {'v': 'uncond-newer'}
+    finally:
+        monkeypatch.undo()
+        shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_s3_conditional_delete_stays_coordinated_with_conditional_writes():
+    """S3 HEAD+DELETE is non-atomic, so FileStore coordinates it against conditional writes while keeping conditional writes lock-free."""
+    from datetime import datetime, timezone
+
+    from ai.account.store_providers.azure import AzureBlobStore
+    from ai.account.store_providers.s3 import S3Store
+
+    assert AzureBlobStore.atomic_conditional_writes is True
+    assert AzureBlobStore.atomic_conditional_delete is True
+    assert S3Store.atomic_conditional_writes is True
+    assert S3Store.atomic_conditional_delete is False
+    assert FilesystemStore.atomic_conditional_writes is False
+    assert FilesystemStore.atomic_conditional_delete is True
+
+    class FakeClientError(Exception):
+        def __init__(self, status: int, code: str):
+            super().__init__(f'{status} {code}')
+            self.response = {'ResponseMetadata': {'HTTPStatusCode': status}, 'Error': {'Code': code}}
+
+    class FakeS3Client:
+        def __init__(self):
+            self.lock = threading.Lock()
+            self.objects: dict[str, tuple[bytes, str]] = {}
+            self.seq = 0
+            self.pause_put = None
+            self.pause_head = None
+
+        def put_object(self, Bucket, Key, Body, IfMatch=None, IfNoneMatch=None):
+            pause = self.pause_put
+            if pause is not None:
+                pause[0].set()
+                assert pause[1].wait(timeout=5)
+            with self.lock:
+                existing = self.objects.get(Key)
+                if IfNoneMatch == '*' and existing is not None:
+                    raise FakeClientError(412, 'PreconditionFailed')
+                if IfMatch is not None:
+                    if existing is None:
+                        raise FakeClientError(404, 'NoSuchKey')
+                    if existing[1] != IfMatch:
+                        raise FakeClientError(412, 'PreconditionFailed')
+                self.seq += 1
+                etag = f'etag-{self.seq}'
+                self.objects[Key] = (bytes(Body), etag)
+                return {'ETag': f'"{etag}"'}
+
+        def head_object(self, Bucket, Key):
+            with self.lock:
+                existing = self.objects.get(Key)
+            if existing is None:
+                raise FakeClientError(404, '404 Not Found')
+            pause = self.pause_head
+            if pause is not None:
+                pause[0].set()
+                assert pause[1].wait(timeout=5)
+            return {
+                'ETag': f'"{existing[1]}"',
+                'ContentLength': len(existing[0]),
+                'LastModified': datetime.now(timezone.utc),
+            }
+
+        def delete_object(self, Bucket, Key):
+            with self.lock:
+                self.objects.pop(Key, None)
+            return {}
+
+        def get_object(self, Bucket, Key, Range=None):
+            with self.lock:
+                existing = self.objects.get(Key)
+            if existing is None:
+                raise FakeClientError(404, 'NoSuchKey')
+            body, etag = existing
+            if Range and Range.startswith('bytes='):
+                start_s, end_s = Range[len('bytes=') :].split('-', 1)
+                body = body[int(start_s) : int(end_s) + 1]
+
+            class _Body:
+                def read(self):
+                    return body
+
+            return {'Body': _Body(), 'ETag': f'"{etag}"'}
+
+    fake = FakeS3Client()
+    s3_store = S3Store('s3://test-bucket/prefix')
+    s3_store._s3_client = fake
+    fs = FileStore(Store(s3_store), 'user-1', RequestContext.internal('test'))
+
+    await fs.put_json(PATH, {'v': 1})
+    _, v1 = await fs.get_json_with_version(PATH)
+
+    # 1. Conditional write in flight blocks S3 conditional delete so HEAD+DELETE cannot wipe V2
+    put_entered, put_release = threading.Event(), threading.Event()
+    fake.pause_put = (put_entered, put_release)
+    write_task = asyncio.create_task(fs.put_json_with_version(PATH, {'v': 2}, if_version=v1))
+    await asyncio.to_thread(put_entered.wait, 5)
+    try:
+        with pytest.raises(StorageError, match='open for writing'):
+            await fs.delete(PATH, if_version=v1)
+    finally:
+        fake.pause_put = None
+        put_release.set()
+    _, v2 = await write_task
+    assert await fs.get_json(PATH) == {'v': 2}
+
+    # 2. S3 conditional delete in flight blocks conditional write from landing between HEAD and DELETE
+    head_entered, head_release = threading.Event(), threading.Event()
+    fake.pause_head = (head_entered, head_release)
+    delete_task = asyncio.create_task(fs.delete(PATH, if_version=v2))
+    await asyncio.to_thread(head_entered.wait, 5)
+    try:
+        with pytest.raises(StorageError, match='open for writing'):
+            await fs.put_json_with_version(PATH, {'v': 3}, if_version=v2)
+    finally:
+        fake.pause_head = None
+        head_release.set()
+    await delete_task
+
+    # 3. Concurrent S3 conditional writes stay lock-free and settle via IfMatch (VersionMismatchError)
+    await fs.put_json(PATH, {'v': 10})
+    _, v10 = await fs.get_json_with_version(PATH)
+    results = await asyncio.gather(
+        *(fs.put_json_with_version(PATH, {'writer': i}, if_version=v10) for i in range(4)),
+        return_exceptions=True,
+    )
+    winners = [r for r in results if not isinstance(r, BaseException)]
+    losers = [r for r in results if isinstance(r, BaseException)]
+    assert len(winners) == 1
+    assert len(losers) == 3 and all(isinstance(e, VersionMismatchError) for e in losers)
+
+
 # ============================================================================
 # The backends' strict conditional write (IStore.write_object_if_version)
 # ============================================================================

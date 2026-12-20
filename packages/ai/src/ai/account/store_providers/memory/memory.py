@@ -38,6 +38,9 @@ class MemoryStore(IStore):
     data is not persisted across instances.
     """
 
+    atomic_conditional_writes = True
+    atomic_conditional_delete = True
+
     def __init__(self) -> None:
         super().__init__('memory://')
         self._files: dict[str, str] = {}

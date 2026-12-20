@@ -77,6 +77,9 @@ class S3Store(IStore):
     Uses in-memory buffering since S3 doesn't support true append operations.
     """
 
+    atomic_conditional_writes = True
+    atomic_conditional_delete = False
+
     # =========================================================================
     # Nested Classes
     # =========================================================================
