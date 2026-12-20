@@ -33,6 +33,7 @@ is served by a control of its own beside the published one (C.36).
 
 from __future__ import annotations
 
+import asyncio
 import time
 from unittest.mock import AsyncMock
 
@@ -2049,6 +2050,74 @@ async def test_the_version_that_answers_is_the_version_that_was_checked(rungs, m
     _nothing_left(rungs)
 
 
+@pytest.mark.parametrize('name', [f'{ADDRESS}:1', f'@me/{ADDRESS}:1'])
+@pytest.mark.parametrize('door', ['submit', 'open', 'process', 'tool'])
+async def test_a_call_that_names_a_version_is_not_run_on_the_one_its_run_moves_to(rungs, monkeypatch, door, name):
+    """D4. ``:1`` finds the run of version 1; a newer version goes on that run, on its engine, before the admission."""
+    from ai.modules.task.commands.cmd_data import DataCommands
+    from ai.modules.task.task_engine import TaskEngine
+
+    rungs.publish(ME)
+    await _call(rungs)
+    mine = rungs.control('me')
+    first = mine.task
+    rungs.sent.clear()
+    rungs.admitted.clear()
+
+    async def moved_on_the_same_engine():
+        rungs.publish(ME, 2)
+        await rungs.ts.resolve_target(_caller(), ADDRESS, 'task.data')
+        assert mine.version == 2 and mine.task is first and not mine.moved
+
+    # The last wait before the admission: for the engine in a submit, for the credit in a data frame
+    wait = (TaskEngine, 'wait_for_running') if door == 'submit' else (DataCommands, '_require_credit')
+    _once(monkeypatch, *wait, moved_on_the_same_engine)
+    with pytest.raises(TaskError, match='send the request again') as refused:
+        await _call(rungs, door, name)
+    assert refused.value.code == TaskError.ENGINE_UNAVAILABLE
+    assert rungs.sent == rungs.admitted == []
+    _nothing_left(rungs)
+
+    # Sent again it is served version 1, by a run of its own
+    await _call(rungs, door, name)
+    [(_, _, arguments)] = rungs.sent
+    assert "'v1'" in repr(arguments) and "'v2'" not in repr(arguments)
+
+
+@pytest.mark.parametrize('door', ['submit', 'open', 'process', 'tool'])
+async def test_a_withdrawn_run_that_has_yet_to_end_is_not_sent_a_call(rungs, monkeypatch, door):
+    """D1. An unpublish ends its runs one by one: this call's run is still registered when the request is admitted."""
+    from ai.modules.task.task_engine import TaskEngine
+
+    rungs.publish(ME)
+    rungs.publish(TEAM, 7)
+    await _call(rungs)
+    mine = rungs.control('me')
+    rungs.sent.clear()
+    ends, remove, unpublishes = asyncio.Event(), rungs.ts.remove_task, []
+
+    async def ends_later(key, **kwargs):
+        await ends.wait()
+        return await remove(key, **kwargs)
+
+    async def unpublish_begins():
+        unpublishes.append(asyncio.ensure_future(rungs.unpublish(ME)))
+        while not rungs.ts._is_withdrawn(mine):
+            await asyncio.sleep(0)
+        assert rungs.ts._task_control.get(mine.key) is mine
+
+    monkeypatch.setattr(rungs.ts, 'remove_task', ends_later)
+    _once(monkeypatch, TaskEngine, 'wait_for_running', unpublish_begins)
+    body = await _call(rungs, door)
+    ends.set()
+    await asyncio.gather(*unpublishes)
+    # Besides the request, the engine is told to end what it kept for the withdrawn run
+    asked = [repr(arguments) for _, subcommand, arguments in rungs.sent if subcommand in ('open', 'process', 'tool')]
+    assert len(asked) == 1 and "'v7'" in asked[0] and "'v1'" not in asked[0]
+    assert door != 'submit' or (body['resolved'], body['version']) == ('@team', 7)
+    _nothing_left(rungs)
+
+
 async def test_a_call_that_meets_a_run_already_ended_leaves_later_subscriptions_alone(rungs):
     """D9. A client that subscribes after the end waits for the address's next run (``remove_task``)."""
     rungs.publish(ME)
@@ -2388,10 +2457,6 @@ async def test_no_change_at_any_wait_of_a_call_breaks_the_order(
         except RuntimeError as e:
             body, refused = None, e
         used = case['waits']
-        # What was still to come happens now, so nothing of one case is left half done
-        for at, act in case['plan']:
-            if at > used:
-                await act()
 
         broken = []
         order = [ME, TEAM, PUBLIC]
@@ -2416,6 +2481,12 @@ async def test_no_change_at_any_wait_of_a_call_breaks_the_order(
             broken.append('D7 too many looks')
         if [c for c in world.ts._task_control.values() if c.inflight]:
             broken.append('D9 a request left open')
+
+        # What was still to come happens now, so nothing of one case is left half done: after the checks, since the
+        # call is over and none of it is part of what the call met
+        for at, act in case['plan']:
+            if at > used:
+                await act()
         return used, broken
 
     setups = [

@@ -4511,13 +4511,14 @@ class TaskServer(DAPBase):
                 what an account with no credential reads as, and the doors
                 refuse that for anyone but the dispatch.
             version: The version the request was checked on, for one that can
-                look again (``engine_access.call_by_name``): a control on
-                another by now refuses it. None checks none.
+                look again (``engine_access.call_by_name``), or the one its name
+                gives: a control on another by now refuses it. None checks none.
 
         Raises:
             TaskError: TASK_ENGINE_UNAVAILABLE when the control was restarted
                 onto another engine, or removed, since the request resolved
-                ``engine``, or runs another version than ``version``.
+                ``engine``, or runs another version than ``version``, or when
+                its publication was withdrawn and its run has yet to end.
         """
         # Step 1: the control as it is now, after every await of the request
         current = (
@@ -4535,6 +4536,8 @@ class TaskServer(DAPBase):
                 address=control.address,
                 engineKey=control.spec_engine_key,
             )
+        # A withdrawal is stamped before it ends its runs one by one: this one may still be registered
+        self._refuse_if_revoked(control, control.registered_at, 'while this request was being admitted')
 
         # Step 2: recorded on the engine in the same step, with its caller:
         # from here a drain of this engine waits for this binding's close.
@@ -5157,14 +5160,17 @@ class TaskServer(DAPBase):
                     return CONST_DELETED_REASON
         return None
 
-    def _refuse_if_revoked(self, control: TaskControl, state_epoch: float) -> None:
+    def _refuse_if_revoked(self, control: TaskControl, state_epoch: float, when: str = 'while it started') -> None:
         """
-        Refuse to register a control through a deployment revoked, or of a team or org deleted, since ``state_epoch``.
+        Refuse a control whose deployment was revoked, or whose team or org was deleted, since ``state_epoch``.
+
+        Asked as a start registers its control, and as a request is admitted on one.
 
         Args:
-            control: The control about to be registered.
+            control: The control.
             state_epoch: When its deployment's state was last read as enabled
                 (when the start began, for a run through no deployment).
+            when: When the refusal says it happened.
 
         Raises:
             TaskError: TASK_ENGINE_UNAVAILABLE with ``reason`` 'unpublished'
@@ -5175,7 +5181,7 @@ class TaskServer(DAPBase):
             return
         raise TaskError(
             TaskError.ENGINE_UNAVAILABLE,
-            f'{_revoked_cause(revoked, control.address)} while it started',
+            f'{_revoked_cause(revoked, control.address)} {when}',
             address=control.address,
             engineKey='',
             reason=revoked,

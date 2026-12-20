@@ -64,6 +64,13 @@ def takes_any_rung(target: Union[str, Target]) -> bool:
     return parsed.root == KIND_NONE and parsed.version is None
 
 
+def named_version(target: Union[str, Target]) -> Optional[int]:
+    """The version a target names, or None: a request that names one is never run on another."""
+    if not target:
+        return None
+    return (target if isinstance(target, Target) else parse_target(target)).version
+
+
 async def call_by_name(
     conn,
     info: Any,
