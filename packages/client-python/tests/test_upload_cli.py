@@ -470,3 +470,53 @@ async def test_env_fallback_refused_when_neither_flag_nor_env_set(monkeypatch, t
     run = await _upload_raw(monkeypatch, client, str(f))
     assert run['code'] != 0
     assert run['connected'] is False
+
+
+async def test_start_and_upload_omit_threads_by_default_and_forward_explicit_flag(monkeypatch, tmp_path):
+    monkeypatch.delenv('ROCKETRIDE_TOKEN', raising=False)
+    monkeypatch.delenv('ROCKETRIDE_PIPELINE', raising=False)
+    pipe = tmp_path / 'p.pipe'
+    pipe.write_text(json.dumps({'schema': 2, 'project_id': 'my-rag', 'components': []}))
+    doc = _write(tmp_path, 'doc.txt')
+
+    client = _FakeClient(converged='started')
+
+    async def fake_connect_client(uri, apikey='', on_event=None):
+        cli_common._active_clients.append(client)
+        await client.connect()
+        return client
+
+    monkeypatch.setattr(cli_tasks, 'connect_client', fake_connect_client)
+    parser = cli_main.setup_parser()
+
+    assert (
+        await cli_main._dispatch(parser.parse_args(['start', '--pipeline', str(pipe), '--uri', 'http://engine.test']))
+        == 0
+    )
+    assert client.used[-1]['threads'] is None
+
+    assert (
+        await cli_main._dispatch(
+            parser.parse_args(['upload', str(doc), '--pipeline', str(pipe), '--uri', 'http://engine.test'])
+        )
+        == 0
+    )
+    assert client.used[-1]['threads'] is None
+
+    assert (
+        await cli_main._dispatch(
+            parser.parse_args(['start', '--pipeline', str(pipe), '--threads', '8', '--uri', 'http://engine.test'])
+        )
+        == 0
+    )
+    assert client.used[-1]['threads'] == 8
+
+    assert (
+        await cli_main._dispatch(
+            parser.parse_args(
+                ['upload', str(doc), '--pipeline', str(pipe), '--threads', '8', '--uri', 'http://engine.test']
+            )
+        )
+        == 0
+    )
+    assert client.used[-1]['threads'] == 8

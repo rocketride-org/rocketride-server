@@ -2084,6 +2084,23 @@ async def test_where_serves_you_follows_precedence(registry):
 
 
 @pytest.mark.asyncio
+async def test_other_org_versions_hides_versions_only_visible_through_disabled_rows(registry):
+    """Another org's version selector returns only enabled caller-visible versions with their audiences."""
+    registry.add_version(1, '1.0.0', state='ready')
+    registry.add_version(2, '2.0.0', state='ready')
+    other_user = {'type': 'user', 'id': 'u2'}
+    registry.seed_publish(AUD_PUBLIC, 2)
+    registry.seed_publish(other_user, 1)
+    registry.publishes[('acme.brandy', registry._key(other_user))]['state'] = 'disabled'
+
+    other_conn = _FakeConn(user_id='u2', org_id='org2', teams=[])
+    rail = (await handle_deploy_app(other_conn, _request('versions')))['body']['versions']
+
+    assert [r['registryVersion'] for r in rail] == [2]
+    assert rail[0]['rungs'] == ['public']
+
+
+@pytest.mark.asyncio
 async def test_where_and_the_version_chips_read_a_pipes_rows(registry):
     """A pipe's publish rows read as an app's (plan 10.1): ``where`` lists them
     under the pipe gate (no build step, so an unbuilt pipe version serves; the

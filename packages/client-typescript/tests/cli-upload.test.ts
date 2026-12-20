@@ -565,3 +565,59 @@ describe('rocketride upload: --pipeline vs --token precedence', () => {
 		expect(terminated).toEqual([]);
 	});
 });
+
+describe('rocketride start and upload: --threads default and explicit flag', () => {
+	const savedEnv = { token: process.env.ROCKETRIDE_TOKEN, pipeline: process.env.ROCKETRIDE_PIPELINE };
+
+	beforeEach(() => {
+		delete process.env.ROCKETRIDE_TOKEN;
+		delete process.env.ROCKETRIDE_PIPELINE;
+	});
+
+	afterEach(() => {
+		if (savedEnv.token === undefined) delete process.env.ROCKETRIDE_TOKEN;
+		else process.env.ROCKETRIDE_TOKEN = savedEnv.token;
+		if (savedEnv.pipeline === undefined) delete process.env.ROCKETRIDE_PIPELINE;
+		else process.env.ROCKETRIDE_PIPELINE = savedEnv.pipeline;
+	});
+
+	async function runCmd(...args: string[]): Promise<void> {
+		const program = new Command();
+		registerTaskCommands(program);
+		await program.parseAsync(args, { from: 'user' });
+	}
+
+	it('omits threads on start and upload when --threads is not passed, and forwards --threads 8', async () => {
+		const pipe = write('p.pipe', JSON.stringify({ schema: 2, project_id: 'my-rag', components: [] }));
+		const doc = write('doc.txt');
+		const used: Array<Record<string, unknown>> = [];
+		jest.spyOn(common, 'connectClient').mockImplementation(async () => {
+			return {
+				use: jest.fn(async (opts: Record<string, unknown>) => {
+					used.push(opts);
+					return { token: '=control/test-threads', converged: 'started' };
+				}),
+				sendFiles: jest.fn(async (files: Array<{ objinfo: { filepath: string; size: number } }>) =>
+					files.map((file) => ({ action: 'complete', filepath: file.objinfo.filepath, file_size: file.objinfo.size }))
+				),
+				terminate: jest.fn(async () => undefined),
+			} as unknown as RocketRideClient;
+		});
+
+		await runCmd('start', '--pipeline', pipe);
+		expect(process.exitCode).toBe(0);
+		expect(used[0].threads).toBeUndefined();
+
+		await runCmd('upload', doc, '--pipeline', pipe);
+		expect(process.exitCode).toBe(0);
+		expect(used[1].threads).toBeUndefined();
+
+		await runCmd('start', '--pipeline', pipe, '--threads', '8');
+		expect(process.exitCode).toBe(0);
+		expect(used[2].threads).toBe(8);
+
+		await runCmd('upload', doc, '--pipeline', pipe, '--threads', '8');
+		expect(process.exitCode).toBe(0);
+		expect(used[3].threads).toBe(8);
+	});
+});
