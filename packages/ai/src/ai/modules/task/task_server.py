@@ -2375,7 +2375,7 @@ class TaskServer(DAPBase):
                     break
                 rungs[:] = tried + [rung for rung in rungs if rung not in tried]
                 if control is not None and _held(control):
-                    return Resolution(target, self._check_engine_available(control), None, False)
+                    return Resolution(target, await self._available(control), None, False)
             raise self._not_registered(target.dotted, rungs, plan)
         # The candidates in the ladder's order; read answers the one a start
         # would act on, without acting: a pinned artifact without the named
@@ -2522,7 +2522,7 @@ class TaskServer(DAPBase):
 
     async def _available(self, control: TaskControl) -> TaskControl:
         """
-        ``_check_engine_available`` for a start: a withdrawn run it drops is told ended first.
+        ``_check_engine_available`` for a name: a withdrawn run it drops is told ended first.
 
         The withdrawal tells each run it ends as it reaches it (``remove_task``);
         one a call drops before that has left the registry by then, and its
@@ -3535,8 +3535,10 @@ class TaskServer(DAPBase):
         Raises:
             TaskError: TASK_SOURCE_REQUIRED (two-segment address, several
                 sources and no default); TASK_NOT_REGISTERED when the version
-                was deleted meanwhile; or the engine could not start, for
-                this call or for the one whose start it waited for.
+                was deleted meanwhile; TASK_ENGINE_UNAVAILABLE when the
+                caller's run is of another version and stays on it, or was
+                withdrawn; or the engine could not start, for this call or
+                for the one whose start it waited for.
             PermissionError: No permission on the team, outside the key's
                 endpoints scope, or a scoped key on a publication that is not
                 free.
@@ -5400,9 +5402,10 @@ class TaskServer(DAPBase):
         name = copy.address if running else copy.deployment.project_id
         version = copy.version
         # A run that drives itself is never moved, so a call by name that finds it is served only once it has stopped.
-        # A call without a version finds neither a pinned run nor a team's or org's run with no caller (``control_key``)
+        # A call without a version finds neither a pinned run nor, but on @me, a run with no caller (``control_key``)
+        # (or on a one-user server's @public, where the next call by name is refused with the advice to stop it)
         drives_itself = running and copy.task is not None and copy.task.self_driven is True
-        in_the_way = drives_itself and not copy.pinned and bool(copy.caller_id or copy.rung not in ('team', 'org'))
+        in_the_way = drives_itself and not copy.pinned and bool(copy.caller_id or copy.rung == 'me')
         refused = TaskError(
             TaskError.NOT_REGISTERED,
             f'Version {version} of {copy.deployment.project_id} was deleted and takes no new requests; '
