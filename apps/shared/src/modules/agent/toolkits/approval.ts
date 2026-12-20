@@ -335,7 +335,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	// rocketride_client refuses a use, submit or restart with an inline pipeline, so they run only workspace files or a deployed app's pipe.
 	// On top of these rows, a use, submit or restart of a file the agent wrote or edited (a user save over it does not clear that), or of an app's pipe by reference, asks (runsCode).
 	// A submit by name runs whatever the address resolves to: a card in Ask, refused in Auto.
-	// A submit of a file that lands on a live run this conversation did not start is rated as that send (Approvals.foreignSend)
+	// A use or submit of a file that lands on a live run this conversation did not start is rated as that run's restart or that send (Approvals.foreignRun)
 	use: FREE,
 	submit: ask(async ([o], n) => ({ title: `Run the pipeline ${await n.run(submitRun([o]))}`, detail: isJsonObject(o) && o.data !== undefined ? `With ${quoted(o.data)}` : undefined }), {
 		target: submitRun,
@@ -912,13 +912,22 @@ export class Approvals {
 	 * @throws The refusal the model reads: blocked, declined, or not answered.
 	 */
 	async approve(act: ToolAct, run: () => Promise<string>): Promise<() => Promise<string>> {
-		// step: a submit that lands on a live run it did not start is asked as that send, but the call is still the
-		// submit, which starts a run of its pipeline when the live run's configuration differs: so the code ask of
-		// the submit (an agent-written file, an app's pipe) rides on the send's card, built from the submit's params
-		const send = await this.foreignSend(act);
-		if (send) {
+		// step: a use or submit that lands on a live run it did not start is asked as that run's restart or send, but
+		// the call is still the use or submit, which puts its pipeline on that run: so the code ask of the call (an
+		// agent-written file) rides on the card, built from the call's params. Once let through, the call's reply
+		// records the run as one this conversation acts on (RunOwnership.adopt)
+		const foreign = await this.foreignRun(act);
+		if (foreign) {
 			const code = runsCode(act.name, act.params, this.o.vfs);
-			return this.decide(send, run, code ? { ...code, card: (_params, n) => code.card(act.params, n) } : undefined);
+			const go = await this.decide(foreign.act, run, code ? { ...code, card: (_params, n) => code.card(act.params, n) } : undefined);
+			return async () => {
+				const release = this.o.runs?.adopt(foreign.token);
+				try {
+					return await go();
+				} finally {
+					release?.();
+				}
+			};
 		}
 		// step: a tool that runs an app's code in a preview signed in as the user needs that folder's boot approval first
 		await this.bootApproved(act);
@@ -1205,26 +1214,30 @@ export class Approvals {
 	}
 
 	/**
-	 * A submit with a pipeline sends its data to a live run of the pipeline's
-	 * project and source, and starts a run only when none is up. On a run this
-	 * conversation did not start, or one whose status no longer matches its
-	 * record, it is rated as that send. The engine also
-	 * matches the configuration, which the task list doesn't show, so a live
-	 * run of another configuration counts too.
+	 * A use or submit with a pipeline lands on a live run of the pipeline's project and source when one is up
+	 * (the server restarts it in place with the pipeline sent when that differs from what it runs, keeping its
+	 * token), and starts a run only when none is. On a run this conversation did not start, or one whose status
+	 * no longer matches its record, a use is rated as that run's restart and a submit as the send of its data.
+	 * The server also matches the configuration, which the task list doesn't show, so a live run of another
+	 * configuration counts too. A use with `useExisting` attaches to the run as it runs, so it is not one.
 	 *
-	 * @returns That send; undefined for any other call, and for a submit that starts a run or lands on this conversation's.
+	 * @returns The act it is rated as, and the run's token; undefined for any other call, and for a call that starts a run or lands on this conversation's.
 	 * @throws When the live runs can't be read in time.
 	 */
-	private async foreignSend(act: ToolAct): Promise<ToolAct | undefined> {
+	private async foreignRun(act: ToolAct): Promise<{ act: ToolAct; token: string } | undefined> {
 		const [o] = act.params;
-		if (act.name !== 'submit' || !isJsonObject(o) || !isJsonObject(o.pipeline) || o.pipeline.project_id === undefined) return undefined;
+		if ((act.name !== 'submit' && act.name !== 'use') || !isJsonObject(o) || !isJsonObject(o.pipeline) || o.pipeline.project_id === undefined) return undefined;
+		if (act.name === 'use' && o.useExisting === true) return undefined;
 		const { pipeline } = o;
 		const source = o.source ?? pipeline.source;
 		const tasks = await capped(() => requireClient(this.o.client).getTasks(), null, this.o.signal);
-		if (!tasks) throw new Error("Not done: the live pipeline runs couldn't be read, so it is unknown whether submit would send to a run this conversation did not start. Try again.");
+		if (!tasks) throw new Error(`Not done: the live pipeline runs couldn't be read, so it is unknown whether ${act.name} would reach a run this conversation did not start. Try again.`);
 		const live = tasks.filter((t) => isJsonObject(t.pipeline) && t.pipeline.project_id === pipeline.project_id && (source === undefined || t.source === source));
 		for (const t of live) {
-			if (!this.o.runs?.owned(byToken(t.token)) || (await this.moved(byToken(t.token))) !== null) return { name: 'send', params: [t.token, o.data] };
+			const run = byToken(t.token);
+			if (this.o.runs?.owned(run) && (await this.moved(run)) === null) continue;
+			// a row with no token still asks: it names no run a reply could be adopted for
+			return { act: act.name === 'use' ? { name: 'restart', params: [{ token: t.token }] } : { name: 'send', params: [t.token, o.data] }, token: run.token ?? '' };
 		}
 		return undefined;
 	}

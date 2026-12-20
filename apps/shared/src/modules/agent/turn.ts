@@ -124,9 +124,10 @@ export interface NeedsInputRequest {
 }
 
 /**
- * A run this conversation started with `use`: the engine said it was not a
- * reused run, and a status read right after gave its start time. Only these
- * runs are the conversation's own.
+ * A run this conversation acts on as its own: one a `use` or `submit` of it
+ * started, or one the user let it put its pipeline on (RunLedger in
+ * toolkits/rocketrideClient.ts); a status read right after the call gave its
+ * start time. Only these runs are the conversation's own.
  */
 export interface RunRecord {
 	token: string;

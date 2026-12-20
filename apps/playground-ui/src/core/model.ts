@@ -83,9 +83,9 @@ export interface AgentInfo {
 	pipe: string;
 	/** The listing (or names worked out from the address when unlisted). */
 	listing: AgentListing;
-	/** The rung that answered (`me`, `team`, `org`, `public`); a run with no version is your own, on `me`. */
+	/** The rung that answered (`me`, `team`, `org`, `public`); a run on `me` with no version is one you sent. */
 	rung: string;
-	/** The registry version that answered, null for a Play run. */
+	/** The registry version that answered: null for a run you sent, and for a publication's live control that reports none. */
 	version: number | null;
 	/** The answering team, on the team rung. */
 	teamId?: string;

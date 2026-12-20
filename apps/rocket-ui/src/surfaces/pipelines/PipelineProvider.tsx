@@ -55,7 +55,8 @@ import { authOfferOf, openSettingsAt } from 'shared/tools/pipelines/authRequired
 import type { IAuthOffer } from 'shared/tools/pipelines/authRequired';
 import { AuthRequiredMessage } from 'shared/tools/pipelines/components/AuthRequiredMessage';
 import { openToolDocKey, openToolDocument, openToolTitle } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
-import { play, withIsolation } from 'shared/tools/pipelines/playClient';
+import { play } from 'shared/tools/pipelines/playClient';
+import { playOptions } from '../playOptions';
 import { developerStateOf } from 'shared/tools/pipelines/developerRequired';
 import { assertExternalUrl } from 'shared/ops/hostOps';
 import { isShortId, pipeStemOf } from 'shared/tools/pipelines/sidebar/bundles';
@@ -66,7 +67,6 @@ import { packPipe } from './packBundle';
 import { ensurePipeReadme, scaffoldPipe } from './scaffoldPipe';
 import { createProjectVfs, defaultPipelineDir, pipelineDocUri, pipelineViewPath } from '../workspace/projectVfs';
 import { defaultStoreBlock } from 'rocketride';
-import type { PipelineTraceLevel } from 'rocketride';
 import { besidePath, imageDataUri, isImageName } from 'shared/components/assets/assetsModel';
 import { MAX_README_IMAGE_BYTES } from 'shared/tools/appdev';
 import { ensureWorkspaceParents, getWorkspaceVfs, readWorkspaceBytes, writeWorkspaceBytes } from '../workspace/vfs/workspace';
@@ -185,15 +185,6 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 
 	// --- Unified settings (effective values incl. manifest defaults) ----------
 
-	// Default trace level for pipelines with no per-editor override
-	const settingTraceLevel = (String(settings['rocketride.pipeBuilder.pipelineTraceLevel'] ?? '') || 'full') as PipelineTraceLevel;
-	// Default idle-timeout in seconds; NaN when unset (then the engine default applies)
-	const settingTtl = Number(settings['rocketride.pipeBuilder.pipelineTTL'] ?? NaN);
-	// Extra command-line arguments for each task, kept as one raw string — the
-	// engine splits it with shell parsing rules so quoted paths survive
-	const settingTaskArguments = String(settings['rocketride.pipeBuilder.taskArguments'] ?? '').trim();
-	// Full task debug output; adds --trace=debugOut to the task args when enabled
-	const settingDebugOutput = settings['rocketride.pipeBuilder.pipelineDebugOutput'] === true;
 	// Workspace-relative directory preselected when saving an untitled pipeline;
 	// SaveFileDialog renders it even before it exists and mkdirs it on confirm
 	const settingDefaultDir = String(settings['rocketride.pipeBuilder.defaultPipelinePath'] ?? '').replace(/^\/+|\/+$/g, '') || 'pipelines';
@@ -404,14 +395,8 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			};
 
 			if (action === 'run') {
-				// Trace level, TTL, task arguments, and debug output all come from
-				// the effective pipeline-builder settings. ttl:0 = no timeout;
-				// omitting ttl lets the engine apply its own default.
-				const traceLevel = settingTraceLevel;
-				const ttl = Number.isFinite(settingTtl) ? settingTtl : undefined;
-				const taskArgs: string[] = [];
-				if (settingTaskArguments) taskArgs.push(settingTaskArguments);
-				if (settingDebugOutput && !settingTaskArguments.includes('--trace=')) taskArgs.push('--trace=debugOut');
+				// Trace level, ttl, task arguments and debug output come from the effective pipeline-builder
+				// settings, as every Play in the builder reads them (playOptions).
 				// The developer's own pipeline, run as VS Code runs it: through
 				// the shared client, which stamps no appId, so the server names
 				// it with the account's developer id (acme.<pipe>.<source>), not
@@ -431,9 +416,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 							pipeline: target,
 							source,
 							name: pipeName,
-							pipelineTraceLevel: traceLevel,
-							args: withIsolation(taskArgs),
-							...(ttl !== undefined ? { ttl } : {}),
+							...playOptions(settings),
 						}),
 				}).then(() => true, refusedRun);
 			} else if (action === 'stop') {
@@ -448,7 +431,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			}
 			return Promise.resolve(false);
 		},
-		[client, isConnected, pipeline, filename, pipeName, settingTraceLevel, settingTtl, settingTaskArguments, settingDebugOutput]
+		[client, isConnected, pipeline, filename, pipeName, settings]
 	);
 
 	/** Initiates save — the save dialog for new documents, else direct. */

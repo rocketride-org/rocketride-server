@@ -75,6 +75,9 @@ const DIRECT: DirectConnection = {
 /** The keyring of a fake client: a choice is accepted and kept nowhere. */
 const KEYRING = { use: async (agentKey: string, nodeId: string, credentialId: string | null) => ({ agentKey, nodeId, choice: credentialId }) };
 
+/** What a fake start answers of its run: started, its database node bound to the record's connection. */
+const BOUND = { converged: 'started', credentials: { db_mysql_1: 'conn-k1' } };
+
 /** The signed-in account a fake client answers: its organization's developer id names a temp pipeline's namespace. */
 const ACCOUNT = () => ({ organization: { developerId: 'acme' } });
 
@@ -99,7 +102,7 @@ function fakeClient(behave: (call: IToolCall, index: number) => unknown): IFakeC
 		getAccountInfo: ACCOUNT,
 		use: async () => {
 			state.starts += 1;
-			return { token: 'acme.sqlconn-c1.tools_1' };
+			return { token: 'acme.sqlconn-c1.tools_1', ...BOUND };
 		},
 		terminate: async () => undefined,
 		tool: async ({ address, nodeId, tool, input }: { address: string; nodeId: string; tool: string; input: Record<string, unknown> }) => {
@@ -210,7 +213,7 @@ describe('retry policy', () => {
 			getAccountInfo: ACCOUNT,
 			use: async (spec: { appId?: string }) => {
 				appIds.push(spec.appId);
-				return { token: 'acme.sqlconn-c1.tools_1' };
+				return { token: 'acme.sqlconn-c1.tools_1', ...BOUND };
 			},
 			terminate: async () => undefined,
 			tool: async () => {
@@ -251,7 +254,7 @@ describe('a record saved in the old profile form', () => {
 			use: async (spec: { pipeline: { components: Array<{ provider: string; config: unknown }> } }) => {
 				calls.push('use');
 				configs.push(spec.pipeline.components.find((c) => c.provider === 'rocketride.db_mysql')?.config);
-				return { token: 'acme.sqlconn-c1.tools_1' };
+				return { token: 'acme.sqlconn-c1.tools_1', ...BOUND };
 			},
 			terminate: async () => {
 				calls.push('terminate');

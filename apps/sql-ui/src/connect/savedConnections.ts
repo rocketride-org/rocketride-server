@@ -57,7 +57,7 @@ import { useSyncExternalStore } from 'react';
 // The client type comes from the rocketride module itself (an MF shared
 // singleton beside 'shell') — the full SDK surface, no barrel indirection.
 import type { RocketRideClient } from 'rocketride';
-import { forgetDirectPair, isCurrentPair, retiredPairs } from './directPipe';
+import { forgetDirectPair, isCurrentPair, openedForOf, retiredPairs } from './directPipe';
 import type { DirectPair } from './directPipe';
 
 // =============================================================================
@@ -105,6 +105,15 @@ export interface DirectConnection extends SavedConnectionBase {
 	 * record saved before keyring connections.
 	 */
 	connectionId?: string;
+	/**
+	 * The apps the temp pipeline of this record and its connection was
+	 * opened for: an app id, or null for none (the account's own namespace).
+	 * Its choice and requirements are kept in each one's namespace, and are
+	 * forgotten there when the pair is retired (directPipe.ts). Kept by this
+	 * store, never by the editor; absent until the pair is first opened, and
+	 * on a record saved before it was kept. Read through `openedForOf`.
+	 */
+	openedFor?: Array<string | null>;
 }
 
 /** One saved connection. */
@@ -380,7 +389,51 @@ export function upsertSavedConnection(conn: SavedSqlConnection): Promise<void> {
 		return observed(new Promise<void>((resolve, reject) => { pendingUpserts.push({ conn, resolve, reject }); }));
 	}
 	const at = connections.findIndex((c) => c.id === conn.id);
-	return commit(at < 0 ? [...connections, conn] : connections.map((c) => (c.id === conn.id ? conn : c)));
+	const record = withStoredOpenedFor(conn, at < 0 ? undefined : connections[at]);
+	return commit(at < 0 ? [...connections, record] : connections.map((c) => (c.id === record.id ? record : c)));
+}
+
+/**
+ * A saved record with the apps its pair was opened for as this store keeps
+ * them: those of the stored record while the save keeps its pair (the same
+ * connection and provider), none for a pair the save makes new. What the
+ * save itself carries in the field is never taken.
+ *
+ * @param conn - The record being saved.
+ * @param stored - The record the list holds under its id, if any.
+ * @returns The record to store.
+ */
+function withStoredOpenedFor(conn: SavedSqlConnection, stored: SavedSqlConnection | undefined): SavedSqlConnection {
+	if (conn.mode !== 'direct') return conn;
+	const { openedFor: _carried, ...record } = conn;
+	const samePair = stored?.mode === 'direct' && stored.connectionId === record.connectionId && stored.provider === record.provider;
+	const openedFor = samePair ? openedForOf(stored.openedFor) : undefined;
+	return openedFor ? { ...record, openedFor } : record;
+}
+
+/**
+ * Notes, on the stored record of a direct pair, an app its temp pipeline is
+ * being opened for, so a later retirement forgets the pair in that app's
+ * namespace too. Only the owner realm notes, only while the list holds the
+ * record on that pair, and only an app not noted yet.
+ *
+ * The note is made on the stored record in place, and subscribers are not
+ * told: no view shows the field, and a new record object would restart the
+ * resolve of every open document of the record. The write is best effort:
+ * one that fails is logged, and the in-memory list keeps the note for this
+ * realm's retirements and its next write.
+ *
+ * @param pair - The record and connection being opened.
+ * @param appId - The app it runs for, or undefined for none.
+ */
+export function noteDirectOpening(pair: DirectPair, appId: string | undefined): void {
+	const stored = getSavedConnection(pair.recordId);
+	if (!persist || stored?.mode !== 'direct' || !isCurrentPair(pair, [stored])) return;
+	const app = appId ?? null;
+	const noted = openedForOf(stored.openedFor) ?? [];
+	if (noted.includes(app)) return;
+	stored.openedFor = [...noted, app];
+	persist(connections).catch(() => undefined);
 }
 
 /**

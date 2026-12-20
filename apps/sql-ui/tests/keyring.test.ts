@@ -195,13 +195,17 @@ function fakeKeyring(): { keyring: SqlKeyring; created: CreateCredentialParams[]
 /**
  * A client whose user store holds `stored` and records the bytes of every
  * write that landed; while `store.failing` is set, every write fails. Its
- * keyring calls (a retired pair's choice cleared, its pipeline validated)
- * are recorded in `forgets` in the order made.
+ * keyring calls (a choice made or a retired pair's choice cleared, its
+ * pipeline validated) are recorded in `forgets` in the order made. A start
+ * answers a new control id, its database node bound to the connection last
+ * chosen for it.
  */
 function fakeStoreClient(stored: SavedSqlConnection[]): { client: RocketRideClient; writes: string[]; store: { failing: boolean }; forgets: Array<[string, unknown]> } {
 	const writes: string[] = [];
 	const forgets: Array<[string, unknown]> = [];
 	const store = { failing: false };
+	const chosen = new Map<string, string | null>();
+	let started = 0;
 	const client = {
 		getAccountInfo: ACCOUNT,
 		fsMkdir: async () => undefined,
@@ -213,6 +217,7 @@ function fakeStoreClient(stored: SavedSqlConnection[]): { client: RocketRideClie
 		credentials: {
 			use: async (agentKey: string, nodeId: string, credentialId: string | null) => {
 				forgets.push(['credentials.use', { agentKey, nodeId, credentialId }]);
+				chosen.set(nodeId, credentialId);
 				return { agentKey, nodeId, choice: credentialId };
 			},
 		},
@@ -220,6 +225,11 @@ function fakeStoreClient(stored: SavedSqlConnection[]): { client: RocketRideClie
 			forgets.push(['validate', options]);
 			return { errors: [], warnings: [] };
 		},
+		use: async (spec: { pipeline: { components: Array<{ id: string }> } }) => {
+			const nodeId = spec.pipeline.components[1]!.id;
+			return { token: `ctl-${++started}`, ignored: [], converged: 'started', credentials: { [nodeId]: chosen.get(nodeId) } };
+		},
+		terminate: async () => undefined,
 	} as unknown as RocketRideClient;
 	return { client, writes, store, forgets };
 }
@@ -649,23 +659,27 @@ describe('needs a connection', () => {
 describe('the temp pipeline\'s connection choice', () => {
 	/**
 	 * A client that records `credentials.use`, `use` and `terminate` in the order they
-	 * are made; each start answers a new control id, and the n-th start's
-	 * `ignored` is `ignored[n]` (none past the list).
+	 * are made; each start answers a new control id, its database node bound to
+	 * the connection last chosen for it, and the n-th start's `ignored` is
+	 * `ignored[n]` (none past the list).
 	 */
 	function recordingClient(ignored: string[][] = []): { client: RocketRideClient; calls: Array<[string, unknown]> } {
 		const calls: Array<[string, unknown]> = [];
+		const chosen = new Map<string, string | null>();
 		let started = 0;
 		const client = {
 			getAccountInfo: ACCOUNT,
 			credentials: {
 				use: async (agentKey: string, nodeId: string, credentialId: string | null) => {
 					calls.push(['credentials.use', { agentKey, nodeId, credentialId }]);
+					chosen.set(nodeId, credentialId);
 					return { agentKey, nodeId, choice: credentialId };
 				},
 			},
-			use: async (spec: unknown) => {
+			use: async (spec: { pipeline: { components: Array<{ id: string }> } }) => {
 				calls.push(['use', spec]);
-				return { token: `ctl-${started + 1}`, ignored: ignored[started++] ?? [] };
+				const nodeId = spec.pipeline.components[1]!.id;
+				return { token: `ctl-${started + 1}`, ignored: ignored[started++] ?? [], converged: 'started', credentials: { [nodeId]: chosen.get(nodeId) } };
 			},
 			terminate: async (address: string) => { calls.push(['terminate', address]); },
 		} as unknown as RocketRideClient;
@@ -780,7 +794,7 @@ describe('the temp pipeline\'s connection choice', () => {
 			credentials: { use: async (agentKey: string, nodeId: string, credentialId: string | null) => ({ agentKey, nodeId, choice: credentialId }) },
 			use: async (spec: unknown) => {
 				calls.push(['use', spec]);
-				return { token: 'ctl-1', ignored: uses++ === 0 ? [] : ['pipeline'] };
+				return { token: 'ctl-1', ignored: uses++ === 0 ? [] : ['pipeline'], converged: 'none', credentials: { db_postgres_1: 'conn-k1' } };
 			},
 			terminate: async (address: string) => { calls.push(['terminate', address]); },
 		} as unknown as RocketRideClient;
@@ -889,6 +903,94 @@ describe('the temp pipeline\'s connection choice', () => {
 });
 
 // =============================================================================
+// THE CONNECTION THE RUN LOGS IN WITH
+// =============================================================================
+
+describe('the connection a direct record\'s run logs in with', () => {
+	/**
+	 * A client whose n-th start answers a new control id with `replies[n]`
+	 * beside it, recording every choice, start and stop in the order made.
+	 */
+	function replyingClient(replies: Array<Record<string, unknown>>): { client: RocketRideClient; calls: Array<[string, unknown]> } {
+		const calls: Array<[string, unknown]> = [];
+		let started = 0;
+		const client = {
+			getAccountInfo: ACCOUNT,
+			credentials: {
+				use: async (agentKey: string, nodeId: string, credentialId: string | null) => {
+					calls.push(['credentials.use', credentialId]);
+					return { agentKey, nodeId, choice: credentialId };
+				},
+			},
+			use: async () => {
+				calls.push(['use', null]);
+				return { token: `ctl-${started + 1}`, ignored: [], ...replies[started++] };
+			},
+			terminate: async (address: string) => { calls.push(['terminate', address]); },
+		} as unknown as RocketRideClient;
+		return { client, calls };
+	}
+
+	/** A record whose run logs in with conn-k1, under an id of the test's own. */
+	const record = (id: string): DirectConnection => ({ id, name: 'Bound', mode: 'direct', provider: 'rocketride.db_postgres', config: { database: 'b' }, connectionId: 'conn-k1' });
+
+	it('refuses a run this call started on another connection than the saved one, and stops it', async () => {
+		// The choice stores nothing for the person's default, so a default that moved before the run read it binds another
+		const conn = record('c40');
+		const { client, calls } = replyingClient([{ converged: 'started', credentials: { db_postgres_1: 'conn-k2' } }]);
+		await assert.rejects(resolveEndpoint(client, conn), (err: Error) => {
+			assert.equal(err.message, 'The run started for Bound would log in with another connection than the one saved for it, so it was stopped before anything ran: open the connection again');
+			return true;
+		});
+		assert.deepEqual(calls, [['credentials.use', 'conn-k1'], ['use', null], ['terminate', 'ctl-1']]);
+		assert.equal(endpointForConnection(conn).address, '');
+		assert.equal(revivalFor(endpointForConnection(conn).key), undefined);
+	});
+
+	it('refuses a live run it attached to on another connection, and leaves that run running', async () => {
+		const conn = record('c41');
+		const { client, calls } = replyingClient([{ converged: 'none', credentials: { db_postgres_1: 'conn-k2' } }]);
+		await assert.rejects(resolveEndpoint(client, conn), (err: Error) => {
+			assert.equal(err.message, 'Bound is already open in a run that logs in with another connection than the one saved for it, so that run was not used and was left running: close every query tab using it, then open the connection again');
+			return true;
+		});
+		assert.deepEqual(calls.map(([name]) => name), ['credentials.use', 'use']);
+		assert.equal(endpointForConnection(conn).address, '');
+	});
+
+	it('refuses a run whose reply names no connection for the node, stopping it only when this call started it', async () => {
+		for (const [id, reply] of [['c42', { converged: 'started' }], ['c43', { converged: 'started', credentials: { tools_1: 'conn-k1' } }]] as const) {
+			const { client, calls } = replyingClient([reply]);
+			await assert.rejects(resolveEndpoint(client, record(id)), /^Error: The run started for Bound did not say which connection it logs in with, so it was stopped before anything ran: open the connection again$/);
+			assert.deepEqual(calls.map(([name]) => name), ['credentials.use', 'use', 'terminate']);
+		}
+		const attached = replyingClient([{ converged: 'none' }]);
+		await assert.rejects(resolveEndpoint(attached.client, record('c44')), /^Error: Bound is already open in a run that did not say which connection it logs in with, so that run was not used and was left running/);
+		assert.deepEqual(attached.calls.map(([name]) => name), ['credentials.use', 'use']);
+	});
+
+	it('uses a run whose node logs in with the saved connection', async () => {
+		const conn = record('c45');
+		const { client, calls } = replyingClient([{ converged: 'started', credentials: { db_postgres_1: 'conn-k1' } }]);
+		const endpoint = await resolveEndpoint(client, conn);
+		assert.equal(endpoint.address, 'ctl-1');
+		assert.deepEqual(calls.map(([name]) => name), ['credentials.use', 'use']);
+		await releaseDirectEndpoint(client, endpoint.key);
+	});
+
+	it('checks the run a restart started too: one on another connection is stopped and refused', async () => {
+		const conn = record('c46');
+		const { client, calls } = replyingClient([
+			{ converged: 'none', ignored: ['pipeline'], credentials: { db_postgres_1: 'conn-k1' } },
+			{ converged: 'started', credentials: { db_postgres_1: 'conn-k2' } },
+		]);
+		await assert.rejects(resolveEndpoint(client, conn), /would log in with another connection than the one saved for it/);
+		assert.deepEqual(calls, [['credentials.use', 'conn-k1'], ['use', null], ['terminate', 'ctl-1'], ['use', null], ['terminate', 'ctl-2']]);
+		assert.equal(endpointForConnection(conn).address, '');
+	});
+});
+
+// =============================================================================
 // A RETIRED PAIR IS FORGOTTEN
 // =============================================================================
 
@@ -936,6 +1038,96 @@ describe('a retired record and connection pair', () => {
 		assert.deepEqual(forgets.map(([name]) => name), ['credentials.use', 'validate']);
 		assert.equal((forgets[0]![1] as { agentKey: string }).agentKey, 'store.sqlconn-c27-conn-k1');
 		assert.equal((forgets[1]![1] as { appId?: string }).appId, 'store.sql');
+	});
+
+	it('forgets a pair in the namespace of the app it was opened for, whatever app is active when it is retired', async () => {
+		const conn: DirectConnection = { id: 'c30', name: 'Opened', mode: 'direct', provider: 'rocketride.db_postgres', config: { database: 'o' }, connectionId: 'conn-k1' };
+		const { client, forgets } = fakeStoreClient([conn]);
+		await loadSavedConnections(client);
+		try {
+			setDirectAppId('store.sql');
+			const endpoint = await resolveEndpoint(client, conn);
+			await releaseDirectEndpoint(client, endpoint.key);
+			// Deleted while another app is the one open in the shell
+			setDirectAppId('other.app');
+			forgets.length = 0;
+			deleteSavedConnection(conn.id);
+			await settle();
+		} finally {
+			setDirectAppId(undefined);
+		}
+		assert.deepEqual(forgets.map(([name]) => name), ['credentials.use', 'validate']);
+		assert.deepEqual(forgets[0]![1], { agentKey: 'store.sqlconn-c30-conn-k1', nodeId: 'db_postgres_1', credentialId: null }); // gitleaks:allow (a test agent key, not a secret)
+		assert.equal((forgets[1]![1] as { appId?: string }).appId, 'store.sql');
+	});
+
+	it('forgets a pair in every namespace it was opened in, once in each', async () => {
+		const conn: DirectConnection = { id: 'c31', name: 'Twice', mode: 'direct', provider: 'rocketride.db_postgres', config: { database: 't' }, connectionId: 'conn-k1' };
+		const { client, forgets } = fakeStoreClient([conn]);
+		await loadSavedConnections(client);
+		try {
+			// Opened for an app, for no app (the account's namespace), and for the first app again
+			for (const appId of ['store.sql', undefined, 'store.sql']) {
+				setDirectAppId(appId);
+				const endpoint = await resolveEndpoint(client, getSavedConnection(conn.id)!);
+				await releaseDirectEndpoint(client, endpoint.key);
+			}
+			setDirectAppId('other.app');
+			forgets.length = 0;
+			await upsertSavedConnection({ ...conn, connectionId: 'conn-k2' });
+			await settle();
+		} finally {
+			setDirectAppId(undefined);
+		}
+		const cleared = forgets.filter(([name]) => name === 'credentials.use').map(([, call]) => (call as { agentKey: string }).agentKey);
+		assert.deepEqual(cleared, ['store.sqlconn-c31-conn-k1', 'acme.sqlconn-c31-conn-k1']); // gitleaks:allow (a test agent key, not a secret)
+		const validated = forgets.filter(([name]) => name === 'validate').map(([, options]) => (options as { appId?: string }).appId);
+		assert.deepEqual(validated, ['store.sql', undefined]);
+	});
+
+	it('reads a record saved without the apps it was opened for, or with them in another shape, as opened for the active app', async () => {
+		const base = { name: 'Older', mode: 'direct', provider: 'rocketride.db_postgres', config: { database: 'o' }, connectionId: 'conn-k1' } as const;
+		const stored = [
+			{ ...base, id: 'c32' },
+			{ ...base, id: 'c33', openedFor: 'store.sql' },
+			{ ...base, id: 'c34', openedFor: [42, 'shop.sql'] },
+		] as unknown as SavedSqlConnection[];
+		const { client, forgets } = fakeStoreClient(stored);
+		await loadSavedConnections(client);
+		try {
+			setDirectAppId('other.app');
+			for (const id of ['c32', 'c33', 'c34']) deleteSavedConnection(id);
+			await settle();
+		} finally {
+			setDirectAppId(undefined);
+		}
+		// No field, or one that is no list: the active app's namespace; a list keeps the app ids it holds
+		const cleared = forgets.filter(([name]) => name === 'credentials.use').map(([, call]) => (call as { agentKey: string }).agentKey);
+		assert.deepEqual(cleared, ['other.sqlconn-c32-conn-k1', 'other.sqlconn-c33-conn-k1', 'shop.sqlconn-c34-conn-k1']); // gitleaks:allow (a test agent key, not a secret)
+	});
+
+	it('writes the apps a pair was opened for with its record, keeps them through an edit of the pair, and starts a moved record with none', async () => {
+		const conn: DirectConnection = { id: 'c35', name: 'Kept apps', mode: 'direct', provider: 'rocketride.db_postgres', config: { database: 'k' }, connectionId: 'conn-k1' };
+		const { client, writes } = fakeStoreClient([conn]);
+		await loadSavedConnections(client);
+		try {
+			setDirectAppId('store.sql');
+			const endpoint = await resolveEndpoint(client, conn);
+			await releaseDirectEndpoint(client, endpoint.key);
+		} finally {
+			setDirectAppId(undefined);
+		}
+		await settle();
+		assert.equal(writes.length, 1, 'the app the pair was opened for was not written');
+		assert.deepEqual((JSON.parse(writes[0]!) as DirectConnection[])[0]!.openedFor, ['store.sql']);
+
+		// An editor save of the same pair, built without the field, keeps it
+		await upsertSavedConnection({ ...conn, name: 'Renamed' });
+		assert.deepEqual((getSavedConnection(conn.id) as DirectConnection).openedFor, ['store.sql']);
+
+		// Moved to another connection: that pair was opened nowhere yet, whatever the save carried
+		await upsertSavedConnection({ ...(getSavedConnection(conn.id) as DirectConnection), connectionId: 'conn-k2' });
+		assert.equal((getSavedConnection(conn.id) as DirectConnection).openedFor, undefined);
 	});
 
 	it('leaves the keyring when the record is deleted, and stays when only its settings change', async () => {

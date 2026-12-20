@@ -14,6 +14,7 @@
 import React, { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { AnchoredPopup, BxCheck, BxChevronDown, Button, MarkdownRenderer, Modal, PopupRow, commonStyles } from 'shell';
 import { AgentTile } from './AgentTile';
+import { factsLine } from '../core/agentInfo';
 import type { AgentInfo, AgentSource } from '../core/model';
 import { wayHint, waysIn } from '../core/sources';
 
@@ -110,20 +111,6 @@ export interface IAgentHeaderProps {
 	onAboutChange: (open: boolean) => void;
 	/** Opens another way in as its own connection; omitted, there is no switcher. */
 	onPickWay?: (source: AgentSource) => void;
-}
-
-/**
- * The developer line: publisher, version, rung and team.
- *
- * @param agent - The agent.
- * @returns The line.
- */
-function factsLine(agent: AgentInfo): string {
-	const parts = [agent.listing.publisher ?? agent.pipe.split('.')[0]];
-	parts.push(agent.version === null ? 'your Play run' : `v${agent.version}`);
-	// step: the rung says where a published version came from; a run with no version was sent, so it has none to show
-	if (agent.version !== null) parts.push(agent.rung === 'team' && agent.teamId ? `team ${agent.teamId}` : agent.rung);
-	return parts.join(' · ');
 }
 
 /**

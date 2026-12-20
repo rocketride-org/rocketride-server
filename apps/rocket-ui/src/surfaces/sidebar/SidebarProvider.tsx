@@ -48,7 +48,8 @@ import { BxExport, useSidebarCollapsed, useSidebarActiveView } from 'shell';
 import type { ProjectEntry, TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
 import type { IPipelineDiscovery } from 'shared/tools/pipelines/sidebar/discovery';
 import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
-import { play, withIsolation } from 'shared/tools/pipelines/playClient';
+import { play } from 'shared/tools/pipelines/playClient';
+import { playOptions } from '../playOptions';
 import { developerStateOf } from 'shared/tools/pipelines/developerRequired';
 import type { ServiceClassInfo } from 'shared/tools/pipelines/utils/parse';
 import { authOfferOf, openSettingsAt } from 'shared/tools/pipelines/authRequired';
@@ -454,21 +455,21 @@ const SidebarProvider: React.FC = () => {
 					// the pipe is.
 					const pipeline = (await projectVfs.read(pipelineDocUri(filePath))) as Record<string, unknown>;
 					if (typeof pipeline.name === 'string' && pipeline.name.trim()) name = pipeline.name.trim();
-					const rawTrace = workspaceSettings['rocketride.pipeBuilder.pipelineTraceLevel'];
-					const traceLevel = rawTrace === 'none' || rawTrace === 'metadata' || rawTrace === 'summary' || rawTrace === 'full' ? rawTrace : 'full';
 					// The developer's own pipeline, run as VS Code runs it: the shared
 					// client stamps no appId, so the run carries the account's developer
 					// id. An organization with none has no name to run under: Play
 					// starts nothing there and the error dialog says where the id
-					// is registered (play). Play asks for an isolated run
+					// is registered (play). Play asks for an isolated run, with the
+					// options the canvas's Play sends from the builder settings
 					const shared = ConnectionManager.getInstance().getClient();
 					const account = developerStateOf((shared ?? client).getAccountInfo());
 					const runPipeline = pipeline as unknown as PipelineConfig;
+					const options = playOptions(workspaceSettings);
 					await play({
 						appClient: client,
 						sharedClient: shared,
 						developerId: account.developerId,
-						start: (runner) => runner.use({ pipeline: runPipeline, source: sourceId, name, pipelineTraceLevel: traceLevel, args: withIsolation() }),
+						start: (runner) => runner.use({ pipeline: runPipeline, source: sourceId, name, ...options }),
 					});
 				} catch (err) {
 					// Nodes with no connection to use offer Settings where the

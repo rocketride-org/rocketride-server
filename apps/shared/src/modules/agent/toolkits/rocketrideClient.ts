@@ -374,19 +374,24 @@ export class RocketRideClientToolkit extends AgentToolkit {
 // =============================================================================
 
 /**
- * Says which runs this conversation started, so send, chat and tool reach them with no card, and
- * terminate and restart act on them without asking in Auto mode or with their grant on (approval.ts).
- * - A `use`, or a `submit` that sent a pipeline (a workspace file, or an app's pipe by reference),
- *   answered `converged: 'started'` started or restarted the caller's control with that pipeline; its
- *   status is read at once and recorded (control id, project_id, source, startTime, scope,
- *   conversation). A `deploy.run`, and a submit by name, is never recorded: what serves a name may be
- *   a run someone else started.
+ * Says which runs this conversation acts on as its own, so send, chat and tool reach them with no card,
+ * and terminate and restart act on them without asking in Auto mode or with their grant on (approval.ts).
+ * - A `use`, or a `submit` that sent a pipeline (a workspace file, or an app's pipe by reference), is
+ *   recorded from a status read right after it (control id, project_id, source, startTime, scope,
+ *   conversation) when its reply names a control that is this conversation's: one the call created
+ *   (`converged: 'started'`), one already in the records, or one the user let the call put its pipeline
+ *   on (`adopt`, from the approval of a call that lands on a live run this conversation did not start).
+ * - The server answers a control that already served the caller with `converged: 'none'` (and a `use`
+ *   with `reused: true`), whether it restarted it in place with the pipeline sent or attached to it as it
+ *   runs (an identical pipeline, or `useExisting`); the reply does not say which. So a control outside
+ *   the records that no approval adopted is never recorded from such a reply. A `deploy.run`, and a
+ *   submit by name, is never recorded: what serves a name may be a run someone else started.
  * - Ownership is the control id alone: ids are random and never reused, while a control's startTime
  *   changes when its engine restarts or wakes from idle. Before a send, chat or tool goes free, and
  *   right before an unasked terminate or restart, `recheck` reads the status again: the control must
  *   still answer, in the scope it started in.
  * - A caller has one control per pipe, and a pipeline sent again with changes restarts it in place
- *   under the same token, so a start replaces the record of its own token and leaves every other
+ *   under the same token, so a reply replaces the record of its own token and leaves every other
  *   record as it is. Nothing is stopped for the agent: a run stops when it is terminated or its idle
  *   ttl ends.
  * Records live in the session file, so a reloaded conversation still owns its runs.
@@ -441,6 +446,14 @@ export interface RunOwnership {
 	 * @returns null when the run is still the one recorded, else why not.
 	 */
 	recheck(record: RunRecord): Promise<string | null>;
+	/**
+	 * The user let a call put its pipeline on a live run this conversation did not start: while the call
+	 * runs, a reply that names that run records it as this conversation's.
+	 *
+	 * @param token - The run's control id.
+	 * @returns Ends the adoption; called once the call settled, whatever its outcome.
+	 */
+	adopt(token: string): () => void;
 }
 
 /** What the ledger needs from its run. */
@@ -463,6 +476,8 @@ export interface RunLedgerOptions {
 export class RunLedger implements RunOwnership {
 	/** The records this run added, in order. */
 	readonly started: RunRecord[] = [];
+	/** The runs calls still running were let put their pipeline on (adopt), each with how many such calls hold it. */
+	private readonly adopted = new Map<string, number>();
 
 	/**
 	 * @param records - The conversation's records; the ledger adds to and refreshes this array in place.
@@ -490,9 +505,22 @@ export class RunLedger implements RunOwnership {
 		return null;
 	}
 
+	adopt(token: string): () => void {
+		this.adopted.set(token, (this.adopted.get(token) ?? 0) + 1);
+		let held = true;
+		return () => {
+			if (!held) return;
+			held = false;
+			const left = (this.adopted.get(token) ?? 1) - 1;
+			if (left > 0) this.adopted.set(token, left);
+			else this.adopted.delete(token);
+		};
+	}
+
 	/**
-	 * Hears a rocketride_client call that worked: a `use`, or a `submit` that sent a pipeline, that
-	 * started or restarted its control is recorded, and a restart refreshes the record of the run it named.
+	 * Hears a rocketride_client call that worked: a `use`, or a `submit` that sent a pipeline, is recorded
+	 * when its reply names a control that is this conversation's (recordStart), and a restart refreshes the
+	 * record of the run it named.
 	 */
 	async afterCall(method: string, params: readonly unknown[], result: unknown): Promise<void> {
 		if (method === 'use' || (method === 'submit' && sentPipeline(params[0]))) return this.recordStart(result);
@@ -503,18 +531,21 @@ export class RunLedger implements RunOwnership {
 	}
 
 	/**
-	 * Records the control a call answered `converged: 'started'`, from a status read. A record of the
-	 * same token (a restart in place keeps it) is replaced; every other record stays as it is.
+	 * Records the control a call's reply names, from a status read, when it is this conversation's: one the
+	 * call created (`converged: 'started'`), one already recorded (restarted in place, or attached as it
+	 * runs: the reply does not say which, and either way the record is read again), or one adopted for the
+	 * call. A record of the same token is replaced; every other record stays as it is.
 	 */
 	private async recordStart(result: unknown): Promise<void> {
-		if (!isJsonObject(result) || typeof result.token !== 'string' || result.converged !== 'started') return;
+		if (!isJsonObject(result) || typeof result.token !== 'string') return;
 		const { token } = result;
+		if (result.converged !== 'started' && !this.adopted.has(token) && !this.records.some((r) => r.token === token)) return;
 		let record: RunRecord;
 		try {
 			const status = await this.status(token);
 			record = { token, projectId: status.project_id, source: status.source, startTime: status.startTime, scopeKey: this.o.scopeKey, conversationId: this.o.conversationId };
 		} catch (err) {
-			console.log(`[agent] run ${token} started, but its status could not be read, so it is not recorded as this conversation's: ${messageOf(err)}`);
+			console.log(`[agent] run ${token} answered, but its status could not be read, so no new record of it is written: ${messageOf(err)}`);
 			return;
 		}
 		// step: the token's earlier record, from this turn or an earlier one, gives way to the new one

@@ -32,7 +32,8 @@
 // reads it under. The project id names the record AND the connection
 // (`sqlconn-<id>-<connection id>`, directPipe.ts), so a live control the
 // start attaches to was started with that connection, whoever started it
-// (R315). That control id is what
+// (R315). The run's reply names the connection its node resolved, and a run
+// on any other connection is not used. That control id is what
 // every tool call on the direct endpoint is made on (the slot `client.tool()`
 // sends its `address` in); it is remembered per endpoint key
 // along with the start procedure (revival) and a holder count, so the temp
@@ -44,7 +45,7 @@ import { PIPELINE_FORMAT_SCHEMA } from 'rocketride';
 import type { RocketRideClient } from 'rocketride';
 import type { SqlEndpoint } from './types';
 import type { SavedSqlConnection } from './savedConnections';
-import { getSavedConnection } from './savedConnections';
+import { getSavedConnection, noteDirectOpening } from './savedConnections';
 import { isOldProfileForm, withoutLogin } from './keyring';
 import { DIRECT_PROJECT_PREFIX, TOOLS_PROVIDER, TOOLS_SOURCE_ID, directAgentKey, directAppId, directNamespace, directNodeId, directProjectId } from './directPipe';
 import type { DirectPair } from './directPipe';
@@ -115,6 +116,21 @@ const startedAs = new Map<string, string>();
 function attachedToOtherSettings(started: Record<string, unknown>): boolean {
 	const ignored = Array.isArray(started.ignored) ? started.ignored : [];
 	return ignored.includes('pipeline');
+}
+
+/**
+ * The connection a `use()` reply says a node of the run resolved: its
+ * `credentials` maps each credentialed node id to that connection's id.
+ *
+ * @param started - The reply.
+ * @param nodeId - The node.
+ * @returns The connection id, or undefined when the reply names none for the node.
+ */
+function connectionOfNode(started: Record<string, unknown>, nodeId: string): string | undefined {
+	const bound = started.credentials;
+	if (!bound || typeof bound !== 'object') return undefined;
+	const id = (bound as Record<string, unknown>)[nodeId];
+	return typeof id === 'string' ? id : undefined;
 }
 
 /**
@@ -202,13 +218,16 @@ export function endpointForConnection(conn: SavedSqlConnection): SqlEndpoint {
  * project id that names its connection), and the address it answers on
  * becomes the endpoint's address. A control attached to that runs other
  * settings than the record's is stopped and started once more; attached to
- * such a control again, the start is refused.
+ * such a control again, the start is refused. A run whose reply does not
+ * say its database node logs in with the record's connection is not used:
+ * stopped when this call started it, left running when it was already live.
  *
  * @param client - The realm's client.
  * @param conn - The saved connection.
  * @returns The endpoint.
- * @throws When the record names no connection, or the temp pipeline cannot
- *         start with the record's own settings.
+ * @throws When the record names no connection, the temp pipeline cannot
+ *         start with the record's own settings, or its run would log in
+ *         with another connection.
  */
 export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlConnection): Promise<SqlEndpoint> {
 	if (conn.mode === 'pipeline') {
@@ -279,6 +298,10 @@ export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlCo
 		if (current && !(now?.mode === 'direct' && now.connectionId === pair.connectionId && now.provider === pair.provider)) {
 			throw new Error(`${record.name} was deleted or moved to another connection while it was starting, so it is not started with the previous one`);
 		}
+		// The record keeps the app this pair is opened for before anything is
+		// kept in its namespace, so a retirement under another app still
+		// forgets the pair here
+		noteDirectOpening(pair, appId);
 		await client.credentials.use(directAgentKey(pair, namespace), nodeId, record.connectionId);
 
 		// Step 5: the temp pipeline, its node config without any login field
@@ -328,6 +351,33 @@ export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlCo
 				}
 				throw new Error(`${record.name} is still running with its previous settings and could not be restarted with the new ones: close every query tab using it and open it again`);
 			}
+		}
+
+		// Step 7: the run logs in with the record's connection, as its reply
+		// says for the node, or it is not used. The choice above stores nothing
+		// when the connection is the person's default, so a default that moved
+		// (or the connection disabled or deleted) before the run read it binds
+		// another connection, and the statements would run on another host. A
+		// run this call started is stopped; one that was already live is left
+		// running for whoever holds it
+		const bound = connectionOfNode(started, nodeId);
+		if (bound !== record.connectionId) {
+			if (addresses.get(key) === started.token) {
+				addresses.delete(key);
+				startedAs.delete(key);
+			}
+			const unconfirmed = bound === undefined;
+			if (started.converged !== 'started') {
+				const what = unconfirmed ? 'did not say which connection it logs in with' : 'logs in with another connection than the one saved for it';
+				throw new Error(`${record.name} is already open in a run that ${what}, so that run was not used and was left running: close every query tab using it, then open the connection again`);
+			}
+			try {
+				await client.terminate(started.token);
+			} catch (err) {
+				console.log('[sql-ui] could not stop a temp pipeline started with another connection', key, err);
+			}
+			const what = unconfirmed ? 'did not say which connection it logs in with' : 'would log in with another connection than the one saved for it';
+			throw new Error(`The run started for ${record.name} ${what}, so it was stopped before anything ran: open the connection again`);
 		}
 
 		// The token slot carries the control id (C.22); the direct endpoint's

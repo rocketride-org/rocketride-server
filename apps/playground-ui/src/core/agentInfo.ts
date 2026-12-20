@@ -125,3 +125,27 @@ export async function loadAgent(client: RocketRideClient, address: string): Prom
 		parameters: (answer.parameters ?? []) as AgentParameter[],
 	};
 }
+
+// =============================================================================
+// FACTS
+// =============================================================================
+
+/**
+ * The developer line the header shows in Advanced: publisher, then the person's own sent run, or the
+ * publication's version (when the answer has one) and the rung and team it answered on.
+ * A sent run is on `me` with no version. A run on any other rung is a publication's, and its live
+ * control may answer with no version, so the rung is shown whenever the run is not a sent one.
+ *
+ * @param agent - The agent.
+ * @returns The line.
+ */
+export function factsLine(agent: Pick<AgentInfo, 'pipe' | 'listing' | 'rung' | 'version' | 'teamId'>): string {
+	const parts = [agent.listing.publisher ?? agent.pipe.split('.')[0]];
+	if (agent.rung === 'me' && agent.version === null) {
+		parts.push('your Play run');
+		return parts.join(' · ');
+	}
+	if (agent.version !== null) parts.push(`v${agent.version}`);
+	parts.push(agent.rung === 'team' && agent.teamId ? `team ${agent.teamId}` : agent.rung);
+	return parts.join(' · ');
+}

@@ -1731,9 +1731,9 @@ type RunStatus = typeof MINE_RUN;
 /**
  * rocketride_client over a scripted client and one conversation's ledger: `use` starts MINE, and
  * getTaskStatus reads `runs` (OTHER live by default). `script` adds or replaces client methods;
- * `records` are the conversation's records from earlier turns.
+ * `records` are the conversation's records from earlier turns; `answers` answer the cards in turn (then 'deny').
  */
-function ownRunFixture({ grants = [], script = {}, runs = new Map([[OTHER, OTHER_RUN]]), vfs = new MemoryWorkspace(CHAT_PIPE), records = [] }: { grants?: Grant[]; script?: Record<string, unknown>; runs?: Map<string, RunStatus>; vfs?: MemoryWorkspace; records?: RunRecord[] } = {}) {
+function ownRunFixture({ grants = [], script = {}, runs = new Map([[OTHER, OTHER_RUN]]), vfs = new MemoryWorkspace(CHAT_PIPE), records = [], answers = [] }: { grants?: Grant[]; script?: Record<string, unknown>; runs?: Map<string, RunStatus>; vfs?: MemoryWorkspace; records?: RunRecord[]; answers?: ChatAskAnswer[] } = {}) {
 	const { client, calls } = scriptedClient({
 		use: () => {
 			runs.set(MINE, MINE_RUN);
@@ -1743,7 +1743,7 @@ function ownRunFixture({ grants = [], script = {}, runs = new Map([[OTHER, OTHER
 		...script,
 	});
 	const ledger = new RunLedger(records, { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1' });
-	const asked = fakeAsk([]);
+	const asked = fakeAsk(answers);
 	const toolIn = (mode: ApprovalPrefs['mode']) => {
 		const approvals = new Approvals({ client: () => client, vfs, ask: asked.ask, settings: fakeSettings(mode, grants), signal: new AbortController().signal, runs: ledger });
 		return toolOf(new RocketRideClientToolkit(approvals.client, vfs, undefined, ledger), 'rocketride_client', approvals);
@@ -2055,10 +2055,10 @@ test("a submit that sent a pipeline, a workspace file or an app's pipe by refere
 	);
 });
 
-test('a restart in place keeps its token: the earlier record is refreshed, nothing is superseded or stopped, and the model gets no note', async () => {
+test("a restart in place keeps its token and answers as the server does (reused: true, converged 'none'; a submit with no reused flag): the earlier record is refreshed, nothing is superseded or stopped, and the model gets no note", async () => {
 	const runs = new Map<string, RunStatus>([[MINE, { ...MINE_RUN, startTime: 2002 }]]);
 	const records = [earlierRecord(MINE, MINE_RUN)];
-	const { calls, toolIn, ledger } = ownRunFixture({ runs, records, script: { use: { token: MINE, resolved: '@me', converged: 'started', reused: true } } });
+	const { calls, toolIn, ledger } = ownRunFixture({ runs, records, script: { use: { token: MINE, resolved: '@me', reused: true, converged: 'none' }, submit: { token: MINE, resolved: '@me', converged: 'none', answers: ['ok'] } } });
 	const text = await toolIn('auto').execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
 
 	assert.doesNotMatch(text, /earlier run/);
@@ -2073,6 +2073,86 @@ test('a restart in place keeps its token: the earlier record is refreshed, nothi
 		'the turn restarted it'
 	);
 	assert.ok(!calls.some(([method]) => method === 'terminate'), 'nothing was stopped');
+
+	// step: a submit that sent the file again restarts it the same way; its reply carries no reused flag
+	runs.set(MINE, { ...MINE_RUN, startTime: 3003 });
+	await toolIn('auto').execute({ method: 'submit', params: [{ filepath: 'pipelines/chat.pipe', data: 'hi' }] });
+	assert.deepEqual(
+		records.map((r) => [r.token, r.startTime]),
+		[[MINE, 3003]],
+		"the submit's restart refreshed the record too"
+	);
+});
+
+/** A workspace pipeline with an id and a source, so a run of it can land on a live run of the same pipe. */
+const P1_PIPE = { 'pipelines/chat.pipe': JSON.stringify({ schema: 2, project_id: 'p1', source: 'chat_1', components: [] }) };
+
+/** getTasks over a map of runs, as the server lists them: each with its token, name, source and pipeline. */
+const tasksOf = (live: Map<string, RunStatus>) => () => [...live].map(([token, run]) => ({ token, name: run.name, source: run.source, pipeline: { project_id: run.project_id } }));
+
+test("a use of a workspace file that lands on a live run the conversation didn't start asks to restart that run (a grant does not cover it) and Auto refuses; once the user approves, the run is the conversation's", async () => {
+	const USERS = controlId('05e70005');
+	const live = new Map<string, RunStatus>([[USERS, { project_id: 'p1', source: 'chat_1', startTime: 7, name: 'Support bot' }]]);
+	const { calls, asked, toolIn, ledger } = ownRunFixture({
+		grants: ['runRestarts', 'runStops'],
+		runs: live,
+		vfs: new MemoryWorkspace(P1_PIPE),
+		answers: ['deny', 'approve'],
+		script: {
+			// the server restarts the user's run in place with the pipeline sent: same token, reused, nothing started
+			use: () => {
+				live.set(USERS, { ...live.get(USERS)!, startTime: 8 });
+				return { token: USERS, resolved: '@me', reused: true, converged: 'none' };
+			},
+			getTasks: tasksOf(live),
+			terminate: (token: string) => live.delete(token),
+		},
+	});
+	const use = { method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] };
+	const reached = () => calls.filter(([method]) => method === 'use').length;
+
+	await assert.rejects(toolIn('ask').execute(use), { message: "The user declined: Restart the pipeline run Support bot (=control/05e70005…). Don't retry it; ask the user what they want instead." });
+	assert.deepEqual(
+		asked.cards.map(({ title, detail, alwaysLabel }) => ({ title, detail, alwaysLabel })),
+		[{ title: 'Restart the pipeline run Support bot (=control/05e70005…)', detail: 'It stops and starts again with the pipeline sent. This conversation did not start it.', alwaysLabel: undefined }],
+		'the card says the run is restarted with the pipeline, and offers no Always allow: the grant would not cover the next such run'
+	);
+	await assert.rejects(toolIn('auto').execute(use), /did not start the pipeline run Support bot .*whether to restart it/);
+	assert.equal(reached(), 0, 'nothing reached the run it did not start');
+	assert.equal(ledger.records.length, 0);
+
+	await toolIn('ask').execute(use);
+	assert.equal(reached(), 1, 'the approved use reached the client');
+	assert.deepEqual(
+		ledger.records.map((r) => [r.token, r.startTime]),
+		[[USERS, 8]],
+		'the run it put its pipeline on is recorded, as it is after the restart'
+	);
+
+	// step: from now on the run is judged as the conversation's own: Auto stops it after a fresh status read
+	await toolIn('auto').execute({ method: 'terminate', params: [USERS] });
+	assert.ok(!live.has(USERS), 'Auto stopped it');
+	assert.equal(asked.cards.length, 2, 'with no card');
+});
+
+test("a use with useExisting attaches to a live run the conversation didn't start as it runs: no card, and the run stays unrecorded; so does a reply that reuses a run no approval let the call reach", async () => {
+	const USERS = controlId('05e70006');
+	const live = new Map<string, RunStatus>([[USERS, { project_id: 'p1', source: 'chat_1', startTime: 7, name: 'Support bot' }]]);
+	const { calls, asked, toolIn, ledger } = ownRunFixture({
+		runs: live,
+		vfs: new MemoryWorkspace(P1_PIPE),
+		script: { use: { token: USERS, resolved: '@me', reused: true, converged: 'none', ignored: ['pipeline'] }, getTasks: tasksOf(live), terminate: undefined },
+	});
+	await toolIn('auto').execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe', useExisting: true }] });
+	assert.equal(asked.cards.length, 0, 'an attach as it runs puts nothing on the run');
+	assert.equal(calls.filter(([method]) => method === 'use').length, 1);
+
+	// step: a run the task list did not show when the call was rated (it came up meanwhile) is not adopted either
+	live.delete(USERS);
+	await toolIn('auto').execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+	assert.deepEqual(ledger.records, [], 'neither reply is recorded');
+	live.set(USERS, { project_id: 'p1', source: 'chat_1', startTime: 7, name: 'Support bot' });
+	await assert.rejects(toolIn('auto').execute({ method: 'terminate', params: [USERS] }), /did not start the pipeline run Support bot/);
 });
 
 test("an earlier turn's run of the same pipeline under another token is left as it is: a new control never stops it, and the model gets no note", async () => {
