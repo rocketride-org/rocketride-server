@@ -58,6 +58,7 @@
 
 import asyncio
 import json
+import sys
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Tuple
 
 from rocketlib import debug
@@ -131,17 +132,29 @@ if TYPE_CHECKING:
     from ..task_server import TaskServer
 
 
+#: The engine takes an integer from minus this number up to, not including, this number
+_ENGINE_INT_LIMIT = 2.0**63
+
+
 def _canonical_json(value: Any) -> Any:
-    """A pipeline dict with integer-valued floats as ints, for comparing a client's dict with the bundle's text.
+    """A pipeline dict with each whole number spelled one way: how a client's dict is compared, and how a version is stored.
 
     JavaScript has no integer type: a TypeScript client sends ``1.0`` as
     ``1``, while the bundle's ``.pipe`` text parses to the Python float
-    ``1.0``. Both describe one pipeline; the comparison must say so. The
-    caller compares the sorted JSON of the result, never Python equality:
-    ``True == 1`` there, and a boolean is not a number in the file.
+    ``1.0``. Both describe one pipeline; the comparison must say so, and the
+    version stored from either must be the same bytes. The caller compares
+    the sorted JSON of the result, never Python equality: ``True == 1``
+    there, and a boolean is not a number in the file.
+
+    A whole number is an int where the engine takes one and a float beyond
+    (JavaScript sends ``1e19`` as digits). Digits no float holds exactly are
+    left as sent, for the engine to refuse.
     """
-    if isinstance(value, float) and value.is_integer():
-        return int(value)
+    if type(value) is int or (isinstance(value, float) and value.is_integer()):
+        if -_ENGINE_INT_LIMIT <= value < _ENGINE_INT_LIMIT:
+            return int(value)
+        if abs(value) <= sys.float_info.max and float(value) == value:
+            return float(value)
     if isinstance(value, dict):
         return {key: _canonical_json(item) for key, item in value.items()}
     if isinstance(value, list):
@@ -826,6 +839,10 @@ class DeployCommands(_DeployBase):
                 _canonical_json(bundle.pipeline), sort_keys=True
             ):
                 raise ValueError("pipeline differs from the bundle's .pipe - deploy the bundle as it is on disk")
+        # One file is one version from Python and from JavaScript, which has
+        # no 1.0: both 1.0 and 1 are stored as 1, with one sha256. Versions
+        # already stored keep theirs
+        pipeline = _canonical_json(pipeline)
         # Shape first, then content: a missing/empty pipeline must report
         # itself, not a misleading "name is required".
         if not isinstance(pipeline, dict) or not pipeline:

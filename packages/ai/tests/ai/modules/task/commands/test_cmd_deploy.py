@@ -29,6 +29,8 @@ resolution, scheduler resyncs after every mutation, audit calls, and the
 preview evaluator.
 """
 
+import sys
+from decimal import Decimal
 from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -170,6 +172,12 @@ def account_stub(monkeypatch):
 PIPE = {'schema': 2, 'project_id': 'proj-1', 'name': 'P', 'components': []}
 # The same pipe with a store block: publishable, listed (plan 9, C.17b)
 LISTED = {**PIPE, 'store': {'tagline': 'Reads invoices', 'categories': ['finance'], 'readme': 'docs/README.md'}}
+
+
+def _javascript_number(raw):
+    """What a TypeScript client sends for a number with a fraction or an exponent (``JSON.parse``, ``JSON.stringify``)."""
+    number = float(raw)
+    return int(Decimal(repr(number))) if number.is_integer() and abs(number) < 1e21 else number
 
 
 def _bundle(pipeline, files=None):
@@ -428,6 +436,104 @@ class TestPublish:
         conn = _make_conn(_account_info())
         resp = await conn._deploy_add_pipe({}, {'pipeline': sent, 'data': buffer.getvalue()})
         assert resp['body']['artifact']['version'] == 3
+
+    @pytest.mark.parametrize(
+        ('digits', 'kept'),
+        [
+            # What the engine takes as an integer stays one
+            (2**63 - 1, 2**63 - 1),
+            (-(2**63), -(2**63)),
+            # Beyond, the float that holds exactly these digits
+            (2**63, 2.0**63),
+            (-(2**63) - 2048, -(2.0**63) - 2048),
+            (2**1023, 2.0**1023),
+            (int(sys.float_info.max), sys.float_info.max),
+            # No number changes its value: the engine refuses these, as before
+            (12345678901234567891, 12345678901234567891),
+            (-(2**63) - 1, -(2**63) - 1),
+            (2**1024, 2**1024),
+            (-(2**1024), -(2**1024)),
+        ],
+    )
+    def test_digits_are_the_integer_the_engine_takes_or_the_float_that_holds_them(self, digits, kept):
+        """Digits beyond the engine's integers become a float only when nothing is lost."""
+        result = cmd_mod._canonical_json([digits])[0]
+        assert (type(result), result) == (type(kept), kept)
+
+    @pytest.mark.asyncio
+    async def test_a_number_of_hundreds_of_digits_is_taken_from_the_web_editor(self, account_stub, monkeypatch):
+        """The zip holds the file's digits, the pipeline beside it JavaScript's 8.98846567431158e+307."""
+        import io
+        import zipfile
+
+        monkeypatch.setattr(cmd_mod, 'write_pipe_content', AsyncMock(return_value=[]))
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, 'w') as zf:
+            zf.writestr('proj-1.pipe', json.dumps({**PIPE, 'n': 2**1023}))
+        sent = {'pipeline': {**PIPE, 'n': 2.0**1023}, 'data': buffer.getvalue()}
+        await _make_conn(_account_info())._deploy_add_pipe({}, sent)
+        assert account_stub.deployments_publish.await_args.args[2]['n'] == 2.0**1023
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('block', [',"store":{}', ''])
+    @pytest.mark.parametrize(
+        ('written', 'stored'),
+        [
+            # A whole number is one value however it is spelled
+            ('1.0', '1'),
+            ('512', '512'),
+            ('1e2', '100'),
+            ('-0.0', '0'),
+            ('1e16', '10000000000000000'),
+            ('9223372036854774784.0', '9223372036854774784'),
+            ('-9223372036854775808.0', '-9223372036854775808'),
+            # Beyond -2^63 and 2^63 - 1 the engine takes no integer, so the number stays a float
+            ('9223372036854775808.0', '9.223372036854776e+18'),
+            ('-9223372036854777856.0', '-9.223372036854778e+18'),
+            ('1e19', '1e+19'),
+            ('[1e19, -1e20, 1.0]', '[1e+19, -1e+20, 1]'),
+            ('3.3333333333333333e20', '3.333333333333333e+20'),
+            # Nothing else changes
+            ('1.5', '1.5'),
+            ('1e300', '1e+300'),
+            ('"1.0"', '"1.0"'),
+            ('true', 'true'),
+            ('[1.0, {"a": 2.0}, true, null]', '[1, {"a": 2}, true, null]'),
+        ],
+    )
+    async def test_one_file_is_one_version_from_every_client(self, account_stub, monkeypatch, written, stored, block):
+        """Python sends 1.0 as a float, TypeScript as 1, an old client no pipeline beside the zip: one stored text."""
+        import io
+        import zipfile
+
+        from ai.modules.task.commands import cmd_deploy
+
+        monkeypatch.setattr(cmd_deploy, 'write_pipe_content', AsyncMock(return_value=[]))
+        text = f'{{"schema": 2, "project_id": "proj-1", "name": "P", "components": [], "n": {written}{block}}}'
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, 'w') as zf:
+            zf.writestr('proj-1.pipe', text)
+        python = json.loads(text)
+        # JavaScript writes a whole number below 1e21 as digits: the shortest that name it, then zeros
+        typescript = json.loads(text, parse_float=_javascript_number)
+        bundle = {'data': buffer.getvalue()}
+        doors = [bundle, {'pipeline': python, **bundle}, {'pipeline': python}]
+        # Where those digits name another integer than the file's, TypeScript is refused, as before: no whole
+        # number below 2^53 is such a case
+        if json.dumps(cmd_mod._canonical_json(typescript)) == json.dumps(cmd_mod._canonical_json(python)):
+            doors += [{'pipeline': typescript, **bundle}, {'pipeline': typescript}]
+        else:
+            assert abs(float(written)) > 2**53
+            with pytest.raises(ValueError, match="differs from the bundle's .pipe"):
+                await _make_conn(_account_info())._deploy_add_pipe({}, {'pipeline': typescript, **bundle})
+        for args in doors:
+            await _make_conn(_account_info())._deploy_add_pipe({}, args)
+        texts = {json.dumps(call.args[2]['n']) for call in account_stub.deployments_publish.await_args_list}
+        assert texts == {stored}
+        assert (
+            len({json.dumps(c.args[2], sort_keys=True) for c in account_stub.deployments_publish.await_args_list}) == 1
+        )
+        assert account_stub.deployments_publish.await_count == len(doors)
 
     @pytest.mark.asyncio
     async def test_publish_keeps_a_boolean_apart_from_a_number_in_the_comparison(self, account_stub):
