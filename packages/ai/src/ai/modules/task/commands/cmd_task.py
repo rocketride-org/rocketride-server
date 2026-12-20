@@ -366,10 +366,13 @@ class TaskCommands(DAPConn):
         try:
             control_id = self.get_token_slot(request)
 
-            # Check the caller's own grant before looking up the control so a
-            # reduced-permission key cannot probe control ids, then resolve
-            # the control and re-check it against the caller with task.control
-            self.verify_permission('task.control')
+            # Preflight endpoints-scoped keys before control lookup so a reduced
+            # endpoint key cannot probe control ids. Unscoped credentials rely on
+            # get_control -> _verify_control, which keeps an owner able to stop
+            # their own user-owned run even after switching to an org without
+            # task.control (control_by_id still hides unknown vs foreign ids).
+            if getattr(self._account_info, 'endpoints', None) is not None:
+                self.verify_permission('task.control')
             control = self.get_control(request, 'task.control')
 
             # Log the termination request
