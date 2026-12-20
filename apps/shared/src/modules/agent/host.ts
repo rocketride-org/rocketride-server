@@ -31,11 +31,11 @@
  * fake host built from the in-memory workspace.
  */
 
-import type { ComponentType } from 'react';
+import type { ComponentType, ReactNode } from 'react';
 import type { AgentWatchPlace, AppErrorRow, ConsoleRow, WatchStatus } from '../../tools/appdev/types';
 import type { IWorkspaceFileSystem } from '../vfs/vfsTypes';
 import { GRANTS, type Grant } from './grants';
-import type { ModelChoice } from './model';
+import type { ModelChoice, Provider } from './model';
 import type { AgentReport } from './turn';
 
 // =============================================================================
@@ -389,6 +389,26 @@ export interface AgentStartViewProps {
 	readonly draft?: { get(): string; set(text: string): void };
 	/** Sends the first message of this conversation; the thread then replaces the start screen. */
 	onSend(text: string): void;
+	/** The conversation's model, so the start screen can connect a provider and show the picker; unset in hosts that give none. */
+	readonly model?: AgentStartModel;
+	/** Says whether the start screen waits on the person (a prompt kept until a model is connected); the conversation then shows that it needs them. */
+	readonly onWaiting?: (waiting: boolean) => void;
+}
+
+/** The conversation's model, as its start screen connects and shows it. */
+export interface AgentStartModel {
+	/**
+	 * The model a turn would ask, by the turn's rule: among `reachable` (unset: `ready`), the
+	 * conversation's own model or the last pick first, else a ready provider's default. It can answer now
+	 * only when its provider is among `ready`. Undefined when none would be taken.
+	 */
+	pick(ready: readonly Provider[], reachable?: readonly Provider[]): ModelChoice | undefined;
+	/** Sets the conversation's model for its next turn; it is also the last pick, which a new conversation starts from. */
+	set(choice: ModelChoice): void;
+	/** The conversation's model picker, as the composer shows it. */
+	readonly picker: ReactNode;
+	/** Opens Settings at a section: an agent's Agent Connections page, or the Connections page. */
+	openSettings(section: string): void;
 }
 
 /** A host's start screen for an empty conversation (AgentHost.startScreen). */

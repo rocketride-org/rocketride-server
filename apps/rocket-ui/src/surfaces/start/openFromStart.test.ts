@@ -33,7 +33,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type React from 'react';
 import { Documents, type LayoutNode } from 'shell';
-import { afterTheClick, openFromStart, opensBehind, sendsOnEnter, showsTarget, wantsNewTab } from './BuilderStart';
+import { STARTERS, afterTheClick, isBareStarter, openFromStart, opensBehind, sendsOnEnter, showsTarget, wantsNewTab } from './BuilderStart';
 
 const START = 'tool:agent/s1';
 const APP = 'tool:apps/daybook';
@@ -253,4 +253,18 @@ test('a start tab split into two panes: a card click opens in the pane clicked, 
 		{ tabs: [WIZARD], shows: WIZARD, active: true },
 		{ tabs: [START], shows: START, active: false },
 	]);
+});
+
+test('each starting point fills the box with its own words and "that", and those words alone cannot be sent', () => {
+	assert.deepEqual(
+		STARTERS.map((s) => s.label),
+		['Build an app', 'Build a dashboard', 'Build a chatbot']
+	);
+	for (const s of STARTERS) {
+		assert.equal(s.fill, `${s.label} that `);
+		assert.equal(isBareStarter(s.fill), true);
+	}
+	assert.equal(isBareStarter('Build an app that'), true);
+	assert.equal(isBareStarter('Build an app that tracks invoices'), false);
+	assert.equal(isBareStarter('Build an app'), false, 'a sentence of its own is sent');
 });

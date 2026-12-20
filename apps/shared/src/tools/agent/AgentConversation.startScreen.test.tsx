@@ -24,6 +24,7 @@ import React, { useCallback, useState } from 'react';
 import { AgentSession } from '../../modules/agent/agent';
 import { getAgentSessionState, setAgentConnection } from '../../modules/agent/agentStatus';
 import { setAgentHost, type AgentHost, type AgentStartViewProps } from '../../modules/agent/host';
+import { holdAgentAnnouncer } from './LiveAgentMascot';
 
 const load = createRequire(__filename);
 
@@ -35,24 +36,31 @@ interface Row {
 	id: number;
 	text: string;
 	sender: 'user' | 'bot';
+	isError?: boolean;
 }
 
 /** Every message the stand-in chat was asked to send. */
 const sent: string[] = [];
 /** The props the stand-in ChatView last drew with. */
 let lastChat: { composerHidden?: boolean; messages: Row[] } | null = null;
+/** How many times the stand-in ChatView has drawn: the thread is drawn with it. */
+let chatDraws = 0;
 /** Starts or ends a turn on the mounted chat (a turn can run before its first row lands). */
 let setTyping: (typing: boolean) => void = () => undefined;
 /** Moves the mounted chat's turn phase (Stop makes it 'stopping'). */
 let setPhase: (phase: 'idle' | 'running' | 'stopping') => void = () => undefined;
 /** Hands text back to the box, as Stop and Edit do. */
 let setReturned: (returned: { id: number; text: string } | null) => void = () => undefined;
+/** Adds a row to the mounted chat, with the next id, as the shell's chat mints one (a failed turn adds an error row). */
+let addRow: (row: Omit<Row, 'id'>) => void = () => undefined;
 /** The mounted chat's shared draft. */
 let chatDraft: { get(): string; set(text: string): void } | null = null;
 
 const shellStub = load('shell') as Record<string, unknown>;
 shellStub.useWorkspace = () => ({ activeAppId: 'agent.startScreen.test' });
-shellStub.useShellConnection = () => ({ client: undefined, isConnected: true });
+/** Whether the stand-in shell says it is connected to the server. */
+let shellConnected = true;
+shellStub.useShellConnection = () => ({ client: undefined, isConnected: shellConnected });
 // step: the chat: rows in React state; a send adds the user's row at once, as the shell's chat does
 const useStubChatMessages = ({ initialMessages }: { initialMessages: Row[] }) => {
 	const [messages, setMessages] = useState<Row[]>(initialMessages ?? []);
@@ -67,6 +75,7 @@ const useStubChatMessages = ({ initialMessages }: { initialMessages: Row[] }) =>
 		return { get: () => text, set: (next: string) => void (text = next) };
 	});
 	chatDraft = draft;
+	addRow = (row) => setMessages((rows) => [...rows, { ...row, id: rows.reduce((max, r) => Math.max(max, r.id), 0) + 1 }]);
 	const sendMessage = useCallback(async (text: string) => {
 		sent.push(text);
 		setMessages((rows) => [...rows, { id: rows.length + 1, text, sender: 'user' }]);
@@ -77,6 +86,7 @@ shellStub.useChatMessages = useStubChatMessages;
 // step: the view: the empty slot while there are no rows, the rows after; and the composer's state
 shellStub.ChatView = (props: { messages: Row[]; emptySlot?: React.ReactNode; composerHidden?: boolean }) => {
 	lastChat = { composerHidden: props.composerHidden, messages: props.messages };
+	chatDraws++;
 	return (
 		<div data-chat="1">
 			{props.messages.length === 0
@@ -226,6 +236,17 @@ class FakeElement extends FakeNode {
 	focus(): void {
 		this.focused++;
 	}
+	/** A textarea's text, its cursor, and the events sent from it (a starting point fills the composer as typing would). */
+	value = '';
+	selection: [number, number] | null = null;
+	readonly events: string[] = [];
+	setSelectionRange(start: number, end: number): void {
+		this.selection = [start, end];
+	}
+	dispatchEvent(event: { type: string; bubbles?: boolean }): boolean {
+		this.events.push(`${event.type}${event.bubbles ? ':bubbles' : ''}`);
+		return true;
+	}
 	blur(): void {}
 }
 
@@ -265,7 +286,11 @@ interface Mounted {
 	composer: () => string | null;
 	composerFocus: () => number;
 	startBoxes: () => number;
+	/** Types into the box: the box stores the chat's draft, and its input event bubbles out of the chat to the conversation's root. */
+	type: (text: string) => Promise<void>;
 	act: (fn: () => void) => Promise<void>;
+	/** Draws the same conversation in a second tab; resolves to that tab's unmount. */
+	again: () => Promise<() => Promise<void>>;
 	unmount: () => Promise<void>;
 }
 
@@ -275,9 +300,10 @@ let dom: FakeDocument | null = null;
  * Mounts a fresh, empty conversation's tab under a host with the given start screen (or none).
  *
  * @param screen - The host's start screen, or undefined for a host without one.
+ * @param rows - The rows of a conversation saved before, which the tab then loads; none for a brand-new one.
  * @returns The mounted tab.
  */
-async function mount(screen: AgentHost['startScreen'] | undefined): Promise<Mounted> {
+async function mount(screen: AgentHost['startScreen'] | undefined, rows?: Row[]): Promise<Mounted> {
 	if (!dom) {
 		dom = new FakeDocument();
 		const globals = globalThis as unknown as Record<string, unknown>;
@@ -288,9 +314,10 @@ async function mount(screen: AgentHost['startScreen'] | undefined): Promise<Moun
 		globals.getComputedStyle = () => ({ transform: 'none' });
 		globals.IS_REACT_ACT_ENVIRONMENT = true;
 	}
-	// step: a store with no such file: the conversation loads as brand-new and empty
+	// step: a store with no such file, so the conversation loads as brand-new and empty; or one holding the saved rows
 	(globalThis as { __shellTestClient?: unknown }).__shellTestClient = {
 		fsReadString: async () => {
+			if (rows) return JSON.stringify({ version: 2, sessionId: 'saved', title: 'Saved', date: 1, contextRefs: [], messages: rows.map((r) => ({ ...r, timestamp: '09:00' })) });
 			throw new Error('File not found');
 		},
 		fsReadJson: async () => {
@@ -328,8 +355,26 @@ async function mount(screen: AgentHost['startScreen'] | undefined): Promise<Moun
 				.filter((e) => e.attributes.has('data-start-screen'))
 				.flatMap((e) => elementsUnder(e))
 				.filter((e) => e.tagName === 'TEXTAREA').length,
+		type: async (text) => {
+			const root = container.childNodes[0] as FakeElement & Record<string, unknown>;
+			const key = Object.keys(root).find((k) => k.startsWith('__reactProps$')) as string;
+			const box = Object.assign(dom!.createElement('textarea'), { value: text });
+			chatDraft?.set(text);
+			await React.act(async () => (root[key] as { onInput: (e: { target: unknown }) => void }).onInput({ target: box }));
+		},
 		act: async (fn) => {
 			await React.act(async () => fn());
+		},
+		again: async () => {
+			const other = dom!.body.appendChild(dom!.createElement('div')) as FakeElement;
+			const second = createRoot(other as unknown as HTMLElement);
+			await React.act(async () => {
+				second.render(<AgentConversationTool docKey={sessionId} />);
+			});
+			return async () => {
+				await React.act(async () => second.unmount());
+				other.parentNode?.removeChild(other);
+			};
 		},
 		unmount: async () => {
 			await React.act(async () => root.unmount());
@@ -445,4 +490,186 @@ test("text handed back to the box when a turn ends reads as 'listening', from th
 	await tab.unmount();
 	assert.equal(getAgentSessionState(tab.sessionId), 'ready', 'the closed tab leaves no session behind');
 	setAgentConnection(false);
+});
+
+test("a turn that ends on a Needs you card reports 'needs-you' until a reply answers it, not 'done'", async () => {
+	setAgentConnection(true);
+	const tab = await mount(undefined);
+	// step: an engine with one provider and a person with no connection to it, so the turn asks for one
+	const anthropic = { title: 'Anthropic', classType: ['llm'], lanes: { questions: ['answers'] }, credentials: { type: 'anthropic' }, properties: [{ name: 'model', path: 'model', type: 'string', default: 'claude', enum: { claude: { title: 'Claude' } } }] };
+	const client = (globalThis as { __shellTestClient?: Record<string, unknown> }).__shellTestClient ?? {};
+	(globalThis as { __shellTestClient?: unknown }).__shellTestClient = {
+		...client,
+		getServices: async () => ({ services: { 'rocketride.llm_anthropic': { ...anthropic, properties: undefined } } }),
+		getService: async () => anthropic,
+		credentials: { list: async () => [], context: async () => ({ homeTeam: null }), agents: async () => [] },
+	};
+	const session = AgentSession.loaded(tab.sessionId);
+	assert.ok(session);
+	const chatTurn = { history: [], signal: new AbortController().signal, takeQueued: () => [], ask: () => ({ answer: Promise.resolve('stopped' as const), approve: () => undefined }) };
+	await tab.act(() => setTyping(true));
+	await tab.act(async () => {
+		await session.execute('Build it.', undefined, chatTurn as never);
+	});
+	await tab.act(() => setTyping(false));
+	assert.equal(session.hasOpenRequest, true);
+	assert.equal(getAgentSessionState(tab.sessionId), 'needs-you', 'the mascot asks for the user while the card waits');
+	await tab.unmount();
+	setAgentConnection(false);
+});
+
+test('the start screen gets the conversation model: what a turn would ask among ready providers, and a way to set it', async () => {
+	const { screen } = startScreen(true);
+	const tab = await mount(screen);
+	const model = startProps?.model;
+	assert.ok(model, 'the start screen can connect a model');
+	const claude = { id: 'anthropic', title: 'Anthropic', credentialType: 'anthropic', models: { kind: 'listed' as const, offers: [{ model: 'claude', title: 'Claude' }], default: 'claude' } };
+	const typed = { id: 'openai_api', title: 'OpenAI-Compatible API', credentialType: 'openai_compatible', models: { kind: 'typed' as const } };
+	assert.deepEqual(model.pick([claude]), { provider: 'anthropic', model: 'claude' });
+	assert.equal(model.pick([]), undefined, 'nothing ready');
+	assert.equal(model.pick([typed]), undefined, 'a provider that needs a typed name is not ready until one is picked');
+	await tab.act(() => model.set({ provider: 'openai_api', model: 'llama' }));
+	assert.deepEqual(AgentSession.loaded(tab.sessionId)?.model, { provider: 'openai_api', model: 'llama' });
+	assert.deepEqual(startProps?.model?.pick([typed]), { provider: 'openai_api', model: 'llama' });
+	assert.ok(startProps?.model?.picker, 'the model picker, for the box');
+	await tab.unmount();
+});
+
+test("typing in the box reports 'listening' and never redraws the thread", async () => {
+	setAgentConnection(true);
+	const tab = await mount(undefined);
+	const draws = chatDraws;
+	await tab.type('B');
+	assert.equal(getAgentSessionState(tab.sessionId), 'listening');
+	await tab.type('Bu');
+	await tab.type('Bui');
+	assert.equal(getAgentSessionState(tab.sessionId), 'listening');
+	assert.equal(chatDraws, draws, 'a keystroke draws the status report, not the chat');
+	await tab.unmount();
+	setAgentConnection(false);
+});
+
+test("text the start screen puts in its box by code (a starting point, a kept prompt) reports 'listening'", async () => {
+	setAgentConnection(true);
+	const { screen } = startScreen(true);
+	const tab = await mount(screen);
+	assert.equal(getAgentSessionState(tab.sessionId), 'ready');
+	const draws = chatDraws;
+	await tab.act(() => startProps?.draft?.set('Build a habit tracker'));
+	assert.equal(getAgentSessionState(tab.sessionId), 'listening', 'no input event fired, the draft write is enough');
+	assert.equal(chatDraft?.get(), 'Build a habit tracker', "the text is the chat's draft");
+	assert.equal(chatDraws, draws, 'the thread is not drawn again');
+	await tab.unmount();
+	setAgentConnection(false);
+});
+
+test("a prompt the start screen keeps until a model is connected reports 'needs-you', not 'listening'", async () => {
+	setAgentConnection(true);
+	const { screen } = startScreen(true);
+	const tab = await mount(screen);
+	const onWaiting = (startProps as { onWaiting?: (waiting: boolean) => void } | null)?.onWaiting;
+	assert.equal(typeof onWaiting, 'function', 'the start screen can say it waits on the person');
+	await tab.act(() => startProps?.draft?.set('Build a habit tracker'));
+	await tab.act(() => onWaiting?.(true));
+	assert.equal(getAgentSessionState(tab.sessionId), 'needs-you');
+	await tab.act(() => onWaiting?.(false));
+	assert.equal(getAgentSessionState(tab.sessionId), 'listening', 'connected: the kept prompt is just text in the box again');
+	await tab.act(() => onWaiting?.(true));
+	await tab.act(() => setTyping(true));
+	await tab.act(() => setTyping(false));
+	assert.equal(getAgentSessionState(tab.sessionId), 'listening', 'a start screen that went away waits on nothing');
+	await tab.unmount();
+	setAgentConnection(false);
+});
+
+test("an error row the conversation was saved ending on is old news: not 'stuck', not said, in every tab of it; a failure since it opened is", async () => {
+	const saved: Row[] = [
+		{ id: 1, text: 'Build a habit tracker', sender: 'user' },
+		{ id: 2, text: 'Rate limit exceeded', sender: 'bot', isError: true },
+	];
+	// step: the rail's region is up first, offline, as at a page load
+	setAgentConnection(false);
+	const release = holdAgentAnnouncer(dom as unknown as Document);
+	const tab = await mount(undefined, saved);
+	// the stand-in chat is each tab's own: keep the first tab's, before a second tab takes the shared handle
+	const addToFirst = addRow;
+	const region = elementsUnder(dom!.body).find((e) => e.getAttribute('role') === 'status') as FakeElement;
+	await tab.act(() => setAgentConnection(true));
+	try {
+		assert.equal(getAgentSessionState(tab.sessionId), 'ready', 'the saved error does not make the agent stuck');
+		assert.equal(region.textContent, '', 'nor is it said at load');
+		const closeSecond = await tab.again();
+		assert.equal(getAgentSessionState(tab.sessionId), 'ready', 'a second tab of the conversation agrees');
+		await closeSecond();
+		assert.equal(getAgentSessionState(tab.sessionId), 'ready');
+		// step: a turn sent since the load fails: that is news
+		await tab.act(() => addToFirst({ text: 'Network error', sender: 'bot', isError: true }));
+		assert.equal(getAgentSessionState(tab.sessionId), 'stuck');
+		assert.equal(region.textContent, 'The agent is stuck.');
+	} finally {
+		release();
+		await tab.unmount();
+		setAgentConnection(false);
+	}
+});
+
+// =============================================================================
+// THE WELCOME'S STARTING POINTS
+// =============================================================================
+
+/** The welcome's buttons and the composer's box, in a mounted tab. */
+function welcomeOf(): { text: string; buttons: FakeElement[]; box: FakeElement } {
+	const all = elementsUnder(dom as FakeDocument);
+	const boxes = all.filter((e) => e.tagName === 'TEXTAREA');
+	return { text: (dom as FakeDocument).body.textContent, buttons: all.filter((e) => e.tagName === 'BUTTON'), box: boxes[boxes.length - 1] };
+}
+
+/** Presses a stand-in button through the props React holds for it. */
+function press(el: FakeElement): void {
+	const key = Object.keys(el).find((k) => k.startsWith('__reactProps$')) as string;
+	(el as unknown as Record<string, { onClick: () => void }>)[key].onClick();
+}
+
+test('the welcome is a short title and four starting points, with none of the old long prompts', async () => {
+	const tab = await mount(undefined);
+	const { text, buttons } = welcomeOf();
+	assert.ok(text.includes('What do you want to work on?'));
+	assert.deepEqual(
+		buttons.map((b) => b.textContent),
+		['Build a pipeline', 'Build an app', 'Create a node', 'Fix a failure']
+	);
+	for (const old of ['What do you want me to build for you today?', 'I work across', 'Try one of these', 'OCRs every PDF', 'retry lane']) assert.ok(!text.includes(old), old);
+	await tab.unmount();
+});
+
+test('a starting point fills the composer as typing would, puts the cursor at the end and sends nothing; another replaces it', async () => {
+	const tab = await mount(undefined);
+	const { buttons, box } = welcomeOf();
+	await tab.act(() => press(buttons[0]));
+	assert.equal(box.value, 'Build a pipeline that ');
+	assert.deepEqual(box.selection, [22, 22]);
+	assert.deepEqual(box.events, ['input:bubbles']);
+	assert.equal(box.focused, 1);
+	assert.deepEqual(sent, [], 'nothing is sent');
+	await tab.act(() => press(buttons[3]));
+	assert.equal(box.value, 'Fix a failure in ');
+	await tab.unmount();
+});
+
+test('while disconnected every starting point is off, and a disabled box is never filled', async () => {
+	shellConnected = false;
+	try {
+		const tab = await mount(undefined);
+		const { buttons, box } = welcomeOf();
+		assert.equal(buttons.length, 4);
+		assert.ok(buttons.every((b) => b.getAttribute('disabled') !== null));
+		const { fillPromptBox } = load('./AgentConversation') as typeof import('./AgentConversation');
+		box.setAttribute('disabled', '');
+		fillPromptBox(box as unknown as HTMLTextAreaElement, 'Build an app that ');
+		assert.equal(box.value, '');
+		assert.deepEqual(box.events, []);
+		await tab.unmount();
+	} finally {
+		shellConnected = true;
+	}
 });
