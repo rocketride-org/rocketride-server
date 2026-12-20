@@ -657,3 +657,93 @@ def test_seed_lock_bounds_long_node_id_and_releases_on_cancel(env, monkeypatch):
         ]
 
     asyncio.run(run())
+
+
+def test_seed_lock_renews_while_held_and_fences_lost_lease(env, monkeypatch):
+    """A held seed lease renews past its TTL; a reclaimed lease blocks both mint completion and @public binding."""
+    store_dir, _seed = env
+    Store.reset()
+    monkeypatch.setattr(seed_nodes, '_SEED_LOCK_TTL', 0.15)
+    monkeypatch.setattr(seed_nodes, '_SEED_LOCK_POLL', 0.02)
+
+    async def run():
+        raw = Store.instance().raw_store()
+        lock_path = 'orgs/local/files/.deployments/.seed-node-rocketride.renew.lock'
+
+        async with seed_nodes.seed_lock('local', 'node', 'rocketride.renew') as lease:
+            first_raw = await raw.read_file(lock_path)
+            first_exp = json.loads(first_raw)['expiresAt']
+            # Sleep longer than the initial 0.15s TTL; background heartbeat keeps renewing it.
+            await asyncio.sleep(0.22)
+            second_raw = await raw.read_file(lock_path)
+            second_exp = json.loads(second_raw)['expiresAt']
+            assert second_exp > first_exp
+            await lease.ensure_held()
+
+        # Simulate Seeder A losing its lease to Seeder B mid-write.
+        set_builds: list = []
+        publish_sets: list = []
+
+        class _FakeAccount:
+            def __init__(self):
+                self.public_version = None
+
+            async def deployments_publish(self, org_id, name, artifact, actor, comment='', metadata=None, state=None):
+                return {'version': 1, 'metadata': dict(metadata or {})}
+
+            async def deployments_set_build(self, org_id, name, version, build):
+                set_builds.append((version, build['status']))
+
+            async def publish_get(self, org_id, kind, name, audience):
+                if self.public_version is None:
+                    return None
+                return {'version': self.public_version, 'state': 'enabled'}
+
+            async def publish_set(self, org_id, kind, name, audience, version, snapshot, actor, state='enabled'):
+                self.public_version = version
+                publish_sets.append(version)
+
+        acct = _FakeAccount()
+
+        async with seed_nodes.seed_lock('local', 'node', 'rocketride.fenced') as lease_a:
+
+            async def _stalled_write_files(_registered):
+                # Seeder B takes over the lock file while Seeder A is writing.
+                await raw.write_file(
+                    'orgs/local/files/.deployments/.seed-node-rocketride.fenced.lock',
+                    json.dumps({'token': 'peer-b-token', 'expiresAt': time.time() + 60.0}),
+                )
+                acct.public_version = 2
+
+            with pytest.raises(seed_nodes.SeedLeaseLostError):
+                await seed_nodes.mint_seed_version(
+                    acct,
+                    'local',
+                    'rocketride.fenced',
+                    {'kind': 'node'},
+                    {},
+                    {'userId': 'system'},
+                    'digest-1',
+                    _stalled_write_files,
+                    'node',
+                    lease=lease_a,
+                )
+            assert set_builds == []
+
+            with pytest.raises(seed_nodes.SeedLeaseLostError):
+                await seed_nodes.bind_seed_public(
+                    acct, 'local', 'node', 'rocketride.fenced', [], 1, {}, {'userId': 'system'}, lease=lease_a
+                )
+            assert publish_sets == []
+            assert acct.public_version == 2
+
+        # Monotonic guard: even without a lease argument, an older seed v1 never downgrades @public from v2.
+        assert (
+            await seed_nodes.bind_seed_public(
+                acct, 'local', 'node', 'rocketride.fenced', [], 1, {}, {'userId': 'system'}
+            )
+            is False
+        )
+        assert acct.public_version == 2
+
+    asyncio.run(run())

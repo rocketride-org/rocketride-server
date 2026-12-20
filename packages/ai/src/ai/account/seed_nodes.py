@@ -62,6 +62,7 @@ import sys
 import time
 import uuid
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional
 
 from rocketlib import debug, warning
@@ -314,6 +315,8 @@ async def mint_seed_version(
     digest: str,
     write_files: Callable[[Dict[str, Any]], Awaitable[Any]],
     what: str,
+    *,
+    lease: Optional['SeedLease'] = None,
 ) -> Dict[str, Any]:
     """
     Mint one seed entry as a fresh, pre-approved rail version, its files stored beside it.
@@ -336,10 +339,14 @@ async def mint_seed_version(
         digest: The digest of the files the version is seeded from.
         write_files: Stores the version's files, given its registry entry.
         what: The kind of seed, for the failure stamp (``node``, ``pipe``).
+        lease: Optional active ``SeedLease`` fenced before registry mutations.
 
     Returns:
         The new registry entry.
     """
+    active_lease = lease or _active_lease_for(org_id, name)
+    if active_lease is not None:
+        await active_lease.ensure_held()
     registered = await account.deployments_publish(
         org_id,
         name,
@@ -366,7 +373,9 @@ async def mint_seed_version(
             debug(f'[seed] {name}: failed-build stamp failed: {stamp_exc}')
         registered.setdefault('metadata', {})['build'] = broken
         raise
-    # The files are stored: the version is complete
+    # Fence before committing 'ok': an expired lease holder must never mark a stale mint complete.
+    if active_lease is not None:
+        await active_lease.ensure_held()
     build: Dict[str, Any] = {'status': 'ok', 'seeded': True, 'endedAt': time.time(), 'bundleSha256': digest}
     await account.deployments_set_build(org_id, name, int(registered.get('version', 0)), build)
     registered.setdefault('metadata', {})['build'] = build
@@ -477,14 +486,82 @@ def _seed_is_current(row: Dict[str, Any], entry: Dict[str, Any], digest: str) ->
     return seed_build_current(row, digest)
 
 
+class SeedLeaseLostError(RuntimeError):
+    """Raised when a seeder's lease expired or was reclaimed before a registry or binding write."""
+
+
+class SeedLease:
+    """Renewable, CAS-fenced handle for an active ``seed_lock`` lease."""
+
+    def __init__(self, store: Any, path: str, org_id: str, name: str, token: str, ttl: float) -> None:
+        self._store = store
+        self._path = path
+        self.org_id = org_id
+        self._name = name
+        self.token = token
+        self._ttl = ttl
+        self._lost = False
+
+    def _payload(self) -> bytes:
+        return json.dumps({'token': self.token, 'expiresAt': time.time() + self._ttl}).encode('utf-8')
+
+    async def renew(self) -> bool:
+        """Atomically extend this lease if it is still held and unexpired; return False once lost."""
+        from ai.account.store import StorageNotFoundError, VersionMismatchError
+
+        if self._lost:
+            return False
+        try:
+            raw, cas_version = await self._store.read_file_with_metadata(self._path)
+            parsed = json.loads(raw)
+        except (StorageNotFoundError, ValueError, TypeError):
+            self._lost = True
+            return False
+        if not isinstance(parsed, dict) or parsed.get('token') != self.token:
+            self._lost = True
+            return False
+        try:
+            expires_at = float(parsed.get('expiresAt', 0))
+        except (ValueError, TypeError):
+            self._lost = True
+            return False
+        if time.time() >= expires_at:
+            self._lost = True
+            return False
+        try:
+            await self._store.write_object_if_version(self._path, self._payload(), cas_version)
+            return True
+        except (VersionMismatchError, StorageNotFoundError):
+            self._lost = True
+            return False
+
+    async def ensure_held(self) -> None:
+        """Verify ownership via CAS renewal right before committing; raise ``SeedLeaseLostError`` if lost."""
+        if not await self.renew():
+            raise SeedLeaseLostError(f'{self._name}: seed lease lost before commit')
+
+
+_ACTIVE_SEED_LEASE: ContextVar[Optional[SeedLease]] = ContextVar('_ACTIVE_SEED_LEASE', default=None)
+
+
+def _active_lease_for(org_id: str, name: str) -> Optional[SeedLease]:
+    """Return the current task's active ``SeedLease`` when it covers ``(org_id, name)``."""
+    lease = _ACTIVE_SEED_LEASE.get()
+    if lease is not None and lease.org_id == org_id and lease._name == name:
+        return lease
+    return None
+
+
 @asynccontextmanager
-async def seed_lock(org_id: str, kind: str, name: str) -> AsyncIterator[None]:
+async def seed_lock(org_id: str, kind: str, name: str) -> AsyncIterator[SeedLease]:
     """
     Serialize seeding of one ``(org_id, kind, name)`` entry across processes sharing the store.
 
-    Claims a short-lived lease file via ``write_bytes_if_absent`` under the org's ``.deployments``
+    Claims a renewable lease file via ``write_bytes_if_absent`` under the org's ``.deployments``
     system tree (a flat file, so ``_project_ids`` directory listings and per-project directories for
-    unoffered nodes are untouched). Expired leases are reclaimed atomically via ``write_object_if_version``.
+    unoffered nodes are untouched). Expired leases are reclaimed atomically via ``write_object_if_version``,
+    and a background heartbeat renews the lease while active. Callers fence critical mutations with
+    ``await lease.ensure_held()``.
     """
     from ai.account.store import StorageNotFoundError, Store, VersionMismatchError
 
@@ -494,10 +571,9 @@ async def seed_lock(org_id: str, kind: str, name: str) -> AsyncIterator[None]:
         filename = f'.seed-{kind}-{hashlib.sha256(name.encode("utf-8")).hexdigest()[:32]}.lock'
     path = f'orgs/{org_id}/files/.deployments/{filename}'
     token = uuid.uuid4().hex
+    ttl = _SEED_LOCK_TTL
     deadline = time.monotonic() + _SEED_LOCK_WAIT
-
-    def _payload() -> bytes:
-        return json.dumps({'token': token, 'expiresAt': time.time() + _SEED_LOCK_TTL}).encode('utf-8')
+    lease = SeedLease(store, path, org_id, name, token, ttl)
 
     async def _release() -> None:
         try:
@@ -520,7 +596,7 @@ async def seed_lock(org_id: str, kind: str, name: str) -> AsyncIterator[None]:
             raise
 
     while True:
-        if await _acquire(store.write_bytes_if_absent(path, _payload())):
+        if await _acquire(store.write_bytes_if_absent(path, lease._payload())):
             break
         try:
             raw, cas_version = await store.read_file_with_metadata(path)
@@ -532,7 +608,7 @@ async def seed_lock(org_id: str, kind: str, name: str) -> AsyncIterator[None]:
             expires_at = 0.0
         if time.time() >= expires_at:
             try:
-                await _acquire(store.write_object_if_version(path, _payload(), cas_version))
+                await _acquire(store.write_object_if_version(path, lease._payload(), cas_version))
                 break
             except (VersionMismatchError, StorageNotFoundError):
                 continue
@@ -540,9 +616,28 @@ async def seed_lock(org_id: str, kind: str, name: str) -> AsyncIterator[None]:
             raise TimeoutError(f'{name}: timed out waiting for seed lock')
         await asyncio.sleep(_SEED_LOCK_POLL)
 
+    renew_interval = max(ttl / 3.0, 0.02)
+
+    async def _renew_loop() -> None:
+        while True:
+            await asyncio.sleep(renew_interval)
+            try:
+                if not await lease.renew():
+                    return
+            except Exception as exc:
+                debug(f'[seed] {name}: seed lease renewal error: {exc}')
+
+    renew_task = asyncio.create_task(_renew_loop())
+    ctx_token = _ACTIVE_SEED_LEASE.set(lease)
     try:
-        yield
+        yield lease
     finally:
+        _ACTIVE_SEED_LEASE.reset(ctx_token)
+        renew_task.cancel()
+        try:
+            await renew_task
+        except asyncio.CancelledError:
+            pass
         await _release()
 
 
@@ -565,13 +660,15 @@ async def bind_seed_public(
     version: int,
     snapshot: Dict[str, Any],
     actor: Dict[str, Any],
+    *,
+    lease: Optional[SeedLease] = None,
 ) -> bool:
     """
-    Point the public audience of a seeded name at ``version``, unless it already serves it or a user's deploy.
+    Point the public audience of a seeded name at ``version``, unless it already serves ``>= version`` or a user's deploy.
 
     The binding is read here, at the write: one an admin disabled meanwhile stays disabled. The public
-    binding is left alone while it serves a version someone deployed on purpose (``public_serves_user_deploy``):
-    a build never repoints that.
+    binding is left alone while it serves a version someone deployed on purpose (``public_serves_user_deploy``)
+    or a newer seed version already bound by another seeder.
 
     Args:
         account: The active Account (either edition).
@@ -582,13 +679,17 @@ async def bind_seed_public(
         version: The seed version to serve.
         snapshot: The binding's snapshot.
         actor: Audit actor for the binding row.
+        lease: Optional active ``SeedLease`` fenced before writing the binding.
 
     Returns:
         True when the binding was written, False when it was left as it is.
     """
+    active_lease = lease or _active_lease_for(org_id, name)
+    if active_lease is not None:
+        await active_lease.ensure_held()
     public = await account.publish_get(org_id, kind, name, PUBLIC_AUDIENCE)
     if public is not None and (
-        int(public.get('version') or 0) == version or public_serves_user_deploy(rows or [], public)
+        int(public.get('version') or 0) >= version or public_serves_user_deploy(rows or [], public)
     ):
         return False
     state = 'disabled' if public is not None and public.get('state') == 'disabled' else 'enabled'
@@ -649,7 +750,7 @@ async def seed_manifest_node(account: Any, org_id: str, entry: Dict[str, Any], a
             return False
 
     artifact = seed_artifact_of(entry, digest)
-    async with seed_lock(org_id, KIND, node_id):
+    async with seed_lock(org_id, KIND, node_id) as lease:
         # Step 2: re-read under the lock so a concurrent seeder's version or binding is observed
         rows = await _load_rows()
         seed = newest_seed(rows)
@@ -658,7 +759,7 @@ async def seed_manifest_node(account: Any, org_id: str, entry: Dict[str, Any], a
             # older seed version when its move failed) is bound to it, a disabled binding staying disabled
             version = int(seed.get('version', 1))
             snapshot = manifest_snapshot(seed, artifact)
-            if not await bind_seed_public(account, org_id, KIND, node_id, rows, version, snapshot, actor):
+            if not await bind_seed_public(account, org_id, KIND, node_id, rows, version, snapshot, actor, lease=lease):
                 return False
             debug(f'[seed_nodes] restored the public binding of {node_id} v{version}')
             return True
@@ -670,7 +771,7 @@ async def seed_manifest_node(account: Any, org_id: str, entry: Dict[str, Any], a
         # Step 4: bind the public audience, unless it serves a deliberate deploy. The binding is read at the
         # write: the mint expanded the definition and stored the files, and a binding disabled meanwhile stays so
         snapshot = manifest_snapshot(registered, artifact)
-        if not await bind_seed_public(account, org_id, KIND, node_id, rows, version, snapshot, actor):
+        if not await bind_seed_public(account, org_id, KIND, node_id, rows, version, snapshot, actor, lease=lease):
             debug(f'[seed_nodes] {node_id}: the public binding serves a direct deploy and is left alone')
         return True
 

@@ -304,7 +304,7 @@ async def seed_manifest_pipe(account: Any, org_id: str, entry: Dict[str, Any], a
         if await seed_public_current(account, org_id, KIND, pipe_name, rows, int(seed.get('version', 1))):
             return False
 
-    async with seed_lock(org_id, KIND, pipe_name):
+    async with seed_lock(org_id, KIND, pipe_name) as lease:
         # Step 2: re-read under the lock so a concurrent seeder's version or binding is observed
         rows = await _load_rows()
         seed = newest_seed(rows)
@@ -312,7 +312,9 @@ async def seed_manifest_pipe(account: Any, org_id: str, entry: Dict[str, Any], a
         if seed is not None and seed_build_current(seed, digest):
             # The version is there: a pointer that is not on it is bound to it
             version = int(seed.get('version', 1))
-            if not await bind_seed_public(account, org_id, KIND, pipe_name, rows, version, _snapshot_of(seed), actor):
+            if not await bind_seed_public(
+                account, org_id, KIND, pipe_name, rows, version, _snapshot_of(seed), actor, lease=lease
+            ):
                 return False
             debug(f'[seed_pipes] restored the public binding of {pipe_name} v{version}')
             return True
@@ -322,7 +324,9 @@ async def seed_manifest_pipe(account: Any, org_id: str, entry: Dict[str, Any], a
         version = int(registered.get('version', 1))
 
         # Step 4: bind the public audience, unless it serves a deliberate deploy
-        if not await bind_seed_public(account, org_id, KIND, pipe_name, rows, version, _snapshot_of(registered), actor):
+        if not await bind_seed_public(
+            account, org_id, KIND, pipe_name, rows, version, _snapshot_of(registered), actor, lease=lease
+        ):
             debug(f'[seed_pipes] {pipe_name}: the public binding serves a direct deploy and is left alone')
         return True
 
