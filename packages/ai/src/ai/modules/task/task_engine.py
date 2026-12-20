@@ -5088,6 +5088,10 @@ class TaskEngine(DAPBase):
         # it below, but the engine's own (its status, its lifecycle, its
         # output) describe an engine that is no longer the control's
         holders = [(key, None, False) for key in self._holds if self._runs_here(key)]
+        # Status notes are platform-only on a shared engine even when stamped
+        # with a request traceId (TaskControl.project_status scrubs notes to []).
+        if self.shared and event_name == 'apaevt_status_user':
+            return []
         trace_id = body.get('traceId')
         if isinstance(trace_id, str) and trace_id:
             # Step 1: a pipe-tagged event goes to the tree's owner, the opener first

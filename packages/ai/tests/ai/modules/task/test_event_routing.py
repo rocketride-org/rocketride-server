@@ -213,6 +213,63 @@ async def test_engine_level_output_of_a_shared_engine_is_ops_only(catalog, engin
 
 
 @pytest.mark.asyncio
+async def test_stamped_status_user_on_a_shared_engine_is_ops_only(catalog, engines):
+    """Stamped apaevt_status_user notes on a shared engine go only to ops, never to the holder or its run log."""
+    ts = _server()
+    a, _b = await _two_holders(ts, shared=True)
+    task_events, ops = _capture(ts)
+
+    appended = []
+
+    class CaptureWriter:
+        last_offered_seq = 0
+        is_live = True
+        seal_scope = ('', '')
+
+        def append(self, event):
+            appended.append(event)
+
+    async def run_log_for(_key):
+        return CaptureWriter()
+
+    a.task._run_log_for = run_log_for
+    wire_trace = a.task.trace_ref(10)
+    ts.trace_owners.claim(wire_trace, a.key, conn_id=42)
+
+    await a.task._forward_task_event(
+        EVENT_TYPE.DETAIL,
+        {'event': 'apaevt_status_user', 'body': {'traceId': 10, 'notes': [{'nodeId': 'probe_1', 'note': 'internal'}]}},
+    )
+
+    task_events.assert_not_awaited()
+    assert appended == []
+    assert [c.args[1]['body']['kind'] for c in ops.await_args_list] == ['apaevt_status_user']
+
+
+@pytest.mark.asyncio
+async def test_stamped_status_user_on_a_private_engine_routes_to_trace_owner_only(catalog, engines):
+    """Stamped apaevt_status_user notes on a private engine still route only to the owning control."""
+    ts = _server()
+    a, _b = await _two_holders(ts, shared=False)
+    task_events, ops = _capture(ts)
+    _unlogged(a.task)
+
+    wire_trace = a.task.trace_ref(10)
+    ts.trace_owners.claim(wire_trace, a.key, conn_id=42)
+
+    await a.task._forward_task_event(
+        EVENT_TYPE.DETAIL,
+        {
+            'event': 'apaevt_status_user',
+            'body': {'traceId': 10, 'notes': [{'nodeId': 'probe_1', 'note': 'owner-only'}]},
+        },
+    )
+
+    assert [c.kwargs['key'] for c in task_events.await_args_list] == [a.key]
+    ops.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_engine_level_output_of_a_private_engine_reaches_its_owners_controls(catalog, engines):
     ts = _server()
     control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
