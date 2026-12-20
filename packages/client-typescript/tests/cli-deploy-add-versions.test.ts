@@ -93,6 +93,12 @@ describe('rocketride deploy add', () => {
 		expect(out).not.toMatch(/live|activates nothing/);
 	});
 
+	it('claims nothing about a publication with no state', async () => {
+		const out = await run(adds({ artifact: ARTIFACT, deployment: { ...row(), state: undefined } }), 'add', file, '--deploy-to', '@QA');
+		expect(out.split('\n')).toContain('@QA now points to v3.');
+		expect(out).not.toMatch(/live|activates nothing/);
+	});
+
 	it('returns the deployment in --json', async () => {
 		const out = await run(adds({ artifact: ARTIFACT, deployment: row() }), 'add', file, '--deploy-to', '@QA', '--json');
 		expect(JSON.parse(out)).toEqual({ projectId: 'acme.docBrain', version: 3, deployment: { ...row(), teamName: '@QA' } });

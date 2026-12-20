@@ -330,7 +330,7 @@ rocketride deploy add pipelines/ingest/ingest.pipe --comment "v2 parse" [--deplo
 rocketride deploy publish <projectId> 3 --team <team>             # point the team at version 3
 rocketride deploy list                                              # deployments overview
 rocketride deploy get <projectId> --team <team>                   # one deployment's state + schedules
-rocketride deploy versions <projectId>                              # registry versions, each with its state (private, submit, ready, rejected, failed)
+rocketride deploy versions <projectId>                              # registry versions, each with its state (private, submit, ready, rejected, failed; none on a version stored before versions had one)
 rocketride deploy artifact <projectId> <version>                    # fetch one registry version's artifact JSON
 rocketride deploy interfaces <address>                              # the callable nodes of the publication that answers the address (a rooted one, @<team>/..., reads one rung), by classType (no engine started)
 rocketride deploy history <projectId>                               # deploy/publish audit trail, every row (list, versions, history and failures read the server's pages in turn)

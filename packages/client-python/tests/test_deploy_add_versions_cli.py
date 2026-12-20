@@ -111,6 +111,13 @@ async def test_add_to_a_publication_switched_off_does_not_say_live(run, state):
     assert 'live' not in out and NOTHING not in out
 
 
+async def test_add_claims_nothing_about_a_publication_with_no_state(run):
+    """A reply that does not say whether the publication is on."""
+    _, out = await run(_Client({'artifact': ARTIFACT, 'deployment': _row(None)}), 'add', 'FILE', '--deploy-to', '@QA')
+    assert '@QA now points to v3.' in out.splitlines()
+    assert 'live' not in out and NOTHING not in out
+
+
 async def test_add_json_carries_the_deployment(run):
     """A script reads the audience to pass back, as from the SDKs and MCP."""
     _, out = await run(

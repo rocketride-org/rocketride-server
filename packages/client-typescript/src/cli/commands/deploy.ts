@@ -103,7 +103,7 @@ function printDeployment(out: Output, deployment: Deployment): void {
 /**
  * Say what one-step `deploy add --deploy-to` left the target serving, as the
  * server answered. A publication switched off earlier stays off when it is
- * pointed at a new version.
+ * pointed at a new version; a reply with no state says neither.
  *
  * @param deployment - The row the reply carries.
  * @returns One line.
@@ -111,8 +111,9 @@ function printDeployment(out: Output, deployment: Deployment): void {
 function whereItServes(deployment: Deployment): string {
 	const where = deployment.handle || deployment.teamId || '?';
 	const version = `v${deployment.version ?? '?'}`;
-	const state = deployment.state || '?';
+	const { state } = deployment;
 	if (state === 'enabled') return `Published to ${where}: ${version} is live there.`;
+	if (!state) return `${where} now points to ${version}.`;
 	return `${where} now points to ${version}, but it is ${state}, so nothing serves it.`;
 }
 
@@ -483,7 +484,7 @@ Examples:
 					for (const row of rows) {
 						const publishedBy = row.publishedBy as { name?: string; email?: string } | undefined;
 						const who = publishedBy?.name || publishedBy?.email || '';
-						// The server sends it on every version; the SDK's type does not name it
+						// The SDK's type does not name it; a version stored before versions had a state has none
 						const { state } = row as { state?: string };
 						out.line(`v${row.version ?? '?'}  ${formatWhen(row.publishedAt)}${state ? `  ${state}` : ''}${who ? `  by ${who}` : ''}${row.comment ? `  ${row.comment}` : ''}`);
 					}

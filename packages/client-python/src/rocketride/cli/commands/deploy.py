@@ -104,13 +104,15 @@ def _where_it_serves(deployment: Dict[str, Any]) -> str:
 
     Returns:
         One line. A publication switched off earlier stays off when it is
-        pointed at a new version.
+        pointed at a new version; a reply with no state says neither.
     """
     where = deployment.get('handle') or deployment.get('teamId') or '?'
     version = f'v{deployment.get("version", "?")}'
-    state = deployment.get('state') or '?'
+    state = deployment.get('state')
     if state == 'enabled':
         return f'Published to {where}: {version} is live there.'
+    if not state:
+        return f'{where} now points to {version}.'
     return f'{where} now points to {version}, but it is {state}, so nothing serves it.'
 
 
