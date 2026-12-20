@@ -4645,6 +4645,7 @@ class TaskServer(DAPBase):
         rollbacks = list(engine._wake_rollbacks.items())
         engine._wake_rollbacks.clear()
         rolled_back: List[str] = []
+        rolled_back_released: List[str] = []
         listener_engines: List[TaskEngine] = []
         for key, (previous, moved, spec) in rollbacks:
             control = self._task_control.get(key)
@@ -4654,6 +4655,7 @@ class TaskServer(DAPBase):
                 control.task = previous
                 control.moved_to = moved
                 engine.release(control.key)
+                rolled_back_released.append(control.key)
                 if moved is None:
                     previous.acquire(control.key, control.ttl, control.ages_engine)
                     if previous.dormant_reason == 'crash' and not previous.ages and previous not in listener_engines:
@@ -4662,10 +4664,28 @@ class TaskServer(DAPBase):
                 if control.moved_to is None:
                     control.moved_to = self._shape_of(engine)
                 rolled_back.append(key)
+        engine._rolled_back_released.extend(rolled_back_released)
         for previous in listener_engines:
             if previous.holds and not previous.ages:
                 self._schedule_listener_restart(previous)
         return rolled_back
+
+    async def announce_failed_start_ended(self, key: str, engine: TaskEngine, *, reason: Optional[str] = None) -> None:
+        """
+        Send a lifecycle ``end`` for a rolled-back failed start only if listeners last heard ``engine`` begin.
+
+        Scoped to ``engine`` under the control's lifecycle lock so it cannot end a newer run.
+        """
+        control = self._task_control.get(key)
+        if control is None:
+            return
+        fields: Dict[str, Any] = {'reason': reason} if reason else {}
+        await self._task_lifecycle(
+            control,
+            'end',
+            delivers=lambda: not control.run_ended and control.run_engine is engine,
+            **fields,
+        )
 
     # ==== Listener auto-restart ==================================================
 

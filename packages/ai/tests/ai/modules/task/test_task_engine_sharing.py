@@ -2062,6 +2062,89 @@ async def test_failed_restart_teardown_does_not_send_final_summary_to_rolled_bac
 
 
 @pytest.mark.asyncio
+async def test_failed_restart_rollback_emits_lifecycle_end_when_begin_was_announced(catalog, engines, monkeypatch):
+    """A rolled-back failed start suppresses final summaries but sends a scoped lifecycle end for its announced begin."""
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a', ttl=3600)
+    crashed = control.task
+    await _crash(crashed)
+    assert control.dormant and control.task is crashed
+
+    async def start_without_running(self):
+        self.state = EngineState.STARTING
+
+    monkeypatch.setattr(TaskEngine, 'start_task', start_without_running)
+    restarted = await ts.ensure_engine(control)
+    assert control.task is restarted
+
+    await ts.broadcast_task_event(
+        event_type=EVENT_TYPE.TASK,
+        key=control.key,
+        event={'event': 'apaevt_task', 'body': {'action': 'begin'}},
+        engine=restarted,
+    )
+    assert control.run_engine is restarted and control.run_ended is False
+
+    fanned: List[Any] = []
+    real_fan_out = ts._fan_out_task_event
+
+    async def capture_fan_out(event_type, key, event, opener):
+        fanned.append((key, event))
+        return await real_fan_out(event_type, key, event, opener)
+
+    monkeypatch.setattr(ts, '_fan_out_task_event', capture_fan_out)
+    await _crash(restarted, exit_code=1)
+
+    assert control.task is crashed and control.key not in restarted.holds
+    assert control.run_ended is True
+    failed_summaries = [
+        ev
+        for key, ev in fanned
+        if key == control.key
+        and ev.get('event') == 'apaevt_status_update'
+        and ev.get('body', {}).get('engineKey') == restarted.engine_key
+        and (ev.get('body', {}).get('final') or ev.get('body', {}).get('completed'))
+    ]
+    assert failed_summaries == []
+    ends = [
+        ev
+        for key, ev in fanned
+        if key == control.key and ev.get('event') == 'apaevt_task' and ev.get('body', {}).get('action') == 'end'
+    ]
+    assert len(ends) == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_restart_rollback_lifecycle_end_cannot_end_newer_engine(catalog, engines, monkeypatch):
+    """A late rollback end scoped to the failed engine is dropped if a newer engine already began."""
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a', ttl=3600)
+    failed = control.task
+    newer = MagicMock()
+
+    await ts.broadcast_task_event(
+        event_type=EVENT_TYPE.TASK,
+        key=control.key,
+        event={'event': 'apaevt_task', 'body': {'action': 'begin'}},
+        engine=newer,
+    )
+    assert control.run_engine is newer and control.run_ended is False
+
+    fanned: List[Any] = []
+    real_fan_out = ts._fan_out_task_event
+
+    async def capture_fan_out(event_type, key, event, opener):
+        fanned.append((key, event))
+        return await real_fan_out(event_type, key, event, opener)
+
+    monkeypatch.setattr(ts, '_fan_out_task_event', capture_fan_out)
+    await ts.announce_failed_start_ended(control.key, failed)
+
+    assert fanned == []
+    assert control.run_ended is False and control.run_engine is newer
+
+
+@pytest.mark.asyncio
 async def test_a_failed_listener_restart_reschedules_backoff_once(catalog, engines, monkeypatch):
     """A crashed listener whose restart fails (async STARTING death or sync start_task) schedules one retry, not two."""
     real_sleep = asyncio.sleep

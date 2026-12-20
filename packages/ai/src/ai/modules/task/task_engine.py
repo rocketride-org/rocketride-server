@@ -2451,6 +2451,8 @@ class TaskEngine(DAPBase):
         self.dormant_reason: Optional[str] = None
         # Rollback targets for controls that woke onto this engine from dormancy or a restart move
         self._wake_rollbacks: Dict[str, Tuple['TaskEngine', Optional[Any], Any]] = {}
+        # Control keys rolled back and released on failed start that still need a scoped lifecycle end
+        self._rolled_back_released: List[str] = []
 
         # The lifecycle state the engine owns (plan 7.2): NEW until start_task,
         # STARTING until the pipeline reports its service up (the signal
@@ -4279,6 +4281,14 @@ class TaskEngine(DAPBase):
                 EVENT_TYPE.TASK,
                 task_message,
             )
+
+            released_rollbacks = list(self._rolled_back_released)
+            self._rolled_back_released.clear()
+            for key in released_rollbacks:
+                try:
+                    await self._server.announce_failed_start_ended(key, self, reason=stop_reason)
+                except Exception as e:
+                    self.debug_message(f'Failed-start rollback end broadcast failed for {key}: {e}')
 
             # Notify dashboard of task errors (non-zero exit)
             if self._status.exitCode and self._status.exitCode != 0:
