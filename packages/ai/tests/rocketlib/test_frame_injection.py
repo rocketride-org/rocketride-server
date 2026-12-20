@@ -1072,3 +1072,52 @@ os._exit(1)
     assert 'C1102_EXIT stderr: refusing to load' in lines, lines
     # os._exit bypasses Py_RunMain teardown, so no >EXIT* frame is emitted
     assert not _frames(lines, 'EXIT*'), lines
+
+
+def test_os_exit_with_blocked_stdout_flush_still_exits_promptly(tmp_path):
+    """A blocked sys.stdout.flush() cannot prevent os._exit from terminating, and sys.stderr still drains."""
+    child = _Child(
+        tmp_path,
+        """
+import os, sys, threading
+
+class BlockedStream:
+    def flush(self):
+        threading.Event().wait()
+
+sys.stderr.write('ERR_BEFORE_BLOCKED_EXIT\\n')
+sys.stdout = BlockedStream()
+os._exit(7)
+""",
+    )
+    child.read_stderr()
+    code = child.wait(timeout=15)
+    assert code == 7, (code, child.lines[-15:])
+    assert b'ERR_BEFORE_BLOCKED_EXIT' in child.stderr, bytes(child.stderr[-200:])
+
+
+def test_os_exit_overflow_status_does_not_latch_exit_mode(tmp_path):
+    """An out-of-range os._exit status raises OverflowError without latching exitBegun()."""
+    child = _Child(
+        tmp_path,
+        """
+import os
+try:
+    os._exit(2**100)
+except OverflowError:
+    print('OVERFLOW_CAUGHT', flush=True)
+for i in range(3000):
+    os.write(2, (f'O{i:05d} ' + 'x' * 993 + '\\n').encode())
+print('WROTE', flush=True)
+""",
+    )
+    deadline = time.monotonic() + 30
+    while 'OVERFLOW_CAUGHT' not in child.lines and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert 'OVERFLOW_CAUGHT' in child.lines, child.lines[-15:]
+    time.sleep(3.5)
+    assert 'WROTE' not in child.lines, 'stderr dropped bytes after caught os._exit OverflowError'
+    child.read_stderr()
+    code = child.wait(timeout=60)
+    assert code == 0, code
+    assert not any(_STALLED in line or 'dropped' in line for line in child.lines), child.lines[-15:]

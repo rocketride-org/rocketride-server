@@ -22,10 +22,16 @@
 // =============================================================================
 
 #include <engLib/eng.h>
+#include <atomic>
+#include <chrono>
+#include <climits>
+#include <cstdlib>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_set>
 #ifdef _WIN32
 #include <fcntl.h>  // for _O_RDONLY
@@ -791,43 +797,116 @@ Error init() noexcept {
                  ownerPid
 #endif
             ](py::object status) {
-                    // Validate integer status first so a caught TypeError never
-                    // latches exitBegun(); origExit still enforces CPython's
-                    // exact int range check.
-                    if (PyIndex_Check(status.ptr())) {
-                        bool sameProcess = true;
-#if !ROCKETRIDE_PLAT_WIN
-                        sameProcess = (::getpid() == ownerPid);
-#endif
-                        static thread_local bool settling = false;
-                        if (sameProcess && !settling) {
-                            settling = true;
-                            util::Guard resetSettling{
-                                [] {}, [&] { settling = false; }};
-                            engine::monitor::sink::exitBegun();
-                            try {
-                                py::module_ sys = py::module_::import("sys");
-                                for (const char *name : {"stdout", "stderr"}) {
-                                    try {
-                                        py::object stream = sys.attr(name);
-                                        if (!stream.is_none())
-                                            stream.attr("flush")();
-                                    } catch (...) {
-                                        // Flush each stream independently
-                                    }
-                                }
-                            } catch (...) {
-                                // Best-effort flush before _exit
-                            }
-                            {
-                                py::gil_scoped_release release;
-                                engine::monitor::sink::settle(1000);
-                            }
-                            origExit(status);
-                            return;
-                        }
+                    // Convert status through __index__ and validate C int range
+                    // before exitBegun() so a caught TypeError/OverflowError
+                    // never latches permanent exit mode.
+                    py::object indexObj = py::reinterpret_steal<py::object>(
+                        PyNumber_Index(status.ptr()));
+                    if (!indexObj) throw py::error_already_set();
+
+                    int overflow = 0;
+                    const long longVal =
+                        PyLong_AsLongAndOverflow(indexObj.ptr(), &overflow);
+                    if (overflow != 0 || longVal < INT_MIN ||
+                        longVal > INT_MAX) {
+                        if (!PyErr_Occurred())
+                            PyErr_SetString(
+                                PyExc_OverflowError,
+                                "Python int too large to convert to C int");
+                        throw py::error_already_set();
                     }
-                    origExit(status);
+                    if (longVal == -1 && PyErr_Occurred())
+                        throw py::error_already_set();
+
+                    const int exitCode = static_cast<int>(longVal);
+                    bool sameProcess = true;
+#if !ROCKETRIDE_PLAT_WIN
+                    sameProcess = (::getpid() == ownerPid);
+#endif
+                    static thread_local bool settling = false;
+                    if (sameProcess && !settling) {
+                        settling = true;
+                        util::Guard resetSettling{
+                            [] {}, [&] { settling = false; }};
+                        engine::monitor::sink::exitBegun();
+
+                        // Flush sys.stdout and sys.stderr on detached threads
+                        // under a bounded budget so a blocked stream lock or
+                        // full pipe cannot prevent reaching hard exit.
+                        constexpr uint32_t totalBudgetMs = 1000;
+                        constexpr uint32_t flushBudgetMs = 500;
+                        const auto start = std::chrono::steady_clock::now();
+                        const auto totalUntil =
+                            start + std::chrono::milliseconds(totalBudgetMs);
+                        const auto flushUntil =
+                            start + std::chrono::milliseconds(flushBudgetMs);
+
+                        bool allFlushed = false;
+                        {
+                            py::gil_scoped_release release;
+                            auto doneOut =
+                                std::make_shared<std::atomic<bool>>(false);
+                            auto doneErr =
+                                std::make_shared<std::atomic<bool>>(false);
+                            auto startFlush =
+                                [](const char *name,
+                                   const std::shared_ptr<std::atomic<bool>>
+                                       &done) noexcept {
+                                    try {
+                                        std::thread([name, done] {
+                                            {
+                                                py::gil_scoped_acquire gil;
+                                                try {
+                                                    py::module_ sys =
+                                                        py::module_::import(
+                                                            "sys");
+                                                    py::object stream =
+                                                        sys.attr(name);
+                                                    if (!stream.is_none())
+                                                        stream.attr("flush")();
+                                                } catch (...) {
+                                                    // Best-effort per-stream
+                                                    // flush
+                                                }
+                                            }
+                                            done->store(
+                                                true,
+                                                std::memory_order_release);
+                                        }).detach();
+                                    } catch (...) {
+                                        done->store(true,
+                                                    std::memory_order_release);
+                                    }
+                                };
+                            startFlush("stdout", doneOut);
+                            startFlush("stderr", doneErr);
+
+                            while (
+                                (!doneOut->load(std::memory_order_acquire) ||
+                                 !doneErr->load(std::memory_order_acquire)) &&
+                                std::chrono::steady_clock::now() < flushUntil)
+                                std::this_thread::sleep_for(
+                                    std::chrono::milliseconds(1));
+
+                            const auto left =
+                                std::chrono::duration_cast<
+                                    std::chrono::milliseconds>(
+                                    totalUntil -
+                                    std::chrono::steady_clock::now())
+                                    .count();
+                            if (left > 0)
+                                engine::monitor::sink::settle(
+                                    static_cast<uint32_t>(left));
+
+                            allFlushed =
+                                doneOut->load(std::memory_order_acquire) &&
+                                doneErr->load(std::memory_order_acquire);
+                            if (!allFlushed) std::_Exit(exitCode);
+                        }
+                        origExit(py::int_(exitCode));
+                        return;
+                    }
+                    origExit(py::int_(exitCode));
                 },
                 py::arg("status"));
         } catch (const py::error_already_set &e) {

@@ -839,10 +839,29 @@ void settle(uint32_t boundMs) noexcept {
     if (left > 0) drain(static_cast<uint32_t>(left));
 
     // Step 3: what was dropped while the real stderr stalled is said before
-    // the exit frame, on the log's stream
-    if (const auto dropped = g_streams[1].dropped.load())
-        LOG(Always, "Warning: the output sink dropped", dropped,
-            "bytes written to stderr after the real stderr stalled");
+    // the exit frame, on the log's stream. Bounded by the same deadline on a
+    // detached thread so a stalled stdout forwarder holding consoleLock cannot
+    // push settle() past boundMs.
+    if (const auto dropped = g_streams[1].dropped.load()) {
+        if (std::chrono::steady_clock::now() < until) {
+            auto logged = std::make_shared<std::atomic<bool>>(false);
+            try {
+                std::thread([dropped, logged] {
+                    auto guard = ap::log::consoleLock();
+                    if (!g_stopped.load())
+                        LOG(Always, "Warning: the output sink dropped", dropped,
+                            "bytes written to stderr after the real stderr "
+                            "stalled");
+                    logged->store(true, std::memory_order_release);
+                }).detach();
+            } catch (...) {
+                logged->store(true, std::memory_order_release);
+            }
+            while (!logged->load(std::memory_order_acquire) &&
+                   std::chrono::steady_clock::now() < until)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
 }
 
 void exitBegun() noexcept { g_exitBegun = true; }
