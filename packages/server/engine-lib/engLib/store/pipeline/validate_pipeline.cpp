@@ -231,6 +231,109 @@ void validateWiring(PipelineConfig &pipeline) noexcept {
     checkInputs(pipeline, nodes);
 }
 
+/**
+ * @brief Runs each reachable non-custom component's IValidator.validateConfig
+ *        under OPEN_MODE::CONFIG, collecting errors and warnings.
+ *
+ * Uses a single rocketride.null target endpoint with stackOnly=true so source
+ * endpoints (Python or C++) are never opened live during validation.
+ */
+void validatePipelineComponents(PipelineConfig &pipeline, bool sourceHadMode,
+                                bool sourceHadType) noexcept {
+    if (!pipeline.hasSource()) return;
+
+    const auto sourceId = pipeline.source()["id"].asString();
+    auto stack =
+        store::computePipelineStack(pipeline.root()["pipeline"], sourceId);
+    if (!stack) return;
+
+    std::unordered_set<std::string> reached;
+    reached.reserve(stack->components.size());
+    for (const auto &entry : stack->components) reached.insert(entry.id);
+
+    const auto components = wiringComponents(pipeline);
+    if (components.empty()) return;
+
+    json::Value jobConfig = R"({
+        "type": "pipeline",
+        "nodeId": "d24eca5f-apag-4029-aa90-75fd61fd856e",
+        "config": {
+            "keystore": "kvsfile://data/keystore.json",
+            "service": {}
+        }
+    })"_json;
+    jobConfig["taskId"] = _ts(Uuid::create());
+
+    json::Value nullConfig = R"({
+        "key": "rocketride.null://Null",
+        "name": "Null endpoint",
+        "type": "rocketride.null",
+        "mode": "target",
+        "parameters": {}
+    })"_json;
+
+    ServiceEndpoint endpoint;
+    util::Guard endEp{[] {}, [&] {
+        if (endpoint) endpoint->endEndpoint();
+    }};
+
+    for (const auto *component : components) {
+        const auto id = (*component)["id"].asString();
+        if (!reached.count(id)) continue;
+
+        const auto provider = (*component)["provider"].asString();
+
+        auto defVal = IServices::getServiceDefinition(provider);
+        if (!defVal) continue;
+        if (IServices::isCustomService(provider)) continue;
+        if (!Factory::findFactory(IServiceFilterGlobal::FactoryType, provider))
+            continue;
+
+        if (!endpoint) {
+            auto opened = IServiceEndpoint::getTargetEndpoint(
+                {.jobConfig = jobConfig,
+                 .taskConfig = jobConfig["config"],
+                 .serviceConfig = nullConfig,
+                 .openMode = OPEN_MODE::CONFIG,
+                 .stackOnly = true});
+            if (!opened) {
+                pipeline.addError(opened.ccode());
+                return;
+            }
+            endpoint = _mv(*opened);
+        }
+
+        // Copy config so IPipeType / IValidator cannot mutate pipeline.root(),
+        // and strip source "mode"/"type" if PipelineConfig::validate synthesized
+        // them onto a caller config that did not carry them
+        json::Value config = component->isMember("config")
+                                 ? (*component)["config"]
+                                 : json::Value{json::objectValue};
+        if (id == sourceId) {
+            if (!sourceHadMode) config.removeMember("mode");
+            if (!sourceHadType) config.removeMember("type");
+        }
+        auto pipeType =
+            IPipeType{id, (*defVal)->capabilities, provider, provider, config};
+
+        if (::engine::config::monitor()) MONITOR(reset);
+
+        auto global =
+            Factory::make<IServiceFilterGlobal>(_location, pipeType, endpoint);
+        if (!global) {
+            pipeline.addError(global.ccode(), id);
+        } else if (auto ccode = (*global)->validateConfig()) {
+            pipeline.addError(ccode, id);
+        }
+
+        if (::engine::config::monitor()) {
+            for (auto &error : MONITOR(errors)) pipeline.addError(error, id);
+            for (auto &warning : MONITOR(warnings))
+                pipeline.addError(warning, id);
+        }
+    }
+}
+
 }  // namespace
 
 /**
@@ -315,6 +418,38 @@ ErrorOr<json::Value> validatePipelineOrComponent(json::Value root) noexcept {
  * @return ErrorOr<json::Value>
  */
 ErrorOr<json::Value> validatePipeline(json::Value root) noexcept {
+    // Snapshot whether the source originally carried "mode" / "type" before
+    // PipelineConfig::validate(false) synthesizes them onto sourceConfig()
+    bool sourceHadMode = false;
+    bool sourceHadType = false;
+    if (root.isObject() && root.isMember("pipeline") &&
+        root["pipeline"].isObject() && root["pipeline"].isMember("components") &&
+        root["pipeline"]["components"].isArray()) {
+        const auto &pipeObj = root["pipeline"];
+        const std::string explicitSource =
+            pipeObj.isMember("source") && pipeObj["source"].isString()
+                ? pipeObj["source"].asString()
+                : std::string{};
+        for (const auto &comp : pipeObj["components"]) {
+            if (!comp.isObject() || !comp.isMember("id") ||
+                !comp["id"].isString() || !comp.isMember("config") ||
+                !comp["config"].isObject())
+                continue;
+            const auto &cfg = comp["config"];
+            const bool isSource =
+                !explicitSource.empty()
+                    ? comp["id"].asString() == explicitSource
+                    : (cfg.isMember("mode") && cfg["mode"].isString() &&
+                       iText{cfg["mode"].asString()} == "source");
+            if (isSource) {
+                sourceHadMode = cfg.isMember("mode");
+                sourceHadType =
+                    cfg.isMember("type") && !cfg["type"].isNull();
+                break;
+            }
+        }
+    }
+
     // Wrap the root JSON in a PipelineConfig object
     store::pipeline::PipelineConfig pipeline(_mv(root));
 
@@ -334,6 +469,7 @@ ErrorOr<json::Value> validatePipeline(json::Value root) noexcept {
     }
 
     validateWiring(pipeline);
+    validatePipelineComponents(pipeline, sourceHadMode, sourceHadType);
 
     // NOTHING IS SEALED OR OPENED HERE ANY MORE. This reply used to carry the
     // pipeline with its secrets sealed into a token: the engine decrypted the
