@@ -35,7 +35,7 @@
 
 import type { ServiceProperty } from 'rocketride';
 
-import { credentialFieldPaths, credentialsDeclOf, withoutCredentialFields } from './credentialFields';
+import { credentialFieldPaths, credentialsDeclOf } from './credentialFields';
 import { EDITOR_OWNED_KEYS, IConfigTree, ILeafEntry, INodeSchema, RETIRED_ROOT_KEYS, UNCHECKED_TYPES, arrayItem, deleteAtPath, dottedNames, effectiveValue, enumValues, flattenLeaves, isFlagged, isGroup, isReachable, isSelector, splitPath } from './model';
 
 // =============================================================================
@@ -182,8 +182,6 @@ function typeMismatch(kind: string, value: unknown): string | null {
  * Validates a node's stored config against its resolved schema — the rules of
  * `rocketlib.resolveConfig`, minus the flatten (the form never needs the view).
  *
- * Step 0: a declared credential's fields are the credential's, typed in its
- * Add form and kept in the keyring, so they are not the node's to validate.
  * Step 1: every stored key must have a place in the schema (a leaf or a
  * group/branch prefix); root `name` and a retired root key an old pipe may
  * still carry (`RETIRED_ROOT_KEYS`) are tolerated.
@@ -197,12 +195,8 @@ function typeMismatch(kind: string, value: unknown): string | null {
  * @returns The problems, empty when the config is valid.
  */
 export function validateConfig(schema: Partial<INodeSchema> | undefined, config: IConfigTree | undefined, provider?: string): IConfigProblem[] {
-	const declared = schema?.properties;
-	if (!schema || !Array.isArray(declared)) return [];
-
-	// Step 0: the node's own properties, without a declared credential's fields
-	const credentials = credentialsDeclOf(schema);
-	const properties = credentials ? withoutCredentialFields({ properties: declared, credentials }).properties : declared;
+	const properties = schema?.properties;
+	if (!Array.isArray(properties)) return [];
 	const problems: IConfigProblem[] = [];
 
 	const leaves = flattenLeaves(properties);
@@ -254,7 +248,8 @@ export function validateLeafAt(schema: Partial<INodeSchema> | undefined, config:
 /**
  * Whether a problem is a value still stored under one of the node's
  * credential's own fields, left by a config written before the field moved to
- * the connection (Qdrant's `url`). It stays an unknown key in
+ * the connection (Qdrant's `url`). A value the node itself declares a setting
+ * for is never one. It stays an unknown key in
  * {@link validateConfig}, as the server's resolver sees it. Only a save
  * passes over it: the node's form has no field to clear it from, so it must
  * not keep the node's own fields from saving.

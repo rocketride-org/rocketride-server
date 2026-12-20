@@ -84,7 +84,7 @@ const NODE_CONFIG_NAMED = {
 		'constantMarkers',
 	],
 	'validate.ts': ['validateConfig', 'withoutStaleCredentialValues'],
-	'credentialFields.ts': ['credentialsDeclOf', 'withoutCredentialFields'],
+	'credentialFields.ts': ['credentialsDeclOf'],
 	'pipelineSchema.ts': ['PIPELINE_SCHEMA_VERSION', 'validationProblemFromResponse'],
 	'widgets/ExposeNameDialog.tsx': ['PUBLIC_NAME_PATTERN', 'publicNameProblem'],
 };

@@ -25,6 +25,7 @@
  * with `secret`): its typed text is masked, with spellcheck and autocomplete
  * off; Show reveals it and Hide masks it again; a plain textarea has neither
  * mask nor toggle; a saved one still shows its masked value with Replace.
+ * And for its numbers: typing one never makes React redraw the text.
  * Run via `./builder shell:test`.
  *
  * The runner has no DOM: the widget is drawn by the shallow render
@@ -209,4 +210,89 @@ test('a value saved securely offers Remove beside Replace when the host allows i
 	// Without onRemove, or disabled, there is none
 	assert.equal(buttonOf(shallow(TextWidget, textareaProps({ secret: true, storedSecurely: true, stored: undefined })).render(), 'Remove'), undefined);
 	assert.equal(buttonOf(shallow(TextWidget, textareaProps({ secret: true, storedSecurely: true, stored: undefined, disabled: true, onRemove: () => removed++ })).render(), 'Remove'), undefined);
+});
+
+// =============================================================================
+// NUMBERS
+// =============================================================================
+
+/**
+ * Types a text into a number field, key by key, the way the browser and React
+ * do it. The input keeps its own text; after each key the widget stores what
+ * it parsed and is drawn again, and React redraws a number input only when its
+ * text `!=` the value it is given (react-dom, `updateInput`): as numbers for a
+ * number, as text for a text.
+ *
+ * @param typed - The keys.
+ * @param type - The leaf's type.
+ * @returns What the field shows and what is stored at the end.
+ */
+function typeNumber(typed: string, type: 'number' | 'integer' = 'number'): { shown: string; stored: unknown } {
+	let stored: unknown;
+	let shown = '';
+	const widget = shallow(TextWidget, textareaProps({ multiline: false, type, onChange: (value) => { stored = value; } }));
+	for (const key of typed) {
+		// The browser reads a text that is no number yet ("-", "1e") as empty
+		shown += key;
+		const read = Number.isNaN(Number(shown)) ? '' : shown;
+		inputOf(widget.render({ stored })).onChange({ target: { value: read } });
+		shown = redraw(shown, read, inputOf(widget.render({ stored })).value);
+	}
+	return { shown, stored };
+}
+
+/**
+ * What a number input shows after React drew it with a value.
+ *
+ * @param shown - The text in the field.
+ * @param read - The text as the browser reads it (empty when it is no number).
+ * @param value - The value the widget gives the input.
+ * @returns The text left in the field.
+ */
+function redraw(shown: string, read: string, value: string | number): string {
+	const differs = typeof value === 'number' ? (value === 0 && read === '') || Number(read) !== value : read !== value;
+	return differs ? String(value) : shown;
+}
+
+/**
+ * The tree's single-line input's props; fails the test when there is none.
+ *
+ * @param tree - The widget's tree.
+ * @returns Its props.
+ */
+function inputOf(tree: React.ReactElement): AnyProps {
+	const input = find(tree, (candidate) => candidate.type === InputField);
+	assert.ok(input, 'no input');
+	return input.props as AnyProps;
+}
+
+test('a number keeps the text it is typed in, and stores what the text stands for', () => {
+	const cases: Array<[string, number]> = [['0.05', 0.05], ['1.05', 1.05], ['-0.5', -0.5], ['0.001', 0.001], ['10.01', 10.01], ['-0.05', -0.05], ['1.50', 1.5], ['100', 100], ['1e-3', 0.001], ['007', 7], ['.5', 0.5]];
+	for (const [typed, want] of cases) assert.deepEqual(typeNumber(typed), { shown: typed, stored: want }, typed);
+	// An integer field too, and its 1.05 stays for the validator to refuse
+	assert.deepEqual(typeNumber('-10', 'integer'), { shown: '-10', stored: -10 });
+	assert.deepEqual(typeNumber('1.05', 'integer'), { shown: '1.05', stored: 1.05 });
+});
+
+test('a number changed from outside is drawn, whatever was typed', () => {
+	const widget = shallow(TextWidget, textareaProps({ multiline: false, type: 'number', stored: 1.5 }));
+	inputOf(widget.render()).onChange({ target: { value: '1.50' } });
+	// Reset, or a list row removed above it: another number, zero, then no value at all
+	assert.equal(redraw('1.50', '1.50', inputOf(widget.render({ stored: 5 })).value), '5');
+	assert.equal(redraw('1e', '', inputOf(widget.render({ stored: 0 })).value), '0');
+	assert.equal(redraw('1.50', '1.50', inputOf(widget.render({ stored: undefined })).value), '');
+});
+
+test('clearing a number deletes the key; a stored text in a number field is drawn as it was', () => {
+	const changes: unknown[] = [];
+	const widget = shallow(TextWidget, textareaProps({ multiline: false, type: 'number', stored: 2, defaultValue: 7, onChange: (value) => changes.push(value) }));
+	inputOf(widget.render()).onChange({ target: { value: '' } });
+	assert.deepEqual(changes, [undefined]);
+	const cleared = inputOf(widget.render({ stored: undefined }));
+	assert.deepEqual([cleared.value, cleared.placeholder], ['', '7']);
+	// An old pipeline may hold a number as text, and a cleared list row holds ''
+	assert.equal(inputOf(widget.render({ stored: '0.50' })).value, '0.50');
+	assert.equal(inputOf(widget.render({ stored: '' })).value, '');
+	// A text field never hands over a number
+	assert.equal(inputOf(shallow(TextWidget, textareaProps({ multiline: false, stored: 5 })).render()).value, '5');
 });

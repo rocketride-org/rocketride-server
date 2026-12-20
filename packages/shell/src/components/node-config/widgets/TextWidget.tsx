@@ -33,6 +33,10 @@
  * key) is a textarea whose text is drawn as discs, with spellcheck,
  * autocomplete, autocorrect and autocapitalize off, and a Show / Hide toggle
  * so a pasted value can be checked before it is saved.
+ *
+ * A number keeps the text it is typed in (`0.0` on the way to `0.05`): the
+ * input is given the stored number, not its text, and only a different number
+ * redraws it.
  */
 
 import { CSSProperties, ReactElement, useCallback, useState } from 'react';
@@ -219,10 +223,15 @@ export default function TextWidget({ id, type, stored, defaultValue, onChange, m
 		);
 	}
 
+	// React compares a number input's text with a NUMBER value as numbers, and
+	// leaves the text alone while they are equal. Given the number's text it
+	// compares as text, and redraws "0.0" as "0" in the middle of "0.05"
+	const value = type !== 'string' && typeof stored === 'number' ? stored : text;
+
 	const style: CSSProperties = { ...fieldStyles.input, ...(invalid ? fieldStyles.inputError : {}) };
 	const shared = {
 		id,
-		value: text,
+		value,
 		placeholder: placeholder ?? ghostText,
 		disabled,
 		autoFocus,

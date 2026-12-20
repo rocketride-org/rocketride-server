@@ -311,6 +311,12 @@ own nodes of its type: one whose form differs is refused, and only that node
 is unavailable. A
 field's short name is what the node reads from the fields it is handed. The
 type is pinned in several tests, and a change that misses one fails the gate.
+A node may also declare a setting of its own, in its `properties`, with the name
+of one of those fields, for a user who signs in without a connection
+(`tool_redis` has its own `host`). It is the node's setting like any other: the
+node's form shows it and the engine checks it. The connection's fields never
+show in the node's form.
+
 Change a type, or convert a node onto a new one, in one pass over:
 
 1. The node's own `"credentials"` block, and every other node's block that names

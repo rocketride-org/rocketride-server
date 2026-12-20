@@ -47,12 +47,14 @@
  * expose chip — the pipeline's `parameters` map. Hosts without OAuth flows
  * mount it without an OAuthEnvProvider and the login buttons render disabled.
  *
- * A schema with a `credentials` block keeps the connection's own fields out
- * of the node's properties and out of validation: they belong to the
- * connection, typed in Settings › Agent Connections and kept in the keyring.
- * Which connection the node uses is chosen there too, never in this form. A
- * value still stored under one of them, from before the field moved, stays
- * an unknown key but does not fail a submit: there is no field here to fix it.
+ * The form draws what the node declares in `properties`, also a setting whose
+ * name a field of its connection has too. The fields of a `credentials` block
+ * itself are not drawn: they belong to the connection, typed in Settings ›
+ * Agent Connections and kept in the keyring. Which connection the node uses is
+ * chosen there too, never in this form. A value still stored under a
+ * connection's field the node does not declare, from before the field moved,
+ * stays an unknown key but does not fail a submit: there is no field here to
+ * fix it.
  */
 
 import { CSSProperties, ReactNode, forwardRef, useCallback, useImperativeHandle, useMemo, useRef, useState } from 'react';
@@ -61,7 +63,6 @@ import { Banner } from '../banner/Banner';
 import { Button } from '../button/Button';
 import { commonStyles } from '../../themes/styles';
 
-import { withoutCredentialFields } from './credentialFields';
 import { IConfigTree, INodeSchema, clearSecure, deleteAtPath, dottedNames, effectiveValue, enumOptions, flattenLeaves, getAtPath, isFlagged, isGroup, isStoredSecurely, leafKind, paramDescriptor, selectorBranches, setAtPath, withoutRetiredKeys } from './model';
 import { IConfigProblem, isStaleCredentialValue, validateConfig } from './validate';
 import ArrayWidget from './widgets/ArrayWidget';
@@ -235,10 +236,7 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 	const heldRef = useRef(held);
 	heldRef.current = held;
 
-	// The node's own schema: a connection's fields do not render here, and the
-	// validator leaves them out by the same rule. A secret held securely
-	// satisfies its requirement without a value in the config
-	const ownSchema = useMemo(() => withoutCredentialFields(schema), [schema]);
+	// A secret held securely satisfies its requirement without a value in the config.
 	// `provider` rides the check so the resolver's tolerated root `type` echo is not a problem
 	// this form refuses the save for (validate.ts, step 1)
 	const problems = useMemo(
@@ -250,12 +248,12 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 	// credential's field, which has no field here to fix it in
 	const blocking = useMemo(() => problems.filter((problem) => !isStaleCredentialValue(schema, problem)), [schema, problems]);
 	// Declared names holding a dot ("gpt-5.2") segment as one key
-	const dotted = useMemo(() => dottedNames(ownSchema.properties), [ownSchema.properties]);
+	const dotted = useMemo(() => dottedNames(schema.properties), [schema.properties]);
 	// Every path the schema declares a leaf at, whether or not a field renders
 	// for it. It decides which sentence a problem with no field gets: a path
 	// the schema does not declare is a key the node has no setting for, and one
 	// it does declare is a setting this form does not show.
-	const declaredPaths = useMemo(() => new Set(flattenLeaves(ownSchema.properties).map((entry) => entry.path)), [ownSchema.properties]);
+	const declaredPaths = useMemo(() => new Set(flattenLeaves(schema.properties).map((entry) => entry.path)), [schema.properties]);
 
 	// Edits apply to the LATEST config, not the one a callback closed over: an
 	// upload finishing after another field changed must not undo that change.
@@ -314,7 +312,7 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 
 	/** The expose-chip state of a leaf, when it is a `param` and the host owns a map. */
 	const exposeFor = (path: string): { publicName?: string; onClick: () => void } | undefined => {
-		if (!exposure || !paramDescriptor(ownSchema, path)) return undefined;
+		if (!exposure || !paramDescriptor(schema, path)) return undefined;
 		const target = `${exposure.nodeId}.${path}`;
 		const publicName = Object.entries(exposure.parameters).find(([, candidate]) => candidate === target)?.[0];
 		return { publicName, onClick: () => setExposingPath(path) };
@@ -469,13 +467,13 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 	};
 
 	// --- Expose dialog -------------------------------------------------------
-	const exposing: ServiceParamDescriptor | undefined = exposingPath && exposure ? paramDescriptor(ownSchema, exposingPath) : undefined;
+	const exposing: ServiceParamDescriptor | undefined = exposingPath && exposure ? paramDescriptor(schema, exposingPath) : undefined;
 
 	// The fields, built BEFORE the banner is decided: render() is what fills
 	// `rendered`, and the banner sits above the fields, so deciding it first
 	// would read an empty set and show nothing — the bug this fixes, back
 	// again and silent. Order here is load-bearing.
-	const fields = render(ownSchema.properties, '');
+	const fields = render(schema.properties, '');
 
 	// What blocks the save with no field to say so. Without this the host's
 	// only notice was the `onError` callback, and a host that passes none (the

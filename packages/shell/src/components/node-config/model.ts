@@ -66,9 +66,9 @@ export interface INodeSchema {
 	/** The `param`-flagged leaves, self-contained (plan §5.1). */
 	params?: ServiceParamDescriptor[];
 	/**
-	 * The node's `credentials` block, when its service declares one: the form
-	 * keeps the connection's own fields out of the node's properties (they
-	 * are typed in Settings › Agent Connections).
+	 * The node's `credentials` block, when its service declares one. The form
+	 * does not draw the connection's fields in it (they are typed in
+	 * Settings › Agent Connections).
 	 */
 	credentials?: ICredentialsDecl;
 }

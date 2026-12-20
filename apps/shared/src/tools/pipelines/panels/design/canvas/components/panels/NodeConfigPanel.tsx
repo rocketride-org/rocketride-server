@@ -53,9 +53,9 @@
  * OAuth grants arrive out-of-band (page URL on the web, `pendingOAuthTokens`
  * in VS Code) and are written to the node's `oauth2` leaf by PATH.
  *
- * A node that declares a `credentials` block shows none of the connection's
- * fields here: the connection it uses is chosen in Settings › Agent
- * Connections, per person, team and workspace.
+ * A node that declares a `credentials` block shows its own settings here and
+ * none of the block's fields: the connection it uses is chosen in Settings ›
+ * Agent Connections, per person, team and workspace.
  */
 
 import { ReactElement, useRef, useState, useEffect, useMemo, useCallback, CSSProperties } from 'react';
@@ -71,7 +71,7 @@ import { getComponentFromNode } from '../../util/graph';
 
 import { applyGrantToConfig, buildGoogleGrant, nodeIdFromState, useOAuthCallbacks } from './useOAuthCallbacks';
 import { formProblemsText } from './formProblemsText';
-import { Banner, Button, ConfirmDialog, DetailPanel, NodeConfigForm, OAuthEnvProvider, PIPELINE_SCHEMA_VERSION, commonStyles, constantMarkers, credentialsDeclOf, hasConfigurableSchema, validateConfig, withoutCredentialFields, withoutStaleCredentialValues, validationProblemFromResponse } from 'shell';
+import { Banner, Button, ConfirmDialog, DetailPanel, NodeConfigForm, OAuthEnvProvider, PIPELINE_SCHEMA_VERSION, commonStyles, constantMarkers, credentialsDeclOf, hasConfigurableSchema, validateConfig, withoutStaleCredentialValues, validationProblemFromResponse } from 'shell';
 import type { IConfigProblem, IConfigTree, INodeConfigExposure, INodeConfigFormHandle, INodeSchema } from 'shell';
 
 // =============================================================================
@@ -200,13 +200,13 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 	// --- Schema from the service catalog ------------------------------------
 	// The bulk catalog is summary-only: request the full definition and render
 	// the form once `properties` lands. A definition with nothing to edit
-	// renders no form at all; a connection's own fields (a `credentials`
-	// block's) are not the node's to edit, so they do not count.
+	// renders no form at all; the fields in a `credentials` block are the
+	// connection's, not the node's to edit, so they do not count.
 	const schema = useMemo((): INodeSchema | undefined => {
 		if (isAnnotation || !service?.properties) return undefined;
 		const credentials = credentialsDeclOf(service);
 		const declared: INodeSchema = { properties: service.properties, params: service.params, ...(credentials ? { credentials } : {}) };
-		if (!hasConfigurableSchema(withoutCredentialFields(declared))) return undefined;
+		if (!hasConfigurableSchema(declared)) return undefined;
 		return declared;
 	}, [service, isAnnotation]);
 	const schemaPending = !isAnnotation && Boolean(service) && !service?.properties;
