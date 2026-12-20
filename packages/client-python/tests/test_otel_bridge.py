@@ -1014,7 +1014,7 @@ class TestValidateEnvHeaders:
                 'OTEL_EXPORTER_OTLP_METRICS_HEADERS': 'x-api-key=ok',
             },
         )
-        # Explicitly empty signal header var overrides the generic env var (matches OTel SDK behavior)
+        # Explicitly empty signal header var overrides the generic env var for HTTP (matches OTel SDK behavior)
         validate_env_headers(
             OtelConfig(endpoint='http://127.0.0.1:4318', no_metrics=True),
             env={
@@ -1022,6 +1022,33 @@ class TestValidateEnvHeaders:
                 'OTEL_EXPORTER_OTLP_HEADERS': 'x-scope-orgid=tenant;inactive',
             },
         )
+        # For gRPC, an empty signal header var falls back to the generic env var, so generic headers must be validated
+        with pytest.raises(InvalidOtelHeadersError):
+            validate_env_headers(
+                OtelConfig(endpoint='http://127.0.0.1:4317', protocol='grpc', no_metrics=True),
+                env={
+                    'OTEL_EXPORTER_OTLP_TRACES_HEADERS': '',
+                    'OTEL_EXPORTER_OTLP_HEADERS': 'x-scope-orgid=tenant;inactive',
+                },
+            )
+        # Transport security matches the same HTTP empty-override vs gRPC fallback rules
+        from rocketride.otelbridge.config import InsecureTransportError, validate_transport_security
+
+        validate_transport_security(
+            OtelConfig(endpoint='http://collector.example.com:4318', protocol='http', no_metrics=True),
+            env={
+                'OTEL_EXPORTER_OTLP_TRACES_HEADERS': '',
+                'OTEL_EXPORTER_OTLP_HEADERS': '%41uthorization=Bearer%20dummy',
+            },
+        )
+        with pytest.raises(InsecureTransportError):
+            validate_transport_security(
+                OtelConfig(endpoint='http://collector.example.com:4317', protocol='grpc', no_metrics=True),
+                env={
+                    'OTEL_EXPORTER_OTLP_TRACES_HEADERS': '',
+                    'OTEL_EXPORTER_OTLP_HEADERS': '%41uthorization=Bearer%20dummy',
+                },
+            )
         # Absent signal header var still falls back to and validates the generic env var
         with pytest.raises(InvalidOtelHeadersError):
             validate_env_headers(

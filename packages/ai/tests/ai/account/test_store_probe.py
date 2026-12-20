@@ -904,3 +904,23 @@ def test_only_the_server_probes_the_store():
         str(path.relative_to(source)) for path in source.rglob('*.py') if '.probe()' in path.read_text(encoding='utf-8')
     )
     assert callers == ['eaas.py']
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX symlink traversal test')
+def test_filesystem_store_preserves_parent_components_past_symlinks(tmp_path, monkeypatch):
+    """Anchoring in __init__ must not lexically collapse '..' before Path.resolve() follows symlinks."""
+    actual_child = tmp_path / 'actual' / 'child'
+    actual_store = tmp_path / 'actual' / 'store'
+    wrong_store = tmp_path / 'store'
+    actual_child.mkdir(parents=True)
+    actual_store.mkdir(parents=True)
+    wrong_store.mkdir(parents=True)
+    link = tmp_path / 'link'
+    link.symlink_to(actual_child)
+
+    abs_store = FilesystemStore(f'filesystem://{link}/../store')
+    assert abs_store._root_path == actual_store.resolve()
+
+    monkeypatch.chdir(tmp_path)
+    rel_store = FilesystemStore('filesystem://link/../store')
+    assert rel_store._root_path == actual_store.resolve()

@@ -843,9 +843,11 @@ class FilesystemStore(IStore):
             )
 
         # Anchor relative paths to the working directory once without touching the
-        # store path on disk; defer Path.resolve() until first use (or probe() on
-        # its worker thread) so construction never blocks on a hung network mount.
-        self._raw_root = Path(os.path.abspath(raw))
+        # store path on disk or collapsing '..' ahead of symlink resolution; defer
+        # Path.resolve() until first use (or probe() on its worker thread) so
+        # construction never blocks on a hung network mount.
+        anchored = raw if os.path.isabs(raw) else os.path.join(os.getcwd(), raw)
+        self._raw_root = Path(anchored)
         self._resolved_root: Optional[Path] = None
         self._root_lock = threading.Lock()
         self._sweep_needed = False

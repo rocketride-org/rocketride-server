@@ -495,6 +495,14 @@ def credential_header_names(config: Any, environ: Mapping[str, str]) -> List[str
     return sorted(name for name in names if _is_credential_name(name))
 
 
+def _select_signal_headers_var(config: Any, environ: Mapping[str, str], signal: str) -> str:
+    """Return the env var an OTLP exporter reads for ``signal`` headers, matching SDK precedence."""
+    signal_env = ENV_OTLP_TRACES_HEADERS if signal == 'traces' else ENV_OTLP_METRICS_HEADERS
+    if getattr(config, 'protocol', DEFAULT_PROTOCOL) == 'grpc':
+        return signal_env if environ.get(signal_env) else ENV_OTLP_HEADERS
+    return signal_env if signal_env in environ else ENV_OTLP_HEADERS
+
+
 def _signal_credential_header_names(config: Any, environ: Mapping[str, str], signal: str) -> List[str]:
     """
     Return the sorted names of the credential-bearing headers one signal's exporter sends.
@@ -513,12 +521,12 @@ def _signal_credential_header_names(config: Any, environ: Mapping[str, str], sig
     Returns:
         List[str]: Sorted credential-looking header names, possibly empty.
     """
-    signal_env = ENV_OTLP_TRACES_HEADERS if signal == 'traces' else ENV_OTLP_METRICS_HEADERS
-    headers = (
-        getattr(config, 'headers', None)
-        or _parse_env_headers(environ.get(signal_env))
-        or _parse_env_headers(environ.get(ENV_OTLP_HEADERS))
-    )
+    explicit = getattr(config, 'headers', None)
+    if explicit:
+        headers = explicit
+    else:
+        chosen = _select_signal_headers_var(config, environ, signal)
+        headers = _parse_env_headers(environ.get(chosen))
     return sorted(name for name in headers if _is_credential_name(name))
 
 
@@ -578,8 +586,7 @@ def validate_env_headers(
             continue
         if signal == 'metrics' and (not with_meter or getattr(config, 'no_metrics', False)):
             continue
-        signal_env = ENV_OTLP_TRACES_HEADERS if signal == 'traces' else ENV_OTLP_METRICS_HEADERS
-        chosen = signal_env if signal_env in environ else ENV_OTLP_HEADERS
+        chosen = _select_signal_headers_var(config, environ, signal)
         if environ.get(chosen) and chosen not in vars_to_check:
             vars_to_check.append(chosen)
 
