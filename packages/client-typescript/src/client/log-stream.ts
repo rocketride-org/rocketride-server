@@ -1815,12 +1815,6 @@ export class LogEventStream {
 // HELPERS
 // =============================================================================
 
-/** Whether an event comes with a marker the server records and never SENDS: a run's end, or a restart. */
-function owesMarker(event: LogEvent): boolean {
-	const { action } = event.body as Record<string, unknown>;
-	return event.event === 'apaevt_task' && (action === 'end' || action === 'restart');
-}
-
 /** Index of the first event with body.logSeq > `afterSeq` (seq-ascending). */
 function firstSeqAbove(events: LogEvent[], afterSeq: number): number {
 	let lo = 0;
@@ -1831,4 +1825,10 @@ function firstSeqAbove(events: LogEvent[], afterSeq: number): number {
 		else hi = mid;
 	}
 	return lo;
+}
+
+/** Whether an event comes with a marker the server records and never SENDS: a run's end, or a restart. */
+function owesMarker(event: LogEvent): boolean {
+	const { action } = event.body as Record<string, unknown>;
+	return event.event === 'apaevt_task' && (action === 'end' || action === 'restart');
 }
