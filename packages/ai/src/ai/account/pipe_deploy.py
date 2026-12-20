@@ -1095,6 +1095,23 @@ async def catalog_pipe_entries(account: Any, account_info: 'AccountInfo') -> Lis
     return await stamp_costs(account, out)
 
 
+async def _desktop_pipe_tiles_isolated(
+    account: Any, account_info: 'AccountInfo', pipe_names: Sequence[str]
+) -> List[Dict[str, Any]]:
+    """Resolve desktop pipe tiles one name at a time so one unreadable project cannot suppress healthy tiles."""
+    tiles: List[Dict[str, Any]] = []
+    for name in pipe_names:
+        try:
+            tile = await reachable_pipe_entry(account, account_info, name)
+        except Exception as exc:
+            debug(f'[pipe_deploy] desktop: {name} could not be resolved: {exc}')
+            continue
+        if tile is not None:
+            tile['onDesktop'] = True
+            tiles.append(tile)
+    return tiles
+
+
 async def desktop_pipe_tiles(
     account: Any, account_info: 'AccountInfo', desktop_ids: Sequence[str]
 ) -> List[Dict[str, Any]]:
@@ -1134,17 +1151,7 @@ async def desktop_pipe_tiles(
 
     # Preserve tests that monkeypatch reachable_pipe_entry directly
     if reachable_pipe_entry is not _DEFAULT_REACHABLE_PIPE_ENTRY:
-        tiles: List[Dict[str, Any]] = []
-        for name in pipe_names:
-            try:
-                tile = await reachable_pipe_entry(account, account_info, name)
-            except Exception as exc:
-                debug(f'[pipe_deploy] desktop: {name} could not be resolved: {exc}')
-                continue
-            if tile is not None:
-                tile['onDesktop'] = True
-                tiles.append(tile)
-        return tiles
+        return await _desktop_pipe_tiles_isolated(account, account_info, pipe_names)
 
     # Step 2: validate names and filter by key scope
     from ai.modules.task.address import validate_pipe_name
@@ -1163,7 +1170,8 @@ async def desktop_pipe_tiles(
     if not valid:
         return []
 
-    # Step 3: one batched publish_list read for all rungs (own + @public)
+    # Step 3: one batched publish_list read for all rungs (own + @public);
+    # fall back to isolated per-name resolution if an unrelated project fails the batch.
     user_id = str(getattr(account_info, 'userId', '') or '')
     probe = teams_to_probe(account_info)
     own_slots: List[Tuple[str, str]] = []
@@ -1175,8 +1183,8 @@ async def desktop_pipe_tiles(
     try:
         rows = await account.publish_list(org_id, 'pipe', audiences)
     except Exception as exc:
-        debug(f'[pipe_deploy] desktop: publish rows could not be read: {exc}')
-        return []
+        debug(f'[pipe_deploy] desktop: publish_list failed ({exc}); falling back to isolated resolution')
+        return await _desktop_pipe_tiles_isolated(account, account_info, [name for name, _ in valid])
 
     wanted_names = {name for name, _ in valid}
     own_by_name_slot: Dict[Tuple[str, str], Dict[str, Any]] = {}
@@ -1213,13 +1221,19 @@ async def desktop_pipe_tiles(
     if not picks:
         return []
 
-    # Step 4: one batched registry read for all picked versions
+    # Step 4: one batched registry read for all picked versions;
+    # fall back to per-item reads on batch failure so one bad project never hides healthy tiles.
     wanted_versions = [(publisher_org, name, version) for name, publisher_org, version, _rung in picks]
     try:
         entries = await account.deployments_version_entries(wanted_versions)
     except Exception as exc:
-        debug(f'[pipe_deploy] desktop: version entries could not be read: {exc}')
-        return []
+        debug(f'[pipe_deploy] desktop: version_entries batch failed ({exc}); falling back per tile')
+        entries = {}
+        for item in wanted_versions:
+            try:
+                entries.update(await account.deployments_version_entries([item]))
+            except Exception as item_exc:
+                debug(f'[pipe_deploy] desktop: version entry for {item[1]} v{item[2]} failed: {item_exc}')
 
     tiles = []
     for name, publisher_org, version, rung in picks:

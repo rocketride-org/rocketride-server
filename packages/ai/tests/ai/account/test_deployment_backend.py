@@ -1919,3 +1919,61 @@ async def test_meta_json_stays_bounded_across_publish_delete_cycles_and_migrates
     migrated = await backend.history('org-1', 'acme.legacy')
     assert [r['action'] for r in migrated['rows']] == ['reply', 'publish']
     assert 'history' not in json.loads(await store.read_file(legacy_path))
+    assert 'pendingHistory' not in json.loads(await store.read_file(legacy_path))
+
+
+@pytest.mark.asyncio
+async def test_delete_version_and_legacy_migration_recover_when_history_append_fails(tmp_path):
+    """Unwritable history.jsonl preserves pending audit rows and delete-retry records until flushed."""
+    from ai.account.store import StorageError
+    from ai.account.store_providers.filesystem.filesystem import FilesystemStore
+
+    store = FilesystemStore(f'filesystem://{tmp_path}')
+    backend = FileDeploymentBackend(store)
+    pipe = {
+        'schema': 2,
+        'project_id': 'recover',
+        'name': 'Recover',
+        'source': 'w1',
+        'components': [
+            {'id': 'w1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source', 'type': 'rocketride.webhook'}}
+        ],
+    }
+
+    entry = await backend.publish('org-1', 'acme.recover', pipe, ACTOR, 'v1')
+    artifact_file = entry['artifactPath']
+    assert (tmp_path / artifact_file).exists()
+
+    # Plant a legacy inline row alongside the published version to verify legacy preservation too
+    meta_rel = backend._meta_path('org-1', 'acme.recover')
+    meta_obj = json.loads(await store.read_file(meta_rel))
+    meta_obj['history'] = [{'at': 0.5, 'action': 'legacy_note', 'teamId': '', 'version': 1, 'actor': ACTOR}]
+    await store.write_file(meta_rel, json.dumps(meta_obj))
+
+    # Fail history.jsonl append during delete_version
+    real_append = store.append_file
+    fail_append = True
+
+    async def flaky_append(path: str, content: str) -> None:
+        if fail_append and path.endswith('history.jsonl'):
+            raise StorageError('history.jsonl read-only')
+        await real_append(path, content)
+
+    store.append_file = flaky_append  # type: ignore[method-assign]
+
+    with pytest.raises(StorageError, match='read-only'):
+        await backend.delete_version('org-1', 'acme.recover', 1, ACTOR)
+
+    # Artifact remains on disk, meta committed pendingHistory, and history() still shows every row once
+    assert (tmp_path / artifact_file).exists()
+    hist_during_outage = await backend.history('org-1', 'acme.recover', None, {'page_size': 20})
+    assert [r['action'] for r in hist_during_outage['rows']] == ['delete', 'legacy_note', 'publish']
+
+    # Once history.jsonl recovers, retrying delete_version finishes artifact cleanup and flushes pendingHistory
+    fail_append = False
+    retried = await backend.delete_version('org-1', 'acme.recover', 1, ACTOR)
+    assert retried['deleted'] is True
+    assert not (tmp_path / artifact_file).exists()
+    hist_after = await backend.history('org-1', 'acme.recover', None, {'page_size': 20})
+    assert [r['action'] for r in hist_after['rows']] == ['delete', 'legacy_note', 'publish']
+    assert 'pendingHistory' not in json.loads(await store.read_file(meta_rel))

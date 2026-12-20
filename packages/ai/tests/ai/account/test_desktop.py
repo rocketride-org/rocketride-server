@@ -1241,3 +1241,71 @@ async def test_push_account_computes_desktop_pipe_tiles_once_across_many_connect
         for _, _, body in sent
     )
     assert conns[0]._account_info.apps is not conns[1]._account_info.apps
+
+
+@pytest.mark.asyncio
+async def test_push_account_skips_deauthed_connection_and_superseded_push(monkeypatch):
+    """Deauthed sessions and superseded overlapping pushes never send stale account payloads."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from ai.account import manifest_push
+
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    call_num = 0
+
+    class _Acct:
+        _service = None
+
+        async def get_apps_for_user(self, user_id, orgs):
+            nonlocal call_num
+            call_num += 1
+            if call_num == 1:
+                first_started.set()
+                await release_first.wait()
+                return [{'id': 'rocketride.stale', 'appStatus': 'free', 'onDesktop': True}]
+            return [{'id': 'rocketride.fresh', 'appStatus': 'free', 'onDesktop': True}]
+
+        async def desktop_pipe_tiles(self, info):
+            return []
+
+    monkeypatch.setattr('ai.account.account', _Acct())
+
+    sent: List[Any] = []
+    info_stay = SimpleNamespace(
+        userId='u1',
+        organization={'id': 'o1', 'developerId': 'acme', 'teams': []},
+        teamOrder=[],
+        endpoints=None,
+        apps=[],
+    )
+    info_stay.to_push_result = lambda: {'apps': list(info_stay.apps)}
+    info_gone = SimpleNamespace(
+        userId='u1',
+        organization={'id': 'o1', 'developerId': 'acme', 'teams': []},
+        teamOrder=[],
+        endpoints=None,
+        apps=[],
+    )
+    info_gone.to_push_result = lambda: {'apps': list(info_gone.apps)}
+
+    async def _send_stay(name, body=None):
+        sent.append(('stay', [a['id'] for a in body['apps']]))
+
+    async def _send_gone(name, body=None):
+        sent.append(('gone', [a['id'] for a in body['apps']]))
+
+    conn_stay = SimpleNamespace(_account_info=info_stay, send_event=_send_stay)
+    conn_gone = SimpleNamespace(_account_info=info_gone, send_event=_send_gone)
+    server = SimpleNamespace(_connections={1: conn_stay, 2: conn_gone})
+
+    t1 = asyncio.create_task(manifest_push.push_account(server, 'u1'))
+    await first_started.wait()
+    # Deauth conn_gone and run a newer push before t1 resumes
+    conn_gone._account_info = None
+    await manifest_push.push_account(server, 'u1')
+    release_first.set()
+    await t1
+
+    assert sent == [('stay', ['rocketride.fresh'])]

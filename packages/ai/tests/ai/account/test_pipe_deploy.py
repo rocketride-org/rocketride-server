@@ -808,3 +808,53 @@ async def test_resolve_pins_own_namespace_reads_publish_rows_once(monkeypatch):
 
     assert [(p.rung, p.version) for p in pins.pins] == [('me', 2), ('public', 1)]
     account.publish_of_app.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_desktop_pipe_tiles_falls_back_when_batch_publish_or_version_read_fails(monkeypatch):
+    """An unreadable unrelated project during batch reads must not suppress healthy desktop tiles."""
+    import ai.account as account_pkg
+
+    names = ['acme.good', 'acme.bad']
+    account = _catalog_account(
+        own_rows=[_pub('acme.good', ME, version=2)],
+        public_rows=[],
+        versions={('org-1', 'acme.good'): [_listed(2, name='Good Pipe')]},
+    )
+    account.deployments_kinds = AsyncMock(return_value={'acme.good': 'pipe', 'acme.bad': 'pipe'})
+    account.publish_list = AsyncMock(side_effect=OSError('corrupt sibling project'))
+
+    async def publish_of_app(org_id, app_id, audiences):
+        if app_id == 'acme.bad':
+            raise OSError('unreadable bad project')
+        return [_pub('acme.good', ME, version=2)]
+
+    async def deployments_versions(org_id, app_id):
+        if app_id == 'acme.good':
+            return [_listed(2, name='Good Pipe')]
+        raise OSError('unreadable bad versions')
+
+    account.publish_of_app = AsyncMock(side_effect=publish_of_app)
+    account.deployments_versions = AsyncMock(side_effect=deployments_versions)
+    monkeypatch.setattr(account_pkg, 'account', account)
+
+    tiles = await pipe_deploy_mod.desktop_pipe_tiles(account, _caller(), names)
+    assert [t['id'] for t in tiles] == ['acme.good']
+    assert tiles[0]['onDesktop'] is True
+
+    # Also isolate per-item failures when the version-entries batch fails
+    account2 = _catalog_account(
+        own_rows=[_pub('acme.good', ME, version=2), _pub('acme.bad', ME, version=1)],
+        public_rows=[],
+        versions={('org-1', 'acme.good'): [_listed(2, name='Good Pipe')]},
+    )
+    account2.deployments_kinds = AsyncMock(return_value={'acme.good': 'pipe', 'acme.bad': 'pipe'})
+
+    async def flaky_version_entries(wanted):
+        if len(wanted) > 1 or wanted[0][1] == 'acme.bad':
+            raise OSError('bad version entry')
+        return {('org-1', 'acme.good', 2): _listed(2, name='Good Pipe')}
+
+    account2.deployments_version_entries = AsyncMock(side_effect=flaky_version_entries)
+    tiles2 = await pipe_deploy_mod.desktop_pipe_tiles(account2, _caller(), names)
+    assert [t['id'] for t in tiles2] == ['acme.good']

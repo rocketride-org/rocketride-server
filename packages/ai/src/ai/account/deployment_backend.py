@@ -55,9 +55,10 @@ import hashlib
 import json
 import time
 import unicodedata
+import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, AsyncGenerator, Dict, List, Optional, Sequence, Tuple
+from typing import Any, AsyncGenerator, Dict, List, Optional, Sequence, Set, Tuple
 
 from rocketlib import error
 
@@ -659,6 +660,22 @@ class FileDeploymentBackend:
                     ),
                     None,
                 )
+                if deleted is None:
+                    for batch in reversed(meta.get('pendingHistory') or []):
+                        if not isinstance(batch, dict):
+                            continue
+                        deleted = next(
+                            (
+                                row
+                                for row in reversed(batch.get('rows') or [])
+                                if isinstance(row, dict)
+                                and row.get('action') == 'delete'
+                                and int(row.get('version') or 0) == version
+                            ),
+                            None,
+                        )
+                        if deleted is not None:
+                            break
                 if deleted is None:
                     logged = await self._read_history_log(org_id, project_id)
                     deleted = next(
@@ -1753,20 +1770,22 @@ class FileDeploymentBackend:
         """
         _safe_id(org_id, 'org_id')
         _safe_id(project_id, 'project_id')
-        meta = await self._read_meta(org_id, project_id)
         rows: List[Dict[str, Any]] = []
-        if meta is not None:
-            # 'seq' = append position in the FULL trail: the stable identity
-            # and order key of an append-only log. Timestamps can tie inside
-            # the clock's resolution; seq cannot — so newest-first is simply
-            # seq descending, and pages never shuffle rows across requests.
-            # The DB backend exposes its row id under the same key.
-            legacy = meta.get('history') if isinstance(meta.get('history'), list) else []
-            logged = await self._read_history_log(org_id, project_id)
-            rows = [{'seq': i, **r} for i, r in enumerate([*legacy, *logged])]
-            if team_id is not None:
-                team_id = normalize_audience(team_id)
-                rows = [r for r in rows if r['teamId'] in ('', team_id)]
+        async with self._project_lock(org_id, project_id):
+            meta = await self._read_meta(org_id, project_id)
+            if meta is not None:
+                # 'seq' = append position in the FULL trail: the stable identity
+                # and order key of an append-only log. Timestamps can tie inside
+                # the clock's resolution; seq cannot — so newest-first is simply
+                # seq descending, and pages never shuffle rows across requests.
+                # The DB backend exposes its row id under the same key.
+                legacy = meta.get('history') if isinstance(meta.get('history'), list) else []
+                logged, seen_ids = await self._read_history_log_with_ids(org_id, project_id)
+                pending = self._unlogged_pending_rows(meta, seen_ids)
+                rows = [{'seq': i, **r} for i, r in enumerate([*legacy, *logged, *pending])]
+                if team_id is not None:
+                    team_id = normalize_audience(team_id)
+                    rows = [r for r in rows if r['teamId'] in ('', team_id)]
         return paginate_rows(
             rows,
             list_args or {},
@@ -1893,13 +1912,14 @@ class FileDeploymentBackend:
             existing = ''
         await self._store.write_file(path, existing + payload)
 
-    async def _read_history_log(self, org_id: str, project_id: str) -> List[Dict[str, Any]]:
-        """Read and normalize rows from the project's sibling history.jsonl log."""
+    async def _read_history_log_with_ids(self, org_id: str, project_id: str) -> Tuple[List[Dict[str, Any]], Set[str]]:
+        """Read and deduplicate rows from the sibling history.jsonl log, returning ``(rows, seen_row_ids)``."""
         try:
             data = await self._store.read_file(self._history_path(org_id, project_id))
         except StorageNotFoundError:
-            return []
+            return [], set()
         rows: List[Dict[str, Any]] = []
+        seen_ids: Set[str] = set()
         for line in data.splitlines():
             line = line.strip()
             if not line:
@@ -1911,10 +1931,105 @@ class FileDeploymentBackend:
                 continue
             if not isinstance(event, dict):
                 continue
+            row_id = event.pop('_batch', None)
+            if isinstance(row_id, str) and row_id:
+                if row_id in seen_ids:
+                    continue
+                seen_ids.add(row_id)
             if event.get('teamId') and not is_audience(event['teamId']):
                 event['teamId'] = translate_legacy_audience(event['teamId'])
             rows.append(event)
+        return rows, seen_ids
+
+    async def _read_history_log(self, org_id: str, project_id: str) -> List[Dict[str, Any]]:
+        """Read and normalize rows from the project's sibling history.jsonl log."""
+        rows, _ = await self._read_history_log_with_ids(org_id, project_id)
         return rows
+
+    @staticmethod
+    def _unlogged_pending_rows(meta: Dict[str, Any], seen_ids: Set[str]) -> List[Dict[str, Any]]:
+        """Pending history rows committed in meta.json that have not yet reached history.jsonl."""
+        out: List[Dict[str, Any]] = []
+        for batch in meta.get('pendingHistory') or ():
+            if not isinstance(batch, dict):
+                continue
+            batch_id = batch.get('id')
+            for idx, row in enumerate(batch.get('rows') or ()):
+                if not isinstance(row, dict):
+                    continue
+                row_id = f'{batch_id}:{idx}' if isinstance(batch_id, str) and batch_id else ''
+                if row_id and row_id in seen_ids:
+                    continue
+                clean = {k: v for k, v in row.items() if k != '_batch'}
+                if clean.get('teamId') and not is_audience(clean['teamId']):
+                    clean['teamId'] = translate_legacy_audience(clean['teamId'])
+                out.append(clean)
+        return out
+
+    async def _flush_pending_history(
+        self,
+        org_id: str,
+        project_id: str,
+        pending_batches: List[Dict[str, Any]],
+        *,
+        had_prior: bool,
+    ) -> None:
+        """Idempotently append pending meta.json history batches to history.jsonl, then clear them from meta.json."""
+        seen_ids: Set[str] = set()
+        if had_prior:
+            _, seen_ids = await self._read_history_log_with_ids(org_id, project_id)
+        to_append: List[Dict[str, Any]] = []
+        flushed_ids: Set[str] = set()
+        for batch in pending_batches:
+            if not isinstance(batch, dict):
+                continue
+            batch_id = batch.get('id')
+            if isinstance(batch_id, str) and batch_id:
+                flushed_ids.add(batch_id)
+            for idx, row in enumerate(batch.get('rows') or ()):
+                if not isinstance(row, dict):
+                    continue
+                row_id = f'{batch_id}:{idx}' if isinstance(batch_id, str) and batch_id else ''
+                if row_id and row_id in seen_ids:
+                    continue
+                stamped = {**row, '_batch': row_id} if row_id else dict(row)
+                to_append.append(stamped)
+                if row_id:
+                    seen_ids.add(row_id)
+        if to_append:
+            await self._append_history(org_id, project_id, to_append)
+        if flushed_ids:
+            await self._clear_pending_history(org_id, project_id, flushed_ids)
+
+    async def _clear_pending_history(self, org_id: str, project_id: str, flushed_ids: Set[str]) -> None:
+        """Remove already-appended pending history batches from meta.json via CAS so meta.json stays O(1)."""
+        path = self._meta_path(org_id, project_id)
+        for _ in range(_CAS_ATTEMPTS):
+            try:
+                data, cas_version = await self._store.read_file_with_metadata(path)
+                meta = json.loads(data)
+            except StorageNotFoundError:
+                return
+            current = meta.get('pendingHistory')
+            if not isinstance(current, list) or not current:
+                return
+            remaining = [b for b in current if not (isinstance(b, dict) and b.get('id') in flushed_ids)]
+            if len(remaining) == len(current):
+                return
+            if remaining:
+                meta['pendingHistory'] = remaining
+            else:
+                meta.pop('pendingHistory', None)
+            encoded = json.dumps(meta, separators=(',', ':'))
+            try:
+                await self._store.write_file_atomic(path, encoded, expected_version=cas_version)
+            except VersionMismatchError:
+                continue
+            snap = self._snapshot_caches()
+            if snap is not None:
+                snap[0].pop(org_id, None)
+                snap[1].pop((org_id, project_id), None)
+            return
 
     def _deployments_prefix(self, org_id: str) -> str:
         """Physical prefix of an org's deployments tree."""
@@ -2023,6 +2138,12 @@ class FileDeploymentBackend:
             for event in meta['history']:
                 if isinstance(event, dict) and event.get('teamId') and not is_audience(event['teamId']):
                     event['teamId'] = translate_legacy_audience(event['teamId'])
+        if isinstance(meta.get('pendingHistory'), list):
+            for batch in meta['pendingHistory']:
+                if isinstance(batch, dict) and isinstance(batch.get('rows'), list):
+                    for event in batch['rows']:
+                        if isinstance(event, dict) and event.get('teamId') and not is_audience(event['teamId']):
+                            event['teamId'] = translate_legacy_audience(event['teamId'])
         # A pre-C.17 publish row carries no kind: stamp the kind of the version
         # it points at, so every reader and every row returned agree
         for row in publishes.values():
@@ -2049,6 +2170,15 @@ class FileDeploymentBackend:
                 }
         return meta
 
+    def _project_lock(self, org_id: str, project_id: str) -> asyncio.Lock:
+        """Per-project in-process lock folded like FilesystemStore so meta/history operations serialize."""
+        locks = self.__dict__.setdefault('_meta_locks', {})
+        key = unicodedata.normalize('NFC', f'{org_id}/{project_id}').casefold()
+        lock = locks.get(key)
+        if lock is None:
+            lock = locks[key] = asyncio.Lock()
+        return lock
+
     async def _mutate_meta(self, org_id: str, project_id: str, mutate) -> Any:
         """Read-modify-write of meta.json, one mutate at a time per project.
 
@@ -2063,15 +2193,7 @@ class FileDeploymentBackend:
         Raises:
             ValueError: The meta at this name's path is another name's (``name_collision_message``).
         """
-        locks = self.__dict__.setdefault('_meta_locks', {})
-        # The key is folded as the filesystem store folds its own lock key (NFC, then case-folded): two names a
-        # volume holds as one meta file share one lock, so their first deploys cannot both create it. Where the
-        # volume keeps them apart they only wait for each other
-        key = unicodedata.normalize('NFC', f'{org_id}/{project_id}').casefold()
-        lock = locks.get(key)
-        if lock is None:
-            lock = locks[key] = asyncio.Lock()
-        async with lock:
+        async with self._project_lock(org_id, project_id):
             return await self._mutate_meta_unlocked(org_id, project_id, mutate)
 
     async def _mutate_meta_unlocked(self, org_id: str, project_id: str, mutate) -> Any:
@@ -2106,10 +2228,18 @@ class FileDeploymentBackend:
                 meta.setdefault('history', [])
 
             result = await mutate(meta)
-            # Keep meta.json bounded: history rows (including any legacy inline
-            # rows being migrated) are appended to the sibling history.jsonl log
-            # after meta.json commits rather than rewritten inline under CAS.
-            pending_history = list(meta.pop('history', None) or [])
+            # Commit pending history (including any migrated legacy inline rows)
+            # atomically inside meta.json before appending to history.jsonl so an
+            # append failure or crash never loses audit rows or delete-retry records.
+            prior_pending = list(meta.get('pendingHistory') or [])
+            new_rows = list(meta.pop('history', None) or [])
+            pending_batches = list(prior_pending)
+            if new_rows:
+                pending_batches.append({'id': uuid.uuid4().hex, 'rows': new_rows})
+            if pending_batches:
+                meta['pendingHistory'] = pending_batches
+            else:
+                meta.pop('pendingHistory', None)
 
             try:
                 encoded = json.dumps(meta, separators=(',', ':'))
@@ -2129,8 +2259,8 @@ class FileDeploymentBackend:
             if snap is not None:
                 snap[0].pop(org_id, None)
                 snap[1].pop((org_id, project_id), None)
-            if pending_history:
-                await self._append_history(org_id, project_id, pending_history)
+            if pending_batches:
+                await self._flush_pending_history(org_id, project_id, pending_batches, had_prior=bool(prior_pending))
             return result
         raise StorageError(f'deployments: meta update contention for {org_id}/{project_id}: {last}')
 

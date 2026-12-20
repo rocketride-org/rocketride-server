@@ -76,7 +76,12 @@ async def push_account(server: Any, user_id: str, removed: Sequence[str] = ()) -
             debug(f'[manifest_push] push_account_update failed for {user_id}: {exc}')
     else:
         # OSS: rebuild the apps list and desktop agent tiles once per distinct
-        # connection scope, never once per idle connection.
+        # connection scope, never once per idle connection. Track a per-user
+        # generation on the server so an older overlapping push never overwrites
+        # a newer removal or addition.
+        gens = server.__dict__.setdefault('_account_push_gen', {})
+        gen = gens.get(user_id, 0) + 1
+        gens[user_id] = gen
         targets = [
             (conn, info)
             for conn in list(server._connections.values())
@@ -91,10 +96,16 @@ async def push_account(server: Any, user_id: str, removed: Sequence[str] = ()) -
             except Exception as exc:
                 debug(f'[manifest_push] OSS apps rebuild failed: {exc}')
                 return
+            if gens.get(user_id) != gen:
+                return
             base_apps = [a for a in apps if a.get('id')]
             listed_by_scope: Dict[Tuple[Any, ...], List[Dict[str, Any]]] = {}
             for conn, info in targets:
                 try:
+                    if gens.get(user_id) != gen:
+                        return
+                    if getattr(conn, '_account_info', None) is not info:
+                        continue
                     scope_key = _tile_scope_key(info)
                     cached = listed_by_scope.get(scope_key)
                     if cached is None:
@@ -121,6 +132,10 @@ async def push_account(server: Any, user_id: str, removed: Sequence[str] = ()) -
                         listed_by_scope[scope_key] = listed
                         cached = listed
 
+                    if gens.get(user_id) != gen:
+                        return
+                    if getattr(conn, '_account_info', None) is not info:
+                        continue
                     info.apps = [dict(a) for a in cached]
                     await _send(conn, 'apaext_account', info.to_push_result())
                 except Exception as exc:
