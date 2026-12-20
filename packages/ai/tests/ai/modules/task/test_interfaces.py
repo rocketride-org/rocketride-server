@@ -390,8 +390,9 @@ async def test_a_component_the_version_does_not_contain_is_left_to_the_callers_c
     assert await schedule_refusal({'components': []}, 'gone', lookup) is None
 
 
-#: The sources shipped when the rule was written: each starts runs today, so none may ever be refused as "not a
-#: source". Azure, SharePoint and the Pipeline Tool are not in the class ``source``.
+#: The nodes that called themselves a source when the rule was written: none may ever be refused as "not a source".
+#: Azure, SharePoint and the Pipeline Tool are not in the class ``source``. No run starts from the Pipeline Tool (an
+#: agent's calls enter it), but it declares a kind, so it gets the request source's sentence.
 SHIPPED_SOURCES = {
     'rocketride.aws',
     'rocketride.azure',
@@ -429,7 +430,7 @@ def _definitions() -> Dict[str, Dict[str, Any]]:
 
 def _made_as_a_source(definition: Dict[str, Any]) -> bool:
     """
-    Whether a node is built to start runs, by anything its definition says, read without the rule under test.
+    Whether anything in a node's definition calls it a source, read without the rule under test.
 
     Wider than the rule: the source form (``source.mode``) and an endpoint
     that is no target count too. A later source that says so ONLY there
@@ -468,5 +469,7 @@ async def test_the_servers_own_catalog_keeps_the_marks_the_rule_reads():
     assert {'rocketride.azure', 'rocketride.webhook', 'rocketride.tool_pipe'} <= set(known)
     for name, entry in known.items():
         assert NOT_A_SOURCE not in await _refusals(entry), name
+    request = '"it" is a request source: its callers start it, so it takes no schedule or run-now'
+    assert await _refusals(known['rocketride.tool_pipe']) == [request] * 3
     parse = await services_catalog.lookup_for(None)('rocketride.parse')
     assert await _refusals(parse) == [NOT_A_SOURCE] * 3

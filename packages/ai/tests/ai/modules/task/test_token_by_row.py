@@ -271,18 +271,6 @@ async def test_a_scoped_key_gets_no_id_outside_its_endpoints():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('retired', [f'user~{USER}', 'user~', '~public'])
-async def test_a_retired_spelling_is_refused_with_the_forms_that_are_read(retired):
-    """It was looked up as a team id and refused as "Access denied", which says nothing of what to write."""
-    server, _controls = _live(*ALL)
-    conn = _conn(TaskCommands, server, READERS['an admin'])
-    with pytest.raises(ValueError) as err:
-        await conn.on_rrext_get_token({'arguments': {'projectId': 'docBrain', 'source': 'parsePDF', 'teamId': retired}})
-    for form in ('=user/<uid>', '=team/<tid>', '=org/<oid>', '@public'):
-        assert form in str(err.value)
-
-
-@pytest.mark.asyncio
 async def test_another_users_space_and_an_unknown_team_stay_refused():
     server, controls = _live(*ALL)
     for team_id, refusal in (
@@ -294,6 +282,17 @@ async def test_another_users_space_and_an_unknown_team_stay_refused():
         (ORG, 'PermissionError'),
     ):
         assert await _token(server, controls, READERS['the caller of the runs'], team_id) == refusal, team_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reader', list(READERS))
+async def test_a_text_that_names_no_team_finds_no_run_for_anyone(reader):
+    """Any text without a root is read as a team id, so one that names no team of the reader is refused, as it was."""
+    server, controls = _live(*ALL)
+    # An operator passes the team check, and the resolver then knows no such team of theirs
+    refusal = 'TaskPermissionDenied' if 'operator' in reader else 'PermissionError'
+    for team_id in ('public', 'org', USER, ORG, 'no-such-team'):
+        assert await _token(server, controls, READERS[reader], team_id) == refusal, team_id
 
 
 @pytest.mark.asyncio

@@ -192,10 +192,11 @@ def source_kind(entry: Optional[Mapping[str, Any]]) -> str:
     """
     How work reaches a source, as its service declares it: the ONE rule for a source's kind.
 
-    ``request`` (its callers start it: webhook, chat, dropper, tools, the
-    Pipeline Tool), ``listener`` (it waits for messages of its own: Telegram,
-    Discord) or ``scan`` (it reads on its own and finishes). What takes a
-    schedule or a run-now is decided from it (``schedule_refusal``).
+    ``request`` (its work arrives as calls: webhook, chat, dropper, tools, and
+    the Pipeline Tool, which an agent calls), ``listener`` (it waits for
+    messages of its own: Telegram, Discord) or ``scan`` (it reads on its own
+    and finishes). What takes a schedule or a run-now is decided from it
+    (``schedule_refusal``).
 
     Args:
         entry: The catalog entry for the source's provider, or None.
@@ -218,20 +219,24 @@ def source_kind(entry: Optional[Mapping[str, Any]]) -> str:
 
 def _declares_source(component: Mapping[str, Any], entry: Mapping[str, Any]) -> bool:
     """
-    Whether anything says a component of a known provider is a source, for what may start it.
+    Whether anything calls a component of a known provider a source, for what may take a schedule or a run-now.
 
     Wider than the ``source`` classType word the interface map reads: Azure
-    and SharePoint carry no classType at all and the Pipeline Tool is in the
-    class ``tool``, yet each starts a run and declares it, by its
-    ``sourceKind`` or by the ``_source`` lanes it emits. The pipeline's own
-    mark (``config.mode``) counts in any letter case, as the engine reads it.
+    and SharePoint carry no classType at all, and say what they are by their
+    ``sourceKind`` and their ``_source`` lanes. The pipeline's own mark
+    (``config.mode``) counts in any letter case, as the engine reads it.
+
+    Not whether a run can START from the component. No run can from the
+    Pipeline Tool (a filter: an agent's calls enter it), but it declares a
+    ``sourceKind``, so ``schedule_refusal`` judges it by that kind and it
+    gets the request source's sentence, not "is not a source".
 
     Args:
         component: One entry of the pipeline's ``components``.
         entry: The catalog entry for its provider.
 
     Returns:
-        True when the service or the pipeline says it is a source.
+        True when the service or the pipeline calls it a source.
     """
     if CONST_SOURCE_CLASS_TYPE in _class_types(entry) or entry.get('sourceKind') in SOURCE_KINDS:
         return True
@@ -260,8 +265,8 @@ async def schedule_refusal(
     so a schedule of it needs a run window (without one the run never ends
     and the overlap guard skips every later firing), while a run-now of it
     runs until it is stopped. A ``scan`` source takes both. A component of
-    a known provider that is no source (``_declares_source``) takes neither:
-    nothing could start from it. A source the pipeline does not contain, or
+    a known provider that nothing calls a source (``_declares_source``)
+    takes neither. A source the pipeline does not contain, or
     whose provider the catalog does not know, is a ``scan``.
 
     Args:
@@ -285,7 +290,7 @@ async def schedule_refusal(
     kind = source_kind(entry)
     name = str(component.get('name') or source_id) if component is not None else str(source_id)
 
-    # Step 2: a node the catalog knows and nothing calls a source starts no run
+    # Step 2: a node the catalog knows and nothing calls a source takes neither
     if component is not None and isinstance(entry, Mapping) and not _declares_source(component, entry):
         return f'"{name}" is not a source: only a source takes a schedule or a run-now'
 

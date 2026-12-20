@@ -665,7 +665,11 @@ class TaskCommands(DAPConn):
         Raises:
             TaskError: ``TASK_INVALID_ARGUMENT`` (``field='team'``) for the
                 retired ``team`` option
-            ValueError: ``teamId`` is no audience, or another user's space
+            ValueError: ``projectId`` or ``source`` is missing, or ``teamId``
+                is no audience and no team id, or is another user's space
+            PermissionError: the caller has no task right, none on the team
+                ``teamId`` names (a text with no ``@`` or ``=`` in front is a
+                team id), or it names another organization
             Exception: If task does not exist
         """
         try:
@@ -688,13 +692,8 @@ class TaskCommands(DAPConn):
 
             # A deployment row's audience passed back unchanged (plan 2.5): a
             # team's run, the caller's own personal one (the @me rung), or one
-            # on the org's or the store's rung. Any other text is a team id,
-            # but the two retired spellings, which no team id can be
+            # on the org's or the store's rung. Any other text is a team id
             root_kind = root_id = ''
-            if team_id == '~public' or team_id.startswith('user~'):
-                raise ValueError(
-                    f'Not an audience: {team_id!r} (expected =user/<uid>, =team/<tid>, =org/<oid> or @public)'
-                )
             if team_id.startswith(('@', '=')):
                 audience = parse_audience(team_id)
                 if audience.kind in (KIND_ORG, KIND_PUBLIC):
