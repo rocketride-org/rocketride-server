@@ -128,25 +128,31 @@ def install_node_baseline() -> None:
         depends(requirements)
 
 
+def _nodes_roots() -> list[str]:
+    """Every distinct ``<entry>/nodes`` folder on ``sys.path``, resolved, in path order."""
+    roots: list[str] = []
+    seen: set[str] = set()
+    for entry in sys.path:
+        if not isinstance(entry, str):
+            continue
+        candidate = join(entry or os.getcwd(), 'nodes')
+        if not os.path.isdir(candidate):
+            continue
+        resolved = realpath(candidate)
+        key = os.path.normcase(resolved)
+        if key not in seen:
+            seen.add(key)
+            roots.append(resolved)
+    return roots
+
+
 class _NodesNamespaceFinder(importlib.abc.MetaPathFinder):
     """Resolve ``nodes`` as a PEP 420 namespace package even when a leftover ``nodes/__init__.py`` exists."""
 
     def find_spec(self, fullname: str, path=None, target=None):
         if fullname != 'nodes' or path is not None:
             return None
-        locations: list[str] = []
-        seen: set[str] = set()
-        for entry in sys.path:
-            if not isinstance(entry, str):
-                continue
-            candidate = join(entry or os.getcwd(), 'nodes')
-            if not os.path.isdir(candidate):
-                continue
-            resolved = realpath(candidate)
-            key = os.path.normcase(resolved)
-            if key not in seen:
-                seen.add(key)
-                locations.append(resolved)
+        locations = _nodes_roots()
         if not locations:
             return None
         spec = importlib.machinery.ModuleSpec('nodes', None, is_package=True)
@@ -164,18 +170,7 @@ def ensure_nodes_namespace() -> bool:
     """
     suffixes = tuple(importlib.machinery.SOURCE_SUFFIXES) + tuple(importlib.machinery.BYTECODE_SUFFIXES)
     shadowing: list[str] = []
-    seen: set[str] = set()
-    for entry in sys.path:
-        if not isinstance(entry, str):
-            continue
-        candidate = join(entry or os.getcwd(), 'nodes')
-        if not os.path.isdir(candidate):
-            continue
-        resolved = realpath(candidate)
-        key = os.path.normcase(resolved)
-        if key in seen:
-            continue
-        seen.add(key)
+    for resolved in _nodes_roots():
         for ext in suffixes:
             init_file = join(resolved, f'__init__{ext}')
             if os.path.isfile(init_file):
