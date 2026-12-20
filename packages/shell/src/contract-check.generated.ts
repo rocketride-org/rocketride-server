@@ -1057,6 +1057,8 @@ import type { DesktopFirstUse as Frozen_DesktopFirstUse } from '../contract/vers
 import type { DesktopFirstUse as Current_DesktopFirstUse } from './api';
 import type { PlatformPlan as Frozen_PlatformPlan } from '../contract/versions/v15';
 import type { PlatformPlan as Current_PlatformPlan } from './api';
+import type { AppRequestRecord as Frozen_AppRequestRecord } from '../contract/versions/v16';
+import type { AppRequestRecord as Current_AppRequestRecord } from './api';
 import type { DesktopGroupApp as Frozen_DesktopGroupApp } from '../contract/versions/v16';
 import type { DesktopGroupApp as Current_DesktopGroupApp } from './api';
 import type { DesktopGroup as Frozen_DesktopGroup } from '../contract/versions/v16';
@@ -2129,6 +2131,8 @@ const _t_DesktopFirstUse: Frozen_DesktopFirstUse = {} as Current_DesktopFirstUse
 void _t_DesktopFirstUse;
 const _t_PlatformPlan: Frozen_PlatformPlan = {} as Current_PlatformPlan;
 void _t_PlatformPlan;
+const _t_AppRequestRecord: Frozen_AppRequestRecord = {} as Current_AppRequestRecord;
+void _t_AppRequestRecord;
 const _t_DesktopGroupApp: Frozen_DesktopGroupApp = {} as Current_DesktopGroupApp;
 void _t_DesktopGroupApp;
 const _t_DesktopGroup: Frozen_DesktopGroup = {} as Current_DesktopGroup;

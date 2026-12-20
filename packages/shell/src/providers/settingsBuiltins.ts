@@ -41,9 +41,11 @@
 // =============================================================================
 
 import { registerAgentConnectionsSettings } from '../modules/agent-connections/AgentConnectionsSettings';
+import { registerRequestsSettings } from '../modules/requests/RequestsSettings';
 
 // =============================================================================
 // REGISTRATION
 // =============================================================================
 
 registerAgentConnectionsSettings();
+registerRequestsSettings();

@@ -321,3 +321,42 @@ export interface TeamMemberParams {
 	/** Permissions to grant within the team. */
 	permissions: string[];
 }
+
+/** One member's request for a paid app, as the workspace's admins and the asker see it. */
+export interface AppRequestRecord {
+	/** The request's id. */
+	id: string;
+
+	/** The organization the request was made in. */
+	orgId: string;
+
+	/** The asker's user ID. */
+	userId: string;
+
+	/** The asker's display name. */
+	displayName: string;
+
+	/** The requested app's id. */
+	appId: string;
+
+	/** The app's public listing name, else its id. */
+	appName: string;
+
+	/** The asker's team at ask time, or null when they were on no team. */
+	teamId: string | null;
+
+	/** That team's name, or null when the team is gone. */
+	teamName: string | null;
+
+	/** "open" until it is granted (the app reaches the asker) or declined. */
+	status: 'open' | 'granted' | 'declined';
+
+	/** Whether the workspace has an active subscription to the app. */
+	subscribed: boolean;
+
+	/** When the request was made (ISO 8601, UTC). */
+	createdAt: string;
+
+	/** When it was granted or declined (ISO 8601, UTC), else null. */
+	answeredAt: string | null;
+}

@@ -32,7 +32,7 @@
 
 import type { RocketRideClient } from './client.js';
 import type { ConnectResult, DesktopLayout } from './types/client.js';
-import type { OrgDetail, DeleteOrgPrecheck, ApiKeyRecord, MemberRecord, TeamRecord, TeamDetail, ProfileUpdate, CreateKeyParams, InviteMemberParams, InvitedMember, TeamMemberParams } from './types/account.js';
+import type { OrgDetail, DeleteOrgPrecheck, ApiKeyRecord, MemberRecord, TeamRecord, TeamDetail, ProfileUpdate, CreateKeyParams, InviteMemberParams, InvitedMember, TeamMemberParams, AppRequestRecord } from './types/account.js';
 import { CommandException } from './exceptions/index.js';
 
 /** The refusal of every stored-environment call; the server words it the same way. */
@@ -309,6 +309,67 @@ export class AccountApi {
 	 */
 	async resendInvite(orgId: string, userId: string): Promise<void> {
 		await this.client.call('rrext_account_members', { subcommand: 'resend_invite', orgId, userId });
+	}
+
+	// =========================================================================
+	// APP REQUESTS
+	// =========================================================================
+
+	/**
+	 * Asks the workspace for a paid app that does not reach the caller yet.
+	 * Asking again while a request is open returns that request.
+	 *
+	 * @param orgId - Organisation UUID.
+	 * @param appId - The app's id.
+	 * @returns The open request.
+	 */
+	async askForApp(orgId: string, appId: string): Promise<AppRequestRecord> {
+		const body = await this.client.call('rrext_account_members', { subcommand: 'request_ask', orgId, appId });
+		return body.request;
+	}
+
+	/**
+	 * Cancels one of the caller's own open app requests.
+	 *
+	 * @param orgId     - Organisation UUID.
+	 * @param requestId - The request's id.
+	 */
+	async cancelAppRequest(orgId: string, requestId: string): Promise<void> {
+		await this.client.call('rrext_account_members', { subcommand: 'request_cancel', orgId, requestId });
+	}
+
+	/**
+	 * Fetches the caller's own open app requests in an organization.
+	 *
+	 * @param orgId - Organisation UUID.
+	 * @returns The caller's open requests (empty when requests are off).
+	 */
+	async listMyAppRequests(orgId: string): Promise<AppRequestRecord[]> {
+		const body = await this.client.call('rrext_account_members', { subcommand: 'request_list_mine', orgId });
+		return body.requests ?? [];
+	}
+
+	/**
+	 * Fetches every open app request in an organization. Only org admins can list them.
+	 *
+	 * @param orgId - Organisation UUID.
+	 * @returns The open requests, newest first (empty when requests are off).
+	 */
+	async listAppRequests(orgId: string): Promise<AppRequestRecord[]> {
+		const body = await this.client.call('rrext_account_members', { subcommand: 'request_list', orgId });
+		return body.requests ?? [];
+	}
+
+	/**
+	 * Declines an open app request. Only org admins can decline.
+	 *
+	 * @param orgId     - Organisation UUID.
+	 * @param requestId - The request's id.
+	 * @returns The closed request.
+	 */
+	async declineAppRequest(orgId: string, requestId: string): Promise<AppRequestRecord> {
+		const body = await this.client.call('rrext_account_members', { subcommand: 'request_decline', orgId, requestId });
+		return body.request;
 	}
 
 	// =========================================================================

@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-20T23:21:13.994Z
-// Source commit: a5c4254c30342254e7cc13707fdaac950f4d2a45
+// Generated:     2026-12-20T23:22:22.945Z
+// Source commit: df84ca432c1f986389c6508c57e0c2b9fce25c4c
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -1198,6 +1198,33 @@ export interface TeamMemberParams {
     userId: string;
     /** Permissions to grant within the team. */
     permissions: string[];
+}
+/** One member's request for a paid app, as the workspace's admins and the asker see it. */
+export interface AppRequestRecord {
+    /** The request's id. */
+    id: string;
+    /** The organization the request was made in. */
+    orgId: string;
+    /** The asker's user ID. */
+    userId: string;
+    /** The asker's display name. */
+    displayName: string;
+    /** The requested app's id. */
+    appId: string;
+    /** The app's public listing name, else its id. */
+    appName: string;
+    /** The asker's team at ask time, or null when they were on no team. */
+    teamId: string | null;
+    /** That team's name, or null when the team is gone. */
+    teamName: string | null;
+    /** "open" until it is granted (the app reaches the asker) or declined. */
+    status: "open" | "granted" | "declined";
+    /** Whether the workspace has an active subscription to the app. */
+    subscribed: boolean;
+    /** When the request was made (ISO 8601, UTC). */
+    createdAt: string;
+    /** When it was granted or declined (ISO 8601, UTC), else null. */
+    answeredAt: string | null;
 }
 /**
  * MIT License
@@ -5435,6 +5462,44 @@ declare class AccountApi {
      * @param userId - The pending member's user ID.
      */
     resendInvite(orgId: string, userId: string): Promise<void>;
+    /**
+     * Asks the workspace for a paid app that does not reach the caller yet.
+     * Asking again while a request is open returns that request.
+     *
+     * @param orgId - Organisation UUID.
+     * @param appId - The app's id.
+     * @returns The open request.
+     */
+    askForApp(orgId: string, appId: string): Promise<AppRequestRecord>;
+    /**
+     * Cancels one of the caller's own open app requests.
+     *
+     * @param orgId     - Organisation UUID.
+     * @param requestId - The request's id.
+     */
+    cancelAppRequest(orgId: string, requestId: string): Promise<void>;
+    /**
+     * Fetches the caller's own open app requests in an organization.
+     *
+     * @param orgId - Organisation UUID.
+     * @returns The caller's open requests (empty when requests are off).
+     */
+    listMyAppRequests(orgId: string): Promise<AppRequestRecord[]>;
+    /**
+     * Fetches every open app request in an organization. Only org admins can list them.
+     *
+     * @param orgId - Organisation UUID.
+     * @returns The open requests, newest first (empty when requests are off).
+     */
+    listAppRequests(orgId: string): Promise<AppRequestRecord[]>;
+    /**
+     * Declines an open app request. Only org admins can decline.
+     *
+     * @param orgId     - Organisation UUID.
+     * @param requestId - The request's id.
+     * @returns The closed request.
+     */
+    declineAppRequest(orgId: string, requestId: string): Promise<AppRequestRecord>;
     /**
      * Fetches the flat list of teams in the organization.
      *
