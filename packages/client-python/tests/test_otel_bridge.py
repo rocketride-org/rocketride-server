@@ -1014,3 +1014,40 @@ class TestValidateEnvHeaders:
                 'OTEL_EXPORTER_OTLP_METRICS_HEADERS': 'x-api-key=ok',
             },
         )
+        # Explicitly empty signal header var overrides the generic env var (matches OTel SDK behavior)
+        validate_env_headers(
+            OtelConfig(endpoint='http://127.0.0.1:4318', no_metrics=True),
+            env={
+                'OTEL_EXPORTER_OTLP_TRACES_HEADERS': '',
+                'OTEL_EXPORTER_OTLP_HEADERS': 'x-scope-orgid=tenant;inactive',
+            },
+        )
+        # Absent signal header var still falls back to and validates the generic env var
+        with pytest.raises(InvalidOtelHeadersError):
+            validate_env_headers(
+                OtelConfig(endpoint='http://127.0.0.1:4318', no_metrics=True),
+                env={'OTEL_EXPORTER_OTLP_HEADERS': 'x-scope-orgid=tenant;inactive'},
+            )
+        # Unused exporter's headers are skipped when with_meter=False or with_tracer=False
+        validate_env_headers(
+            cfg,
+            env={'OTEL_EXPORTER_OTLP_METRICS_HEADERS': 'x-api-key=a;secret'},
+            with_meter=False,
+        )
+        validate_env_headers(
+            cfg,
+            env={'OTEL_EXPORTER_OTLP_TRACES_HEADERS': 'x-api-key=a;secret'},
+            with_tracer=False,
+        )
+
+    def test_header_name_detail_never_echoes_values_or_control_char_names(self):
+        from rocketride.otelbridge.config import _header_name_detail
+
+        assert _header_name_detail('Authorization=Bearer super;secret') == " (header 'Authorization')"
+        assert _header_name_detail('x-api-key=value-secret') == " (header 'x-api-key')"
+        assert _header_name_detail('secret-without-equals') == ''
+        assert _header_name_detail('bad%00name=secret') == ''
+        assert _header_name_detail('bad%0aname=secret') == ''
+        assert _header_name_detail('bad\x07name=secret') == ''
+        assert _header_name_detail('bad space=secret') == ''
+        assert _header_name_detail('=secret') == ''

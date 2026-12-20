@@ -541,7 +541,26 @@ _ENV_HEADER_LIBERAL = re.compile(
 )
 
 
-def validate_env_headers(config: Any, env: Optional[Mapping[str, str]] = None) -> None:
+def _header_name_detail(pair: str) -> str:
+    """Return ``" (header '<name>')"`` for a printable valid header key, or ``''``; never includes values."""
+    if '=' not in pair:
+        return ''
+    raw_name = pair.split('=', 1)[0].strip()
+    if not _ENV_HEADER_KEY.fullmatch(raw_name):
+        return ''
+    decoded_name = unquote(raw_name).strip()
+    if not decoded_name or not decoded_name.isprintable():
+        return ''
+    return f" (header '{decoded_name}')"
+
+
+def validate_env_headers(
+    config: Any,
+    env: Optional[Mapping[str, str]] = None,
+    *,
+    with_tracer: bool = True,
+    with_meter: bool = True,
+) -> None:
     """
     Validate active ``OTEL_EXPORTER_OTLP_*HEADERS`` env vars before SDK parsing.
 
@@ -555,10 +574,12 @@ def validate_env_headers(config: Any, env: Optional[Mapping[str, str]] = None) -
     environ: Mapping[str, str] = os.environ if env is None else env
     vars_to_check: List[str] = []
     for signal, _endpoint_env, _insecure_env in _SIGNALS:
-        if signal == 'metrics' and getattr(config, 'no_metrics', False):
+        if signal == 'traces' and not with_tracer:
+            continue
+        if signal == 'metrics' and (not with_meter or getattr(config, 'no_metrics', False)):
             continue
         signal_env = ENV_OTLP_TRACES_HEADERS if signal == 'traces' else ENV_OTLP_METRICS_HEADERS
-        chosen = signal_env if environ.get(signal_env) else ENV_OTLP_HEADERS
+        chosen = signal_env if signal_env in environ else ENV_OTLP_HEADERS
         if environ.get(chosen) and chosen not in vars_to_check:
             vars_to_check.append(chosen)
 
@@ -570,13 +591,7 @@ def validate_env_headers(config: Any, env: Optional[Mapping[str, str]] = None) -
             stripped = pair.strip()
             if _ENV_HEADER_LIBERAL.fullmatch(stripped):
                 continue
-            detail = ''
-            if '=' in stripped:
-                raw_name = stripped.split('=', 1)[0].strip()
-                if _ENV_HEADER_KEY.fullmatch(raw_name):
-                    decoded_name = unquote(raw_name).strip()
-                    if decoded_name and decoded_name.isprintable():
-                        detail = f" (header '{decoded_name}')"
+            detail = _header_name_detail(stripped)
             raise InvalidOtelHeadersError(
                 f'invalid header in {var}{detail}: header values in environment variables cannot contain '
                 'unencoded ";", \'"\', "\\", or non-ASCII characters (and must be name=value pairs). '

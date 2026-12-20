@@ -255,7 +255,7 @@ def build_providers(
     # unsafe to export with must not become acceptable just because the
     # caller brought its own mapper.
     validate_transport_security(config)
-    validate_env_headers(config)
+    validate_env_headers(config, with_tracer=with_tracer, with_meter=with_meter)
 
     try:
         from opentelemetry.sdk.metrics import MeterProvider
