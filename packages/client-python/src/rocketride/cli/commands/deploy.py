@@ -95,6 +95,27 @@ def _print_deployment(out: Output, deployment: Dict[str, Any]) -> None:
         out.line(f'  Deployed: {format_when(deployment["deployedAt"])}')
 
 
+def _where_it_serves(deployment: Dict[str, Any]) -> str:
+    """
+    Say what one-step ``deploy add --deploy-to`` left the target serving, as the server answered.
+
+    Args:
+        deployment: The row the reply carries.
+
+    Returns:
+        One line. A publication switched off earlier stays off when it is
+        pointed at a new version; a reply with no state says neither.
+    """
+    where = deployment.get('handle') or deployment.get('teamId') or '?'
+    version = f'v{deployment.get("version", "?")}'
+    state = deployment.get('state')
+    if state == 'enabled':
+        return f'Published to {where}: {version} is live there.'
+    if not state:
+        return f'{where} now points to {version}.'
+    return f'{where} now points to {version}, but it is {state}, so nothing serves it.'
+
+
 def _print_history_entry(out: Output, entry: Dict[str, Any]) -> None:
     """
     Print one history row; rows are self-describing by contract.
@@ -289,8 +310,14 @@ async def run_deploy(args) -> int:
             out.line(f'Deployed {args.kind} version v{artifact.get("version", "?")}{name}')
             if artifact.get('projectId'):
                 out.line(f'Project: {artifact["projectId"]}')
-            out.line('Deploying activates nothing - publish a rung to serve it.')
             payload = {key: artifact[key] for key in ('projectId', 'version', 'name') if key in artifact}
+            deployment = result.get('deployment')
+            if deployment:
+                # --deploy-to pointed a rung at the version in the same call
+                out.line(_where_it_serves(deployment))
+                payload['deployment'] = deployment
+            else:
+                out.line('Deploying activates nothing - publish a rung to serve it.')
             out.result(payload)
             return 0
 
@@ -345,7 +372,8 @@ async def run_deploy(args) -> int:
                     who = published_by.get('name') or published_by.get('email') or ''
                     by = f'  by {who}' if who else ''
                     comment = f'  {row["comment"]}' if row.get('comment') else ''
-                    out.line(f'v{row.get("version", "?")}  {format_when(row.get("publishedAt"))}{by}{comment}')
+                    state = f'  {row["state"]}' if row.get('state') else ''
+                    out.line(f'v{row.get("version", "?")}  {format_when(row.get("publishedAt"))}{state}{by}{comment}')
             out.result({'versions': rows, 'total': total})
             return 0
 
