@@ -1106,6 +1106,54 @@ def test_higher_backoff_retry_is_not_starved_by_continual_fresh_failures(monkeyp
     assert written == ['org-a', 'org-a']
 
 
+def test_outage_recovers_when_new_posts_arrive_during_the_recovering_write(monkeypatch):
+    """A busy engine that posts new usage while the last failed retry writes still ends the outage.
+
+    When a new post lands during the write that clears ``_retry``, ``_pending`` is non-empty
+    at Step 5, so ``_recovered()`` must fire once ``_retry`` is empty; otherwise the outage
+    never closes and the next outage logs no operator ``error`` line.
+    """
+    errors, warnings = [], []
+    monkeypatch.setattr(task_metrics, 'error', errors.append)
+    monkeypatch.setattr(task_metrics, 'warning', warnings.append)
+
+    down = {'on': True}
+    inject_on_write = {'remaining': 2}
+
+    async def post(**row):
+        if down['on']:
+            raise ConnectionError('ledger down')
+        # Simulate new usage landing on the event loop during both Step 3 and Step 4 writes
+        # so ``sink.pending`` is still non-empty when Step 5 runs.
+        if inject_on_write['remaining'] > 0:
+            inject_on_write['remaining'] -= 1
+            sink.post(_usage(10 + inject_on_write['remaining']), {'tokens': 1.0}, requests=1)
+        return True
+
+    sink = task_metrics.UsageSink(post=post)
+
+    async def run():
+        # Outage 1
+        sink.post(_usage(1), {'tokens': 1.0}, requests=1)
+        await sink.flush()
+        assert len(errors) == 1 and warnings == []
+
+        # Recovery while new posts keep arriving mid-flush
+        down['on'] = False
+        await sink.flush()
+        assert sink.pending, 'a post arrived during the recovering flush so the sink is still busy'
+        assert len(warnings) == 1
+        assert 'recovered' in warnings[0]
+        assert 'every failed increment is written' in warnings[0]
+
+        # Outage 2 must log a fresh error line because the first outage closed
+        down['on'] = True
+        await sink.flush()
+        assert len(errors) == 2
+
+    asyncio.run(run())
+
+
 def test_usage_unwritten_at_the_engines_end_is_carried_on_and_written_later(fake_psutil, monkeypatch):
     """R308, review #6: the ledger is down when the engine ends; its usage is handed to the carrier, which writes it once up.
 

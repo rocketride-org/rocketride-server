@@ -735,15 +735,17 @@ class UsageSink:
         into its open entry, so each row holds at most one of each, however
         long an outage lasts.
 
-        The first write that fails ends the pass (to avoid hammering a down
-        ledger) and backs THAT increment off: the next flush, then after 2, 4,
-        8 ... flushes, up to ``CONST_USAGE_RETRY_MAX_SECONDS``, moving it to
-        the back of ``_unconfirmed``. On later flushes, increments that have
-        not failed yet (fresh unanswered writes and open entries for other
+        A failed write backs THAT increment off: the next flush, then after 2,
+        4, 8 ... flushes, up to ``CONST_USAGE_RETRY_MAX_SECONDS``, moving it to
+        the back of ``_unconfirmed``. A failed fresh write skips the other
+        fresh writes of the pass, not the due retries; a failed retry ends the
+        pass. Each increment backs off on its own, so during an outage the
+        attempts grow with the number of rows. On later flushes, increments that
+        have not failed yet (fresh unanswered writes and open entries for other
         rows) are written before due retries, so one row whose write keeps
         failing cannot block other rows in the sink or in the process-wide
         carrier. Its first failure is one error line for the whole outage, and
-        the flush that writes everything waiting is one line saying it
+        the flush that writes every failed increment is one line saying it
         recovered. An increment the ledger refuses for good
         (``UsageRefusedError``: its validation would refuse every retry) is
         logged once and dropped, for the owner to name on the ops stream
@@ -817,8 +819,8 @@ class UsageSink:
         if unblocked and not await _drain_pending():
             return
 
-        # Step 5: every waiting write went through: an outage is over
-        if not self._pending and not self._unconfirmed:
+        # Step 5: no increment is still failing: an outage is over
+        if not self._retry:
             self._recovered()
 
     async def _write(self, post: Callable[..., Any], increment_id: str, pending: Dict[str, Any]) -> bool:
@@ -910,14 +912,14 @@ class UsageSink:
         debug(f'[TaskMetrics] Usage ledger still failing (attempt {int(self._outage["failures"])}): {failure}')
 
     def _recovered(self) -> None:
-        """Every waiting write went through: the backoff resets, and an outage that was on is reported over."""
+        """Every failed increment went through: the backoff resets, and an outage that was on is reported over."""
         self._retry.clear()
         if self._outage is None:
             return
         outage, self._outage = self._outage, None
         warning(
             f'[TaskMetrics] Usage ledger writes recovered after {int(outage["failures"])} failed attempt(s) over '
-            f'{time.monotonic() - outage["since"]:.0f} s: every waiting increment is written'
+            f'{time.monotonic() - outage["since"]:.0f} s: every failed increment is written'
         )
 
     def take_refused(self) -> List[Dict[str, Any]]:
