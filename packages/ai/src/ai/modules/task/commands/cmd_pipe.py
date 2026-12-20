@@ -76,7 +76,8 @@ from ai.account.pipe_deploy import listing_of, version_deploy_failed
 from ai.common.dap import TransportBase
 from ai.common.list_rows import paginate_rows
 
-from .cmd_deploy import _DEPLOY_DONE_SESSION_CHANGED, _RUN_SESSION_CHANGED, _DeployBase
+from .artifact_check import require_whole_artifact
+from .cmd_deploy import _DEPLOY_DONE_SESSION_CHANGED, _RUN_SESSION_CHANGED, _DeployBase, require_not_overtaken
 from ..task_control import DeploymentRef, unattended_attribution
 from ..types import session_standing
 
@@ -349,6 +350,13 @@ class DeployPipeCommands(_DeployBase):
         # and never resolve
         billing_team = self._billing_team_of(team_id)
 
+        # A start refuses a version whose stored artifact is gone or changed, so no rung is moved to one. The read may
+        # take long, so it comes before the gate, and what the rung served before it is kept for the last check
+        # (@public's gate reads the artifact itself)
+        before = await account.deployments_get(org_id, team_id, project_id)
+        if team_id != PUBLIC_AUDIENCE:
+            await require_whole_artifact(account, org_id, project_id, version)
+
         # The store takes the app door's gate (plan 10.1): only an approved
         # version where the server reviews; where it has no reviewer (OSS)
         # any version that did not fail. The internal rungs ('@me', a team,
@@ -371,7 +379,9 @@ class DeployPipeCommands(_DeployBase):
             if refusal:
                 raise ValueError(refusal)
 
+        now = await account.deployments_get(org_id, team_id, project_id)
         self._require_same_session(standing)
+        require_not_overtaken(project_id, version, before, now)
         dep = await account.deployments_deploy(org_id, team_id, project_id, version, actor, billing_team)
         self._scheduler.sync(org_id, dep)
         await account.audit(

@@ -58,7 +58,7 @@
 
 import asyncio
 import json
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Tuple
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from rocketlib import debug
 
@@ -90,6 +90,7 @@ from ai.account.pipe_bundle import (
 from ai.common.dap import DAPConn, TransportBase
 from ai.common.list_rows import paginate_rows, split_range_suffix
 
+from .artifact_check import require_whole_artifact
 from ..address import validate_component_ids, validate_segment
 from ..deploy_events import broadcast_deploy_changed, broadcast_review_state, release_deployment_holds
 from ..deployment_failures import FAILURE_ACTION
@@ -156,6 +157,48 @@ def _canonical_json(value: Any) -> Any:
 # deploy-changed invalidation signal — shared by rrext_deploy (this file) and
 # rrext_deploy_pipe (cmd_pipe.py). Carries no on_* command method of its own.
 # =============================================================================
+
+
+def require_not_overtaken(
+    project_id: str,
+    version: int,
+    before: Optional[Dict[str, Any]],
+    now: Optional[Dict[str, Any]],
+    *,
+    added: bool = False,
+) -> None:
+    """
+    Refuse a deploy whose rung another request moved or removed while the version's artifact was read.
+
+    That one was asked for later, or answered first, so this request does not undo it. Disabling, enabling and
+    schedules are no move: a deploy leaves them as they are.
+
+    Args:
+        project_id: The registry name.
+        version: The version this request deploys.
+        before: The rung's deployment before the read (``deployments_get``).
+        now: The same after it.
+        added: The same request added the version, which stands.
+
+    Raises:
+        ValueError: The rung was moved to another version, or removed.
+    """
+
+    def move(deployment: Optional[Dict[str, Any]]) -> Optional[Tuple[Any, Any]]:
+        return (deployment.get('version'), deployment.get('deployedAt')) if deployment else None
+
+    if move(now) == move(before) or (now or {}).get('version') == version:
+        return
+    stands = f'it is at version {now["version"]} now' if now else 'it was removed'
+    left = (
+        f'version {version} was added and not deployed. Deploy it'
+        if added
+        else f'this request changed nothing. Deploy version {version} again'
+    )
+    raise ValueError(
+        f'The publication of {project_id} was changed while version {version} was being read: {stands}, and '
+        f'{left} if it should still be served'
+    )
 
 
 class _DeployBase(DAPConn):
@@ -509,7 +552,9 @@ class _DeployBase(DAPConn):
                 out.append(team_id)
         return out
 
-    async def _require_store_publishable(self, org_id: str, project_id: str, version: int) -> None:
+    async def _require_store_publishable(
+        self, org_id: str, project_id: str, version: int, *, added: bool = False
+    ) -> None:
         """Refuse pointing the store at ``version`` unless the store gate passes.
 
         The gate is the app door's (``app_deploy.publish_block_of``), read off
@@ -523,10 +568,16 @@ class _DeployBase(DAPConn):
         point ``@public`` calls this first (``rrext_deploy_pipe deploy`` and
         ``add``'s ``deployTo``).
 
+        Args:
+            org_id: The org the version belongs to.
+            project_id: The registry name.
+            version: The version to point the store at.
+            added: The same request added it (``require_whole_artifact``).
+
         Raises:
             ValueError: The version is not on the rail, is an app's, declares
-                roots, records a build that did not end 'ok', or the gate
-                refuses it.
+                roots, records a build that did not end 'ok', has an artifact
+                no start could load, or the gate refuses it.
         """
         entries = await account.deployments_versions(org_id, project_id)
         entry = next((e for e in entries if int(e.get('version', 0)) == version), None)
@@ -562,7 +613,7 @@ class _DeployBase(DAPConn):
         # A pipeline that declares roots reaches team or org trees of its
         # publisher's org: the store serves callers of every org, so it is
         # refused there (plan 2.5)
-        artifact = await account.deployments_artifact(org_id, project_id, version)
+        artifact = await require_whole_artifact(account, org_id, project_id, version, added=added)
         roots = artifact.get('roots') if isinstance(artifact, dict) else None
         problem = roots_problem(roots)
         if problem:
@@ -1070,8 +1121,12 @@ class DeployCommands(_DeployBase):
             # its gate on this door too: on a review-ladder server the version
             # just added is a draft, so it cannot go public
             if deploy_team == PUBLIC_AUDIENCE:
-                await self._require_store_publishable(org_id, project_id, int(entry['version']))
+                version = int(entry['version'])
+                before = await account.deployments_get(org_id, deploy_team, project_id)
+                await self._require_store_publishable(org_id, project_id, version, added=True)
+                now = await account.deployments_get(org_id, deploy_team, project_id)
                 require_standing(self, standing, session_changed)
+                require_not_overtaken(project_id, version, before, now, added=True)
             dep = await account.deployments_deploy(
                 org_id, deploy_team, project_id, entry['version'], actor, billing_team
             )
