@@ -52,7 +52,8 @@ Architecture:
 """
 
 import asyncio
-from typing import TYPE_CHECKING, Dict, Any, Optional, Set, Tuple
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 from ai.common.dap import DAPConn, TransportBase
 from .engine_access import engine_for, wait_running
 from ..engine_key import key_owner
@@ -79,6 +80,72 @@ PROFILE_REQUIRED = 'private engine or sys.admin'
 
 #: The rungs whose controls may profile their own private engine.
 _PROFILE_RUNGS = ('spec', 'me')
+
+
+@dataclass
+class _TrackedProxiedTask:
+    """Proxied profiler ownership tracking for one engine on a single connection."""
+
+    task: Any
+    active_gen: Optional[int] = None
+    pending_gens: Set[int] = field(default_factory=set)
+
+
+class _ProxiedProfilerState:
+    """Per-connection proxied profiler tracking: tracked engines, start generation counter, and release state."""
+
+    def __init__(self) -> None:
+        self.tasks: Dict[int, _TrackedProxiedTask] = {}
+        self.gen: int = 0
+        self.released: bool = False
+
+    def begin_start(self, task: Any) -> int:
+        """Record a pending connection-scoped start on ``task`` without clobbering any active session."""
+        self.gen += 1
+        gen = self.gen
+        tid = id(task)
+        entry = self.tasks.get(tid)
+        if entry is None:
+            entry = _TrackedProxiedTask(task=task)
+            self.tasks[tid] = entry
+        entry.pending_gens.add(gen)
+        return gen
+
+    def finish_start(self, task: Any, gen: Optional[int], *, outcome: str) -> None:
+        """Resolve a pending start attempt as ``started``, ``refused``, or ``uncertain``."""
+        if gen is None:
+            return
+        tid = id(task)
+        entry = self.tasks.get(tid)
+        if entry is None:
+            return
+        entry.pending_gens.discard(gen)
+        if outcome in ('started', 'uncertain'):
+            entry.active_gen = gen
+        if entry.active_gen is None and not entry.pending_gens:
+            self.tasks.pop(tid, None)
+
+    def active_generations(self) -> Dict[int, int]:
+        """Snapshot the currently active generation per tracked engine id."""
+        return {tid: entry.active_gen for tid, entry in self.tasks.items() if entry.active_gen is not None}
+
+    def clear_active(self, task: Any, expected_active_gen: Optional[int]) -> None:
+        """Clear the tracked active session on ``task`` if no newer start replaced it."""
+        if expected_active_gen is None:
+            return
+        tid = id(task)
+        entry = self.tasks.get(tid)
+        if entry is not None and entry.active_gen == expected_active_gen:
+            entry.active_gen = None
+            if not entry.pending_gens:
+                self.tasks.pop(tid, None)
+
+    def release_all(self) -> List[Any]:
+        """Mark the connection released and return every tracked engine once."""
+        self.released = True
+        tasks = [entry.task for entry in self.tasks.values()]
+        self.tasks.clear()
+        return tasks
 
 
 # =============================================================================
@@ -121,7 +188,15 @@ class CProfileCommands(DAPConn):
             transport (TransportBase): Communication transport layer for DAP messages
             **kwargs: Additional arguments passed to parent DAPConn constructor
         """
-        pass
+        self._profiler_state = _ProxiedProfilerState()
+
+    def _state(self) -> _ProxiedProfilerState:
+        """Return this connection's proxied profiler state (supporting tests that bypass ``__init__``)."""
+        state = getattr(self, '_profiler_state', None)
+        if state is None:
+            state = _ProxiedProfilerState()
+            self._profiler_state = state
+        return state
 
     def _owner_id(self) -> str:
         """Build the owner identifier for this connection."""
@@ -171,87 +246,35 @@ class CProfileCommands(DAPConn):
         )
 
     @staticmethod
-    def _abandoned_owners_for(task: Any) -> Set[str]:
-        """Return the set of disconnected profiler owners awaiting remote release on ``task``."""
-        pending = getattr(task, '_abandoned_profile_owners', None)
-        if not isinstance(pending, set):
-            pending = set()
-            task._abandoned_profile_owners = pending
-        return pending
+    def _abandoned_owners(task: Any) -> Set[str]:
+        """Return the engine's declared ``abandoned_profile_owners`` set."""
+        return task.abandoned_profile_owners
 
-    def _proxied_profiler_map(self) -> Dict[int, Any]:
-        """Return this connection's map of ``id(task)`` to tracked profiler ownership state."""
-        tracked = getattr(self, '_proxied_profile_tasks', None)
-        if tracked is None:
-            tracked = {}
-            self._proxied_profile_tasks = tracked
-        return tracked
-
-    def _next_profile_gen(self) -> int:
-        """Return a monotonically increasing per-connection start generation token."""
-        gen = getattr(self, '_proxied_profile_gen', 0) + 1
-        self._proxied_profile_gen = gen
-        return gen
-
-    def _track_proxied_start(self, task: Any) -> int:
-        """Record a pending connection-scoped start on ``task`` without clobbering any active session."""
-        gen = self._next_profile_gen()
-        tracked = self._proxied_profiler_map()
-        tid = id(task)
-        entry = tracked.get(tid)
-        if not isinstance(entry, dict):
-            entry = {'task': task, 'active_gen': None, 'pending_gens': set()}
-            tracked[tid] = entry
-        entry['pending_gens'].add(gen)
-        return gen
-
-    def _finish_proxied_start(self, task: Any, gen: Optional[int], *, outcome: str) -> None:
-        """Resolve a pending start attempt as ``started``, ``refused``, or ``uncertain``."""
-        if gen is None:
-            return
-        tracked = self._proxied_profiler_map()
-        tid = id(task)
-        entry = tracked.get(tid)
-        if not isinstance(entry, dict):
-            return
-        entry['pending_gens'].discard(gen)
-        if outcome in ('started', 'uncertain'):
-            entry['active_gen'] = gen
-        if entry['active_gen'] is None and not entry['pending_gens']:
-            tracked.pop(tid, None)
-
-    def _clear_proxied_active(self, task: Any, expected_active_gen: Optional[int]) -> None:
-        """Clear the tracked active session on ``task`` if no newer start replaced it."""
-        if expected_active_gen is None:
-            return
-        tracked = self._proxied_profiler_map()
-        tid = id(task)
-        entry = tracked.get(tid)
-        if isinstance(entry, dict) and entry['active_gen'] == expected_active_gen:
-            entry['active_gen'] = None
-            if not entry['pending_gens']:
-                tracked.pop(tid, None)
+    @staticmethod
+    async def _send_release(task: Any, owner: str) -> None:
+        """Send one bounded remote release request for ``owner`` to ``task``."""
+        await asyncio.wait_for(
+            task._send_data(
+                {
+                    'type': 'request',
+                    'command': 'rrext_cprofile_stop',
+                    'arguments': {'_owner': owner, '_release': True},
+                }
+            ),
+            timeout=_PROXIED_RELEASE_TIMEOUT_SECONDS,
+        )
 
     async def _drain_abandoned_releases(self, task: Any) -> None:
         """Flush any previously failed disconnect releases on ``task`` before forwarding a new command."""
-        pending = getattr(task, '_abandoned_profile_owners', None)
-        if not isinstance(pending, set) or not pending:
+        pending = self._abandoned_owners(task)
+        if not pending:
             return
         if not self._engine_is_live(task):
             pending.clear()
             return
         for abandoned_owner in list(pending):
             try:
-                await asyncio.wait_for(
-                    task._send_data(
-                        {
-                            'type': 'request',
-                            'command': 'rrext_cprofile_stop',
-                            'arguments': {'_owner': abandoned_owner, '_release': True},
-                        }
-                    ),
-                    timeout=_PROXIED_RELEASE_TIMEOUT_SECONDS,
-                )
+                await self._send_release(task, abandoned_owner)
             except Exception as exc:  # noqa: BLE001 - best-effort recovery before next command
                 if getattr(self, '_call_debug_message', False):
                     self.debug_message(
@@ -265,7 +288,7 @@ class CProfileCommands(DAPConn):
         if not self._engine_is_live(task):
             return
 
-        pending = self._abandoned_owners_for(task)
+        pending = self._abandoned_owners(task)
         if owner in pending:
             return
         pending.add(owner)
@@ -281,17 +304,8 @@ class CProfileCommands(DAPConn):
                 if owner not in pending:
                     return
                 try:
-                    await asyncio.wait_for(
-                        task._send_data(
-                            {
-                                'type': 'request',
-                                'command': 'rrext_cprofile_stop',
-                                'arguments': {'_owner': owner, '_release': True},
-                            }
-                        ),
-                        timeout=_PROXIED_RELEASE_TIMEOUT_SECONDS,
-                    )
-                except Exception as exc:  # noqa: BLE001 - retried and retained in _abandoned_profile_owners
+                    await self._send_release(task, owner)
+                except Exception as exc:  # noqa: BLE001 - retried and retained in abandoned_profile_owners
                     if getattr(self, '_call_debug_message', False):
                         self.debug_message(f'Failed to release proxied profiler session for {owner}: {exc}')
                 else:
@@ -363,14 +377,14 @@ class CProfileCommands(DAPConn):
             else:
                 proxied_args['_owner'] = self._owner_id()
                 if track_start:
-                    start_gen = self._track_proxied_start(task)
+                    start_gen = self._state().begin_start(task)
 
             proxied_request = {**request, 'arguments': proxied_args}
             try:
                 subprocess_response = await task._send_data(proxied_request)
             except BaseException:
                 if track_start and start_gen is not None:
-                    self._finish_proxied_start(task, start_gen, outcome='uncertain')
+                    self._state().finish_start(task, start_gen, outcome='uncertain')
                 raise
         finally:
             control.end_request()
@@ -442,15 +456,16 @@ class CProfileCommands(DAPConn):
                 track_start=not detached,
             )
             if not detached:
+                state = self._state()
                 body = response.get('body')
                 if isinstance(body, dict) and body.get('status') == 'started':
-                    if getattr(self, '_profiler_released', False):
-                        self._finish_proxied_start(task, start_gen, outcome='refused')
+                    if state.released:
+                        state.finish_start(task, start_gen, outcome='refused')
                         self._schedule_proxied_release(task, self._owner_id())
                     else:
-                        self._finish_proxied_start(task, start_gen, outcome='started')
+                        state.finish_start(task, start_gen, outcome='started')
                 else:
-                    self._finish_proxied_start(task, start_gen, outcome='refused')
+                    state.finish_start(task, start_gen, outcome='refused')
             return response
 
         # Direct mode — profile the local process
@@ -483,16 +498,12 @@ class CProfileCommands(DAPConn):
 
         # Proxy mode
         if target:
-            tracked = self._proxied_profiler_map()
-            active_before = {
-                tid: entry['active_gen']
-                for tid, entry in tracked.items()
-                if isinstance(entry, dict) and entry['active_gen'] is not None
-            }
+            state = self._state()
+            active_before = state.active_generations()
             response, task, _gen = await self._proxy_to_task_with_engine(request, target)
             body = response.get('body')
             if isinstance(body, dict) and body.get('status') == 'completed':
-                self._clear_proxied_active(task, active_before.get(id(task)))
+                state.clear_active(task, active_before.get(id(task)))
             return response
 
         # Direct mode
@@ -652,24 +663,7 @@ class CProfileCommands(DAPConn):
         proxied pipeline engine subprocess.  Safe to call even if this
         connection does not own a session (silent no-op).
         """
-        self._profiler_released = True
         owner = self._owner_id()
         profiler.release(owner)
-        tracked = getattr(self, '_proxied_profile_tasks', None)
-        if not tracked:
-            return
-        entries = list(tracked.values())
-        tracked.clear()
-        seen = set()
-        for entry in entries:
-            if isinstance(entry, dict):
-                task = entry['task']
-            elif isinstance(entry, tuple):
-                task = entry[0]
-            else:
-                task = entry
-            tid = id(task)
-            if tid in seen:
-                continue
-            seen.add(tid)
+        for task in self._state().release_all():
             self._schedule_proxied_release(task, owner)

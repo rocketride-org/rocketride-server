@@ -86,6 +86,7 @@ def _running_control(*, rung='spec', owner_id='user-1', engine_key='hash-1:user-
         _send_data=AsyncMock(return_value={'body': {'status': 'started'}}),
         engine_key=engine_key,
         shared=shared,
+        abandoned_profile_owners=set(),
     )
     return SimpleNamespace(
         teamId='team-1',
@@ -259,6 +260,7 @@ async def test_a_stopped_engine_is_started_again_before_the_profile():
     restarted = SimpleNamespace(
         wait_for_running=AsyncMock(),
         _send_data=AsyncMock(return_value={'body': {'status': 'started'}}),
+        abandoned_profile_owners=set(),
     )
     server = _server_for(control)
     server.ensure_engine = AsyncMock(return_value=restarted)
@@ -478,7 +480,9 @@ async def test_release_profiler_skips_completed_or_terminating_engines():
     server = MagicMock()
     server._in_background = MagicMock()
     conn = _make_conn(account_info=_account_info(), server=server, connection_id=25)
-    conn._proxied_profile_tasks = {'t1': control_done.task, 't2': control_dead.task, 't3': control_term.task}
+    for task in (control_done.task, control_dead.task, control_term.task):
+        gen = conn._state().begin_start(task)
+        conn._state().finish_start(task, gen, outcome='started')
 
     CProfileCommands.release_profiler(conn)
     server._in_background.assert_not_called()
@@ -681,7 +685,7 @@ async def test_failed_disconnect_release_is_recovered_on_next_proxied_command(mo
     CProfileCommands.release_profiler(conn_a)
     assert len(bg_tasks) == 1
     await asyncio.gather(*bg_tasks)
-    assert 'task:51' in control.task._abandoned_profile_owners
+    assert 'task:51' in control.task.abandoned_profile_owners
 
     # Next connection recovers the abandoned release before forwarding its own start
     calls = []
@@ -705,7 +709,7 @@ async def test_failed_disconnect_release_is_recovered_on_next_proxied_command(mo
     assert calls[0]['arguments'] == {'_owner': 'task:51', '_release': True}
     assert calls[1]['command'] == 'rrext_cprofile_start'
     assert calls[1]['arguments']['_owner'] == 'task:52'
-    assert not control.task._abandoned_profile_owners
+    assert not control.task.abandoned_profile_owners
 
 
 @pytest.mark.asyncio
@@ -806,10 +810,10 @@ async def test_remote_release_attempts_are_bounded_by_timeout(monkeypatch):
     assert len(bg_tasks) == 1
     await asyncio.wait_for(asyncio.gather(*bg_tasks), timeout=2.0)
     assert attempts == 2
-    assert not control.task._abandoned_profile_owners
+    assert not control.task.abandoned_profile_owners
 
     # Foreground drain: stalled release times out, keeps owner pending, and forwards status command
-    control.task._abandoned_profile_owners.add('task:82')
+    control.task.abandoned_profile_owners.add('task:82')
     calls = []
 
     async def hang_release_answer_status(req):
@@ -828,7 +832,7 @@ async def test_remote_release_attempts_are_bounded_by_timeout(monkeypatch):
     )
     assert res['body']['active'] is False
     assert calls == ['rrext_cprofile_stop', 'rrext_cprofile_status']
-    assert 'task:82' in control.task._abandoned_profile_owners
+    assert 'task:82' in control.task.abandoned_profile_owners
 
 
 @pytest.mark.asyncio

@@ -2534,6 +2534,8 @@ class TaskEngine(DAPBase):
         # was handed, and its stop is signalled again (TaskServer.connection_changed). Not cleared on a restart in
         # place: a row of an earlier launch at most signals again the stop of an engine already stopping
         self.handed_rows: Set[str] = set()
+        # Disconnected proxied profiler owners awaiting remote release on this engine (cmd_cprofile)
+        self.abandoned_profile_owners: Set[str] = set()
         # WHY the stop was requested ('user' | 'ttl'); None until requested.
         # A ttl-window expiry is SUCCESS (the run stayed up exactly as
         # configured), so the run-log outcome derives from this.
