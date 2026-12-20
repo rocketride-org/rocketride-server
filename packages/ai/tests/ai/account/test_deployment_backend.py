@@ -1961,19 +1961,106 @@ async def test_delete_version_and_legacy_migration_recover_when_history_append_f
 
     store.append_file = flaky_append  # type: ignore[method-assign]
 
-    with pytest.raises(StorageError, match='read-only'):
-        await backend.delete_version('org-1', 'acme.recover', 1, ACTOR)
-
-    # Artifact remains on disk, meta committed pendingHistory, and history() still shows every row once
-    assert (tmp_path / artifact_file).exists()
+    # delete_version still returns and removes the artifact after meta.json commits;
+    # pendingHistory preserves both the delete row and migrated legacy row until flushed.
+    deleted = await backend.delete_version('org-1', 'acme.recover', 1, ACTOR)
+    assert deleted['deleted'] is True
+    assert not (tmp_path / artifact_file).exists()
+    assert json.loads(await store.read_file(meta_rel)).get('pendingHistory')
     hist_during_outage = await backend.history('org-1', 'acme.recover', None, {'page_size': 20})
     assert [r['action'] for r in hist_during_outage['rows']] == ['delete', 'legacy_note', 'publish']
 
-    # Once history.jsonl recovers, retrying delete_version finishes artifact cleanup and flushes pendingHistory
+    # Once history.jsonl recovers, retrying delete_version is idempotent and flushes pendingHistory
     fail_append = False
     retried = await backend.delete_version('org-1', 'acme.recover', 1, ACTOR)
     assert retried['deleted'] is True
-    assert not (tmp_path / artifact_file).exists()
     hist_after = await backend.history('org-1', 'acme.recover', None, {'page_size': 20})
     assert [r['action'] for r in hist_after['rows']] == ['delete', 'legacy_note', 'publish']
     assert 'pendingHistory' not in json.loads(await store.read_file(meta_rel))
+
+
+@pytest.mark.asyncio
+async def test_publish_returns_committed_entry_when_history_flush_fails(tmp_path):
+    """A history.jsonl flush error after meta.json commit still returns the committed entry for content/compensation."""
+    from ai.account.store import StorageError
+    from ai.account.store_providers.filesystem.filesystem import FilesystemStore
+
+    store = FilesystemStore(f'filesystem://{tmp_path}')
+    backend = FileDeploymentBackend(store)
+    pipe = {
+        'schema': 2,
+        'project_id': 'pub-flush',
+        'name': 'Publish Flush',
+        'source': 'w1',
+        'components': [
+            {'id': 'w1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source', 'type': 'rocketride.webhook'}}
+        ],
+    }
+
+    real_append = store.append_file
+    fail_append = True
+
+    async def flaky_append(path: str, content: str) -> None:
+        if fail_append and path.endswith('history.jsonl'):
+            raise StorageError('history.jsonl unavailable')
+        await real_append(path, content)
+
+    store.append_file = flaky_append  # type: ignore[method-assign]
+
+    entry = await backend.publish('org-1', 'acme.pub-flush', pipe, ACTOR, 'v1')
+    assert entry['version'] == 1
+    assert entry['artifactPath']
+    meta_rel = backend._meta_path('org-1', 'acme.pub-flush')
+    assert json.loads(await store.read_file(meta_rel)).get('pendingHistory')
+    hist_during = await backend.history('org-1', 'acme.pub-flush', None, {'page_size': 20})
+    assert [r['action'] for r in hist_during['rows']] == ['publish']
+
+    # Caller can still compensate (mark failed) and recovery flushes pendingHistory once history.jsonl returns
+    fail_append = False
+    await backend.set_artifact_state('org-1', 'acme.pub-flush', entry['version'], 'failed', ACTOR)
+    assert 'pendingHistory' not in json.loads(await store.read_file(meta_rel))
+    hist_after = await backend.history('org-1', 'acme.pub-flush', None, {'page_size': 20})
+    assert len(hist_after['rows']) == 2
+    assert hist_after['rows'][1]['action'] == 'publish'
+
+
+@pytest.mark.asyncio
+async def test_history_flush_delimits_incomplete_json_tail_before_clearing_pending(tmp_path):
+    """Retrying pending history after a torn JSON tail starts new rows on a fresh line so rows stay readable."""
+    from ai.account.store_providers.filesystem.filesystem import FilesystemStore
+
+    store = FilesystemStore(f'filesystem://{tmp_path}')
+    backend = FileDeploymentBackend(store)
+    pipe = {
+        'schema': 2,
+        'project_id': 'torn-tail',
+        'name': 'Torn Tail',
+        'source': 'w1',
+        'components': [
+            {'id': 'w1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source', 'type': 'rocketride.webhook'}}
+        ],
+    }
+
+    await backend.publish('org-1', 'acme.torn-tail', pipe, ACTOR, 'v1')
+    history_rel = backend._history_path('org-1', 'acme.torn-tail')
+    meta_rel = backend._meta_path('org-1', 'acme.torn-tail')
+
+    # Simulate a partial/torn JSON fragment left by a crashed append while the batch remains in pendingHistory
+    existing_log = await store.read_file(history_rel)
+    await store.write_file(history_rel, existing_log + '{"action":"delet')
+    meta_obj = json.loads(await store.read_file(meta_rel))
+    meta_obj['pendingHistory'] = [
+        {
+            'id': 'torn-batch',
+            'rows': [
+                {'at': 2.0, 'action': 'delete', 'teamId': '', 'version': 1, 'actor': ACTOR, 'data': {'sha256': 'abc'}}
+            ],
+        }
+    ]
+    await store.write_file(meta_rel, json.dumps(meta_obj))
+
+    # Next mutation flushes the pending batch over the torn tail without fusing lines
+    await backend.publish('org-1', 'acme.torn-tail', pipe, ACTOR, 'v2')
+    assert 'pendingHistory' not in json.loads(await store.read_file(meta_rel))
+    hist = await backend.history('org-1', 'acme.torn-tail', None, {'page_size': 20})
+    assert [r['action'] for r in hist['rows']] == ['publish', 'delete', 'publish']

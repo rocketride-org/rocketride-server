@@ -1897,27 +1897,35 @@ class FileDeploymentBackend:
         """Physical path of a project's append-only JSONL history log."""
         return f'orgs/{org_id}/files/.deployments/{project_id}/history.jsonl'
 
-    async def _append_history(self, org_id: str, project_id: str, rows: List[Dict[str, Any]]) -> None:
+    async def _append_history(
+        self, org_id: str, project_id: str, rows: List[Dict[str, Any]], *, leading_newline: bool = False
+    ) -> None:
         """Append audit history rows to the project's sibling JSONL log."""
         if not rows:
             return
         path = self._history_path(org_id, project_id)
-        payload = ''.join(json.dumps(r, separators=(',', ':')) + '\n' for r in rows)
+        body = ''.join(json.dumps(r, separators=(',', ':')) + '\n' for r in rows)
         if hasattr(self._store, 'append_file'):
+            payload = ('\n' + body) if leading_newline else body
             await self._store.append_file(path, payload)
             return
         try:
             existing = await self._store.read_file(path)
         except StorageNotFoundError:
             existing = ''
-        await self._store.write_file(path, existing + payload)
+        if existing and not existing.endswith('\n'):
+            existing += '\n'
+        await self._store.write_file(path, existing + body)
 
-    async def _read_history_log_with_ids(self, org_id: str, project_id: str) -> Tuple[List[Dict[str, Any]], Set[str]]:
-        """Read and deduplicate rows from the sibling history.jsonl log, returning ``(rows, seen_row_ids)``."""
+    async def _read_history_log_state(
+        self, org_id: str, project_id: str
+    ) -> Tuple[List[Dict[str, Any]], Set[str], bool]:
+        """Read sibling history.jsonl, returning ``(rows, seen_row_ids, has_incomplete_tail)``."""
         try:
             data = await self._store.read_file(self._history_path(org_id, project_id))
         except StorageNotFoundError:
-            return [], set()
+            return [], set(), False
+        incomplete_tail = bool(data) and not data.endswith('\n')
         rows: List[Dict[str, Any]] = []
         seen_ids: Set[str] = set()
         for line in data.splitlines():
@@ -1939,6 +1947,11 @@ class FileDeploymentBackend:
             if event.get('teamId') and not is_audience(event['teamId']):
                 event['teamId'] = translate_legacy_audience(event['teamId'])
             rows.append(event)
+        return rows, seen_ids, incomplete_tail
+
+    async def _read_history_log_with_ids(self, org_id: str, project_id: str) -> Tuple[List[Dict[str, Any]], Set[str]]:
+        """Read and deduplicate rows from the sibling history.jsonl log, returning ``(rows, seen_row_ids)``."""
+        rows, seen_ids, _ = await self._read_history_log_state(org_id, project_id)
         return rows, seen_ids
 
     async def _read_history_log(self, org_id: str, project_id: str) -> List[Dict[str, Any]]:
@@ -1976,20 +1989,24 @@ class FileDeploymentBackend:
     ) -> None:
         """Idempotently append pending meta.json history batches to history.jsonl, then clear them from meta.json."""
         seen_ids: Set[str] = set()
+        incomplete_tail = False
         if had_prior:
-            _, seen_ids = await self._read_history_log_with_ids(org_id, project_id)
+            _, seen_ids, incomplete_tail = await self._read_history_log_state(org_id, project_id)
         to_append: List[Dict[str, Any]] = []
-        flushed_ids: Set[str] = set()
+        batch_row_ids: Dict[str, Set[str]] = {}
         for batch in pending_batches:
             if not isinstance(batch, dict):
                 continue
             batch_id = batch.get('id')
+            expected_ids: Set[str] = set()
             if isinstance(batch_id, str) and batch_id:
-                flushed_ids.add(batch_id)
+                batch_row_ids[batch_id] = expected_ids
             for idx, row in enumerate(batch.get('rows') or ()):
                 if not isinstance(row, dict):
                     continue
                 row_id = f'{batch_id}:{idx}' if isinstance(batch_id, str) and batch_id else ''
+                if row_id:
+                    expected_ids.add(row_id)
                 if row_id and row_id in seen_ids:
                     continue
                 stamped = {**row, '_batch': row_id} if row_id else dict(row)
@@ -1997,9 +2014,15 @@ class FileDeploymentBackend:
                 if row_id:
                     seen_ids.add(row_id)
         if to_append:
-            await self._append_history(org_id, project_id, to_append)
-        if flushed_ids:
-            await self._clear_pending_history(org_id, project_id, flushed_ids)
+            await self._append_history(org_id, project_id, to_append, leading_newline=incomplete_tail)
+        if batch_row_ids:
+            if had_prior and to_append:
+                _, verified_ids, _ = await self._read_history_log_state(org_id, project_id)
+                flushed_ids = {bid for bid, rids in batch_row_ids.items() if rids.issubset(verified_ids)}
+            else:
+                flushed_ids = set(batch_row_ids)
+            if flushed_ids:
+                await self._clear_pending_history(org_id, project_id, flushed_ids)
 
     async def _clear_pending_history(self, org_id: str, project_id: str, flushed_ids: Set[str]) -> None:
         """Remove already-appended pending history batches from meta.json via CAS so meta.json stays O(1)."""
@@ -2260,7 +2283,15 @@ class FileDeploymentBackend:
                 snap[0].pop(org_id, None)
                 snap[1].pop((org_id, project_id), None)
             if pending_batches:
-                await self._flush_pending_history(org_id, project_id, pending_batches, had_prior=bool(prior_pending))
+                try:
+                    await self._flush_pending_history(
+                        org_id, project_id, pending_batches, had_prior=bool(prior_pending)
+                    )
+                except Exception as e:
+                    # The mutation and its pendingHistory rows are already committed durably in meta.json;
+                    # callers must still receive the committed result so post-commit steps (content writes,
+                    # compensation, artifact deletion) run while pendingHistory flushes on the next mutation.
+                    error(f'deployments: pending history flush failed for {org_id}/{project_id}: {e}')
             return result
         raise StorageError(f'deployments: meta update contention for {org_id}/{project_id}: {last}')
 

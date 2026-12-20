@@ -824,8 +824,11 @@ async def test_desktop_pipe_tiles_falls_back_when_batch_publish_or_version_read_
     account.deployments_kinds = AsyncMock(return_value={'acme.good': 'pipe', 'acme.bad': 'pipe'})
     account.publish_list = AsyncMock(side_effect=OSError('corrupt sibling project'))
 
-    async def publish_of_app(org_id, app_id, audiences):
+    bad_publish_reads: list[tuple[str, str, str]] = []
+
+    async def publish_of_app(org_id, kind, app_id):
         if app_id == 'acme.bad':
+            bad_publish_reads.append((org_id, kind, app_id))
             raise OSError('unreadable bad project')
         return [_pub('acme.good', ME, version=2)]
 
@@ -841,6 +844,7 @@ async def test_desktop_pipe_tiles_falls_back_when_batch_publish_or_version_read_
     tiles = await pipe_deploy_mod.desktop_pipe_tiles(account, _caller(), names)
     assert [t['id'] for t in tiles] == ['acme.good']
     assert tiles[0]['onDesktop'] is True
+    assert bad_publish_reads == [('org-1', 'pipe', 'acme.bad')]
 
     # Also isolate per-item failures when the version-entries batch fails
     account2 = _catalog_account(

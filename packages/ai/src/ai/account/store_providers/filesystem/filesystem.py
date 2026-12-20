@@ -1081,7 +1081,16 @@ class FilesystemStore(IStore):
             def _append() -> None:
                 full_path.parent.mkdir(parents=True, exist_ok=True)
                 with open(full_path, 'ab') as f:
-                    f.write(payload)
+                    start_pos = f.tell()
+                    try:
+                        f.write(payload)
+                        f.flush()
+                    except Exception:
+                        try:
+                            f.truncate(start_pos)
+                        except OSError:
+                            pass
+                        raise
 
             await run_to_end(asyncio.to_thread(_run_with_lock, lock_path, False, _append))
         except StorageError:
