@@ -25,6 +25,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 
 import pytest
 from rocketride import EVENT_TYPE, TASK_STATE
@@ -99,7 +100,7 @@ async def test_post_completion_metrics_settlement_marks_owning_control_dirty(cat
     _unlogged(engine)
 
     metrics = TaskMetrics(
-        pid=1,
+        pid=os.getpid(),
         task_id=engine.id,
         task_status=engine._status,
         on_update_callback=engine._on_metrics_updated,

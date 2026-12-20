@@ -1371,10 +1371,11 @@ async def test_prepared_broadcast_event_serializes_once_across_many_subscribers(
         assert parsed['body']['op'] == 'begin'
 
     # Verify protocol-1 legacy translation (apaevt_sse adds pipe_id) and binary STREAM_EVENT fallback
+    from ai.modules.task import legacy_wire
     from rocketride.core.constants import STREAM_EVENT
 
     sse_prep = PreparedBroadcastEvent.for_task(control, {'event': 'apaevt_sse', 'body': {'pipeId': 7, 'type': 'chunk'}})
-    p1 = json.loads(sse_prep.render(1, 3))
+    p1 = json.loads(sse_prep.render(1, 3, encode_wire=legacy_wire.encode))
     p2 = json.loads(sse_prep.render(2, 4))
     assert p1['body']['pipe_id'] == 7 and p1['body']['pipeId'] == 7
     assert 'pipe_id' not in p2['body'] and p2['body']['pipeId'] == 7

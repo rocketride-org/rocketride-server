@@ -55,7 +55,7 @@ hub that respects access permissions and client preferences.
 import json
 import time
 import asyncio
-from typing import TYPE_CHECKING, Dict, Any, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 from ai.common.dap import DAPConn, TransportBase
 from ai.account.audience import deploy_scope_of, parse_audience
 from ai.account.models import (
@@ -67,7 +67,7 @@ from ai.account.models import (
 )
 from rocketride import EVENT_TYPE, TASK_STATE, TASK_STATUS
 from rocketride.core.constants import STREAM_EVENT
-from .. import legacy_wire, run_log_seal
+from .. import run_log_seal
 from ..address import in_endpoint_scope
 from ai.account.app_deploy import _developer_id_of
 from ai.account.roots import KIND_ME, KIND_ORG, KIND_SPEC, KIND_TEAM, format_root
@@ -210,7 +210,13 @@ class PreparedBroadcastEvent:
                 return True
         return False
 
-    def render(self, protocol: int, seq: int) -> str:
+    def render(
+        self,
+        protocol: int,
+        seq: int,
+        *,
+        encode_wire: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+    ) -> str:
         """Render the wire JSON text for ``protocol`` and per-connection ``seq``."""
         if protocol not in self._suffix_by_protocol:
             msg: Dict[str, Any] = {'type': 'event', 'seq': 0, 'event': self.event_name}
@@ -224,8 +230,8 @@ class PreparedBroadcastEvent:
                 elif body_dict is None:
                     msg['body'] = {'__id': self.control_id}
             msg = run_log_seal.backstop(msg)
-            if protocol == 1:
-                msg = legacy_wire.encode(msg)
+            if encode_wire is not None:
+                msg = encode_wire(msg)
             serialized = json.dumps(msg)
             if serialized.startswith(_SEQ_PREFIX):
                 self._suffix_by_protocol[protocol] = serialized[len(_SEQ_PREFIX) :]

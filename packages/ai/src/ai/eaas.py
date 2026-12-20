@@ -419,8 +419,9 @@ async def run(config: Dict[str, Any] = None) -> None:
     from ai.account.store import Store
 
     start_sweep = getattr(Store.instance().raw_store(), 'start_sweep', None)
-    if callable(start_sweep):
-        server.on_bound(start_sweep)
+    on_bound = getattr(server, 'on_bound', None)
+    if callable(start_sweep) and callable(on_bound):
+        on_bound(start_sweep)
 
     # Start the FastAPI server loop
     await server.serve()

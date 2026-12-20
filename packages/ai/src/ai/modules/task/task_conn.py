@@ -590,7 +590,8 @@ class TaskConn(
         ):
             self._messages_out += 1
             self._last_activity = time.time()
-            text = prepared.render(self._protocol, self._next_seq())
+            encode_wire = legacy_wire.encode if self._protocol == 1 else None
+            text = prepared.render(self._protocol, self._next_seq(), encode_wire=encode_wire)
             await transport.send_text_raw(text)
             return
         if prepared.control is None and prepared.control_id == '':
