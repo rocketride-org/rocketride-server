@@ -1004,6 +1004,103 @@ def test_streamable_http_sends_negotiated_mcp_protocol_version_after_initialize(
         g2.endGlobal()
 
 
+def test_keep_failure_preserves_resolved_protocol_version_and_incomplete_claim_is_not_retained(monkeypatch):
+    """A failed TTL refresh keeps the stored protocol version; a quota-limited claim never retains an unbound id."""
+    import itertools
+
+    import httpx
+
+    seen: list[tuple[str, str | None, str | None, str | None]] = []
+    deleted_sids: list[str] = []
+    next_sid = itertools.count(1)
+
+    def strict_2025_06_handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content) if req.content else {}
+        method = body.get('method')
+        pv = req.headers.get('MCP-Protocol-Version')
+        sid = req.headers.get('Mcp-Session-Id')
+        seen.append((req.method, method, sid, pv))
+        if method == 'initialize':
+            new_sid = f's-{next(next_sid)}'
+            return httpx.Response(
+                200,
+                json={'jsonrpc': '2.0', 'id': body['id'], 'result': {'protocolVersion': '2025-06-18'}},
+                headers={'Mcp-Session-Id': new_sid},
+            )
+        if pv != '2025-06-18':
+            return httpx.Response(400, json={'error': f'expected 2025-06-18, got {pv!r}'})
+        if req.method == 'DELETE':
+            if sid:
+                deleted_sids.append(sid)
+            return httpx.Response(200)
+        if method == 'notifications/initialized':
+            return httpx.Response(202)
+        if method == 'tools/call':
+            return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': {'content': []}})
+        return httpx.Response(
+            200,
+            json={
+                'jsonrpc': '2.0',
+                'id': body['id'],
+                'result': {'tools': [{'name': 'echo', 'inputSchema': {'type': 'object'}}]},
+            },
+        )
+
+    monkeypatch.setattr(
+        iglobal_module,
+        '_open_http',
+        lambda *_a, **_kw: httpx.Client(transport=httpx.MockTransport(strict_2025_06_handler)),
+    )
+    g = _begin({'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/mcp', 'headers': {}})
+    try:
+        # 1. TTL refresh failure during _keep(seen) preserves the stored 2025-06-18 version for _rejoin
+        class _PutFailsOnRefresh(_FakeState):
+            def __init__(self):
+                super().__init__()
+                self.fail_put = False
+
+            def put(self, key, value, ttl=None):
+                if self.fail_put:
+                    raise RuntimeError('transient state.put failure')
+                super().put(key, value, ttl)
+
+        state = _PutFailsOnRefresh()
+        r1 = _request(g, state=state)
+        r1._tool_invoke_dynamic(tool_name='srv.echo', input_obj={})
+        r1.endInstance()
+        assert state.get(_key(g)) == 's-2'
+        assert state.get(f'{_key(g)}.protocol') == {'session_id': 's-2', 'protocol_version': '2025-06-18'}
+
+        state.fail_put = True
+        seen.clear()
+        r2 = _request(g, state=state)
+        r2._tool_invoke_dynamic(tool_name='srv.echo', input_obj={})
+        assert r2._client.protocol_version == '2025-06-18'
+        assert seen == [('POST', 'tools/call', 's-2', '2025-06-18')]
+        # Even after storage recovers before endInstance, the bound version stays 2025-06-18
+        state.fail_put = False
+        r2.endInstance()
+        assert state.get(f'{_key(g)}.protocol') == {'session_id': 's-2', 'protocol_version': '2025-06-18'}
+
+        # 2. A state store with only 1 key slot left cannot retain a reusable session id without its protocol version
+        class _OneSlotState(_FakeState):
+            def put(self, key, value, ttl=None):
+                if key not in self.values and len(self.values) >= 1:
+                    raise RuntimeError('state key limit reached')
+                super().put(key, value, ttl)
+
+        quota_state = _OneSlotState()
+        deleted_sids.clear()
+        r3 = _request(g, state=quota_state)
+        with pytest.raises(RuntimeError, match='state key limit reached'):
+            r3._tool_invoke_dynamic(tool_name='srv.echo', input_obj={})
+        assert quota_state.get(_key(g)) is None
+        assert quota_state.values == {}
+        assert deleted_sids == ['s-3']
+    finally:
+        g.endGlobal()
+
+
 def test_the_node_passes_its_lints():
     """The node lint finds nothing: state keys carry the provider, and nothing is released in flush or close."""
     spec = importlib.util.spec_from_file_location('_lint_node_code_for_mcp', _LINT_SCRIPT)

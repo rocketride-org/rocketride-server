@@ -109,18 +109,20 @@ class IInstance(IInstanceBase):
         # is and returned with its bound protocol version, so the caller's requests all use that session
         key = self._state_key()
         ttl = self.IGlobal.session_keep_minutes * 60
+        resolved_pv = protocol_version
         try:
             with self.state.lock(key):
                 saved = self.state.get(key)
                 if saved and saved != session_id:
                     return saved, self._saved_protocol_version(saved)
                 pv = protocol_version or self._saved_protocol_version(session_id)
+                resolved_pv = pv
                 self.state.put(key, session_id, ttl=ttl)
                 self._save_protocol_version(session_id, pv, ttl)
                 return session_id, pv
         except Exception as e:
             warning(f'mcp_client: could not keep the MCP session for the caller: {sanitize_provider_message(str(e))}')
-        return session_id, protocol_version
+        return session_id, resolved_pv
 
     def _state_key(self) -> str:
         """The caller's node-state key that holds the id of this configuration's remote session."""
@@ -249,9 +251,26 @@ class IInstance(IInstanceBase):
             if saved and saved not in (seen, session_id):
                 return saved, self._saved_protocol_version(saved)
 
-            # Step 2: none: this request's session becomes the caller's, for the keep time
-            self.state.put(key, session_id, ttl=ttl)
-            self._save_protocol_version(session_id, protocol_version, ttl)
+            # Step 2: bind the protocol version before publishing the session id so a failed
+            # or quota-limited second write never leaves a reusable session id without its version
+            wrote_protocol = False
+            if protocol_version:
+                self.state.put(
+                    self._protocol_key(),
+                    {'session_id': session_id, 'protocol_version': protocol_version},
+                    ttl=ttl,
+                )
+                wrote_protocol = True
+            try:
+                self.state.put(key, session_id, ttl=ttl)
+            except Exception:
+                if wrote_protocol and hasattr(self.state, 'delete'):
+                    try:
+                        if self.state.get(key) != session_id:
+                            self.state.delete(self._protocol_key())
+                    except Exception:
+                        pass
+                raise
         return None
 
     def _stop_unclaimed(self, client: Any, session_id: str) -> None:  # noqa: ANN401
