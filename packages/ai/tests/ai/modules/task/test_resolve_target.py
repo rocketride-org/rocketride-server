@@ -2441,8 +2441,9 @@ async def test_a_call_its_me_run_answers_reads_no_more_than_before(rungs, name, 
     assert len(reads) == expected
 
 
-async def test_a_run_a_call_drops_is_told_ended_once(rungs, monkeypatch):
-    """D13. The call meets its @me run between the withdrawal's stamp and the end of the run: one begin, one end."""
+@pytest.mark.parametrize('by', ['call', 'status'])
+async def test_a_run_a_call_drops_is_told_ended_once(rungs, monkeypatch, by):
+    """D13. The name meets its @me run between the withdrawal's stamp and the end of the run: one begin, one end."""
     from .test_restart_in_place import _task_events, _task_listener
 
     rungs.publish(ME)
@@ -2455,12 +2456,17 @@ async def test_a_run_a_call_drops_is_told_ended_once(rungs, monkeypatch):
     async def met_by_a_call(key, **kwargs):
         if not answers:
             answers.append(None)
-            answers[0] = (await _call(rungs))['resolved']
+            if by == 'call':
+                answers[0] = (await _call(rungs))['resolved']
+            else:
+                with pytest.raises(TaskError) as refused:
+                    await rungs.ts.resolve_target(_caller(), ADDRESS, 'task.monitor', mode=RESOLVE_ATTACH)
+                answers[0] = refused.value.reason
         return await remove(key, **kwargs)
 
     monkeypatch.setattr(rungs.ts, 'remove_task', met_by_a_call)
     await rungs.unpublish(ME)
-    assert answers == ['@team'] and mine.key not in rungs.ts._task_control
+    assert answers == ['@team' if by == 'call' else 'unpublished'] and mine.key not in rungs.ts._task_control
     assert [event[0] for event in _task_events(listener) if event[1] == mine.key] == ['end']
 
 
