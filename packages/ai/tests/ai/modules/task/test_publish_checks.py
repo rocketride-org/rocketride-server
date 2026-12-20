@@ -30,7 +30,7 @@ import pytest
 
 from ai.modules.pipe.pipe_validate import pipe_Validate
 from ai.modules.task.commands.cmd_misc import MiscCommands
-from ai.modules.task.component_checks import publish_problem
+from ai.modules.task.component_checks import MAX_BIND_DEPTH, chain_depth_problems, publish_problem
 
 from .commands.test_cmd_misc import _make_conn
 
@@ -106,3 +106,76 @@ async def test_a_mistake_in_the_wiring_is_named_beside_a_component_with_no_confi
     errors, _reply = await _validated(_pipe(components=[bare, answer]))
 
     assert any('gone' in message for _id, message in errors), errors
+
+
+# ==== the depth ============================================================
+
+
+def _chain(length, last='rocketride.response_text', provider='rocketride.anomaly_detector', source='webhook_1'):
+    """``length`` components in a row: a webhook, passing nodes, and ``last``."""
+    components = [{**HOOK, 'id': source}]
+    for index in range(1, length):
+        node = last if index == length - 1 else provider
+        config = {'laneName': 'text'} if node == 'rocketride.response_text' else {}
+        upstream = [{'lane': 'text', 'from': components[-1]['id']}]
+        components.append({'id': f'n{index}', 'provider': node, 'config': config, 'input': upstream})
+    return components
+
+
+@pytest.mark.asyncio
+async def test_a_response_node_64_lanes_below_the_source_is_refused_and_63_pass():
+    """The engine calls it at level 64 and it makes one call more, which the engine refuses."""
+    assert publish_problem(_pipe(components=_chain(MAX_BIND_DEPTH))) is None
+    assert (await _validated(_pipe(components=_chain(MAX_BIND_DEPTH))))[0] == []
+
+    too_deep = _pipe(components=_chain(MAX_BIND_DEPTH + 1))
+    problem = publish_problem(too_deep)
+    assert problem.startswith(
+        f'n{MAX_BIND_DEPTH}: the data of source webhook_1 reaches it through 64 nested lane calls'
+    )
+    assert 'a response node makes one more' in problem
+    assert (await _validated(too_deep))[0] == [(f'n{MAX_BIND_DEPTH}', problem)]
+
+
+def test_another_last_node_keeps_the_limit_of_64_lanes():
+    """It may pass nothing on, and so run."""
+    at_limit = _pipe(components=_chain(MAX_BIND_DEPTH + 1, last='rocketride.anomaly_detector'))
+    past = _pipe(components=_chain(MAX_BIND_DEPTH + 2, last='rocketride.anomaly_detector'))
+
+    assert publish_problem(at_limit) is None
+    assert 'more than 64 nested lane calls' in publish_problem(past)
+
+
+def test_a_component_on_a_response_nodes_far_side_is_named_once():
+    """A response node 65 lanes down is past the limit itself: one entry, in the words of any other component."""
+    problems = chain_depth_problems({'components': _chain(MAX_BIND_DEPTH + 2)}, ['webhook_1'])
+
+    assert [entry['id'] for entry in problems] == [f'n{MAX_BIND_DEPTH + 1}']
+    assert 'more than 64 nested lane calls' in problems[0]['message']
+
+
+@pytest.mark.asyncio
+async def test_publish_measures_below_any_source_and_validate_below_the_one_it_judges():
+    deep = _chain(MAX_BIND_DEPTH + 1, source='hook_2')
+    pipeline = _pipe(components=[HOOK, ANSWER, *deep])
+
+    assert 'the data of source hook_2' in publish_problem(pipeline)
+    assert (await _validated(pipeline))[0] == []
+    errors, _reply = await _validated(pipeline, source='hook_2')
+    assert [component_id for component_id, _message in errors] == [f'n{MAX_BIND_DEPTH}']
+
+
+def test_a_response_node_is_known_by_its_module():
+    """Every node whose module is the response node's makes the one call more, the plain one included."""
+    for provider in ('rocketride.response', 'rocketride.response_text', 'rocketride.response_json'):
+        chain = {'components': _chain(MAX_BIND_DEPTH + 1, last=provider)}
+        assert [entry['id'] for entry in chain_depth_problems(chain, ['webhook_1'])] == [f'n{MAX_BIND_DEPTH}']
+
+
+@pytest.mark.asyncio
+async def test_with_no_source_named_or_marked_every_source_is_measured():
+    """An address can still name one, so a chain too deep below it is refused at every door."""
+    hook, *rest = _chain(MAX_BIND_DEPTH + 1)
+
+    errors, _reply = await _validated({**_pipe(components=[{**hook, 'config': {}}, *rest]), 'source': None})
+    assert [entry for entry in errors if 'nested lane calls' in entry[1]], errors

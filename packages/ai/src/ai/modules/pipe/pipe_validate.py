@@ -32,7 +32,7 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
         ResultBase: A standardized response indicating success or failure.
     """
     from ai.modules.task import node_store
-    from ai.modules.task.component_checks import with_configs
+    from ai.modules.task.component_checks import chain_depth_problems, start_sources, with_configs
     from ai.modules.task.pipeline import format_marker_problem, without_notes
     from ai.modules.task.types import TaskError
 
@@ -85,7 +85,13 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
         data = validatePipeline({'pipeline': payload}, node_store.custom())
         if isinstance(data, dict) and 'pipeline' in data:
             data = {**data, 'pipeline': {**inner, 'components': written.get('components')}}
-        return response(_with_component_problems(data, pipeline.get('components')))
+        data = _with_component_problems(data, pipeline.get('components'))
+
+        # A chain deeper than the engine calls, as the DAP validate adds it
+        problems = chain_depth_problems(pipeline, [resolved_source] if resolved_source else start_sources(pipeline))
+        if problems and isinstance(data, dict):
+            data = {**data, 'errors': list(data.get('errors') or []) + problems}
+        return response(data)
 
     except Exception as e:
         return exception(e)

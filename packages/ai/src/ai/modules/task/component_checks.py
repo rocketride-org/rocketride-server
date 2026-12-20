@@ -34,7 +34,7 @@ publish refuses in a pipe's content, the one check every deployment backend
 runs.
 """
 
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 from rocketlib import ConfigError, reserved_problems, resolveConfig
 
@@ -42,6 +42,7 @@ from ai.common.node_config import node_schema
 from ai.common.parameters import validate_parameters
 
 from .address import validate_segment
+from .interfaces import CONST_SOURCE_CLASS_TYPE
 from .pipeline import (
     engine_env_macro_errors,
     format_marker_problem,
@@ -330,6 +331,11 @@ def engine_problems(pipeline: Dict[str, Any]) -> List[Dict[str, Any]]:
 #: engLib/store/core/endpoint/endpoint.pipes.cpp), so a component N lanes down from the source is called at level N.
 MAX_BIND_DEPTH = 64
 
+#: The definition ``path`` of every response node. One never stops the lane it is called on, so the engine makes one
+#: call more from it, past the node itself, whether or not anything listens (``Binder::callMethods`` counts the call
+#: before it looks for a listener). Whether another node passes its last call on is its own code's to say
+_RESPONSE_NODE_PATH = 'nodes.response'
+
 #: The most components and lane inputs the depth check measures. Far past any pipeline a canvas draws, they bound
 #: the work the publish and validate checks do on the server's request loop; a pipeline past either is refused whole
 MAX_CHECKED_COMPONENTS = 2000
@@ -343,8 +349,9 @@ def chain_depth_problems(pipeline: Dict[str, Any], sources: Iterable[str]) -> Li
     A component's depth from a source is the longest run of ``input`` lanes from the source to it: the engine calls
     every consumer of every lane, so the longest path is the one taken. A component past :data:`MAX_BIND_DEPTH` is
     never called, and the object that reaches it fails; the first component past the limit on each path is named,
-    with the source whose data reaches it there. Every source is measured in one walk, as though one entry fed them
-    all: a component's depth is its longest from any of them, so the cost is that of one walk whatever their number.
+    with the source whose data reaches it there. A response node at the limit itself is refused too, for the one call
+    more it always makes (:data:`_RESPONSE_NODE_PATH`). Every source is measured in one walk, as though one entry fed
+    them all: a component's depth is its longest from any of them, so the cost is that of one walk whatever their number.
     A depth only grows and stops one past the limit, so a cycle of lanes is followed until it passes the limit too,
     which is what the engine does with one, and the walk ends there.
 
@@ -408,19 +415,35 @@ def chain_depth_problems(pipeline: Dict[str, Any], sources: Iterable[str]) -> Li
                         reached[consumer] = level + 1
         frontier = reached
 
-    # Step 5: the first component past the limit on each path sits one past it exactly; one entry per component,
-    # in the pipeline's order, naming the source whose data reaches it there
+    # Step 5: the first component past the limit on each path sits one past it exactly, and a response node at the
+    # limit is past it by its own call; one entry per component, in the pipeline's order, naming the source whose
+    # data reaches it there
+    providers = {
+        component['id']: component.get('provider')
+        for component in (components if isinstance(components, list) else [])
+        if isinstance(component, dict) and depth.get(_text(component.get('id'))) == MAX_BIND_DEPTH
+    }
+    last_call = {
+        component_id
+        for component_id, provider in providers.items()
+        if (_definition(provider) or {}).get('path') == _RESPONSE_NODE_PATH
+    }
     return [
         {
             'id': component_id,
             'message': (
-                f'{component_id}: the data of source {origin[component_id]} reaches it through more than '
+                f'{component_id}: the data of source {origin[component_id]} reaches it through '
+                f'{MAX_BIND_DEPTH} nested lane calls, and a response node makes one more; '
+                f'{MAX_BIND_DEPTH} is the most the engine makes in one request, so every object that reaches it '
+                'that way fails; shorten the chain'
+                if component_id in last_call
+                else f'{component_id}: the data of source {origin[component_id]} reaches it through more than '
                 f'{MAX_BIND_DEPTH} nested lane calls, the most the engine makes in one request, so every object '
                 'that reaches it fails; shorten the chain'
             ),
         }
         for component_id in order
-        if depth.get(component_id) == MAX_BIND_DEPTH + 1
+        if depth.get(component_id) == MAX_BIND_DEPTH + 1 or component_id in last_call
     ]
 
 
@@ -431,13 +454,15 @@ NO_SOURCE_REFUSED = (
     '"<component id>" at the top level'
 )
 
-#: The classType word that makes a node a source (the engine's single-component validate reads the same word)
-_SOURCE_CLASS_TYPE = 'source'
+
+def _text(value: Any) -> str:
+    """``value`` when it is a text, else ``''`` (an id that is none names no component)."""
+    return value if isinstance(value, str) else ''
 
 
-def _is_source_node(provider: Any) -> bool:
+def _definition(provider: Any) -> Optional[Mapping[str, Any]]:
     """
-    Whether a provider's node is a source by its definition's ``classType``.
+    A provider's node definition, or None when neither the engine nor the rail knows the node.
 
     The engine's own definition first, else the one of a node the request being served resolved from the rail, as
     ``node_config.node_schema`` reads a schema.
@@ -446,20 +471,38 @@ def _is_source_node(provider: Any) -> bool:
         provider: The component's provider.
 
     Returns:
-        True when its definition carries the ``source`` classType.
+        The definition, or None.
     """
     from rocketlib import IJson, getServiceDefinition
 
     from . import node_store
 
     if not isinstance(provider, str) or not provider:
-        return False
+        return None
     definition = getServiceDefinition(provider)
     definition = IJson.toDict(definition) if definition is not None else node_store.served(provider)
-    class_types = definition.get('classType') if isinstance(definition, dict) else None
+    return definition if isinstance(definition, Mapping) else None
+
+
+def _class_type_words(definition: Optional[Mapping[str, Any]]) -> List[Any]:
+    """The ``classType`` words of a definition (one word may stand alone); none for a malformed or unknown one."""
+    class_types = (definition or {}).get('classType')
     if isinstance(class_types, str):
         class_types = [class_types]
-    return isinstance(class_types, list) and _SOURCE_CLASS_TYPE in class_types
+    return class_types if isinstance(class_types, list) else []
+
+
+def _is_source_node(provider: Any) -> bool:
+    """
+    Whether a provider's node is a source by its definition's ``classType``.
+
+    Args:
+        provider: The component's provider.
+
+    Returns:
+        True when its definition carries the ``source`` classType.
+    """
+    return CONST_SOURCE_CLASS_TYPE in _class_type_words(_definition(provider))
 
 
 def no_source_problem(pipeline: Dict[str, Any]) -> Optional[str]:
