@@ -422,6 +422,36 @@ loader.endLoad()
         assert _case(lines, name) == 'refused ValueError'
 
 
+def test_send_sse_accepts_type_key_in_payload(tmp_path):
+    """Verify sendSSE accepts a payload dict containing 'type' on pipe, binding stamp, and BindingLogger (R14-C09-04-b1)."""
+    lines = _server_lines(
+        tmp_path,
+        """
+from rocketlib.filters import BindingLogger
+loader = engLib.ILoader()
+loader.beginLoad(PIPELINE)
+target = loader.target
+pipe = target.getPipe('none')
+print(f'IDS {pipe.pipeId} {pipe.traceId}', flush=True)
+case('pipe-type-key', lambda: pipe.sendSSE('progress', **{'type': 'step', 'pct': 50}))
+case('pipe-kw-only', lambda: pipe.sendSSE(type='progress'))
+stamp = pipe.captureBinding()
+case('stamp-type-key', lambda: stamp.sendSSE('progress', **{'type': 'step', 'pct': 50}))
+logger = BindingLogger(stamp)
+case('logger-type-key', lambda: logger.sendSSE('progress', **{'type': 'step', 'pct': 50}))
+target.putPipe(pipe)
+loader.endLoad()
+""",
+    )
+    pipe_id, trace_id = (int(v) for v in next(line for line in lines if line.startswith('IDS ')).split()[1:])
+    for name in ('pipe-type-key', 'stamp-type-key', 'logger-type-key'):
+        assert _case(lines, name) == 'written'
+    assert _case(lines, 'pipe-kw-only') == 'refused TypeError'
+    sse = [json.loads(f[len('>SSE*') :]) for f in _frames(lines, 'SSE*')]
+    expected = {'pipeId': pipe_id, 'traceId': trace_id, 'type': 'progress', 'data': {'type': 'step', 'pct': 50}}
+    assert sse == [expected, expected, expected]
+
+
 # ---------------------------------------------------------------------------
 # Part C: what a node writes to descriptors 1 and 2 goes through the sink
 # ---------------------------------------------------------------------------

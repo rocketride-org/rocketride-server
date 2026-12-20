@@ -694,13 +694,14 @@ void defineInstanceApi(PyClass &cls) {
         .def("cancel", m(&I::cb_cancel))
 
         // A real-time event for the binding this pipe is serving, stamped
-        // by the engine with its slot and request tree
+        // by the engine with its slot and request tree. Omit py::arg("type")
+        // so the event type stays positional-only without colliding with a
+        // 'type' key in **data (pybind11 checks arg names even with pos_only).
         .def("sendSSE",
              f(+[](I &self, const std::string &type, py::kwargs data) -> void {
                  emitSSE(static_cast<uint32_t>(self.pipeId), self.pipe->traceId,
                          type, data);
-             }),
-             py::arg("type"))
+             }))
 
         // One trace line for the binding this pipe is serving (a tool call
         // on a borrowed pipe), stamped and gated by the pipe like the
@@ -2165,13 +2166,13 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     py::class_<BindingStamp>(engLib, "IBindingStamp")
         .def_readonly("pipeId", &BindingStamp::pipeId)
         .def_readonly("traceId", &BindingStamp::traceId)
+        // Omit py::arg("type") so 'type' in **data never collides (see defineInstanceApi)
         .PYBIND_FUNCTION(
             sendSSE,
             [](const BindingStamp &self, const std::string &type,
                py::kwargs data) {
                 emitSSE(self.pipeId, self.traceId, type, data);
-            },
-            py::arg("type"));
+            });
 
     //-------------------------------------------------------------
     /// @details
