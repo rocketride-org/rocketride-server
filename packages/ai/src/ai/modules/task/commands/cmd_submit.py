@@ -319,6 +319,12 @@ class SubmitCommands(DAPConn):
 
         Returns:
             The begun request: the caller must ``_deliver`` one that has an engine.
+
+        Raises:
+            SessionChanged: The connection's session was replaced.
+            TaskError: TASK_NOT_REGISTERED for a run of a deleted version; TASK_PARAM_REJECTED;
+                TASK_INVALID_ARGUMENT for data sent to a source that drives itself; TASK_ENGINE_UNAVAILABLE
+                when the run ended or went on to another version; or the engine could not start.
         """
         # The control was resolved for the snapshot session: one a second
         # `auth` replaced meanwhile is refused before its engine is started

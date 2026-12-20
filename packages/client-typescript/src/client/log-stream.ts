@@ -102,7 +102,7 @@ const SHOW_RETRY_MS = 1_000;
  * for (see `catchUp`).
  *
  * Why it exists: gaps are NORMAL on a healthy connection (the server
- * records the run-begin and run-end markers and never sends them; an event
+ * records the run-begin, run-end and restart markers and never sends them; an event
  * it routes to no control still takes a seq; on an engine shared with
  * another control every event of that control is a gap here), and each
  * catch-up is two round trips (the catalog and the last segment). Unpaced,

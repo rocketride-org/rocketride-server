@@ -136,9 +136,10 @@ yours by name, in any case) or `=team/<tid>/acme.docBrain` (by id, which
 survives a rename). A rooted address walks only that rung and never falls
 through: nothing serving there is `TASK_NOT_REGISTERED` naming that one rung.
 A bare address walks the ladder (`@spec`, `@me`, your teams in team order,
-`@public`). There is no per-call `team` option: write the root instead. A
-`:<version>` suffix (`acme.docBrain:12`) and `@org/` parse but are refused as
-not yet supported.
+`@org`, `@public`). There is no per-call `team` option: write the root instead.
+A `:<version>` suffix (`acme.docBrain:12`) runs that version. If it is not the
+one published there, it is a run of its own, and on a team or `@org` it needs
+`task.control`.
 
 An address without a source (`acme.docBrain`) means the pipe's **default
 source**: the `source` of the version the rung publishes, or its one marked

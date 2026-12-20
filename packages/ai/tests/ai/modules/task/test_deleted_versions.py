@@ -296,6 +296,28 @@ async def test_a_fired_run_of_a_deleted_version_takes_no_new_request(rungs, hist
     assert control.live and control.task.is_live
 
 
+@pytest.mark.parametrize('kind', ['fired-for-the-team', 'pinned'])
+async def test_a_run_that_is_in_no_calls_way_is_not_to_be_stopped(rungs, history, kind):
+    """A team's run with no caller, and a listener started as ``:1``: a call by name is served while either goes on."""
+    audience = TEAM if kind == 'fired-for-the-team' else ME
+    rungs.publish(audience, 1)
+    if kind == 'fired-for-the-team':
+        control = await _fire(rungs, audience=TEAM)
+        rungs.publish(audience, 2)
+    else:
+        rungs.publish(audience, 2)
+        await _call(rungs, 'tool', f'{LISTENER}:1')
+        control = rungs.control('me')
+    assert control.task.self_driven
+    await _delete(rungs, history)
+
+    with pytest.raises(TaskError, match='takes no new requests') as refused:
+        await _call(rungs, 'tool', control.control_id)
+    assert 'stop this run' not in str(refused.value)
+    await _call(rungs, 'tool', LISTENER)
+    assert control.live and sorted(c.version for c in rungs.ts._task_control.values()) == [1, 2]
+
+
 async def test_a_fired_start_overtaken_by_the_delete_registers_nothing(rungs, history):
     """D7: it read version 1; the delete returned before the run was registered."""
     rungs.publish(ME, 1)
@@ -692,11 +714,16 @@ async def test_a_message_the_bus_does_not_carry_is_said_and_the_delete_goes_on(r
         await _call(rungs, name=token)
 
 
-async def test_a_message_without_a_version_number_marks_nothing(rungs, bus):
-    """A message is data: one that names no number is dropped."""
+async def test_a_message_without_a_version_number_marks_nothing(rungs, bus, monkeypatch):
+    """A message is data: one that names no number is dropped, and the server's log says so."""
+    from ai.modules.task import task_server as task_server_module
+
+    said = []
+    monkeypatch.setattr(task_server_module, 'warning', said.append)
     rungs.ts.subscribe_server_bus()
     for version in ('1x', '-1', '²'):
         payload = {'org_id': 'org-1', 'project_id': NAME, 'version': version}
         bus.publish(TOPIC_VERSION_DELETED, payload, sender='another-process')
     await _settle(rungs.ts)
     assert rungs.ts._versions_deleted == frozenset()
+    assert len([line for line in said if 'names no version number' in line]) == 3

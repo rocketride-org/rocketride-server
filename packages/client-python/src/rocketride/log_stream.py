@@ -110,7 +110,7 @@ _SHOW_RETRY_S = 1.0
 # sequence asks for (see _catch_up).
 #
 # Why it exists: gaps are NORMAL on a healthy connection (the server records
-# the run-begin and run-end markers and never sends them; an event it routes
+# the run-begin, run-end and restart markers and never sends them; an event it routes
 # to no control still takes a seq; on an engine shared with another control
 # every event of that control is a gap here), and each catch-up is two round
 # trips (the catalog and the last segment). Unpaced, a stream whose wire
@@ -255,7 +255,7 @@ class LogEventStream:
     DISK FIRST: the disk is the record, the wire a faster copy of part of it.
 
     The server records every event before it sends it, and records more than
-    it sends (the run-begin and run-end markers; whatever was sent while
+    it sends (the run-begin, run-end and restart markers; whatever was sent while
     this connection was down). So the wire alone cannot be trusted to be
     complete:
 

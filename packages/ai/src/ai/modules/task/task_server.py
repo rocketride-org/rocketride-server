@@ -2244,7 +2244,7 @@ class TaskServer(DAPBase):
                 )
             control = self._verify_control(live[0], account_info, require)
             check_endpoint_scope(getattr(account_info, 'endpoints', None), control.address)
-            control = self._check_engine_available(control)
+            control = await self._available(control)
             if mode == RESOLVE_START:
                 await store_gate.require_access(control, account_info)
             return Resolution(target, control, None, False)
@@ -3534,7 +3534,9 @@ class TaskServer(DAPBase):
 
         Raises:
             TaskError: TASK_SOURCE_REQUIRED (two-segment address, several
-                sources and no default).
+                sources and no default); TASK_NOT_REGISTERED when the version
+                was deleted meanwhile; or the engine could not start, for
+                this call or for the one whose start it waited for.
             PermissionError: No permission on the team, outside the key's
                 endpoints scope, or a scoped key on a publication that is not
                 free.
@@ -5397,12 +5399,14 @@ class TaskServer(DAPBase):
         running = isinstance(copy, TaskControl)
         name = copy.address if running else copy.deployment.project_id
         version = copy.version
-        # A run that drives itself is never moved, so a call by name is served only once it has stopped
+        # A run that drives itself is never moved, so a call by name that finds it is served only once it has stopped.
+        # A call without a version finds neither a pinned run nor a team's or org's run with no caller (``control_key``)
         drives_itself = running and copy.task is not None and copy.task.self_driven is True
+        in_the_way = drives_itself and not copy.pinned and bool(copy.caller_id or copy.rung not in ('team', 'org'))
         refused = TaskError(
             TaskError.NOT_REGISTERED,
             f'Version {version} of {copy.deployment.project_id} was deleted and takes no new requests; '
-            + ('stop this run, then ' if drives_itself else '')
+            + ('stop this run, then ' if in_the_way else '')
             + f'call {name!r} by name, without a version',
             address=name,
             version=version,
