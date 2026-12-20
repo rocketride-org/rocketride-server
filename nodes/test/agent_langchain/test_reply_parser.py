@@ -2159,6 +2159,37 @@ def test_a_call_after_a_broken_answer_that_closes_on_its_line_is_still_pending(r
     assert_asked_again(FINISHED_ANSWER + '\n{"type":"final","content":"{"a":"x } y"}' + rest + '"} ' + TOOL_CALL)
 
 
+@pytest.mark.parametrize(
+    'broken',
+    ["{'type':'final','content':'cut", '{"type":"final","content":"cut', '{type:"final",content:"cut'],
+)
+def test_a_brace_left_over_after_a_call_on_its_own_line_does_not_close_the_broken_answer(broken):
+    """The closing after the call belongs to the text that follows it, not to the answer that broke off."""
+    assert_asked_again(FINISHED_ANSWER + '\n' + broken + '\n' + TOOL_CALL + '\nUse set() not {}.}')
+
+
+@pytest.mark.parametrize('before', ['', '- ', '  * '])
+@pytest.mark.parametrize('broken', ["{'type':'final','content':'cut", '{"type":"final","content":"cut'])
+def test_a_call_with_no_word_before_it_on_a_later_line_of_the_broken_answer_is_pending(broken, before):
+    assert_asked_again(FINISHED_ANSWER + '\n' + broken + '\n' + before + TOOL_CALL + '\nUse set() not {}.}')
+
+
+def test_a_call_after_a_word_on_the_broken_answer_line_does_not_end_it_early():
+    """Only a call with no word before it on its line may come after the end of the answer that broke off."""
+    assert_answer_delivered(
+        FINISHED_ANSWER + '\n{"type":"final","content":"5" {x} ' + TOOL_CALL + '}\nI sent ' + TOOL_CALL + ' before.'
+    )
+
+
+def test_a_quote_left_open_on_a_later_line_of_the_broken_answer_hides_a_call_on_that_line():
+    """Each line of the text that broke off is read on its own: a quote opened on it hides what follows on it."""
+    assert_answer_delivered(FINISHED_ANSWER + '\n{"type":"final","content":"cut\nThe 5" pipe: ' + TOOL_CALL)
+
+
+def test_a_call_at_the_start_of_a_later_line_of_the_broken_answer_is_pending():
+    assert_asked_again(FINISHED_ANSWER + '\n{"type":"final","content":"cut\nThe 5" pipe:\n' + TOOL_CALL)
+
+
 @pytest.mark.parametrize('broken', [NUMBERED_FINAL, NESTED_FINAL])
 def test_a_call_is_pending_behind_more_broken_answers_than_are_read(broken):
     assert_asked_again(FINISHED_ANSWER + '\n' + (broken + '\n') * 12 + TOOL_CALL)
@@ -2419,7 +2450,7 @@ def test_a_call_on_the_same_line_counts_once_the_quotes_before_it_are_closed(bet
 @pytest.mark.parametrize(
     ('broken', 'times'),
     [(broken, times) for broken in NEVER_CLOSING_FINALS + [NUMBERED_FINAL] for times in (1, 2, 12)]
-    + [(NESTED_FINAL, times) for times in (1, 2, 8)],
+    + [(NESTED_FINAL, times) for times in (1, 2, 8, 9, 12)],
 )
 @pytest.mark.parametrize(
     'rest',
@@ -2439,6 +2470,30 @@ def test_a_finished_answer_without_pending_work_is_still_delivered(broken, times
     ask, feedback = scripted(FINISHED_ANSWER + ('\n' + broken) * times + rest)
     assert answer_of(reply._run_model_turn(ask)) == 'I created the Acme record.'
     assert len(feedback) == 1
+
+
+@pytest.mark.parametrize(
+    'rest',
+    ['', '\nDone.', '\n```json\n' + TOOL_CALL + '\n```', '\n```json\n' + TOOL_CALL + '\n```\nThat is the shape.'],
+    ids=['nothing', 'prose', 'closed_fence', 'closed_fence_then_prose'],
+)
+def test_an_answer_whose_content_object_breaks_off_is_still_delivered(rest):
+    """A call in a closed markdown block is an example, also after an answer whose content is an object."""
+    assert_answer_delivered(FINISHED_ANSWER + '\n{"type":"final","content":{"a":1,' + rest)
+
+
+@pytest.mark.parametrize(
+    'broken',
+    [
+        '{"type":"final","content":"5" {\n"}',
+        '{"type":"final","content":"{"a":"x } y"} 5" { \n"}',
+        '{"type":"final","content":"5" } { "b" 5""}',
+        '{"type":"final","content":{"a":it\'s a "b""}',
+    ],
+)
+def test_a_markdown_block_that_may_be_text_of_a_broken_object_does_not_quote_the_call(broken):
+    """A quote left open before the block, or a damaged object, may hold its opening: the call after it counts."""
+    assert_asked_again(FINISHED_ANSWER + '\n' + broken + '\n```json\n' + TOOL_CALL + '\n```')
 
 
 def test_a_call_inside_the_text_that_broke_off_is_not_pending_work():

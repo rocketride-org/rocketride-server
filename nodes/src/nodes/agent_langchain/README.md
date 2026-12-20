@@ -151,8 +151,13 @@ is this node's own. The parallel `tool_calls` form is not taken:
   markdown code block after that final also quotes examples, including malformed
   calls. An unfenced trailing call, a call in the same fence as the final, or a
   call in an unclosed block remains pending work; no successful fallback drops it. That
-  holds with a broken `final` between the two, also one that is cut off. A call
-  on that one's line counts only when the quotes before it are closed.
+  holds with a broken `final` between the two, also one that is cut off. Each
+  line of a cut-off answer's text is read on its own: a call on it counts
+  only when the quotes before it on that line are closed, and a call at the
+  start of a later line counts. A stray closing brace after such a call does
+  not end the cut-off answer. A call in a closed code block after it is still
+  an example, however many broken answers come before, unless a quote left
+  open before the block, or a damaged object, may hold the block's opening.
 - A `FINAL>>>` line after a `final` envelope that parses is read. With
   nothing after the marker, the envelope's content is the answer. After the
   opening of a broken one that is not quoted, inside its content or after it,
