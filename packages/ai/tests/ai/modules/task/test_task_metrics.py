@@ -6339,3 +6339,43 @@ def test_periodic_report_prunes_expired_closed_trees_and_advisory_shown(fake_psu
     assert len(tm._closed_order) == 1
     assert set(tm._final_usage) == {20}
     assert set(tm._advisory_shown) == {1000}
+
+
+def test_bounded_water_filling_matches_cascading_redistribution_and_extreme_weights(fake_psutil):
+    """_bounded() places cascading excess proportionally in O(N log N) without losing precision across huge weight spans."""
+    tm = task_metrics.TaskMetrics(pid=1, task_status=make_status(), debit_remainder=False)
+    tm._cpu_count = 4
+
+    # 4 controls: c0 caps immediately (room=10), c1 caps in round 2 (room=30), c2/c3 split remainder 1:3
+    rooms = {'c0': 10.0, 'c1': 30.0, 'c2': 200.0, 'c3': 200.0}
+    for k, r in rooms.items():
+        rec = tm._in_flight.setdefault(k, task_metrics.InFlightTime())
+        rec.in_flight_ms = r / 4.0
+    shares = {'c0': 70.0, 'c1': 20.0, 'c2': 5.0, 'c3': 5.0}
+    weights = {'c0': 70.0, 'c1': 20.0, 'c2': 5.0, 'c3': 15.0}
+    out = tm._bounded(shares, weights)
+    # c0 takes 10 (excess 60). Remaining weights: c1=20, c2=5, c3=15 (sum=40).
+    # c1 wants 60*20/40=30, room left=10 -> c1 caps at 30 (excess left=50).
+    # Remaining weights: c2=5, c3=15 (sum=20). c2 gets +12.5 -> 17.5, c3 gets +37.5 -> 42.5.
+    assert out['c0'] == pytest.approx(10.0)
+    assert out['c1'] == pytest.approx(30.0)
+    assert out['c2'] == pytest.approx(17.5)
+    assert out['c3'] == pytest.approx(42.5)
+    assert sum(out.values()) == pytest.approx(100.0)
+
+    # Extreme weight span (1.0 down to 1e-260) must not lose precision via catastrophic cancellation
+    tm2 = task_metrics.TaskMetrics(pid=1, task_status=make_status(), debit_remainder=False)
+    tm2._cpu_count = 1
+    tm2._in_flight['big'] = task_metrics.InFlightTime(in_flight_ms=10.0)
+    tm2._in_flight['mid'] = task_metrics.InFlightTime(in_flight_ms=20.0)
+    tm2._in_flight['tiny1'] = task_metrics.InFlightTime(in_flight_ms=500.0)
+    tm2._in_flight['tiny2'] = task_metrics.InFlightTime(in_flight_ms=500.0)
+    out2 = tm2._bounded(
+        {'big': 100.0, 'mid': 0.0, 'tiny1': 0.0, 'tiny2': 0.0},
+        {'big': 1.0, 'mid': 1e-10, 'tiny1': 1e-260, 'tiny2': 3e-260},
+    )
+    assert out2['big'] == pytest.approx(10.0)
+    assert out2['mid'] == pytest.approx(20.0)
+    assert out2['tiny1'] == pytest.approx(17.5)
+    assert out2['tiny2'] == pytest.approx(52.5)
+    assert sum(out2.values()) == pytest.approx(100.0)

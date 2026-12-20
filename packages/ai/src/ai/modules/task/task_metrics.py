@@ -1952,7 +1952,7 @@ class TaskMetrics:
         """
         return max(0.0, in_flight_ms.get(control_key, 0.0)) * self._cpu_count
 
-    def _headroom(self, control_key: str) -> float:
+    def _headroom(self, control_key: str, now: Optional[float] = None) -> float:
         """
         How much more CPU (ms) a control may be charged on this engine over its life.
 
@@ -1967,6 +1967,7 @@ class TaskMetrics:
 
         Args:
             control_key: The control's registry key.
+            now: Optional ``time.monotonic()`` reading shared across a batch.
 
         Returns:
             Milliseconds, never negative; 0 for a control that never had a request in flight here.
@@ -1974,7 +1975,7 @@ class TaskMetrics:
         record = self._in_flight.get(control_key)
         if record is None:
             return 0.0
-        self._advance(record, time.monotonic())
+        self._advance(record, time.monotonic() if now is None else now)
         return max(0.0, record.in_flight_ms * self._cpu_count - record.charged_ms)
 
     def _bounded(
@@ -1987,9 +1988,9 @@ class TaskMetrics:
         window's bound (``_window_room``, given its in-flight time) held to
         what is left of the cumulative one (``_headroom``); for a share
         settled outside a window, the cumulative one alone. What is over goes to the other controls of the same split
-        that still have room, in proportion to their weights, round after
-        round until it is placed or no control has room left. What no
-        control can take is charged to nobody.
+        that still have room, in proportion to their weights, via weighted
+        water-filling in O(N log N) until it is placed or no control has room
+        left. What no control can take is charged to nobody.
 
         Args:
             shares: CPU ms per control key, as the split computed them.
@@ -2000,12 +2001,13 @@ class TaskMetrics:
         Returns:
             The bounded CPU ms per control key (the same keys).
         """
+        now = time.monotonic()
         if in_flight_ms is not None:
             # The window's bound, and never more than what is left of the bound over the engine's life: a
             # reserved share settled since the last split (_settle_claim) has used part of that already
-            room = {key: min(self._window_room(key, in_flight_ms), self._headroom(key)) for key in shares}
+            room = {key: min(self._window_room(key, in_flight_ms), self._headroom(key, now)) for key in shares}
         else:
-            room = {key: self._headroom(key) for key in shares}
+            room = {key: self._headroom(key, now) for key in shares}
         bounded: Dict[str, float] = {}
         excess = 0.0
         for key, ms in shares.items():
@@ -2013,24 +2015,39 @@ class TaskMetrics:
             bounded[key] = take
             room[key] -= take
             excess += max(0.0, ms) - take
-        # Each round fills at least one control's headroom or places all of the excess
-        for _round in range(len(shares)):
-            if excess <= 1e-9:
-                break
-            open_weights = {
-                key: weights.get(key, 0.0) for key in shares if room[key] > 1e-9 and weights.get(key, 0.0) > 0
-            }
-            total = sum(open_weights.values())
-            if total <= 0:
-                break
-            left = 0.0
-            for key, weight in open_weights.items():
-                part = excess * weight / total
-                take = min(part, room[key])
-                bounded[key] += take
-                room[key] -= take
-                left += part - take
-            excess = left
+        if excess > 1e-9:
+            # Weighted water-filling in O(N log N): sort open controls by ascending
+            # room / weight (using log difference to avoid float overflow across
+            # extreme weight spans) and precompute right-to-left suffix weight sums
+            # to avoid catastrophic cancellation during redistribution.
+            open_items = [
+                (key, room[key], w)
+                for key in shares
+                if room[key] > 1e-9 and (w := weights.get(key, 0.0)) > 0 and math.isfinite(w)
+            ]
+            if open_items:
+                open_items.sort(key=lambda item: math.log(item[1]) - math.log(item[2]))
+                m = len(open_items)
+                suffix_w = [0.0] * m
+                acc = 0.0
+                for i in range(m - 1, -1, -1):
+                    acc += open_items[i][2]
+                    suffix_w[i] = acc
+                for i in range(m):
+                    if excess <= 1e-9:
+                        break
+                    total = suffix_w[i]
+                    if total <= 0.0:
+                        break
+                    key, r_i, w_i = open_items[i]
+                    if excess * (w_i / total) >= r_i:
+                        bounded[key] += r_i
+                        excess -= r_i
+                    else:
+                        for j in range(i, m):
+                            k_j, r_j, w_j = open_items[j]
+                            bounded[k_j] += min(excess * (w_j / total), r_j)
+                        break
         return bounded
 
     def _prune_controls(self) -> None:
