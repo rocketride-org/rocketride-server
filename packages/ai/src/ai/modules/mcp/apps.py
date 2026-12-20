@@ -257,7 +257,7 @@ class LivenessUnknown(Exception):
 
 
 class ForwardUnanswered(Exception):
-    """Every forwarded part failed without an engine answer (transport or timeout); answered 503, nonce kept."""
+    """Every forwarded part failed without an engine answer (transport or timeout); answered 503 without restoring the nonce because processing may have occurred."""
 
 
 def upload_url(base_url: str, nonce: str) -> str:
@@ -661,11 +661,13 @@ async def handle_upload(
             # hand out the next link with the refusal
             return _too_large(mcp_origin, _replacement_nonce(tasks, address, caller_auth, instance))
         except ForwardUnanswered as exc:
-            # no part got an engine answer: restore the same nonce so the link retries
-            if not tasks.restore_upload_nonce(nonce, bound):
-                return unknown  # the tracker let the run go meanwhile; the nonce died with it
-            message = f'could not forward the upload to the engine ({exc}); retry the same upload_url'
-            return _refusal(mcp_origin, 503, {'error': message}, nonce)
+            # At least one part was dispatched to the engine and may have already been processed
+            # before the reply was lost or timed out; do not restore the nonce or invite replay.
+            message = (
+                f'could not confirm upload delivery to the engine ({exc}); '
+                'processing may have already occurred, so this upload_url was not restored'
+            )
+            return _refusal(mcp_origin, 503, {'error': message}, None)
         except Exception as exc:  # noqa: BLE001 - the body could not be read or split
             # the door's error envelope (400), plus the same replacement link the
             # 413 branch gives: the nonce is spent, and a widget left without a

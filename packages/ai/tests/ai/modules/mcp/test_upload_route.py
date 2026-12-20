@@ -1245,8 +1245,8 @@ async def test_the_route_looks_up_the_runs_control_id_end_to_end(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', ['timeout', 'connection'])
-async def test_an_unanswered_forward_is_503_and_keeps_the_nonce(monkeypatch, mode):
-    """A stalled or dropped forward returns 503 (never 200 OK with 0 completed) and restores the same nonce."""
+async def test_an_unanswered_forward_is_503_and_does_not_restore_the_nonce(monkeypatch, mode):
+    """A stalled or dropped forward returns 503 without restoring the nonce because processing may have occurred."""
     import asyncio
 
     monkeypatch.setattr(apps, 'FORWARD_TIMEOUT_SECONDS', 0.01)
@@ -1258,11 +1258,14 @@ async def test_an_unanswered_forward_is_503_and_keeps_the_nonce(monkeypatch, mod
 
     code, body, _, tasks, nonce = await _drive_liveness({'state': 3}, send=_send)
     assert code == 503 and body['status'] == 'Error'
-    assert body['upload_url'] == f'http://mcp.test/mcp/upload/{nonce}'
-    assert tasks.has_upload_nonce(nonce)
+    assert 'upload_url' not in body
+    assert 'may have already occurred' in body['error']['error']
+    assert not tasks.has_upload_nonce(nonce)
 
-    code2, body2, _, _, _ = await _drive_liveness({'state': 3}, tasks=tasks, nonce=nonce)
-    assert code2 == 200 and body2['data']['objectsCompleted'] == 1
+    # Replaying the same nonce is rejected (404) and does not resend the upload.
+    code2, body2, client2, _, _ = await _drive_liveness({'state': 3}, tasks=tasks, nonce=nonce)
+    assert code2 == 404 and 'upload_url' not in body2
+    assert client2.sent == []
 
 
 @pytest.mark.asyncio
@@ -1284,7 +1287,7 @@ async def test_a_pipe_exception_with_unanswered_wording_is_200_per_object_error(
 
 
 @pytest.mark.asyncio
-async def test_an_unanswered_forward_after_run_removal_is_404_with_no_link():
+async def test_an_unanswered_forward_after_run_removal_is_503_with_no_link():
     tasks = TaskRegistry()
     tasks.add(ADDRESS, instance='c1')
 
@@ -1293,7 +1296,8 @@ async def test_an_unanswered_forward_after_run_removal_is_404_with_no_link():
         raise ConnectionError('Connection closed')
 
     code, body, _, tasks, nonce = await _drive_liveness({'state': 3}, tasks=tasks, send=_send)
-    assert code == 404 and 'upload_url' not in body
+    assert code == 503 and 'upload_url' not in body
+    assert 'may have already occurred' in body['error']['error']
     assert not tasks.has_upload_nonce(nonce)
 
 
