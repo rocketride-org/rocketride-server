@@ -295,8 +295,9 @@ seeded from it keeps up with later events. A server that predates the row's
 `TASK` subscription and add it again, which sends a new snapshot.
 
 On a published pipe's run the three also carry `version`. A run that a call
-moves to a newly published version keeps its `controlId`: its `end` names
-the version that ended, and its next `begin` the new one.
+moves to another version keeps its `controlId`. If it stays on its engine, a
+`restart` names the new version; if not, an `end` names the version that ended
+and its next `begin` the new one.
 
 `reason` on an `end` is the stop's reason (`"user"`, `"ttl"`, ...), and
 `"restart"` in two cases: a restart released an engine's last hold, or a
