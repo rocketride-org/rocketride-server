@@ -286,13 +286,13 @@ async def test_a_fired_run_of_a_deleted_version_takes_no_new_request(rungs, hist
     assert control.live and control.task.is_live
 
 
-@pytest.mark.parametrize('kind', ['fired-for-the-team', 'pinned'])
+@pytest.mark.parametrize('kind', ['fired-for-the-team', 'fired-for-the-store', 'pinned'])
 async def test_a_run_that_is_in_no_calls_way_is_not_to_be_stopped(rungs, history, kind):
-    """A team's run with no caller, and a listener started as ``:1``: a call by name is served while either goes on."""
-    audience = TEAM if kind == 'fired-for-the-team' else ME
+    """A shared place's run with no caller, and a listener started as ``:1``: a call by name is served beside either."""
+    audience = {'fired-for-the-team': TEAM, 'fired-for-the-store': PUBLIC}.get(kind, ME)
     rungs.publish(audience, 1)
-    if kind == 'fired-for-the-team':
-        control = await _fire(rungs, audience=TEAM)
+    if audience != ME:
+        control = await _fire(rungs, audience=audience)
         rungs.publish(audience, 2)
     else:
         rungs.publish(audience, 2)
@@ -301,11 +301,29 @@ async def test_a_run_that_is_in_no_calls_way_is_not_to_be_stopped(rungs, history
     assert control.task.self_driven
     await _delete(rungs, history)
 
+    admin = _caller()
+    admin.organization['permissions'] = ['org.admin']  # a run with no caller on the store is its admins' to call by id
     with pytest.raises(TaskError, match='takes no new requests') as refused:
-        await _call(rungs, 'tool', control.control_id)
+        await _call(rungs, 'tool', control.control_id, account=admin)
     assert 'stop this run' not in str(refused.value)
     await _call(rungs, 'tool', LISTENER)
     assert control.live and sorted(c.registry_version for c in rungs.ts._task_control.values()) == [1, 2]
+
+
+@AUDIENCES
+async def test_a_listener_the_caller_started_by_name_is_to_be_stopped_first(rungs, history, audience):
+    """It is in the way of the caller's next call by name, on every place."""
+    rungs.publish(audience, 1)
+    await _call(rungs, 'tool', LISTENER)
+    [control] = rungs.ts._task_control.values()
+    rungs.publish(audience, 2)
+    await _delete(rungs, history)
+
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, 'tool', control.control_id)
+    _says_to_stop_it_first(refused.value)
+    with pytest.raises(TaskError, match='still runs'):
+        await _call(rungs, 'tool', LISTENER)
 
 
 async def test_a_fired_start_overtaken_by_the_delete_registers_nothing(rungs, history):

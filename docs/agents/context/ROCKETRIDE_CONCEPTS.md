@@ -141,9 +141,9 @@ future). Learn it once:
   verb covers first release, update, promotion, and rollback: publishing is
   *repointing*, never rebuilding.
 - **Rungs** — `@me` (only you), `@<team>` (a team in your org, by name in
-  any case; `=team/<tid>` by id), `@public` (the store). `@org` parses but
-  nothing publishes there yet. Internal rungs serve immediately; the public
-  rung adds a **review ladder**. The retired `@team/<name>` and `@user` are
+  any case; `=team/<tid>` by id), `@org` (your organization; its admins
+  publish pipes there), `@public` (the store). Internal rungs serve
+  immediately; the public rung adds a **review ladder**. The retired `@team/<name>` and `@user` are
   refused, naming their replacement. A row's `audience` (`=user/<uid>`,
   `=team/<tid>`, `@public`) is a valid target too: pass it back unchanged and
   show its `handle`.
@@ -184,7 +184,7 @@ an app package can never be scheduled) can run on a schedule:
 | registry version | server-assigned integer (v1, v2 …) | your package semver |
 | review state | private / submit / ready / rejected | build status |
 | build status | queued / building / ok / failed | review state |
-| rung | `@me`, `@<team>` / `=team/<tid>`, `@public` | orgs (the `@org` rung is not served yet) |
+| rung | `@me`, `@<team>` / `=team/<tid>`, `@org`, `@public` | an organization |
 | pipeline component | a node in a `.pipe` (`provider`) | UI component |
 | UI component | a shell React component in an app | pipeline component |
 | `.pipe` | the pipeline file format (JSON) | `client.use()` — the verb that runs one |
