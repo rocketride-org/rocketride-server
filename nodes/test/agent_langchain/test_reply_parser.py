@@ -2208,6 +2208,135 @@ def test_data_out_of_step_does_not_hide_an_untyped_call(between):
     assert_asked_again(FINISHED_ANSWER + '\n' + between + data + UNTYPED_CALL)
 
 
+@pytest.mark.parametrize(
+    'data',
+    [
+        '{"args":{}}',
+        '{"args":{"name":"Acme"}}',
+        '{"name":"Acme"}',
+        '{"name":7,"args":{}}',
+        '{"type":"record","name":"Acme","args":{}}',
+        '{"record":\n{"name":"Acme","args":{}}}',
+        'Example: {"name":"crm.create","args":{}}',
+    ],
+)
+@pytest.mark.parametrize('broken', [NESTED_FINAL, '{"type":"final","content":['])
+@pytest.mark.parametrize('times', [1, 8, 9, 12])
+def test_data_behind_any_number_of_broken_answers_is_not_a_call(times, broken, data):
+    """With no type, a call needs both a name and arguments, and stands at the start of its line."""
+    assert_answer_delivered(FINISHED_ANSWER + '\n' + (broken + '\n') * times + data)
+
+
+@pytest.mark.parametrize(
+    'call',
+    [
+        '{"name":"crm.create","args":{"text":"' + 'x' * 2000 + '"}}',
+        '{"name":"crm.create","args":{"text":"' + 'a } b ' * 200 + '"}}',
+        '{"type":"tool\\u005fcall","name":"crm.create","args":{"text":"' + 'x' * 2000 + '"}}',
+        '{"note":"' + 'x' * 2000 + '","type":"tool_call","name":"crm.create","args":{}}',
+    ],
+)
+def test_a_long_call_is_pending_behind_more_broken_answers_than_are_read(call):
+    assert_asked_again(FINISHED_ANSWER + '\n' + (NESTED_FINAL + '\n') * 12 + call)
+
+
+@pytest.mark.parametrize('text', ['a } b', 'a }} b', 'a ]} b', 'a ]}}} b', '{', '{[', "it's ]}"])
+@pytest.mark.parametrize(
+    'call',
+    [
+        '{"type":"tool_call","name":"crm.create","args":{"text":"%s"}}',
+        '{"name":"crm.create","args":{"text":"%s"}}',
+        '{"name":"crm.create","args":{"text":"%s"},"type":"tool_call"}',
+        '{type:"tool_call",name:"crm.create",args:{text:"%s"}}',
+        '{"type":"tool\\u005fcall","name":"crm.create","args":{"text":"say \\"hi\\" %s"}}',
+        '{"type":"tool_call","name":"crm.create","args":{"text":"%s',
+        "{'type':'tool_call','name':'crm.create','args':{'text':'%s'}}",
+    ],
+    ids=['typed', 'untyped', 'type_last', 'loose', 'escaped', 'cut_off', 'single_quotes'],
+)
+@pytest.mark.parametrize(
+    'broken',
+    [
+        '{type:"final",content:["cut',
+        '{type:"final",content:{"a":"cut',
+        '{type:"final",content:[1,',
+        "{'type':'final','content':['cut",
+        '{"type":"final","content":["cut',
+        '{"type":"final","content":[{"a":"x } y"},"cut',
+    ],
+)
+def test_braces_in_the_text_of_a_call_do_not_close_the_broken_answer(broken, call, text):
+    """A `}` or `]` there looks like the end of the list or the object that broke off."""
+    call = call % (text.replace("'", "\\'") if call.startswith("{'") else text)
+    assert_asked_again(FINISHED_ANSWER + '\n' + broken + '\n' + call)
+    assert_asked_again(FINISHED_ANSWER + '\n' + broken + '\n' + call + '\n{"log":"a ]} b"} is the log.')
+
+
+@pytest.mark.parametrize('text', ['Acme', '{', '{[', 'a ]}}} b'])
+@pytest.mark.parametrize(
+    'call',
+    [
+        '{"type":"tool_call","name":"crm.create","args":{"text":"%s"}}',
+        '{"name":"crm.create","args":{"text":"%s"}}',
+        "{'type':'tool_call','name':'crm.create','args':{'text':'%s'}}",
+    ],
+)
+@pytest.mark.parametrize(
+    'whole',
+    ['{type:"final",content:[1,\n%s]}', "{'type':'final','content':[\n%s]}", '{type:"final",content:{"a":\n%s}}'],
+)
+def test_a_call_with_braces_inside_a_whole_answer_with_loose_keys_is_its_content(whole, call, text):
+    assert_answer_delivered(FINISHED_ANSWER + '\n' + whole % (call % text))
+
+
+@pytest.mark.parametrize(
+    'data', ['{"note":"a "b" c\n{"text":"x } y"}\n', '{"log":["cut\n', '{"log":{"a":"cut\n', '{"note":"a \'b"} c\n']
+)
+@pytest.mark.parametrize('call', [CALL_WITH_A_BRACE, '{"name":"crm.create","args":{"text":"a ]}}} b"}}'])
+def test_data_that_breaks_off_behind_a_broken_answer_does_not_hide_a_call(data, call):
+    assert_asked_again(FINISHED_ANSWER + '\n' + CUT_OFF_FINAL + '\n' + data + call)
+
+
+@pytest.mark.parametrize('call', [TOOL_CALL, "{'type':'tool_call','name':'crm.create','args':{'text':'a ]}}} b'}}"])
+def test_a_call_behind_a_broken_answer_on_the_line_of_a_closed_one_is_pending(call):
+    line = '{type:"final",content:"extra"} {type:"final",content:{"id":7,'
+    assert_asked_again(FINISHED_ANSWER + '\n' + line + '\n' + call)
+
+
+def test_an_object_inside_the_broken_answer_is_read_to_its_own_closing():
+    """A brace in its single-quoted text, or a later object that closes, is not the end of that one."""
+    broken = "{'type':'final','content':[{'a':'x ]} y'}, {type:\"final\",\"content\":{\"id\":7,\n"
+    call = "{'type':'tool_call','name':'crm.create','args':{'text':'a ]}}} b'}}"
+    assert_asked_again(FINISHED_ANSWER + '\n' + broken + '{"log":\n{"name":"x","args":{}}}\n' + call)
+
+
+def test_data_out_of_step_inside_a_broken_answer_that_closes_does_not_cut_it_off():
+    data = '{"x":"d "e" f"} {"x":"d "e" f"}\n'
+    assert_answer_delivered(FINISHED_ANSWER + '\n{"type":"final","content":"a "b" c\n' + data + TOOL_CALL + '\n"}')
+
+
+@pytest.mark.parametrize(
+    'broken',
+    [
+        "{'type':'final','content':{'a':'cut {type:\"final\",content:[\"a\",\"cut ",
+        '{"type":"final","content":[1,{"b":"cut\n{"id":7,"type":"final","content":[{"a":"x } y"},"cut ',
+    ],
+)
+def test_a_call_in_the_open_quote_of_the_last_broken_answer_is_its_text(broken):
+    call = '{"type":"tool\\u005fcall","name":"crm.create","args":{"text":"{\\"a\\":[1]}}"}}'
+    assert_answer_delivered(FINISHED_ANSWER + '\n' + broken + call)
+
+
+@pytest.mark.parametrize('call', [TOOL_CALL, CUT_OFF_TOOL_CALL])
+def test_an_open_quote_on_the_line_of_the_finished_answer_does_not_hide_a_call(call):
+    """As before: that second answer is not at the start of a line."""
+    assert_asked_again(FINISHED_ANSWER + ' {type: "final", content: "Acme reported ' + call)
+
+
+def test_a_whole_answer_with_loose_keys_on_the_line_of_the_finished_one_reads_as_before():
+    assert_asked_again(FINISHED_ANSWER + ' {type:"final",content:[' + TOOL_CALL + ']}')
+
+
 def test_a_call_inside_a_broken_answer_that_closes_is_still_its_text():
     assert_answer_delivered(FINISHED_ANSWER + '\n{"type":"final","content":"a "b" c\n' + TOOL_CALL + '\n"}')
 
@@ -2292,6 +2421,8 @@ def test_the_marker_before_any_json_answer_still_decides(call):
         ('{type:"final",content:{"a":1,', '\n', TOOL_CALL),
         ('{"type":"final","content":[', ' ', TOOL_CALL),
         (CUT_OFF_FINAL + '\n{"a":"x} y', '\n', CALL_WITH_JSON_TEXT),
+        ('{type:"final",content:["cut\n{"a":"b" c} {"d":"e" f}', '\n', TOOL_CALL),
+        (NESTED_FINAL + '\n{"name":"Acme","note":"x', '\n', TOOL_CALL),
     ],
     ids=[
         'cut_off',
@@ -2305,12 +2436,26 @@ def test_the_marker_before_any_json_answer_still_decides(call):
         'loose_content_object',
         'content_list',
         'braces_in_text',
+        'data_out_of_step',
+        'data_past_the_limit',
     ],
 )
 def test_thousands_of_answers_that_never_close_are_read_in_linear_time(broken, end, join):
     def read(count):
         raw = FINISHED_ANSWER + '\n' + (broken + join) * count + '\n' + end
         ask, _feedback = scripted(raw)
+        try:
+            reply._run_model_turn(ask)
+        except ValueError:
+            pass
+
+    assert_linear_time(read, 2000, 8000)
+
+
+def test_objects_out_of_step_inside_one_another_in_a_broken_answer_are_read_in_linear_time():
+    def read(count):
+        raw = '{"type":"final","content":["a "b" c\n' + '{"a":"b" c ' * count + '}' * count + '\n]}'
+        ask, _feedback = scripted(FINISHED_ANSWER + '\n' + raw)
         try:
             reply._run_model_turn(ask)
         except ValueError:

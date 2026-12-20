@@ -392,6 +392,8 @@ _LOOSE_FINAL_OPEN = re.compile(r"""\{\s*(?:type|'type')\s*:\s*["']final["']""")
 #: A word: a letter or a digit. Punctuation, a brace and an underscore are not words.
 _WORD = re.compile(r'[^\W_]')
 
+_SPACE = re.compile(r'\s*')
+
 #: A first object in an explicit code expression is data, even with name/args keys.
 _CODE_OBJECT_PREFIX = re.compile(r'(?:^[ \t]*(?:return|yield)\b|(?:[=(]|=>)\s*$)')
 
@@ -402,6 +404,8 @@ _LOOSE_NESTED_VALUE = re.compile(r"""(?<!\\)["'\w]\s*:\s*[\[{]""")
 #: After an answer that never closes, how many more objects that never close are read to the end of the reply. The
 #: time to read a reply must not take the square of its length. A `final` that holds no object is not read at all.
 _UNCLOSED_READS = 8
+#: How much of an object is read after that many. Enough for what a tool call opens with.
+_SHORT_READ = 500
 #: A brace whose first quote is an escaped one, as in JSON that is the text of a string. The next plain quote can
 #: be far away.
 _ESCAPED_OPEN = re.compile(r'\{(?:[^"\\{}\[\]]|\\[^"{}\[\]])*\\"')
@@ -418,6 +422,8 @@ _STRINGS_BEFORE_A_KEY = 3
 
 #: What the walk over an object stops at: a string, the quote of a string that never ends, a brace or a bracket.
 _TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|["{}\[\]]', re.S)
+#: The same for an object written as JavaScript or Python has it, where a string in single quotes is one too.
+_LOOSE_TOKEN = re.compile(_TOKEN.pattern + r"""|'[^'\\\r\n]*(?:\\.[^'\\\r\n]*)*'""", re.S)
 
 #: What follows a key: its colon, and its value when that is a string. Group 1 is the value, as written.
 _MEMBER_VALUE = re.compile(r'\s*:(?:\s*"([^"\\]*(?:\\.[^"\\]*)*)")?', re.S)
@@ -628,18 +634,42 @@ def _passed_over(text: str, at: int, mentions: Tuple[List[int], List[str], List[
     return not _NESTED_VALUE.search(text, at, stop + 1)
 
 
-def _loose_end(text: str, at: int) -> Optional[int]:
-    """Where the braces of the object at `at` close, whatever its keys are; None when they do not."""
-    depth = 0
-    for token in _TOKEN.finditer(text, at):
+def _loose_end(text: str, at: int) -> Tuple[Optional[int], bool]:
+    """
+    Where the object at `at` closes, whatever its keys are, and whether a double quote in it is out of place.
+
+    The end is None when it does not close. A string in single quotes ends on its line, as JavaScript and Python have it.
+    """
+    depth, stray = 0, False
+    for token in _LOOSE_TOKEN.finditer(text, at):
         written = token.group()
         if written == '"':
-            return None
-        if len(written) == 1:
+            break
+        if written[0] == '"':
+            stray = stray or not _AFTER_STRING.match(text, token.end())
+        elif len(written) == 1:
             depth += 1 if written in '{[' else -1
             if depth == 0:
-                return token.end()
-    return None
+                return token.end(), stray
+    return None, stray
+
+
+def _opens_as_tool_call(text: str, at: int, may_lack_type: bool) -> Tuple[bool, int]:
+    """
+    Whether the object at `at` is a tool call by what it opens with, and where it closes, 0 when that is not known.
+
+    Only its first ``_SHORT_READ`` characters are read. With no type it needs both a name and arguments.
+    """
+    if _unread_tool_call(text, at):
+        return True, 0
+    if _ESCAPED_OPEN.match(text, at):
+        return False, 0
+    opening = text[at : at + _SHORT_READ]
+    members, end, stray = _own_members(opening, 0)
+    if members and not stray:
+        end, stray = _loose_end(opening, 0)
+    untyped = may_lack_type and 'type' not in members and isinstance(members.get('name'), str) and 'args' in members
+    return untyped or members.get('type') in _TOOL_CALL_KINDS, at + end if end and not stray else 0
 
 
 def _type_first(loose: 're.Match[str]') -> Optional[str]:
@@ -653,17 +683,24 @@ def _closing_is_a_later_one(text: str, at: int, end: int) -> bool:
 
     A string that was cut off puts the walk out of step: a brace in the text of a later object then looks
     like the closing of the one that was cut off. A tool call whose members cannot be read is taken for one that
-    reaches past `end`, so a broken answer that closes and shows such a call counts as cut off.
+    reaches past `end`, so a broken answer that closes and shows such a call counts as cut off. The closing of an
+    object inside that is out of step itself is not believed either: what it holds is looked at too. After a few
+    of those the answer counts as cut off, so that the time stays in step with the length.
     """
-    read_to = at
+    read_to, strays = at, 0
     for opening in _OBJECT_OPENING.finditer(text, at + 1, end):
         start = opening.start()
         if start < read_to or _ESCAPED_OPEN.match(text, start):
             continue
-        members, stop, _stray = _own_members(text, start)
+        members, stop, stray = _own_members(text, start)
+        if members and not stray:
+            stop, stray = _loose_end(text, start)
         if (stop is None or stop >= end) if members else _unread_tool_call(text, start):
             return True
-        read_to = stop or start
+        strays += stray
+        if strays > _UNCLOSED_READS:
+            return True
+        read_to = start if stray or stop is None else stop
     return False
 
 
@@ -731,7 +768,7 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
     call counts, and only when it starts a line or no double quote is open before it on its line.
     Such a call is pending even when it stands in the broken answer's own text, which cannot be
     told apart. Nor can the closing of a broken answer always be told from a brace in a later
-    object: when they may be mixed up, the answer counts as one that never closes.
+    object: when they may be mixed up, the answer counts as one that never closes. So does data after it.
 
     An object that does not parse is read by its own members (``_own_members``): its type, or a
     tool call's name and arguments with no type. When it has neither, what its own text names
@@ -747,13 +784,14 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
     after a brace is a tool call anywhere when only the key or its colon is miswritten
     (``_MISWRITTEN_TYPE``).
 
-    A brace that opens no object costs a look at what follows it. An object is read once, with
-    what is inside it, and the reply is searched once for what it names. Only a few objects that
-    never close are read again as the rest of the reply (``_UNCLOSED_READS``). So the time this
-    takes grows with the length of the reply and no faster.
+    A brace that opens no object costs a look at what follows it. An object is read a fixed
+    number of times, with what is inside it, and the reply is searched once for what it names.
+    Only a few objects that never close are read as the rest of the reply (``_UNCLOSED_READS``),
+    and the others by their first characters (``_SHORT_READ``). So the time this takes grows
+    with the length of the reply and no faster.
     """
     first, read_to, looked_to, word_before = text.find('{'), 0, 0, False
-    final_end, cut, open_quote, doubted = 0, 0, False, 0
+    final_end, cut, open_quote, doubted, followed = 0, 0, False, 0, 0
     fences, fenced = _closed_fences(text), (0, 0)
     mentions: Optional[Tuple[List[int], List[str], List[int], List[int]]] = None
     for opening in _OBJECT_OPENING.finditer(text):
@@ -770,6 +808,8 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
         looked_to, no_word_before = at, not word_before
         if at < read_to:
             continue
+        # Whether it comes right after the closing of the object before it
+        follows, followed = read_to > followed and _SPACE.match(text, read_to).end() == at, read_to
         if final_end:
             while fenced[1] <= at:
                 fenced = next(fences, (len(text), len(text)))
@@ -788,33 +828,39 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
                 continue
             if cut > _UNCLOSED_READS:
                 # Too many to read each one's rest again: what the rest names, or how an object opens, decides
-                named_type, names_args = _named(mentions, at, len(text))
-                if named_type in _TOOL_CALL_KINDS or names_args or _unread_tool_call(text, at):
+                named_type, _args = _named(mentions, at, len(text))
+                is_call, closed = _opens_as_tool_call(text, at, no_word_before)
+                if named_type in _TOOL_CALL_KINDS or is_call:
                     yield named_type if named_type in _TOOL_CALL_KINDS else 'tool_call', None, at
                     return
+                read_to = closed
                 continue
         if cut and _ESCAPED_OPEN.match(text, at):
             members, end, stray = {}, None, False
         else:
             members, end, stray = _own_members(text, at)
-        if final_end and stray and end is not None:
-            # Out of step, so the closing may be a later object's. Then this one never closed.
-            answer = members.get('type') == 'final' or _LOOSE_FINAL_OPEN.match(text, at)
-            if answer and _closing_is_a_later_one(text, at, end):
-                doubted, end = end, None
+        loose_final = bool((no_word_before or (final_end and follows)) and _LOOSE_FINAL_OPEN.match(text, at))
+        answer = loose_final or members.get('type') == 'final'
+        if final_end and (answer or (cut and members)):
+            if loose_final or not stray:
+                # The member walk stops at a key with no quotes, and takes a brace in single quotes for one of its own
+                end, stray = _loose_end(text, at)
+            if stray and end is not None and _closing_is_a_later_one(text, at, end):
+                # Out of step, so the closing may be a later object's. Then this one never closed.
+                doubted, end = end if answer else doubted, None
         miswritten = None if 'type' in members else _MISWRITTEN_TYPE.match(text, at)
         if miswritten:
             yield miswritten.group(1), None, at
             return
-        if no_word_before and _LOOSE_FINAL_OPEN.match(text, at):
-            yield 'final', None, at
+        if loose_final and (no_word_before or end is None):
+            if no_word_before:
+                yield 'final', None, at
+            else:
+                # Known only by the object it comes after, so its open quote hides no call
+                doubted = at
             # After a parsed final it is read past, as a broken final is below.
             if not final_end:
                 return
-            following = text.find('{', at + 1)
-            if end is None and following >= 0 and _LOOSE_NESTED_VALUE.search(text, at, following + 1):
-                # A key with no quotes stops the member walk, but what its content holds is still its own
-                end = _loose_end(text, at)
             cut, read_to = cut + (end is None), end or 0
             continue
         if not members:
