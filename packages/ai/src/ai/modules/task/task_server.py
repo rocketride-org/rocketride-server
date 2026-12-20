@@ -3558,8 +3558,10 @@ class TaskServer(DAPBase):
         try:
             pipeline = dict(await account.deployments_artifact(deployment.org_id, deployment.project_id, pin.version))
         except StorageError as e:
-            # Deleted since the call read the publication, by this process or another
-            if await version_was_deleted(deployment.org_id, deployment.project_id, pin.version):
+            # Deleted since the call read the publication, by this process or another; what was heard here comes
+            # first, as the history may not be readable now
+            version = (deployment.org_id, deployment.project_id, pin.version)
+            if version in self._versions_deleted or await version_was_deleted(*version):
                 raise self._deleted_refusal(pin) from e
             raise
         # The store serves callers of every org, so a pipeline that declares
@@ -3841,6 +3843,7 @@ class TaskServer(DAPBase):
         while True:
             while control.restarting is not None:
                 await control.restarting.wait()
+            read_at = time.monotonic()
             left = await self._left_version(pin, parsed, account_info)
             if left:
                 return None, left
@@ -3864,6 +3867,9 @@ class TaskServer(DAPBase):
             control.version = pin.version
             control.listing = listing or Listing()
             control.subscription_allowed_at = confirmed_at
+            # The bus lost its connection while the rung was read: that re-check saw the version the run was on
+            if self._versions_gap_at > read_at:
+                self._start_version_recheck([control])
             # Recorded (who, which control, from and to which version) before the swap awaits: the run can be removed
             # while its old engine stops, and that engine's log is still open now
             self._record_move(control, old_version, account_info)

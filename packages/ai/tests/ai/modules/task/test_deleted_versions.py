@@ -381,6 +381,9 @@ async def test_a_delete_at_any_step_of_a_call_by_name(rungs, history, monkeypatc
             await _call(rungs, door, name)
         assert refused.value.code == TaskError.NOT_REGISTERED
         assert rungs.sent == []
+        if point in ('starting', 'waiting'):
+            # Not "has no version 1" from one more look: the sentence that says what to call
+            assert str(refused.value).endswith('by name, without a version')
         if point in ('read', 'fetched'):
             # Deleted before it registered: no run is left of it
             assert list(rungs.ts._task_control.values()) == []
@@ -415,6 +418,22 @@ async def test_an_artifact_that_cannot_be_read_is_said_as_it_is(rungs, history, 
     monkeypatch.setattr(rungs.deployments, 'deployments_artifact', AsyncMock(side_effect=StorageError('disk')))
     with pytest.raises(StorageError, match='disk'):
         await _call(rungs)
+
+
+async def test_a_delete_heard_here_is_known_when_the_history_cannot_be_read(rungs, history, monkeypatch):
+    """D7: what this process heard of the delete comes before the history."""
+    from ai.modules.task import task_server as task_server_module
+
+    rungs.publish(ME, 1)
+
+    async def delete():
+        rungs.publish(ME, 2)
+        await _delete(rungs, history)
+        monkeypatch.setattr(rungs.deployments, 'deployments_history', AsyncMock(side_effect=StorageError('disk')))
+
+    _once(monkeypatch, task_server_module, 'resolve_pins', delete)
+    await _call(rungs)
+    assert rungs.control('me').version == 2
 
 
 # ---- The other server processes ----------------------------------------------
@@ -478,6 +497,35 @@ async def test_a_start_under_way_during_a_gap_is_checked_when_it_registers(rungs
     with pytest.raises(TaskError) as refused:
         await _call(other, name=token)
     _refused_as_deleted(refused.value)
+
+
+async def test_a_move_under_way_during_a_gap_is_checked_on_its_new_version(rungs, history, bus, monkeypatch):
+    """D10: the re-check after the gap sees the version the run was on, not the one a call is moving it to."""
+    other = await _other_process(rungs)
+    token = await _run_on_1(other)
+    real, reads = other.ts._left_version, []
+
+    async def left_version(*args):
+        """The last read of the rung before the move; version 2 is replaced and deleted while the bus is away."""
+        left = await real(*args)
+        reads.append(left)
+        if len(reads) == 2:
+            other.publish(ME, 3)
+            _forget(rungs, history, 2)
+            bus._subscribers.gap()
+            await _settle(other.ts)
+            assert other.ts._versions_deleted == frozenset()
+        return left
+
+    monkeypatch.setattr(other.ts, '_left_version', left_version)
+    await _call(other)
+    assert (len(reads), other.control('me').version) == (2, 2)
+    await _settle(other.ts)
+
+    assert other.ts._versions_deleted == {('org-1', NAME, 2)}
+    with pytest.raises(TaskError) as refused:
+        await _call(other, name=token)
+    _refused_as_deleted(refused.value, version=2)
 
 
 async def test_a_history_that_cannot_be_read_after_a_gap_refuses_nothing_and_says_so(rungs, bus, monkeypatch):
