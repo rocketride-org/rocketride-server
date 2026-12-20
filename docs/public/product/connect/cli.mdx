@@ -236,8 +236,8 @@ unknown `input`/`control` lanes, dangling `from` references, a `source` that
 names no component. Provider availability and lane compatibility are runtime
 concerns and are not reported here. The server adds what it would refuse to
 publish in the pipeline as a whole: a `source` that is not text or whose node is
-not a source, a `roots` that is not a list of team or org paths, or a chain of
-lanes deeper than the engine calls.
+not a source, a `roots` that is not a list of team or org paths (in its first 1,000
+entries), or a chain of lanes deeper than the engine calls.
 
 The server also checks the connections a run would need, for the user signed
 in: a node that needs a connection and has none chosen for it (in Settings >

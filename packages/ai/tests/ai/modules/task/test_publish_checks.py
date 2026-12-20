@@ -142,6 +142,7 @@ def test_the_checks_read_a_bounded_number_of_roots_and_the_start_every_one():
 
     assert roots_problem([*roots[1:], '@me/kb']) == _as_a_start_says([*roots[1:], '@me/kb'])
     assert roots_problem([*roots, '@me/kb']) is None
+    assert publish_problem(_pipe(roots=[*roots, '@me/kb'])) is None, 'the deploy docs say add reads the first 1,000'
     assert 'names no team or org tree' in _as_a_start_says([*roots, '@me/kb'])
 
 

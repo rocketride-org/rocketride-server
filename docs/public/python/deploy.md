@@ -16,7 +16,9 @@ version** in the org registry; `deploy.deploy` points a **team** (the environmen
 Staging, Production, …) at a version. Promotion and rollback are the same pointer
 move. Deploy targets are always explicit; there is no default-team fallback. A deploy
 reads the version's stored artifact first, and is refused when it is missing, changed
-or cannot be read, or when another request moved or removed the deployment meanwhile. Every
+or cannot be read, or when another request moved or removed the deployment meanwhile.
+`add(..., deploy_to=)` makes these two checks only for `@public`: to any other target it
+deploys the version it has just stored without them. Every
 registry add and pointer change lands in an immutable audit history
 (`deploy.history`, rows carry `seq` as the stable append-order identity).
 
@@ -26,7 +28,8 @@ refuses, a shape the engine refuses at every start (two components with one id, 
 input, a control or a `source` naming no component), a `source` that is a number,
 `true` or a non-empty list or object, or whose node is not a source (also when a
 call by the address of another source would start the pipe), a `roots` that is not a
-list of team or org paths, no source any address can start, lanes nested deeper than
+list of team or org paths (only its first 1,000 entries are checked: a bad entry after
+them is refused when the pipe starts), no source any address can start, lanes nested deeper than
 the engine's 64 calls (a response node makes one call itself, so at most 63 lanes
 lead to it), more than 2,000 components or 10,000 lane inputs, or an invalid
 `parameters` map. A wiring fault only `validate` reports (a lane a node does not

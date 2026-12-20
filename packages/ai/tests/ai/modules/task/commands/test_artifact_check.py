@@ -360,6 +360,23 @@ async def test_a_slow_one_step_add_never_undoes_what_was_done_meanwhile(account_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('target', INTERNAL)
+async def test_a_one_step_add_to_any_place_but_the_store_deploys_without_either_check(target, account_stub):  # noqa: F811
+    """The deploy docs say so: the same request stored the artifact a moment before (decisions 13 and 23)."""
+    account_stub.review_ladder = False
+    account_stub.deployments_publish.return_value = account_stub.set_artifact_state.return_value = {'version': 3}
+    account_stub.deployments_versions.return_value = [{'version': 3, 'state': 'ready'}]
+    account_stub.deployments_artifact.side_effect = GONE
+    pipe = {'schema': 2, 'project_id': 'proj-1', 'name': 'P', 'components': []}
+
+    await _make_conn(_admin())._deploy_add_pipe({}, {'pipeline': pipe, 'deployTo': target})
+
+    account_stub.deployments_deploy.assert_awaited_once()
+    account_stub.deployments_artifact.assert_not_awaited()
+    account_stub.deployments_get.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('target', [*INTERNAL, '@public'])
 async def test_a_place_that_moved_during_the_read_stays_on_every_rung(target, account_stub):  # noqa: F811
     served = {'version': 1, 'deployedAt': 'then'}
