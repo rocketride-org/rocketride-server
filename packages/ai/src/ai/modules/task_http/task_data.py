@@ -11,6 +11,7 @@ from rocketlib.config import coerce
 from ai.constants import CONST_HTTP_CHUNK_SIZE
 from ai.web import WebServer, exception, response, Request, Header, formatException
 from ai.modules.task.address import Target, check_endpoint_scope, format_target, parse_target
+from ai.modules.task import refusal_log
 from ai.modules.task.types import TaskError
 from fastapi.responses import Response
 from starlette.datastructures import UploadFile
@@ -920,6 +921,8 @@ async def task_Data(
         return result
 
     except Exception as e:
+        # A request this door refused itself leaves its line in the server's log, as the server's own refusals do
+        refusal_log.write_at_door(request, e)
         # Handle any unexpected errors during processing
         return exception(e)
 

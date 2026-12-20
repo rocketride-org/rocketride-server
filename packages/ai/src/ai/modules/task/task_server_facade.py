@@ -214,6 +214,8 @@ async def start_server_task_as_team(
 class _InProcessConn(TaskConn):
     """TaskConn wired to an _InProcessTransport instead of a real socket."""
 
+    logs_refusals = False
+
     def __init__(self, server: 'TaskServer', *, deploy_dispatch: bool = False):
         """
         Build an in-process connection to ``server``.

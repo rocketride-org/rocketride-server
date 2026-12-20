@@ -3388,7 +3388,7 @@ class TaskEngine(DAPBase):
             # A coded refusal (a cancelled request, for one) keeps its code
             # across the hop, so the client can classify on it
             if isinstance(code, str) and code:
-                raise TaskError(code, message)
+                raise TaskError(code, message, from_engine=True)
             raise RuntimeError(message)
 
         # A successful answer can carry a failure's text too: a close's ``error`` (the object failed) and a tool
