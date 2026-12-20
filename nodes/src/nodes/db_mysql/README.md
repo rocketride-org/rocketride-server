@@ -151,7 +151,13 @@ carries none, whatever the SQL: check what is in the database before
 repeating the work. A tool call that names no pipe runs as
 one committed unit on a connection of its own; `begin`, `commit` and
 `rollback` without an open pipe are refused,
-because the transaction would end with the call. While a transaction is open
+because the transaction would end with the call, and so is a statement that
+starts or ends a transaction sent with `execute`. On an open pipe a plain
+`BEGIN` (or `START TRANSACTION`), `COMMIT` or `ROLLBACK` sent with `execute`
+does what the tool does, and answers with no rows; one with options
+(`START TRANSACTION READ ONLY`, `COMMIT AND CHAIN`) is refused before it is
+sent: send the plain form, then `SET TRANSACTION ...` as the transaction's
+first statement to set its isolation level or access mode. While a transaction is open
 on a pipe, the insert lanes run inside it on that pipe and see its uncommitted
 writes: an insert batch runs in a savepoint released when the whole batch
 succeeds and rolled back to when it fails. A generated query is refused while a
