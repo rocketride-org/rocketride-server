@@ -22,9 +22,9 @@
 
 /**
  * node:test suite for the desktop's plan and tokens card: it draws nothing
- * where the server sells no plans; an org with no plan is told what a plan
- * is for; only an org admin is given the buttons, and a member is told to
- * ask one; a held plan shows its name, with a word when it is a trial or
+ * where the server sells no plans; an admin of an org on the Free plan is
+ * told what a paid plan is for; only an org admin is given actions (one big
+ * button and quiet links), and a member gets nothing to press; a held plan shows its name, with a word when it is a trial or
  * past due; and the buttons emit the shell's own events. Run via
  * `./builder shell:test`.
  *
@@ -44,7 +44,7 @@ import { ShellIdentityContext } from '../../../hooks/useAuthUser';
 import { findAll, shallow } from '../../../util/testShallow';
 import { PLATFORM_APP_ID, PLATFORM_APP_NAME } from '../platform';
 import type { PlatformPlan } from '../platform';
-import { ASK_ADMIN_SENTENCE, BILLING_SECTION_ID, NO_PLAN, NO_PLAN_SENTENCE, PlanTokensCard, PlanTokensCardView } from './PlanTokensCard';
+import { BILLING_SECTION_ID, NO_PLAN, NO_PLAN_SENTENCE, PlanTokensCard, PlanTokensCardView } from './PlanTokensCard';
 import type { PlanTokensCardViewProps } from './PlanTokensCard';
 
 /** The identity context's value slot, which the shallow render's useContext reads. */
@@ -119,13 +119,25 @@ function texts(node: React.ReactNode): string[] {
 }
 
 /**
- * The labels of a tree's buttons, in order.
+ * Whether an element is something to press: the shell's Button or a plain button.
+ *
+ * @param element - The element.
+ * @returns True for a button of either kind.
+ */
+function pressable(element: React.ReactElement): boolean {
+	return element.type === Button || element.type === 'button';
+}
+
+/**
+ * The labels of a tree's buttons and links, in order; icon-only ones are left out.
  *
  * @param tree - The tree.
  * @returns Each button's text.
  */
 function buttons(tree: React.ReactElement): string[] {
-	return findAll(tree, (element) => element.type === Button).map((button) => texts((button.props as AnyProps).children).join(''));
+	return findAll(tree, pressable)
+		.map((button) => texts((button.props as AnyProps).children).join(''))
+		.filter((label) => label !== '');
 }
 
 /**
@@ -136,7 +148,7 @@ function buttons(tree: React.ReactElement): string[] {
  * @returns The button's props.
  */
 function button(tree: React.ReactElement, label: string): AnyProps {
-	const found = findAll(tree, (element) => element.type === Button).find((each) => texts((each.props as AnyProps).children).join('') === label);
+	const found = findAll(tree, pressable).find((each) => texts((each.props as AnyProps).children).join('') === label);
 	assert.ok(found, `a "${label}" button`);
 	return found.props as AnyProps;
 }
@@ -159,42 +171,75 @@ test('nothing is drawn with nobody signed in, or on a server that sells no plans
 	assert.equal(card(user(undefined, true)), null);
 });
 
-test('an admin of an org with no plan sees "No plan", what a plan is for, the balance, and both buttons', () => {
+/**
+ * The shell Buttons of a tree drawn at the big size.
+ *
+ * @param tree - The tree.
+ * @returns Their props.
+ */
+function largeButtons(tree: React.ReactElement): AnyProps[] {
+	return findAll(tree, (element) => element.type === Button && (element.props as AnyProps).large === true).map((each) => each.props as AnyProps);
+}
+
+test('an admin of an org on the Free plan sees "Free plan", what a paid plan is for, the balance, a big Choose a plan and a Buy tokens link', () => {
 	const tree = view(card(user(NONE, true)));
 	const said = texts(tree);
 
 	assert.ok(said.includes(NO_PLAN) && said.includes(NO_PLAN_SENTENCE), said.join(' | '));
+	assert.equal(NO_PLAN, 'Free plan');
 	assert.ok(said.includes('12,500'), said.join(' | '));
-	assert.ok(!said.includes(ASK_ADMIN_SENTENCE));
 	assert.deepEqual(buttons(tree), ['Choose a plan', 'Buy tokens']);
-	assert.equal(button(tree, 'Choose a plan').variant, 'primary');
-	assert.equal(button(tree, 'Buy tokens').variant, 'secondary');
+	const choose = button(tree, 'Choose a plan');
+	assert.equal(choose.variant, 'primary');
+	assert.equal(choose.large, true);
+	assert.equal(choose.fullWidth, true);
+	assert.equal(largeButtons(tree).length, 1);
 });
 
-test('a member of an org with no plan sees no button and is told to ask an admin', () => {
+test('a member of an org on the Free plan sees "Free plan", no sentence and nothing to press', () => {
 	const tree = view(card(user(NONE, false)));
 	const said = texts(tree);
 
 	assert.deepEqual(buttons(tree), []);
-	assert.ok(said.includes(NO_PLAN) && said.includes(ASK_ADMIN_SENTENCE), said.join(' | '));
+	assert.deepEqual(findAll(tree, pressable), []);
+	assert.ok(said.includes(NO_PLAN) && !said.includes(NO_PLAN_SENTENCE), said.join(' | '));
 });
 
-test("an admin of an org with an active plan sees the plan's name and Manage plan, and no status word", () => {
+test("an admin of an org with an active plan sees the plan's name, two quiet links and no status word", () => {
 	const tree = view(card(user(PRO, true)));
 	const said = texts(tree);
 
 	assert.ok(said.includes('Pro') && !said.includes(NO_PLAN) && !said.includes(NO_PLAN_SENTENCE), said.join(' | '));
 	assert.deepEqual(buttons(tree), ['Manage plan', 'Buy tokens']);
-	assert.equal(button(tree, 'Manage plan').variant, 'secondary');
+	assert.deepEqual(largeButtons(tree), []);
 	assert.deepEqual(findAll(tree, (element) => element.type === StatusBadge), []);
 });
 
-test('a member of an org with a plan sees the plan and the tokens, no button and no sentence', () => {
+test('an admin of an org with a plan and no tokens left gets a big Buy tokens and a Manage plan link', () => {
+	const tree = view(card(user(PRO, true, 0)));
+
+	assert.deepEqual(buttons(tree), ['Buy tokens', 'Manage plan']);
+	assert.equal(button(tree, 'Buy tokens').large, true);
+});
+
+test('a member of an org with a plan sees the plan and the tokens, nothing to press and no sentence', () => {
 	const tree = view(card(user(PRO, false, 40)));
 	const said = texts(tree);
 
-	assert.deepEqual(buttons(tree), []);
-	assert.ok(said.includes('Pro') && said.includes('40') && !said.includes(ASK_ADMIN_SENTENCE), said.join(' | '));
+	assert.deepEqual(findAll(tree, pressable), []);
+	assert.ok(said.includes('Pro') && said.includes('40') && !said.includes(NO_PLAN_SENTENCE), said.join(' | '));
+});
+
+test('a member whose org is out of tokens or past due still gets nothing to press', () => {
+	for (const plan of [PRO, { ...PRO, status: 'past_due' }, NONE]) {
+		const tree = view(card(user(plan, false, 0)));
+		assert.deepEqual(findAll(tree, pressable), [], plan.status);
+	}
+});
+
+test('a balance below 0 shows as 0', () => {
+	const tree = view(card(user(PRO, false, -5)));
+	assert.ok(texts(tree).includes('0'));
 });
 
 test('a trial and a plan past due are held plans that carry their status word', () => {
@@ -207,11 +252,13 @@ test('a trial and a plan past due are held plans that carry their status word', 
 
 		assert.deepEqual(badges.map((badge) => texts((badge.props as AnyProps).children).join('')), [word], status);
 		assert.deepEqual(buttons(tree), ['Manage plan', 'Buy tokens'], status);
+		// Past due makes Manage plan the big button; a trial has only the two links
+		assert.equal(button(tree, 'Manage plan').large, status === 'past_due' ? true : undefined, status);
 		assert.ok(texts(tree).includes('Pro'), status);
 	}
 });
 
-test('a plan that ended is no plan', () => {
+test('a plan that ended is the Free plan', () => {
 	const tree = view(card(user({ ...PRO, status: 'canceled' }, true)));
 
 	assert.ok(texts(tree).includes(NO_PLAN));
@@ -239,7 +286,7 @@ test('Manage plan opens Settings on Billing; Buy tokens does not', () => {
 
 test("Buy tokens is the view's own action, not the Billing page", () => {
 	const calls: string[] = [];
-	const tree = PlanTokensCardView({ plan: PRO, balance: '1', isAdmin: true, onChoosePlan: () => calls.push('plan'), onOpenBilling: () => calls.push('billing'), onBuyTokens: () => calls.push('tokens') });
+	const tree = PlanTokensCardView({ plan: PRO, tokens: 1, isAdmin: true, onChoosePlan: () => calls.push('plan'), onOpenBilling: () => calls.push('billing'), onBuyTokens: () => calls.push('tokens') });
 
 	button(tree, 'Buy tokens').onClick();
 	button(tree, 'Manage plan').onClick();

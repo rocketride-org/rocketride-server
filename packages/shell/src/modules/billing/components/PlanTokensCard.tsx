@@ -26,7 +26,8 @@
  *
  * Every member sees the plan and the tokens. Choosing a plan, managing it
  * and buying tokens are an org admin's, so only an admin is given the
- * buttons. A server that sells no plans (open source) sends no platformPlan
+ * buttons: one big button for the choice to make, the other action as a
+ * quiet link (`planActions`). A member gets nothing to press. A server that sells no plans (open source) sends no platformPlan
  * with its sign-in reply, and the card draws nothing there.
  *
  * Two parts: `PlanTokensCardView` is props in, callbacks out (what the tests
@@ -44,6 +45,8 @@ import { ConnectionManager } from '../../../connection/connection';
 import { useShellConnection } from '../../../connection/ConnectionContext';
 import { useAuthUser } from '../../../hooks/useAuthUser';
 import { formatCount, TOKEN_RESOURCE } from '../../account/components/billingReads';
+import { PLAN_ACTION_LABEL, planActions, planAlert } from '../planBox';
+import type { PlanAction } from '../planBox';
 import { holdsPlatformPlan, PLATFORM_APP_ID, PLATFORM_APP_NAME } from '../platform';
 import type { PlatformPlan } from '../platform';
 import type { CreditBalance } from '../types';
@@ -56,13 +59,10 @@ import { TopUpModal } from './TopUpModal';
 // =============================================================================
 
 /** What the plan part says when the org holds no plan. */
-export const NO_PLAN = 'No plan';
+export const NO_PLAN = 'Free plan';
 
-/** What a plan is for, said to an org that holds none. */
-export const NO_PLAN_SENTENCE = 'Running uses tokens. A plan adds tokens every month and unlocks the developer tools.';
-
-/** What a member, who cannot choose a plan, is told. */
-export const ASK_ADMIN_SENTENCE = 'Ask an admin of your organization to choose a plan.';
+/** What a paid plan is for, said to an admin of an org on the Free plan. */
+export const NO_PLAN_SENTENCE = 'A paid plan adds tokens every month and unlocks the developer tools.';
 
 /** The Settings section the Manage plan button opens: SettingsProvider's Billing entry. */
 export const BILLING_SECTION_ID = 'account:billing';
@@ -127,11 +127,37 @@ const styles = {
 		color: 'var(--rr-text-secondary)',
 	} as CSSProperties,
 
-	/** The buttons, one under the other at the foot of the box. */
+	/** The big button with its link centred under it, at the foot of the box. */
 	actions: {
 		display: 'flex',
 		flexDirection: 'column',
-		gap: 8,
+		gap: 4,
+	} as CSSProperties,
+
+	/** A quiet action: text only, no box. */
+	link: {
+		height: 32,
+		padding: '0 8px',
+		border: 'none',
+		borderRadius: 8,
+		background: 'transparent',
+		fontFamily: 'inherit',
+		fontSize: 13,
+		fontWeight: 600,
+		color: 'var(--rr-text-secondary)',
+		cursor: 'pointer',
+		alignSelf: 'center',
+	} as CSSProperties,
+
+	/** Quiet links side by side, when there is no big button. */
+	quietRow: {
+		display: 'flex',
+		marginLeft: -8,
+	} as CSSProperties,
+
+	/** The space before each quiet link after the first in a row. */
+	linkAfter: {
+		marginLeft: 8,
 	} as CSSProperties,
 };
 
@@ -140,15 +166,24 @@ const styles = {
 // =============================================================================
 
 /**
- * The org's token balance as the card shows it: the net balance of the token
- * resource as a grouped whole number, which is how the Billing panel writes a
- * token count (`formatCount`).
+ * The org's token balance: the net balance of the token resource.
+ *
+ * @param credits - The sign-in reply's credits, when it carries them.
+ * @returns The balance; 0 when the reply carries none, below 0 when the org owes tokens.
+ */
+export function tokenBalance(credits: CreditBalance | null | undefined): number {
+	return credits?.balances?.[TOKEN_RESOURCE] ?? 0;
+}
+
+/**
+ * The org's token balance as the card shows it: a grouped whole number,
+ * which is how the Billing panel writes a token count (`formatCount`).
  *
  * @param credits - The sign-in reply's credits, when it carries them.
  * @returns The balance text; '0' when the reply carries no token balance.
  */
 export function tokenBalanceText(credits: CreditBalance | null | undefined): string {
-	return formatCount(credits?.balances?.[TOKEN_RESOURCE] ?? 0);
+	return formatCount(tokenBalance(credits));
 }
 
 // =============================================================================
@@ -159,8 +194,8 @@ export function tokenBalanceText(credits: CreditBalance | null | undefined): str
 export interface PlanTokensCardViewProps {
 	/** The org's platform plan from the sign-in reply. */
 	plan: PlatformPlan;
-	/** The token balance, already formatted. */
-	balance: string;
+	/** The org's token balance, raw; can be below 0 when it owes tokens. */
+	tokens: number;
 	/** True when the signed-in user is an admin of the org: only an admin is given the buttons. */
 	isAdmin: boolean;
 	/** Starts the checkout of a platform plan. */
@@ -177,9 +212,11 @@ export interface PlanTokensCardViewProps {
  * @param props - The plan, the balance, whether to offer the actions, and the two actions.
  * @returns The card.
  */
-export function PlanTokensCardView({ plan, balance, isAdmin, onChoosePlan, onOpenBilling, onBuyTokens }: PlanTokensCardViewProps): React.ReactElement {
+export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpenBilling, onBuyTokens }: PlanTokensCardViewProps): React.ReactElement {
 	const held = holdsPlatformPlan(plan);
 	const status = held ? STATUS_WORDS[plan.status] : undefined;
+	const { big, links } = planActions(held, planAlert(held, plan.status, tokens, null), isAdmin);
+	const handlers: Record<PlanAction, () => void> = { choose: onChoosePlan, manage: onOpenBilling, tokens: onBuyTokens };
 	return (
 		<div style={styles.box}>
 		<Card>
@@ -190,27 +227,34 @@ export function PlanTokensCardView({ plan, balance, isAdmin, onChoosePlan, onOpe
 						{held ? (plan.plan ?? PLATFORM_APP_NAME) : NO_PLAN}
 						{status && <StatusBadge variant={status.variant}>{status.word}</StatusBadge>}
 					</span>
-					{!held && <span style={styles.sentence}>{NO_PLAN_SENTENCE}</span>}
-					{!held && !isAdmin && <span style={styles.sentence}>{ASK_ADMIN_SENTENCE}</span>}
+					{!held && isAdmin && <span style={styles.sentence}>{NO_PLAN_SENTENCE}</span>}
 				</div>
 				<div style={styles.part}>
 					<span style={styles.label}>Tokens</span>
-					<span style={styles.value}>{balance}</span>
+					<span style={styles.value}>{formatCount(Math.max(0, tokens))}</span>
 				</div>
-				{isAdmin && (
+				{(big || links.length > 0) && (
 					<div style={styles.actions}>
-						{held ? (
-							<Button variant="secondary" onClick={onOpenBilling}>
-								Manage plan
-							</Button>
-						) : (
-							<Button variant="primary" onClick={onChoosePlan}>
-								Choose a plan
+						{big && (
+							<Button variant="primary" large fullWidth onClick={handlers[big]}>
+								{PLAN_ACTION_LABEL[big]}
 							</Button>
 						)}
-						<Button variant="secondary" onClick={onBuyTokens}>
-							Buy tokens
-						</Button>
+						{big ? (
+							links.map((action) => (
+								<button key={action} type="button" style={styles.link} onClick={handlers[action]}>
+									{PLAN_ACTION_LABEL[action]}
+								</button>
+							))
+						) : (
+							<div style={styles.quietRow}>
+								{links.map((action, index) => (
+									<button key={action} type="button" style={index > 0 ? { ...styles.link, ...styles.linkAfter } : styles.link} onClick={handlers[action]}>
+										{PLAN_ACTION_LABEL[action]}
+									</button>
+								))}
+							</div>
+						)}
 					</div>
 				)}
 			</div>
@@ -277,7 +321,7 @@ export function PlanTokensCard(): React.ReactElement | null {
 	const credits = (user as { credits?: CreditBalance }).credits;
 	return (
 		<>
-			<PlanTokensCardView plan={plan} balance={tokenBalanceText(credits)} isAdmin={isAdmin} onChoosePlan={choosePlatformPlan} onOpenBilling={openBillingSettings} onBuyTokens={buyTokens} />
+			<PlanTokensCardView plan={plan} tokens={tokenBalance(credits)} isAdmin={isAdmin} onChoosePlan={choosePlatformPlan} onOpenBilling={openBillingSettings} onBuyTokens={buyTokens} />
 			{packs && <TopUpModal plans={packs} onPurchase={purchase} onClose={() => setPacks(null)} />}
 		</>
 	);
