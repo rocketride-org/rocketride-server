@@ -2555,14 +2555,16 @@ class TestRunEnvironment:
         assert args[args.index('--index-strategy') + 1] == 'unsafe-best-match'
 
     def test_a_file_whose_packages_the_engine_holds_runs_no_install(self, run):
-        """Every pin of the file's closure is in the engine's site-packages at its version: uv is not run."""
+        """Every pin of the run's node closure is in the engine's site-packages at its version:
+        neither a file closure compile nor uv pip install is run.
+        """
         depends.use_environment(str(run.env))
         node_requirements = self._node(run, 'llm_x')
         self._installed(run.site, 'alpha', '1.0')
 
         depends.depends(str(node_requirements))
 
-        assert self._kinds(run) == ['base', 'nodes', 'file']
+        assert self._kinds(run) == ['base', 'nodes']
         assert run.installs == []
 
     def test_a_file_with_no_requirement_line_compiles_no_closure_and_installs_nothing(self, run):
@@ -3322,6 +3324,148 @@ class TestRunEnvironment:
         assert sleeps == [0.02, 0.04, 0.08]
         # Throttled to poll_interval (1.0s), so only 1 status message across 0.14s of retries
         assert len(statuses) == 1
+
+    def test_zero_install_nodes_skip_redundant_file_closure_compiles(self, run):
+        """After install_nodes(), when every pin in nodes-constraints.txt is already satisfied in
+        engine site-packages or site-libs, per-node depends() calls skip _install_closure entirely.
+        """
+        depends.use_environment(str(run.env))
+        node_a = self._node(run, 'node_a', 'alpha>=1.0\n')
+        node_b = self._node(run, 'node_b', 'beta>=2.0\n')
+        node_c = self._node(run, 'node_c', 'gamma>=3.0\n')
+        run.nodes_pins = 'alpha==1.0\nbeta==2.0\ngamma==3.0\n'
+        self._installed(run.site, 'alpha', '1.0')
+        self._installed(run.site, 'beta', '2.0')
+        self._installed(run.env / 'site-libs', 'gamma', '3.0')
+
+        depends.install_nodes()
+        compiled_after_install_nodes = len(run.calls)
+
+        depends.depends(str(node_a))
+        depends.depends(str(node_b))
+        depends.depends(str(node_c))
+
+        assert len(run.calls) == compiled_after_install_nodes
+        assert 'file' not in self._kinds(run)
+        assert run.installs == []
+        assert not (run.env / 'cache' / 'file-constraints.txt').exists()
+
+    def test_zero_install_fast_path_still_runs_exclude_hooks_and_does_not_leak_other_nodes(
+        self, run, exe_dir
+    ):
+        """Skipping file closure compile still invokes exclude hooks with [] when everything is installed,
+        and falls back to per-file compile (without passing another node's uninstalled pin to hooks) when
+        nodes-constraints.txt still has uninstalled pins.
+        """
+        depends.use_environment(str(run.env))
+        node_a = self._node(run, 'node_a', 'alpha>=1.0\n')
+        self._node(run, 'node_b', 'forbidden>=1.0\n')
+        run.nodes_pins = 'alpha==1.0\nforbidden==1.0\n'
+        run.file_pins = 'alpha==1.0\n'
+        self._installed(run.site, 'alpha', '1.0')
+        _write(
+            exe_dir / '_depends_hooks.py',
+            'def excludes(packages):\n'
+            '    if "forbidden" in packages:\n'
+            '        raise ValueError("forbidden blocked")\n'
+            '    return []\n',
+        )
+
+        depends.install_nodes()
+        # node_b's uninstalled 'forbidden' prevents the whole-scope skip, so node_a compiles its own file
+        # closure and hooks only see node_a's missing pins ([]), never node_b's 'forbidden'.
+        depends.depends(str(node_a))
+        assert self._kinds(run)[-1] == 'file'
+        assert run.installs == []
+
+        # Now install forbidden and install an unconditional refusal hook: fast path still raises
+        # without spawning a file closure compile.
+        self._installed(run.site, 'forbidden', '1.0')
+        _write(
+            exe_dir / '_depends_hooks.py',
+            'def excludes(packages):\n    raise ValueError("always refuse")\n',
+        )
+        node_c = self._node(run, 'node_c', 'alpha>=1.0\n')
+        depends.install_nodes()
+        before_calls = len(run.calls)
+        with pytest.raises(depends.ExcludeHookRefused, match='always refuse'):
+            depends.depends(str(node_c))
+        assert len(run.calls) == before_calls
+
+    def test_extra_file_overlapping_uninstalled_base_requirement_rebuilds_nodes_scope_and_installs(
+        self, run, exe_dir
+    ):
+        """A non-base requirements file whose requirement line already appears in base_files (e.g. an
+        optional uninstalled ai/ dependency) must still invalidate nodes-constraints.txt via nodes.hash
+        and install into site-libs rather than being skipped by the zero-install fast path.
+        """
+        depends.use_environment(str(run.env))
+        # Base files list an optional package that is NOT installed in engine site-packages
+        _write(run.ai_requirements, 'pyjwt\nfaster-whisper\n')
+        self._node(run, 'node_a', 'alpha>=1.0\n')
+        run.nodes_pins = 'alpha==1.0\n'
+        self._installed(run.site, 'alpha', '1.0')
+
+        depends.install_nodes()
+        assert (run.env / 'cache' / 'nodes.hash').exists()
+
+        # Now a non-base file asks for faster-whisper (same line as base_files, so requirements.hash
+        # of base_files + node_files is unchanged, but node_files's nodes.hash changes).
+        extra_req = _write(exe_dir / 'tool' / 'requirements.txt', 'faster-whisper\n')
+        run.nodes_pins = 'alpha==1.0\nfaster-whisper==1.1.0\n'
+        run.file_pins = 'faster-whisper==1.1.0\n'
+
+        depends.depends(str(extra_req))
+
+        assert [install.lines for install in run.installs] == [['faster-whisper==1.1.0']]
+        assert str(extra_req) in depends._processed
+
+    def test_file_closure_compile_tries_offline_cache_first_and_falls_back_online(self, exe_dir, monkeypatch):
+        """_compile_constraints tries --offline first for file-combined.txt closures (succeeding in 1 call
+        on cache hit, falling back online on miss), while non-closure compiles do not pass --offline.
+        """
+        cache = exe_dir / 'cache'
+        combined = _write(cache / 'file-combined.txt', 'alpha\n')
+        overrides = _write(cache / 'overrides.txt', '')
+        base = _write(cache / 'constraints.txt', 'alpha==1.0\n')
+        out = cache / 'file-constraints.txt'
+        monkeypatch.delenv('UV_OFFLINE', raising=False)
+        monkeypatch.setattr(depends, '_uv_available', lambda: True)
+
+        seen_args = []
+        offline_succeeds = [False]
+
+        def fake_run(args, **kwargs):
+            seen_args.append(list(args))
+            if '--offline' in args and not offline_succeeds[0]:
+                return SimpleNamespace(returncode=1, stdout='', stderr='not cached')
+            with open(args[args.index('--output-file') + 1], 'w', encoding='utf-8') as f:
+                f.write('alpha==1.0\n')
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+        monkeypatch.setattr(depends.subprocess, 'run', fake_run)
+
+        # (1) Cache miss: tries --offline first, then falls back online
+        depends._compile_constraints(str(out), str(combined), str(overrides), str(base))
+        assert len(seen_args) == 2
+        assert '--offline' in seen_args[0]
+        assert '--offline' not in seen_args[1]
+        assert out.read_text(encoding='utf-8') == 'alpha==1.0\n'
+        assert 'UV_OFFLINE' not in os.environ
+
+        # (2) Cache hit: succeeds in a single --offline call
+        seen_args.clear()
+        offline_succeeds[0] = True
+        depends._compile_constraints(str(out), str(combined), str(overrides), str(base))
+        assert len(seen_args) == 1
+        assert '--offline' in seen_args[0]
+
+        # (3) Non-closure compile (e.g. nodes combined): does not pass --offline
+        seen_args.clear()
+        nodes_combined = _write(cache / 'combined.txt.nodes', 'alpha\n')
+        depends._compile_constraints(str(out), str(nodes_combined), str(overrides), str(base))
+        assert len(seen_args) == 1
+        assert '--offline' not in seen_args[0]
 
     @staticmethod
     def _track_heartbeat(run, monkeypatch):

@@ -1424,9 +1424,9 @@ def _compile_constraints(
         args.extend(['--constraints', _uv_relpath(base_path, exe_dir)])
     debug(f'Compile: {args}')
 
-    def compile_once() -> subprocess.CompletedProcess:
+    def compile_once(extra_args: Optional[list[str]] = None) -> subprocess.CompletedProcess:
         return subprocess.run(
-            args,
+            args + (extra_args or []),
             capture_output=True,
             text=True,
             check=False,
@@ -1437,7 +1437,21 @@ def _compile_constraints(
         )
 
     try:
-        result = compile_once()
+        # Single-file and moved-base closures resolve against the run's already-compiled
+        # constraints, so try the local uv cache offline first to avoid redundant network
+        # round-trips per node; fall back to normal online compile if anything is uncached.
+        prefer_offline = (
+            bool(base_path)
+            and not os.environ.get('UV_OFFLINE')
+            and os.path.basename(combined_path) in ('file-combined.txt', 'moved-combined.txt')
+        )
+        if prefer_offline:
+            result = compile_once(['--offline'])
+            if result.returncode != 0:
+                debug('  Offline closure compile missed cache, retrying online')
+                result = compile_once()
+        else:
+            result = compile_once()
         # From the wheel cache first; what it cannot resolve is resolved again with the network
         offline_tail = None
         if result.returncode != 0 and _go_online('the constraints could not be compiled from the wheel cache'):
@@ -1666,9 +1680,23 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
     _refuse_partial_set(req_files, found)
 
     # Compute current hash: what the files ask for, so a copy or a checkout of the
-    # same files compiles nothing new
+    # same files compiles nothing new. In an environment, also key nodes-constraints.txt
+    # on node_files alone: a requirement line that already appears in base_files (e.g. an
+    # optional ai/ dependency not installed in site-packages) leaves req_files's flat line
+    # hash unchanged, so nodes.hash ensures nodes-constraints.txt is rebuilt for it.
     current_hash = _compute_hash(req_files, override_files)
     stored_hash = _load_stored_hash(hash_file)
+    nodes_hash_file = os.path.join(_run_cache_dir(), 'nodes.hash')
+    current_nodes_hash = _compute_hash(node_files, override_files) if (_env_dir is not None and node_files) else None
+    nodes_current = (
+        _env_dir is None
+        or (not node_files and not os.path.exists(_get_scope_path()))
+        or (
+            bool(node_files)
+            and os.path.exists(_get_scope_path())
+            and _load_stored_hash(nodes_hash_file) == current_nodes_hash
+        )
+    )
 
     # Check if rebuild is needed. The derived overrides cache is part of the
     # predicate: install-time _override_args() reads that file, so a missing
@@ -1680,8 +1708,7 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
         current_hash == stored_hash
         and os.path.exists(constraints_path)
         and bool(override_files) == overrides_cache_nonempty
-        # An environment installs from the kept node pins: without them the nodes are resolved again
-        and (_env_dir is None or not node_files or os.path.exists(_get_scope_path()))
+        and nodes_current
     ):
         debug('Constraints are up to date')
         return constraints_path
@@ -1766,6 +1793,8 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
             # constraints of this one
             if os.path.exists(hash_file):
                 os.remove(hash_file)
+            if _env_dir is not None and os.path.exists(nodes_hash_file):
+                os.remove(nodes_hash_file)
             if joint:
                 # Resolved with the base files: the joint result holds the base's part already
                 os.replace(joint_next, constraints_path)
@@ -1802,8 +1831,12 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
     # Another run replaces a node's folder under its own lock, so a file hashed above can have been another
     # version by the time it was compiled. The key is saved only while the files still ask for what was
     # hashed; otherwise none is, and the next call compiles again
-    if _compute_hash(req_files, override_files) == current_hash:
+    if _compute_hash(req_files, override_files) == current_hash and (
+        current_nodes_hash is None or _compute_hash(node_files, override_files) == current_nodes_hash
+    ):
         _save_hash(hash_file, current_hash)
+        if current_nodes_hash is not None:
+            _save_hash(nodes_hash_file, current_nodes_hash)
     else:
         debug('  A requirement file changed while the constraints were compiled; no key is saved')
 
@@ -2635,6 +2668,21 @@ def _read_pins(path: str) -> tuple[list[str], list[tuple[str, Optional[str], str
     return options, pins
 
 
+def _missing_scope_pins(scope_path: str, target: str) -> tuple[list[str], list[tuple[str, str]]]:
+    """Return index options and pins from a resolved closure that are neither excluded nor already installed."""
+    engine = _installed_versions(_get_site_packages())
+    present = _installed_versions(target)
+    excluded = {_distribution_name(name) for name in _excludes_content().split()}
+
+    options, scope = _read_pins(scope_path)
+    pins = [
+        (name, line)
+        for name, version, line in scope
+        if name not in excluded and (version is None or version not in (engine.get(name), present.get(name)))
+    ]
+    return options, pins
+
+
 def _node_install_lines(scope_path: str, target: str) -> tuple[list[str], list[str]]:
     """
     What of a resolved closure is still to install into the run's own folder.
@@ -2654,16 +2702,7 @@ def _node_install_lines(scope_path: str, target: str) -> tuple[list[str], list[s
     Raises:
         ExcludeHookRefused: An exclude hook refused the install.
     """
-    engine = _installed_versions(_get_site_packages())
-    present = _installed_versions(target)
-    excluded = {_distribution_name(name) for name in _excludes_content().split()}
-
-    options, scope = _read_pins(scope_path)
-    pins = [
-        (name, line)
-        for name, version, line in scope
-        if name not in excluded and (version is None or version not in (engine.get(name), present.get(name)))
-    ]
+    options, pins = _missing_scope_pins(scope_path, target)
 
     # A hook may refuse before anything is fetched, or name more to leave out
     try:
@@ -2805,6 +2844,18 @@ def _install_file_closure(requirements_path: str, constraints_path: str, target:
         if not any(line.strip() and not line.strip().startswith('#') for line in f):
             debug(f'  Empty requirements file, skipping: {requirements_path}')
             return
+    if _env_dir is not None:
+        scope_path = _get_scope_path()
+        if os.path.exists(scope_path):
+            _, missing = _missing_scope_pins(scope_path, target)
+            if not missing:
+                try:
+                    _run_exclude_hooks([])
+                except RuntimeError as e:
+                    error(f"Refusing the nodes' packages: {e}")
+                    raise
+                debug("  All pins in the run's node closure are already installed; skipping file closure compile")
+                return
     _install_closure(requirements_path, constraints_path, 'file', target)
 
 
