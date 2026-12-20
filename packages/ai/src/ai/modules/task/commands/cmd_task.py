@@ -63,6 +63,7 @@ from ai.modules.task.address import (
     TEAM_OPTION_RETIRED_TOKEN,
     build_address,
     refuse_team_option,
+    validate_pipe_name,
 )
 from ai.account.models import home_team, resolve_run_permissions, run_view
 from ai.account.node_deploy import begin_rail_reads, end_rail_reads
@@ -647,7 +648,9 @@ class TaskCommands(DAPConn):
         Args:
             request (Dict[str, Any]): DAP request containing:
                 - args (Dict[str, Any]): Additional arguments for the request
-                    - projectId (str)): The project id
+                    - projectId (str): The pipe's short id, in the caller's own
+                      namespace, or its registry name
+                      (``developerId.pipeId``), as a deployment row has it
                     - source (str): The source id
                     - teamId (str, optional): A deployment row's audience
                       passed back unchanged, or a team id: a team's
@@ -721,14 +724,19 @@ class TaskCommands(DAPConn):
                 except PermissionError:
                     self.verify_permission('task.data')
 
-            # ONE resolver (plan 3.2): the address is the caller's developer
-            # id, the short pipe id and the source, rooted at the scope the
-            # row named; the rungs decide whose control answers, registered
-            # controls only, and a key's endpoints scope is enforced inside
-            developer_id = _developer_id_of(self)
+            # ONE resolver (plan 3.2): the address is the pipe's registry name
+            # and the source, rooted at the scope the row named; the rungs
+            # decide whose control answers, registered controls only, and a
+            # key's endpoints scope is enforced inside. A full name carries
+            # its publisher's namespace (a run of another publisher's store
+            # pipe is under it); a short id is in the caller's own
+            if '.' in str(project_id):
+                developer_id, pipe_id, _ = validate_pipe_name(project_id, 'projectId')
+            else:
+                developer_id, pipe_id = _developer_id_of(self), project_id
             if not developer_id:
                 raise ValueError('Your organization has no developer id yet; an address cannot be formed')
-            address = build_address(developer_id, project_id, source)
+            address = build_address(developer_id, pipe_id, source)
             if team_id:
                 target = format_root(KIND_TEAM, team_id, True, address)
             elif root_kind:

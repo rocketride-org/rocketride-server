@@ -1827,6 +1827,9 @@ class TestWhatTakesASchedule:
         conn = _make_conn(_account_info())
         await conn._deploy_schedule_set({}, _schedule('webhook_1', schedule='manual'))
         assert account_stub.deployments_schedule_set.await_args.args[3:5] == ('webhook_1', None)
+        # A listener's goes without the run window that setting one needs
+        await conn._deploy_schedule_set({}, _schedule('telegram_1', schedule='manual'))
+        assert account_stub.deployments_schedule_set.await_args.args[3:5] == ('telegram_1', None)
         await conn._deploy_schedule_pause(
             {}, {'projectId': 'proj-1', 'teamId': '=team/team-1', 'sourceId': 'webhook_1'}
         )

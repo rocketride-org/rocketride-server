@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+from pathlib import Path
 from types import MethodType
 from unittest.mock import AsyncMock, MagicMock
 
@@ -311,6 +312,131 @@ async def test_on_a_local_install_the_stores_row_finds_a_scheduled_run_too(monke
         server, controls = _live(*live)
         assert await _token(server, controls, person, '@public') == live[0]
         assert await _watched(server, controls, person, f'@public/{ADDRESS}') == live[0]
+
+
+# ==== No place named ==========================================================
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'live, reader, finds',
+    [
+        (ALL, 'the caller of the runs', 'spec'),
+        (ALL[1:], 'the caller of the runs', 'me'),
+        (ALL[2:], 'the caller of the runs', 'team'),
+        (ALL[3:], 'the caller of the runs', 'org, own'),
+        (ALL[5:], 'the caller of the runs', 'public, own'),
+        # A run nobody called answers whoever may watch it
+        (ALL, 'a member who may watch the team', 'team'),
+        (ALL[3:], 'an admin', 'org, scheduled'),
+    ],
+)
+async def test_without_a_team_id_the_first_place_with_a_run_answers(live, reader, finds):
+    """Not your dev run alone: with none live, the id is a deployment's."""
+    server, controls = _live(*live)
+    assert await _token(server, controls, READERS[reader], None) == finds
+
+
+def test_every_text_about_the_lookup_says_so():
+    root = Path(__file__).resolve().parents[6]
+
+    def read(path: str) -> str:
+        return (root / path).read_text(encoding='utf-8')
+
+    def row(path: str) -> str:
+        return next(line for line in read(path).splitlines() if line.startswith('| `rrext_get_token`'))
+
+    texts = {
+        'the wire page': row('docs/public/product/connect/websocket/observability.md'),
+        'the agents wire page': row('docs/agents/context/ROCKETRIDE_OBSERVABILITY.md'),
+        'the Python page': read('docs/agents/context/ROCKETRIDE_python_API.md')
+        .split('### `async get_task_token')[1]
+        .split('\n### ')[0],
+        'the TypeScript page': read('docs/agents/context/ROCKETRIDE_typescript_API.md')
+        .split('### `getTaskToken(')[1]
+        .split('\n### ')[0],
+        'the Python client': read('packages/client-python/src/rocketride/client.py')
+        .split('async def get_task_token')[1]
+        .split('async def ')[0],
+        'the TypeScript client': read('packages/client-typescript/src/client/client.ts')
+        .split('async getTaskToken(')[0]
+        .rsplit('/**', 1)[1],
+    }
+    for where, text in texts.items():
+        text = ' '.join(text.replace('*', ' ').split())
+        assert 'first run that answers' in text and 'own dev run' not in text, where
+        assert 'full name' in text and "another publisher's store pipeline" in text, where
+
+
+# ==== The pipeline by its full name ===========================================
+
+
+def _globex(developer_id='globex') -> AccountInfo:
+    """A person of another organization and of a team there, who runs acme's store pipeline."""
+    reader = _reader('user-z', org_id='org-2', org_perms=['org.admin'])
+    reader.organization['developerId'] = developer_id
+    reader.organization['teams'][0]['id'] = reader.devTeam = 'team-z'
+    return reader
+
+
+async def _address(server, account, project_id, team_id) -> str:
+    """The address of the run ``projectId`` finds on that place."""
+    arguments = {'projectId': project_id, 'source': 'parsePDF', **({'teamId': team_id} if team_id else {})}
+    return (await _conn(TaskCommands, server, account).on_rrext_get_token({'arguments': arguments}))['body']['address']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('developer_id', ['globex', None])
+@pytest.mark.parametrize('team_id', ['@public', None])
+async def test_your_run_of_another_publishers_store_pipeline_is_found_by_its_full_name(developer_id, team_id):
+    """It is live under the publisher's namespace; an organization with no developer id of its own can have one too."""
+    server = _server()
+    theirs = dict(run_kind='deploy', owner_kind='user', user_id='user-z', team_id='', rung='public')
+    control = _control(server, **theirs)
+    reader = _globex(developer_id)
+    assert await _address(server, reader, 'acme.docBrain', team_id) == ADDRESS
+    # It is the run whose events arrive when they watch that address
+    assert await _watched(server, {'theirs': control}, reader, f'@public/{ADDRESS}') == 'theirs'
+
+    # The short id is the caller's own namespace, where nothing runs yet
+    with pytest.raises((TaskError, ValueError)):
+        await _address(server, reader, 'docBrain', team_id)
+    if developer_id:
+        # Their own pipeline of the same id is another publication: each name finds its own
+        _control(server, **theirs, developer_id='globex')
+        assert await _address(server, reader, 'docBrain', team_id) == 'globex.docBrain.parsePDF'
+        assert await _address(server, reader, 'acme.docBrain', team_id) == ADDRESS
+
+
+@pytest.mark.asyncio
+async def test_the_full_name_reaches_what_the_short_id_reaches_and_nothing_of_anyone_else():
+    server, _controls = _live(*ALL)
+    reader = READERS['the caller of the runs']
+    for team_id in (None, f'=user/{USER}', f'=team/{TEAM}', f'=org/{ORG}', '@public'):
+        arguments = {'source': 'parsePDF', **({'teamId': team_id} if team_id else {})}
+        ids = [
+            (
+                await _conn(TaskCommands, server, reader).on_rrext_get_token(
+                    {'arguments': {**arguments, 'projectId': p}}
+                )
+            )['body']['token']
+            for p in ('docBrain', 'acme.docBrain')
+        ]
+        assert ids[0] == ids[1], team_id
+        # Another organization's person names the same pipeline: none of these runs is theirs
+        with pytest.raises((TaskError, PermissionError, ValueError)):
+            await _address(server, _globex(), 'acme.docBrain', team_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('project_id', ['acme.docBrain.parsePDF', '.docBrain', 'acme.', 'acme.doc Brain', 1.5])
+async def test_a_text_that_is_no_pipeline_name_is_refused(project_id):
+    server, _controls = _live(*ALL)
+    server.resolve_target = AsyncMock()
+    with pytest.raises(TaskError) as err:
+        await _address(server, READERS['the caller of the runs'], project_id, '@public')
+    assert err.value.code == TaskError.INVALID_ARGUMENT
+    server.resolve_target.assert_not_awaited()
 
 
 # ==== The retired team option =================================================

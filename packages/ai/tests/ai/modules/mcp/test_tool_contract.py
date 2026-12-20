@@ -16,7 +16,7 @@ from ai.modules.mcp import apps
 from ai.modules.mcp import handlers
 from ai.modules.mcp.handlers import build_mcp_server
 from ai.modules.mcp.tooling import ToolRegistry
-from ai.modules.mcp.tools import register_all
+from ai.modules.mcp.tools import capability, register_all
 
 from .conftest import EXPECTED_TOOL_NAMES
 
@@ -173,3 +173,8 @@ def test_what_takes_a_schedule_is_said_where_a_host_and_a_person_read_it(registr
         # Each says it of the request source itself: "takes any schedule" must not pass
         assert 'never a request source' in text or re.search(r'request source[^.]*takes no schedule', text), where
         assert 'listener' in text and 'only with' in text.split('listener')[1] and 'ttl' in text, where
+        # Clearing asks none of it, and each says so: read alone, the rule would keep a stored schedule that no longer fits
+        assert re.search(r'manual[^.]*any component', text) or re.search(r'to clear[^.]*any component', text), where
+    ttl = tool.input_schema['properties']['ttl']['description']
+    assert 'not needed to clear' in ttl
+    assert 'to clear' in capability._MISSING_HINTS['source_id']

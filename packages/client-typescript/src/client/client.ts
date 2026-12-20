@@ -2628,8 +2628,10 @@ export class RocketRideClient extends DAPClient {
 	 * take. Use it to find a control another session started (the id a
 	 * `use()` or `submit()` returned stays valid across a restart).
 	 *
-	 * The scope IS the kind: pass teamId to resolve the team's DEPLOYED run;
-	 * omit it to resolve your own dev run.
+	 * The scope IS the kind: pass teamId to resolve the team's DEPLOYED run.
+	 * Omit it and the first run that answers is resolved: your dev run, your
+	 * own deployment's, your teams' in team order, your organization's, then
+	 * yours on the store, so it may be a deployment's.
 	 *
 	 * THROWS when there is no such run, and when there is one the caller may
 	 * not see: the server resolves the run and checks `task.monitor` through
@@ -2637,10 +2639,11 @@ export class RocketRideClient extends DAPClient {
 	 * rather than as a value. There is no "not found" return to read -- a
 	 * successful answer always carries the control id.
 	 *
-	 * @param options.projectId - The project identifier.
+	 * @param options.projectId - The pipeline's own id, or its full name (`developerId.pipelineId`, as a deployment
+	 *   row has it); your run of another publisher's store pipeline is found by the full name only.
 	 * @param options.source - The source component identifier.
 	 * @param options.teamId - Address the team's DEPLOY run: a deployment row's `teamId` passed back unchanged
-	 *   (a row of your organization's place or of the store finds the run there), or a team id; omit for your own dev run.
+	 *   (a row of your organization's place or of the store finds the run there), or a team id; omit for the first run that answers (above).
 	 * @returns The control id.
 	 * @throws CommandException - No such run, or one this caller may not monitor.
 	 * @throws Error when an untyped caller passes the retired `team`, before anything is sent
