@@ -1365,7 +1365,9 @@ def pipeline_args_macro_refusal(args: Iterable[str]) -> Optional[str]:
     items, refusal = _collect_bounded_pipeline_args(args)
     if refusal:
         return refusal
-    for token in pipeline_arg_tokens(items):
+    for count, token in enumerate(pipeline_arg_tokens(items), start=1):
+        if count > CONST_PIPELINE_ARGS_MAX_COUNT:
+            return f'The pipeline has more than {CONST_PIPELINE_ARGS_MAX_COUNT} arguments. Reduce the arguments.'
         refusal = _arg_macro_refusal(token)
         if refusal:
             return refusal
@@ -1448,7 +1450,9 @@ def hosted_pipeline_args_refusal(args: Iterable[str]) -> Optional[str]:
     items, refusal = _collect_bounded_pipeline_args(args)
     if refusal:
         return refusal
-    for token in pipeline_arg_tokens(items):
+    for count, token in enumerate(pipeline_arg_tokens(items), start=1):
+        if count > CONST_PIPELINE_ARGS_MAX_COUNT:
+            return f'The pipeline has more than {CONST_PIPELINE_ARGS_MAX_COUNT} arguments. Reduce the arguments.'
         refusal = pipeline_arg_refusal(token)
         if refusal:
             return refusal

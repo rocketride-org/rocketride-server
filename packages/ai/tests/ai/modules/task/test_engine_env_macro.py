@@ -145,6 +145,7 @@ def test_a_long_run_of_macros_is_read_in_linear_time():
     assert time.perf_counter() - start < 1.0
 
 
+@pytest.mark.full
 def test_large_plain_and_macro_bearing_strings_are_scanned_without_regex_stall():
     """Regression for R07-C07-01-b2: 10 MB plain text and macro-bearing strings do not stall the event loop."""
     import time
@@ -242,14 +243,24 @@ def test_oversized_pipeline_arguments_are_refused_before_macro_scan_or_exec(saas
     assert single_refusal is not None
     assert str(CONST_PIPELINE_ARGS_MAX_BYTES) in single_refusal
 
-    # Split across multiple args exceeding the aggregate cap
-    half = '--trace=' + 'a' * (CONST_PIPELINE_ARGS_MAX_BYTES // 2 + 10)
-    assert check([half, half]) is not None
+    # Split across multiple individually valid args exceeding the aggregate byte cap
+    valid_levels = ','.join(['debugOut'] * (CONST_PIPELINE_ARGS_MAX_BYTES // 18 + 2))
+    half = f'--trace={valid_levels}'
+    assert len(half.encode('utf-8')) <= CONST_PIPELINE_ARGS_MAX_BYTES
+    assert len(half.encode('utf-8')) * 2 > CONST_PIPELINE_ARGS_MAX_BYTES
+    agg_refusal = check([half, half])
+    assert agg_refusal is not None and str(CONST_PIPELINE_ARGS_MAX_BYTES) in agg_refusal
 
     # Many empty args exceeding the count cap (otherwise bypasses byte cap and triggers E2BIG)
     too_many = check('' for _ in range(CONST_PIPELINE_ARGS_MAX_COUNT + 5))
     assert too_many is not None
     assert str(CONST_PIPELINE_ARGS_MAX_COUNT) in too_many
+
+    # Single string containing >256 shell-split tokens also trips the token count cap
+    packed = ' '.join(['--trace=Error'] * (CONST_PIPELINE_ARGS_MAX_COUNT + 1))
+    assert len(packed.encode('utf-8')) <= CONST_PIPELINE_ARGS_MAX_BYTES
+    packed_refusal = check([packed])
+    assert packed_refusal is not None and str(CONST_PIPELINE_ARGS_MAX_COUNT) in packed_refusal
 
     # Within cap is not refused on size
     if not saas:

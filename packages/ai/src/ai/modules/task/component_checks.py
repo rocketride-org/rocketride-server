@@ -61,27 +61,49 @@ MAX_COMPONENT_PROBLEMS = 50
 _MAX_PUBLISH_ERROR_CHARS = 4096
 
 
-def _join_problems(entries: List[Dict[str, Any]], *, max_chars: int = _MAX_PUBLISH_ERROR_CHARS) -> str:
-    """Join problem entries into a bounded single-string refusal for publish."""
+#: Suffix appended by ``_join_problems`` when diagnostics exceed ``_MAX_PUBLISH_ERROR_CHARS``.
+_OMITTED_SUFFIX = ' (additional problems omitted)'
+
+
+def _join_problems(
+    entries: List[Dict[str, Any]], *, max_chars: int = _MAX_PUBLISH_ERROR_CHARS, prefix: str = ''
+) -> str:
+    """Join problem entries into a bounded single-string refusal for publish (including prefix and suffix)."""
+    budget = max(0, max_chars - len(prefix))
     parts: List[str] = []
     total = 0
     omitted = False
     for entry in entries:
         message = str(entry.get('message') or '')
         sep = 2 if parts else 0
-        if parts and total + sep + len(message) > max_chars:
-            omitted = True
-            break
-        if not parts and len(message) > max_chars:
-            parts.append(message[: max_chars - 3] + '...')
+        if total + sep + len(message) > budget:
             omitted = True
             break
         parts.append(message)
         total += sep + len(message)
+
+    if not omitted:
+        return prefix + '; '.join(parts)
+
+    suffix_budget = max(0, budget - len(_OMITTED_SUFFIX))
+    if parts:
+        # Trim trailing whole parts until '; '.join(parts) fits alongside the omission suffix.
+        while parts and total > suffix_budget:
+            removed = parts.pop()
+            total -= len(removed) + (2 if parts else 0)
+    if not parts and entries:
+        first = str(entries[0].get('message') or '')
+        if suffix_budget > 3:
+            parts.append(first[: suffix_budget - 3] + '...')
+        elif suffix_budget > 0:
+            parts.append(first[:suffix_budget])
+
     text = '; '.join(parts)
-    if omitted and not text.endswith('(additional problems omitted)'):
-        return f'{text} (additional problems omitted)'
-    return text
+    if text.endswith('(additional problems omitted)'):
+        return (prefix + text)[:max_chars]
+    if text:
+        return f'{prefix}{text}{_OMITTED_SUFFIX}'[:max_chars]
+    return (prefix + _OMITTED_SUFFIX.lstrip())[:max_chars]
 
 
 def component_problems(components: Any, structural: bool) -> List[Dict[str, Any]]:
@@ -550,6 +572,17 @@ def lifecycle_region_problems(pipeline: Dict[str, Any], sources: Iterable[str]) 
     raw_inputs: List[Tuple[str, str]] = []
     raw_controls: List[Tuple[str, str]] = []
 
+    def _cap_refusal() -> List[Dict[str, Any]]:
+        return [
+            {
+                'message': (
+                    f'Pipeline exceeds the lifecycle check limits of {MAX_CHECKED_COMPONENTS} components '
+                    f'and {MAX_CHECKED_INPUTS} lane inputs or control connections per kind: '
+                    'split it into smaller pipelines'
+                )
+            }
+        ]
+
     for component in components if isinstance(components, list) else []:
         if not isinstance(component, dict):
             continue
@@ -557,34 +590,24 @@ def lifecycle_region_problems(pipeline: Dict[str, Any], sources: Iterable[str]) 
         if not isinstance(comp_id, str) or not comp_id:
             continue
         if comp_id not in providers:
+            if len(order) >= MAX_CHECKED_COMPONENTS:
+                return _cap_refusal()
             order.append(comp_id)
             providers[comp_id] = component.get('provider')
         inputs = component.get('input')
         for entry in inputs if isinstance(inputs, list) else []:
             upstream = entry.get('from') if isinstance(entry, dict) else None
             if isinstance(upstream, str) and upstream:
+                if len(raw_inputs) >= MAX_CHECKED_INPUTS:
+                    return _cap_refusal()
                 raw_inputs.append((upstream, comp_id))
         controls = component.get('control')
         for entry in controls if isinstance(controls, list) else []:
             upstream = entry.get('from') if isinstance(entry, dict) else None
             if isinstance(upstream, str) and upstream:
+                if len(raw_controls) >= MAX_CHECKED_INPUTS:
+                    return _cap_refusal()
                 raw_controls.append((upstream, comp_id))
-
-    if (
-        len(order) > MAX_CHECKED_COMPONENTS
-        or len(raw_inputs) > MAX_CHECKED_INPUTS
-        or len(raw_controls) > MAX_CHECKED_INPUTS
-    ):
-        return [
-            {
-                'message': (
-                    f'Pipeline has {len(order)} components, {len(raw_inputs)} lane inputs and '
-                    f'{len(raw_controls)} control connections; the checks measure at most '
-                    f'{MAX_CHECKED_COMPONENTS} components and {MAX_CHECKED_INPUTS} edges per kind: '
-                    'split it into smaller pipelines'
-                )
-            }
-        ]
 
     # Deduplicate parallel lanes/controls between the same pair, keeping only edges between known components
     seen_data: Set[Tuple[str, str]] = set()
@@ -977,6 +1000,8 @@ def lifecycle_region_problems(pipeline: Dict[str, Any], sources: Iterable[str]) 
         if kind == 'head_overlap':
             assert node is not None
             s_b = _sources_reaching([node], rev_data_adj, reachable, group_set, strict=True, exclude=node)
+            if node in group_set and node not in s_a:
+                s_b.add(node)
             synthetic = node if node in group_set and node in s_a else None
         elif kind == 'two_owners':
             assert other is not None
@@ -986,6 +1011,8 @@ def lifecycle_region_problems(pipeline: Dict[str, Any], sources: Iterable[str]) 
         else:  # data_fed_root
             if other is None:
                 s_b = _sources_reaching([root], rev_data_adj, reachable, group_set, strict=True, exclude=root)
+                if root in group_set and root not in s_a:
+                    s_b.add(root)
                 synthetic = None
             else:
                 inv_b = [p for p in rev_ctrl_adj.get(other, ()) if p in reachable]
@@ -1012,8 +1039,22 @@ def lifecycle_region_problems(pipeline: Dict[str, Any], sources: Iterable[str]) 
                 return [err]
             continue
 
+        # Partition group into two balanced subsets separating s_a from s_b so chained cross-source
+        # conflicts bisect in O(log |group|) depth (and adjacent chains separate in O(1) passes) instead
+        # of peeling off one source per iteration in O(N^2) time.
         left = [s for s in group if s in s_a]
-        right = [s for s in group if s not in s_a]
+        right = [s for s in group if s in s_b]
+        neutral = [s for s in group if s not in s_a and s not in s_b]
+        for idx, src in enumerate(neutral):
+            if len(left) < len(right) or (len(left) == len(right) and idx % 2 == 0):
+                left.append(src)
+            else:
+                right.append(src)
+        if not right:
+            err = verify_single_or_drop(left[0])
+            if err is not None:
+                return [err]
+            continue
         if right:
             worklist.append(right)
         if left:
@@ -1191,5 +1232,5 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     # The parameters map is frozen into the artifact: it must be valid against the nodes it names
     parameter_errors = validate_parameters(pipeline)
     if parameter_errors:
-        return 'parameters: ' + _join_problems(parameter_errors)
+        return _join_problems(parameter_errors, prefix='parameters: ')
     return None

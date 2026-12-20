@@ -838,14 +838,14 @@ def test_pipeline_requirements_memoizes_service_credential_per_provider(monkeypa
     assert len(calls) == 1
 
     # A when-conditioned declaration still evaluates per component while memoizing service_credential
-    when_decl = task_credentials.CredentialDecl(type='anthropic', when=(('mode', ('cloud',)),))
+    when_decl = task_credentials.CredentialDecl(type='anthropic', when=(('model', ('claude-sonnet-4-6',)),))
     when_calls = []
     monkeypatch.setattr(task_credentials, 'credential_decl', lambda service, schema: when_calls.append(1) or when_decl)
     when_pipe = {
         'schema': 2,
         'components': [
-            {'id': 'a', 'provider': 'rocketride.llm_anthropic', 'config': {'mode': 'cloud'}},
-            {'id': 'b', 'provider': 'rocketride.llm_anthropic', 'config': {'mode': 'local'}},
+            {'id': 'a', 'provider': 'rocketride.llm_anthropic', 'config': {'model': 'claude-sonnet-4-6'}},
+            {'id': 'b', 'provider': 'rocketride.llm_anthropic', 'config': {'model': 'claude-opus-4-6'}},
         ],
     }
     when_reqs = task_credentials.pipeline_requirements(when_pipe)
@@ -884,17 +884,22 @@ def test_component_problems_and_publish_problem_cap_large_refusals():
     assert len(capped) == MAX_COMPONENT_PROBLEMS + 1
     assert 'Additional component problems omitted' in capped[-1]['message']
 
-    # publish_problem returns a bounded single string <= ~4 KiB
+    # publish_problem returns a bounded single string strictly <= _MAX_PUBLISH_ERROR_CHARS
     pub_msg = publish_problem({'schema': 2, 'source': 'webhook_0', 'components': comps})
     assert pub_msg is not None
-    assert len(pub_msg) <= _MAX_PUBLISH_ERROR_CHARS + 64
+    assert len(pub_msg) <= _MAX_PUBLISH_ERROR_CHARS
     assert 'omitted' in pub_msg
 
-    # _join_problems still appends the omission suffix even if an earlier message contains the word "omitted"
+    # _join_problems strictly honors max_chars even with an oversized first entry and a prefix
     joined = _join_problems(
         [{'message': 'node omitted_1 failed'}, {'message': 'b' * 40}, {'message': 'c' * 40}], max_chars=70
     )
     assert joined.endswith('(additional problems omitted)')
+    assert len(joined) <= 70
+    oversized = _join_problems([{'message': 'x' * 5000}], max_chars=_MAX_PUBLISH_ERROR_CHARS, prefix='parameters: ')
+    assert oversized.startswith('parameters: ')
+    assert oversized.endswith('(additional problems omitted)')
+    assert len(oversized) <= _MAX_PUBLISH_ERROR_CHARS
 
     # engine_env_macro_errors and non_finite_number_errors cap at MAX_FIELD_ERRORS + 1
     macro_pipe = {
@@ -911,7 +916,7 @@ def test_component_problems_and_publish_problem_cap_large_refusals():
     nan_pipe = {
         'schema': 2,
         'components': [
-            {'id': f'c_{i}', 'provider': 'rocketride.prompt', 'config': {'temp': float('nan')}}
+            {'id': f'c_{i}', 'provider': 'rocketride.prompt', 'ui': {'x': float('nan')}}
             for i in range(MAX_FIELD_ERRORS + 20)
         ],
     }
@@ -995,6 +1000,7 @@ def test_lifecycle_regions_valid_edge_cases_and_subpipe_cycle():
 
     # Same tool invoked by two agents (valid: one control root, one sub-pipeline)
     shared_tool = {
+        'schema': 2,
         'components': [
             {'id': 's', 'provider': 'rocketride.chat'},
             {'id': 'a1', 'provider': 'rocketride.prompt', 'input': [{'lane': 'questions', 'from': 's'}]},
@@ -1012,12 +1018,13 @@ def test_lifecycle_regions_valid_edge_cases_and_subpipe_cycle():
                 'input': [{'lane': 'questions', 'from': 's'}],
                 'control': [{'classType': 'llm', 'from': 'a1'}],
             },
-        ]
+        ],
     }
     assert lifecycle_region_problems(shared_tool, ['s']) == []
 
     # Cycle inside a control root's sub-pipeline (not reached by data edges from source alone)
     sub_cycle = {
+        'schema': 2,
         'components': [
             {'id': 's', 'provider': 'rocketride.chat'},
             {'id': 'a1', 'provider': 'rocketride.prompt', 'input': [{'lane': 'questions', 'from': 's'}]},
@@ -1028,7 +1035,7 @@ def test_lifecycle_regions_valid_edge_cases_and_subpipe_cycle():
                 'input': [{'lane': 'text', 'from': 'tool'}, {'lane': 'text', 'from': 'c2'}],
             },
             {'id': 'c2', 'provider': 'rocketride.prompt', 'input': [{'lane': 'text', 'from': 'c1'}]},
-        ]
+        ],
     }
     problems = lifecycle_region_problems(sub_cycle, ['s'])
     assert len(problems) == 1
@@ -1040,6 +1047,7 @@ def test_lifecycle_regions_multi_source_does_not_false_reject_disjoint_starts():
     from ai.modules.task.component_checks import lifecycle_region_problems
 
     disjoint = {
+        'schema': 2,
         'components': [
             {'id': 's1', 'provider': 'rocketride.chat'},
             {'id': 's2', 'provider': 'rocketride.chat'},
@@ -1050,7 +1058,7 @@ def test_lifecycle_regions_multi_source_does_not_false_reject_disjoint_starts():
                 'provider': 'rocketride.prompt',
                 'input': [{'lane': 'text', 'from': 't1'}, {'lane': 'text', 'from': 's2'}],
             },
-        ]
+        ],
     }
     assert lifecycle_region_problems(disjoint, ['s1', 's2']) == []
 
@@ -1120,6 +1128,7 @@ def test_lifecycle_regions_linear_time_on_adversarial_many_sources_and_roots():
 
     # 3) Control edge count over MAX_CHECKED_INPUTS is refused without walking
     too_many = {
+        'schema': 2,
         'components': [
             {'id': 's0', 'provider': 'rocketride.chat'},
             {
@@ -1127,7 +1136,33 @@ def test_lifecycle_regions_linear_time_on_adversarial_many_sources_and_roots():
                 'provider': 'rocketride.tool_pipe',
                 'control': [{'classType': 'tool', 'from': 's0'}] * (MAX_CHECKED_INPUTS + 1),
             },
-        ]
+        ],
     }
     capped = lifecycle_region_problems(too_many, ['s0'])
     assert len(capped) == 1 and 'control connections' in capped[0]['message']
+
+    # 4) Chained valid multi-source pipeline where s_i's tool feeds s_{i+1}'s main consumer avoids O(N^2) splits
+    n_chain = 300
+    chain_comps = []
+    for i in range(n_chain):
+        chain_comps.append({'id': f's{i}', 'provider': 'rocketride.chat'})
+        chain_comps.append(
+            {'id': f't{i}', 'provider': 'rocketride.tool_pipe', 'control': [{'classType': 'tool', 'from': f's{i}'}]}
+        )
+    for i in range(n_chain):
+        inputs = [{'lane': 'questions', 'from': f's{i}'}]
+        if i > 0:
+            inputs.append({'lane': 'text', 'from': f't{i - 1}'})
+        chain_comps.append({'id': f'c{i}', 'provider': 'rocketride.prompt', 'input': inputs})
+    chain_sources = [f's{i}' for i in range(n_chain)]
+    t0 = time.perf_counter()
+    assert lifecycle_region_problems({'schema': 2, 'components': chain_comps}, chain_sources) == []
+    elapsed_chain = time.perf_counter() - t0
+    assert elapsed_chain < 0.5, elapsed_chain
+
+    # Also verify shuffled source order (worst-case for alternating neutral split) stays sub-quadratic
+    shuffled_sources = [chain_sources[(i * 97) % n_chain] for i in range(n_chain)]
+    t0 = time.perf_counter()
+    assert lifecycle_region_problems({'schema': 2, 'components': chain_comps}, shuffled_sources) == []
+    elapsed_shuffled = time.perf_counter() - t0
+    assert elapsed_shuffled < 0.5, elapsed_shuffled

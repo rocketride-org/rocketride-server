@@ -203,7 +203,7 @@ def test_the_binding_is_looked_up_never_imported(monkeypatch):
             {
                 'id': 'b',
                 'provider': 'rocketride.webhook',
-                'config': {'huge': [1, 2, 3]},
+                'config': {'mode': 'Source', 'type': 'rocketride.webhook'},
                 'ui': {'x': 10},
             },
             {

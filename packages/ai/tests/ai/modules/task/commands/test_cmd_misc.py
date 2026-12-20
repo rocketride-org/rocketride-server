@@ -2037,10 +2037,10 @@ async def test_unmarked_pipeline_skips_node_store_resolve_and_verify_plans(monke
 
     monkeypatch.setattr(node_store, 'resolve', fail_resolve)
 
-    unmarked_dotted = {
-        'source': 'c1',
-        'components': [{'id': 'c1', 'provider': 'oldorg.legacy_node_1', 'config': {}}],
-    }
+    unmarked_dotted = dict(
+        source='c1',
+        components=[{'id': 'c1', 'provider': 'oldorg.legacy_node_1', 'config': {}}],
+    )
 
     # 1. DAP validate rejects with TASK_INVALID_ARGUMENT format marker, never calling node_store.resolve
     conn = _make_conn()
@@ -2411,6 +2411,34 @@ async def test_on_rrext_validate_skips_recording_requirements_for_invalid_pipeli
         errors=[{'message': 'schema error'}],
     )
     assert recorded == [('org-1', 'app:store.viewer/badPipe', [], 'user-1')]
+    recorded.clear()
+
+    # Pipeline-level parameter error (e.g. parameters: []) never records even when a component is named 'parameters'
+    param_pipe = {
+        'schema': 2,
+        'project_id': 'badParams',
+        'source': 'parameters',
+        'parameters': [],
+        'components': [{'id': 'parameters', 'provider': 'rocketride.llm_anthropic', 'config': {}}],
+    }
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': []})
+    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda p: [{'node_id': 'parameters'}])
+    await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': param_pipe}})
+    assert recorded == []
+
+    # Diagnostic truncation (>50 invalid nodes) still records valid credentialed nodes and excludes omitted invalid ones
+    many_comps = [
+        {'id': f'bad_{i}', 'provider': 'rocketride.prompt', 'config': {'instructions': ['$ENV[X]']}} for i in range(52)
+    ]
+    many_comps.append({'id': 'bad_cred', 'provider': 'rocketride.llm_anthropic', 'config': {'model': '$ENV[Y]'}})
+    many_comps.append({'id': 'good_cred', 'provider': 'rocketride.llm_anthropic', 'config': {}})
+    big_pipe = {'schema': 2, 'project_id': 'bigPipe', 'source': 'good_cred', 'components': many_comps}
+    monkeypatch.setattr(cmd_misc, 'component_problems', lambda comps, structural=False: [])
+    monkeypatch.setattr(
+        cmd_misc, 'pipeline_requirements', lambda p: [{'node_id': 'bad_cred'}, {'node_id': 'good_cred'}]
+    )
+    await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': big_pipe}})
+    assert recorded == [('org-1', 'dev:bigPipe', [{'node_id': 'good_cred'}], 'user-1')]
 
 
 @pytest.mark.asyncio

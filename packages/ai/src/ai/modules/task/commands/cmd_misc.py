@@ -486,10 +486,14 @@ class MiscCommands(DAPConn):
             # too, on the engine's own errors list. A missing or unknown provider
             # is the engine's structural error, already on that list.
             config_errors = component_problems(components, structural=False)
+            has_pipeline_error = False
             # The parameters map (plan 5.4 item 3): the same rules the start
             # and publish doors enforce, on the same errors list
             if 'components' in pipeline:
-                config_errors = config_errors + validate_parameters(pipeline)
+                parameter_errors = validate_parameters(pipeline)
+                if parameter_errors:
+                    has_pipeline_error = True
+                    config_errors = config_errors + parameter_errors
                 # A node's own rules (a reserved value), for the nodes the source reaches: the ones a start from it
                 # would call. No source, no node rules (the warning above says so)
                 if not no_source:
@@ -498,8 +502,10 @@ class MiscCommands(DAPConn):
                 # and publish refuses it from any of its sources. With no source resolved, an address naming a
                 # source node still starts it, so it is measured from those nodes, as publish measures it
                 measured = [source] if source else start_sources(pipeline)
-                config_errors = config_errors + chain_depth_problems(pipeline, measured)
-                config_errors = config_errors + lifecycle_region_problems(pipeline, measured)
+                graph_errors = chain_depth_problems(pipeline, measured) + lifecycle_region_problems(pipeline, measured)
+                if graph_errors:
+                    has_pipeline_error = True
+                    config_errors = config_errors + graph_errors
             if config_errors:
                 data = dict(data)
                 data['errors'] = list(data.get('errors') or []) + config_errors
@@ -544,6 +550,7 @@ class MiscCommands(DAPConn):
                     key=app_key,
                     served_org=app_org,
                     errors=data.get('errors') or (),
+                    pipeline_error=has_pipeline_error,
                 )
 
             # The last await is behind: the credential findings were read from
@@ -689,6 +696,18 @@ class MiscCommands(DAPConn):
             told=getattr(self, '_account_info', None),
         )
 
+    @staticmethod
+    def _is_omission_notice(error: Any) -> bool:
+        """Whether ``error`` is a diagnostic-truncation sentinel rather than a pipeline-level validation failure."""
+        if not isinstance(error, Mapping) or error.get('id'):
+            return False
+        message = error.get('message')
+        return isinstance(message, str) and (
+            message.startswith('Additional component problems omitted')
+            or message.startswith('Additional field errors omitted')
+            or message.startswith('Additional parameter errors omitted')
+        )
+
     async def _record_validated_requirements(
         self,
         pipeline: Dict[str, Any],
@@ -697,6 +716,7 @@ class MiscCommands(DAPConn):
         key: str = '',
         served_org: str = '',
         errors: Sequence[Any] = (),
+        pipeline_error: bool = False,
     ) -> None:
         """
         Record a validated dev pipeline's credential requirements in the keyring.
@@ -748,14 +768,20 @@ class MiscCommands(DAPConn):
                 self.debug_message('The requirements of a validated pipeline were not recorded: the session changed')
                 return
             nodes = pipeline_requirements(pipeline)
-            if not key and errors:
+            if not key and (pipeline_error or errors):
+                if pipeline_error:
+                    return
                 component_ids = {
                     c.get('id')
                     for c in (pipeline.get('components') or ())
                     if isinstance(c, Mapping) and isinstance(c.get('id'), str)
                 }
                 errored_ids: Set[str] = set()
+                truncated = False
                 for error in errors:
+                    if self._is_omission_notice(error):
+                        truncated = True
+                        continue
                     node_id = error.get('id') if isinstance(error, Mapping) else None
                     if (
                         not isinstance(node_id, str)
@@ -765,6 +791,26 @@ class MiscCommands(DAPConn):
                         # Pipeline-level structural/schema error: do not persist dev requirements
                         return
                     errored_ids.add(node_id)
+                if truncated and nodes:
+                    # The display list hit its diagnostic cap: verify remaining candidate credentialed
+                    # components directly so valid nodes still record while omitted invalid ones stay out.
+                    candidate_ids = {node.get('node_id') for node in nodes if node.get('node_id') not in errored_ids}
+                    candidate_comps = [
+                        c
+                        for c in (pipeline.get('components') or ())
+                        if isinstance(c, Mapping) and c.get('id') in candidate_ids
+                    ]
+                    if candidate_comps:
+                        candidate_pipe = {'schema': pipeline.get('schema', 2), 'components': candidate_comps}
+                        extra_errors = (
+                            component_problems(candidate_comps, structural=False)
+                            + engine_env_macro_errors(candidate_pipe)
+                            + non_finite_number_errors(candidate_pipe)
+                        )
+                        for extra in extra_errors:
+                            extra_id = extra.get('id') if isinstance(extra, Mapping) else None
+                            if isinstance(extra_id, str) and extra_id:
+                                errored_ids.add(extra_id)
                 if errored_ids:
                     nodes = [node for node in nodes if node.get('node_id') not in errored_ids]
                     # Every credentialed node failed validation (or none were valid): avoid writing empty/ghost rows
