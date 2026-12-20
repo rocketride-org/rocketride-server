@@ -88,3 +88,21 @@ test('an open request offers Cancel request under the action; without one it is 
 	assert.match(panel(() => {}), />Cancel request<\/button>/);
 	assert.doesNotMatch(panel(), /Cancel request/);
 });
+
+/** The whole panel, open on a neutral entry with `fields` over it. */
+function panelHtml(fields: Partial<AppManifestEntry> & { publisherName?: string }): string {
+	const app = { id: 'acme.brandy', moduleId: 'acme_brandy', name: 'Brandy', description: 'Notes.', ...fields } as AppManifestEntry;
+	return renderToStaticMarkup(<AppDetailPanel t={SHELL_PALETTE} app={app} open onClose={() => {}} ctaLabel="Add" onCta={() => {}} />);
+}
+
+test('the publisher line shows the public name and, small, the developer id', () => {
+	const html = panelHtml({ publisherName: 'Acme Tools', publisher: 'acme' });
+	assert.match(html, /<span\b[^>]*>Acme Tools<\/span> <span\b[^>]*>acme<\/span>/);
+	assert.doesNotMatch(html, /DEVELOPER/);
+});
+
+test('without a public name the publisher line shows the developer id once', () => {
+	const html = panelHtml({ id: 'zeta.notes', moduleId: 'zeta_notes', publisher: 'zeta' });
+	assert.equal((html.match(/>zeta</g) ?? []).length, 1);
+	assert.doesNotMatch(html, /DEVELOPER|Unknown/);
+});

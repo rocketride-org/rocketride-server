@@ -19,6 +19,8 @@ import { iconOf, type ICatalogPalette } from './palette';
 import { canLaunchEntry, entryLabel, isAgentEntry, type LaunchSurface } from './agentEntry';
 import { agentApi, type AgentApi, type ApiRow } from './agentApi';
 import { costStatOf } from './costPer1k';
+import type { ListingEntry } from './listingPublisher';
+import { PublisherByline } from './PublisherByline';
 import EndpointInfoModal from '../../tools/pipelines/components/pipeline-actions/EndpointInfoModal';
 import { mintEndpointKey } from '../../tools/pipelines/components/pipeline-actions/endpointKey';
 import { openToolLabel } from '../../tools/pipelines/components/pipeline-actions/openTool';
@@ -283,7 +285,6 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 	const stats: { label: string; value: string; caption?: string; title?: string }[] = [
 		// An agent (a published pipeline) reads "Agent" whatever its categories say.
 		{ label: 'CATEGORY',  value: entryLabel(app) ?? '—' },
-		{ label: 'DEVELOPER', value: app.publisher || 'Unknown' },
 	];
 	// Cost per 1,000 requests: only when the catalog sent the average (enough
 	// usage from enough customers); the stat is left out otherwise.
@@ -383,6 +384,7 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 						<p style={{ margin: '4px 0 0', fontSize: 14, color: t.textSec }}>
 							{app.description}
 						</p>
+						<PublisherByline t={t} entry={app as ListingEntry} />
 						<p style={{ margin: '6px 0 0', fontSize: 12, color: t.textMuted }}>
 							{pricingLabel}
 						</p>
