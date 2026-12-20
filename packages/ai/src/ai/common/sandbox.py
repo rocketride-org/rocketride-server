@@ -105,6 +105,7 @@ from RestrictedPython.Guards import (
 )
 
 from hosting import is_shared_host
+from rocketlib.process import MeteredPopen
 
 _TIMEOUT = 20
 _MAX_OUTPUT = 51200  # 50 KB
@@ -1792,6 +1793,13 @@ def _worker_main(payload: Dict[str, Any]) -> None:
     global _WARNING_STREAM
     if 'int_max_str_digits' in payload:
         sys.set_int_max_str_digits(payload['int_max_str_digits'])
+    # Self-deadline so an orphaned worker exits on its own if its parent dies.
+    timeout = payload.get('timeout')
+    deadline_timer: threading.Timer | None = None
+    if isinstance(timeout, (int, float)) and timeout >= 0:
+        deadline_timer = threading.Timer(timeout + 2, os._exit, (1,))
+        deadline_timer.daemon = True
+        deadline_timer.start()
     res_fd = os.dup(1)
     warn_fd = os.dup(2)
     devnull = os.open(os.devnull, os.O_RDWR)
@@ -1840,6 +1848,8 @@ def _worker_main(payload: Dict[str, Any]) -> None:
         res_stream.write(encoded)
         res_stream.flush()
     finally:
+        if deadline_timer is not None:
+            deadline_timer.cancel()
         _WARNING_STREAM = None
         warn_stream.flush()
         warn_stream.close()
@@ -1876,12 +1886,13 @@ def execute_sandboxed(
             'path': [p for p in sys.path if isinstance(p, str)],
             'int_max_str_digits': sys.get_int_max_str_digits(),
             'sentinel': sentinel,
+            'timeout': effective_timeout,
         }
     ).encode('utf-8')
 
     marker = f'\n{sentinel}\n'.encode('ascii')
     try:
-        proc = subprocess.Popen(
+        proc = MeteredPopen(
             [sys.executable, '-I', '-c', _WORKER_BOOTSTRAP],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

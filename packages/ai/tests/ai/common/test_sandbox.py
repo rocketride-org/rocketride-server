@@ -2554,3 +2554,159 @@ def test_sweep_default_module_hands_out_no_module_or_builtins(module_name):
         if name not in importable:
             reached.append(entry)
     assert reached == [], f'{module_name}: {reached}'
+
+
+# ---------------------------------------------------------------------------
+# Subprocess billing attribution & orphan self-deadline
+# ---------------------------------------------------------------------------
+
+
+def test_sandbox_worker_cpu_is_charged_to_calling_request():
+    """CPU burned inside a sandbox worker is booked to the calling request's ``cpu_child``."""
+    import contextvars
+    import threading
+
+    process = importlib.import_module('rocketlib.process')
+
+    class _RecordingMeter:
+        def __init__(self):
+            self.request = contextvars.ContextVar('sandbox_test_request', default=None)
+            self.booked = []
+            self.holds = {}
+            self._lock = threading.Lock()
+
+        def current_request(self):
+            return self.request.get()
+
+        def add_time_to(self, request, timers):
+            with self._lock:
+                self.booked.append((request, dict(timers)))
+
+        def hold(self, request):
+            with self._lock:
+                self.holds[request] = self.holds.get(request, 0) + 1
+
+        def release(self, request):
+            with self._lock:
+                self.holds[request] = self.holds.get(request, 0) - 1
+
+        def total(self, request, name):
+            with self._lock:
+                return sum(timers.get(name, 0.0) for booked, timers in self.booked if booked == request)
+
+    recording = _RecordingMeter()
+    previous = process._meter
+    process._set_meter(recording)
+    stop_sampling = threading.Event()
+    sampler: threading.Thread | None = None
+    try:
+        recording.request.set(42)
+        if not process.HAS_WAIT4:
+            # Without os.wait4 (Windows), periodic sampling reads live child CPU.
+            def _sample_loop():
+                while not stop_sampling.is_set():
+                    process._CHILDREN.sample()
+                    stop_sampling.wait(0.05)
+
+            sampler = threading.Thread(target=_sample_loop, daemon=True)
+            sampler.start()
+
+        burn_script = (
+            'import datetime, hashlib\n'
+            'end = datetime.datetime.now() + datetime.timedelta(seconds=0.5)\n'
+            'digest = b"x"\n'
+            'while datetime.datetime.now() < end:\n'
+            '    for _ in range(5000):\n'
+            '        digest = hashlib.sha256(digest).digest()\n'
+            'result = len(digest)\n'
+        )
+        out = execute_sandboxed(burn_script, timeout=30)
+        assert out['exit_code'] == 0, out['stderr']
+        assert out['result'] == 32
+        assert recording.total(42, 'cpu_child') >= 200.0
+        assert recording.holds == {42: 0}
+    finally:
+        stop_sampling.set()
+        if sampler is not None:
+            sampler.join(timeout=5)
+        process._set_meter(previous)
+
+
+def test_sandbox_worker_exits_after_parent_is_killed():
+    """An orphaned sandbox worker terminates on its own self-deadline when its parent dies."""
+    import json
+    import subprocess
+    import time
+
+    import psutil
+
+    parent_script = (
+        'import json, sys\n'
+        'sys.path[:] = json.loads(sys.stdin.readline())\n'
+        'import ai.common.sandbox as sandbox\n'
+        'orig_popen = sandbox.MeteredPopen\n'
+        'def _tracking_popen(*args, **kwargs):\n'
+        '    proc = orig_popen(*args, **kwargs)\n'
+        '    print(f"WORKER_PID={proc.pid}", flush=True)\n'
+        '    return proc\n'
+        'sandbox.MeteredPopen = _tracking_popen\n'
+        'sandbox.execute_sandboxed("while True:\\n    pass\\n", timeout=1)\n'
+    )
+
+    parent = subprocess.Popen(
+        [sys.executable, '-I', '-c', parent_script],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    worker: psutil.Process | None = None
+    try:
+        assert parent.stdin is not None and parent.stdout is not None
+        parent.stdin.write(json.dumps([p for p in sys.path if isinstance(p, str)]) + '\n')
+        parent.stdin.flush()
+        parent.stdin.close()
+
+        worker_pid: int | None = None
+        read_deadline = time.monotonic() + 20.0
+        line = parent.stdout.readline()
+        while line and time.monotonic() < read_deadline:
+            if line.startswith('WORKER_PID='):
+                worker_pid = int(line.strip().split('=', 1)[1])
+                break
+            line = parent.stdout.readline()
+
+        assert worker_pid is not None, (
+            f'parent did not report worker PID; stderr={parent.stderr.read() if parent.stderr else ""}'
+        )
+        worker = psutil.Process(worker_pid)
+        assert worker.is_running()
+
+        # Kill the parent directly (not the worker's session) to simulate a crashed/killed engine.
+        parent.kill()
+        parent.wait(timeout=5)
+
+        # Worker deadline is timeout + 2s = 3s; allow generous CI headroom.
+        exit_deadline = time.monotonic() + 12.0
+        exited = False
+        while time.monotonic() < exit_deadline:
+            try:
+                if not worker.is_running() or worker.status() == psutil.STATUS_ZOMBIE:
+                    exited = True
+                    break
+            except psutil.NoSuchProcess:
+                exited = True
+                break
+            time.sleep(0.1)
+
+        assert exited, f'sandbox worker {worker_pid} survived past its self-deadline after parent death'
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+            parent.wait(timeout=5)
+        if worker is not None:
+            try:
+                if worker.is_running():
+                    worker.kill()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
