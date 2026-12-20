@@ -422,8 +422,9 @@ _STRINGS_BEFORE_A_KEY = 3
 
 #: What the walk over an object stops at: a string, the quote of a string that never ends, a brace or a bracket.
 _TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|["{}\[\]]', re.S)
-#: The same for an object written as JavaScript or Python has it, where a string in single quotes is one too.
-_LOOSE_TOKEN = re.compile(_TOKEN.pattern + r"""|'[^'\\\r\n]*(?:\\.[^'\\\r\n]*)*'""", re.S)
+#: The same for an object written as JavaScript or Python has it, where a string in single quotes is one too. An
+#: escaped quote opens none: after one that never closes, each would be read to the end of the line again.
+_LOOSE_TOKEN = re.compile(_TOKEN.pattern + r"""|(?<!\\)'[^'\\\r\n]*(?:\\.[^'\\\r\n]*)*'""", re.S)
 
 #: What follows a key: its colon, and its value when that is a string. Group 1 is the value, as written.
 _MEMBER_VALUE = re.compile(r'\s*:(?:\s*"([^"\\]*(?:\\.[^"\\]*)*)")?', re.S)
@@ -654,11 +655,12 @@ def _loose_end(text: str, at: int) -> Tuple[Optional[int], bool]:
     return None, stray
 
 
-def _opens_as_tool_call(text: str, at: int, may_lack_type: bool) -> Tuple[bool, int]:
+def _opens_as_tool_call(text: str, at: int, may_lack_type: bool, named_later: bool) -> Tuple[bool, int]:
     """
     Whether the object at `at` is a tool call by what it opens with, and where it closes, 0 when that is not known.
 
-    Only its first ``_SHORT_READ`` characters are read. With no type it needs both a name and arguments.
+    Only its first ``_SHORT_READ`` characters are read. With no type it needs both a name and arguments. When it
+    is longer than that and shows no type, it counts as a call when `named_later`: the rest of the text names both.
     """
     if _unread_tool_call(text, at):
         return True, 0
@@ -669,6 +671,8 @@ def _opens_as_tool_call(text: str, at: int, may_lack_type: bool) -> Tuple[bool, 
     if members and not stray:
         end, stray = _loose_end(opening, 0)
     untyped = may_lack_type and 'type' not in members and isinstance(members.get('name'), str) and 'args' in members
+    cut_short = end is None and len(opening) == _SHORT_READ
+    untyped = untyped or bool(may_lack_type and named_later and cut_short and members and 'type' not in members)
     return untyped or members.get('type') in _TOOL_CALL_KINDS, at + end if end and not stray else 0
 
 
@@ -794,6 +798,7 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
     final_end, cut, open_quote, doubted, followed = 0, 0, False, 0, 0
     fences, fenced = _closed_fences(text), (0, 0)
     mentions: Optional[Tuple[List[int], List[str], List[int], List[int]]] = None
+    last_name = text.rfind('"name"')
     for opening in _OBJECT_OPENING.finditer(text):
         at = opening.start()
         # Whether a word stands before the brace on its line. The text between one brace and the next is
@@ -828,8 +833,8 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
                 continue
             if cut > _UNCLOSED_READS:
                 # Too many to read each one's rest again: what the rest names, or how an object opens, decides
-                named_type, _args = _named(mentions, at, len(text))
-                is_call, closed = _opens_as_tool_call(text, at, no_word_before)
+                named_type, names_args = _named(mentions, at, len(text))
+                is_call, closed = _opens_as_tool_call(text, at, no_word_before, names_args and at < last_name)
                 if named_type in _TOOL_CALL_KINDS or is_call:
                     yield named_type if named_type in _TOOL_CALL_KINDS else 'tool_call', None, at
                     return

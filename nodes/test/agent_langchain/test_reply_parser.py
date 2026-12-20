@@ -2218,9 +2218,13 @@ def test_data_out_of_step_does_not_hide_an_untyped_call(between):
         '{"type":"record","name":"Acme","args":{}}',
         '{"record":\n{"name":"Acme","args":{}}}',
         'Example: {"name":"crm.create","args":{}}',
+        '{"args":{"text":"' + 'x' * 600 + '"}}',
+        '{"name":"Acme","note":"' + 'x' * 600 + '"}',
+        '{"type":"record","note":"' + 'x' * 600 + '","name":"Acme","args":{}}',
+        'Example: {"args":{"text":"' + 'x' * 600 + '"},"name":"crm.create"}',
     ],
 )
-@pytest.mark.parametrize('broken', [NESTED_FINAL, '{"type":"final","content":['])
+@pytest.mark.parametrize('broken', [NESTED_FINAL, '{"type":"final","content":[', '{type:"final",content:["cut'])
 @pytest.mark.parametrize('times', [1, 8, 9, 12])
 def test_data_behind_any_number_of_broken_answers_is_not_a_call(times, broken, data):
     """With no type, a call needs both a name and arguments, and stands at the start of its line."""
@@ -2234,6 +2238,11 @@ def test_data_behind_any_number_of_broken_answers_is_not_a_call(times, broken, d
         '{"name":"crm.create","args":{"text":"' + 'a } b ' * 200 + '"}}',
         '{"type":"tool\\u005fcall","name":"crm.create","args":{"text":"' + 'x' * 2000 + '"}}',
         '{"note":"' + 'x' * 2000 + '","type":"tool_call","name":"crm.create","args":{}}',
+        'Then {"note":"' + 'x' * 2000 + '","type":"tool_call","name":"crm.create","args":{}}',
+        '{"note":"' + 'x' * 2000 + '","type":"tool_call","name":"crm.create"}',
+        '{"args":{"text":"' + 'x' * 2000 + '"},"name":"crm.create"}',
+        '{"note":"' + 'x' * 2000 + '","name":"crm.create","args":{}}',
+        '{"note":{"text":"' + 'x' * 2000 + '"},"args":{},"name":"crm.create"}',
     ],
 )
 def test_a_long_call_is_pending_behind_more_broken_answers_than_are_read(call):
@@ -2456,6 +2465,18 @@ def test_objects_out_of_step_inside_one_another_in_a_broken_answer_are_read_in_l
     def read(count):
         raw = '{"type":"final","content":["a "b" c\n' + '{"a":"b" c ' * count + '}' * count + '\n]}'
         ask, _feedback = scripted(FINISHED_ANSWER + '\n' + raw)
+        try:
+            reply._run_model_turn(ask)
+        except ValueError:
+            pass
+
+    assert_linear_time(read, 2000, 8000)
+
+
+@pytest.mark.parametrize('end', ['', '\n' + TOOL_CALL, "'"])
+def test_a_string_in_single_quotes_that_never_closes_is_read_in_linear_time(end):
+    def read(count):
+        ask, _feedback = scripted(FINISHED_ANSWER + '\n{type:"final",content:\'' + "\\'" * count + end)
         try:
             reply._run_model_turn(ask)
         except ValueError:
