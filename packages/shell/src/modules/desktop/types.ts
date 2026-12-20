@@ -230,4 +230,8 @@ export interface DesktopViewProps {
 	aboveApps?: ReactNode;
 	/** Where the host's account button is, for the plan box: given, the box hangs under it at the window's right edge (from 760px wide). Absent: the box sits in the desktop's own column, as before. */
 	planRail?: { right: number; top: number };
+	/** Show Find in the header row: filters tiles by name and lists team and workspace apps not on the Desktop. Default false. */
+	find?: boolean;
+	/** Find's "Search the Catalog": open the Catalog with this text in its search field. Absent: the button falls back to onAddApps. */
+	onSearchCatalog?: (text: string) => void;
 }

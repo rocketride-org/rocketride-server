@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-20T23:48:51.580Z
-// Source commit: 9d39f8f0e0157a4865efeefa15af834621e46674
+// Generated:     2026-12-20T23:50:26.563Z
+// Source commit: 2c01148f3f06263222fc8f151c2d1dcbe1ba06d8
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -19900,6 +19900,10 @@ export interface DesktopViewProps {
         right: number;
         top: number;
     };
+    /** Show Find in the header row: filters tiles by name and lists team and workspace apps not on the Desktop. Default false. */
+    find?: boolean;
+    /** Find's "Search the Catalog": open the Catalog with this text in its search field. Absent: the button falls back to onAddApps. */
+    onSearchCatalog?: (text: string) => void;
 }
 /**
  * The shared desktop page content: greeting, rotating quote, app-card grid.

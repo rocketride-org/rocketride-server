@@ -27,12 +27,15 @@ import { Plus } from 'lucide-react';
 import { useSubscriptions } from '../../hooks/useSubscriptions';
 import { Banner } from '../../components/banner/Banner';
 import { Button } from '../../components/button/Button';
+import { InputField } from '../../components/input-field/InputField';
 import { GuidedTour } from '../../components/guided-tour/GuidedTour';
 import { ToastHost } from '../../components/toast/Toast';
 import { useAppTour, useFirstUse, type FirstUseMode } from '../../components/workspace/firstUse';
 import { useOptionalWorkspace } from '../../components/workspace/WorkspaceContext';
 import { DesktopAppCard } from './DesktopAppCard';
 import { DesktopGroup } from './DesktopGroup';
+import { FindOffDesktop } from './FindOffDesktop';
+import { findTiles, offDesktopRows, type FindEntry, type FindGroup } from './findDesktop';
 import { FirstUseDialog } from './FirstUseDialog';
 import { ADD_ATTR, HEADER_ATTR, TILE_MENU_STOP, desktopTour, tourMenuApp } from './desktopTour';
 import { startAppName, startChanges } from './firstUseApps';
@@ -50,6 +53,7 @@ import { usePlanBoxMinimised } from '../billing/usePlanBoxMinimised';
 import { isMinimised, railOn } from '../billing/planBox';
 import { PlanRail, useRailReserve, useWindowWidth } from './PlanRail';
 import { useAuthUser } from '../../hooks/useAuthUser';
+import { RequestButton } from '../requests/RequestButton';
 import type { DesktopAdapter, DesktopApp, DesktopViewProps } from './types';
 
 // =============================================================================
@@ -222,6 +226,62 @@ const S = {
 
 /** Icons: the add tile keeps its look and spans two cells, so its words fit. */
 const ADD_TILE_WIDE: CSSProperties = { ...S.addTile, gridColumn: 'span 2' };
+/** Find's own styles: the field in the header row, and the line when no tile matches. */
+const FIND_S = {
+	/** With Find, the header row wraps: on a narrow view the field takes a full-width line under the greeting. */
+	headerRow: {
+		...S.headerRow,
+		flexWrap: 'wrap' as const,
+	} as CSSProperties,
+
+	headerRight: {
+		...S.headerRight,
+		flex: '1 0 40%',
+		minWidth: 220,
+	} as CSSProperties,
+
+	/** The field, at the right of its column. */
+	fieldRow: {
+		display: 'flex',
+		justifyContent: 'flex-end',
+	} as CSSProperties,
+
+	/** Above a quote, spaced from it. */
+	fieldRowAboveQuote: {
+		display: 'flex',
+		justifyContent: 'flex-end',
+		marginBottom: 12,
+	} as CSSProperties,
+
+	field: {
+		width: '100%',
+		maxWidth: 320,
+		boxSizing: 'border-box' as const,
+	} as CSSProperties,
+
+	/** "Nothing here called ..." and its Search the Catalog, on one line. */
+	none: {
+		display: 'flex',
+		flexWrap: 'wrap' as const,
+		alignItems: 'center',
+		width: '100%',
+		maxWidth: 1080,
+	} as CSSProperties,
+
+	noneText: {
+		margin: '0 12px 0 0',
+		fontSize: 14,
+		color: 'var(--rr-text-secondary)',
+	} as CSSProperties,
+};
+
+/**
+ * Request permission for an off-Desktop app that needs it (a stable reference).
+ *
+ * @param entry - The app.
+ * @returns The button, which draws nothing when the app needs no request.
+ */
+const renderRequest = (entry: FindEntry): React.ReactNode => <RequestButton entry={entry} />;
 
 /** A host that passes no tour stops of its own (a stable reference, so the tour is not rebuilt each render). */
 const NO_STOPS: readonly never[] = [];
@@ -352,6 +412,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	style,
 	aboveApps,
 	planRail,
+	find = false,
+	onSearchCatalog,
 }) => {
 	// The adapter is built once — all server affordances flow through it.
 	const adapter = useMemo(() => adapterProp ?? createShellDesktopAdapter(), [adapterProp]);
@@ -370,7 +432,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 
 	// Subscription status — the shell's live view of identity.apps; an
 	// adapter override wins when the host supplies one.
-	const { getStatus } = useSubscriptions();
+	const { getStatus, desktopApps: reachable } = useSubscriptions();
 	const statusOf = adapter.getStatus ?? getStatus;
 
 	// Greeting — picked once per mount so it stays stable through re-renders.
@@ -393,6 +455,26 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// document keeps its identity between renders.
 	const rawLayout = (authUser as { desktopLayout?: unknown } | null)?.desktopLayout;
 	const layout = useMemo(() => (showHeader ? readLayout(rawLayout) : null), [showHeader, rawLayout]);
+
+	// Find: names only, over every group (a collapsed one opens for the search
+	// only; nothing is saved). On only with the header row; off, the text is
+	// never read, so the Desktop draws as it always has.
+	const findOn = find && showHeader;
+	const [findText, setFindText] = useState('');
+	const query = findOn ? findText : '';
+	const findGroups = useMemo<FindGroup[]>(
+		() =>
+			layout
+				? drawnGroups(showGroups(layout, apps), { editing: false, dragging: null }).map((group) => ({ id: group.id, collapsed: group.collapsed, appIds: group.apps.map((app) => app.id) }))
+				: [{ id: 'all', appIds: apps.map((app) => app.id) }],
+		[layout, apps],
+	);
+	const nameOf = useMemo(() => {
+		const names = new Map(apps.map((app) => [app.id, app.name] as const));
+		return (id: string) => names.get(id);
+	}, [apps]);
+	const found = useMemo(() => findTiles(findGroups, nameOf, query), [findGroups, nameOf, query]);
+	const shownTile = (app: DesktopApp): boolean => found.visibleIds.has(app.id);
 
 	const greeting = useMemo(
 		() => greetingOverride ?? getGreeting(greetingName),
@@ -483,8 +565,9 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		/>
 	);
 
-	// The "Add apps and agents" tile: with a Catalog to open, the last cell of the grid (of My apps, with groups)
-	const addTile = onAddApps && (
+	// The "Add apps and agents" tile: with a Catalog to open, the last cell of the grid (of My apps, with groups).
+	// Hidden while a search is on, so only matches show.
+	const addTile = onAddApps && !found.active && (
 		// Raw button: the shell has no tile control (a dashed, tile-sized
 		// drop-in for the grid); Button is a text button.
 		<button type="button" style={tileStyle === 'icons' ? ADD_TILE_WIDE : S.addTile} onClick={onAddApps} title="Browse the Catalog and add apps and agents to your desktop" {...{ [ADD_ATTR]: '' }}>
@@ -507,9 +590,9 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		let index = 0;
 		return (
 			<div key={reveal.revealKey} style={S.groups}>
-				{drawn.map((group, g) => (
-					<DesktopGroup key={group.id} group={group} heading={heading} collapsed={heading && group.collapsed} gridStyle={gridStyle} style={g > 0 ? S.groupAfter : undefined}>
-						{group.apps.map((app) => renderCard(app, index++))}
+				{drawn.filter((group) => !found.hiddenGroupIds.has(group.id)).map((group, g) => (
+					<DesktopGroup key={group.id} group={group} heading={heading} collapsed={heading && group.collapsed && !found.openGroupIds.has(group.id)} gridStyle={gridStyle} style={g > 0 ? S.groupAfter : undefined}>
+						{group.apps.filter(shownTile).map((app) => renderCard(app, index++))}
 						{group.mine && addTile}
 					</DesktopGroup>
 				))}
@@ -517,12 +600,30 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		);
 	};
 
+	// Find: Enter opens the first match as its tile would; Esc clears the text, or leaves the field when it is empty
+	const onFindKey = (e: React.KeyboardEvent<HTMLInputElement>): void => {
+		if (e.key === 'Enter') {
+			if (e.nativeEvent.isComposing) return;
+			e.preventDefault();
+			const app = found.firstId === null ? undefined : apps.find((a) => a.id === found.firstId);
+			if (!app) return;
+			if (isAgent(app)) launchAgent(app);
+			else launch(app.id);
+		} else if (e.key === 'Escape') {
+			if (findText) setFindText('');
+			else e.currentTarget.blur();
+		}
+	};
+
+	// Find: "Search the Catalog" carries the text when the host can take it; else it just opens the Catalog
+	const searchCatalog = onSearchCatalog ? () => onSearchCatalog(findText.trim()) : onAddApps;
+
 	// The desktop itself: the greeting row, the notice, the host's slot and the cards
 	const content = (
 		<>
 			{/* Header row — greeting (40%) / spacer (20%) / quote (40%) */}
 			{showHeader && (
-			<div style={S.headerRow}>
+			<div style={findOn ? FIND_S.headerRow : S.headerRow}>
 				<div style={S.headerLeft} {...{ [HEADER_ATTR]: '' }}>
 					{/* data-rr-private: the greeting carries the user's real first name —
 			    session replay masks it and click capture ignores it (home-ui
@@ -537,7 +638,23 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 					</p>
 				</div>
 				<div style={S.headerSpacer} />
-				<div style={S.headerRight}>
+				<div style={findOn ? FIND_S.headerRight : S.headerRight}>
+					{/* Find: the search field, above the quote */}
+					{findOn && (
+						<div style={quote ? FIND_S.fieldRowAboveQuote : FIND_S.fieldRow}>
+							<InputField
+								type="search"
+								aria-label="Search Desktop"
+								placeholder="Search Desktop"
+								autoComplete="off"
+								spellCheck={false}
+								value={findText}
+								onChange={(e) => setFindText(e.target.value)}
+								onKeyDown={onFindKey}
+								style={FIND_S.field}
+							/>
+						</div>
+					)}
 					{quote && (
 						<>
 							{/* Quote slightly bolder; attribution italic underneath */}
@@ -572,10 +689,31 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 					renderGroups(layout)
 				) : (
 					<div key={reveal.revealKey} style={gridStyle}>
-						{apps.map(renderCard)}
+						{apps.filter(shownTile).map(renderCard)}
 						{addTile}
 					</div>
 				)
+			)}
+
+			{/* Find: when no tile matches, the way to the Catalog with the text; then the team and workspace apps that match but sit in no group */}
+			{found.active && found.firstId === null && (
+				<div style={FIND_S.none}>
+					<p style={FIND_S.noneText}>{`Nothing here called “${findText.trim()}”.`}</p>
+					{searchCatalog && (
+						<Button variant="ghost" small onClick={searchCatalog}>
+							Search the Catalog
+						</Button>
+					)}
+				</div>
+			)}
+			{found.active && (
+				<FindOffDesktop
+					rows={offDesktopRows(reachable, findGroups, query, authUser)}
+					workspaceName={authUser?.organization?.name}
+					resolveIcon={resolveIcon}
+					onAdd={(id) => adapter.addApp?.(id)}
+					renderRequest={renderRequest}
+				/>
 			)}
 
 			{/* The Desktop's one toast host: drawn into the page body, so where it sits here does not matter */}
