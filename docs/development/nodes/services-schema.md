@@ -118,8 +118,8 @@ Each entry is one of:
   `exclusiveMinimum`/`exclusiveMaximum` for numbers, and `pattern` for strings.
 - **Empty text** — the `default` stands in for a field left out, outside a list
   only, and never for empty text. A field stored under a branch that is not
-  selected is not checked and does not reach the node; in a row of a list, such a
-  branch is an error. Elsewhere empty text is an error in:
+  selected is not checked and does not reach the node (in a row of a list, storing
+  such a branch is an error). Elsewhere empty text is an error in:
   - a `required` field, unless its type is one the engine does not check, such as
     `upload`;
   - a selector outside a list: its value must name a branch;
