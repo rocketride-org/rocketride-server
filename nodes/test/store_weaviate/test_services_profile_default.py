@@ -28,8 +28,8 @@ The host type is one selector with one default, so an unconfigured node
 reaches its own server the way it always did, and every branch the selector
 offers resolves. Neither branch holds an address, a port or a key: those are
 the fields of the node's Weaviate connection (test_connection.py), so the
-resolved config carries the host type, the score, the collection and the
-tool name only.
+resolved config carries the host type, the score, the collection, the tool
+name and the two tool switches only.
 """
 
 import pytest
@@ -37,7 +37,7 @@ import rocketlib
 from rocketlib.config import ConfigError, resolveConfig
 
 #: What a resolved config of either host type holds: the address and the key are the connection's.
-_KEYS = {'profile', 'score', 'collection', 'serverName'}
+_KEYS = {'profile', 'score', 'collection', 'serverName', 'expose_tools', 'allow_write'}
 
 
 def _resolve(conn_config):

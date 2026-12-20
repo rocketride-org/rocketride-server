@@ -65,7 +65,7 @@ every question.
 
 ## As a tool
 
-Pipeline agents address the functions as `<node id>.<function>`. The configured `serverName` (default `qdrant`) labels tool-response messages. The available functions are `search`, `objdir`, `get`, `stats`, `upsert`, `delete`, `soft_delete`, and `restore`; write functions require `allow_write`, and all functions require `expose_tools`.
+Pipeline agents address the functions as `<node id>.<function>`. The configured `serverName` (default `qdrant`) labels tool-response messages. The available functions are `search`, `objdir`, `get`, `stats`, `upsert`, `delete`, `soft_delete`, and `restore`; write functions require Allow writes through tools (`allow_write`), and all functions require Expose as tools (`expose_tools`). Both are on by default.
 
 ### `search`
 
@@ -118,6 +118,14 @@ Pipeline agents address all eight functions documented above by node ID, for
 example `<node id>.search` or `<node id>.restore`; changing this label does not
 change those addresses.
 
+### Expose as tools
+
+On by default. When off, the node offers no tool functions: an agent does not see them, and an app's call fails with the engine's "No handler found for tool" error. The documents and questions lanes are unaffected. It is the node's setting, not a per-call parameter: a call cannot change it.
+
+### Allow writes through tools
+
+On by default, and read only while Expose as tools is on. When off, `upsert`, `delete`, `soft_delete`, and `restore` are not offered, in the same way. `search`, `objdir`, `get`, and `stats` keep working, and the documents lane still writes. Turn it off when the pipeline's agents and apps should only read the store. Like Expose as tools, it is the node's setting and a call cannot change it.
+
 ## Authentication
 
 The node's configuration names no server and no key. It declares that it needs a **Qdrant connection**: a keyring entry that holds
@@ -169,13 +177,11 @@ When the configuration is saved, the node checks the collection name: it must ma
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `qdrant.profile` | `string` | **Type of Qdrant host**<br/>Connect to... | `"cloud"` |
-| `qdrant.provider` | `string` |  | const: `"qdrant"` |
-| `qdrant.serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names qdrant.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"qdrant"` |
-| `vector.cloud.host` |  | Enter the server IP address e.g. <your-instance-name>.<region>.qdrant.io |  |
-| `vector.cloud.port` |  |  | `6333` |
-| `vector.local.host` |  |  | `"localhost"` |
-| `vector.local.port` |  |  | `6333` |
+| `score` | `number` | **Retrieval Score**<br/>Minumum retrieval score | `0.7` |
+| `collection` | `string` | **Collection**<br/>Enter the name of the collection | `"ROCKETRIDE"` |
+| `serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names qdrant.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"qdrant"` |
+| `expose_tools` | `boolean` | **Expose as tools**<br/>Offer this store to agents and apps as tool functions: search, objdir, get and stats, and list_documents on a store that can list its documents, plus upsert, delete, soft_delete and restore while writes through tools are allowed. Turn it off to offer none. The documents and questions lanes are unaffected. | `true` |
+| `allow_write` | `boolean` | **Allow writes through tools**<br/>Permit the upsert, delete, soft_delete and restore tool functions to change this store. Applies only while Expose as tools is on. Turn it off to leave agents and apps the read functions only; the documents lane still writes. | `true` |
 
 ## Dependencies
 

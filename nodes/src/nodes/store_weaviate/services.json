@@ -195,11 +195,11 @@
 			"enum": {
 				"local": {
 					"title": "Your own Weaviate server",
-					"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "weaviate.serverName"]
+					"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "weaviate.serverName", "vector.expose_tools", "vector.allow_write"]
 				},
 				"cloud": {
 					"title": "Weaviate cloud server",
-					"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "weaviate.serverName"]
+					"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "weaviate.serverName", "vector.expose_tools", "vector.allow_write"]
 				}
 			}
 		}

@@ -168,7 +168,7 @@
 	// Required:
 	//     Defines the fields shown in the node's config panel, in order
 	//
-	"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "qdrant.serverName"],
+	"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "qdrant.serverName", "vector.expose_tools", "vector.allow_write"],
 	//
 	// Optional:
 	//     The fields of this node's own Qdrant connection, defined above;

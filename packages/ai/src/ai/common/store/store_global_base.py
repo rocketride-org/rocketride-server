@@ -123,15 +123,16 @@ class StoreGlobalBase(IGlobalBase, ABC):
     serverName: str = ''
 
     # Whether the write tools (upsert, delete, soft_delete, restore) may change
-    # the store when the node declares no ``allow_write`` field (read by
-    # VectorStoreToolMixin). True keeps every existing driver as it was; a
-    # driver whose store is shared or managed sets the class default to False
-    # and declares the field, which a call then sets.
+    # the store when the node's ``allow_write`` setting names no choice (read
+    # by VectorStoreToolMixin). True, like the default the shared
+    # ``vector.allow_write`` setting declares; a driver whose store is shared
+    # or managed sets the class default to False and declares its own setting,
+    # off by default.
     allow_write: bool = True
 
-    # Whether the node offers its tool surface at all when the node declares
-    # no ``expose_tools`` field (read by VectorStoreToolMixin), like
-    # allow_write.
+    # Whether the node offers its tool surface at all when its
+    # ``expose_tools`` setting names no choice (read by VectorStoreToolMixin),
+    # like allow_write.
     expose_tools: bool = True
 
     # The caller's client, built in beginGlobal and shared by every store it

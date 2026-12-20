@@ -289,7 +289,7 @@
 	// Required:
 	//     Defines the properties shown in the node's config panel, in order
 	//
-	"properties": ["postgres.database", "postgres.collection", { "base": "vector.score", "param": true }, "postgres.similarity", "postgres.serverName"],
+	"properties": ["postgres.database", "postgres.collection", { "base": "vector.score", "param": true }, "postgres.similarity", "postgres.serverName", "vector.expose_tools", "vector.allow_write"],
 	//
 	// Optional:
 	//     The fields of this node's own postgres connection, defined above;

@@ -82,6 +82,14 @@ The implementation flushes an insert batch at 500 documents or when its accumula
 
 The name defaults to `atlas` and labels this store in tool-response messages. Pipeline agents address all eight functions listed above by node ID, for example `<node id>.search` or `<node id>.restore`; changing this label does not change those addresses.
 
+### Expose as tools
+
+On by default. When off, the node offers no tool functions: an agent does not see them, and an app's call fails with the engine's "No handler found for tool" error. The documents and questions lanes are unaffected. It is the node's setting, not a per-call parameter: a call cannot change it.
+
+### Allow writes through tools
+
+On by default, and read only while Expose as tools is on. When off, `upsert`, `delete`, `soft_delete`, and `restore` are not offered, in the same way. `search`, `objdir`, `get`, and `stats` keep working, and the documents lane still writes. Turn it off when the pipeline's agents and apps should only read the store. Like Expose as tools, it is the node's setting and a call cannot change it.
+
 ## Authentication
 
 Supply the MongoDB SRV URI, including its credentials, as the host value; it is the only credential the node takes, and the runtime client is constructed from it. The node has no separate local or unauthenticated profile.
@@ -121,10 +129,14 @@ The agent `search` function performs semantic retrieval and the agent `upsert` f
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `atlas.provider` | `string` |  | const: `"atlas"` |
-| `atlas.serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names atlas.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"atlas"` |
-| `vector.cloud.host` |  | Enter the server IP address e.g. <your-instance-name>.<region>.atlas.io |  |
-| `vector.database` |  |  | `"rocketride_db"` |
+| `host` | `string` | **Connection string**<br/>Enter the MongoDB SRV connection string e.g. mongodb+srv://<user>:<password>@<cluster>.<id>.mongodb.net/?retryWrites=true. Leave it empty to use a MongoDB Atlas connection (Settings > Agent Connections) instead. |  |
+| `caCertificate` | `string` | **CA certificate (optional)**<br/>The PEM certificate of the CA that issued your MongoDB server's own certificate, for a server behind a private CA or with a self-signed certificate. It is trusted beside the usual trusted roots and the server's outbound CA, never instead of them. Giving one turns TLS on for a connection string that does not already; remove a tls=false (or ssl=false) from the string, or set tls=true, before adding one. At most 64 KB. |  |
+| `score` | `number` | **Retrieval Score**<br/>Minumum retrieval score | `0.7` |
+| `database` | `string` | **Database**<br/>Enter the name of the database | `"rocketride_db"` |
+| `collection` | `string` | **Collection**<br/>Enter the name of the collection | `"ROCKETRIDE"` |
+| `serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names atlas.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"atlas"` |
+| `expose_tools` | `boolean` | **Expose as tools**<br/>Offer this store to agents and apps as tool functions: search, objdir, get and stats, and list_documents on a store that can list its documents, plus upsert, delete, soft_delete and restore while writes through tools are allowed. Turn it off to offer none. The documents and questions lanes are unaffected. | `true` |
+| `allow_write` | `boolean` | **Allow writes through tools**<br/>Permit the upsert, delete, soft_delete and restore tool functions to change this store. Applies only while Expose as tools is on. Turn it off to leave agents and apps the read functions only; the documents lane still writes. | `true` |
 
 ## Dependencies
 

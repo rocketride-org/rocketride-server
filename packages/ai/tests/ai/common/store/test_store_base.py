@@ -343,7 +343,7 @@ class _ManagedGlobal(_TestableGlobal):
 
 
 def test_switches_default_off_on_a_managed_node_and_on_elsewhere():
-    """The RocketRide vector definition declares both switches off; chroma declares none, so the class defaults stand."""
+    """The RocketRide vector definition declares both switches off; chroma lists the shared pair, on by default."""
     managed = _make({}, logical_type='rocketride.rocketride_vector', cls=_ManagedGlobal)
     managed.beginGlobal()
     inst = _instance_on(managed)
@@ -391,10 +391,94 @@ def test_a_switch_is_a_boolean_or_a_config_error(switch, value):
         managed.beginGlobal()
 
 
-def test_a_switch_the_definition_does_not_declare_is_a_config_error():
-    """The chroma definition declares no tool switches, so writing one is an unknown key."""
-    g = _make({'allow_write': True})
-    with pytest.raises(ConfigError, match='allow_write'):
+# The stores a user runs, each in every profile its definition has: they share
+# the pair of switches in services.common.vector.json
+_USER_STORES = [
+    ('rocketride.postgres', {}),
+    ('rocketride.qdrant', {}),
+    ('rocketride.milvus', {}),
+    ('rocketride.chroma', {}),
+    ('rocketride.astra_db', {}),
+    ('rocketride.mongodb', {}),
+    ('rocketride.pinecone', {'profile': 'serverless-dense'}),
+    ('rocketride.pinecone', {'profile': 'pod-based'}),
+    ('rocketride.weaviate', {'profile': 'local'}),
+    ('rocketride.weaviate', {'profile': 'cloud'}),
+]
+_STORE_IDS = ['-'.join([name.partition('.')[2], *config.values()]) for name, config in _USER_STORES]
+_READ_TOOLS = {'search', 'objdir', 'get', 'stats'}
+_WRITE_TOOLS = {'upsert', 'delete', 'soft_delete', 'restore'}
+
+
+def _offered(logical_type, config, **params):
+    """The tools a node of ``logical_type`` on ``config`` offers to one call."""
+    g = _make(config, logical_type=logical_type)
+    g.beginGlobal()
+    return set(_instance_on(g, **params)._collect_tool_methods())
+
+
+@pytest.mark.parametrize(('logical_type', 'profile'), _USER_STORES, ids=_STORE_IDS)
+@pytest.mark.parametrize(
+    ('switches', 'expected'),
+    [
+        ({}, _READ_TOOLS | _WRITE_TOOLS),
+        ({'expose_tools': True, 'allow_write': True}, _READ_TOOLS | _WRITE_TOOLS),
+        ({'allow_write': False}, _READ_TOOLS),
+        ({'expose_tools': False}, set()),
+        ({'expose_tools': False, 'allow_write': True}, set()),
+        ({'expose_tools': False, 'allow_write': False}, set()),
+        # An empty value names no choice: the store keeps its default, on
+        ({'expose_tools': '', 'allow_write': ''}, _READ_TOOLS | _WRITE_TOOLS),
+    ],
+    ids=['neither', 'both-on', 'no-writes', 'no-tools', 'no-tools-writes-on', 'both-off', 'both-empty'],
+)
+def test_every_user_store_obeys_the_two_switches(logical_type, profile, switches, expected):
+    """Each store declares both switches, on by default, and offers only the tools its node allows."""
+    assert _offered(logical_type, {**profile, **switches}) == expected
+
+
+@pytest.mark.parametrize(('logical_type', 'profile'), _USER_STORES, ids=_STORE_IDS)
+@pytest.mark.parametrize('switch', ['expose_tools', 'allow_write'])
+def test_a_call_cannot_set_a_user_stores_switch(logical_type, profile, switch):
+    """The switches are the node's: a call that sends one, to turn it on or off, is refused."""
+    g = _make({**profile, switch: False}, logical_type=logical_type)
+    g.beginGlobal()
+    for value in (True, False):
+        with pytest.raises(ConfigError, match=switch):
+            _instance_on(g, **{switch: value})
+
+
+@pytest.mark.parametrize(('logical_type', 'profile'), _USER_STORES, ids=_STORE_IDS)
+@pytest.mark.parametrize('switch', ['expose_tools', 'allow_write'])
+@pytest.mark.parametrize('value', ['false', 'true', '0', 0, 1])
+def test_a_user_stores_switch_is_a_boolean_or_a_config_error(logical_type, profile, switch, value):
+    """A string or a number is refused when the node starts, so a 'false' is never read as on."""
+    g = _make({**profile, switch: value}, logical_type=logical_type)
+    with pytest.raises(ConfigError, match=switch):
+        g.beginGlobal()
+
+
+def test_the_lanes_work_with_both_switches_off():
+    """The switches gate the tools alone: the questions lane still searches and the documents lane still writes."""
+    store = _FakeStore()
+    g = _make({'expose_tools': False, 'allow_write': False}, logical_type='rocketride.postgres', store=store)
+    g.beginGlobal()
+    inst = _instance_on(g)
+    inst.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(logicalType='source'))
+    inst.open(None)
+
+    inst.writeQuestions(SimpleNamespace())
+    inst.writeDocuments([Doc(page_content='x', metadata=DocMetadata(objectId='o', chunkId=0))])
+
+    assert [c[0] for c in store.calls] == ['search', 'add']
+
+
+@pytest.mark.parametrize('logical_type', ['rocketride.elasticsearch', 'rocketride.opensearch'])
+@pytest.mark.parametrize('switch', ['expose_tools', 'allow_write'])
+def test_a_switch_the_definition_does_not_declare_is_a_config_error(logical_type, switch):
+    """Elasticsearch and OpenSearch carry none of the shared tools and declare no switch: writing one is an unknown key."""
+    g = _make({switch: True}, logical_type=logical_type)
+    with pytest.raises(ConfigError, match=f'unknown config key "{switch}"'):
         g.beginGlobal()
 
 

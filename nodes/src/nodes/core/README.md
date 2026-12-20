@@ -127,6 +127,8 @@ These files define common fields that are merged into a service definition as re
 | `vector.collection` | string, default `ROCKETRIDE` | Collection name. |
 | `vector.score` | number 0-1, default `0.7` | Minimum retrieval score, from `0.0` "All results" to `1.0` "Almost identical". |
 | `vector.top_k` | integer or string 1-1000, optional | Chroma only: overrides the caller's retrieval limit (25 on the data lane) in either direction for semantic and keyword search. Unset keeps the caller's limit. |
+| `vector.expose_tools` | boolean, default `true` | Whether the store offers its tool functions to agents and apps. |
+| `vector.allow_write` | boolean, default `true` | Whether the tool functions that change the store are among them. |
 | `vector.apikey` | string, secure | API key. |
 
 ### Anonymization (`services.common.anonymize.json`)

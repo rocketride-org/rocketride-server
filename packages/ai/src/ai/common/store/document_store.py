@@ -756,10 +756,10 @@ class VectorStoreToolMixin:
     write naming ``<serverName>.delete``; changing it does not change the
     addresses.
 
-    Two optional switches gate the surface, read per call from the call's
-    settings (the IGlobal class default when the node declares no such field). ``expose_tools`` decides whether the
-    node offers any tool at all: a node that does not define it exposes them,
-    a node whose store is shared or managed (``rocketride_vector`` reads and
+    Two switches gate the surface, read per call from the node's settings (the
+    IGlobal class default when the node declares no such field). ``expose_tools`` decides whether the
+    node offers any tool at all: on by default for the stores a user runs,
+    while a node whose store is shared or managed (``rocketride_vector`` reads and
     writes the team's tenant database) defaults it to off, because ``objdir``
     and ``get`` together return the whole table to any caller of the
     pipeline's tool path. ``allow_write`` then decides whether the write tools
@@ -805,8 +805,9 @@ class VectorStoreToolMixin:
     def _vectordb_setting(self, key: str, default: Any) -> Any:
         """Return this call's ``key`` setting, or ``default`` when the node declares no such field.
 
-        The tool namespace and the two tool switches are parameters: a call
-        sets them, so they are read from the call's settings, never from the
+        The tool namespace may be a parameter, which a call sets, and the two
+        tool switches are the node's own; all three are read from the call's
+        settings (the node's config under the call's values), never from the
         IGlobal. A node without the field keeps its IGlobal class default.
         """
         settings = self.settings
@@ -840,9 +841,9 @@ class VectorStoreToolMixin:
     def _vectordb_allow_write(self) -> bool:
         """Whether the write tools (``upsert``, ``delete``, ``soft_delete``, ``restore``) may change the store.
 
-        Reads this call's ``allow_write`` setting. A node that does not
-        declare the field keeps its IGlobal class default (True for every
-        store node but the managed ones). A string value is parsed like a
+        Reads the node's ``allow_write`` setting, which no call can set. A node
+        that does not declare the field keeps its IGlobal class default (True
+        for every store node but the managed ones). A string value is parsed like a
         config switch, so ``'false'`` and ``'0'`` are off rather than truthy; an empty or
         unrecognised string falls back to the class default, never to on.
         """
@@ -864,8 +865,8 @@ class VectorStoreToolMixin:
     def _vectordb_expose_tools(self) -> bool:
         """Whether this node offers its tool functions at all.
 
-        Reads this call's ``expose_tools`` setting. A node that does not
-        declare the field keeps its IGlobal class default. Parsed like
+        Reads the node's ``expose_tools`` setting, which no call can set. A node
+        that does not declare the field keeps its IGlobal class default. Parsed like
         ``allow_write``, so ``'false'`` and ``'0'`` are off and an empty string
         keeps the class default.
         """

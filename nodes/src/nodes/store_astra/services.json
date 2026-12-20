@@ -179,7 +179,7 @@
 	// Required:
 	//     Defines the properties shown in the node's config panel, in order
 	//
-	"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "astra_db.serverName"],
+	"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "astra_db.serverName", "vector.expose_tools", "vector.allow_write"],
 	//
 	// Optional:
 	//     The fields of this node's own astra connection, defined above;
