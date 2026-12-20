@@ -222,7 +222,7 @@ export interface SUBMIT_RESULT {
 
 	/**
 	 * Arguments the server did not apply: the server-controlled ones a name call
-	 * passed (threads/args/ttl/appId), the `threads` and `args` of a run on a
+	 * passed (ttl, appId), the `threads` and `args` of a run on a
 	 * shared engine, `pipeline` when a run of yours answered without the pipeline
 	 * you sent (a `useExisting` attach, or your Play run of that pipe), and `env`
 	 * on any start that carried one
@@ -231,6 +231,9 @@ export interface SUBMIT_RESULT {
 
 	/** The app the spec run was started for (absent for a name call and for a spec run started for no app) */
 	appId?: string;
+
+	/** The connection each node of the run resolved, by node id */
+	credentials?: Record<string, string>;
 
 	/** The close body's fields */
 	[key: string]: unknown;

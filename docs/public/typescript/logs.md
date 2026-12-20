@@ -105,7 +105,8 @@ starting sequence number and outcome, the activity spans for the timeline bar, t
 retained window, and the retention horizon.
 
 ```typescript
-// Own dev stream; add teamId: 'team-prod' to read a team's deploy continuum, or the
+// Own dev stream (runKind: 'deploy' for your personal @me published run);
+// add teamId: 'team-prod' to read a team's deploy continuum, or the
 // owner of a streams() entry (an org stream: owner: '=org/<oid>'), plus version: 12
 // for a pinned run of version 12.
 const stream = { projectId: 'proj-1', source: 'chat_1' };

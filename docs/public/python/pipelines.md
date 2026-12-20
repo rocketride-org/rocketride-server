@@ -83,8 +83,8 @@ already serves that pipe for you:
   `converged: 'started'` and `reused: False`.
 - **Your run of the pipe runs the same pipeline.** It answers as it is, and the
   same control id comes back.
-- **Your run of the pipe runs another pipeline.** It is restarted in place with
-  the one you sent, and takes this call's `ttl` and `pipelineTraceLevel`. It
+- **Your run of the pipe runs another pipeline.** Unless it is your Play run
+  (below), it is restarted in place with the one you sent, and takes this call's `ttl` and `pipelineTraceLevel`. It
   keeps its control id and your monitors, and requests already open finish on
   what they opened on. If you reached that run by name from a published pipe,
   it becomes your own run of the pipeline you sent: a later call by name gets
@@ -113,15 +113,16 @@ result = await client.use(filepath='pipeline.pipe', token='runB')
 **Engines are shared.** Runs of the same pipeline shape and node versions share
 one engine, whoever started them; each run is still its own, with its own
 control id. A shared engine runs on standard settings: the `threads` and `args`
-you pass are not applied, and the reply lists them in `ignored`. On a shared
+you pass for a run on it are not applied, and the reply lists them in `ignored`. On a shared
 engine your run pays for the CPU its own requests used. A pipeline whose source
 drives itself (a scan or a listener) keeps an engine of its own, paid by its
 owner.
 
 **Play.** The builder's Play runs your pipeline on an engine of its own, where
 the task arguments and thread count apply. While your Play run of a pipe is
-live, it answers your other calls for that pipe as it is: a `use()` that sends
-another pipeline gets the Play run, with `pipeline` in `ignored`. A Play run is
+live, it answers your other calls for that pipe as it is, except a call by
+name that names a version: a `use()` that sends another pipeline gets the Play
+run, with `pipeline` in `ignored`. A Play run is
 kept while you watch it (a monitor of yours on it) or profile it; once you stop
 watching, it ends on its idle ttl.
 
@@ -139,8 +140,10 @@ is refused the way an invalid `project_id` is. It is a name inside your own
 namespace, not a credential: the developer id and the owner still come from your
 account, and the returned `token` is the control id as always. Terminate a run you
 started this way when you are done with it. `get_task_token()` returns the
-control id of your running task for a pipe and source (pass `team_id` for the
-team's deployed run). After an override the run's pipeline id is the `token`
+control id of a run for a pipe and source and starts nothing: it looks through
+your rungs in order (`@me` first, then your teams, `@org`, `@public`) for a
+run, a live one before one that has just finished (pass `team_id` to look
+only at that team's deployed run). After an override the run's pipeline id is the `token`
 value, so look it up with `project_id='runB'`; the config's original
 `project_id` finds the run started without an override, if any.
 
@@ -168,7 +171,7 @@ nothing else; the address is what names and resolves the pipe.
 
 The data calls (`send()`, `send_files()`, `pipe()`, `chat()`) also take an
 address in place of the control id. The open resolves it the way `submit()`
-resolves a name, starting a published rung when nothing is live, and answers
+resolves a name (below), starting a rung's publication where it comes first, and answers
 with the control id that every later frame of the pipe names. This is how the
 webhook door and the chat and dropper apps reach a pipe they know only by name.
 The server tells the two apart by form: a control id always starts with
@@ -177,15 +180,21 @@ The server tells the two apart by form: a control id always starts with
 An address may start with a **root** that names one rung: `@me/acme.docBrain`
 (your personal deployment, or your own run of a pipeline you sent),
 `@public/acme.docBrain` (the store), `@Production/acme.docBrain` (a team of
-yours by name, in any case) or `=team/<tid>/acme.docBrain` (by id, which
-survives a rename). A rooted address walks only that rung and never falls
+yours by name, in any case), `=team/<tid>/acme.docBrain` (by id, which
+survives a rename) or `@org/acme.docBrain` (your active organization). A
+rooted address walks only that rung and never falls
 through: nothing serving there is `TASK_NOT_REGISTERED` naming that one rung.
-A bare address walks the ladder (`@me`, your teams in team order, `@public`)
-and uses the first run of yours it finds as it is, a pipeline you sent
-included; when none is live, the first rung that publishes the pipe starts it.
-There is no per-call `team` option: write the root instead. A
-`:<version>` suffix (`acme.docBrain:12`) and `@org/` parse but are refused as
-not yet supported.
+A bare address is resolved rung by rung, in order: `@me`, your teams in team
+order, `@org`, `@public`. On each rung, your run there answers as it is (on
+`@me`, a pipeline you sent included); if you have none there, that rung's
+publication starts one. A later rung is looked at only when an earlier one has
+neither, so your `@me` publication starts even while you have a live run on a
+team rung. There is no per-call `team` option: write the root instead.
+
+A `:<version>` suffix (`acme.docBrain:12`) asks for that published version,
+and a run of that version always answers it: a pipeline you sent (your Play
+run included) never answers a call that names a version, and is left as it is
+for your calls that name none.
 
 An address without a source (`acme.docBrain`) means the pipe's **default
 source**: the `source` of the version the rung publishes, or its one marked

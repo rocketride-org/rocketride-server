@@ -216,14 +216,16 @@ on the request.
 | Account key with an `endpoints` list (Settings › Account › API Keys) | `task.data` on the listed addresses or `developerId.pipelineId.*` | several webhooks of one integration |
 | Full account key | your whole account | first-party callers and your own automation |
 
-The server resolves the address through the caller's rungs and uses the first run of the
-caller's that serves it, as it is: `@me` (a live run of a pipeline the caller sent, such as a
-Play'd one, or their personal deployment), the first team in their team order that publishes
-it (`@team`), then the store (`@public`). A key with an `endpoints` scope is the account's
-own credential, so it reaches that account's live run of a pipeline it sent like any other
-call: stop a Play'd run before pointing a production webhook at the same pipe. A published
-pipe that is not running is started by the call, and a name nothing publishes fails with
-`not_found` listing the rungs tried.
+The server resolves the address through the caller's rungs, one rung at a time: `@me` (a
+run of a pipeline the caller sent, such as a Play'd one, or of their personal deployment),
+each team in their team order (`@team`), the active organization (`@org`), then the store
+(`@public`). On each rung the caller's run there answers as it is, else that rung's
+publication starts one, before any later rung is looked at. An address that names a version
+(`acme.docBrain:2`) is always answered by a run of that published version, never by a
+pipeline the caller sent. A key with an `endpoints` scope is the account's own credential,
+so it reaches that account's live run of a pipeline it sent like any other call: stop a
+Play'd run before pointing a production webhook at the same pipe. A name nothing publishes
+fails with `not_found` listing the rungs tried.
 
 ### Calling it
 

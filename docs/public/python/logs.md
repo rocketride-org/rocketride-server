@@ -57,7 +57,8 @@ is 10×. Playing from a past position auto-pins to live on catching the wall clo
 live is just the position pinned to now (`seek('live')`), not a separate mode.
 
 ```python
-# Own dev stream; pass team_id='team-prod' for a team's deploy continuum, or the
+# Own dev stream (run_kind='deploy' for your personal @me published run);
+# pass team_id='team-prod' for a team's deploy continuum, or the
 # owner of a streams() entry (an org stream: owner='=org/<oid>'), plus version=12
 # for a pinned run of version 12.
 session = client.log.open_event_stream('proj-1', 'chat_1')

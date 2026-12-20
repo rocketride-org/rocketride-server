@@ -86,7 +86,7 @@ Usage:
     token = await client.use(pipeline=config)
 """
 
-from typing import Any, List, Literal, TypedDict, Optional
+from typing import Any, Dict, List, Literal, TypedDict, Optional
 
 # Create TypedDict dynamically to avoid keyword conflict
 PipelineInputConnection = TypedDict(
@@ -248,8 +248,9 @@ class SUBMIT_RESULT(TypedDict, total=False):
     # place with the pipeline you sent); 'started': this call started one
     converged: Literal['none', 'started']
     # Arguments the server did not apply: the server-controlled ones a name call passed
-    # (threads/args/ttl/appId), the threads and args of a run on a shared engine, pipeline
+    # (ttl, appId), the threads and args of a run on a shared engine, pipeline
     # when a run of yours answered without the pipeline you sent (a use_existing attach, or
     # your Play run of that pipe), and env on any start that carried one
     ignored: List[str]
     appId: str  # The app the spec run was started for (absent for a name call and a spec run for no app)
+    credentials: Dict[str, str]  # The connection each node of the run resolved, by node id

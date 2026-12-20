@@ -2159,8 +2159,8 @@ export class RocketRideClient extends DAPClient {
 	 * `threads` and `args` you pass are not applied, and the reply lists them in
 	 * `ignored`. The builder's Play runs on an engine of its own, where they
 	 * apply. While your Play run of a pipe is live, it answers your other calls
-	 * for that pipe as it is, with `pipeline` in `ignored` when the pipeline
-	 * differs. A pipeline whose source drives itself (a scan or a listener)
+	 * for that pipe as it is, except a call by name that names a version, with
+	 * `pipeline` in `ignored` when the pipeline differs. A pipeline whose source drives itself (a scan or a listener)
 	 * keeps an engine of its own, paid by its owner.
 	 *
 	 * Every start and restart checks your organization's credit, and is refused
@@ -2204,9 +2204,9 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.filepath - Path to a `.pipe` or JSON file containing pipeline configuration (Node.js only)
 	 * @param options.pipeline - Flat PipelineConfig object (alternative to filepath)
 	 * @param options.source - Override pipeline source
-	 * @param options.threads - Number of threads for execution. Applied on the engine of its own that the builder's Play runs on; on a shared engine it is not applied and is listed in `ignored`
+	 * @param options.threads - Number of threads for execution. Not applied on a shared engine, where it is listed in `ignored`; the builder's Play runs on an engine of its own, where it applies
 	 * @param options.useExisting - Attach to your run that serves this pipe as it runs, whatever its pipeline (the result's `reused` flag says it happened; `ignored` lists `pipeline` when it runs another one)
-	 * @param options.args - Command line arguments to pass to the pipeline. Applied on the engine of its own that the builder's Play runs on; on a shared engine they are not applied and are listed in `ignored`
+	 * @param options.args - Command line arguments to pass to the pipeline. Not applied on a shared engine, where they are listed in `ignored`; the builder's Play runs on an engine of its own, where they apply
 	 * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
 	 * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field.
 	 * @param options.env - Deprecated and ignored, never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection
@@ -2360,11 +2360,15 @@ export class RocketRideClient extends DAPClient {
 	 * Run ONE request through a named or inline pipeline: `use()` plus one `send()`.
 	 *
 	 * Exactly one of `name`, `pipeline` or `filepath`. A `name` is the address
-	 * `[<root>/]developerId.pipelineId[.source]`. A name call uses whatever serves
-	 * that pipe for you, as it is: your live run of it (one you sent, or one an
-	 * earlier name call started), looked up in your order `@me`, the teams in
-	 * your team order, `@org`, then `@public`. When nothing serves you, the
-	 * published version starts. A rooted name walks only the rung its root
+	 * `[<root>/]developerId.pipelineId[.source]`. A name call is resolved rung
+	 * by rung: `@me`, the teams in your team order, `@org`, then `@public`. On
+	 * each rung your run there (on `@me`, one you sent included) answers as it
+	 * is, else that rung's publication starts one, before any later rung is
+	 * looked at. A name with a `:<version>` (`acme.docBrain:2`) is always
+	 * answered by a run of that published version, never by a run you sent or
+	 * your Play run, which are left as they are and keep answering your calls
+	 * that name no version. Different versions can be live at once, each on a
+	 * run of its own. A rooted name walks only the rung its root
 	 * names and never falls through: `@me/`, `@public/`, `@<team>/` or
 	 * `=team/<tid>/` (one of your teams).
 	 *
@@ -2372,18 +2376,19 @@ export class RocketRideClient extends DAPClient {
 	 * as `use()`: nothing serves the pipe for you, and a new run starts
 	 * (`converged: 'started'`); your run of it runs the same pipeline, and it
 	 * answers as it is; it runs another pipeline, and it is restarted in place
-	 * with the one you sent, keeping its `token` (both `converged: 'none'`). A
+	 * with the one you sent, keeping its `token`, except your Play run, which
+	 * answers as it runs (both `converged: 'none'`). A
 	 * run you reached by name from a published pipe becomes your own run of the
 	 * pipeline you sent. Only your own run is ever changed by what you send.
 	 * `project_id` is REQUIRED on a spec call (`invalid_argument` naming the
 	 * field).
 	 *
 	 * The pipeline stays up after the call and expires on its idle ttl.
-	 * `threads`/`args`/`ttl`/`appId` apply to spec calls only; a name call
-	 * ignores them and lists them in `ignored`. On a spec call, `threads` and
-	 * `args` are applied only on the engine of its own that the builder's Play
-	 * runs on: runs of the same pipeline shape and node versions share one
-	 * engine on standard settings, and there they are listed in `ignored`.
+	 * `ttl` and `appId` apply to spec calls only; a name call ignores them and
+	 * lists them in `ignored`. Runs of the same pipeline shape and node versions
+	 * share one engine on standard settings: on a shared engine `threads` and
+	 * `args` are not applied and are listed in `ignored`. The builder's Play
+	 * runs on an engine of its own, where they apply.
 	 * Credit and your organization's limit on active runs are checked as on
 	 * `use()`. `appId` names the app a spec is
 	 * run for, exactly as on `use()`: attribution only, the server runs the
@@ -2414,8 +2419,8 @@ export class RocketRideClient extends DAPClient {
 	 *                 `text/plain` and binary as `application/octet-stream`, whether the payload
 	 *                 travels inline or through a pipe
 	 * @param options.onSSE - Callback for the request's SSE events
-	 * @param options.threads - Engine threads (spec calls only; applied on Play's engine of its own, listed in `ignored` on a shared engine)
-	 * @param options.args - Engine arguments (spec calls only; applied on Play's engine of its own, listed in `ignored` on a shared engine)
+	 * @param options.threads - Engine threads (not applied on a shared engine, where they are listed in `ignored`; the builder's Play runs on an engine of its own, where they apply)
+	 * @param options.args - Engine arguments (not applied on a shared engine, where they are listed in `ignored`; the builder's Play runs on an engine of its own, where they apply)
 	 * @param options.ttl - Idle ttl in seconds (spec calls only)
 	 * @param options.pipelineTraceLevel - Trace level for this pipeline's requests
 	 * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)

@@ -216,12 +216,17 @@ Both start tools answer `reused`: `false` when the call started the run,
 `use_existing`, your live run of the same pipeline answers as it is, and
 your live run of that `project_id` with a different configuration is
 restarted in place with the one you passed (the same address comes back).
+One exception: your debug run of that pipeline (as the builder's Play starts)
+answers every call of yours for it as it runs, until it ends or you terminate
+it. A call that passes a different configuration then fails with a
+`BadRequest` naming that run's address and telling you to terminate it first;
+the pipeline you passed does not run and the debug run is left as it is.
 With `use_existing` the engine attaches to your live run of that
 `project_id` as it runs, so when that run's configuration differs from the
 one you passed the call fails with a `BadRequest` saying the live run has a
 different configuration and naming its address, sends nothing and leaves
 that run as it is: call again without `use_existing` to run your pipeline
-on it, or `terminate` the other run first.
+on it (unless it is your debug run, above), or `terminate` the other run first.
 
 ### run_pipeline
 
@@ -516,7 +521,11 @@ versions and audit history are kept, and `deploy_to_team` revives it.
 The run-log (DVR) tools are keyed by **`projectId` + `source`** (the values
 `run_pipeline`/`run_dropper_pipe` return), never by task token, so they work
 for runs that have already finished. All four accept `teamId` (string,
-optional) to address a team's deploy continuum instead of your own dev stream.
+optional): omit it only for a pipeline you sent as a body (`run_pipeline`,
+`run_dropper_pipe`). A published run writes its deploy stream: pass the
+`teamId` of its `deploy_list` row unchanged, a team's id (or `=team/<tid>`)
+for that team's run, `=org/<oid>` for the org's, and `=user/<your uid>` for
+your personal (`@me`) publication.
 
 Retention: runs are evicted after 30 days, or earlier under storage caps. Runs recorded with `pipelineTraceLevel: 'none'` still have
 chapters and console output but empty traces.
