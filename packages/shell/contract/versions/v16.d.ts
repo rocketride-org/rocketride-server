@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-20T23:48:01.020Z
-// Source commit: 2a5efce93a7f77ff9f4e86456a998d767c5e3b70
+// Generated:     2026-12-20T23:48:51.580Z
+// Source commit: 9d39f8f0e0157a4865efeefa15af834621e46674
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -19895,6 +19895,11 @@ export interface DesktopViewProps {
     style?: React$1.CSSProperties;
     /** Content the host shows above the app cards, at the page's width: for example the org's plan and token balance. Nothing is rendered when it is absent. */
     aboveApps?: React$1.ReactNode;
+    /** Where the host's account button is, for the plan box: given, the box hangs under it at the window's right edge (from 760px wide). Absent: the box sits in the desktop's own column, as before. */
+    planRail?: {
+        right: number;
+        top: number;
+    };
 }
 /**
  * The shared desktop page content: greeting, rotating quote, app-card grid.

@@ -23,12 +23,13 @@
 /**
  * node:test suite for the plan box's rules: which alert shows, which actions
  * an admin is offered and that a member is offered none, whether the box
- * starts minimised, the ring's arc and the words around it. Run via `./builder shell:test`.
+ * starts minimised, the ring's arc and the words around it, and the room
+ * the Desktop keeps clear for a box hung at the window's right edge. Run via `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { alertWords, allowanceCaption, isMinimised, LOW_SHARE, NO_PLAN, PLAN_ACTION_LABEL, PLAN_CARD_WIDTH, PLAN_GAP, PLAN_RING_MINIMISED, PLAN_RING_OPEN, planActions, planAlert, planName, planSummary, ringPercent, ringValueText, showPlanLabel, startsMinimised } from './planBox';
+import { alertWords, allowanceCaption, isMinimised, LOW_SHARE, NO_PLAN, PLAN_ACTION_LABEL, PLAN_CARD_WIDTH, PLAN_GAP, PLAN_RAIL_TOP_GAP, PLAN_RING_MINIMISED, PLAN_RING_OPEN, planActions, planAlert, planName, planRoom, planSummary, RAIL_MIN_WIDTH, railOn, railReserve, ringPercent, ringValueText, showPlanLabel, startsMinimised } from './planBox';
 import { PLATFORM_APP_ID, PLATFORM_APP_NAME } from './platform';
 
 test('a member is offered nothing, on any plan and in any state', () => {
@@ -133,4 +134,20 @@ test("the minimised ring's label and summary", () => {
 	assert.equal(showPlanLabel('Free plan', 880, null, null), 'Free plan, 880 tokens left. Show plan');
 	assert.equal(showPlanLabel('Pro', -5, null, 'out'), 'Pro, 0 tokens left. Out of tokens. Show plan');
 	assert.equal(planSummary('Free plan', 880, 1000, null), 'Free plan, 880 tokens left of 1,000.');
+});
+
+test("the box hangs at the right edge from 760px wide, when the host says where", () => {
+	assert.equal(RAIL_MIN_WIDTH, 760);
+	assert.equal(PLAN_RAIL_TOP_GAP, 12);
+	assert.equal(railOn(undefined, 1440), false);
+	assert.equal(railOn({ right: 40, top: 74 }, 759), false);
+	assert.equal(railOn({ right: 40, top: 74 }, 760), true);
+});
+
+test('the apps keep clear only of as much of the open card as they reach into', () => {
+	assert.equal(planRoom(40), 352);
+	assert.equal(railReserve(1400, 1440, 40, true), 312);
+	assert.equal(railReserve(1000, 1440, 40, true), 0);
+	assert.equal(railReserve(1400, 1440, 40, false), 0);
+	assert.equal(railReserve(1400.4, 1440, 40, true), 312);
 });

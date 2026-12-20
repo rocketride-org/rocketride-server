@@ -228,4 +228,6 @@ export interface DesktopViewProps {
 	style?: CSSProperties;
 	/** Content the host shows above the app cards, at the page's width: for example the org's plan and token balance. Nothing is rendered when it is absent. */
 	aboveApps?: ReactNode;
+	/** Where the host's account button is, for the plan box: given, the box hangs under it at the window's right edge (from 760px wide). Absent: the box sits in the desktop's own column, as before. */
+	planRail?: { right: number; top: number };
 }

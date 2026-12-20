@@ -101,6 +101,46 @@ export const PLAN_GAP = 24;
 /** Below this window width (px) the plan box starts minimised when no choice is saved. */
 export const MINIMISED_BELOW = 1280;
 
+/** From this window width (px) the plan box hangs at the window's right edge, under the host's account button. */
+export const RAIL_MIN_WIDTH = 760;
+
+/** The space between the host's header and the plan box hung under it, in px. */
+export const PLAN_RAIL_TOP_GAP = 12;
+
+/**
+ * The width the apps keep clear for the open card: the card, its right inset and the gap. The Day 1 layout uses it too.
+ *
+ * @param rightInset - The card's distance from the window's right edge, in px.
+ * @returns The room, in px.
+ */
+export function planRoom(rightInset: number): number {
+	return PLAN_CARD_WIDTH + rightInset + PLAN_GAP;
+}
+
+/**
+ * Whether the plan box hangs at the window's right edge: the host says where, and the window is wide enough.
+ *
+ * @param anchor - Where the host's account button is, when the host passes it.
+ * @param windowWidth - The window's width in px.
+ * @returns True to hang the box at the right edge.
+ */
+export function railOn(anchor: { right: number; top: number } | undefined, windowWidth: number): boolean {
+	return !!anchor && windowWidth >= RAIL_MIN_WIDTH;
+}
+
+/**
+ * How far the Desktop's content keeps clear of the hung box: how much of the open card's room its right edge reaches into.
+ *
+ * @param viewRight - The Desktop's right edge, in px from the window's left.
+ * @param windowWidth - The window's width without its scrollbar, in px.
+ * @param rightInset - The card's distance from the window's right edge, in px.
+ * @param open - Whether the box is open; the minimised ring needs no room.
+ * @returns The padding the Desktop takes on its right, in px.
+ */
+export function railReserve(viewRight: number, windowWidth: number, rightInset: number, open: boolean): number {
+	return open ? Math.max(0, Math.round(viewRight - (windowWidth - planRoom(rightInset)))) : 0;
+}
+
 /**
  * Whether the plan box starts minimised when the person has made no choice.
  *

@@ -22,7 +22,7 @@
 // add is named in a dismissible banner above the grid, with the Catalog as
 // the way to add it; the question itself does not come back.
 
-import React, { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Plus } from 'lucide-react';
 import { useSubscriptions } from '../../hooks/useSubscriptions';
 import { Banner } from '../../components/banner/Banner';
@@ -46,6 +46,9 @@ import { isAgent } from './launch';
 import { getGreeting } from './greeting';
 import { DESKTOP_QUOTES, currentQuoteIndex } from './quotes';
 import { PlanTokensCard } from '../billing/components/PlanTokensCard';
+import { usePlanBoxMinimised } from '../billing/usePlanBoxMinimised';
+import { isMinimised, railOn } from '../billing/planBox';
+import { PlanRail, useRailReserve, useWindowWidth } from './PlanRail';
 import { useAuthUser } from '../../hooks/useAuthUser';
 import type { DesktopAdapter, DesktopApp, DesktopViewProps } from './types';
 
@@ -348,6 +351,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	firstUse,
 	style,
 	aboveApps,
+	planRail,
 }) => {
 	// The adapter is built once — all server affordances flow through it.
 	const adapter = useMemo(() => adapterProp ?? createShellDesktopAdapter(), [adapterProp]);
@@ -373,6 +377,16 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// The plan box has a column of its own only where there is one to draw
 	const authUser = useAuthUser();
 	const hasPlanBox = showHeader && !!authUser?.platformPlan;
+	// With the host's anchor and room for it, the box hangs at the window's right edge under the account
+	// button and the content keeps clear of the open card; with the anchor but too narrow a window, it takes
+	// its own line under the greeting. Without an anchor (older hosts) it keeps its column beside the desktop.
+	const windowWidth = useWindowWidth();
+	const rail = hasPlanBox && railOn(planRail, windowWidth);
+	const inFlow = hasPlanBox && !!planRail && !rail;
+	const [minPref] = usePlanBoxMinimised();
+	const open = !isMinimised(minPref, windowWidth);
+	const rootRef = useRef<HTMLDivElement>(null);
+	const reserve = useRailReserve(rootRef, rail ? planRail : undefined, open, windowWidth);
 
 	// The person's groups, where the sign-in reply carries them (read
 	// structurally). Without them the Desktop is the one grid. Memoised so the
@@ -538,6 +552,13 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			{/* Starter apps the first-use answer could not add, and where to add them */}
 			<StarterAddsNotice failed={failedAdds} onDismiss={dismissFailedAdds} />
 
+			{/* The plan box on its own line under the greeting, its ring at the right, when the window is too narrow to hang it */}
+			{inFlow && (
+				<div style={{ display: 'flex', justifyContent: 'flex-end', width: '100%' }}>
+					<PlanTokensCard minimisable windowWidth={windowWidth} />
+				</div>
+			)}
+
 			{/* The host's content above the cards (its plan, its balance): shown with or without the header, and on an empty desktop */}
 			{aboveApps != null && aboveApps !== false && <div style={S.aboveApps}>{aboveApps}</div>}
 
@@ -563,11 +584,21 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	);
 
 	return (
-		<div style={{ ...S.root, ...style }}>
-			{/* The org's plan and tokens (subscribe, manage, top up), the same on every host's desktop: a column
-			    of its own at the right, its top level with the greeting, the cards beside it. Only where the
-			    server sells plans (the sign-in reply carries one) and the greeting row is shown. */}
-			{hasPlanBox ? (
+		<div ref={rootRef} style={rail ? { ...S.root, ...style, paddingRight: reserve } : { ...S.root, ...style }}>
+			{/* The org's plan and tokens (subscribe, manage, top up), the same on every host's desktop. Only where
+			    the server sells plans (the sign-in reply carries one) and the greeting row is shown. Hung at the
+			    window's right edge when the host says where its account button is; else a column of its own at
+			    the right, its top level with the greeting, the cards beside it. */}
+			{rail && planRail ? (
+				<>
+					{content}
+					<PlanRail anchor={planRail} open={open}>
+						<PlanTokensCard minimisable windowWidth={windowWidth} />
+					</PlanRail>
+				</>
+			) : inFlow ? (
+				content
+			) : hasPlanBox ? (
 				<div style={S.withSide}>
 					<div style={S.main}>{content}</div>
 					<div style={S.side}>
