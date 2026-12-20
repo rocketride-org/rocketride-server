@@ -2088,3 +2088,48 @@ async def test_a_keyframe_after_an_oversized_status_carries_that_statuss_counts(
     assert (status.get('completedCount'), status.get('failedCount'), status.get('state')) == (7, 2, 3)
     assert status.get('errors') == ['the one real error']
     await writer.end_run('ok')
+
+
+@pytest.mark.asyncio
+async def test_a_keyframe_bounds_folded_status_and_aligns_delta_base(istore, spool_root, monkeypatch):
+    """Accumulated status delta events folded into a keyframe stay bounded and match the next segment's delta base."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, 'CONST_LOG_STATUS_SAMPLE_SECONDS', 0.0)
+    monkeypatch.setattr(run_log, 'CONST_LOG_EVENT_PAYLOAD_BYTES', 4096)
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+
+    writer.append(stamp(status_event(errors=[], warnings=[], completedCount=1, failedCount=0, state=3)))
+    for i in range(25):
+        writer.append(
+            stamp({'type': 'event', 'event': 'apaevt_status_error', 'body': {'message': f'err-{i:02d}-' + 'x' * 500}})
+        )
+
+    # Roll into a new segment: its keyframe status must be bounded and equal _kf_prev_status
+    writer._seal_active()
+    writer.append(stamp(status_event(errors=['after-rollover'], warnings=[], completedCount=2, failedCount=1, state=3)))
+
+    keyframes = [line for line in read_spool_lines(spool_root, keep_keyframes=True) if line.get('type') == 'keyframe']
+    kf_status = keyframes[-1]['status']
+    assert len(json.dumps(kf_status, separators=(',', ':'))) <= run_log.CONST_LOG_EVENT_PAYLOAD_BYTES
+    assert kf_status.get('__truncatedCount', {}).get('errors', 0) > 0
+    assert kf_status['errors'][-1].startswith('err-24-')
+
+    # Decoding the new segment from its own keyframe reproduces the post-rollover status exactly
+    seg_lines = []
+    for name in sorted(os.listdir(spool_root)):
+        if name.endswith('.jsonl'):
+            with open(os.path.join(spool_root, name), encoding='utf-8') as f:
+                seg_lines.append([json.loads(line) for line in f if line.strip()])
+    decoder = run_log.SegmentDecoder()
+    decoded_statuses = []
+    for rec in seg_lines[-1]:
+        if rec.get('type') == 'keyframe':
+            decoder.seed(rec)
+            continue
+        dec = decoder.decode(rec)
+        if dec.get('event') == 'apaevt_status_update':
+            decoded_statuses.append(dec['body'])
+    assert decoded_statuses[-1]['errors'] == ['after-rollover']
+    assert decoded_statuses[-1]['completedCount'] == 2
+    await writer.end_run('ok')

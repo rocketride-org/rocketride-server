@@ -1601,15 +1601,16 @@ class RunLogWriter:
         # keyframe was written when it was born).
         if self._active_bytes == 0:
             # The keyframe is the state built from sealed records: stamped as one, so it is read the same way
-            line = (
-                json.dumps({**self._keyframe_dict(), SEAL_STAMP: SEAL_VERSION}, separators=(',', ':'), default=str)
-                + '\n'
-            )
+            keyframe = self._keyframe_dict()
+            line = json.dumps({**keyframe, SEAL_STAMP: SEAL_VERSION}, separators=(',', ':'), default=str) + '\n'
             self._active_file.write(line)
             self._active_bytes += len(line)
-            # Align this new segment's status delta base with the keyframe status written above
+            # Align this new segment's status delta base with the exact bounded keyframe status written above
             # so subsequent status_update deltas decode identically from the segment keyframe.
-            self._kf_prev_status = dict(self._kf_folded_status) if self._kf_folded_status else None
+            kf_status = keyframe.get('status') or None
+            self._kf_prev_status = dict(kf_status) if kf_status else None
+            if kf_status is not None:
+                self._kf_folded_status = dict(kf_status)
             # After the first keyframe this process writes, its state IS the
             # continuous truth again.
             self._kf_complete = True
@@ -1662,16 +1663,32 @@ class RunLogWriter:
                 if len(open_frames) >= CONST_LOG_KF_OPEN_CEILING:
                     partial = True
                     break
-                open_frames.append(
-                    {
-                        'id': pid,
-                        'component': frame.get('component'),
-                        'doc': doc_info.get('doc'),
-                        'enterTime': frame.get('enterTime'),
-                        'enterSeq': frame.get('enterSeq'),
-                        'touched': touched,
-                    }
-                )
+                open_frame: Dict[str, Any] = {
+                    'id': pid,
+                    'component': frame.get('component'),
+                    'doc': doc_info.get('doc'),
+                    'enterTime': frame.get('enterTime'),
+                    'enterSeq': frame.get('enterSeq'),
+                    'touched': touched,
+                }
+                if doc_info.get('beginTime') is not None:
+                    open_frame['beginTime'] = doc_info['beginTime']
+                if doc_info.get('beginSeq') is not None:
+                    open_frame['beginSeq'] = doc_info['beginSeq']
+                open_frames.append(open_frame)
+
+        status: Dict[str, Any] = {}
+        if self._kf_folded_status:
+            bounded_status = truncate_event(
+                {
+                    'type': 'event',
+                    'event': 'apaevt_status_update',
+                    SEAL_STAMP: SEAL_VERSION,
+                    'body': dict(self._kf_folded_status),
+                },
+                max_bytes=CONST_LOG_EVENT_PAYLOAD_BYTES,
+            )
+            status = dict(bounded_status.get('body') or {})
 
         return {
             'type': 'keyframe',
@@ -1679,7 +1696,7 @@ class RunLogWriter:
             'complete': self._kf_complete,
             'partial': partial,
             'chapter': self._kf_chapter,
-            'status': dict(self._kf_folded_status) if self._kf_folded_status else {},
+            'status': status,
             'byPipe': self._kf_by_pipe,
             'openFrames': open_frames,
             'closedRecent': list(self._kf_closed),
