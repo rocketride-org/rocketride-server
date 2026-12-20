@@ -1896,6 +1896,69 @@ TEST_CASE("store::Services::oldFormat") {
         REQUIRE_NO_ERROR(IServices::requireNewFormat(
             R"({ "protocol": "fx://", "properties": [] })"_json, path));
     }
+
+    SECTION("leftover fields alongside properties is rejected") {
+        const auto ccode = IServices::requireNewFormat(
+            R"({ "protocol": "fx://", "properties": [], "fields": {} })"_json,
+            path);
+        REQUIRE_ERROR(ccode, Ec::InvalidJson,
+                      "Old-format \"fields\" is not supported");
+        REQUIRE(ccode.message().contains("propertyDefinitions"));
+        REQUIRE(ccode.message().contains("services.json"));
+    }
+
+    SECTION("leftover shape alongside properties is rejected") {
+        const auto ccode = IServices::requireNewFormat(
+            R"({ "protocol": "fx://", "properties": [], "shape": [] })"_json,
+            path);
+        REQUIRE_ERROR(ccode, Ec::InvalidJson,
+                      "Old-format \"shape\" is not supported");
+        REQUIRE(ccode.message().contains("services.json"));
+    }
+
+    SECTION("leftover preconfig alongside properties is rejected") {
+        const auto ccode = IServices::requireNewFormat(
+            R"({ "protocol": "fx://", "properties": [], "preconfig": {} })"_json,
+            path);
+        REQUIRE_ERROR(ccode, Ec::InvalidJson,
+                      "Old-format \"preconfig\" is not supported");
+        REQUIRE(ccode.message().contains("services.json"));
+    }
+
+    SECTION("leftover fields alongside propertyDefinitions is rejected") {
+        const auto ccode = IServices::requireNewFormat(
+            R"({ "propertyDefinitions": {}, "fields": {} })"_json, path);
+        REQUIRE_ERROR(ccode, Ec::InvalidJson,
+                      "Old-format \"fields\" is not supported");
+        REQUIRE(ccode.message().contains("propertyDefinitions"));
+    }
+
+    SECTION("preconfig enum reference is rejected during schema expansion") {
+        json::Value defs = R"([{
+            "title": "Preconfig Enum Node",
+            "protocol": "precfg_enum://",
+            "classType": ["text"],
+            "capabilities": [],
+            "register": "filter",
+            "node": "python",
+            "path": "nodes.precfg_enum",
+            "prefix": "precfg_enum",
+            "lanes": {"text": ["text"]},
+            "propertyDefinitions": {
+                "precfg_enum.profile": {
+                    "type": "string",
+                    "title": "Profile",
+                    "enum": ["*>preconfig.profiles.*.title"]
+                }
+            },
+            "properties": ["precfg_enum.profile"]
+        }])"_json;
+        auto scope = IServices::withCustomServices(defs);
+        REQUIRE(!scope);
+        REQUIRE_ERROR(scope.ccode(), Ec::InvalidJson,
+                      "Old-format preconfig enum reference");
+        REQUIRE(scope.ccode().message().contains("*>preconfig.profiles.*.title"));
+    }
 }
 
 //-----------------------------------------------------------------------------

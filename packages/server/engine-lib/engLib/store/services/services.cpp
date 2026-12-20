@@ -1274,6 +1274,27 @@ ErrorOr<json::Value> IServices::expandChildren(ServiceContext &context,
         if (!res) return res.ccode();
 
         property["enum"] = _mv(*res);
+    } else if (property.isMember("enum") && property["enum"].isArray()) {
+        auto checkPreconfigRef = [&](const json::Value &item) -> Error {
+            if (item.isString()) {
+                const Text value = item.asString();
+                if (value.startsWith("*>preconfig"))
+                    return APERR(Ec::InvalidJson,
+                                 "Old-format preconfig enum reference", value,
+                                 "is not supported - expand profiles into "
+                                 "literal enum values in",
+                                 context.def.definitionPath);
+            }
+            return {};
+        };
+        for (const auto &entry : property["enum"]) {
+            if (entry.isArray()) {
+                for (const auto &el : entry)
+                    if (auto ccode = checkPreconfigRef(el)) return ccode;
+            } else if (auto ccode = checkPreconfigRef(entry)) {
+                return ccode;
+            }
+        }
     }
 
     return property;
@@ -1974,14 +1995,30 @@ Error IServices::requireNewFormat(const json::Value &serviceInfo,
                          "Old-format property definitions (\"fields\") are "
                          "not supported - declare \"propertyDefinitions\" in",
                          definitionPath);
-        return {};
-    }
-
-    // A service definition
-    if (!serviceInfo.isMember("properties"))
+    } else if (!serviceInfo.isMember("properties")) {
+        // A service definition
         return APERR(Ec::InvalidJson,
                      "Old-format service definition (\"shape\") is not "
                      "supported - declare \"properties\" in",
+                     definitionPath);
+    }
+
+    if (serviceInfo.isMember("fields"))
+        return APERR(Ec::InvalidJson,
+                     "Old-format \"fields\" is not supported - rename "
+                     "\"fields\" to \"propertyDefinitions\" in",
+                     definitionPath);
+
+    if (serviceInfo.isMember("shape"))
+        return APERR(Ec::InvalidJson,
+                     "Old-format \"shape\" is not supported - remove \"shape\" "
+                     "and declare \"properties\" in",
+                     definitionPath);
+
+    if (serviceInfo.isMember("preconfig"))
+        return APERR(Ec::InvalidJson,
+                     "Old-format \"preconfig\" is not supported - expand "
+                     "profiles into \"properties\" and remove \"preconfig\" in",
                      definitionPath);
 
     return {};
