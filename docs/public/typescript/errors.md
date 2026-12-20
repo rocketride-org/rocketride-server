@@ -86,7 +86,7 @@ context (mirroring Python's `dap_result`), plus two fields:
 - `code` — the server's machine-readable classification, absent when the failure
   has none. Task failures carry one: `TASK_NOT_REGISTERED` (the token names no
   live task — never started, terminated, replaced, or the engine restarted — or
-  its version was deleted: then call the pipe by name, without a version),
+  its version was deleted: the message says what to do),
   `TASK_AMBIGUOUS`, `TASK_COMPLETED` (the run finished before the request
   could be served; a start of a scan or listener source whose run finished
   cleanly counts as started and throws nothing), `TASK_STOPPED`,
