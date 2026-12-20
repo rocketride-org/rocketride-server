@@ -11,7 +11,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { AppManifestEntry } from 'shell';
 
-import { CatalogParts, nothingToAddLine, partsLabel, type ICatalogPartsProps } from './CatalogPartsView';
+import { CatalogParts, nothingToAddLine, partsLabel, resultsLine, type ICatalogPartsProps } from './CatalogPartsView';
 import { catalogActionLabel } from './catalogAction';
 import type { Shelf } from './catalogParts';
 import { SHELL_PALETTE } from './palette';
@@ -50,6 +50,8 @@ function render(entries: AppManifestEntry[], more: Partial<ICatalogPartsProps> =
 			onOpen={() => {}}
 			getCtaLabel={(app) => catalogActionLabel(app, admin)}
 			onCta={() => {}}
+			query=""
+			onQueryChange={() => {}}
 			{...more}
 		/>,
 	);
@@ -100,4 +102,39 @@ test('nothingToAddLine and partsLabel words', () => {
 	assert.equal(partsLabel('Get Agent'), 'Add');
 	assert.equal(partsLabel('Open'), 'Open');
 	assert.equal(partsLabel('Needs a plan'), 'Needs a plan');
+});
+
+test('the search field sits on the switch row', () => {
+	const html = render([entry('zeta.alpha')]);
+	assert.match(html, /<input[^>]*type="search"/);
+	assert.match(html, /placeholder="Search apps and agents"/);
+	assert.match(html, /aria-label="Search the Catalog: apps and agents"/);
+	// The clear button shows only while there is text
+	assert.doesNotMatch(html, /aria-label="Clear search"/);
+	assert.match(render([entry('zeta.alpha')], { query: 'al' }), /aria-label="Clear search"/);
+});
+
+test('a query shows its results in place of the parts', () => {
+	const html = render([entry('zeta.alpha'), entry('zeta.beta'), entry('zeta.alpine', { onDesktop: true })], { query: 'alp' });
+	assert.match(html, />On your Desktop<\/h2>/);
+	assert.match(html, />In the Catalog<\/h2>/);
+	assert.match(html, /aria-live="polite"[^>]*>2 results</);
+	assert.doesNotMatch(html, /Start here|beta/);
+	const one = render([entry('zeta.alpha'), entry('zeta.beta')], { query: 'beta' });
+	assert.match(one, /aria-live="polite"[^>]*>1 result</);
+	// A heading shows only over a non-empty list
+	assert.doesNotMatch(one, /On your Desktop/);
+});
+
+test('nothing found: the line, Clear search and a start', () => {
+	const html = render([entry('zeta.alpha'), entry('zeta.beta')], { query: 'zz' });
+	assert.match(html, /Nothing matches \u201czz\u201d\./);
+	assert.match(html, /Try another word, or start with one of these\./);
+	assert.match(html, />Clear search<\/button>/);
+	assert.match(html, /aria-live="polite"[^>]*>Nothing matches</);
+	// Start here's tiles
+	assert.match(html, /aria-label="Show details for alpha"/);
+	assert.equal(resultsLine(0), 'Nothing matches');
+	assert.equal(resultsLine(1), '1 result');
+	assert.equal(resultsLine(3), '3 results');
 });

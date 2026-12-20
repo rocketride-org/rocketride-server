@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { catalogParts, isWorkspaceAdmin, shelfOf, type PartsEntry, type Shelf } from './catalogParts';
+import { catalogMatches, catalogParts, isWorkspaceAdmin, searchResults, shelfOf, type PartsEntry, type Shelf } from './catalogParts';
 
 /**
  * A catalog entry: a free app off the Desktop, published by the id's namespace.
@@ -135,4 +135,35 @@ test('Made here: an admin whose workspace has no developer id sees only her own'
 test('Made here reads the publisher, not only the id', () => {
 	const parts = ids([entry('other.tool', { publisher: 'acme' })], 'all', { identity: admin, ownDeveloperId: 'acme' });
 	assert.deepEqual(parts.made, ['other.tool']);
+});
+
+test('search: every word must match, across name, description, publisher and kind', () => {
+	const chat = entry('acme.chat', { name: 'Team Chat', description: 'Talk with your team', publisher: 'acme', publisherName: 'Acme Tools' });
+	assert.equal(catalogMatches(chat, 'chat'), true);
+	assert.equal(catalogMatches(chat, '  TEAM   talk '), true);
+	assert.equal(catalogMatches(chat, 'team zebra'), false);
+	// The publisher's public name and the developer id
+	assert.equal(catalogMatches(chat, 'acme tools'), true);
+	assert.equal(catalogMatches(entry('zeta.notes', { name: 'Notes' }), 'zeta'), true);
+	// The kind
+	assert.equal(catalogMatches(entry('zeta.bot', { name: 'Helper', kind: 'pipe' }), 'agents'), true);
+	assert.equal(catalogMatches(entry('zeta.bot', { name: 'Helper', kind: 'pipe' }), 'apps'), false);
+	assert.equal(catalogMatches(chat, 'app'), true);
+	// Nothing else is searched, and an empty query matches nothing
+	assert.equal(catalogMatches(entry('zeta.notes', { name: 'Notes', categories: ['writing'] }), 'writing'), false);
+	assert.equal(catalogMatches(chat, '   '), false);
+});
+
+test('search results ignore the switch, split by the Desktop, names that start with the query first', () => {
+	const entries = [
+		entry('zeta.planner', { name: 'Planner', description: 'Plans your notes' }),
+		entry('zeta.notes', { name: 'Notes' }),
+		entry('zeta.bot', { name: 'Notes bot', kind: 'pipe', onDesktop: true }),
+		entry('zeta.memo', { name: 'Memo', description: 'Quick notes', onDesktop: true }),
+		entry('zeta.other', { name: 'Other' }),
+	];
+	const found = searchResults(entries, 'notes');
+	assert.deepEqual(found.desk.map((e) => e.id), ['zeta.bot', 'zeta.memo']);
+	assert.deepEqual(found.cat.map((e) => e.id), ['zeta.notes', 'zeta.planner']);
+	assert.deepEqual(searchResults(entries, ''), { desk: [], cat: [] });
 });

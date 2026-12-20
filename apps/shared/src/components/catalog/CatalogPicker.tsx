@@ -97,6 +97,8 @@ export interface ICatalogPickerProps {
 	layout?: 'store' | 'parts';
 	/** The signed-in viewer's workspace: its name, and its developer id once it has claimed one. */
 	viewerWorkspace?: { name: string; developerId?: string };
+	/** The 'parts' layout's search as it first shows (a host's `?q=`); read once on mount. */
+	initialQuery?: string;
 }
 
 // =============================================================================
@@ -109,7 +111,7 @@ export interface ICatalogPickerProps {
  *
  * @param props - {@link ICatalogPickerProps}.
  */
-export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, view = 'grid', palette, excludeIds, onSignIn, onEvent, onReadyChange, footer, layout = 'store', viewerWorkspace }) => {
+export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, view = 'grid', palette, excludeIds, onSignIn, onEvent, onReadyChange, footer, layout = 'store', viewerWorkspace, initialQuery }) => {
 	// The host's colours, and the catalog read: every page of it, under the
 	// host's shell filter (the one filter the server applies)
 	const t = palette ?? SHELL_PALETTE;
@@ -125,6 +127,8 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 	const parts = layout === 'parts';
 	const [shelf, setShelf] = useState<Shelf>('all');
 	const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set());
+	// The 'parts' layout's search, filtered in the browser (never sent to the server)
+	const [searchText, setSearchText] = useState(() => initialQuery ?? '');
 	const keep = useCallback((id: string) => setKept((prev) => (prev.has(id) ? prev : new Set(prev).add(id))), []);
 
 	// The width, only to tell the detail panel when it is the whole screen
@@ -368,6 +372,8 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 					onOpen={handleAppClick}
 					getCtaLabel={getCtaLabel}
 					onCta={partsCta}
+					query={searchText}
+					onQueryChange={setSearchText}
 				/>
 			) : (
 				<CatalogBody apps={filteredApps} t={t} view={view} onOpen={handleAppClick} getCtaLabel={getCtaLabel} onCta={handleCta} />

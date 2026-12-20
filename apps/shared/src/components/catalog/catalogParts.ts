@@ -150,3 +150,68 @@ export function catalogParts<T extends PartsEntry>(entries: readonly T[], opts: 
 
 	return { made, start, rest, owned };
 }
+
+// =============================================================================
+// SEARCH
+// =============================================================================
+
+/**
+ * The words of a query: lowercased, trimmed, split on spaces.
+ *
+ * @param q - The query as typed.
+ * @returns The words; none for an empty query.
+ */
+function queryWords(q: string): string[] {
+	return q.toLowerCase().trim().split(/\s+/).filter(Boolean);
+}
+
+/**
+ * Whether an entry matches a search: every word of the query appears in its
+ * name, description, publisher name, developer id or kind ("app apps",
+ * "agent agents"). Nothing about a person is searched. An empty query
+ * matches nothing (the parts show instead).
+ *
+ * @param e - The catalog entry.
+ * @param q - The query as typed.
+ * @returns True when every word appears.
+ */
+export function catalogMatches(e: PartsEntry, q: string): boolean {
+	const words = queryWords(q);
+	if (words.length === 0) return false;
+	const publisher = publisherOf(e);
+	const text = [
+		e.name,
+		e.description,
+		e.publisherName,
+		publisher?.developerId,
+		shelfOf(e) === 'agents' ? 'agent agents' : 'app apps',
+	]
+		.filter(Boolean)
+		.join(' ')
+		.toLowerCase();
+	return words.every((w) => text.includes(w));
+}
+
+/** What a search found: on the Desktop, and the rest of the Catalog. */
+export interface ISearchResults<T> {
+	/** Matches already on the Desktop. */
+	desk: T[];
+	/** Every other match. */
+	cat: T[];
+}
+
+/**
+ * Every entry that matches a search, whatever the switch shows. In each
+ * list, names that start with the query come first, then catalog order.
+ *
+ * @param entries - The catalog entries, in catalog order.
+ * @param q - The query as typed.
+ * @returns The matches, split by whether they are on the Desktop.
+ */
+export function searchResults<T extends PartsEntry>(entries: readonly T[], q: string): ISearchResults<T> {
+	const lead = q.toLowerCase().trim();
+	const matches = entries.filter((e) => catalogMatches(e, q));
+	const startsWith = (e: T): boolean => (e.name ?? '').toLowerCase().startsWith(lead);
+	const ordered = [...matches.filter(startsWith), ...matches.filter((e) => !startsWith(e))];
+	return { desk: ordered.filter((e) => e.onDesktop), cat: ordered.filter((e) => !e.onDesktop) };
+}
