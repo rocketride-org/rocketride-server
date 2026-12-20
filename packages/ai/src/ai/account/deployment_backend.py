@@ -1270,7 +1270,7 @@ class FileDeploymentBackend:
     @staticmethod
     def _artifact_entry_of(meta: Dict[str, Any], version: int) -> Dict[str, Any]:
         """The registry version row a binding points at (from meta['versions'])."""
-        for v in meta.get('versions', []):
+        for v in reversed(meta.get('versions', [])):
             if int(v.get('version', 0)) == int(version):
                 return v
         return {}
@@ -2112,15 +2112,16 @@ class FileDeploymentBackend:
             pending_history = list(meta.pop('history', None) or [])
 
             try:
+                encoded = json.dumps(meta, separators=(',', ':'))
                 if cas_version is None:
                     # CREATE path: the store contract has no create-if-absent
                     # precondition, so this write is unguarded — two racing
                     # first creators would last-write-win. Acceptable for the
                     # single-process OSS backend (SaaS overrides with DB CAS);
                     # serializing creates here is a parked follow-up.
-                    await self._store.write_file(path, json.dumps(meta, indent=1))
+                    await self._store.write_file(path, encoded)
                 else:
-                    await self._store.write_file_atomic(path, json.dumps(meta, indent=1), expected_version=cas_version)
+                    await self._store.write_file_atomic(path, encoded, expected_version=cas_version)
             except VersionMismatchError as e:
                 last = e
                 continue

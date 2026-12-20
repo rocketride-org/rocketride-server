@@ -901,7 +901,13 @@ class DeployCommands(_DeployBase):
 
     async def _deploy_add_node(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """Check an uploaded ``.rrnode`` and store it as the next version of ``<developerId>.<name>``."""
-        from ai.account.node_deploy import inspect_package, summary_record, write_package, write_requirement_files
+        from ai.account.node_deploy import (
+            inspect_package,
+            summary_record,
+            write_definition_file,
+            write_package,
+            write_requirement_files,
+        )
 
         # A node is code that runs inside a run, so uploading one needs the node publish permission on at
         # least one team, whatever rung it is then pointed at, the caller's own space included
@@ -941,13 +947,23 @@ class DeployCommands(_DeployBase):
                 'Choose another name for the node.'
             )
 
+        def_name = next(iter(sorted(node['services'])))
+        definition = node['services'][def_name]
+        # Keep meta.json lean (matching seeded nodes): store only the definition
+        # filename pointer and the already-computed summary/declaration inline,
+        # writing the full services.json under dist/ alongside requirement files.
+        stored_node = {k: v for k, v in node.items() if k not in ('services', 'icons')}
+        stored_node['definition'] = def_name
+        stored_node['uploaded'] = True
+
         async def write_content(org_id: str, user_id: str, entry: Dict[str, Any]) -> None:
             await write_package(org_id, user_id, entry, data)
-            # Its requirement files too, apart from the package: a run's task file is given them
+            # Its definition and requirement files apart from the package: read on demand without opening the zip
+            await write_definition_file(entry, def_name, definition)
             await write_requirement_files(entry, node['module'], data)
 
         return await self._add_version(
-            request, args, self._registry_id(node['nodeId']), artifact, {'node': node}, write_content
+            request, args, self._registry_id(node['nodeId']), artifact, {'node': stored_node}, write_content
         )
 
     async def _add_version(

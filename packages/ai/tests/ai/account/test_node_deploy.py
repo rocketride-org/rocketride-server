@@ -130,7 +130,12 @@ async def test_a_package_is_added_as_a_private_node_version_with_its_bytes_store
     assert reply['body']['artifact']['version'] == entry['version'] == 1
     assert (entry['kind'], entry['state']) == ('node', 'private')
     assert entry['metadata']['node']['module'] == 'acme__echo'
-    assert entry['metadata']['node']['icons'] == {'echo.svg': '<svg/>'}
+    assert entry['metadata']['node']['uploaded'] is True
+    assert entry['metadata']['node']['definition'] == 'services.json'
+    assert 'services' not in entry['metadata']['node']
+    assert 'icons' not in entry['metadata']['node']
+    assert entry['metadata']['node']['summary']['iconSvg'] == '<svg/>'
+    assert node_deploy.is_uploaded(entry['metadata']['node']) is True
     path = node_deploy.package_path('org-1', entry)
     assert '/store/' not in path
     assert await Store.file_store(_internal(), client_id='u1').read(path) == data
@@ -1157,7 +1162,7 @@ async def test_an_uploaded_versions_requirement_files_are_stored_apart_from_its_
     (entry,) = await _versions()
     dist = f'{artifact_content_dir(entry["artifactPath"])}/dist/'
     raw = Store.instance()._store
-    assert await raw.list_files(dist) == [f'{dist}overrides.txt', f'{dist}requirements.txt']
+    assert await raw.list_files(dist) == [f'{dist}overrides.txt', f'{dist}requirements.txt', f'{dist}services.json']
     assert await raw.read_bytes(f'{dist}requirements.txt') == b'requests>=2\r\nhttpx\r\n'
     assert await raw.read_bytes(f'{dist}overrides.txt') == b'numpy<2\n'
 
@@ -1183,7 +1188,7 @@ async def test_a_version_stored_before_its_requirement_files_were_kept_apart_is_
     raw = Store.instance()._store
     dist = f'{artifact_content_dir(entry["artifactPath"])}/dist/'
     await raw.delete_file(f'{dist}requirements.txt')
-    assert await raw.list_files(dist) == []
+    assert await raw.list_files(dist) == [f'{dist}services.json']
 
     monkeypatch.setattr(engine, '_requirements', OrderedDict())
     nodes = await engine.resolve(_caller('u1', []), PIPELINE)
@@ -1197,7 +1202,9 @@ async def test_a_version_uploaded_with_no_requirement_file_stores_none_and_has_n
     await _add(_conn(), _package(), deployTo='@me')
 
     (entry,) = await _versions()
-    assert await Store.instance()._store.list_files(f'{artifact_content_dir(entry["artifactPath"])}/dist/') == []
+    assert await Store.instance()._store.list_files(f'{artifact_content_dir(entry["artifactPath"])}/dist/') == [
+        f'{artifact_content_dir(entry["artifactPath"])}/dist/services.json'
+    ]
     monkeypatch.setattr(engine, '_requirements', OrderedDict())
     nodes = await engine.resolve(_caller('u1', []), PIPELINE)
     assert await engine.requirement_files(nodes['acme.echo']) == {}
@@ -1306,3 +1313,44 @@ async def test_oss_list_nodes_scans_once_and_coalesces_concurrent_callers(rail, 
     # Nothing cached past completion: next call reads fresh
     await node_deploy.list_nodes(_member())
     assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_uploaded_node_stores_definition_under_dist_not_inline_and_keeps_legacy_compat(engine):
+    """R09-C07-02-b2: uploaded nodes keep meta.json lean (no inline services/icons) and read dist/services.json on demand."""
+    from ai.account.deployment_backend import artifact_content_dir
+
+    await _add(_conn(), _package(), deployTo='@me')
+    (entry,) = await _versions()
+    meta_node = entry['metadata']['node']
+    assert 'services' not in meta_node
+    assert 'icons' not in meta_node
+    assert meta_node['definition'] == 'services.json'
+    assert meta_node['uploaded'] is True
+    assert meta_node['summary']['iconSvg'] == '<svg/>'
+    assert node_deploy.is_uploaded(meta_node) is True
+
+    # Definition lives under dist/services.json and resolves cleanly via cold definition_of + resolve_kinds
+    dist_def = f'{artifact_content_dir(entry["artifactPath"])}/dist/services.json'
+    raw_bytes = await Store.instance()._store.read_bytes(dist_def)
+    assert b'acme.echo://' in raw_bytes
+
+    raw_row = {**meta_node, 'artifactPath': entry['artifactPath']}
+    authored = await engine.definition_of(raw_row)
+    assert authored['protocol'] == 'acme.echo://'
+    published, seeded = await engine.resolve_kinds(_caller('u1', []), PIPELINE)
+    assert 'acme.echo' in published and not seeded
+    exp = await engine.expanded(raw_row)
+    assert exp['definition']['icon'].startswith('data:image/svg+xml;base64,')
+
+    # Legacy inline row (pre-fix meta.json without definition/uploaded) still resolves
+    legacy_row = {
+        'nodeId': 'acme.echo',
+        'module': 'acme__echo',
+        'sha256': 'legacy',
+        'services': {'services.json': {'protocol': 'acme.echo://', 'icon': 'echo.svg'}},
+        'icons': {'echo.svg': '<svg/>'},
+    }
+    assert node_deploy.is_uploaded(legacy_row) is True
+    assert (await engine.definition_of(legacy_row))['protocol'] == 'acme.echo://'
+    assert engine._icon_of(legacy_row, {'icon': 'echo.svg'}) == '<svg/>'

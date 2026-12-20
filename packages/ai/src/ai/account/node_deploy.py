@@ -31,6 +31,7 @@ a version to a rung is the rail's pointer move, as for any other kind.
 import asyncio
 import contextvars
 import io
+import json
 import os
 import re
 import stat
@@ -491,6 +492,15 @@ async def write_requirement_files(entry: Dict[str, Any], module: str, data: byte
         await store.write_bytes(f'{dest_root}/{rel}', files[rel])
 
 
+async def write_definition_file(entry: Dict[str, Any], name: str, definition: Dict[str, Any]) -> None:
+    """Store an uploaded node version's authored services.json under ``dist/`` (as seeded nodes do)."""
+    from ai.account.store import Store
+
+    dest_root = f'{artifact_content_dir(str(entry.get("artifactPath") or ""))}/dist'
+    payload = json.dumps(definition, separators=(',', ':')).encode('utf-8')
+    await Store.instance()._store.write_bytes(f'{dest_root}/{name}', payload)
+
+
 async def read_package(node: Dict[str, Any]) -> bytes:
     """The stored package of a resolved node version (``resolve_nodes``)."""
     from ai.account.models import RequestContext
@@ -937,8 +947,8 @@ def is_uploaded(node: Dict[str, Any]) -> bool:
     """
     Whether a resolved node's version was uploaded as a package, not seeded from the build.
 
-    An uploaded version's record holds its definitions (``services``, ``inspect_package``); a seeded one's
-    names its definition file (``definition``, ``seed_nodes``).
+    New uploaded versions carry ``uploaded: True`` and store their definition file under ``dist/``
+    (``definition``); legacy uploaded versions carried their definitions inline (``services``).
 
     Args:
         node: A resolved node (``resolve_nodes``).
@@ -946,4 +956,4 @@ def is_uploaded(node: Dict[str, Any]) -> bool:
     Returns:
         True for an uploaded version.
     """
-    return isinstance(node.get('services'), dict)
+    return bool(node.get('uploaded')) or isinstance(node.get('services'), dict)
