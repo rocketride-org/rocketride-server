@@ -2,11 +2,19 @@ import threading
 import errno
 import tempfile
 import os
+import re
 import imageio_ffmpeg as ffmpeg
 import subprocess
 from abc import ABC, abstractmethod
 from typing import List
-from rocketlib import AVI_ACTION, debug, error as rocketlib_error
+from rocketlib import AVI_ACTION, debug, error as rocketlib_error, warning
+
+# What ffmpeg says, after the bracket that names its part, of an input that was cut short or lost some data. It
+# still exits 0. A decoder's own complaints are not here: a stream recorded from the middle has them and is whole.
+_DAMAGED_INPUT = re.compile(
+    r'\[[^\]]+\]\s+(stream \d+, offset \S+: partial file|File ended prematurely'
+    r'|Packet corrupt \([^)]*\)|corrupt input packet in stream \d+)'
+)
 
 
 class AVIReader(ABC):
@@ -42,6 +50,10 @@ class AVIReader(ABC):
 
         # Decoded bytes delivered to onData() so far; also reset per stream in start()
         self._bytes_read = 0
+
+        # True when a whole input may well give no output: one read from a start time on, or a
+        # filter that may pass nothing. A damaged one with no output is then no failure
+        self._may_be_empty = False
 
     def __del__(self):
         """
@@ -132,6 +144,11 @@ class AVIReader(ABC):
                 # Keep the last line: on a failed decode it is ffmpeg's reason,
                 # which stop() puts in the stream's error
                 self._last_info = value
+
+                # Keep the first sign of a damaged input, for stop()
+                damaged = None if self._damage else _DAMAGED_INPUT.match(value)
+                if damaged:
+                    self._damage = damaged.group(1)
 
                 try:
                     self.onInfo(value)  # Call the callback with the read data
@@ -322,6 +339,7 @@ class AVIReader(ABC):
         # previous stream's last ffmpeg message
         self._bytes_read = 0
         self._last_info = ''
+        self._damage = ''
 
         # Capture errors from the background _data_process thread so they
         # can be re-raised on the pipe thread when stop() is called
@@ -364,13 +382,15 @@ class AVIReader(ABC):
 
         A stream whose decoder failed is a failed stream, so after the cleanup
         this raises rather than returning as if the input decoded to nothing.
+        An input ffmpeg found cut short or damaged leaves one warning.
 
         Raises:
             Exception: The first error the data callback raised on the data thread.
             RuntimeError: ffmpeg exited nonzero by itself (it could not read or
                 decode the input); its last stderr line is in the message. An exit
                 the consumer caused (``end_decoding``) or this method's own kill
-                after the wait timed out is not reported here.
+                after the wait timed out is not reported here. Or the input was cut
+                short or damaged and nothing came out of it.
         """
         debug(f'[Reader] Stopping {self._name}')
 
@@ -447,6 +467,14 @@ class AVIReader(ABC):
         self.stdin = None
         self.stdout = None
         self.stderr = None
+
+        # ffmpeg ends well on a damaged input too. What came out was delivered, but is less than was sent.
+        # An error of the callback or of ffmpeg itself is raised below instead
+        if self._damage and self._error is None and self._exit_code == 0 and not self._ended_by_consumer:
+            damaged = f'[Reader] {self._name}: the input is cut short or damaged ({self._damage})'
+            if not self._bytes_read and not self._may_be_empty:
+                raise RuntimeError(f'{damaged}, and nothing could be read from it')
+            warning(f'{damaged}; the result may be incomplete')
 
         # Re-raise any error captured from the background _data_process
         # thread.  This runs on the pipe thread (called from writeAVI(END)),
