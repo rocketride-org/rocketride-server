@@ -245,7 +245,9 @@ the frame's bytes, as a request's payload is:
   per write (`json`, `questions`, `tags`) receives the frames since the previous
   end as one value at that point, at most 250 MB; the byte lanes and `text` receive
   each frame as it comes in order. An ordinary `write` sent after the response
-  therefore lands after the streamed one.
+  therefore lands after the streamed one. A sender that learns of the end only
+  after its last data ends the streamed write with an empty frame, which a byte
+  lane or `text` does not receive.
 
 ```json
 {

@@ -62,6 +62,11 @@ class _FakePipe:
         self.writes.append(chunk)
         self.calls.append('write')
 
+    async def _write_part(self, chunk, last):
+        """Record one piece of a streamed write as a write; the empty one that only ends it is not data."""
+        if chunk:
+            await self.write(chunk)
+
     async def close(self):
         """Return the canned result (or raise if configured to)."""
         self.calls.append('close')
@@ -144,6 +149,8 @@ class _Request:
         # What the door reads (headers, then a body stream or a form), and how the caller behaves
         self.headers = {'Content-Type': content_type}
         self._chunks = list(chunks)
+        if self._chunks and not disconnect_mid_body:
+            self.headers['Content-Length'] = str(sum(map(len, self._chunks)))
         self._fields = list(fields)
         self._disconnect_mid_body = disconnect_mid_body
         self._leaves = leaves
@@ -299,11 +306,18 @@ class _EnginePipe:
         self.calls = []
         self.cancel_answered = threading.Event()
         self._conn = conn
+        self._place = 0
 
     async def write(self, chunk):
         """Send a write frame."""
         self.calls.append('write')
         await self._conn._write({}, {'pipeId': self.pipe_id, 'data': chunk})
+
+    async def _write_part(self, chunk, last):
+        """Send one frame of a streamed write, with its place and whether it ends the write."""
+        self.calls.append('write')
+        place, self._place = self._place, self._place + 1
+        await self._conn._write({}, {'pipeId': self.pipe_id, 'data': chunk, 'streamSeq': place, 'streamEnd': last})
 
     async def cancel(self):
         """Send a cancel frame; its refusal is the error the SDK raises."""
@@ -1035,15 +1049,17 @@ async def test_a_pipe_that_opens_after_the_caller_left_is_cancelled_at_once():
 class _UploadThatBreaksOff(UploadFile):
     """A form's text file whose upload breaks off after its first chunk, as a multipart read can fail."""
 
-    def __init__(self, first_chunk):
+    def __init__(self, first_chunk, size):
         """
         Hold the one chunk that arrives before the read fails.
 
         Args:
             first_chunk: The bytes the first read returns.
+            size: The size the form says the file has.
         """
         # A plain-text upload with nothing behind it but the one chunk
-        super().__init__(io.BytesIO(b''), filename='notes.txt', headers=Headers({'content-type': 'text/plain'}))
+        headers = Headers({'content-type': 'text/plain'})
+        super().__init__(io.BytesIO(b''), filename='notes.txt', headers=headers, size=size)
         self._first_chunk = first_chunk
 
     async def read(self, size=-1):
@@ -1093,7 +1109,7 @@ async def test_a_pipe_stays_held_until_the_sdk_exit_has_closed_it():
 
 @pytest.mark.asyncio
 async def test_a_caller_who_leaves_while_a_broken_upload_is_closed_on_the_way_out_cancels_it(monkeypatch):
-    """A form's file read fails after part of a text body: the SDK's exit closes the pipe and the text is worked on there, and a caller who leaves then still cancels it."""
+    """A form's file read fails once the text body is in: the SDK's exit closes the pipe and the text is worked on there, and a caller who leaves then still cancels it."""
     # The node works on the text until the abort has run; the caller leaves
     # once it is working. Its frames reach a real data connection
     _stub_objects(monkeypatch)
@@ -1125,7 +1141,7 @@ async def test_a_caller_who_leaves_while_a_broken_upload_is_closed_on_the_way_ou
 
     # Bounded, so a close that never ends fails the test instead of hanging it
     request = _Request(
-        fields=[('notes', _UploadThatBreaksOff(b'summarise this'))],
+        fields=[('notes', _UploadThatBreaksOff(b'summarise this', size=14))],
         content_type='multipart/form-data; boundary=x',
         leaves=lambda: asyncio.to_thread(working.wait, 10),
     )
@@ -1141,6 +1157,27 @@ async def test_a_caller_who_leaves_while_a_broken_upload_is_closed_on_the_way_ou
     assert results.objectsCompleted == 0
     assert results.objects['notes']['error']['code'] == 'TASK_CANCELLED'
     assert proc._pipes == set()
+
+
+@pytest.mark.asyncio
+async def test_an_upload_that_breaks_off_is_not_worked_on_as_if_it_were_whole(monkeypatch):
+    """A form's file read fails after part of a text body: that part never reaches the lane, and the object fails."""
+    _stub_objects(monkeypatch)
+    engine = _GatedEnginePipe()
+    pipe, completed, failed = _engine_pipe(monkeypatch, engine)
+    client = _make_client()
+    client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
+    proc = RequestProcessing(client, 'acme.docBrain.parsePDF')
+
+    upload = _UploadThatBreaksOff(b'summarise this', size=900)
+    request = _Request(fields=[('notes', upload)], content_type='multipart/form-data; boundary=x')
+    results = await asyncio.wait_for(proc._processMultipart(request), 15)
+
+    assert pipe.calls == ['write', 'close']
+    assert engine.lanes == [] and engine.committed is False
+    assert failed == [len(b'summarise this')] and completed == []
+    assert results.objectsCompleted == 0
+    assert 'incomplete' in results.objects['notes']['error']['message']
 
 
 # ---------------------------------------------------------------------------

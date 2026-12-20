@@ -195,7 +195,11 @@ A call the server refuses answers `400` (other fields left out here):
   `400`.
 - The refused objects are also listed under `data.objects`.
 
-### Form parts and compressed bodies
+### Large, typed and compressed bodies
+
+A JSON or question body, or a form part with a filename, reaches a pipeline that
+reads JSON or questions as one value of up to 250 MB, whatever chunks it is sent
+in. So send one JSON document per request: several in one body are no valid JSON.
 
 A form part with a filename is sent on under its own type. So is a part without
 one when its type is a question, JSON (an object or an array), an image (but not

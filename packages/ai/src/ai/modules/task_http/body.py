@@ -20,7 +20,7 @@ import re
 import zlib
 from typing import Any, AsyncIterator, Mapping, NamedTuple, Optional, Tuple
 
-from starlette.datastructures import FormData
+from starlette.datastructures import FormData, UploadFile
 from starlette.exceptions import HTTPException
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import Request
@@ -108,12 +108,17 @@ def is_gzip(headers: Mapping[str, str]) -> bool:
 
 async def _unpacked(stream: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
     """
-    A gzip body's content, in pieces of at most ``CONST_HTTP_CHUNK_SIZE``, as it arrives.
+    A gzip body's content, as it arrives, in pieces of at most ``CONST_HTTP_UNPACK_WRITE_BYTES``.
 
     Every member of the body is unpacked, one after the other, and zero bytes
     between and after them are padding, as Python's ``gzip`` reads a file. A body that
     does not begin as gzip does is passed on as it came: a proxy that unpacks
     a body and leaves the header on it sends one.
+
+    Each piece is one round trip to the pipe. So what one chunk of the body
+    unpacks to goes on together, however many small members it holds, and goes
+    on before the next chunk is waited for: a pipe that gets nothing for a
+    minute is taken back.
 
     Args:
         stream: The body as it arrives.
@@ -131,6 +136,7 @@ async def _unpacked(stream: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
     rest = b''
     member: Optional[Any] = None
     begun = False
+    held = bytearray()
 
     async for chunk in stream:
         received += len(chunk)
@@ -171,9 +177,16 @@ async def _unpacked(stream: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
                         f'The gzip body unpacked to more than {CONST_HTTP_UNPACK_MAX_BYTES // (1024 * 1024)} MiB and '
                         f'{CONST_HTTP_UNPACK_MAX_RATIO} times the bytes received by then: send it unpacked'
                     )
-                yield piece
+                if held and len(held) + len(piece) > CONST_HTTP_UNPACK_WRITE_BYTES:
+                    yield bytes(held)
+                    held.clear()
+                held += piece
             # A chunk may hold many pieces and members: other requests get their turn between them
             await asyncio.sleep(0)
+
+        if held:
+            yield bytes(held)
+            held.clear()
 
     # Step 4: the body ended inside a member, or on one byte that began nothing
     if member is not None or (begun and rest):
@@ -182,30 +195,44 @@ async def _unpacked(stream: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
         yield rest
 
 
-async def _joined(pieces: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+async def write_body(pipe: Any, pieces: AsyncIterator[bytes], length: Optional[int]) -> int:
     """
-    Small pieces put together, up to ``CONST_HTTP_UNPACK_WRITE_BYTES``.
+    Write one body to its pipe as one write, however many pieces it comes in.
 
-    Each piece that goes on is one write to the pipe. A lane that takes one
-    value per write needs the value whole, however many pieces and members it
-    was packed in, and a body of many small members would cost a round trip for
-    each.
+    A lane that takes one value per write (JSON, a question) needs the body
+    whole. The task puts the pieces together for such a lane and hands every
+    other lane each piece as it comes (``DataConn._stream_write_sync``), so
+    nothing is kept here and no piece waits for the next.
 
     Args:
-        pieces: The pieces, in order.
+        pipe: The body's open pipe, written by nobody else.
+        pieces: The body, in order.
+        length: The body's length; None or 0 when it is not known. The last
+            piece of a known length says it is the last, which saves the
+            empty write that says so after it.
 
-    Yields:
-        The same bytes in fewer pieces; a longer piece goes on as it is. When
-        ``pieces`` raises, what is held is dropped.
+    Returns:
+        How many bytes were written.
+
+    Raises:
+        PipeException: A write was refused.
     """
-    held = bytearray()
+    sent = 0
+    begun = False
     async for piece in pieces:
-        if held and len(held) + len(piece) > CONST_HTTP_UNPACK_WRITE_BYTES:
-            yield bytes(held)
-            held.clear()
-        held += piece
-    if held:
-        yield bytes(held)
+        if not piece:
+            continue
+        sent += len(piece)
+        last = 0 < (length or 0) <= sent
+        if last and not begun:
+            # The whole body in one piece: an ordinary write
+            await pipe.write(piece)
+        else:
+            await pipe._write_part(piece, last)
+        begun = not last
+    if begun:
+        await pipe._write_part(b'', True)
+    return sent
 
 
 def body_of(request: Request) -> AsyncIterator[bytes]:
@@ -222,7 +249,21 @@ def body_of(request: Request) -> AsyncIterator[bytes]:
         TaskError: The body is packed in a way this server cannot unpack (``is_gzip``).
     """
     stream = request.stream()
-    return _joined(_unpacked(stream)) if is_gzip(request.headers) else stream
+    return _unpacked(stream) if is_gzip(request.headers) else stream
+
+
+async def pieces_of(file: UploadFile) -> AsyncIterator[bytes]:
+    """
+    A form part's file in pieces of ``CONST_HTTP_CHUNK_SIZE``.
+
+    Args:
+        file: The part, read from where it stands to its end.
+
+    Yields:
+        The pieces, in order.
+    """
+    while piece := await file.read(CONST_HTTP_CHUNK_SIZE):
+        yield piece
 
 
 # ==== Form parts without a filename ============================================

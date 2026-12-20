@@ -9,7 +9,6 @@ from pydantic import BaseModel
 from rocketlib import Entry, getObject
 from rocketlib.config import coerce
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
-from ai.constants import CONST_HTTP_CHUNK_SIZE
 from ai.web import WebServer, response, Request, Result, Header, formatException
 from ai.modules.task.address import Target, check_endpoint_scope, format_target, parse_target
 from ai.modules.task.types import TaskError
@@ -17,7 +16,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.datastructures import UploadFile
 from starlette.requests import ClientDisconnect
 from rocketride import RocketRideClient
-from .body import BrokenBody, FormField, body_of, is_gzip, read_form, typed_field
+from .body import BrokenBody, FormField, body_of, is_gzip, pieces_of, read_form, typed_field, write_body
 
 # The codes the server refuses an object's open with: the target, the caller's
 # rights, the plan and credits, the engine. Raised at the open, no node has
@@ -306,8 +305,9 @@ class RequestProcessing:
                 'objectId': obj.objectId,
                 'size': getattr(obj, 'size', None),
             }
-            # The length of a packed body is not the size of the object
-            if is_gzip(request.headers):
+            # The length of a packed body is not the size of the object, and one beside
+            # Transfer-Encoding counts for nothing: the body ends where its chunks do
+            if is_gzip(request.headers) or 'Transfer-Encoding' in request.headers:
                 obj_metadata.pop('size', None)
 
             self._client.debug_message(f'Starting stream for {filename} with MIME type: {mime_type}')
@@ -320,12 +320,8 @@ class RequestProcessing:
                 # who disconnects mid-body, or a packed body that breaks off,
                 # leaves only part of the object: it is aborted, never closed
                 # as if what arrived were the whole of it
-                total_bytes = 0
                 try:
-                    async for chunk in body_of(request):
-                        if chunk:
-                            total_bytes += len(chunk)
-                            await pipe.write(chunk)
+                    total_bytes = await write_body(pipe, body_of(request), obj_metadata.get('size'))
                 except (ClientDisconnect, BrokenBody) as e:
                     broken = e if isinstance(e, BrokenBody) else None
                     await self._abort()
@@ -387,19 +383,8 @@ class RequestProcessing:
             async with self._pipe(obj_metadata, mime_type) as pipe:
                 self._client.debug_message(f'Opened pipe {pipe.pipe_id} for file {filename}')
 
-                # Stream the file content directly through the pipe
-                chunk_size = CONST_HTTP_CHUNK_SIZE
-                total_bytes = 0
-
-                while True:
-                    chunk = await file.read(chunk_size)
-                    if not chunk:
-                        break
-
-                    total_bytes += len(chunk)
-
-                    # Write chunk directly to pipe (no intermediate storage)
-                    await pipe.write(chunk)
+                # Stream the file content directly through the pipe (no intermediate storage)
+                total_bytes = await write_body(pipe, pieces_of(file), obj_metadata['size'])
 
                 # Get result before context manager closes
                 results = await pipe.close()

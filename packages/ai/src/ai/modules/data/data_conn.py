@@ -920,6 +920,7 @@ class DataConn(DAPConn):
             ValueError: A frame has no data, or a streamed value passes STREAM_VALUE_MAX_BYTES.
         """
         framed = conn_pipe.lane in STREAM_FRAME_LANES
+        begun = conn_pipe.stream_open
         for data, end in frames:
             if data is None:
                 raise ValueError('No data specified')
@@ -927,7 +928,11 @@ class DataConn(DAPConn):
             if isinstance(data, memoryview):
                 data = bytes(data)
             if framed:
-                self._write_sync(conn_pipe, data)
+                # An empty frame that ends a streamed write only ends it: a sender that learns
+                # of the end after its last piece has no data left to send with it
+                if data or not (end and begun):
+                    self._write_sync(conn_pipe, data)
+                begun = not end
                 continue
             # A lane that takes one write as one value: the frames are kept until the one that ends
             # the streamed write, then written as one write, as an unstreamed send makes it. Only

@@ -11,6 +11,7 @@ lane an object reaches and what it reads there.
 - R02-C09-03-b2: a key in the URL of ``/task`` is ignored
 - R03-C08-04-b1: a form part without a filename keeps its type
 - R03-C08-04-b2: a compressed body is unpacked or refused
+- a JSON or question body reaches its lane as one value, whatever its size
 """
 
 import asyncio
@@ -34,6 +35,8 @@ from ai.modules.task.task_control import Listing
 from ai.modules.task.types import TaskError
 from ai.modules.task_http import body as body_mod
 from ai.modules.task_http import task_data as task_data_mod
+from starlette.requests import ClientDisconnect
+
 from rocketlib import IJson
 from rocketride.core.exceptions import PipeException
 
@@ -75,6 +78,8 @@ class _Pipe:
         self.data = b''
         self.writes = []
         self.values = []
+        self.parts = []
+        self.held = b''
         self.closed = self.cancelled = False
         self.lane = None
 
@@ -114,6 +119,15 @@ class _Pipe:
             self.data += chunk
         await asyncio.sleep(0)
 
+    async def _write_part(self, chunk, last):
+        """Take one piece of a streamed write: kept for a lane of values, passed on to any other (DataConn)."""
+        self.parts.append((len(chunk), last))
+        if self.lane in ('json', 'questions'):
+            self.held += chunk
+            chunk, self.held = (self.held, b'') if last else (b'', self.held)
+        if chunk:
+            await self.write(chunk)
+
     async def cancel(self):
         """Give the object up: nothing the pipeline holds of it is processed."""
         self.cancelled = True
@@ -121,6 +135,7 @@ class _Pipe:
     async def close(self):
         """Process the object: what the lane's reader received, or nothing when no component reads it."""
         self._step('close')
+        assert not self.parts or self.parts[-1][1], 'a streamed write that never ended fails the close'
         self.closed = True
         return {} if self.read is None else {self.lane: [self.read]}
 
@@ -647,7 +662,7 @@ def _in_members(content, size):
 )
 @pytest.mark.parametrize('size', [100, 1 << 20], ids=['many-members', 'one-member'])
 def test_a_gzip_value_reaches_its_lane_whole(send, lane, content_type, size):
-    """The json and questions lanes take one value per write, so the pieces are put together first."""
+    """The json and questions lanes take one value per write, and many small members cost no round trip each."""
     content = json.dumps([{'text': f'line {n}'} for n in range(12_000)]).encode()
     assert 64 * 1024 * 3 < len(content) < 1024 * 1024
     pipeline = _Pipeline(lane)
@@ -655,6 +670,32 @@ def test_a_gzip_value_reaches_its_lane_whole(send, lane, content_type, size):
     assert (status, answer['data']['objectsCompleted']) == (200, 1)
     (one,) = pipeline.objects
     assert one.data == content and one.writes == [len(content)] and len(one.values) == 1
+    # One round trip for all the members, and one that ends the write
+    assert one.parts == [(len(content), False), (0, True)]
+
+
+def test_a_slow_gzip_body_goes_on_as_it_arrives():
+    """What has arrived is passed on before more is waited for: a pipe that gets nothing for a minute is taken back."""
+    content = random.Random(2).randbytes(3000)
+    packed = gzip.compress(content)
+    passed = []
+
+    async def arriving():
+        """Three chunks; note what was passed on when each next one was asked for."""
+        for at in range(0, len(packed), 1100):
+            yield packed[at : at + 1100]
+            passed.append(len(b''.join(out)))
+
+    out = []
+
+    async def go():
+        """Take the pieces as they come."""
+        async for piece in body_mod._unpacked(arriving()):
+            out.append(piece)
+
+    asyncio.run(go())
+    assert b''.join(out) == content
+    assert len(passed) == 3 and passed[0] > 0 and passed[1] > passed[0] and passed[2] == 3000
 
 
 def test_a_large_gzip_body_goes_on_in_writes_of_at_most_1_mib(send):
@@ -664,6 +705,109 @@ def test_a_large_gzip_body_goes_on_in_writes_of_at_most_1_mib(send):
     send(pipeline, [('Content-Type', 'application/octet-stream'), GZIP], gzip.compress(content))
     (one,) = pipeline.objects
     assert one.data == content and len(one.writes) == 3 and max(one.writes) <= 1024 * 1024
+
+
+# ---------------------------------------------------------------------------
+# A plain body of any size is one value
+# ---------------------------------------------------------------------------
+
+#: JSON the json and the questions lane both take, larger than any one piece a body arrives in.
+VALUE = json.dumps([{'text': f'line {n}'} for n in range(60_000)]).encode()
+
+
+async def _in_chunks(content, size=50_000):
+    """``content`` as a sender that does not say its length sends it."""
+    for at in range(0, len(content), size):
+        yield content[at : at + size]
+
+
+def _ways(content_type):
+    """Every way ``VALUE`` can be sent: name, headers, body, and the pieces' last one carrying data or not."""
+    raw = ('Content-Type', content_type)
+    form, body = _form(('p', content_type, 'v.json', VALUE))
+    return {
+        'length-known': ([raw, ('Content-Length', str(len(VALUE)))], _in_chunks(VALUE), True),
+        'length-unknown': ([raw], _in_chunks(VALUE), False),
+        'length-unreadable': ([raw, ('Content-Length', 'many')], _in_chunks(VALUE), False),
+        'length-overruled': (
+            [raw, ('Content-Length', '8'), ('Transfer-Encoding', 'chunked')],
+            _in_chunks(VALUE),
+            False,
+        ),
+        'gzip': ([raw, GZIP], gzip.compress(VALUE), False),
+        'file-part': (form, body, True),
+    }
+
+
+@pytest.mark.parametrize(
+    ('lane', 'content_type'), [('json', 'application/json'), ('questions', 'application/rocketride-question')]
+)
+@pytest.mark.parametrize(
+    'way', ['length-known', 'length-unknown', 'length-unreadable', 'length-overruled', 'gzip', 'file-part']
+)
+def test_a_large_value_reaches_its_lane_whole_however_it_is_sent(send, way, lane, content_type):
+    """A lane of values parses each write by itself: a body cut into writes was no JSON."""
+    headers, body, last_has_data = _ways(content_type)[way]
+    pipeline = _Pipeline(lane)
+    status, answer = send(pipeline, headers, body)
+    assert (status, answer['data']['objectsCompleted']) == (200, 1)
+    (one,) = pipeline.objects
+    assert one.writes == [len(VALUE)] and one.data == VALUE and len(one.values) == 1
+    # One streamed write: only its last piece says it ends
+    assert [last for _, last in one.parts] == [False] * (len(one.parts) - 1) + [True]
+    assert (one.parts[-1][0] > 0) is last_has_data
+
+
+@pytest.mark.parametrize('content', [b'{"a": 1}', b'x' * 30])
+def test_a_body_in_one_piece_is_one_ordinary_write(send, content):
+    """The common call costs no round trip more than it did."""
+    for headers, body in (([TEXT], content), _form(('p', 'text/plain', 'f.txt', content))):
+        pipeline = _Pipeline('text')
+        assert send(pipeline, headers, body)[0] == 200
+        (one,) = pipeline.objects
+        assert one.parts == [] and one.writes == [len(content)] and one.data == content
+
+
+def test_an_empty_body_writes_nothing(send):
+    """As before: the object is opened and closed."""
+    for headers, body in (([TEXT], b''), _form(('p', 'text/plain', 'f.txt', b''))):
+        pipeline = _Pipeline('text')
+        assert send(pipeline, headers, body)[0] == 200
+        (one,) = pipeline.objects
+        assert one.parts == [] and one.writes == []
+
+
+def test_another_lane_gets_each_piece_as_it_arrives():
+    """A file is not kept for its end, and no piece waits for the next one."""
+    pipe = _Pipe(_Pipeline('tags'), {}, 'application/octet-stream', None)
+    pipe.lane = 'raw'
+    seen = []
+
+    async def arriving():
+        """Three pieces; note what the pipe had when each next one was asked for."""
+        for piece in (b'one', b'', b'two', b'three'):
+            yield piece
+            seen.append(pipe.data)
+
+    assert asyncio.run(body_mod.write_body(pipe, arriving(), None)) == 11
+    assert seen == [b'one', b'one', b'onetwo', b'onetwothree']
+    assert pipe.writes == [3, 3, 5]
+
+
+def test_a_body_its_sender_cuts_short_never_ends_its_value():
+    """What arrived may be valid JSON by itself: it is not the value the sender meant."""
+    pipe = _Pipe(_Pipeline('json'), {}, 'application/json', None)
+    pipe.lane = 'json'
+
+    async def cut():
+        """A whole value and some spaces, then the sender is gone."""
+        yield b'{"a": 1}'
+        yield b'   '
+        raise ClientDisconnect()
+
+    with pytest.raises(ClientDisconnect):
+        asyncio.run(body_mod.write_body(pipe, cut(), 900))
+    assert pipe.values == [] and pipe.parts == [(8, False), (3, False)]
 
 
 @pytest.mark.parametrize('body', [b'', b'h', b'hello', b'\x1f', b'\x1fhello', b'\0\0hello'])

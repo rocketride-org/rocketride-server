@@ -284,8 +284,8 @@ CONST_HTTP_CHUNK_SIZE = 64 * 1024  # bytes per chunk for streaming data (64KB)
 # file that packs very well is still taken.
 CONST_HTTP_UNPACK_MAX_BYTES = 100 * 1024 * 1024  # bytes a gzip body may always unpack to (100MB)
 CONST_HTTP_UNPACK_MAX_RATIO = 100  # times the bytes received a gzip body may unpack to beyond that
-# One write of unpacked data, the size an inline submit may have: a lane that takes
-# one value per write (JSON, a question) gets a body up to this size as one value
+# One write of unpacked data, the size an inline submit may have: the small pieces one
+# chunk of a gzip body unpacks to are put together up to it, to save a round trip for each
 CONST_HTTP_UNPACK_WRITE_BYTES = 1024 * 1024  # bytes of a gzip body put together into one write (1MB)
 
 # =============================================================================
