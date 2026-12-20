@@ -909,3 +909,88 @@ async def test_ensure_engine_rechecks_profiler_crash_veto_under_start_gate():
     assert built_engines == []
     assert control.task is old_engine
     assert control.moved_to is shape
+
+
+@pytest.mark.asyncio
+async def test_overlapping_starts_and_stop_start_serialize_cleanly_without_losing_ownership():
+    """#4993874536 / #4993874544: per-control serialization preserves ownership across concurrent starts and stop+start."""
+    import asyncio
+
+    engine = _make_engine(engine_key='hash-1:user-1')
+    control = SimpleNamespace(
+        id='dev.pipe.wh',
+        key=TARGET,
+        address='dev.pipe.wh',
+        teamId='team-1',
+        rung='spec',
+        owner_id='user-1',
+        task=engine,
+        profile_engine=None,
+        dormant=False,
+        draining=[],
+        begin_request=MagicMock(),
+        end_request=MagicMock(),
+    )
+    engine._holds[TARGET] = control
+
+    first_started = asyncio.Event()
+    allow_first = asyncio.Event()
+    calls = []
+
+    async def fake_send_data(req):
+        cmd = req.get('command')
+        calls.append(cmd)
+        if cmd == 'rrext_cprofile_start':
+            if len([c for c in calls if c == 'rrext_cprofile_start']) == 1:
+                first_started.set()
+                await allow_first.wait()
+                return {'body': {'status': 'started'}}
+            if len([c for c in calls if c == 'rrext_cprofile_start']) == 2:
+                return {'body': {'status': 'error', 'message': 'already active'}}
+            return {'body': {'status': 'started'}}
+        if cmd == 'rrext_cprofile_stop':
+            return {'body': {'status': 'completed'}}
+        return {'body': {}}
+
+    engine._send_data = fake_send_data
+
+    conn = _make_conn(account_info=_account_info(), server=_server_for(control))
+
+    # 1. Two overlapping starts: first succeeds, second gets duplicate error; ownership stays intact.
+    t1 = asyncio.create_task(
+        CProfileCommands.on_rrext_cprofile_start(
+            conn, {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET}}
+        )
+    )
+    await asyncio.wait_for(first_started.wait(), timeout=2.0)
+    t2 = asyncio.create_task(
+        CProfileCommands.on_rrext_cprofile_start(
+            conn, {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET}}
+        )
+    )
+    await asyncio.sleep(0.01)
+    allow_first.set()
+    r1, r2 = await asyncio.gather(t1, t2)
+    assert r1['body']['status'] == 'started'
+    assert r2['body']['status'] == 'error'
+    assert TARGET in engine._profile_claims
+    assert TARGET in engine._profile_confirmed
+    assert control.profile_engine is engine
+
+    # 2. Overlapping stop + start: stop completes and clears its own generation before start claims a fresh one.
+    stop_task = asyncio.create_task(
+        CProfileCommands.on_rrext_cprofile_stop(
+            conn, {'command': 'rrext_cprofile_stop', 'arguments': {'target': TARGET}}
+        )
+    )
+    start_task = asyncio.create_task(
+        CProfileCommands.on_rrext_cprofile_start(
+            conn, {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET}}
+        )
+    )
+    r_stop, r_start = await asyncio.gather(stop_task, start_task)
+    assert r_stop['body']['status'] == 'completed'
+    assert r_start['body']['status'] == 'started'
+    assert TARGET in engine._profile_claims
+    assert TARGET in engine._profile_confirmed
+    assert control.profile_engine is engine

@@ -3802,7 +3802,7 @@ async def test_uvicorn_exiting_aborts_already_scheduled_listener_restart(catalog
 
 @pytest.mark.asyncio
 async def test_ensure_engine_refuses_new_build_if_shutdown_begins_while_waiting_in_start_gate(
-    catalog, engines, restarts
+    catalog, engines, restarts, monkeypatch
 ):
     """#4987417846: if server shutdown begins while a listener restart waits in the start lock, _build refuses."""
     ts = _server()
@@ -3813,10 +3813,20 @@ async def test_ensure_engine_refuses_new_build_if_shutdown_begins_while_waiting_
     key = crashed.engine_key
     built_before = len(engines)
 
+    entered_gate = asyncio.Event()
+    orig_try_start_lock = ts._engines.try_start_lock
+
+    async def spy_try_start_lock(lock_key):
+        if lock_key == key and ts._restart_tasks:
+            entered_gate.set()
+        return await orig_try_start_lock(lock_key)
+
+    monkeypatch.setattr(ts._engines, 'try_start_lock', spy_try_start_lock)
+
     # Hold the start lock before the crash so _restart_listener blocks inside ensure_engine's start gate.
     async with ts._engines.start_lock(key):
         await _crash(crashed)
-        await asyncio.sleep(0.02)
+        await asyncio.wait_for(entered_gate.wait(), timeout=2.0)
         assert listener.dormant
         assert ts._restart_tasks
         uv.should_exit = True

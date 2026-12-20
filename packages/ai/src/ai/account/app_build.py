@@ -1033,6 +1033,8 @@ class AppBuildWorker:
         self._pending: set = set()
         self._sem = asyncio.Semaphore(_CONCURRENCY)
         self._inflight: set = set()
+        self._recheck_tasks: Dict[Tuple[str, str, int], asyncio.Task] = {}
+        self._deferred_rechecks: Dict[Tuple[str, str, int], float] = {}
         self._loop_task: Optional[asyncio.Task] = None
         self._stopping = False
         self._host = socket.gethostname()
@@ -1084,19 +1086,64 @@ class AppBuildWorker:
                 return _process_is_alive(pid, expected_create_time=expected_start)
         return True
 
-    async def _has_harvested_artifact(self, content_root: str) -> bool:
-        """Return True when ``dist/remoteEntry.js`` is already present in the store.
+    def _owner_lease_remaining(self, prior: Dict[str, Any], now: Optional[float] = None) -> float:
+        """Seconds remaining before ``prior``'s owner lease expires, plus a small margin."""
+        owner = prior.get('owner') if isinstance(prior.get('owner'), dict) else {}
+        current_time = time.time() if now is None else now
+        heartbeat = owner.get('heartbeatAt')
+        if not isinstance(heartbeat, (int, float)):
+            heartbeat = prior.get('startedAt')
+        if not isinstance(heartbeat, (int, float)):
+            return 0.1
+        remaining = _OWNER_LEASE_SECONDS - (current_time - float(heartbeat))
+        return max(0.05, min(remaining + 0.05, _OWNER_LEASE_SECONDS + 0.05))
 
-        Harvest uploads ``remoteEntry.js`` last, so its presence proves every
-        file in ``dist/`` was written before an interruption prior to the ``ok`` stamp.
-        """
-        if not content_root:
+    def _schedule_recheck(self, key: Tuple[str, str, int], delay: float) -> None:
+        """Re-enqueue a build skipped due to a live owner once its lease would expire."""
+        if self._stopping or key in self._recheck_tasks:
+            return
+
+        async def _delayed() -> None:
+            try:
+                await asyncio.sleep(delay)
+                if not self._stopping:
+                    self.enqueue(*key)
+            except asyncio.CancelledError:
+                return
+            finally:
+                self._recheck_tasks.pop(key, None)
+
+        self._recheck_tasks[key] = asyncio.create_task(_delayed())
+
+    async def _has_harvested_artifact(self, content_root: str, expected_attempt: int) -> bool:
+        """Return True only when an explicit completed-harvest marker for ``expected_attempt`` matches ``dist/remoteEntry.js``."""
+        if not content_root or expected_attempt < 1:
             return False
+        marker_path = f'{content_root}/.harvest-complete.json'
         entry_path = f'{content_root}/dist/remoteEntry.js'
         try:
             from ai.account.store import StorageNotFoundError, Store
 
             store = Store.instance()._store
+            raw_marker = await store.read_file(marker_path)
+            marker = json.loads(
+                raw_marker.decode('utf-8') if isinstance(raw_marker, (bytes, bytearray)) else raw_marker
+            )
+        except (StorageNotFoundError, FileNotFoundError, ValueError, TypeError, UnicodeDecodeError):
+            return False
+        except Exception as exc:
+            debug(f'[app_build] harvest marker probe failed for {marker_path}: {exc}')
+            return False
+        if (
+            not isinstance(marker, dict)
+            or marker.get('complete') is not True
+            or marker.get('attempt') != expected_attempt
+            or not isinstance(marker.get('entryBytes'), int)
+            or isinstance(marker.get('entryBytes'), bool)
+            or marker['entryBytes'] <= 0
+        ):
+            return False
+        try:
             opened = await store.open_read(entry_path)
         except (StorageNotFoundError, FileNotFoundError):
             return False
@@ -1106,7 +1153,7 @@ class AppBuildWorker:
         context = opened.get('context')
         size = int(opened.get('size') or 0)
         try:
-            return size > 0
+            return size == marker['entryBytes']
         finally:
             try:
                 await store.close_read(entry_path, context)
@@ -1142,6 +1189,13 @@ class AppBuildWorker:
             except (asyncio.CancelledError, Exception):
                 pass
             self._loop_task = None
+        rechecks = list(self._recheck_tasks.values())
+        self._recheck_tasks.clear()
+        self._deferred_rechecks.clear()
+        for task in rechecks:
+            task.cancel()
+        if rechecks:
+            await asyncio.gather(*rechecks, return_exceptions=True)
         inflight = list(self._inflight)
         for task in inflight:
             task.cancel()
@@ -1190,8 +1244,11 @@ class AppBuildWorker:
         finally:
             self._pending.discard(key)
             self._sem.release()
+        recheck_delay = self._deferred_rechecks.pop(key, None)
         if requeue and not self._stopping:
             self.enqueue(*key)
+        elif recheck_delay is not None and not self._stopping:
+            self._schedule_recheck(key, recheck_delay)
 
     async def _startup_sweep(self) -> None:
         """Requeue interrupted work + delete AGED scratch dirs.
@@ -1248,6 +1305,7 @@ class AppBuildWorker:
         if prior.get('status') in ('ok', 'failed'):
             return False  # already terminal (requeue race) — nothing to do.
         if self._owner_is_live(prior):
+            self._deferred_rechecks[(org_id, app_id, version)] = self._owner_lease_remaining(prior)
             debug(f'[app_build] {app_id} v{version}: skipping active build owned by another live worker')
             return False
         prior_attempt = int(prior.get('attempt') or 0)
@@ -1255,7 +1313,7 @@ class AppBuildWorker:
         if (
             prior.get('status') == 'building'
             and prior.get('phase') == 'harvest'
-            and await self._has_harvested_artifact(content_root)
+            and await self._has_harvested_artifact(content_root, prior_attempt)
         ):
             now = time.time()
             ok_build: Dict[str, Any] = {
@@ -1706,12 +1764,26 @@ class AppBuildWorker:
         # Upload remoteEntry.js last so its presence in dist/ proves every other file landed.
         harvest_files.sort(key=lambda item: (item[0] == 'remoteEntry.js', item[0]))
         count = 0
+        entry_bytes = 0
         try:
             for rel, abs_path in harvest_files:
                 with open(abs_path, 'rb') as handle:
                     data = handle.read()
                 await raw.write_bytes(f'{content_root}/dist/{rel}', data)
+                if rel == 'remoteEntry.js':
+                    entry_bytes = len(data)
                 count += 1
+            marker = json.dumps(
+                {
+                    'complete': True,
+                    'attempt': int(build.get('attempt') or 0),
+                    'files': count,
+                    'entry': 'remoteEntry.js',
+                    'entryBytes': entry_bytes,
+                },
+                separators=(',', ':'),
+            ).encode('utf-8')
+            await raw.write_bytes(f'{content_root}/.harvest-complete.json', marker)
         except Exception as exc:
             raise BuildInfraFailure('harvest', f'store write failed after {count} file(s): {exc}')
         log_parts.append(f'== harvest ==\n{count} file(s) -> {content_root}/dist/')

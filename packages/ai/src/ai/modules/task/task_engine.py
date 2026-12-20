@@ -3502,6 +3502,15 @@ class TaskEngine(DAPBase):
         self._profile_confirmed: Set[str] = set()
         self._inflight_profile_releases: Dict[str, Set[Tuple[int, asyncio.Event]]] = {}
         self._pending_profile_releases: Dict[str, int] = {}
+        self._profile_control_locks: Dict[str, asyncio.Lock] = {}
+
+    def profiler_control_lock(self, control_id: str) -> asyncio.Lock:
+        """Serialize overlapping profiler start/stop mutations for ``control_id``."""
+        lock = self._profile_control_locks.get(control_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._profile_control_locks[control_id] = lock
+        return lock
 
     def claim_profiler(self, control_id: str) -> Tuple[int, Optional[int]]:
         """Record a provisional profiler claim for ``control_id`` from the engine-wide generation counter.
@@ -3543,13 +3552,20 @@ class TaskEngine(DAPBase):
             self._profile_claims.pop(control_id, None)
             self._profile_confirmed.discard(control_id)
 
-    def complete_profiler(self, control_id: str) -> None:
-        """Clear profiler ownership tracking after an explicit stop completes."""
+    def complete_profiler(self, control_id: str, *, generation: Optional[int] = None) -> bool:
+        """Clear profiler ownership tracking after an explicit stop completes.
+
+        When ``generation`` is supplied, clears only if that generation is still
+        current (so an older stop cannot wipe a newer start's claim).
+        """
         if not control_id:
-            return
+            return False
+        if generation is not None and self._profile_claims.get(control_id) != generation:
+            return False
         self._profile_claims.pop(control_id, None)
         self._profile_confirmed.discard(control_id)
         self._pending_profile_releases.pop(control_id, None)
+        return True
 
     async def release_profiler(
         self,

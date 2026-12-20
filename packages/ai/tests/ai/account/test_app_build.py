@@ -1308,3 +1308,83 @@ async def test_interruption_between_harvest_and_ok_stamp_on_final_attempt_recove
     assert final['phase'] == 'harvest'
     assert 'owner' not in final
     assert (home / 'dist' / 'remoteEntry.js').is_file()
+    assert (home / '.harvest-complete.json').is_file()
+
+
+@pytest.mark.asyncio
+async def test_partial_or_unmarked_remote_entry_is_not_adopted_as_ok(monkeypatch, build_store, toolchain):
+    """A pre-upgrade or truncated remoteEntry.js without a matching .harvest-complete.json is never adopted as ok."""
+    now = time.time()
+    rail = _FakeRail(
+        _app_source_zip(),
+        {
+            'status': 'building',
+            'attempt': app_build._MAX_ATTEMPTS,
+            'phase': 'harvest',
+            'startedAt': now - app_build._OWNER_LEASE_SECONDS - 20,
+            'owner': {
+                'host': 'dead-pod',
+                'pid': 1,
+                'workerId': 'dead-worker',
+                'heartbeatAt': now - app_build._OWNER_LEASE_SECONDS - 10,
+            },
+        },
+    )
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    (home / 'dist').mkdir(parents=True, exist_ok=True)
+    (home / 'dist' / 'remoteEntry.js').write_bytes(b'truncated-prefix')
+
+    # 1. No .harvest-complete.json -> must NOT adopt as ok (exhausted attempt fails).
+    worker = AppBuildWorker(server=None)
+    assert await worker._run_job('org1', 'acme.brandy', 1) is False
+    assert rail.stamps[-1]['status'] == 'failed'
+
+    # 2. Marker exists but entryBytes does not match actual remoteEntry.js size -> must NOT adopt as ok.
+    rail.entry['metadata']['build']['status'] = 'building'
+    (home / '.harvest-complete.json').write_text(
+        json.dumps({'complete': True, 'attempt': app_build._MAX_ATTEMPTS, 'entryBytes': 9999}),
+        encoding='utf-8',
+    )
+    assert await worker._run_job('org1', 'acme.brandy', 1) is False
+    assert rail.stamps[-1]['status'] == 'failed'
+
+
+@pytest.mark.asyncio
+async def test_skipped_live_owner_build_schedules_delayed_recheck_and_recovers(monkeypatch, build_store, toolchain):
+    """A build skipped due to an expiring remote owner lease is automatically rechecked and recovered."""
+    import asyncio
+
+    monkeypatch.setattr(app_build, '_OWNER_LEASE_SECONDS', 0.15)
+    now = time.time()
+    rail = _FakeRail(
+        _app_source_zip(),
+        {
+            'status': 'building',
+            'attempt': app_build._MAX_ATTEMPTS,
+            'phase': 'bundle',
+            'startedAt': now,
+            'owner': {
+                'host': 'dead-pod-a',
+                'pid': 1,
+                'workerId': 'dead-worker-a',
+                'heartbeatAt': now,
+            },
+        },
+    )
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+
+    worker = AppBuildWorker(server=None)
+    worker.start()
+    try:
+        worker.enqueue('org1', 'acme.brandy', 1)
+        for _ in range(80):
+            if rail.stamps and rail.stamps[-1].get('status') == 'failed':
+                break
+            await asyncio.sleep(0.02)
+        assert rail.stamps and rail.stamps[-1]['status'] == 'failed'
+    finally:
+        await worker.shutdown()
