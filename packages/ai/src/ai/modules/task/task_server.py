@@ -1679,8 +1679,9 @@ class TaskServer(DAPBase):
         # A connection that attached to a @spec control via execute and disconnected without releasing
         # (such as `rocketride start`) expects that control to outlive the connection
         for _key, control in list(self._task_control.items()):
-            if connection_id in control.attached_conns:
-                control.attached_conns.pop(connection_id, None)
+            attached = getattr(control, 'attached_conns', None)
+            if isinstance(attached, dict) and connection_id in attached:
+                attached.pop(connection_id, None)
                 control.persistent = True
                 control.release_on_empty = False
 
@@ -7976,12 +7977,15 @@ class TaskServer(DAPBase):
 
     def _attach_connection(self, control: TaskControl, conn: Any) -> Optional[int]:
         """Record one live execute attachment of ``conn`` on a ``@spec`` control."""
-        if control.rung != 'spec':
+        if getattr(control, 'rung', None) != 'spec':
+            return None
+        attached = getattr(control, 'attached_conns', None)
+        if not isinstance(attached, dict):
             return None
         conn_id = self._conn_id_of(conn)
         if conn_id is None:
             return None
-        control.attached_conns[conn_id] = control.attached_conns.get(conn_id, 0) + 1
+        attached[conn_id] = attached.get(conn_id, 0) + 1
         return conn_id
 
     @staticmethod
@@ -7989,11 +7993,14 @@ class TaskServer(DAPBase):
         """Remove one live execute attachment of ``conn_id`` on ``control``."""
         if conn_id is None:
             return
-        remaining = control.attached_conns.get(conn_id, 0) - 1
+        attached = getattr(control, 'attached_conns', None)
+        if not isinstance(attached, dict):
+            return
+        remaining = attached.get(conn_id, 0) - 1
         if remaining > 0:
-            control.attached_conns[conn_id] = remaining
+            attached[conn_id] = remaining
         else:
-            control.attached_conns.pop(conn_id, None)
+            attached.pop(conn_id, None)
 
     async def release_task_attachment(
         self, control: TaskControl, conn_id: Optional[int], *, created: bool = False
