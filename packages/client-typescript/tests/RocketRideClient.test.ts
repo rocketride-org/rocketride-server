@@ -2350,31 +2350,55 @@ describe('RocketRideClient sendFiles concurrency', () => {
 		expect(JSON.parse(new TextDecoder().decode(streamedWrites[0]))).toEqual({ payload: 'x'.repeat(300_000) });
 	});
 
-	it('falls back to chunked stream writes for application/json files over the single-frame transport limit', async () => {
+	it('sends an application/json file above the old 64 KiB margin as one logical write when it fits the transport limit', async () => {
+		const client = new RocketRideClient({ auth: 'test-key', uri: 'http://localhost:5565' });
+		const writes: Uint8Array[] = [];
+		const validJson = new TextEncoder().encode(JSON.stringify({ ok: true }));
+		const overOldCutoffFile = {
+			name: 'near-limit.json',
+			size: 250 * 1024 * 1024 - 32 * 1024,
+			type: 'application/json',
+			arrayBuffer: jest.fn(async () => validJson.buffer.slice(validJson.byteOffset, validJson.byteOffset + validJson.byteLength)),
+			stream: jest.fn(() => {
+				throw new Error('JSON uploads must not be split through file.stream()');
+			}),
+		} as unknown as File;
+
+		(client as any).pipe = jest.fn(async () => ({
+			open: jest.fn(async () => undefined),
+			write: jest.fn(async (chunk: Uint8Array) => {
+				JSON.parse(new TextDecoder().decode(chunk));
+				writes.push(chunk);
+			}),
+			close: jest.fn(async () => undefined),
+		}));
+
+		const results = await client.sendFiles([{ file: overOldCutoffFile }], 'task-token');
+
+		expect(results[0].action).toBe('complete');
+		expect(writes).toHaveLength(1);
+		expect(JSON.parse(new TextDecoder().decode(writes[0]))).toEqual({ ok: true });
+	});
+
+	it('returns a size error instead of splitting oversized application/json files across pipe.write calls', async () => {
 		const client = new RocketRideClient({ auth: 'test-key', uri: 'http://localhost:5565' });
 		const writes: Uint8Array[] = [];
 		const arrayBuffer = jest.fn(async () => new ArrayBuffer(0));
-		const chunkA = new TextEncoder().encode('{"part":1,');
-		const chunkB = new TextEncoder().encode('"part2":2}');
 
 		const oversizedFile = {
 			name: 'huge.json',
 			size: 250 * 1024 * 1024,
 			type: 'application/json',
 			arrayBuffer,
-			stream: () =>
-				new ReadableStream<Uint8Array>({
-					start(controller) {
-						controller.enqueue(chunkA);
-						controller.enqueue(chunkB);
-						controller.close();
-					},
-				}),
+			stream: jest.fn(() => {
+				throw new Error('JSON uploads must not be split through file.stream()');
+			}),
 		} as unknown as File;
 
 		(client as any).pipe = jest.fn(async () => ({
 			open: jest.fn(async () => undefined),
 			write: jest.fn(async (chunk: Uint8Array) => {
+				JSON.parse(new TextDecoder().decode(chunk));
 				writes.push(chunk);
 			}),
 			close: jest.fn(async () => undefined),
@@ -2382,9 +2406,41 @@ describe('RocketRideClient sendFiles concurrency', () => {
 
 		const results = await client.sendFiles([{ file: oversizedFile }], 'task-token');
 
-		expect(results[0].action).toBe('complete');
+		expect(results[0].action).toBe('error');
+		expect(results[0].error).toContain('maximum supported JSON upload size');
 		expect(arrayBuffer).not.toHaveBeenCalled();
-		expect(writes).toEqual([chunkA, chunkB]);
+		expect(writes).toEqual([]);
+	});
+
+	it('returns a size error instead of splitting when actual JSON bytes exceed the limit despite a smaller stat size', async () => {
+		const client = new RocketRideClient({ auth: 'test-key', uri: 'http://localhost:5565' });
+		const writes: Uint8Array[] = [];
+		const oversizedBuffer = new ArrayBuffer(250 * 1024 * 1024);
+
+		const mismatchedFile = {
+			name: 'grew.json',
+			size: 64,
+			type: 'application/json',
+			arrayBuffer: jest.fn(async () => oversizedBuffer),
+			stream: jest.fn(() => {
+				throw new Error('JSON uploads must not be split through file.stream()');
+			}),
+		} as unknown as File;
+
+		(client as any).pipe = jest.fn(async () => ({
+			open: jest.fn(async () => undefined),
+			write: jest.fn(async (chunk: Uint8Array) => {
+				JSON.parse(new TextDecoder().decode(chunk));
+				writes.push(chunk);
+			}),
+			close: jest.fn(async () => undefined),
+		}));
+
+		const results = await client.sendFiles([{ file: mismatchedFile }], 'task-token');
+
+		expect(results[0].action).toBe('error');
+		expect(results[0].error).toContain('maximum supported JSON upload size');
+		expect(writes).toEqual([]);
 	});
 });
 

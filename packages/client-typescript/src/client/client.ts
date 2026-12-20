@@ -2963,8 +2963,24 @@ export class RocketRideClient extends DAPClient {
 
 			const finalMimetype = mimetype || file.type || guessMimeType(file.name);
 			const mimeBase = finalMimetype.split(';', 1)[0].trim().toLowerCase();
+			const isJsonUpload = mimeBase === 'application/json';
+			const minWriteHeaderBytes =
+				new TextEncoder().encode(
+					JSON.stringify({
+						type: 'request',
+						seq: 1,
+						command: 'rrext_process',
+						token,
+						arguments: { subcommand: 'write', pipeId: 0 },
+					})
+				).length + 1;
+			const maxJsonBytes = this._streams ? WS_MAX_MESSAGE_BYTES : WS_MAX_MESSAGE_BYTES - minWriteHeaderBytes;
 
 			try {
+				if (isJsonUpload && fileSize > maxJsonBytes) {
+					throw new RangeError(`JSON upload "${file.name}" is ${fileSize} bytes; maximum supported JSON upload size is ${maxJsonBytes} bytes`);
+				}
+
 				// Step 1: Create and open pipe (waits for server to allocate)
 				pipe = await this.pipe(token, this._objinfoWithSize({ name: file.name, ...objinfo }, fileSize), finalMimetype);
 				await pipe.open();
@@ -2978,10 +2994,10 @@ export class RocketRideClient extends DAPClient {
 					upload_time: 0,
 				});
 
-				// Step 3: Transfer data (keep application/json as one logical value when
-				// within the server's value limit, using writeStreamed over STREAM_CHUNK
-				// so each wire frame stays under the transport limit)
-				const singleFrameJsonLimit = WS_MAX_MESSAGE_BYTES - 64 * 1024;
+				// Step 3: Transfer data (keep application/json as one logical value —
+				// using writeStreamed over STREAM_CHUNK when supported, or one pipe.write
+				// when it fits the transport limit — and refuse oversized JSON instead of
+				// splitting it across ordinary pipe.write calls)
 				const emitWriteProgress = (): void => {
 					sendUploadEvent({
 						action: 'write',
@@ -2991,26 +3007,19 @@ export class RocketRideClient extends DAPClient {
 						upload_time: (Date.now() - startTime) / 1000,
 					});
 				};
-				const useWholeJson = mimeBase === 'application/json' && fileSize <= (this._streams ? WS_MAX_MESSAGE_BYTES : singleFrameJsonLimit);
-				if (useWholeJson) {
+				if (isJsonUpload) {
 					const payload = new Uint8Array(await file.arrayBuffer());
+					if (payload.length > maxJsonBytes) {
+						throw new RangeError(`JSON upload "${file.name}" is ${payload.length} bytes; maximum supported JSON upload size is ${maxJsonBytes} bytes`);
+					}
 					if (payload.length > 0) {
 						if (this._streams && payload.length > STREAM_CHUNK) {
 							await pipe.writeStreamed(payload);
-							bytesUploaded += payload.length;
-							emitWriteProgress();
-						} else if (payload.length <= singleFrameJsonLimit) {
-							await pipe.write(payload);
-							bytesUploaded += payload.length;
-							emitWriteProgress();
 						} else {
-							for (let offset = 0; offset < payload.length; offset += STREAM_CHUNK) {
-								const chunk = payload.subarray(offset, offset + STREAM_CHUNK);
-								await pipe.write(chunk);
-								bytesUploaded += chunk.length;
-								emitWriteProgress();
-							}
+							await pipe.write(payload);
 						}
+						bytesUploaded += payload.length;
+						emitWriteProgress();
 					}
 				} else {
 					const reader = file.stream().getReader();
