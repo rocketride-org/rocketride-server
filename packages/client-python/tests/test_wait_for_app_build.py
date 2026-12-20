@@ -57,6 +57,27 @@ async def test_failed_build_raises_naming_build_log():
         await AppsMixin.wait_for_app_build(_FakeRail(_rail('failed')), 'acme.clock', 2, interval=0)
 
 
+@pytest.mark.parametrize('state', ['private', 'submit', 'ready', 'rejected'])
+async def test_a_version_with_no_build_has_nothing_to_wait_for(state):
+    """R01-C08-03-b1: a pipeline is never built. Before: ten minutes, then a timeout."""
+    row = await AppsMixin.wait_for_app_build(_FakeRail(_rail('', state)), 'acme.docBrain', 2, interval=60)
+    assert row['state'] == state
+
+
+@pytest.mark.parametrize('build', ['', 'queued'])
+async def test_a_version_that_never_reached_a_build_says_to_deploy_again(build):
+    """A pipeline that failed to deploy, or an app whose files were not stored: there is no build log to read."""
+    with pytest.raises(RuntimeError, match='failed to deploy — deploy it again') as failed:
+        await AppsMixin.wait_for_app_build(_FakeRail(_rail(build, 'failed')), 'acme.docBrain', 2, interval=60)
+    assert 'build_log' not in str(failed.value)
+
+
+async def test_every_other_build_word_is_waited_for():
+    """Any build that is named and not finished, one this client does not know included."""
+    fake = _FakeRail(_rail('queued'), _rail('seeding'), _rail('building'), _rail('ok'))
+    assert (await AppsMixin.wait_for_app_build(fake, 'acme.clock', 2, interval=0))['buildStatus'] == 'ok'
+
+
 async def test_unknown_version_and_timeout_raise():
     with pytest.raises(RuntimeError, match='not found'):
         await AppsMixin.wait_for_app_build(_FakeRail(_rail('building')), 'acme.clock', 9, interval=0)

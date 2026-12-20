@@ -2204,7 +2204,7 @@ export class RocketRideClient extends DAPClient {
 			pipelineTraceLevel?: PipelineTraceLevel;
 			/** Optional display name for the task (e.g. shown in dashboard). */
 			name?: string;
-			/** @deprecated Ignored and never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection. */
+			/** @deprecated Ignored and never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection. Passing one warns on the console and is named in the result's `ignored`. */
 			env?: Record<string, string>;
 			/** The app this pipeline is run for (`developerId.slug`), attribution only: the server runs the spec in the app's namespace and stamps the usage with it; you pay as without it. */
 			appId?: string;
@@ -2212,7 +2212,8 @@ export class RocketRideClient extends DAPClient {
 			app?: AppPipeRef;
 		} = {}
 	): Promise<Record<string, unknown> & { token: string }> {
-		const { token, filepath, pipeline, source, threads, useExisting, args, ttl, pipelineTraceLevel, name, appId, app } = options;
+		const { token, filepath, pipeline, source, threads, useExisting, args, ttl, pipelineTraceLevel, name, env, appId, app } = options;
+		const envIgnored = Object.keys(env ?? {}).length > 0;
 
 		// Validate required parameters
 		if (app !== undefined) {
@@ -2225,6 +2226,11 @@ export class RocketRideClient extends DAPClient {
 			throw new Error('Pass exactly one of pipeline, filepath or app');
 		} else if (!pipeline && !filepath) {
 			throw new Error('Pipeline configuration or file path is required and must be specified');
+		}
+
+		// On stderr, so it never mixes with what a program prints; no name or value of env is shown
+		if (envIgnored) {
+			console.warn('use({ env }) is ignored: a pipeline reads no environment. Type the value into the node, or use an Agent Connection.');
 		}
 
 		let pipelineConfig: PipelineConfig | undefined;
@@ -2296,7 +2302,7 @@ export class RocketRideClient extends DAPClient {
 			const body = await this.call('execute', arguments_);
 
 			// Extract and validate response: the token slot carries the control id
-			const responseBody = body || {};
+			let responseBody = body || {};
 			const controlId = responseBody.token as string;
 
 			if (!controlId) {
@@ -2304,6 +2310,8 @@ export class RocketRideClient extends DAPClient {
 			}
 
 			this.debugMessage(`Pipeline execution started successfully, control id: ${controlId}`);
+			// It is never sent, so the server cannot name it
+			if (envIgnored) responseBody = { ...responseBody, ignored: [...((responseBody.ignored as string[] | undefined) ?? []), 'env'] };
 
 			// Type assertion to ensure token is present
 			return responseBody as Record<string, unknown> & { token: string };
@@ -4619,7 +4627,8 @@ export class RocketRideClient extends DAPClient {
 	/**
 	 * Wait for one app version's server build to finish — deploying returns
 	 * at once with `buildStatus: 'queued'`, and publish/submit/serve all
-	 * gate on a finished ('ok') build. Polls the version rail.
+	 * gate on a finished ('ok') build. Polls the version rail. A version with
+	 * no build at all (a pipeline) has nothing to wait for.
 	 *
 	 * @param appId - App id
 	 * @param registryVersion - Registry version number from the rail
@@ -4627,8 +4636,8 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.intervalMs - Poll interval (default 3 seconds)
 	 * @param options.onStatus - Called whenever the build status changes, without being awaited
 	 *   (an async one's rejection is reported on the debug channel)
-	 * @returns The version's rail entry once its build is 'ok'
-	 * @throws Error when the build failed, the version is unknown, or the wait timed out
+	 * @returns The version's rail entry once its build is 'ok', or at once when it has no build
+	 * @throws Error when the build or the deploy failed, the version is unknown, or the wait timed out
 	 */
 	async waitForAppBuild(appId: string, registryVersion: number, options: { timeoutMs?: number; intervalMs?: number; onStatus?: (status: string) => void } = {}): Promise<Awaited<ReturnType<RocketRideClient['listDeployments']>>[number]> {
 		const deadline = Date.now() + (options.timeoutMs ?? 10 * 60 * 1000);
@@ -4641,12 +4650,14 @@ export class RocketRideClient extends DAPClient {
 				// Not awaited: an async hook's rejection is observed and reported, never left unhandled
 				if (options.onStatus) observeRejection(options.onStatus(lastStatus), (reason) => this.debugMessage(`Error in user onStatus handler: ${reason}`));
 			}
-			if (row.buildStatus === 'ok') return row;
-			if (row.buildStatus === 'failed' || row.state === 'failed') {
+			if (row.buildStatus === 'failed') {
 				throw new Error(`Version ${registryVersion} of ${appId} failed its server build — read it with buildLog(appId, ${registryVersion})`);
 			}
+			// It never reached a build, so there is no log to read
+			if (row.state === 'failed') throw new Error(`Version ${registryVersion} of ${appId} failed to deploy — deploy it again`);
+			if (row.buildStatus === 'ok' || !row.buildStatus) return row;
 			if (Date.now() >= deadline) {
-				throw new Error(`Timed out waiting for version ${registryVersion} of ${appId} to build (status '${row.buildStatus || 'unknown'}')`);
+				throw new Error(`Timed out waiting for version ${registryVersion} of ${appId} to build (status '${row.buildStatus}')`);
 			}
 			await new Promise((resolve) => setTimeout(resolve, options.intervalMs ?? 3000));
 		}

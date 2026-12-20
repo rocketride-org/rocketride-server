@@ -770,7 +770,7 @@ class ConnectionMixin(DAPClient):
         return await self.login(credential, timeout=timeout)
 
     def get_account_info(self) -> Optional[ConnectResult]:
-        """Return the ConnectResult from the last successful login()."""
+        """Return the account of the last successful login(), as the server last pushed it."""
         return self._connect_result
 
     async def disconnect(self) -> None:

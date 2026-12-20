@@ -1,0 +1,116 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+
+"""
+A pushed account (``apaext_account``) is what ``get_account_info()`` answers from then on.
+
+The TypeScript client has always done so; the Python one kept the account of
+its login (R02-C08-01-b1).
+"""
+
+import pytest
+
+from rocketride import RocketRideClient
+
+KEY = 'rr_real_key'
+SIGNED_IN = {'userId': 'user-1', 'userToken': KEY, 'apps': [], 'serverFeatures': ['oneFrameEvents']}
+# As the server sends it: the whole account, its token blanked
+PUSHED = {'userId': 'user-1', 'userToken': '', 'apps': [{'id': 'acme.clock', 'rung': 'personal'}]}
+
+
+def _client(signed_in=SIGNED_IN, on_event=None):
+    """A client as its login left it, with no transport."""
+    client = RocketRideClient(uri='http://127.0.0.1:1', auth=KEY, env={}, on_event=on_event)
+    client._dap_attempted = True
+    client._connect_result = signed_in and dict(signed_in)
+    return client
+
+
+def _push(body=PUSHED):
+    """The event frame of a pushed account."""
+    return {'type': 'event', 'seq': 7, 'event': 'apaext_account', 'body': body}
+
+
+async def test_a_push_is_the_account_from_then_on():
+    """What the server does is said at login only: an update keeps it."""
+    client = _client()
+    await client.on_event(_push())
+    account = client.get_account_info()
+    assert account['apps'] == PUSHED['apps']
+    assert account['serverFeatures'] == ['oneFrameEvents']
+
+
+async def test_the_callers_handler_already_reads_the_new_account():
+    """A handler told of the change asks the client for the account."""
+    seen = []
+
+    async def on_event(message):
+        seen.append((message['event'], client.get_account_info()['apps']))
+
+    client = _client(on_event=on_event)
+    await client.on_event(_push())
+    assert seen == [('apaext_account', PUSHED['apps'])]
+
+
+async def test_a_blank_token_never_replaces_the_key():
+    """The key is what a reconnect signs in with."""
+    client = _client()
+    await client.on_event(_push())
+    assert client.get_apikey() == KEY
+
+
+async def test_a_token_that_is_sent_is_kept():
+    """As the TypeScript client does."""
+    client = _client()
+    await client.on_event(_push({**PUSHED, 'userToken': 'rr_rotated'}))
+    assert client.get_apikey() == 'rr_rotated'
+
+
+async def test_a_push_while_signed_out_brings_no_account_back():
+    """One that was on its way when the client signed out."""
+    client = _client(signed_in=None)
+    await client.on_event(_push())
+    assert client.get_account_info() is None
+    assert client.get_apikey() == KEY
+
+
+@pytest.mark.parametrize('body', [None, 'text', []])
+async def test_a_push_that_is_no_account_changes_nothing(body):
+    """The account stays as the login gave it."""
+    client = _client()
+    await client.on_event(_push(body))
+    assert client.get_account_info() == SIGNED_IN
+
+
+async def test_every_other_event_leaves_the_account():
+    """Only the account push is one."""
+    client = _client()
+    await client.on_event({**_push(), 'event': 'apaevt_deploy'})
+    assert client.get_account_info() == SIGNED_IN
+
+
+async def test_a_server_that_names_no_features_gets_none_added():
+    """An older server: the key is absent, not empty."""
+    client = _client({'userId': 'user-1', 'userToken': KEY, 'apps': []})
+    await client.on_event(_push())
+    assert 'serverFeatures' not in client.get_account_info()
