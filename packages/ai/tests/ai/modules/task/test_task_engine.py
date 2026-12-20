@@ -4622,6 +4622,29 @@ async def test_a_start_that_failed_never_completes_whatever_its_exit_code():
     t._server.engine_crashed.assert_not_called()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'exit_code, stop_reason, expected_outcome',
+    [
+        (137, None, 'error'),
+        (143, 'ttl', 'ok'),
+        (143, 'user', 'cancelled'),
+    ],
+)
+async def test_post_ready_unrequested_nonzero_exit_records_error_while_preserving_ttl_and_user_stop(
+    exit_code, stop_reason, expected_outcome
+):
+    """#4987307889: an unrequested nonzero exit after readiness records outcome='error', not 'cancelled'."""
+    t = _ending_task(exit_code, was_running=True)
+    t._stop_reason = stop_reason
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+
+    await TaskEngine._terminated(t)
+
+    assert run_log.end_run.await_args.args[0] == expected_outcome
+
+
 # ---------------------------------------------------------------------------
 # A shared engine's exit text: its holders read a fixed sentence, the ops stream the real one
 # ---------------------------------------------------------------------------

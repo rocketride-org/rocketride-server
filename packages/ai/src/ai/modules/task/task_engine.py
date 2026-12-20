@@ -4517,7 +4517,10 @@ class TaskEngine(DAPBase):
         # A ttl-window expiry is SUCCESS: the run stayed up exactly as
         # configured, then shut down. Only a real stop (or abnormal exit)
         # reads as cancelled; a crash, or a start that failed, is an error.
-        if (self._crash or start_failed or self.state is EngineState.FAILED) and stop_reason is None:
+        unrequested_nonzero = not self._exit_event_seen and bool(self._status.exitCode)
+        if (
+            self._crash or start_failed or self.state is EngineState.FAILED or unrequested_nonzero
+        ) and stop_reason is None:
             outcome = 'error'
         elif self._status.state == TASK_STATE.CANCELLED.value:
             outcome = 'ok' if stop_reason == 'ttl' else 'cancelled'
@@ -4933,12 +4936,23 @@ class TaskEngine(DAPBase):
         # Step 2: who receives it (a lifecycle event's action decides which of them take it, _takes_lifecycle)
         event_name = message.get('event', '') if isinstance(message, dict) else ''
         action = body.get('action') if isinstance(body, dict) else None
-        targets = self._route(type, event_name, body if isinstance(body, dict) else {})
+        event_body = body if isinstance(body, dict) else {}
+        targets = self._route(type, event_name, event_body)
         if not targets:
             self.stamp_log_event(message)
             self._run_numbered(numbered, body)
             await self._emit_ops(event_name, body)
             return
+
+        # Capture the trace owner's component map synchronously when routing accepts a flow event,
+        # so an await in _resolve_run_logs crossing the grace deadline still uses the original map.
+        captured_index_map = None
+        if event_name == 'apaevt_flow':
+            trace_id = event_body.get('traceId')
+            owners = getattr(self._server, 'trace_owners', None)
+            if owners is not None and isinstance(trace_id, str) and trace_id:
+                owner = owners.owner(trace_id)
+                captured_index_map = getattr(owner, 'index_map', None) if owner is not None else None
 
         # Step 3: the receiving controls' continua, opened BEFORE the event is
         # numbered: opening a restored continuum lifts the engine's logSeq
@@ -5008,7 +5022,7 @@ class TaskEngine(DAPBase):
                 # The engine names components by stack index; this control's
                 # copy, and its run log, name them as its user wrote them
                 if event_name == 'apaevt_flow':
-                    self._author_flow(key, copy)
+                    self._author_flow(key, copy, index_map=captured_index_map)
                 # The run's chapter is per continuum: the receiving control's
                 # run-begin marker, not the first holder's. A control that
                 # keeps no run log has no chapter, so its copy names none (R63)
@@ -5190,13 +5204,15 @@ class TaskEngine(DAPBase):
             if 'name' in body:
                 body['name'] = control.display_name
 
-    def _author_flow(self, key: str, body: Dict[str, Any]) -> None:
+    def _author_flow(self, key: str, body: Dict[str, Any], *, index_map: Optional[IndexMap] = None) -> None:
         """
         Translate a flow event's stack indexes to the receiving control's author ids (C.23).
 
         Args:
             key: The receiving control's registry key.
             body: The control's copy of the ``apaevt_flow`` body, updated in place.
+            index_map: Component map captured at route acceptance, preserving the original
+                pipeline's ids even if run-log resolution crosses the grace deadline.
         """
         # Step 1: the receiving control; one gone meanwhile gets nothing translated
         try:
@@ -5204,10 +5220,11 @@ class TaskEngine(DAPBase):
         except Exception:
             return
         # Step 2: named as the pipeline this engine's request opened under, which a restart may since have replaced
-        trace_id = body.get('traceId')
-        owners = getattr(self._server, 'trace_owners', None)
-        owner = owners.owner(trace_id) if owners is not None and isinstance(trace_id, str) and trace_id else None
-        index_map = getattr(owner, 'index_map', None) if owner is not None else None
+        if index_map is None:
+            trace_id = body.get('traceId')
+            owners = getattr(self._server, 'trace_owners', None)
+            owner = owners.owner(trace_id) if owners is not None and isinstance(trace_id, str) and trace_id else None
+            index_map = getattr(owner, 'index_map', None) if owner is not None else None
         if index_map is not None:
             control.author_flow(body, self, index_map=index_map)
         else:

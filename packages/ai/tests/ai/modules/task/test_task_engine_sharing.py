@@ -3801,6 +3801,32 @@ async def test_uvicorn_exiting_aborts_already_scheduled_listener_restart(catalog
 
 
 @pytest.mark.asyncio
+async def test_ensure_engine_refuses_new_build_if_shutdown_begins_while_waiting_in_start_gate(
+    catalog, engines, restarts
+):
+    """#4987417846: if server shutdown begins while a listener restart waits in the start lock, _build refuses."""
+    ts = _server()
+    uv = SimpleNamespace(should_exit=False, force_exit=False)
+    ts._server.server = uv
+    listener = await _start(ts, _pipeline(), user='user-a', ttl=0)
+    crashed = listener.task
+    key = crashed.engine_key
+    built_before = len(engines)
+
+    # Hold the start lock before the crash so _restart_listener blocks inside ensure_engine's start gate.
+    async with ts._engines.start_lock(key):
+        await _crash(crashed)
+        await asyncio.sleep(0.02)
+        assert listener.dormant
+        assert ts._restart_tasks
+        uv.should_exit = True
+
+    await _settle(ts)
+    assert len(engines) == built_before
+    assert listener.task is crashed and listener.dormant and listener.engine_state == 'stopped'
+
+
+@pytest.mark.asyncio
 async def test_a_crashed_request_response_engine_waits_for_a_request(catalog, engines, restarts):
     """No ttl-0 holder: the crash leaves the holders dormant and nothing restarts on its own."""
     ts = _server()

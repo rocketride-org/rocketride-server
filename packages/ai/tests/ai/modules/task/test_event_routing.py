@@ -1744,3 +1744,83 @@ async def test_late_flow_event_after_release_hold_uses_original_component_map(ca
     logged_body = logs[0].append.call_args.args[0]['body']
     assert logged_body['component'] == 'prompt_old'
     assert logged_body['pipes'] == ['doc-1', 'webhook_old', 'prompt_old']
+
+
+@pytest.mark.asyncio
+async def test_late_flow_event_keeps_original_component_map_when_resolve_crosses_grace_deadline(
+    catalog, engines, monkeypatch
+):
+    """#4987417840: capturing the owner's index_map at route acceptance preserves component IDs past grace expiry."""
+    ts = _server()
+    old_pipeline = {
+        'schema': 2,
+        'project_id': 'proj-1',
+        'source': 'webhook_old',
+        'components': [
+            {'id': 'webhook_old', 'provider': 'rocketride.webhook', 'config': {}},
+            {
+                'id': 'prompt_old',
+                'provider': 'rocketride.prompt',
+                'config': {},
+                'input': [{'lane': 'questions', 'from': 'webhook_old'}],
+            },
+        ],
+    }
+    new_pipeline = {
+        'schema': 2,
+        'project_id': 'proj-1',
+        'source': 'webhook_new',
+        'components': [
+            {'id': 'webhook_new', 'provider': 'rocketride.webhook', 'config': {}},
+            {
+                'id': 'prompt_new',
+                'provider': 'rocketride.prompt',
+                'config': {},
+                'input': [{'lane': 'questions', 'from': 'webhook_new'}],
+            },
+        ],
+    }
+    control = await _start(ts, old_pipeline)
+    old_engine = control.task
+    old_map = control.index_map
+    task_events, _ = _capture(ts)
+    logs = _logged(old_engine)
+
+    wire = old_engine.trace_ref(9)
+    ts.trace_owners.claim(wire, control.key, 11, index_map=old_map)
+
+    control.pipeline = new_pipeline
+    control.source = 'webhook_new'
+    control.index_cache = None
+    old_engine.release(control.key)
+    control.draining = []
+    ts.trace_owners.release(wire)
+
+    # Simulate the grace deadline expiring while _resolve_run_logs awaits.
+    orig_resolve = old_engine._resolve_run_logs
+
+    async def expire_during_resolve(targets):
+        ts.trace_owners._released.pop(wire, None)
+        assert ts.trace_owners.owner(wire) is None
+        return await orig_resolve(targets)
+
+    monkeypatch.setattr(old_engine, '_resolve_run_logs', expire_during_resolve)
+
+    await old_engine.on_event(
+        {
+            'event': 'apaevt_flow',
+            'body': {'op': 'leave', 'component': '1', 'pipes': ['doc-1', '0', '1'], 'traceId': 9},
+        }
+    )
+
+    flow_deliveries = [
+        call.kwargs['event']['body']
+        for call in task_events.await_args_list
+        if call.kwargs.get('key') == control.key and call.kwargs['event'].get('event') == 'apaevt_flow'
+    ]
+    assert len(flow_deliveries) == 1
+    assert flow_deliveries[0]['component'] == 'prompt_old'
+    assert flow_deliveries[0]['pipes'] == ['doc-1', 'webhook_old', 'prompt_old']
+    logged_body = logs[0].append.call_args.args[0]['body']
+    assert logged_body['component'] == 'prompt_old'
+    assert logged_body['pipes'] == ['doc-1', 'webhook_old', 'prompt_old']

@@ -7616,6 +7616,14 @@ class TaskServer(DAPBase):
             nonlocal built
             # Step 1: the pair captured before the gate must still be the control's
             _require_captured()
+            # Step 1a: no new engine starts once server shutdown has begun
+            if self._is_stopping():
+                raise TaskError(
+                    TaskError.ENGINE_UNAVAILABLE,
+                    f'Task "{control.id}" was not started: the server is stopping',
+                    address=control.address,
+                    engineKey=shape.key,
+                )
             # Re-run caller pre-start checks under the gate (e.g. profiler crash veto during rejoin/lock wait)
             if authorize is not None:
                 authorize(shape)
