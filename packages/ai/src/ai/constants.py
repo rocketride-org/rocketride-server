@@ -279,6 +279,14 @@ CONST_PIPE_HOST_APP_ID = 'rocketride.playground'
 # HTTP/Stream Configuration
 # =============================================================================
 CONST_HTTP_CHUNK_SIZE = 64 * 1024  # bytes per chunk for streaming data (64KB)
+# A body sent with gzip is unpacked as it arrives and stopped once BOTH are
+# passed: a small request that unpacks without end is an attack, while a large
+# file that packs very well is still taken.
+CONST_HTTP_UNPACK_MAX_BYTES = 100 * 1024 * 1024  # bytes a gzip body may always unpack to (100MB)
+CONST_HTTP_UNPACK_MAX_RATIO = 100  # times the bytes received a gzip body may unpack to beyond that
+# One write of unpacked data, the size an inline submit may have: a lane that takes
+# one value per write (JSON, a question) gets a body up to this size as one value
+CONST_HTTP_UNPACK_WRITE_BYTES = 1024 * 1024  # bytes of a gzip body put together into one write (1MB)
 
 # =============================================================================
 # Chat/LLM Retry Configuration

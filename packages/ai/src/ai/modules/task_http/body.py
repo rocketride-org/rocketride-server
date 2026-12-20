@@ -1,16 +1,24 @@
 """
 What the data endpoints (``/webhook``, ``/task/data``) read a request's body as.
 
-The form parser of Starlette keeps the ``Content-Type`` of a part with a
-filename only, so a part without one is read here with its type
-(``read_form``), and ``typed_field`` says what it goes on as.
+Two things the request says about its bytes, and that the pipeline has to be
+given right:
+
+- ``Content-Encoding``: a gzip body is unpacked as it arrives, so a pipeline
+  gets the body the sender packed. A packing this server knows and cannot
+  unpack (``PACKINGS``) refuses the request.
+- the ``Content-Type`` of a form part without a filename: the form parser of
+  Starlette keeps it for a part with a filename only, so the part is read here
+  with its type (``read_form``), and ``typed_field`` says what it goes on as.
 """
 
+import asyncio
 import codecs
 import json
 import math
 import re
-from typing import NamedTuple, Optional, Tuple
+import zlib
+from typing import Any, AsyncIterator, Mapping, NamedTuple, Optional, Tuple
 
 from starlette.datastructures import FormData
 from starlette.exceptions import HTTPException
@@ -19,7 +27,203 @@ from starlette.requests import Request
 
 from rocketlib import IJson
 
+from ai.constants import (
+    CONST_HTTP_CHUNK_SIZE,
+    CONST_HTTP_UNPACK_MAX_BYTES,
+    CONST_HTTP_UNPACK_MAX_RATIO,
+    CONST_HTTP_UNPACK_WRITE_BYTES,
+)
 from ai.modules.data.data_conn import _declared_charset, _is_text_format, _text_decoder
+from ai.modules.task.types import TaskError
+
+# ==== Compressed bodies ========================================================
+
+#: The words of ``Content-Encoding`` that say the body is packed: the IANA
+#: registry's, and those senders write that are not in it. Any other word
+#: (``identity``, or a charset written there by mistake) says nothing.
+PACKINGS = frozenset(
+    {'gzip', 'x-gzip', 'br', 'zstd', 'deflate', 'compress', 'x-compress', 'aes128gcm', 'dcb', 'dcz', 'exi'}
+    | {'pack200-gzip', 'snappy', 'lz4', 'lzma', 'xz', 'bzip2', 'zip', 'gz', 'brotli'}
+)
+
+#: Other spellings of one packing, in a ``Content-Encoding`` or a media type.
+_PACKING_ALIASES = {'gz': 'gzip', 'brotli': 'br', 'zip-compressed': 'zip'}
+
+#: The two bytes every gzip member begins with.
+_GZIP_MAGIC = b'\x1f\x8b'
+
+
+class BrokenBody(ValueError):
+    """A packed body that cannot be unpacked to its end: cut short, damaged, or far larger than what was sent."""
+
+
+def _packing(name: str) -> str:
+    """One name for a packing, however a header or a media type spells it (``x-gzip``, ``gz``: ``gzip``)."""
+    name = name.removeprefix('x-')
+    return _PACKING_ALIASES.get(name, name)
+
+
+def is_gzip(headers: Mapping[str, str]) -> bool:
+    """
+    Whether the request's body is to be unpacked, from its ``Content-Encoding``.
+
+    Args:
+        headers: The request's headers; a repeated header counts as one list.
+
+    Returns:
+        True for a body sent with gzip. False for a body that is read as it
+        came: no packing named, or a file that IS of that packing (its own
+        type is ``application/gzip``, say), which the sender means to store.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT`` for another of ``PACKINGS``, or for more than one.
+    """
+    # Step 1: every word of every Content-Encoding line that names a packing
+    packings = [
+        word
+        for name, value in headers.items()
+        if name.lower() == 'content-encoding'
+        for word in (part.strip().lower() for part in value.split(','))
+        if word in PACKINGS
+    ]
+    if not packings:
+        return False
+
+    if len(packings) == 1:
+        # Step 2: a packed file labelled twice, by its type and by the header, is that file
+        main, _, subtype = headers.get('Content-Type', '').split(';', 1)[0].strip().lower().partition('/')
+        if main == 'application' and _packing(subtype) == _packing(packings[0]):
+            return False
+
+        # Step 3: the one packing unpacked here
+        if packings[0] in ('gzip', 'x-gzip'):
+            return True
+
+    raise TaskError(
+        TaskError.INVALID_ARGUMENT,
+        f'Content-Encoding "{", ".join(packings)}" is not supported: send the body unpacked, or with gzip alone',
+        field='Content-Encoding',
+    )
+
+
+async def _unpacked(stream: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+    """
+    A gzip body's content, in pieces of at most ``CONST_HTTP_CHUNK_SIZE``, as it arrives.
+
+    Every member of the body is unpacked, one after the other, and zero bytes
+    between and after them are padding, as Python's ``gzip`` reads a file. A body that
+    does not begin as gzip does is passed on as it came: a proxy that unpacks
+    a body and leaves the header on it sends one.
+
+    Args:
+        stream: The body as it arrives.
+
+    Yields:
+        The content. A body that is not gzip keeps the chunks it came in.
+
+    Raises:
+        BrokenBody: The body is damaged, ends early, has something else after
+            it, or unpacks to more than ``CONST_HTTP_UNPACK_MAX_BYTES`` and
+            ``CONST_HTTP_UNPACK_MAX_RATIO`` times what was received by then.
+    """
+    received = 0
+    produced = 0
+    rest = b''
+    member: Optional[Any] = None
+    begun = False
+
+    async for chunk in stream:
+        received += len(chunk)
+        rest += chunk
+
+        while rest:
+            if member is None:
+                # Step 1: between members, zero bytes are padding; two bytes tell what follows
+                if begun:
+                    rest = rest.lstrip(b'\0')
+                if len(rest) < len(_GZIP_MAGIC):
+                    break
+                if not rest.startswith(_GZIP_MAGIC):
+                    if begun:
+                        raise BrokenBody('The gzip body is followed by data that is not gzip')
+                    # Not gzip at all: this and every later chunk as it came
+                    yield rest
+                    async for plain in stream:
+                        yield plain
+                    return
+                member = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
+                begun = True
+
+            # Step 2: one bounded piece; what it did not need yet waits in `rest`
+            try:
+                piece = member.decompress(rest, CONST_HTTP_CHUNK_SIZE)
+            except zlib.error as e:
+                raise BrokenBody(f'The gzip body is damaged: {e}') from e
+            rest = member.unconsumed_tail
+            if member.eof:
+                rest, member = member.unused_data, None
+
+            if piece:
+                # Step 3: a small body that unpacks without end is stopped, not stored
+                produced += len(piece)
+                if produced > CONST_HTTP_UNPACK_MAX_BYTES and produced > CONST_HTTP_UNPACK_MAX_RATIO * received:
+                    raise BrokenBody(
+                        f'The gzip body unpacked to more than {CONST_HTTP_UNPACK_MAX_BYTES // (1024 * 1024)} MiB and '
+                        f'{CONST_HTTP_UNPACK_MAX_RATIO} times the bytes received by then: send it unpacked'
+                    )
+                yield piece
+            # A chunk may hold many pieces and members: other requests get their turn between them
+            await asyncio.sleep(0)
+
+    # Step 4: the body ended inside a member, or on one byte that began nothing
+    if member is not None or (begun and rest):
+        raise BrokenBody('The gzip body is cut short')
+    if rest:
+        yield rest
+
+
+async def _joined(pieces: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+    """
+    Small pieces put together, up to ``CONST_HTTP_UNPACK_WRITE_BYTES``.
+
+    Each piece that goes on is one write to the pipe. A lane that takes one
+    value per write needs the value whole, however many pieces and members it
+    was packed in, and a body of many small members would cost a round trip for
+    each.
+
+    Args:
+        pieces: The pieces, in order.
+
+    Yields:
+        The same bytes in fewer pieces; a longer piece goes on as it is. When
+        ``pieces`` raises, what is held is dropped.
+    """
+    held = bytearray()
+    async for piece in pieces:
+        if held and len(held) + len(piece) > CONST_HTTP_UNPACK_WRITE_BYTES:
+            yield bytes(held)
+            held.clear()
+        held += piece
+    if held:
+        yield bytes(held)
+
+
+def body_of(request: Request) -> AsyncIterator[bytes]:
+    """
+    A raw body as its sender meant it: unpacked when it was sent with gzip.
+
+    Args:
+        request: The request, its body not read yet.
+
+    Returns:
+        The body, chunk by chunk.
+
+    Raises:
+        TaskError: The body is packed in a way this server cannot unpack (``is_gzip``).
+    """
+    stream = request.stream()
+    return _joined(_unpacked(stream)) if is_gzip(request.headers) else stream
+
 
 # ==== Form parts without a filename ============================================
 
@@ -73,12 +277,14 @@ async def read_form(request: Request) -> FormData:
 
     Raises:
         HTTPException: The form is broken or over a limit.
+        BrokenBody: The form was sent with gzip and cannot be unpacked to its end.
     """
     # A stand-in that only has a `form` (the tests of the endpoint use one) is read through it
     if not isinstance(request, Request):
         return await request.form()
     try:
-        return await _FormParser(request.headers, request.stream()).parse()
+        stream = _unpacked(request.stream()) if is_gzip(request.headers) else request.stream()
+        return await _FormParser(request.headers, stream).parse()
     except MultiPartException as e:
         raise HTTPException(status_code=400, detail=e.message) from e
 

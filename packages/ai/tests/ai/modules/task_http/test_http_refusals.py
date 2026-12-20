@@ -10,11 +10,17 @@ lane an object reaches and what it reads there.
 - R02-C01-03-b1: a refused call answers 400, not 200
 - R02-C09-03-b2: a key in the URL of ``/task`` is ignored
 - R03-C08-04-b1: a form part without a filename keeps its type
+- R03-C08-04-b2: a compressed body is unpacked or refused
 """
 
 import asyncio
+import bz2
+import gzip
 import json
+import random
 import threading
+import tracemalloc
+import zlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -25,12 +31,14 @@ from fastapi import FastAPI, Request
 from ai.modules.data.data_conn import DataConn, _declared_charset, _text_decoder
 from ai.modules.task.store_gate import require_account_key
 from ai.modules.task.task_control import Listing
+from ai.modules.task.types import TaskError
 from ai.modules.task_http import body as body_mod
 from ai.modules.task_http import task_data as task_data_mod
 from rocketlib import IJson
 from rocketride.core.exceptions import PipeException
 
 TEXT = ('Content-Type', 'text/plain')
+GZIP = ('Content-Encoding', 'gzip')
 ACCOUNT = SimpleNamespace(auth='rr_x', endpoints=None)
 
 #: Every code a refused open answers 400 with, as the contract lists them.
@@ -588,3 +596,303 @@ def test_the_size_limit_of_a_part_without_a_filename_stays(send):
         status, answer = send(_Pipeline(), *_form(('p', content_type, None, big)))
         assert status == 400 and 'maximum size' in answer['error']['message']
     assert send(_Pipeline(), *_form(('p', 'application/pdf', 'f.pdf', big)))[0] == 200
+
+
+# ---------------------------------------------------------------------------
+# R03-C08-04-b2: compressed bodies
+# ---------------------------------------------------------------------------
+
+
+def _body_read(pipeline):
+    """``(text read, declared size or None)`` of the one object a raw body made."""
+    (one,) = pipeline.objects
+    return one.read, one.meta.get('size')
+
+
+@pytest.mark.parametrize('word', ['gzip', 'x-gzip', ' GZIP ', 'identity, gzip', 'gzip,', 'utf-8, gzip'])
+@pytest.mark.parametrize(
+    'packed',
+    [
+        gzip.compress(b'hello'),
+        gzip.compress(b'hel') + gzip.compress(b'lo'),
+        gzip.compress(b'hello') + b'\0' * 700,
+        gzip.compress(b'hel') + b'\0\0' + gzip.compress(b'lo') + b'\0',
+    ],
+    ids=['one-member', 'two-members', 'padded', 'members-and-padding'],
+)
+def test_a_gzip_body_is_read_as_the_same_body_sent_plain(send, word, packed):
+    """The pipeline gets the content, and is never told the packed length is its size."""
+    pipeline = _Pipeline()
+    status, answer = send(pipeline, [TEXT, ('Content-Encoding', word)], packed)
+    assert (status, answer['data']['objectsCompleted']) == (200, 1)
+    assert _body_read(pipeline) == ('hello', None)
+
+
+def test_a_gzip_form_is_read_as_the_same_form_sent_plain(send):
+    """The whole form is packed, its parts are not: each part arrives as in the plain form."""
+    headers, body = _form(('q', 'application/json', None, JSON), ('f', 'text/plain', 'f.txt', b'file'))
+    pipeline = _Pipeline('text', 'json')
+    status, _ = send(pipeline, [*headers, GZIP], gzip.compress(body))
+    assert status == 200
+    assert [(one.lane, one.read) for one in pipeline.objects] == [('json', JSON.decode()), ('text', 'file')]
+
+
+def _in_members(content, size):
+    """``content`` packed as many gzip members of ``size`` bytes each."""
+    return b''.join(gzip.compress(content[at : at + size]) for at in range(0, len(content), size))
+
+
+@pytest.mark.parametrize(
+    ('lane', 'content_type'), [('json', 'application/json'), ('questions', 'application/rocketride-question')]
+)
+@pytest.mark.parametrize('size', [100, 1 << 20], ids=['many-members', 'one-member'])
+def test_a_gzip_value_reaches_its_lane_whole(send, lane, content_type, size):
+    """The json and questions lanes take one value per write, so the pieces are put together first."""
+    content = json.dumps([{'text': f'line {n}'} for n in range(12_000)]).encode()
+    assert 64 * 1024 * 3 < len(content) < 1024 * 1024
+    pipeline = _Pipeline(lane)
+    status, answer = send(pipeline, [('Content-Type', content_type), GZIP], _in_members(content, size))
+    assert (status, answer['data']['objectsCompleted']) == (200, 1)
+    (one,) = pipeline.objects
+    assert one.data == content and one.writes == [len(content)] and len(one.values) == 1
+
+
+def test_a_large_gzip_body_goes_on_in_writes_of_at_most_1_mib(send):
+    """It is put together no further than that, so a large file is never held whole."""
+    content = random.Random(1).randbytes(2_500_000)
+    pipeline = _Pipeline('tags')
+    send(pipeline, [('Content-Type', 'application/octet-stream'), GZIP], gzip.compress(content))
+    (one,) = pipeline.objects
+    assert one.data == content and len(one.writes) == 3 and max(one.writes) <= 1024 * 1024
+
+
+@pytest.mark.parametrize('body', [b'', b'h', b'hello', b'\x1f', b'\x1fhello', b'\0\0hello'])
+def test_a_body_labelled_gzip_that_is_not_goes_on_as_it_is(send, body):
+    """A proxy that unpacks the body and leaves the header sends such a one."""
+    pipeline = _Pipeline()
+    status, _ = send(pipeline, [TEXT, GZIP], body)
+    assert status == 200 and pipeline.objects[0].data == body
+
+
+@pytest.mark.parametrize(
+    ('content_type', 'word'),
+    [
+        ('application/gzip', 'gzip'),
+        ('application/x-gzip', 'gzip'),
+        ('application/gzip', 'x-gzip'),
+        ('Application/GZIP; charset=binary', 'gzip'),
+        ('application/zip', 'zip'),
+        ('application/x-zip-compressed', 'zip'),
+        ('application/x-bzip2', 'bzip2'),
+        ('application/zstd', 'zstd'),
+    ],
+)
+def test_a_packed_file_labelled_twice_is_stored_packed(send, content_type, word):
+    """The type says the packed file is what is sent, so it is not unpacked and not refused."""
+    packed = gzip.compress(b'hello')
+    pipeline = _Pipeline('tags')
+    status, _ = send(pipeline, [('Content-Type', content_type), ('Content-Encoding', word)], packed)
+    assert status == 200 and _body_read(pipeline) == (packed.decode('latin-1'), len(packed))
+
+
+@pytest.mark.parametrize('content_type', ['text/plain', 'application/octet-stream', 'multipart/form-data; boundary=BB'])
+@pytest.mark.parametrize(
+    'lines',
+    [
+        ['br'],
+        ['zstd'],
+        ['deflate'],
+        ['compress'],
+        ['x-compress'],
+        ['aes128gcm'],
+        ['dcb'],
+        ['dcz'],
+        ['exi'],
+        ['pack200-gzip'],
+        ['snappy'],
+        ['lz4'],
+        ['lzma'],
+        ['xz'],
+        ['bzip2'],
+        ['zip'],
+        ['gz'],
+        ['brotli'],
+        ['BR'],
+        ['gzip, gzip'],
+        ['gzip, br'],
+        ['gzip', 'br'],
+        ['identity', 'br'],
+    ],
+    ids=lambda lines: '+'.join(lines),
+)
+def test_a_packing_that_is_not_unpacked_is_refused_before_anything_opens(send, content_type, lines):
+    """The answer names what was sent and what is taken."""
+    pipeline = _Pipeline()
+    headers = [('Content-Type', content_type), *(('Content-Encoding', line) for line in lines)]
+    status, answer = send(pipeline, headers, b'packed')
+    assert (status, answer['error']['code']) == (400, TaskError.INVALID_ARGUMENT)
+    sent = ', '.join(lines).lower().removeprefix('identity, ')
+    assert f'"{sent}"' in answer['error']['message'] and 'gzip' in answer['error']['message']
+    assert pipeline.connected == 0
+
+
+@pytest.mark.parametrize('line', ['', 'identity', ' , ', 'utf-8', 'aws-chunked', 'none'])
+def test_a_body_that_names_no_packing_goes_on_as_it_is(send, line):
+    """A charset written into the wrong header is no packing, and the body keeps its declared size."""
+    pipeline = _Pipeline()
+    status, _ = send(pipeline, [TEXT, ('Content-Encoding', line)], b'hello')
+    assert status == 200 and _body_read(pipeline) == ('hello', 5)
+
+
+BROKEN = {
+    'cut-in-the-data': gzip.compress(b'hello' * 50)[:-12],
+    'cut-in-the-trailer': gzip.compress(b'hello')[:-3],
+    'only-the-magic': b'\x1f\x8b',
+    'damaged': gzip.compress(b'hello')[:-8] + b'\0' * 8,
+    'not-deflate': b'\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03\xff\xff\xff',
+    'followed-by-text': gzip.compress(b'hello') + b'more',
+    'followed-by-one-byte': gzip.compress(b'hello') + b'm',
+    'second-member-cut': gzip.compress(b'hello') + gzip.compress(b'hello')[:-3],
+}
+
+
+@pytest.mark.parametrize('name', BROKEN)
+def test_a_broken_gzip_body_is_cancelled_never_completed(send, name):
+    """What arrived is not the whole body: the object fails with a clear error and is not processed as if it were."""
+    pipeline = _Pipeline()
+    status, answer = send(pipeline, [TEXT, GZIP], BROKEN[name])
+    assert (status, answer['data']['objectsCompleted']) == (200, 0)
+    assert 'gzip body' in answer['data']['objects']['body']['error']['message']
+    assert pipeline.objects[0].cancelled
+
+
+@pytest.mark.parametrize('broken', ['cut', 'damaged'])
+def test_a_broken_gzip_form_is_refused_and_nothing_runs(send, broken):
+    """A form is read whole before any part is sent on, so a broken one is refused like any broken form."""
+    headers, body = _form(('a', None, None, b'1'), ('b', None, 'b.txt', b'2'))
+    packed = gzip.compress(body)
+    packed = packed[:-4] if broken == 'cut' else packed[:-8] + b'\0' * 8
+    pipeline = _Pipeline()
+    status, answer = send(pipeline, [*headers, GZIP], packed)
+    assert status == 400 and 'gzip body' in answer['error']['message']
+    assert pipeline.objects == []
+
+
+def _bomb(mib):
+    """``mib`` MiB of zero bytes, packed: about a thousandth of that."""
+    packer = zlib.compressobj(9, wbits=31)
+    return b''.join(packer.compress(b'\0' * (1 << 20)) for _ in range(mib)) + packer.flush()
+
+
+def test_a_small_body_that_unpacks_to_gigabytes_is_stopped(send):
+    """It is stopped at the limit, in writes of at most 1 MiB, without ever holding what it unpacks to."""
+    bomb = _bomb(2048)
+    pipeline = _Pipeline(keep=False)
+    tracemalloc.start()
+    try:
+        status, answer = send(pipeline, [('Content-Type', 'application/octet-stream'), GZIP], bomb)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    (one,) = pipeline.objects
+    message = answer['data']['objects']['body']['error']['message']
+    assert status == 200 and one.cancelled
+    assert '100 MiB' in message and 'send it unpacked' in message
+    assert max(one.writes) <= 1024 * 1024
+    assert sum(one.writes) <= max(100 * 1024 * 1024, 100 * len(bomb))
+    assert peak < 32 * 1024 * 1024
+
+
+def test_a_form_that_unpacks_to_gigabytes_is_refused(send):
+    """The same limit holds for a form, where the unpacked file would fill the disk."""
+    packer = zlib.compressobj(9, wbits=31)
+    headers, body = _form(('f', 'application/octet-stream', 'f.bin', b''))
+    head = body[: body.index(b'\r\n\r\n') + 4]
+    packed = packer.compress(head) + b''.join(packer.compress(b'\0' * (1 << 20)) for _ in range(300)) + packer.flush()
+    pipeline = _Pipeline()
+    status, answer = send(pipeline, [*headers, GZIP], packed)
+    assert status == 400 and 'send it unpacked' in answer['error']['message']
+    assert pipeline.objects == []
+
+
+@pytest.mark.parametrize(
+    ('limit', 'ratio', 'stopped'), [(1000, 5, True), (1000, 5000, False), (100_000, 5, False)], ids=str
+)
+def test_a_body_is_stopped_only_past_both_limits(send, monkeypatch, limit, ratio, stopped):
+    """A large file that packs well passes, and so does a small one that packs very well."""
+    monkeypatch.setattr(body_mod, 'CONST_HTTP_UNPACK_MAX_BYTES', limit)
+    monkeypatch.setattr(body_mod, 'CONST_HTTP_UNPACK_MAX_RATIO', ratio)
+    _, answer = send(_Pipeline(), [TEXT, GZIP], gzip.compress(b'x' * 50_000))
+    assert ('error' in answer['data']['objects']['body']) == stopped
+
+
+def test_the_limits_are_100_mib_and_100_times():
+    """The numbers the docs page and the CHANGELOG give."""
+    assert (body_mod.CONST_HTTP_UNPACK_MAX_BYTES, body_mod.CONST_HTTP_UNPACK_MAX_RATIO) == (100 * 1024 * 1024, 100)
+
+
+def test_the_limit_counts_every_byte_received_so_far(monkeypatch):
+    """A file that packs little at first and very well at its end passes; the other way round it is stopped."""
+    monkeypatch.setattr(body_mod, 'CONST_HTTP_UNPACK_MAX_BYTES', 1000)
+    monkeypatch.setattr(body_mod, 'CONST_HTTP_UNPACK_MAX_RATIO', 5)
+    little, well = gzip.compress(random.Random(1).randbytes(50_000)), gzip.compress(b'x' * 100_000)
+
+    async def unpacked(*chunks):
+        """The length of what comes out when the body arrives in these chunks."""
+
+        async def arriving():
+            """The chunks, one after the other."""
+            for chunk in chunks:
+                yield chunk
+
+        return sum([len(piece) async for piece in body_mod._unpacked(arriving())])
+
+    assert asyncio.run(unpacked(little, well)) == 150_000
+    with pytest.raises(body_mod.BrokenBody, match='bytes received by then'):
+        asyncio.run(unpacked(well, little))
+
+
+def test_a_body_of_many_members_lets_other_requests_in():
+    """Between two members too, not only between two chunks of the body."""
+
+    async def go():
+        """Count the turns another task gets while one chunk of 500 empty members is unpacked."""
+        turns = 0
+
+        async def other():
+            """Another request."""
+            nonlocal turns
+            while True:
+                turns += 1
+                await asyncio.sleep(0)
+
+        async def arriving():
+            """One chunk."""
+            yield gzip.compress(b'') * 500
+
+        task = asyncio.create_task(other())
+        assert [piece async for piece in body_mod._unpacked(arriving())] == []
+        task.cancel()
+        return turns
+
+    assert asyncio.run(go()) >= 500
+
+
+@pytest.mark.parametrize('size', [1, 2, 3, 7, 1000])
+def test_the_pieces_a_body_arrives_in_change_nothing(size):
+    """The two first bytes, the members and the padding may be cut anywhere."""
+    content = bytes(range(256)) * 40
+    packed = gzip.compress(content[:5000]) + b'\0\0\0' + gzip.compress(content[5000:]) + b'\0'
+
+    async def arriving(data):
+        """The body, ``size`` bytes at a time."""
+        for start in range(0, len(data), size):
+            yield data[start : start + size]
+
+    async def read(data):
+        """Everything that comes out."""
+        return b''.join([piece async for piece in body_mod._unpacked(arriving(data))])
+
+    assert asyncio.run(read(packed)) == content
+    assert asyncio.run(read(b'\x1fplain')) == b'\x1fplain'
+    assert asyncio.run(read(bz2.compress(b'x'))) == bz2.compress(b'x')

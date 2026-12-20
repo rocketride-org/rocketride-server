@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.datastructures import UploadFile
 from starlette.requests import ClientDisconnect
 from rocketride import RocketRideClient
-from .body import FormField, read_form, typed_field
+from .body import BrokenBody, FormField, body_of, is_gzip, read_form, typed_field
 
 # The codes the server refuses an object's open with: the target, the caller's
 # rights, the plan and credits, the engine. Raised at the open, no node has
@@ -119,7 +119,8 @@ class RequestProcessing:
 
         # The pipes this request holds open right now, and whether it was
         # aborted (see _abort): a caller who disconnects has every one of them
-        # cancelled, because nobody is left to receive what they produce
+        # cancelled, because nobody is left to receive what they produce, and
+        # so has a packed body that breaks off
         self._pipes: Set[Any] = set()
         self._abandoned = False
 
@@ -132,7 +133,8 @@ class RequestProcessing:
         Abort the request: cancel every pipe it holds open.
 
         Its caller has gone, and their HTTP connection is the only place the
-        results could go, so the work stops instead of finishing for nobody.
+        results could go, so the work stops instead of finishing for nobody. Or
+        its packed body broke off, and what arrived is not the whole of it.
 
         Each pipe is cancelled the way an SDK caller stops a request
         (``DataPipe.cancel``): the engine refuses the request's next node, and
@@ -285,6 +287,9 @@ class RequestProcessing:
         # Generate an object for tracking
         obj = getObject(filename)
 
+        # Why a packed body broke off, when it did
+        broken: Optional[BrokenBody] = None
+
         try:
             # Get content length if available
             content_length = request.headers.get('Content-Length')
@@ -301,6 +306,9 @@ class RequestProcessing:
                 'objectId': obj.objectId,
                 'size': getattr(obj, 'size', None),
             }
+            # The length of a packed body is not the size of the object
+            if is_gzip(request.headers):
+                obj_metadata.pop('size', None)
 
             self._client.debug_message(f'Starting stream for {filename} with MIME type: {mime_type}')
 
@@ -309,15 +317,17 @@ class RequestProcessing:
                 self._client.debug_message(f'Opened pipe {pipe.pipe_id} for stream {filename}')
 
                 # Stream the request body directly through the pipe. A caller
-                # who disconnects mid-body leaves only part of the object: it is
-                # aborted, never closed as if what arrived were the whole of it
+                # who disconnects mid-body, or a packed body that breaks off,
+                # leaves only part of the object: it is aborted, never closed
+                # as if what arrived were the whole of it
                 total_bytes = 0
                 try:
-                    async for chunk in request.stream():
+                    async for chunk in body_of(request):
                         if chunk:
                             total_bytes += len(chunk)
                             await pipe.write(chunk)
-                except ClientDisconnect:
+                except (ClientDisconnect, BrokenBody) as e:
+                    broken = e if isinstance(e, BrokenBody) else None
                     await self._abort()
                     raise
 
@@ -339,8 +349,11 @@ class RequestProcessing:
                 return (unique_key, results, obj)
 
         except Exception as e:
-            self._client.debug_message(f'Error streaming {filename}: {str(e)}')
-            return (unique_key, e, obj)
+            # The close on the way out fails with "the request was cancelled"
+            # and hides what the caller has to know: why it was
+            error = broken or e
+            self._client.debug_message(f'Error streaming {filename}: {str(error)}')
+            return (unique_key, error, obj)
 
     async def _send_file(self, file: UploadFile, unique_key: str = '') -> tuple[str, Union[Dict, Exception], Entry]:
         """
@@ -982,6 +995,8 @@ async def task_Data(
         # the query string — both refused before any connection opens
         target = _target_of(request)
         pairs = _query_of(request)
+        # A body packed in a way this server cannot unpack is refused here too
+        is_gzip(request.headers)
 
         # Step 2: a scoped key is bound to its endpoints here, before the
         # request ever reaches the engine: the dotted address, a root being a
