@@ -65,8 +65,10 @@ py::object getPythonValue(const json::Value &val) noexcept(false) {
         ret = py::cast(IJson(val));
     else if (val.isArray())
         ret = py::cast(IJson(val));
-    else if (val.isString())
-        ret = py::cast(val.asString().c_str());
+    else if (val.isString()) {
+        auto s = val.asString();
+        ret = py::str(s.data(), s.size());
+    }
     else if (val.isBool())
         ret = py::cast(val.asBool());
     // STORED AS AN INTEGER: at any width, which is what R569 was for.

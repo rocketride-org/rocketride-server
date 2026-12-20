@@ -334,3 +334,106 @@ TEST_CASE("python::pyjson and IJson handle integers across int64, uint64, and do
         REQUIRE(raisedOverflow);
     }
 }
+
+TEST_CASE("python::pyjson and IJson preserve embedded NUL bytes") {
+    engine::python::LockPython lock;
+    py::module_::import("engLib");
+
+    const std::string multiNul("a\0b\0\0c", 6);
+    const std::string onlyNul("\0", 1);
+    const std::string nulKey("k\0ey", 4);
+
+    SECTION("pyjson::dictToJson, jsonToDict, and updateJsonValues") {
+        py::dict src;
+        src[py::str(nulKey.data(), nulKey.size())] =
+            py::str(multiNul.data(), multiNul.size());
+        src["only"] = py::str(onlyNul.data(), onlyNul.size());
+
+        json::Value j = engine::python::pyjson::dictToJson(src);
+        REQUIRE(j.isObject());
+        REQUIRE(j[Text(nulKey)].asString().size() == multiNul.size());
+        REQUIRE(std::memcmp(j[Text(nulKey)].asString().data(), multiNul.data(),
+                            multiNul.size()) == 0);
+        REQUIRE(j["only"].asString().size() == 1u);
+        REQUIRE(j["only"].asString()[0] == '\0');
+
+        py::object back = engine::python::pyjson::jsonToDict(j);
+        REQUIRE(py::isinstance<py::dict>(back));
+        py::dict backDict = back.cast<py::dict>();
+        py::str pyNulKey(nulKey.data(), nulKey.size());
+        REQUIRE(backDict.contains(pyNulKey));
+        REQUIRE(backDict[pyNulKey].cast<std::string>() == multiNul);
+        REQUIRE(backDict["only"].cast<std::string>() == onlyNul);
+
+        json::Value target(json::objectValue);
+        target["s"] = "";
+        py::dict patch;
+        patch["s"] = py::str(multiNul.data(), multiNul.size());
+        engine::python::pyjson::updateJsonValues(target, patch);
+        REQUIRE(target["s"].asString().size() == multiNul.size());
+        REQUIRE(std::memcmp(target["s"].asString().data(), multiNul.data(),
+                            multiNul.size()) == 0);
+    }
+
+    SECTION("IJson and Text caster preserve embedded NUL bytes") {
+        py::str pyMulti(multiNul.data(), multiNul.size());
+        py::str pyOnly(onlyNul.data(), onlyNul.size());
+        py::str pyKey(nulKey.data(), nulKey.size());
+
+        py::dict d;
+        d["k"] = "prefix";
+        d[pyKey] = pyMulti;
+        d["only"] = pyOnly;
+        py::list arr;
+        arr.append(pyMulti);
+        d["arr"] = arr;
+
+        py::object wrapped = py::type::of<engine::python::IJson>()(d);
+        REQUIRE(wrapped[pyKey].cast<std::string>() == multiNul);
+        REQUIRE(wrapped["only"].cast<std::string>() == onlyNul);
+
+        py::dict asDict = wrapped.attr("toDict")().cast<py::dict>();
+        REQUIRE(asDict[pyKey].cast<std::string>() == multiNul);
+        REQUIRE(asDict["only"].cast<std::string>() == onlyNul);
+
+        // keys(), values(), items(), dir(), iter(), and array `in` must preserve NULs
+        py::list keys = wrapped.attr("keys")();
+        REQUIRE(keys.contains(pyKey));
+        py::list vals = wrapped.attr("values")();
+        REQUIRE(vals.contains(pyMulti));
+        REQUIRE(vals.contains(py::str("prefix")));
+        py::list iterKeys(py::iter(wrapped));
+        REQUIRE(iterKeys.contains(pyKey));
+        py::list dirKeys = wrapped.attr("__dir__")();
+        std::string quotedNulKey = "'" + nulKey + "'";
+        REQUIRE(dirKeys.contains(
+            py::str(quotedNulKey.data(), quotedNulKey.size())));
+        py::list items = wrapped.attr("items")();
+        bool foundNulItem = false;
+        for (const auto &entry : items) {
+            py::tuple tup = entry.cast<py::tuple>();
+            if (tup[0].cast<std::string>() == nulKey) {
+                REQUIRE(tup[1].cast<std::string>() == multiNul);
+                foundNulItem = true;
+            }
+        }
+        REQUIRE(foundNulItem);
+        REQUIRE(wrapped["arr"].contains(pyMulti));
+        REQUIRE_FALSE(wrapped["arr"].contains(py::str("a")));
+
+        // Deleting a NUL-containing key must remove only that key, not prefix "k"
+        wrapped.attr("__delitem__")(pyKey);
+        REQUIRE_FALSE(wrapped.contains(pyKey));
+        REQUIRE(wrapped.contains(py::str("k")));
+        REQUIRE(wrapped["k"].cast<std::string>() == "prefix");
+
+        // type_caster<Text> preserves NULs in both directions
+        Text txt(multiNul);
+        py::object castPy = py::cast(txt);
+        REQUIRE(castPy.cast<std::string>() == multiNul);
+        Text roundTripped = castPy.cast<Text>();
+        REQUIRE(roundTripped.size() == multiNul.size());
+        REQUIRE(std::memcmp(roundTripped.data(), multiNul.data(),
+                            multiNul.size()) == 0);
+    }
+}

@@ -93,8 +93,10 @@ public:
                 return py::int_(value.asUInt64());
             case json::ValueType::realValue:
                 return py::float_(value.asDouble());
-            case json::ValueType::stringValue:
-                return py::str(value.asString());
+            case json::ValueType::stringValue: {
+                auto s = value.asString();
+                return py::str(s.data(), s.size());
+            }
             case json::ValueType::booleanValue:
                 return py::bool_(value.asBool());
             case json::ValueType::arrayValue: {
@@ -111,7 +113,8 @@ public:
                 for (auto &objectKey : value.getMemberNames()) {
                     const json::Value &objectValue = value[objectKey];
                     py::object pyValue = jsonToDict(objectValue);
-                    pyDict[objectKey] = pyValue;
+                    pyDict[py::str(objectKey.data(), objectKey.size())] =
+                        pyValue;
                 }
                 return pyDict;
             }
@@ -251,7 +254,7 @@ public:
             } else if (py::isinstance<py::str>(pyValue) &&
                        (jObj[key].type() == json::ValueType::nullValue ||
                         jObj[key].type() == json::ValueType::stringValue)) {
-                jObj[key] = py::cast<std::string>(pyValue).c_str();
+                jObj[key] = Text{py::cast<std::string>(pyValue)};
 
             } else if (py::isinstance<py::dict>(pyValue) &&
                        (jObj[key].type() == json::ValueType::nullValue ||
