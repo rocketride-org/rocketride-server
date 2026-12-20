@@ -705,7 +705,9 @@ setting):
   - a malformed or non-RSA private key;
   - two keys that differ only in case;
   - `<REDACTED>` in place of a credential. It is refused naming the entry and the
-    node's Credential map setting, without printing the value.
+    node's Credential map setting, without printing the value. The node's own token (with a
+    map), App ID and private key, and the token of its GitHub connection, are refused the
+    same way, naming the setting or the connection.
 
   The messages contain no asterisk, because the engine splits error text on it: they say
   "the default entry" and "the entry for owner acme".
