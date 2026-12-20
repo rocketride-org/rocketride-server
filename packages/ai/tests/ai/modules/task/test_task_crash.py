@@ -281,13 +281,13 @@ def _dump_lines(lines):
             ['Application caught unhandled SEH exception: 0xc0000005'],
             ['Application received system signal: SIGSEGV: Invalid access to storage (11)'],
         ),
-        # abort: on Windows the engine's abort handler reports it itself. Elsewhere abort() raises SIGABRT
-        # again once the handler returns, racing the engine's signal listener thread that writes >EXIT:
-        # Linux raises it at once, so the server reads the signal; macOS waits 10 ms, so the engine mostly wins
+        # abort: on Windows the engine's abort handler reports it itself. Elsewhere the signal handler
+        # holds the crashing thread until the listener drains OutputSink and writes >EXIT*Crash, so the
+        # engine reports the full signal line rather than racing abort()'s SIG_DFL re-raise.
         (
             'abort',
             ['Application received system signal: SIGABRT: Abnormal termination triggered by abort call (22)'],
-            ['Application received system signal: SIGABRT: Abnormal termination (6)', 'SIGABRT (code 6)'],
+            ['Application received system signal: SIGABRT: Abnormal termination (6)'],
         ),
         # R348: an engine holding 1.5 GiB still reports its crash line. A core dump of it (a dumpable
         # engine, a piped core_pattern) held the process for seconds after the line, past the bound the
