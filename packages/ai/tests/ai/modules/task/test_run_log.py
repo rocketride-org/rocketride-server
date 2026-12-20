@@ -2679,3 +2679,324 @@ async def test_recover_spool_root_preserves_stale_folder_when_salvage_fails(tmp_
 
     await run_log.recover_spool_root(str(tmp_path), store_factory=lambda _cid: _CorruptControlStore())
     assert seg.exists()
+
+
+def test_store_tag_includes_backend_endpoint_and_ignores_credential_rotation(monkeypatch):
+    """Distinct S3/Azure endpoints yield distinct spool tags, while rotating secrets keeps the tag stable."""
+    monkeypatch.setenv('RR_STORE_URL', 's3://shared-bucket/logs')
+    monkeypatch.delenv('AWS_ENDPOINT_URL', raising=False)
+    monkeypatch.delenv('AWS_ENDPOINT_URL_S3', raising=False)
+    monkeypatch.delenv('AWS_REGION', raising=False)
+    monkeypatch.delenv('AWS_DEFAULT_REGION', raising=False)
+
+    monkeypatch.setenv(
+        'RR_STORE_SECRET_KEY',
+        json.dumps(
+            {
+                'endpoint': 'https://minio-a.internal:9000/',
+                'region': 'us-east-1',
+                'access_key_id': 'AKIA_OLD',
+                'secret_access_key': 'SECRET_OLD',
+            }
+        ),
+    )
+    tag_minio_a_old = run_log._store_tag()
+
+    monkeypatch.setenv(
+        'RR_STORE_SECRET_KEY',
+        json.dumps(
+            {
+                'endpoint': 'https://minio-a.internal:9000',
+                'region': 'us-east-1',
+                'access_key_id': 'AKIA_NEW',
+                'secret_access_key': 'SECRET_NEW',
+            }
+        ),
+    )
+    tag_minio_a_rotated = run_log._store_tag()
+    assert tag_minio_a_rotated == tag_minio_a_old
+
+    monkeypatch.setenv(
+        'RR_STORE_SECRET_KEY',
+        json.dumps(
+            {
+                'endpoint': 'https://minio-b.internal:9000',
+                'region': 'us-east-1',
+                'access_key_id': 'AKIA_NEW',
+                'secret_access_key': 'SECRET_NEW',
+            }
+        ),
+    )
+    assert run_log._store_tag() != tag_minio_a_old
+
+    monkeypatch.setenv('RR_STORE_URL', 'azureblob://shared-container/logs')
+    monkeypatch.setenv(
+        'RR_STORE_SECRET_KEY',
+        json.dumps(
+            {
+                'connection_string': (
+                    'DefaultEndpointsProtocol=https;AccountName=acctone;'
+                    'AccountKey=KEY_OLD;EndpointSuffix=core.windows.net'
+                )
+            }
+        ),
+    )
+    tag_az_one_old = run_log._store_tag()
+    monkeypatch.setenv(
+        'RR_STORE_SECRET_KEY',
+        json.dumps(
+            {
+                'connection_string': (
+                    'DefaultEndpointsProtocol=https;AccountName=acctone;'
+                    'AccountKey=KEY_ROTATED;EndpointSuffix=core.windows.net'
+                )
+            }
+        ),
+    )
+    assert run_log._store_tag() == tag_az_one_old
+
+    monkeypatch.setenv(
+        'RR_STORE_SECRET_KEY',
+        json.dumps(
+            {
+                'connection_string': (
+                    'DefaultEndpointsProtocol=https;AccountName=accttwo;'
+                    'AccountKey=KEY_ROTATED;EndpointSuffix=core.windows.net'
+                )
+            }
+        ),
+    )
+    assert run_log._store_tag() != tag_az_one_old
+
+
+@pytest.mark.asyncio
+async def test_salvage_missing_control_recovers_uncommitted_first_run_and_preserves_ambiguous(
+    istore, tmp_path, monkeypatch
+):
+    """Missing control without a delete tombstone recovers uncommitted first-run spools and preserves ambiguous ones."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, '_PROCESS_SPOOL_DIRS', {})
+    monkeypatch.setattr(run_log, '_WORKER_INTERVAL_SECONDS', 10.0)
+    real_write = istore.write_object
+
+    async def refused(*args, **kwargs):
+        raise StorageError('store unavailable')
+
+    monkeypatch.setattr(istore, 'write_object', refused)
+    spool_dir = tmp_path / f'rocketride-log-spool-{dead_pid()}-s{run_log._store_tag()}-first001'
+    spool_dir.mkdir()
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, str(spool_dir), stamp, raise_floor)
+    writer.append(stamp(output_event('first-run-data')))
+    assert await writer.end_run('ok', '') is False
+    await writer._tear_down()
+
+    # Control file was never persisted to the store.
+    ctrl_path = STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)
+    with pytest.raises(StorageNotFoundError):
+        await istore.read_file(ctrl_path)
+
+    # Store comes back: startup recovery reconstructs the first-run catalog instead of deleting the spool.
+    monkeypatch.setattr(istore, 'write_object', real_write)
+    run_log.WRITERS.clear()
+    await run_log.recover_spool_root(str(tmp_path), store_factory=lambda _cid: make_file_store(istore))
+
+    assert not spool_dir.exists()
+    control = stored_control(await istore.read_file(ctrl_path))
+    assert len(control['segments']) == 1 and control['segments'][0]['state'] == 'uploaded'
+    assert len(control['chapters']) == 1 and control['chapters'][0]['outcome'] == 'ok'
+    assert control['completed'] is True
+    events = await read_stream_lines(istore, str(tmp_path))
+    assert [e['body']['output'] for e in events if e.get('event') == 'output'] == ['first-run-data']
+
+    # Ambiguous spool (segment > 0 without run-begin, no control, no tombstone) is preserved, never discarded.
+    ambiguous_dir = tmp_path / f'rocketride-log-spool-{dead_pid()}-s{run_log._store_tag()}-ambig002'
+    ambiguous_dir.mkdir()
+    ambiguous_seg = ambiguous_dir / f'{SCOPE_ID}.{PROJECT}.other_src.{KIND}.000002.jsonl'
+    ambiguous_seg.write_text('{"event":"output","body":{"logSeq":5,"eventTime":2.0,"output":"keep"}}\n')
+    await run_log.recover_spool_root(str(tmp_path), store_factory=lambda _cid: make_file_store(istore))
+    assert ambiguous_seg.exists()
+
+
+@pytest.mark.asyncio
+async def test_salvage_never_attaches_deleted_predecessor_spool_to_new_stream_incarnation(
+    istore, tmp_path, monkeypatch
+):
+    """A stale predecessor spool from before delete-all cannot publish bytes or close chapters on a new stream."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, '_PROCESS_SPOOL_DIRS', {})
+    monkeypatch.setattr(run_log, '_WORKER_INTERVAL_SECONDS', 10.0)
+
+    # Pod A runs incarnation #1, closes when store writes fail, leaving a dead local spool for seg 0.
+    pod_a_spool = tmp_path / f'rocketride-log-spool-{dead_pid()}-s{run_log._store_tag()}-poda0001'
+    pod_a_spool.mkdir()
+    stamp_a, raise_a, _ = make_stamp()
+    writer_a = await open_writer(istore, str(pod_a_spool), stamp_a, raise_a)
+    writer_a.append(stamp_a(output_event('deleted-predecessor-data')))
+    real_write = istore.write_object
+
+    async def refused(*args, **kwargs):
+        raise StorageError('pod A isolated')
+
+    monkeypatch.setattr(istore, 'write_object', refused)
+    assert await writer_a.end_run('ok', '') is False
+    await writer_a._tear_down()
+    monkeypatch.setattr(istore, 'write_object', real_write)
+    assert (pod_a_spool / f'{SCOPE_ID}.{STREAM}.000000.jsonl').exists()
+
+    # Peer deletes the stream (writing tombstone) and starts incarnation #2 (at nextSegmentId=0, open chapter).
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=str(tmp_path))
+    await reader.delete(delete_all=True)
+
+    pod_b_spool = tmp_path / 'pod-b-live'
+    pod_b_spool.mkdir()
+    stamp_b, raise_b, _ = make_stamp()
+    writer_b = await open_writer(istore, str(pod_b_spool), stamp_b, raise_b)
+    writer_b.append(stamp_b(output_event('new-stream-live')))
+    # Simulate Pod A recovering against the shared store while Pod B's seg 0 has not uploaded yet
+    # (clear local WRITERS to model Pod A being a separate process).
+    saved_writers = dict(run_log.WRITERS)
+    run_log.WRITERS.clear()
+    try:
+        await run_log.recover_spool_root(str(tmp_path), store_factory=lambda _cid: make_file_store(istore))
+    finally:
+        run_log.WRITERS.update(saved_writers)
+
+    # Pod A's deleted predecessor spool was discarded; incarnation #2's catalog is untouched and still open.
+    assert not pod_a_spool.exists()
+    ctrl_path = STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)
+    ctrl_after = stored_control(await istore.read_file(ctrl_path))
+    assert ctrl_after['streamId'] == writer_b._control['streamId']
+    assert ctrl_after['segments'] == []
+    assert len(ctrl_after['chapters']) == 1
+    assert ctrl_after['chapters'][0]['endTime'] is None
+    assert ctrl_after['completed'] is False
+
+    await writer_b.end_run('ok', '')
+    events = await read_stream_lines(istore, str(pod_b_spool))
+    outputs = [e['body']['output'] for e in events if e.get('event') == 'output']
+    assert outputs == ['new-stream-live']
+
+
+@pytest.mark.asyncio
+async def test_salvage_restores_missing_chapters_from_recovered_lifecycle_events(istore, tmp_path, monkeypatch):
+    """Recovery adds chapters for recovered run-begin events and applies run-end without duplicating stored chapters."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, '_PROCESS_SPOOL_DIRS', {})
+    monkeypatch.setattr(run_log, '_WORKER_INTERVAL_SECONDS', 10.0)
+
+    # Run A completes and persists cleanly.
+    live_spool = tmp_path / 'live-a'
+    live_spool.mkdir()
+    stamp, raise_floor, _ = make_stamp()
+    writer_a = await open_writer(istore, str(live_spool), stamp, raise_floor)
+    writer_a.append(stamp(output_event('run-a')))
+    assert await writer_a.end_run('ok', '') is True
+
+    # Run B opens and runs while control/segment writes fail; its run-begin and run-end stay in seg 1 spool.
+    dead_spool = tmp_path / f'rocketride-log-spool-{dead_pid()}-s{run_log._store_tag()}-runb0001'
+    dead_spool.mkdir()
+    real_write = istore.write_object
+
+    async def refused(*args, **kwargs):
+        raise StorageError('store down during run B')
+
+    monkeypatch.setattr(istore, 'write_object', refused)
+    writer_b = await open_writer(istore, str(dead_spool), stamp, raise_floor)
+    writer_b.append(stamp(output_event('run-b')))
+    assert await writer_b.end_run('ok', '') is False
+    await writer_b._tear_down()
+
+    ctrl_path = STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)
+    before = stored_control(await istore.read_file(ctrl_path))
+    assert len(before['chapters']) == 1
+
+    # Store recovers; salvage uploads seg 1 and restores Run B's chapter alongside Run A without duplicating Run A.
+    monkeypatch.setattr(istore, 'write_object', real_write)
+    run_log.WRITERS.clear()
+    await run_log.recover_spool_root(str(tmp_path), store_factory=lambda _cid: make_file_store(istore))
+
+    after = stored_control(await istore.read_file(ctrl_path))
+    assert [s['id'] for s in after['segments']] == [0, 1]
+    assert len(after['chapters']) == 2
+    assert after['chapters'][0]['beginSeq'] == before['chapters'][0]['beginSeq']
+    assert after['chapters'][1]['beginSeq'] > after['chapters'][0]['beginSeq']
+    assert after['chapters'][1]['outcome'] == 'ok'
+    assert after['chapters'][1]['endTime'] is not None
+    assert after['completed'] is True
+
+
+@pytest.mark.asyncio
+async def test_delete_all_invalidates_pending_predecessor_behind_opening_replacement(istore, spool_root, monkeypatch):
+    """delete_all running ahead of an opening replacement writer must purge the pending predecessor so it cannot resurrect."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, '_WORKER_INTERVAL_SECONDS', 10.0)
+    real_write = istore.write_object
+
+    # Writer A opens (persisting initial control with active seg 0), then store writes fail before close.
+    stamp, raise_floor, _ = make_stamp()
+    writer_a = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer_a.append(stamp(output_event('doomed-run-a')))
+
+    async def refused(*args, **kwargs):
+        raise StorageError('transient outage')
+
+    monkeypatch.setattr(istore, 'write_object', refused)
+
+    # Hold the stream lock during Writer A's close long enough for both delete_all and Writer B to queue.
+    close_entered = asyncio.Event()
+    release_close = asyncio.Event()
+    orig_close_run = writer_a._close_run
+
+    async def paused_close_run(*args, **kwargs):
+        close_entered.set()
+        await release_close.wait()
+        try:
+            return await orig_close_run(*args, **kwargs)
+        finally:
+            # Restore store writes while Writer A still holds stream_lock so delete_all
+            # (queued next on the lock) deterministically sees a healthy store.
+            monkeypatch.setattr(istore, 'write_object', real_write)
+
+    monkeypatch.setattr(writer_a, '_close_run', paused_close_run)
+    close_task = asyncio.create_task(writer_a.end_run('ok', ''))
+    await close_entered.wait()
+
+    # Queue delete_all on stream_lock first, then start Writer B's open (which overwrites WRITERS[key] before locking).
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    delete_task = asyncio.create_task(reader.delete(delete_all=True))
+    await asyncio.sleep(0.01)
+
+    writer_b = run_log.RunLogWriter(
+        store=make_file_store(istore),
+        owner=OWNER,
+        project_id=PROJECT,
+        source=SOURCE,
+        run_kind=KIND,
+        stamp=stamp,
+        raise_seq_floor=raise_floor,
+        spool_root=spool_root,
+    )
+    open_b_task = asyncio.create_task(
+        writer_b.open(trigger='manual', user='tester', pipeline_hash='h2', trace_level='none')
+    )
+    await asyncio.sleep(0.01)
+
+    release_close.set()
+    assert await close_task is False
+
+    await delete_task
+    await open_b_task
+    try:
+        writer_b.append(stamp(output_event('fresh-run-b')))
+        assert await writer_b.end_run('ok', '') is True
+    finally:
+        await writer_b._tear_down()
+
+    events = await read_stream_lines(istore, spool_root)
+    outputs = [e['body']['output'] for e in events if e.get('event') == 'output']
+    assert outputs == ['fresh-run-b']
+    assert 'doomed-run-a' not in outputs
+    ctrl_path = STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)
+    final_ctrl = stored_control(await istore.read_file(ctrl_path))
+    assert len(final_ctrl['chapters']) == 1

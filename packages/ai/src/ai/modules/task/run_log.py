@@ -59,9 +59,11 @@ import time
 import shutil
 import asyncio
 import tempfile
+import uuid
 import weakref
 from collections import deque
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from ai.constants import (
     CONST_LOG_SEGMENT_BYTES,
@@ -130,18 +132,92 @@ def default_spool_root() -> str:
     return os.environ.get(_SPOOL_ROOT_ENV) or tempfile.gettempdir()
 
 
+def _normalize_endpoint_url(raw: Optional[str]) -> str:
+    """Normalize an optional endpoint URL for identity hashing without keeping credentials."""
+    text = (raw or '').strip()
+    if not text:
+        return ''
+    parts = urlsplit(text)
+    if parts.scheme and parts.hostname:
+        host = parts.hostname.lower()
+        port = f':{parts.port}' if parts.port is not None else ''
+        path = parts.path.rstrip('/')
+        return f'{parts.scheme.lower()}://{host}{port}{path}'
+    return text.rstrip('/').lower()
+
+
+def _canonical_store_namespace(url: str, secret_key: Optional[str] = None) -> str:
+    """Build a credential-free canonical namespace string covering backend endpoint, account, bucket, and root."""
+    from ai.account.store import split_store_target
+
+    low = url.lower()
+    if low.startswith('filesystem://'):
+        return 'filesystem://' + _same_path_key(url[len('filesystem://') :])
+
+    creds: Dict[str, Any] = {}
+    if secret_key and secret_key.strip():
+        try:
+            parsed = json.loads(secret_key)
+            if isinstance(parsed, dict):
+                creds = parsed
+        except ValueError:
+            pass
+
+    if low.startswith('s3://'):
+        bucket, prefix = split_store_target(url[len('s3://') :], allow_legacy_s3=True)
+        bucket = bucket.rsplit('@', 1)[-1]
+        endpoint = _normalize_endpoint_url(
+            creds.get('endpoint') or os.environ.get('AWS_ENDPOINT_URL_S3') or os.environ.get('AWS_ENDPOINT_URL')
+        )
+        region = (
+            str(
+                creds.get('region')
+                or os.environ.get('AWS_REGION')
+                or os.environ.get('AWS_DEFAULT_REGION')
+                or 'us-east-1'
+            )
+            .strip()
+            .lower()
+        )
+        return f's3|endpoint={endpoint}|region={region}|bucket={bucket}|prefix={prefix.strip("/")}'
+
+    if low.startswith('azureblob://') or low.startswith('azure://'):
+        path_part = url[len('azureblob://') :] if low.startswith('azureblob://') else url[len('azure://') :]
+        container, prefix = split_store_target(path_part)
+        container = container.rsplit('@', 1)[-1]
+        account_name = str(creds.get('account_name') or '').strip().lower()
+        blob_endpoint = ''
+        endpoint_suffix = ''
+        conn_str = creds.get('connection_string')
+        if isinstance(conn_str, str) and conn_str.strip():
+            kv: Dict[str, str] = {}
+            for item in conn_str.split(';'):
+                if '=' in item:
+                    k, v = item.split('=', 1)
+                    kv[k.strip().lower()] = v.strip()
+            if kv.get('accountname'):
+                account_name = kv['accountname'].lower()
+            if kv.get('blobendpoint'):
+                blob_endpoint = _normalize_endpoint_url(kv['blobendpoint'])
+            if kv.get('endpointsuffix'):
+                endpoint_suffix = kv['endpointsuffix'].lower()
+        return (
+            f'azure|account={account_name}|endpoint={blob_endpoint}|suffix={endpoint_suffix}'
+            f'|container={container}|prefix={prefix.strip("/")}'
+        )
+
+    return _normalize_endpoint_url(url) or url.rstrip('/')
+
+
 def _store_tag() -> Optional[str]:
-    """Short fingerprint of the active store URL, so shared-temp servers never salvage another store's spool."""
+    """Short fingerprint of the resolved store namespace (excluding credentials)."""
     try:
         url = os.environ.get('RR_STORE_URL') or Store._get_default_storage_url()
         url = Store._expand_url_path(url)
+        namespace = _canonical_store_namespace(url, os.environ.get('RR_STORE_SECRET_KEY'))
     except Exception:
         return None
-    if url.lower().startswith('filesystem://'):
-        url = 'filesystem://' + _same_path_key(url[len('filesystem://') :])
-    else:
-        url = url.rstrip('/')
-    return hashlib.sha256(url.encode('utf-8')).hexdigest()[:12]
+    return hashlib.sha256(namespace.encode('utf-8')).hexdigest()[:12]
 
 
 def process_spool_dir(spool_root: Optional[str] = None) -> str:
@@ -216,6 +292,11 @@ def stream_name(project_id: str, source: str, run_kind: str, version: Optional[i
 def control_store_path(project_id: str, source: str, run_kind: str, version: Optional[int] = None) -> str:
     """FileStore-relative path of a stream's control file (per stream)."""
     return f'.logs/{_sanitize(project_id)}/{_sanitize(source)}.{_sanitize(run_kind)}{_version_segment(version)}.json'
+
+
+def delete_tombstone_path(project_id: str, source: str, run_kind: str, version: Optional[int] = None) -> str:
+    """FileStore-relative path of a stream's delete-all tombstone (outside ``.json``/``.jsonl`` listings)."""
+    return f'.logs/{_sanitize(project_id)}/{_sanitize(source)}.{_sanitize(run_kind)}{_version_segment(version)}.deleted'
 
 
 def segment_store_path(
@@ -752,20 +833,146 @@ def _scan_spool_segment(path: str) -> Optional[Tuple[bytes, int, int, float, flo
         return _scan_segment_lines(f)
 
 
-def _segment_run_end(data: bytes) -> Optional[Dict[str, Any]]:
-    """Return the body of a trailing ``run-end`` lifecycle event in ``data``, or None."""
-    tail = data.rstrip(b'\r\n')
-    if not tail:
-        return None
-    try:
-        msg = json.loads(tail.rsplit(b'\n', 1)[-1])
-    except (ValueError, UnicodeDecodeError):
-        return None
-    if isinstance(msg, dict) and msg.get('event') == 'apaevt_log_lifecycle':
+def _extract_segment_lifecycle(
+    data: bytes,
+) -> Tuple[Optional[str], Optional[Dict[str, Any]], List[Tuple[str, Optional[int], Optional[float], Dict[str, Any]]]]:
+    """Extract streamId, first run-begin body, and ordered lifecycle events from scanned segment bytes."""
+    stream_id: Optional[str] = None
+    first_run_begin: Optional[Dict[str, Any]] = None
+    events: List[Tuple[str, Optional[int], Optional[float], Dict[str, Any]]] = []
+    decoder = SegmentDecoder()
+    for raw_line in data.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        try:
+            msg = json.loads(stripped)
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if not isinstance(msg, dict):
+            continue
+        if msg.get('type') == 'keyframe':
+            decoder.seed(msg)
+            kf_sid = msg.get('streamId')
+            if stream_id is None and isinstance(kf_sid, str) and kf_sid:
+                stream_id = kf_sid
+            continue
+        msg = decoder.decode(msg)
+        if msg.get('event') != 'apaevt_log_lifecycle':
+            continue
         body = msg.get('body')
-        if isinstance(body, dict) and body.get('action') == 'run-end':
-            return body
-    return None
+        if not isinstance(body, dict):
+            continue
+        action = body.get('action')
+        if action not in ('run-begin', 'run-end'):
+            continue
+        seq_raw = body.get('logSeq') if isinstance(body.get('logSeq'), int) else msg.get('seq')
+        seq = seq_raw if isinstance(seq_raw, int) and not isinstance(seq_raw, bool) else None
+        etime_raw = body.get('eventTime') if isinstance(body.get('eventTime'), (int, float)) else msg.get('eventTime')
+        etime = float(etime_raw) if isinstance(etime_raw, (int, float)) and not isinstance(etime_raw, bool) else None
+        if action == 'run-begin':
+            body_sid = body.get('streamId')
+            if stream_id is None and isinstance(body_sid, str) and body_sid:
+                stream_id = body_sid
+            if first_run_begin is None:
+                first_run_begin = body
+        events.append((action, seq, etime, body))
+    return stream_id, first_run_begin, events
+
+
+def _reconcile_recovered_chapters(
+    control: Dict[str, Any],
+    lifecycle_events: List[Tuple[str, Optional[int], Optional[float], Dict[str, Any]]],
+    seg_end_time: float,
+    seg_last_seq: int,
+) -> None:
+    """Reconcile recovered run-begin and run-end events with ``control['chapters']`` without duplicating chapters."""
+    if not lifecycle_events:
+        return
+    chapters: List[Dict[str, Any]] = control.setdefault('chapters', [])
+    by_begin_seq: Dict[int, Dict[str, Any]] = {}
+    for ch in chapters:
+        if isinstance(ch, dict) and isinstance(ch.get('beginSeq'), int) and not isinstance(ch.get('beginSeq'), bool):
+            by_begin_seq[ch['beginSeq']] = ch
+
+    stream_last = float(control.get('endTime') or 0.0)
+    for action, seq, etime, body in lifecycle_events:
+        if action == 'run-begin':
+            if seq is None:
+                continue
+            begin_time = etime if etime is not None else seg_end_time
+            if seq in by_begin_seq:
+                continue
+            for existing in chapters:
+                if existing.get('endTime') is None and int(existing.get('beginSeq') or 0) < seq:
+                    dangling_end = min(stream_last or begin_time, begin_time)
+                    existing['endTime'] = max(dangling_end, float(existing.get('beginTime') or 0))
+                    existing['outcome'] = 'interrupted'
+            new_ch = {
+                'beginTime': begin_time,
+                'beginSeq': seq,
+                'endTime': None,
+                'outcome': None,
+                'traceLevel': body.get('traceLevel'),
+            }
+            chapters.append(new_ch)
+            by_begin_seq[seq] = new_ch
+            chapters.sort(key=lambda ch: int(ch.get('beginSeq') or 0))
+        elif action == 'run-end':
+            end_seq = seq if seq is not None else seg_last_seq
+            target: Optional[Dict[str, Any]] = None
+            for ch in reversed(chapters):
+                if int(ch.get('beginSeq') or 0) <= end_seq:
+                    target = ch
+                    break
+            if target is not None and target.get('endTime') is None:
+                target['endTime'] = etime if etime is not None else seg_end_time
+                if body.get('outcome') is not None:
+                    target['outcome'] = body['outcome']
+                if body.get('reason'):
+                    target['reason'] = body['reason']
+        if etime is not None:
+            stream_last = max(stream_last, etime)
+
+    del chapters[:-CONST_LOG_CHAPTERS]
+    if chapters:
+        control['completed'] = all(ch.get('endTime') is not None for ch in chapters)
+
+
+async def _read_delete_tombstone(file_store: 'FileStore', tombstone_path: str) -> Tuple[set, Optional[float]]:
+    """Read a stream's delete-all tombstone; returns ``(deleted_stream_ids, deleted_at)`` or ``(set(), None)``."""
+    try:
+        raw = await file_store.read(tombstone_path)
+    except StorageNotFoundError:
+        return set(), None
+    try:
+        parsed = json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
+    except (ValueError, UnicodeDecodeError):
+        return set(), None
+    if not isinstance(parsed, dict):
+        return set(), None
+    ids = {sid for sid in (parsed.get('deletedStreamIds') or ()) if isinstance(sid, str) and sid}
+    deleted_at_raw = parsed.get('deletedAt')
+    deleted_at = (
+        float(deleted_at_raw)
+        if isinstance(deleted_at_raw, (int, float)) and not isinstance(deleted_at_raw, bool)
+        else None
+    )
+    return ids, deleted_at
+
+
+def _spool_is_deleted(
+    spool_stream_id: Optional[str],
+    spool_end_time: float,
+    deleted_ids: set,
+    deleted_at: Optional[float],
+) -> bool:
+    """Return True only when explicit delete-all evidence establishes that this spool was deleted."""
+    if spool_stream_id is not None and spool_stream_id in deleted_ids:
+        return True
+    if spool_stream_id is None and deleted_at is not None and spool_end_time <= deleted_at:
+        return True
+    return False
 
 
 async def _salvage_stream(
@@ -798,46 +1005,63 @@ async def _salvage_stream(
 
                 file_store = Store.file_store(RequestContext.internal('run-log-recovery'), client_id=ident)
             ctrl_path = scope_prefix + control_store_path(project_id, source, run_kind, version)
-            raw = await file_store.read(ctrl_path)
-        except StorageNotFoundError:
-            for _seg_id, path in files:
-                _try_remove(path)
-            return True
+            tombstone_path = scope_prefix + delete_tombstone_path(project_id, source, run_kind, version)
+            deleted_ids, deleted_at = await _read_delete_tombstone(file_store, tombstone_path)
         except Exception:
             return False
+
+        control: Optional[Dict[str, Any]] = None
+        control_missing = False
         try:
-            control = json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
-        except Exception as exc:
-            logging.getLogger(__name__).warning('run-log recovery: unreadable control for %s: %s', ctrl_path, exc)
-            return False
-        if not isinstance(control, dict):
-            logging.getLogger(__name__).warning('run-log recovery: non-object control for %s', ctrl_path)
+            raw = await file_store.read(ctrl_path)
+        except StorageNotFoundError:
+            control_missing = True
+        except Exception:
             return False
 
-        if 'segments' not in control:
-            control['segments'] = []
-        segments = control['segments']
-        if not isinstance(segments, list):
-            logging.getLogger(__name__).warning('run-log recovery: malformed segments field in %s', ctrl_path)
-            return False
-        try:
-            by_id: Dict[int, Dict[str, Any]] = {}
-            for seg in segments:
-                if not isinstance(seg, dict):
-                    raise TypeError('segment entry must be an object')
-                by_id[int(seg['id'])] = seg
-        except (KeyError, TypeError, ValueError) as exc:
-            logging.getLogger(__name__).warning('run-log recovery: malformed segment entry in %s: %s', ctrl_path, exc)
-            return False
+        if not control_missing:
+            try:
+                control = json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
+            except Exception as exc:
+                logging.getLogger(__name__).warning('run-log recovery: unreadable control for %s: %s', ctrl_path, exc)
+                return False
+            if not isinstance(control, dict):
+                logging.getLogger(__name__).warning('run-log recovery: non-object control for %s', ctrl_path)
+                return False
+            if 'segments' not in control:
+                control['segments'] = []
+            if not isinstance(control['segments'], list):
+                logging.getLogger(__name__).warning('run-log recovery: malformed segments field in %s', ctrl_path)
+                return False
+            try:
+                for seg in control['segments']:
+                    if not isinstance(seg, dict):
+                        raise TypeError('segment entry must be an object')
+                    int(seg['id'])
+            except (KeyError, TypeError, ValueError) as exc:
+                logging.getLogger(__name__).warning(
+                    'run-log recovery: malformed segment entry in %s: %s', ctrl_path, exc
+                )
+                return False
+
+        # Scan all spool files first so we can check stream incarnation, deletion evidence,
+        # and uncommitted first-run recovery without prematurely discarding live spools.
+        scanned_files: List[
+            Tuple[
+                int,
+                str,
+                bytes,
+                int,
+                int,
+                float,
+                float,
+                bool,
+                Optional[str],
+                Optional[Dict[str, Any]],
+                List[Tuple[str, Optional[int], Optional[float], Dict[str, Any]]],
+            ]
+        ] = []
         for seg_id, path in sorted(files):
-            existing = by_id.get(seg_id)
-            next_seg_id = int(control.get('nextSegmentId', 0))
-            if existing is not None and existing.get('state') == 'uploaded':
-                _try_remove(path)
-                continue
-            if existing is None and seg_id < next_seg_id:
-                _try_remove(path)
-                continue
             try:
                 scanned = _scan_spool_segment(path)
             except FileNotFoundError:
@@ -849,6 +1073,85 @@ async def _salvage_stream(
                 _try_remove(path)
                 continue
             data, first_seq, last_seq, start_time, end_time, has_chapter_start = scanned
+            spool_stream_id, first_run_begin, lifecycle_events = _extract_segment_lifecycle(data)
+            if _spool_is_deleted(spool_stream_id, end_time, deleted_ids, deleted_at):
+                _try_remove(path)
+                continue
+            scanned_files.append(
+                (
+                    seg_id,
+                    path,
+                    data,
+                    first_seq,
+                    last_seq,
+                    start_time,
+                    end_time,
+                    has_chapter_start,
+                    spool_stream_id,
+                    first_run_begin,
+                    lifecycle_events,
+                )
+            )
+
+        if not scanned_files:
+            return True
+
+        if control is None:
+            # Missing control with no deletion evidence: only recover when the spool
+            # establishes an uncommitted first run (segment 0 with run-begin); otherwise preserve.
+            first = scanned_files[0]
+            if first[0] != 0 or first[9] is None:
+                return False
+            first_begin = first[9]
+            control = {
+                'schemaVer': int(first_begin.get('schemaVer') or LOG_SCHEMA_VERSION),
+                'streamId': first[8] or uuid.uuid4().hex,
+                'projectId': project_id,
+                'source': source,
+                'runKind': run_kind,
+                'owner': owner,
+                'version': version,
+                'orgId': str(first_begin.get('orgId') or ''),
+                'teamId': str(first_begin.get('teamId') or ''),
+                'startTime': None,
+                'endTime': None,
+                'lastSeq': 0,
+                'nextSegmentId': 0,
+                'horizonSeq': 0,
+                'segments': [],
+                'chapters': [],
+                'completed': False,
+            }
+
+        segments = control['segments']
+        by_id: Dict[int, Dict[str, Any]] = {int(seg['id']): seg for seg in segments}
+        control_stream_id = control.get('streamId') if isinstance(control.get('streamId'), str) else None
+
+        for (
+            seg_id,
+            path,
+            data,
+            first_seq,
+            last_seq,
+            start_time,
+            end_time,
+            has_chapter_start,
+            spool_stream_id,
+            _first_run_begin,
+            lifecycle_events,
+        ) in scanned_files:
+            # Never attach a different stream incarnation's spool to a newer stream.
+            if spool_stream_id is not None and control_stream_id is not None and spool_stream_id != control_stream_id:
+                _try_remove(path)
+                continue
+            existing = by_id.get(seg_id)
+            next_seg_id = int(control.get('nextSegmentId', 0))
+            if existing is not None and existing.get('state') == 'uploaded':
+                _try_remove(path)
+                continue
+            if existing is None and seg_id < next_seg_id:
+                _try_remove(path)
+                continue
             seg_path = scope_prefix + segment_store_path(project_id, source, run_kind, seg_id, version)
             try:
                 await file_store.put_bytes(seg_path, data)
@@ -878,19 +1181,7 @@ async def _salvage_stream(
             active = control.get('active')
             if isinstance(active, dict) and int(active.get('id', -1)) == seg_id:
                 control.pop('active', None)
-            run_end = _segment_run_end(data)
-            if run_end is not None:
-                chapters = control.get('chapters', [])
-                for chapter in reversed(chapters):
-                    if chapter.get('endTime') is None and int(chapter.get('beginSeq') or 0) <= last_seq:
-                        chapter['endTime'] = run_end.get('eventTime') or end_time
-                        if run_end.get('outcome') is not None:
-                            chapter['outcome'] = run_end['outcome']
-                        if run_end.get('reason'):
-                            chapter['reason'] = run_end['reason']
-                        break
-                if chapters and all(ch.get('endTime') is not None for ch in chapters):
-                    control['completed'] = True
+            _reconcile_recovered_chapters(control, lifecycle_events, end_time, last_seq)
             try:
                 await file_store.put_bytes(
                     ctrl_path, dumps_json(control, separators=(',', ':'), default=str).encode('utf-8')
@@ -1418,6 +1709,7 @@ class RunLogWriter:
         # Status sampling + lifecycle.
         self._last_status_logged = 0.0
         self._open = False
+        self._pending_prev: Optional['RunLogWriter'] = None
         # The stream's lock, shared with every other writer of the stream in
         # this process: an open waits here for the previous writer's close.
         # Resolved at first use (``_lock``), on the loop the writer runs on
@@ -1590,9 +1882,12 @@ class RunLogWriter:
             trace_level: The run's pipeline trace level.
         """
         # Announce the open BEFORE anything awaits: from here a joining engine
-        # finds this writer in the registry and waits for it
+        # finds this writer in the registry and waits for it. Keep the prior
+        # writer linked on _pending_prev until ownership transfers under the
+        # stream lock so a concurrent delete-all still finds and invalidates it.
         key = self.key
         prev = WRITERS.get(key)
+        self._pending_prev = prev if (prev is not None and prev is not self) else None
         self._opening = True
         self._opened.clear()
         WRITERS[key] = self
@@ -1602,6 +1897,7 @@ class RunLogWriter:
             self._abandon_open(key, prev)
             raise
         finally:
+            self._pending_prev = None
             self._opening = False
             self._opened.set()
 
@@ -1619,6 +1915,7 @@ class RunLogWriter:
             prev: Previous registered writer to restore if it still holds a pending flush or is still ending.
         """
         self._open = False
+        self._pending_prev = None
         if WRITERS.get(key) is self:
             if prev is not None and prev is not self and (prev.has_pending_flush or not prev._ended.is_set()):
                 WRITERS[key] = prev
@@ -1683,10 +1980,13 @@ class RunLogWriter:
                 self._raise_seq_floor(last_seq + 1)
 
             # ---- Run-begin marker (doubles as chapter header) --------------
+            if not self._control.get('streamId'):
+                self._control['streamId'] = uuid.uuid4().hex
             begin = self._stamp(
                 _lifecycle_event(
                     'run-begin',
                     schemaVer=LOG_SCHEMA_VERSION,
+                    streamId=self._control['streamId'],
                     projectId=self._project_id,
                     source=self._source,
                     runKind=self._run_kind,
@@ -1739,6 +2039,7 @@ class RunLogWriter:
             # The stream's live writer (delete coordination + L5 live-tail
             # composition): registered at the start of open, confirmed here
             WRITERS[writer_key(self._scope_id, self._stream)] = self
+            self._pending_prev = None
             if adopting:
                 prev._pending_flush = False
                 if prev._worker is not None:
@@ -1752,6 +2053,7 @@ class RunLogWriter:
         """Return a fresh, empty control dict for this stream."""
         return {
             'schemaVer': LOG_SCHEMA_VERSION,
+            'streamId': uuid.uuid4().hex,
             'projectId': self._project_id,
             'source': self._source,
             'runKind': self._run_kind,
@@ -2136,6 +2438,7 @@ class RunLogWriter:
         return {
             'type': 'keyframe',
             'ver': LOG_SCHEMA_VERSION,
+            'streamId': self._control.get('streamId'),
             'complete': self._kf_complete,
             'partial': partial,
             'chapter': self._kf_chapter,
@@ -3305,10 +3608,12 @@ class RunLogReader:
         """
         key = writer_key(self._scope_id, self._stream)
         async with stream_lock(key):
-            # Read under the lock: a writer still opening has not read its
-            # catalog (its open waits for this lock), and one closed has stored
-            # its last, so only a live writer's catalog is newer than the store's
+            # Read under the lock: a writer still opening waits for this lock,
+            # so walk its _pending_prev chain to reach any pending predecessor
+            # before the replacement can adopt its unpersisted catalog/queue.
             writer = WRITERS.get(key)
+            while writer is not None and not (writer.is_live or writer.has_pending_flush):
+                writer = getattr(writer, '_pending_prev', None)
             if writer is not None and (writer.is_live or writer.has_pending_flush):
                 return await self._delete_locked(writer._control, before_time, delete_all, writer)
             control = await self._load_control()
@@ -3381,6 +3686,31 @@ class RunLogReader:
             dropped.append(seg)
 
         if first_error is None and delete_all:
+            # Record explicit delete-all evidence before removing the control file so
+            # startup recovery distinguishes deleted streams from never-published first runs
+            # and never attaches deleted history to a new stream incarnation.
+            tombstone_path = self._scope_prefix + delete_tombstone_path(
+                self._project_id, self._source, self._run_kind, self._version
+            )
+            try:
+                prior_ids, _prior_at = await _read_delete_tombstone(self._store, tombstone_path)
+                deleted_ids = list(prior_ids)
+                old_sid = control.get('streamId')
+                if isinstance(old_sid, str) and old_sid and old_sid not in prior_ids:
+                    deleted_ids.append(old_sid)
+                tombstone_payload = {
+                    'deletedStreamIds': deleted_ids[-64:],
+                    'deletedAt': time.time(),
+                }
+                await self._store.put_bytes(
+                    tombstone_path,
+                    dumps_json(tombstone_payload, separators=(',', ':')).encode('utf-8'),
+                )
+            except Exception as exc:
+                _warn(f'Run-log delete of {self._stream} failed writing delete tombstone: {exc}')
+                first_error = exc
+
+        if first_error is None and delete_all:
             try:
                 await self._store.delete(self._control_path())
             except StorageNotFoundError:
@@ -3402,14 +3732,20 @@ class RunLogReader:
             for seg in to_drop:
                 if seg.get('state') != 'uploaded':
                     LEASES.delete(self._spool_path(int(seg['id'])))
+            active = control.pop('active', None)
+            if isinstance(active, dict) and active.get('id') is not None:
+                LEASES.delete(self._spool_path(int(active['id'])))
             _apply_dropped(control, to_drop, None)
             control['chapters'] = []
             control['startTime'] = None
             if writer is not None and writer.has_pending_flush:
+                writer._pending_flush = False
                 writer._upload_queue.clear()
                 await writer._tear_down()
-            # A live writer keeps running: its next control write recreates a
-            # fresh-but-empty ledger for the ongoing run.
+            elif writer is not None and writer.is_live:
+                # A live writer keeps running under a fresh stream incarnation so its
+                # subsequent spools are distinct from the deleted streamId.
+                control['streamId'] = uuid.uuid4().hex
         else:
             candidate = dict(control)
             _apply_dropped(candidate, to_drop, before_time or 0)
