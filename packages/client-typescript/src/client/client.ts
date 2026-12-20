@@ -51,6 +51,13 @@ const NO_AUTH_HINT =
 // Global counter for generating unique client IDs
 let clientId = 0;
 
+/**
+ * Per-client SSE pipe session generation: bumped whenever callbacks are cleared
+ * (logout, detach, disconnect, transport replacement) so an in-flight `DataPipe.open()`
+ * from an earlier session cannot re-insert stale callbacks after cleanup.
+ */
+const ssePipeSessions = new WeakMap<RocketRideClient, number>();
+
 /** The first wait before a refused monitor restore is asked for again (R403); it doubles on each refusal. */
 const MONITOR_RESTORE_RETRY_FIRST_MS = 1000;
 
@@ -293,6 +300,7 @@ export class DataPipe {
 			throw new Error('Pipe already opened');
 		}
 
+		const pipeSession = ssePipeSessions.get(this._client) ?? 0;
 		const request = this._client.buildRequest('rrext_process', {
 			arguments: {
 				subcommand: 'open',
@@ -350,8 +358,10 @@ export class DataPipe {
 					throw new PipeException({ message: msg });
 				}
 			}
-			this._client._ssePipeCallbacks.set(this._pipeId, this._onSSE);
-			this._client._sseTraceCallbacks.set(this._traceId, this._onSSE);
+			if ((ssePipeSessions.get(this._client) ?? 0) === pipeSession) {
+				this._client._ssePipeCallbacks.set(this._pipeId, this._onSSE);
+				this._client._sseTraceCallbacks.set(this._traceId, this._onSSE);
+			}
 		}
 
 		// Only mark opened after the server-side pipe is fully consistent (including SSE setup).
@@ -3780,6 +3790,7 @@ export class RocketRideClient extends DAPClient {
 	 * (the server tears down open pipes on disconnect, detach, and logout).
 	 */
 	private _clearSsePipeCallbacks(): void {
+		ssePipeSessions.set(this, (ssePipeSessions.get(this) ?? 0) + 1);
 		this._ssePipeCallbacks.clear();
 		this._sseTraceCallbacks.clear();
 	}

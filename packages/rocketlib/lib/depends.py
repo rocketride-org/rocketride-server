@@ -2832,6 +2832,29 @@ def _install_moved_base(target: str) -> None:
     _save_hash(hash_file, key)
 
 
+def _node_scope_current(requirements_path: str) -> bool:
+    """Whether ``nodes.hash`` exists and still matches the current node requirement and override inputs."""
+    if _env_dir is None:
+        return False
+    scope_path = _get_scope_path()
+    if not os.path.exists(scope_path):
+        return False
+    nodes_hash_file = os.path.join(_run_cache_dir(), 'nodes.hash')
+    stored = _load_stored_hash(nodes_hash_file)
+    if stored is None:
+        return False
+    base_files = _find_requirement_files()
+    node_files = _find_node_requirement_files()
+    found = {os.path.normcase(path) for path in base_files + node_files}
+    installed = os.path.abspath(requirements_path)
+    if os.path.normcase(installed) not in found:
+        node_files.append(installed)
+    if not node_files:
+        return False
+    override_files = _find_override_files() + _find_node_override_files()
+    return stored == _compute_hash(node_files, override_files)
+
+
 def _install_file_closure(requirements_path: str, constraints_path: str, target: str) -> None:
     """
     Install what one requirements file of the run needs into the run's own folder.
@@ -2852,18 +2875,17 @@ def _install_file_closure(requirements_path: str, constraints_path: str, target:
         if not any(line.strip() and not line.strip().startswith('#') for line in f):
             debug(f'  Empty requirements file, skipping: {requirements_path}')
             return
-    if _env_dir is not None:
+    if _node_scope_current(requirements_path):
         scope_path = _get_scope_path()
-        if os.path.exists(scope_path):
-            _, missing = _missing_scope_pins(scope_path, target)
-            if not missing:
-                try:
-                    _run_exclude_hooks([])
-                except RuntimeError as e:
-                    error(f"Refusing the nodes' packages: {e}")
-                    raise
-                debug("  All pins in the run's node closure are already installed; skipping file closure compile")
-                return
+        _, missing = _missing_scope_pins(scope_path, target)
+        if not missing:
+            try:
+                _run_exclude_hooks([])
+            except RuntimeError as e:
+                error(f"Refusing the nodes' packages: {e}")
+                raise
+            debug("  All pins in the run's node closure are already installed; skipping file closure compile")
+            return
     _install_closure(requirements_path, constraints_path, 'file', target)
 
 

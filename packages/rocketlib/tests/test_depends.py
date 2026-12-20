@@ -3416,6 +3416,40 @@ class TestRunEnvironment:
         assert [install.lines for install in run.installs] == [['faster-whisper==1.1.0']]
         assert str(extra_req) in depends._processed
 
+    def test_file_closure_does_not_skip_compile_when_nodes_hash_is_missing_or_stale(self, run, exe_dir):
+        """_install_file_closure requires a matching nodes.hash before skipping the file compile."""
+        depends.use_environment(str(run.env))
+        node_a = self._node(run, 'node_a', 'alpha>=1.0\n')
+        run.nodes_pins = 'alpha==1.0\n'
+        self._installed(run.site, 'alpha', '1.0')
+
+        depends.install_nodes()
+        nodes_hash_path = run.env / 'cache' / 'nodes.hash'
+        assert nodes_hash_path.exists()
+
+        # Simulate _ensure_constraints detecting mid-compile input change (no nodes.hash saved)
+        # while the old scope still only lists alpha (already installed) and the file now needs beta.
+        node_b = _write(exe_dir / 'tool' / 'requirements.txt', 'beta>=1.0\n')
+        nodes_hash_path.unlink()
+        run.file_pins = 'beta==2.0\n'
+        depends._install_file_closure(str(node_b), str(depends._get_constraints_path()), depends.target_dir())
+        assert [install.lines for install in run.installs] == [['beta==2.0']]
+
+        # Stale nodes.hash (mismatching current inputs) also refuses the shortcut
+        run.installs.clear()
+        nodes_hash_path.write_text('stale-hash', encoding='utf-8')
+        depends._install_file_closure(str(node_b), str(depends._get_constraints_path()), depends.target_dir())
+        assert [install.lines for install in run.installs] == [['beta==2.0']]
+
+        # Matching nodes.hash with all scope pins installed still takes the fast path
+        run.installs.clear()
+        depends._processed.clear()
+        depends.install_nodes()
+        before_calls = len(run.calls)
+        depends._install_file_closure(str(node_a), str(depends._get_constraints_path()), depends.target_dir())
+        assert len(run.calls) == before_calls
+        assert run.installs == []
+
     def test_file_closure_compile_tries_offline_cache_first_and_falls_back_online(self, exe_dir, monkeypatch):
         """_compile_constraints tries --offline first for file-combined.txt closures (succeeding in 1 call
         on cache hit, falling back online on miss), while non-closure compiles do not pass --offline.

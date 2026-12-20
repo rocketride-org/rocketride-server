@@ -271,9 +271,10 @@ class DataMixin(DAPClient):
             if self._opened:
                 raise RuntimeError('Pipe already opened')
 
-            pipe_session = getattr(self._client, '_sse_pipe_session', 0)
+            pipe_session = 0
             response = None
             for attempt in range(1, _PIPE_OPEN_RETRY_ATTEMPTS + 1):
+                pipe_session = getattr(self._client, '_sse_pipe_session', 0)
                 request = self._client.build_request(
                     'rrext_process',
                     arguments={

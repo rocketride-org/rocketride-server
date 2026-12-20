@@ -107,12 +107,24 @@ def _replace_query(match: re.Match[str]) -> str:
     """Redact one URL query match while keeping trailing unbalanced closing delimiters from log prose."""
     raw = match.group(0)[1:]
     end = len(raw)
-    while end > 0 and raw[end - 1] in ')]':
-        ch = raw[end - 1]
-        opener = '(' if ch == ')' else '['
-        if raw.count(opener, 0, end) >= raw.count(ch, 0, end):
-            break
-        end -= 1
+    if end > 0 and raw[end - 1] in ')]':
+        open_paren = raw.count('(')
+        close_paren = raw.count(')')
+        open_bracket = raw.count('[')
+        close_bracket = raw.count(']')
+        while end > 0:
+            ch = raw[end - 1]
+            if ch == ')':
+                if open_paren >= close_paren:
+                    break
+                close_paren -= 1
+            elif ch == ']':
+                if open_bracket >= close_bracket:
+                    break
+                close_bracket -= 1
+            else:
+                break
+            end -= 1
     if end == 0:
         return match.group(0)
     return '?<redacted>' + raw[end:]

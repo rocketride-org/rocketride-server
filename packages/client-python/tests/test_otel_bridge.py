@@ -1059,3 +1059,20 @@ class TestOtelLogRedaction:
             other_logger.removeHandler(other_handler)
             other_logger.propagate = other_prev
         assert 'keep=1' in other_buf.getvalue()
+
+    def test_replace_query_handles_long_trailing_delimiters_in_linear_time(self):
+        """Long runs of trailing unbalanced closing delimiters are redacted in linear time while preserving balance."""
+        import time
+
+        from rocketride.otelbridge.setup import scrub_urls
+
+        many_parens = '/v1/traces?sig=demo' + (')' * 20000)
+        t0 = time.monotonic()
+        redacted = scrub_urls(many_parens)
+        elapsed = time.monotonic() - t0
+        assert redacted == '/v1/traces?<redacted>' + (')' * 20000)
+        assert elapsed < 0.5
+
+        # Balanced query delimiters stay inside the redacted span; unbalanced trailing ones stay outside
+        assert scrub_urls('see (/v1/traces?f=(a)&k=[1])') == 'see (/v1/traces?<redacted>)'
+        assert scrub_urls('see [/v1/traces?f=(a)&k=[1]]') == 'see [/v1/traces?<redacted>]'
