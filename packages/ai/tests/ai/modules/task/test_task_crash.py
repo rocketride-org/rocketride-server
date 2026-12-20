@@ -9,6 +9,7 @@ so the test writes nothing into the source tree.
 import asyncio
 import contextlib
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -362,6 +363,28 @@ async def test_a_fatal_error_before_the_monitor_stops_its_task(server):
         assert str(stopped.value) == 'Stopped', server['log'].read_text(errors='replace')
     finally:
         await client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_log_file_keeps_monitor_protocol_on_stdout(server, tmp_path):
+    """Verify --log.file writes engine logs to the file while monitor protocol frames stay on stdout (R14-C02-08-b1)."""
+    log_file = tmp_path / 'engine.log'
+    client = await _connect(server['uri'], None)
+    try:
+        run = await asyncio.wait_for(
+            client.use(pipeline=_pipeline(server['provider']), args=[shlex.quote(f'--log.file={log_file}')]),
+            timeout=30,
+        )
+        await client.terminate(run['token'])
+    finally:
+        await client.disconnect()
+    assert log_file.exists(), server['log'].read_text(errors='replace')
+    contents = log_file.read_text(errors='replace')
+    assert contents.strip(), 'Expected engine logs to be written to --log.file'
+    for line in contents.splitlines():
+        assert not line.startswith(('>JOB*', '>SVC*', '>CHN*', '>EXIT*')), (
+            f'Protocol frame leaked to log file: {line!r}'
+        )
 
 
 @pytest.mark.asyncio

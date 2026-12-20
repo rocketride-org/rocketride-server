@@ -540,6 +540,7 @@ Stream (&g_streams)[2] = *new Stream[1][2];
 std::atomic<bool> g_installed{false};
 std::atomic<bool> g_stopped{false};
 std::atomic<bool> g_uninstalled{false};
+std::atomic<FILE *> g_protocolOut{nullptr};
 
 /// For the tests (testing::setForwardHook): run before each batch goes out
 std::atomic<void (*)()> g_forwardHook{nullptr};
@@ -723,23 +724,20 @@ Error install() noexcept {
         }
     }
 
-    // Step 3: the log's stream, when it is stdout, is the real stdout from
-    // now on: every frame goes there directly
-    FILE *logOut = nullptr;
-    if (ap::log::options().logFile == stdout) {
+    // Step 3: open a private FILE* on the real stdout for monitor protocol
+    // frames (App::outputTag), so frames always reach the parent server even
+    // when --log.file redirects normal logs to a file (R14-C02-08-b1). When
+    // the log stream itself is stdout, point options().logFile at it too.
 #if ROCKETRIDE_PLAT_WIN
-        logOut = ::_fdopen(real, "w");
+    FILE *protocolOut = ::_fdopen(real, "w");
 #else
-        logOut = ::fdopen(real, "w");
+    FILE *protocolOut = ::fdopen(real, "w");
 #endif
-        if (!logOut) {
-            const auto ccode =
-                APERR(errno, "The output sink could not open the real stdout");
-            unmake();
-            return ccode;
-        }
-    } else {
-        closeFd(real);
+    if (!protocolOut) {
+        const auto ccode =
+            APERR(errno, "The output sink could not open the real stdout");
+        unmake();
+        return ccode;
     }
 
     // Step 4: 1 and 2 onto the pipes, under the console lock so no log line
@@ -751,7 +749,9 @@ Error install() noexcept {
             if (!moveOnto(writes[i], targets[i])) failed = targets[i];
             closeFd(writes[i]);
         }
-        if (logOut) ap::log::options().logFile = logOut;
+        if (ap::log::options().logFile == stdout)
+            ap::log::options().logFile = protocolOut;
+        g_protocolOut.store(protocolOut, std::memory_order_release);
     }
     if (failed) {
         // The streams may be half moved: an engine that cannot keep node
@@ -869,6 +869,10 @@ void uninstall() noexcept {
 }
 
 bool installed() noexcept { return g_installed.load(); }
+
+FILE *protocolStream() noexcept {
+    return g_protocolOut.load(std::memory_order_acquire);
+}
 
 namespace testing {
 
