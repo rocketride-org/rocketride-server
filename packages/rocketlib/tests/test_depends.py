@@ -3258,6 +3258,71 @@ class TestRunEnvironment:
         assert self._kinds(run) == ['base', 'nodes', 'joint', 'nodes', 'moved', 'file']
         assert [install.lines for install in run.installs] == [['pyjwt==2.0.0'], ['alpha==2.0']]
 
+    def test_warm_install_nodes_and_depends_skip_global_install_lock(self, run, tmp_path, monkeypatch):
+        """Once tools are bootstrapped and base-constraints.txt is current, a fresh launch's install_nodes(),
+        _ensure_constraints(), and own depends() all proceed without acquiring install.lock.
+        """
+        depends.use_environment(str(run.env))
+        node_requirements = self._node(run, 'llm_x')
+        # First launch warms base-constraints.txt under install.lock
+        depends.install_nodes()
+        assert (run.cache / 'base-constraints.txt').exists()
+        assert (run.cache / 'base.hash').exists()
+
+        # Fresh second launch environment with no per-run cache: forces _ensure_constraints() to compile
+        # nodes-constraints.txt while reading the warm base-constraints.txt without install.lock.
+        second_env = tmp_path / 'env2'
+        depends.use_environment(str(second_env))
+        monkeypatch.setattr(depends, '_is_bootstrapped', lambda: True)
+
+        class _NoLock(depends.FileLock):
+            def __enter__(self):
+                raise AssertionError(f'install.lock must not be acquired when base is current: {self.lock_path}')
+
+        monkeypatch.setattr(depends, 'FileLock', _NoLock)
+
+        depends.install_nodes()
+        assert (second_env / 'cache' / 'nodes-constraints.txt').exists()
+        assert (second_env / 'cache' / 'constraints.txt').exists()
+        depends.depends(str(node_requirements))
+
+    def test_file_lock_uses_short_backoff_on_contention(self, tmp_path, monkeypatch):
+        """Contended FileLock retries with short exponential backoff rather than sleeping a full 1.0s each time."""
+        clock = [0.0]
+        sleeps = []
+        statuses = []
+        monkeypatch.setattr(
+            depends,
+            'time',
+            SimpleNamespace(
+                monotonic=lambda: clock[0],
+                time=lambda: clock[0],
+                sleep=lambda s: (sleeps.append(s), clock.__setitem__(0, clock[0] + s)),
+            ),
+        )
+        monkeypatch.setattr(depends, 'monitorStatus', statuses.append)
+
+        attempts = [0]
+
+        def flaky_lock(*args, **kwargs):
+            attempts[0] += 1
+            if attempts[0] <= 3:
+                if os.name == 'nt':
+                    raise PermissionError(errno.EACCES, 'locked')
+                raise BlockingIOError(errno.EWOULDBLOCK, 'locked')
+
+        if os.name == 'nt':
+            monkeypatch.setattr(depends.msvcrt, 'locking', flaky_lock)
+        else:
+            monkeypatch.setattr(depends.fcntl, 'flock', flaky_lock)
+
+        with depends.FileLock(str(tmp_path / 'install.lock')):
+            pass
+
+        assert sleeps == [0.02, 0.04, 0.08]
+        # Throttled to poll_interval (1.0s), so only 1 status message across 0.14s of retries
+        assert len(statuses) == 1
+
     @staticmethod
     def _track_heartbeat(run, monkeypatch):
         """Replace the heartbeat with one that is seen running, as the real one is, and record its events.

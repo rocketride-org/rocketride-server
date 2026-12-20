@@ -345,6 +345,12 @@ class FileLock:
         os.makedirs(os.path.dirname(self.lock_path), exist_ok=True)
 
         open_failing_since = None
+        # Short exponential backoff for lock contention so concurrent startups
+        # do not serialize into a 1.0s staircase, while throttling status
+        # messages to poll_interval and preserving poll_interval for Windows
+        # open-retry timing.
+        wait_step = min(0.02, self.poll_interval)
+        last_status_at = float('-inf')
         while True:
             try:
                 self._file = open(self.lock_path, 'wb')
@@ -359,7 +365,8 @@ class FileLock:
                 _last_sidecar_message = None
                 return self
             except OSError as e:
-                if self._file is None:
+                open_failed = self._file is None
+                if open_failed:
                     # The open itself failed. Another process's lock never fails it, only the lock call: the
                     # file cannot be opened (a folder this process cannot write, no handle or space left), and
                     # waiting would never end. On Windows a scanner holding the file a moment fails it with the
@@ -379,13 +386,20 @@ class FileLock:
                     if not contended:
                         raise
                     open_failing_since = None
-                # Read what the lock holder is doing and include it in our status
-                detail = _read_progress(self._sidecar_path)
-                if detail:
-                    monitorStatus(f'Waiting — {detail}')
+                now_mono = time.monotonic()
+                if open_failed or now_mono - last_status_at >= self.poll_interval:
+                    # Read what the lock holder is doing and include it in our status
+                    detail = _read_progress(self._sidecar_path)
+                    if detail:
+                        monitorStatus(f'Waiting — {detail}')
+                    else:
+                        monitorStatus('Waiting for another installation to complete...')
+                    last_status_at = now_mono
+                if open_failed:
+                    time.sleep(self.poll_interval)
                 else:
-                    monitorStatus('Waiting for another installation to complete...')
-                time.sleep(self.poll_interval)
+                    time.sleep(wait_step)
+                    wait_step = min(wait_step * 2.0, min(self.poll_interval, 0.25))
 
     def __exit__(self, *args):
         """Release the file lock and clean up progress sidecar."""
@@ -930,6 +944,16 @@ def _ensure_site_packages():
         debug(f'Added site-packages to sys.path: {site_packages}')
 
 
+def _is_bootstrapped() -> bool:
+    """Whether site-packages, pip, wheel, setuptools, and uv are already present without modifying shared state."""
+    site_packages = _get_site_packages()
+    if not os.path.isdir(site_packages):
+        return False
+    if site_packages not in sys.path:
+        sys.path.append(site_packages)
+    return _pip_available() and _wheel_available() and _setuptools_available() and _uv_available()
+
+
 def bootstrap():
     """Bootstrap the environment: ensure pip, uv, wheel, setuptools."""
     _ensure_site_packages()  # Must be first!
@@ -1239,14 +1263,24 @@ def _load_stored_hash(hash_file: str) -> Optional[str]:
     try:
         with open(hash_file, 'r') as f:
             return f.read().strip()
-    except FileNotFoundError:
+    except OSError:
         return None
 
 
 def _save_hash(hash_file: str, hash_value: str):
-    """Save the hash to file."""
-    with open(hash_file, 'w') as f:
-        f.write(hash_value)
+    """Save the hash to file atomically so concurrent lock-free readers never see a truncated value."""
+    tmp_path = f'{hash_file}.tmp.{os.getpid()}.{threading.get_ident()}'
+    try:
+        with open(tmp_path, 'w') as f:
+            f.write(hash_value)
+        os.replace(tmp_path, hash_file)
+    except BaseException:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+        raise
 
 
 #: A requirements line that includes another file: ``-r``/``-c`` or their long forms, then a path, quoted or bare
@@ -1369,13 +1403,14 @@ def _compile_constraints(
     exe_dir = _get_executable_dir()
     updateProgress('Compiling constraints...')
 
+    staged_path = f'{constraints_path}.stage.{os.getpid()}.{threading.get_ident()}'
     args = [
         _uv_abs_path(),
         'pip',
         'compile',
         combined_path,
         '--output-file',
-        constraints_path,
+        staged_path,
         '--python',
         sys.executable,  # Explicitly specify Python version to avoid mismatch
         '--index-strategy',
@@ -1401,22 +1436,32 @@ def _compile_constraints(
             cwd=exe_dir,
         )
 
-    result = compile_once()
-    # From the wheel cache first; what it cannot resolve is resolved again with the network
-    offline_tail = None
-    if result.returncode != 0 and _go_online('the constraints could not be compiled from the wheel cache'):
-        offline_tail = _resolver_tail(result.stderr)
+    try:
         result = compile_once()
+        # From the wheel cache first; what it cannot resolve is resolved again with the network
+        offline_tail = None
+        if result.returncode != 0 and _go_online('the constraints could not be compiled from the wheel cache'):
+            offline_tail = _resolver_tail(result.stderr)
+            result = compile_once()
 
-    if result.returncode != 0:
-        tail = _resolver_tail(result.stderr)
-        if offline_tail and offline_tail != tail:
-            # Both failures: the second alone says only that there is no network
-            tail = f'{tail} | {_FROM_CACHE_ALONE}{offline_tail}'
-        debug(f'Compiling constraints failed, resolver output: {result.stderr}')
-        if not attempt:
-            error(f'{_COMPILE_FAILED}{tail}')
-        raise RuntimeError(f'{_COMPILE_FAILED}{tail}')
+        if result.returncode != 0:
+            tail = _resolver_tail(result.stderr)
+            if offline_tail and offline_tail != tail:
+                # Both failures: the second alone says only that there is no network
+                tail = f'{tail} | {_FROM_CACHE_ALONE}{offline_tail}'
+            debug(f'Compiling constraints failed, resolver output: {result.stderr}')
+            if not attempt:
+                error(f'{_COMPILE_FAILED}{tail}')
+            raise RuntimeError(f'{_COMPILE_FAILED}{tail}')
+
+        if os.path.exists(staged_path):
+            os.replace(staged_path, constraints_path)
+    finally:
+        try:
+            if os.path.exists(staged_path):
+                os.remove(staged_path)
+        except OSError:
+            pass
 
     debug(f'Constraints compiled: {constraints_path}')
 
@@ -1424,6 +1469,14 @@ def _compile_constraints(
 def _base_constraints_path() -> str:
     """Path to the base set's compiled constraints: the versions every node resolve must keep."""
     return os.path.join(engine_cache_dir(), 'base-constraints.txt')
+
+
+def _base_constraints_current(base_files: list[str], base_overrides: list[str]) -> bool:
+    """Whether base-constraints.txt already exists and matches the current base inputs."""
+    cache_dir = engine_cache_dir()
+    base_path = _base_constraints_path()
+    key_file = os.path.join(cache_dir, 'base.hash')
+    return os.path.exists(base_path) and _load_stored_hash(key_file) == _compute_hash(base_files, base_overrides)
 
 
 def _ensure_base_constraints(base_files: list[str], base_overrides: list[str]) -> str:
@@ -1654,10 +1707,13 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
     try:
         try:
             # The base set first, by itself: compiled only when its own files changed. Its files are the shared
-            # cache's, written under install.lock: a run with a folder of its own that holds none takes it here
+            # cache's, written under install.lock: a run with a folder of its own that holds none takes it here,
+            # and never calls _ensure_base_constraints() unlocked (avoiding a TOCTOU write race if base changes).
             lock_path = os.path.join(cache_dir, 'install.lock')
             if lock_path in _held_locks.paths:
                 base_path = _ensure_base_constraints(base_files, base_overrides)
+            elif _base_constraints_current(base_files, base_overrides):
+                base_path = _base_constraints_path()
             else:
                 with FileLock(lock_path):
                     base_path = _ensure_base_constraints(base_files, base_overrides)
@@ -2860,65 +2916,78 @@ def depends(requirements: Optional[str] = None, shared: bool = False):
 
     cache_dir = engine_cache_dir()
     lock_path = os.path.join(cache_dir, 'install.lock')
+    own = False
 
-    with FileLock(lock_path):
-        # Phase 1: Bootstrap
-        bootstrap()
+    # Fast path for a run with its own environment: if tools are already bootstrapped
+    # and base-constraints.txt is already current, skip the server-global install.lock.
+    if (
+        _env_dir is not None
+        and requirements
+        and not shared
+        and not _is_base_file(requirements)
+        and _is_bootstrapped()
+        and _base_constraints_current(_find_requirement_files(), _find_override_files())
+    ):
+        own = True
+        _apply_pywin32_hack()
+    else:
+        with FileLock(lock_path):
+            # Phase 1: Bootstrap
+            bootstrap()
 
-        # Phase 2: Ensure constraints, the file being installed among their inputs
-        own = False
-        constraints_path = None
-        if requirements and _is_base_file(requirements):
-            # A file of the engine's own set (its baseline, a model loader's) installs into the SHARED
-            # site-packages: against the base constraints, never a run's own, which may hold other
-            # versions of base packages (the joint resolve)
-            constraints_path = _ensure_base_constraints(_find_requirement_files(), _find_override_files())
-        elif _env_dir is not None and requirements:
-            if shared:
-                # Installed for other processes: this process's own folder is one they never read
-                raise RuntimeError(
-                    f"{requirements} cannot be installed into the engine's packages: "
-                    f'this process installs into a folder of its own ({_env_dir})'
-                )
-            # Any other file is this process's own: resolved with its nodes and installed into its folder,
-            # below, once the engine's lock is released. Only the base set is brought up to date under it
-            _ensure_base_constraints(_find_requirement_files(), _find_override_files())
-            own = True
-        else:
-            try:
-                constraints_path = _constraints_when_settled(requirements)
-            except InputsUnsettled:
-                # Not a file that does not resolve: the files it was compiled from never held still
-                raise
-            except RuntimeError as e:
-                if not requirements:
-                    raise
+            # Phase 2: Ensure constraints, the file being installed among their inputs
+            constraints_path = None
+            if requirements and _is_base_file(requirements):
+                # A file of the engine's own set (its baseline, a model loader's) installs into the SHARED
+                # site-packages: against the base constraints, never a run's own, which may hold other
+                # versions of base packages (the joint resolve)
+                constraints_path = _ensure_base_constraints(_find_requirement_files(), _find_override_files())
+            elif _env_dir is not None and requirements:
                 if shared:
-                    # Installed for other processes: a folder of this process's own is one they never read
+                    # Installed for other processes: this process's own folder is one they never read
                     raise RuntimeError(
                         f"{requirements} cannot be installed into the engine's packages: "
-                        f"it does not resolve under the engine's versions. {e}"
-                    ) from e
-                # The file does not resolve under the engine's versions, and this process has no folder
-                # of its own (a test process, a tool, an engine started by hand). The engine's packages
-                # are not changed for it: it gets a folder, and what the file needs goes there. Said on
-                # stderr whatever the trace level: the packages land where no other process finds them
-                sys.stderr.write(
-                    f'depends: {requirements} does not resolve with the engine; it is installed for this '
-                    f'process alone. {e}\n'
-                )
-                debug(f'  {os.path.basename(requirements)} does not resolve with the engine ({e}); own folder')
-                _adopt_private_environment()
+                        f'this process installs into a folder of its own ({_env_dir})'
+                    )
+                # Any other file is this process's own: resolved with its nodes and installed into its folder,
+                # below, once the engine's lock is released. Only the base set is brought up to date under it
+                _ensure_base_constraints(_find_requirement_files(), _find_override_files())
                 own = True
+            else:
+                try:
+                    constraints_path = _constraints_when_settled(requirements)
+                except InputsUnsettled:
+                    # Not a file that does not resolve: the files it was compiled from never held still
+                    raise
+                except RuntimeError as e:
+                    if not requirements:
+                        raise
+                    if shared:
+                        # Installed for other processes: a folder of this process's own is one they never read
+                        raise RuntimeError(
+                            f"{requirements} cannot be installed into the engine's packages: "
+                            f"it does not resolve under the engine's versions. {e}"
+                        ) from e
+                    # The file does not resolve under the engine's versions, and this process has no folder
+                    # of its own (a test process, a tool, an engine started by hand). The engine's packages
+                    # are not changed for it: it gets a folder, and what the file needs goes there. Said on
+                    # stderr whatever the trace level: the packages land where no other process finds them
+                    sys.stderr.write(
+                        f'depends: {requirements} does not resolve with the engine; it is installed for this '
+                        f'process alone. {e}\n'
+                    )
+                    debug(f'  {os.path.basename(requirements)} does not resolve with the engine ({e}); own folder')
+                    _adopt_private_environment()
+                    own = True
 
-        # Phase 3: Install into the engine's packages if a file was given and it is not this process's own
-        if requirements and not own:
-            _install_requirements(requirements, constraints_path)
-            _processed.add(requirements)
-            debug(f'  Completed: {os.path.basename(requirements)}')
+            # Phase 3: Install into the engine's packages if a file was given and it is not this process's own
+            if requirements and not own:
+                _install_requirements(requirements, constraints_path)
+                _processed.add(requirements)
+                debug(f'  Completed: {os.path.basename(requirements)}')
 
-        # Phase 4: Apply platform-specific hacks (after packages may have been installed)
-        _apply_pywin32_hack()
+            # Phase 4: Apply platform-specific hacks (after packages may have been installed)
+            _apply_pywin32_hack()
 
     if own:
         # Only this process's folder is written from here, and uv's cache, which uv locks itself: runs
@@ -2981,14 +3050,23 @@ def install_nodes() -> None:
     if own_heartbeat:
         _start_heartbeat()
     try:
-        # Under the engine's lock only what every process shares: the tools and the base set's constraints
-        lock_path = os.path.join(engine_cache_dir(), 'install.lock')
-        with FileLock(lock_path):
-            debug(f'install_nodes(): lock acquired: {lock_path}')
-            bootstrap()
+        # Fast path: when tools are bootstrapped and base-constraints.txt already
+        # matches the current base files, concurrent launches proceed in parallel
+        # without acquiring the server-global install.lock.
+        warm = False
+        if _is_bootstrapped():
             base_files = _find_requirement_files()
             _refuse_partial_set(base_files, {os.path.normcase(path) for path in base_files})
-            _ensure_base_constraints(base_files, _find_override_files())
+            warm = _base_constraints_current(base_files, _find_override_files())
+        if not warm:
+            # Under the engine's lock only what every process shares: the tools and the base set's constraints
+            lock_path = os.path.join(engine_cache_dir(), 'install.lock')
+            with FileLock(lock_path):
+                debug(f'install_nodes(): lock acquired: {lock_path}')
+                bootstrap()
+                base_files = _find_requirement_files()
+                _refuse_partial_set(base_files, {os.path.normcase(path) for path in base_files})
+                _ensure_base_constraints(base_files, _find_override_files())
 
         if not _find_node_requirement_files():
             debug('install_nodes(): the nodes of this run ask for no package')
