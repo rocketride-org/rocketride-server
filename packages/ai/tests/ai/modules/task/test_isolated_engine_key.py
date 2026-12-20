@@ -33,7 +33,8 @@
 - A self-driven source (a scan, a listener) keeps an engine of its one control.
 - The app label never changes which engine a run gets; a private engine names
   an app for its remainder only when it serves one control.
-- The deploy rail's own ``--trace=debugOut`` still reaches its engine.
+- The deploy rail's own ``--trace=debugOut`` still reaches its engine, and is part of a shared engine's key: a
+  deployment's run with it never shares an engine with a run without it.
 """
 
 from __future__ import annotations
@@ -276,3 +277,33 @@ async def test_the_deploy_rails_debug_output_still_reaches_its_engine(catalog, e
 
     assert not scheduled.task.shared
     assert scheduled.task._launch_args['args'] == ['--trace=debugOut']
+
+
+@pytest.mark.asyncio
+async def test_the_deploy_rails_debug_output_is_part_of_the_shared_key(catalog, engines):
+    """A deployment's run with the server's ``--trace=debugOut`` never joins a shared engine started without it."""
+    ts = _server()
+    plain = await _start(ts, _pipeline(), team='team-1', run_kind='deploy')
+    traced = await _start(ts, _pipeline(), team='team-2', run_kind='deploy', args=['--trace=debugOut'])
+    again = await _start(ts, _pipeline(), team='team-3', run_kind='deploy', args=['--trace=debugOut'])
+    sent = await _start(ts, _pipeline(project_id='docBrainSent'), user='user-b', args=['--trace=debugOut'])
+
+    # Two shared engines of the shape, neither naming an owner: with the server's argument and without it
+    assert traced.task is not plain.task and again.task is traced.task
+    assert plain.task.shared and traced.task.shared and key_owner(traced.task.engine_key) == ''
+    assert plain.task.engine_key == _shape() != traced.task.engine_key
+    # The server's argument reaches the engine that has it in its key, and only that one
+    assert traced.task._launch_args['args'] == ['--trace=debugOut'] and plain.task._launch_args['args'] == []
+    # A caller's own args on a run that is not isolated stay out of the key: the plain engine
+    assert sent.task is plain.task
+
+
+def test_the_server_set_arguments_change_a_shared_key_only():
+    """``server_args`` fold into a shared key; a private key (isolated or self-driven) is the same with or without."""
+    content = engine_content(_pipeline(), 'webhook_1', component_facts)
+    traced = content.key(owner_id='user-a', server_args=['--trace=debugOut'])
+    assert traced != content.key(owner_id='user-a') and key_owner(traced) == ''
+    assert traced == content.key(owner_id='user-b', server_args=['--trace=debugOut'])
+    assert content.key(owner_id='user-a', isolated=True, server_args=['--trace=debugOut']) == content.key(
+        owner_id='user-a', isolated=True
+    )

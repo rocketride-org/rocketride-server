@@ -39,7 +39,6 @@ Same harness conventions as the sibling suites: __init__ bypassed via
 
 from __future__ import annotations
 
-import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -88,13 +87,15 @@ def _running_control(*, rung='me', owner_id='user-1', engine_key='hash-1:user-1'
         engine_key=engine_key,
         shared=shared,
         # The connections with a profile session open on it: none yet
-        profiling=set(),
+        profiling=None,
     )
     return SimpleNamespace(
         teamId='team-1',
         rung=rung,
         owner_id=owner_id,
         task=task,
+        # No restart moved its spec to another engine
+        moved_to=None,
         dormant=False,
         touch=MagicMock(),
         begin_request=MagicMock(),
@@ -271,7 +272,9 @@ async def test_a_stopped_engine_is_started_again_before_the_profile():
     restarted = SimpleNamespace(
         wait_for_running=AsyncMock(),
         _send_data=AsyncMock(return_value={'body': {'status': 'started'}}),
-        profiling=set(),
+        engine_key='hash-1:user-1',
+        shared=False,
+        profiling=None,
     )
     server = _server_for(control)
     server.ensure_engine = AsyncMock(return_value=restarted)
@@ -283,6 +286,57 @@ async def test_a_stopped_engine_is_started_again_before_the_profile():
     control.task._send_data.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_a_control_moved_to_a_shared_engine_is_refused_before_it_starts():
+    """A restart moved the spec off the caller's private engine onto a shared one: refused before the start."""
+    control = _running_control()
+    control.moved_to = SimpleNamespace(key='hash-2', shared=True)
+    shared = SimpleNamespace(
+        wait_for_running=AsyncMock(),
+        _send_data=AsyncMock(return_value={'body': {'status': 'started'}}),
+        engine_key='hash-2',
+        shared=True,
+        profiling=None,
+    )
+    server = _server_for(control)
+    server.ensure_engine = AsyncMock(return_value=shared)
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    with pytest.raises(PermissionError, match='Profiling requires a private engine or sys.admin'):
+        await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
+
+    server.ensure_engine.assert_not_awaited()
+    shared._send_data.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'engine',
+    [{'engine_key': 'hash-2', 'shared': True}, {'engine_key': 'hash-2:user-2', 'shared': False}],
+    ids=['shared', 'another-owners'],
+)
+async def test_the_engine_the_request_is_forwarded_to_is_the_one_judged(engine):
+    """The start hands back another engine than the one judged first (a restart during its waits): judged again, refused."""
+    control = _running_control()
+    started = SimpleNamespace(
+        wait_for_running=AsyncMock(),
+        _send_data=AsyncMock(return_value={'body': {'status': 'started'}}),
+        profiling=None,
+        **engine,
+    )
+    server = _server_for(control)
+    server.ensure_engine = AsyncMock(return_value=started)
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    with pytest.raises(PermissionError, match='Profiling requires a private engine or sys.admin'):
+        await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
+
+    started._send_data.assert_not_awaited()
+    started.wait_for_running.assert_not_awaited()
+    control.begin_request.assert_not_called()
+    assert started.profiling is None
+
+
 # ---------------------------------------------------------------------------
 # The engine's record of who profiles it
 # ---------------------------------------------------------------------------
@@ -290,27 +344,27 @@ async def test_a_stopped_engine_is_started_again_before_the_profile():
 
 @pytest.mark.asyncio
 async def test_a_started_session_is_recorded_on_the_engine_and_a_refused_one_is_not():
-    """A start the engine answered 'started' records the connection; one it refused records nothing."""
+    """A start the engine answered 'started' records who opened the session; one it refused records nothing."""
     control = _running_control()
     conn = _make_conn(account_info=_account_info(), server=_server_for(control))
 
     await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
-    assert control.task.profiling == {7}
+    assert control.task.profiling == 'user-1'
 
     other = _running_control()
     other.task._send_data = AsyncMock(return_value={'body': {'status': 'error', 'message': 'already active'}})
     await CProfileCommands.on_rrext_cprofile_start(
         _make_conn(account_info=_account_info(), server=_server_for(other)), {'arguments': {'target': TARGET}}
     )
-    assert other.task.profiling == set()
+    assert other.task.profiling is None
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('fails', [False, True], ids=['answered', 'failed'])
-async def test_a_stop_ends_the_engines_session_for_every_connection(fails):
-    """The engine holds one session and any stop ends it: its record empties, also when the stop failed on the way."""
+async def test_a_stop_from_any_connection_ends_the_engines_session(fails):
+    """The engine holds one session and any stop ends it, from another connection too, also when it failed on the way."""
     control = _running_control()
-    control.task.profiling.update({7, 8})
+    control.task.profiling = 'user-1'
     if fails:
         control.task._send_data = AsyncMock(side_effect=RuntimeError('Task is terminating'))
     conn = _make_conn(account_info=_account_info(), server=_server_for(control), connection_id=8)
@@ -321,52 +375,22 @@ async def test_a_stop_ends_the_engines_session_for_every_connection(fails):
     else:
         await CProfileCommands.on_rrext_cprofile_stop(conn, {'arguments': {'target': TARGET}})
 
-    assert control.task.profiling == set()
+    assert control.task.profiling is None
 
 
-@pytest.mark.asyncio
-async def test_a_closing_connection_tells_each_engine_it_profiles_to_stop():
-    """At disconnect each engine forgets the connection and is sent a stop; another connection's session stays."""
-    mine, shared_with_other = _running_control().task, _running_control().task
-    mine.profiling.add(7)
-    shared_with_other.profiling.update({7, 9})
-    others = _running_control().task
-    others.profiling.add(9)
+def test_a_closing_connection_ends_only_the_servers_own_session_and_tells_no_engine(monkeypatch):
+    """A session on an engine outlives the connection that opened it: the close releases the server process's alone."""
+    released = []
+    monkeypatch.setattr(cmd_cprofile.profiler, 'release', lambda owner: released.append(owner))
+    engine = _running_control().task
+    engine.profiling = 'user-1'
     server = MagicMock()
-    server.profiled_by = MagicMock(return_value=[mine, shared_with_other])
     conn = _make_conn(account_info=_account_info(), server=server)
-    conn.debug_message = MagicMock()
 
-    await CProfileCommands.release_profiler(conn)
+    CProfileCommands.release_profiler(conn)
 
-    server.profiled_by.assert_called_once_with(7)
-    assert (mine.profiling, shared_with_other.profiling, others.profiling) == (set(), {9}, {9})
-    for engine in (mine, shared_with_other):
-        ((request,), _) = engine._send_data.await_args
-        assert request['command'] == 'rrext_cprofile_stop'
-    others._send_data.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_an_engine_that_does_not_answer_the_stop_is_forgotten_all_the_same(monkeypatch):
-    """A stop with no answer gives up at its bound: the engine no longer counts the connection, and the close goes on."""
-    monkeypatch.setattr(cmd_cprofile, 'CONST_PROFILE_RELEASE_TIMEOUT', 0.01)
-    silent = _running_control().task
-    silent.profiling.add(7)
-
-    async def never_answers(request):
-        await asyncio.Event().wait()
-
-    silent._send_data = never_answers
-    server = MagicMock()
-    server.profiled_by = MagicMock(return_value=[silent])
-    conn = _make_conn(account_info=_account_info(), server=server)
-    conn.debug_message = MagicMock()
-
-    await asyncio.wait_for(CProfileCommands.release_profiler(conn), timeout=5)
-
-    assert silent.profiling == set()
-    conn.debug_message.assert_called_once()
+    assert released == ['task:7'] and engine.profiling == 'user-1'
+    engine._send_data.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------

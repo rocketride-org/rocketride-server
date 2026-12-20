@@ -129,6 +129,25 @@ def owner_wildcard_key(run_kind: str, owner_id: str, project_id: str) -> str:
     return f'p.{run_kind}.{owner_id}.{project_id}.*'
 
 
+def control_key(control: 'TaskControl') -> str:
+    """
+    The subscription key of one control, as a subscription by its token names it.
+
+    A subscription by token names the CONTROL, not its owner's continuum: a
+    control that takes another identity in place (a publication's run become
+    its caller's sent run) keeps its key, so the monitors that named it by
+    token keep hearing it. Delivery still asks, per event, whether the
+    connection sees the run as it is then (``run_view``, the endpoint scope).
+
+    Args:
+        control: The run.
+
+    Returns:
+        The key ``c.{controlKey}``.
+    """
+    return f'c.{control.key}'
+
+
 def control_monitor_keys(control: 'TaskControl') -> List[str]:
     """
     The subscription keys a control's events reach, the run's own key first.
@@ -146,7 +165,7 @@ def control_monitor_keys(control: 'TaskControl') -> List[str]:
     Returns:
         The run's own key (:func:`owner_key`), then the project wildcard of
         its owner when that differs, then, for a pinned run, the all-sources
-        key of its version.
+        key of its version, then the control's own key (:func:`control_key`).
     """
     # Step 1: the run's own key, by its owner, project, source and pinned version
     project_key = owner_key(
@@ -162,6 +181,9 @@ def control_monitor_keys(control: 'TaskControl') -> List[str]:
     # Step 3: a pinned run also reaches the all-sources subscription of its version
     if control.pinned_version is not None:
         keys.append(owner_key(control.run_kind, control.owner_id, control.project_id, '*', control.pinned_version))
+
+    # Step 4: the control itself, as a subscription by its token names it
+    keys.append(control_key(control))
     return keys
 
 
@@ -425,13 +447,14 @@ class MonitorCommands(DAPConn):
 
         # Pipe-scoped check (most specific) — SSE events carry the slot as pipeId
         pipe_id = (event or {}).get('body', {}).get('pipeId')
+        # (under the run's own key, or under the control's for a subscription by token)
         if pipe_id is not None:
-            pipe_key = f'{project_key}.{pipe_id}'
-            if pipe_key in self._monitors:
-                merged_preference |= self._monitors[pipe_key]
+            for pipe_key in (f'{project_key}.{pipe_id}', f'{control_key(control)}.{pipe_id}'):
+                if pipe_key in self._monitors:
+                    merged_preference |= self._monitors[pipe_key]
 
-        # The run's own key, its owner's project wildcard and, for a pinned
-        # run, the all-sources key of its version
+        # The run's own key, its owner's project wildcard, for a pinned run
+        # the all-sources key of its version, and the control's own key
         for key in keys:
             if key in self._monitors:
                 merged_preference |= self._monitors[key]
@@ -453,9 +476,10 @@ class MonitorCommands(DAPConn):
 
         A subscription names the run when its key is one the run's events
         reach (:func:`control_monitor_keys`: the run's own key, its owner's
-        project wildcard, the all-sources key of its pinned version) or a pipe
-        key under the run's own key. The bare ``'*'`` subscription names no
-        run. Whose connection this is is the caller's question
+        project wildcard, the all-sources key of its pinned version, the
+        control's own key a subscription by token holds) or a pipe key under
+        the run's own key or the control's. The bare ``'*'`` subscription
+        names no run. Whose connection this is is the caller's question
         (``TaskServer._watched``).
 
         Args:
@@ -465,8 +489,8 @@ class MonitorCommands(DAPConn):
             True when a subscription of this connection names the run.
         """
         keys = control_monitor_keys(control)
-        pipe_prefix = f'{keys[0]}.'
-        return any(key in keys or key.startswith(pipe_prefix) for key in self._monitors)
+        prefixes = (f'{keys[0]}.', f'{control_key(control)}.')
+        return any(key in keys or key.startswith(prefixes) for key in self._monitors)
 
     def _credential_admits(self, view: Optional[str]) -> bool:
         """
@@ -742,7 +766,8 @@ class MonitorCommands(DAPConn):
         default, or the caller's personal (@me) deploy continuum when
         ``run_kind='deploy'``. A project/source subscription therefore only
         ever receives the caller's own events — a teammate's sent run is
-        watchable only via its task token.
+        watchable only via its task token. A subscription by token names the
+        control itself (:func:`control_key`), whatever identity it has then.
 
         Args:
             token (str): Unique identifier for the task to monitor
@@ -814,11 +839,10 @@ class MonitorCommands(DAPConn):
             resolution = await self._server.resolve_target(info, token, 'task.monitor', mode=RESOLVE_ATTACH)
             control = resolution.control
 
-            # Build the key from the resolved run's OWNER so subscribe and
-            # delivery agree regardless of how the subscription was addressed
-            event_key = owner_key(
-                control.run_kind, control.owner_id, control.project_id, control.source, control.pinned_version
-            )
+            # The key names the resolved CONTROL, however the token addressed
+            # it: the control keeps it when it takes another identity in
+            # place, and delivery judges each event on the run as it is then
+            event_key = control_key(control)
             event_id = control.id
             filter_name = control.id
 
@@ -901,6 +925,9 @@ class MonitorCommands(DAPConn):
                 raise
 
             except Exception:
+                # Nothing of the requested continuum runs: no control rides on (one of another continuum the
+                # lookup found included), so the catch-up sends that continuum's empty status
+                control = None
                 event_id = None
                 filter_name = f'<Project:{address or project_id + "." + source}>'
 

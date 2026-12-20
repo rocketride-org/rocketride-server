@@ -554,9 +554,10 @@ async def test_a_by_reference_call_for_one_version_never_attaches_to_anothers_co
 
 @pytest.mark.asyncio
 async def test_concurrent_by_reference_starts_of_two_versions_never_share_a_twin(catalog, engines, monkeypatch):
-    """The gate's twin recheck (two starts that passed the lookup together) never hands a v4 start the v3 control.
+    """Two starts that passed the lookup together never hand a v4 start the v3 control.
 
-    The same race within one version does collapse onto the twin (useExisting), which shows the twin path is reached.
+    The same race within one version does collapse onto one control (useExisting): the second start waits in the
+    pipe's admission behind the first and reads the lookup again there.
     """
     from ai.modules.task.types import EngineState
 
@@ -597,13 +598,14 @@ async def test_concurrent_by_reference_starts_of_two_versions_never_share_a_twin
 
         monkeypatch.setattr(ts._engines, 'try_start_lock', counting)
         release.clear()
-        # A body run of the app on the same engine holds the start gate while both by-reference starts queue
+        # A body run of the app on the same engine holds the start gate while both by-reference starts wait
         holder = asyncio.ensure_future(start(ts, _copy()))
         launches = [
             asyncio.ensure_future(start(ts, _pipeline(instructions=[f'v{n}-{i}']), _ref(n)))
             for i, n in enumerate(versions)
         ]
-        while len(arrivals) < 3:
+        # Every start waits: at the engine's gate, or behind another start of its pipe in the admission
+        while len(arrivals) + sum(gate.users - 1 for gate in ts._engines._control_starts.values()) < 3:
             await asyncio.sleep(0)
         release.set()
         _, *controls = await asyncio.gather(holder, *launches)

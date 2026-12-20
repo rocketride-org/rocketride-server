@@ -338,8 +338,8 @@ async def test_the_concurrency_limit_is_not_asked_for_a_move(catalog, engines, d
 
 
 @pytest.mark.asyncio
-async def test_a_refused_move_leaves_my_published_control_exactly_as_it_was(catalog, engines, deployments):
-    """A stop ending the control refuses the move: its token, key, indexes, publication and row are untouched."""
+async def test_a_move_never_touches_my_published_control_once_its_stop_began(catalog, engines, deployments):
+    """A stop ending the control passes it over: the JSON starts a control of its own, and nothing of it changes."""
     ts = _server()
     published = await _published(ts, deployments)
     registry = ts._task_control
@@ -357,9 +357,9 @@ async def test_a_refused_move_leaves_my_published_control_exactly_as_it_was(cata
     )
     published.stopping = 1
 
-    refused = await _attempt(_send(ts, _pipeline(instructions=BRIEF)))
+    reply = await _attempt(_send(ts, _pipeline(instructions=BRIEF)))
 
-    assert isinstance(refused, TaskError) and refused.code == TaskError.STOPPED
+    assert isinstance(reply, dict) and reply['converged'] == 'started' and reply['token'] != published.control_id
     after = (
         published.control_id,
         published.key,
@@ -374,8 +374,7 @@ async def test_a_refused_move_leaves_my_published_control_exactly_as_it_was(cata
     )
     assert after == before
     assert registry.lookup(published.index_key) == [published] and registry.for_deployment(DEPLOYMENT) == [published]
-    assert registry.for_owner('=team/team-2') == [published] and list(registry) == [published.key]
-    assert registry.for_org('org-1') == [published]
+    assert registry.for_owner('=team/team-2') == [published] and list(registry) == [published.key, reply['token']]
 
 
 @pytest.mark.asyncio
@@ -752,20 +751,21 @@ async def test_json_never_touches_another_callers_control(catalog, engines, depl
 
 @pytest.mark.asyncio
 async def test_a_pinned_call_at_the_published_version_leaves_my_sent_run(catalog, engines, deployments):
-    """``:1`` at the published version reaches my sent run of the pipe on @me: answered as it is, its pipeline kept."""
+    """``:1`` at the published version starts a control of version 1 beside my sent run on @me, which is untouched."""
     ts = _server()
     deployments.deploy('=user/user-a')
     sent = _of(ts, await _send(ts, _pipeline(instructions=BRIEF)))
 
     body = await _call(ts, f'{ADDRESS}:1')
 
-    assert body['token'] == sent.control_id and 'version' not in body and body['resolved'] == '@me'
+    assert body['token'] != sent.control_id and body['version'] == 1 and body['resolved'] == '@me'
+    assert (_of(ts, body).version, _of(ts, body).pinned) == (1, True)
     assert _instructions(sent) == BRIEF and sent.deployment is None and sent.version is None
 
 
 @pytest.mark.asyncio
-async def test_a_pinned_call_answers_a_sent_run_under_its_publications_key_as_it_is(catalog, engines, deployments):
-    """A run with no publication under the key a ``:N`` call starts on is answered as it is, never repointed.
+async def test_a_pinned_call_never_answers_with_a_sent_run_under_its_publications_key(catalog, engines, deployments):
+    """A ``:N`` call looks under its version's own key, never the @me key my sent run shares: the run is untouched.
 
     A caller's sent pipeline and their personal publication's run share the caller's @me key.
     """
@@ -776,7 +776,7 @@ async def test_a_pinned_call_answers_a_sent_run_under_its_publications_key_as_it
 
     resolution = await ts.resolve_target(_account(), f'{ADDRESS}:1', 'task.data')
 
-    assert resolution.control is sent and not resolution.started
+    assert resolution.control is not sent and resolution.started and resolution.control.index_key.endswith(':1')
     assert _instructions(sent) == BRIEF and sent.deployment is None and sent.version is None
 
 

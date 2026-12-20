@@ -2363,15 +2363,18 @@ class TaskEngine(DAPBase):
         # A shared engine is nobody's (plan 7.2 "Shared-engine identity"): it
         # is built here, at the one construction choke point, with no user,
         # team, org, address or project, the spec's shape alone, no
-        # environment, no trace by default and no launch arguments (a run
-        # that is not isolated runs on standard settings). Whatever the
-        # starting control would have lent it is dropped, so nothing of the
-        # first starter can reach another holder through the engine.
+        # environment, no trace by default and no launch name (a run that is
+        # not isolated runs on standard settings). Its only arguments are the
+        # ones the server set for a deployment's run (the deploy rail's
+        # ``--trace=debugOut``), which its engine key carries, so every holder
+        # of the engine runs with the same ones. Whatever else the starting
+        # control would have lent it is dropped, so nothing of the first
+        # starter can reach another holder through the engine.
         if shared:
             id = f'{CONST_SHARED_ENGINE_LABEL}-{engine_key[:CONST_SHARED_ENGINE_LABEL_HASH]}'
             project_id = address = client_id = team_id = org_id = app_id = ''
             pipeline = shape_spec(pipeline or {})
-            launch_args = {}
+            launch_args = {'args': list((launch_args or {}).get('args') or [])}
             trace_level = 'none'
             owner_kind = ''
             trigger = ''
@@ -2463,11 +2466,12 @@ class TaskEngine(DAPBase):
         self._last_activity = time.monotonic()
         self._last_pipeline_event = 0.0
 
-        # The connections with a profile session open on this engine (their
-        # connection ids): a proxied rrext_cprofile_start adds one, a stop
-        # through any of them or the connection's close ends it. While one is
-        # open the engine never stops for idleness (TaskServer._ttl_cycle)
-        self.profiling: Set[int] = set()
+        # Who opened the profile session open on this engine (their user id),
+        # None when none is open: a proxied rrext_cprofile_start the engine
+        # answered 'started' sets it, a proxied stop through any connection (or
+        # a new launch) clears it, and a connection's close leaves it. While one
+        # is open the engine never stops for idleness (TaskServer._ttl_cycle)
+        self.profiling: Optional[str] = None
 
         # The engine's entry in the server's idle-expiry heap (0 = none)
         self._expiry_gen = 0
@@ -2642,6 +2646,12 @@ class TaskEngine(DAPBase):
         # could not open are not retried (the run continues unlogged there)
         self._run_logs: Dict[str, RunLogWriter] = {}
         self._run_log_failed: set = set()
+        # The stream each writer above was taken for, by control key: ``(stream key, audience)`` of the control's
+        # identity then. A control that took another identity in place (a publication's run become its caller's
+        # sent run) leaves that writer for the request trees it opened before (``_run_logs_left``), by
+        # ``(control key, audience)``, and its next event takes the writer of its new stream
+        self._run_log_streams: Dict[str, Tuple[str, str]] = {}
+        self._run_logs_left: Dict[Tuple[str, str], RunLogWriter] = {}
         # One open per control: two events forwarded together for a control
         # without a writer must not open two (the displaced one would never close)
         self._run_log_open_lock = asyncio.Lock()
@@ -4019,7 +4029,7 @@ class TaskEngine(DAPBase):
 
         # This run's end is on its way: a server stop that finds its writers
         # now lets this teardown write its own outcome (end_live_runs)
-        for writer in list(self._run_logs.values()):
+        for writer in [*self._run_logs.values(), *self._run_logs_left.values()]:
             writer.mark_ending()
 
         # What the run was before it ended decides what it becomes: a crash
@@ -4383,7 +4393,7 @@ class TaskEngine(DAPBase):
         # registered its writer before the list below is taken, and every writer this engine opened is ended
         async with self._run_log_open_lock:
             self._run_logs_ending = True
-            writers = list(self._run_logs.items())
+            writers = [*self._run_logs.items(), *((key, w) for (key, _audience), w in self._run_logs_left.items())]
         if writers:
             # Every holding control's continuum completes with the engine's
             # outcome, once: controls of one continuum share one writer
@@ -4397,6 +4407,8 @@ class TaskEngine(DAPBase):
                 except Exception as e:
                     self.debug_message(f'Run-log close failed for {key}: {e}')
             self._run_logs.clear()
+            self._run_logs_left.clear()
+            self._run_log_streams.clear()
 
         self.debug_message('Resource cleanup completed successfully')
 
@@ -4758,8 +4770,8 @@ class TaskEngine(DAPBase):
         # again until every writer is live or this engine's own. Nothing from
         # this check to the appends of Step 5 awaits
         for _pass in range(_RUN_LOG_RESOLVE_PASSES):
-            writers = await self._resolve_run_logs(targets)
-            if all(w is None or w.is_live or w in self._run_logs.values() for w in writers.values()):
+            writers = await self._resolve_run_logs(targets, body.get('traceId') if isinstance(body, dict) else None)
+            if all(w is None or w.is_live or self._owns_writer(w) for w in writers.values()):
                 break
         else:
             self.debug_message(
@@ -4863,7 +4875,9 @@ class TaskEngine(DAPBase):
                 engine=self if action == 'begin' else None,
             )
 
-    async def _resolve_run_logs(self, targets: List[Tuple[Any, ...]]) -> Dict[str, Optional[RunLogWriter]]:
+    async def _resolve_run_logs(
+        self, targets: List[Tuple[Any, ...]], trace_id: Any = None
+    ) -> Dict[str, Optional[RunLogWriter]]:
         """
         The run-log writer of each receiving control, with the run-log key of each org its copy would be sealed for.
 
@@ -4873,14 +4887,24 @@ class TaskEngine(DAPBase):
         is numbered (only the first read in an org blocks). Both await, so a
         writer of another engine resolved early may have closed by the end.
 
+        A pipe-tagged event of a tree its control opened before it took
+        another identity records on the writer the control left
+        (``_left_run_log``); every other on the control's own.
+
         Args:
             targets: The receiving controls, as ``_route`` gave them.
+            trace_id: The event's wire ``traceId``, or None for an engine-level event.
 
         Returns:
             The writer per control key (None for a control that runs unlogged).
         """
-        # Each control's continuum, opened before the event is numbered
-        writers = {key: await self._run_log_for(key) for key, _opener, _late in targets}
+        # Each control's continuum, opened before the event is numbered; a tree opened under the control's
+        # earlier identity keeps the stream it opened on
+        writers = {}
+        for key, _opener, _late in targets:
+            writer = await self._run_log_for(key)
+            left = self._left_run_log(key, trace_id)
+            writers[key] = left if left is not None else writer
         # The run-log key of each org a held value would be sealed for, read now, before the event is numbered:
         # nothing after Step 3 may await, or a later event could be appended first
         for key, _opener, _late in targets:
@@ -5363,6 +5387,12 @@ class TaskEngine(DAPBase):
         Args:
             key: The control's registry key.
 
+        The writer is the one of the control's stream as its identity is now:
+        a control that took another identity in place since its writer was
+        taken (a publication's run become its caller's sent run) leaves that
+        writer to the request trees opened before (``_left_run_log``) and
+        takes the writer of its new stream.
+
         Returns:
             The writer; or None when it could not be opened (not retried),
             when this engine's teardown has started ending its writers (the
@@ -5379,6 +5409,9 @@ class TaskEngine(DAPBase):
             if self._run_logs_ending:
                 return None
             writer = self._run_logs.get(key)
+            # A control whose stream identity moved leaves its writer to the trees opened under the old one
+            if writer is not None and self._leave_moved_stream(key, writer):
+                writer = None
             if writer is None and key not in self._run_log_failed:
                 # The engine a dormant control held may still have its
                 # writer open on the continuum while this one starts: append
@@ -5392,14 +5425,103 @@ class TaskEngine(DAPBase):
                     # stop closed it, end_live_runs) records nothing, and no
                     # competitor is opened on its stream beside it. Writers on
                     # other streams are covered by the ending flag above
-                    if shared in self._run_logs.values():
+                    if self._owns_writer(shared):
                         if not (shared.is_live or shared.is_opening):
                             return None
                         self._run_logs[key] = shared
+                        self._note_stream(key)
                     # Another engine's stays that engine's to end
                     return shared
                 writer = await self._open_run_log(key)
+                if writer is not None:
+                    self._note_stream(key)
         return writer
+
+    def _stream_of(self, key: str) -> Optional[Tuple[str, str]]:
+        """
+        ``(stream key, audience)`` of the control ``key`` as its identity is now, or None when it names no stream.
+
+        Args:
+            key: The control's registry key.
+
+        Returns:
+            Its continuum's registry key (``run_log.continuum_key``) and the audience of the publication it serves
+            through (``''`` for a sent pipeline's run); None for a control the server no longer knows or whose
+            identity is not string-shaped.
+        """
+        try:
+            control = self._server.control_by_key(key)
+            stream = run_log.continuum_key(
+                control.owner,
+                control.project_id or self.project_id,
+                control.source or self.source,
+                control.run_kind,
+                control.pinned_version,
+            )
+        except Exception:
+            return None
+        return stream, str(getattr(control, 'audience', '') or '')
+
+    def _note_stream(self, key: str) -> None:
+        """Record the stream the control ``key``'s writer was just taken for (``_run_log_streams``)."""
+        stream = self._stream_of(key)
+        if stream is not None:
+            self._run_log_streams[key] = stream
+
+    def _leave_moved_stream(self, key: str, writer: RunLogWriter) -> bool:
+        """
+        Leave ``writer`` to the trees opened before, when the control ``key`` took another stream identity since.
+
+        Called under the open lock, with no await. The writer stays this engine's (its teardown ends it) and goes
+        on recording the trees its control opened under the old identity (``_left_run_log``); the control's own
+        events from now on take the writer of its new stream.
+
+        Args:
+            key: The control's registry key.
+            writer: Its writer.
+
+        Returns:
+            True when the writer was left and the control has none now.
+        """
+        taken = self._run_log_streams.get(key)
+        now = self._stream_of(key)
+        if taken is None or now is None or now[0] == taken[0]:
+            return False
+        self._run_logs_left[(key, taken[1])] = writer
+        del self._run_logs[key]
+        del self._run_log_streams[key]
+        return True
+
+    def _left_run_log(self, key: str, trace_id: Any) -> Optional[RunLogWriter]:
+        """
+        The writer a request tree of the control ``key`` opened under before the control took another identity.
+
+        A tree is claimed with the audience of the publication its control served through then
+        (``TraceOwner.team``); a tree claimed under another audience than the control's now records on the
+        writer the control left (``_leave_moved_stream``), so a team publication's run never logs to its
+        caller's personal stream and the caller's sent run never logs to the team's.
+
+        Args:
+            key: The control's registry key.
+            trace_id: The event's wire ``traceId``, or None.
+
+        Returns:
+            That writer, or None when the event is no such tree's.
+        """
+        if not self._run_logs_left or not isinstance(trace_id, str) or not trace_id:
+            return None
+        owners = getattr(self._server, 'trace_owners', None)
+        owner = owners.owner(trace_id) if owners is not None else None
+        if owner is None or owner.control_key != key:
+            return None
+        now = self._stream_of(key)
+        if now is None or owner.team == now[1]:
+            return None
+        return self._run_logs_left.get((key, owner.team))
+
+    def _owns_writer(self, writer: Any) -> bool:
+        """Whether ``writer`` is one this engine opened or took: a control's now, or one a control left."""
+        return writer in self._run_logs.values() or writer in self._run_logs_left.values()
 
     async def _shared_run_log(self, key: str) -> Optional[RunLogWriter]:
         """
@@ -5440,7 +5562,7 @@ class TaskEngine(DAPBase):
         # This engine's own writer of the continuum, opened for another control
         # (two callers of one team publication name one stream): the stream
         # has one writer, so it is the one, whatever its state
-        for own in self._run_logs.values():
+        for own in [*self._run_logs.values(), *self._run_logs_left.values()]:
             if own.key == stream:
                 return own
         if writer is None:
@@ -6492,7 +6614,7 @@ class TaskEngine(DAPBase):
             self._output_cuts = {}
             # Nor does any IGlobal of the last one live in it, nor its profile session
             self.global_slots.clear()
-            self.profiling.clear()
+            self.profiling = None
             # A crash, a kill by the server and a stop that gave up belong to
             # the run they happened in: a relaunch that exits cleanly must read
             # Completed, and one that crashes must be classified on its own exit

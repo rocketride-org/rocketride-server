@@ -2011,10 +2011,19 @@ def _pin(rung='team', team_id='=team/team-1', version=2, org='org-1', project='d
     return Pin(rung=rung, deployment=DeploymentRef(org, team_id, project), version=version)
 
 
-def _control(rung='dev', owner_id='user-1', address='acme.docBrain.chat'):
-    """A registered control holding the spec it submitted, and the nodes it resolved at its start (none on the rail)."""
+def _control(rung='dev', owner_id='user-1', address='acme.docBrain.chat', version=None):
+    """A registered control holding the spec it submitted, and the nodes it resolved at its start (none on the rail).
+
+    ``version`` is the publication version it serves; None for a pipeline its caller sent.
+    """
     return SimpleNamespace(
-        rung=rung, owner_id=owner_id, address=address, pipeline=ARTIFACT, nodes={}, platform_nodes={}
+        rung=rung,
+        owner_id=owner_id,
+        address=address,
+        pipeline=ARTIFACT,
+        nodes={},
+        platform_nodes={},
+        version=version,
     )
 
 
@@ -2167,9 +2176,10 @@ class TestInterfaces:
     @pytest.mark.asyncio
     async def test_a_team_control_first_in_the_order_reports_its_team(self, interfaces_stub):
         conn = _make_conn(_data_account())
-        _answers(conn, _control(rung='team', owner_id='team-1'))
+        _answers(conn, _control(rung='team', owner_id='team-1', version=4))
         resp = await conn.on_rrext_deploy_pipe({'arguments': {'subcommand': 'interfaces', 'address': 'acme.docBrain'}})
-        assert resp['body']['rung'] == 'team' and resp['body']['teamId'] == 'team-1' and resp['body']['version'] is None
+        # A live control of the team's publication reports the version it serves
+        assert resp['body']['rung'] == 'team' and resp['body']['teamId'] == 'team-1' and resp['body']['version'] == 4
 
     @pytest.mark.asyncio
     async def test_no_candidate_is_not_registered(self, account_stub, interfaces_stub):

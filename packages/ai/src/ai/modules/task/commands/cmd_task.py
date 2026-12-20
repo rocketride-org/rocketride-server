@@ -156,7 +156,9 @@ class TaskCommands(DAPConn):
                   (``TaskServer.start_task``)
 
         Returns:
-            Dict[str, Any]: Execute response with the task address and initialization event
+            Dict[str, Any]: Execute response with the task address and initialization event; for the caller's
+            own control, ``credentials`` names the connection each credentialed node of the run resolved
+            (``{node id: connection id}``, ``TaskServer.start_task``)
 
         Raises:
             TaskError: TASK_INVALID_ARGUMENT (``field='appId'``) for an

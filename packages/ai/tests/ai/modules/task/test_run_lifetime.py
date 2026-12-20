@@ -29,8 +29,10 @@ One lifetime rule for every run.
   not on the deploy rail: a shared engine counts requests only.
 - A stop the user asks for waits for the engine's teardown; a ttl stop does not.
 - At the ttl sweep an isolated control is kept while a connection of its
-  caller monitors it or profiles its engine; an engine with a profile open
-  never stops for idleness, and a profile ends with its connection.
+  caller monitors it, or while its caller profiles its engine and has a live
+  connection (any of theirs). An engine with a profile open never stops for
+  idleness. A profile session outlives the connection that opened it: any
+  stop ends it.
 """
 
 from __future__ import annotations
@@ -43,7 +45,6 @@ import pytest
 from rocketride import EVENT_TYPE
 
 from ai.constants import CONST_ENGINE_IDLE_TTL
-from ai.modules.task.commands import cmd_cprofile
 from ai.modules.task.commands.cmd_cprofile import CProfileCommands
 from ai.modules.task.commands.cmd_monitor import MonitorCommands, owner_key, owner_wildcard_key
 from ai.modules.task.task_engine import TaskEngine
@@ -101,23 +102,19 @@ def _exact_key(control) -> str:
     return owner_key(control.run_kind, control.owner_id, control.project_id, control.source, control.pinned_version)
 
 
-def _answering(engine, sent: List[dict], *, stop_hangs: bool = False) -> None:
+def _answering(engine, sent: List[dict]) -> None:
     """
     Make ``engine`` answer profiler requests as an engine subprocess does, recording each request.
 
     Args:
         engine: The engine.
         sent: Receives every request sent to it.
-        stop_hangs: The engine never answers a stop.
     """
 
     async def send_data(request, *, stream=False):
         sent.append(request)
-        command = request.get('command')
-        if command == 'rrext_cprofile_start':
+        if request.get('command') == 'rrext_cprofile_start':
             return {'body': {'status': 'started', 'session': 's'}}
-        if command == 'rrext_cprofile_stop' and stop_hangs:
-            await asyncio.Event().wait()
         return {'body': {'status': 'stopped'}}
 
     engine.wait_for_running = AsyncMock()
@@ -128,6 +125,12 @@ async def _profile(conn, control) -> None:
     """Open a profile session on ``control``'s engine through ``conn``, as a client's proxied start does."""
     request = {'command': 'rrext_cprofile_start', 'arguments': {'target': control.control_id, 'session': 's'}}
     await CProfileCommands.on_rrext_cprofile_start(conn, request)
+
+
+async def _stop_profile(conn, control) -> None:
+    """End the profile session on ``control``'s engine through ``conn``, as a client's proxied stop does."""
+    request = {'command': 'rrext_cprofile_stop', 'arguments': {'target': control.control_id}}
+    await CProfileCommands.on_rrext_cprofile_stop(conn, request)
 
 
 async def _sweeps(ts, clock, *, every: float, count: int) -> None:
@@ -422,35 +425,52 @@ async def test_an_engine_with_a_profile_open_is_not_stopped_for_idleness(catalog
 
 
 @pytest.mark.asyncio
-async def test_a_profile_ends_with_its_connection_and_the_engine_is_told_to_stop(catalog, engines, clock):
-    """At disconnect the engine is told to stop the session; the engine then idles out as any other."""
+async def test_a_profile_outlives_the_connection_that_started_it_and_a_stop_from_another_ends_it(
+    catalog, engines, clock
+):
+    """The CLI profiles across invocations: a start's connection closes, a later one stops the session."""
     ts = _server()
     control = await _isolated(ts, ttl=24 * 3600)
     engine = control.task
     sent: List[dict] = []
     _answering(engine, sent)
-    conn = _connect(ts, 'user-a', 1)
-    await _profile(conn, control)
+    starter = _connect(ts, 'user-a', 1)
+    await _profile(starter, control)
 
-    await ts._dapbase_on_disconnected(conn)
+    # The starting invocation ends: the engine is told nothing, and its session stays open
+    await ts._dapbase_on_disconnected(starter)
+    assert [request['command'] for request in sent] == ['rrext_cprofile_start']
+    assert engine.profiling == 'user-a'
+    await _sweeps(ts, clock, every=CONST_ENGINE_IDLE_TTL, count=1)
+    assert engines == [] and engine.is_live
 
+    # A later invocation stops it; the engine then idles out as any other
+    await _stop_profile(_connect(ts, 'user-a', 2), control)
     assert [request['command'] for request in sent] == ['rrext_cprofile_start', 'rrext_cprofile_stop']
+    assert engine.profiling is None
     await _sweeps(ts, clock, every=CONST_ENGINE_IDLE_TTL, count=1)
     assert engines == [(engine, 'ttl')]
 
 
 @pytest.mark.asyncio
-async def test_an_engine_that_does_not_answer_the_stop_still_idles_out(catalog, engines, clock, monkeypatch):
-    """A profile session whose stop goes unanswered is still forgotten: the engine stops on its timer."""
-    monkeypatch.setattr(cmd_cprofile, 'CONST_PROFILE_RELEASE_TIMEOUT', 0.01, raising=False)
+async def test_an_isolated_run_is_kept_while_its_profiler_has_any_live_connection_and_lapses_with_none(
+    catalog, engines, clock
+):
+    """The session's user keeps the run while any connection of theirs is open; with none it ages and ends."""
     ts = _server()
-    control = await _isolated(ts, ttl=24 * 3600)
-    engine = control.task
-    _answering(engine, [], stop_hangs=True)
-    conn = _connect(ts, 'user-a', 1)
-    await _profile(conn, control)
+    control = await _isolated(ts, ttl=60)
+    _answering(control.task, [])
+    starter = _connect(ts, 'user-a', 1)
+    other = _connect(ts, 'user-a', 2)
+    await _profile(starter, control)
 
-    await asyncio.wait_for(ts._dapbase_on_disconnected(conn), timeout=5)
+    # The starting connection closes; another of the same user stays: kept
+    await ts._dapbase_on_disconnected(starter)
+    await _sweeps(ts, clock, every=60, count=5)
+    assert ts._task_control.get(control.key) is control and control.live
 
-    await _sweeps(ts, clock, every=CONST_ENGINE_IDLE_TTL, count=1)
-    assert engines == [(engine, 'ttl')]
+    # Another user's live connection keeps nothing; with none of the profiler's left the run lapses
+    _connect(ts, 'user-b', 3)
+    await ts._dapbase_on_disconnected(other)
+    await _sweeps(ts, clock, every=60, count=1)
+    assert _expired(ts, control)

@@ -834,7 +834,7 @@ async def test_a_shared_engine_carries_no_user_identity_and_no_user_env(catalog,
     assert engine.shared
     assert (engine.client_id, engine.team_id, engine.org_id, engine.address, engine.project_id) == ('', '', '', '', '')
     assert 'user-a' not in engine.id and control.address not in engine.id
-    assert engine._pipelineTraceLevel == 'none' and engine._launch_args == {}
+    assert engine._pipelineTraceLevel == 'none' and engine._launch_args == {'args': []}
 
     task = engine._build_task(engine._pipeline)
     written = task['config']['pipeline']
@@ -2444,7 +2444,7 @@ async def test_the_same_configuration_rewired_moves_the_control_to_another_engin
 
 @pytest.mark.asyncio
 async def test_concurrent_identical_launches_share_one_control(catalog, monkeypatch):
-    """Two identical launches that pass the lookup together are one control: the gate rechecks before registering."""
+    """Two identical launches that pass the lookup together are one control: the second reads it again under the admission."""
     release = asyncio.Event()
 
     async def held_start(self):
@@ -2465,10 +2465,11 @@ async def test_concurrent_identical_launches_share_one_control(catalog, monkeypa
 
     # Another project of the same shape holds the engine's start gate while
     # the two identical launches pass the lookup (no control of theirs exists
-    # yet) and queue behind it; only then is the gate released
+    # yet): the first queues behind it in the gate, the second behind the
+    # first in the pipe's admission; only then is the gate released
     holder = asyncio.ensure_future(_start(ts, _copy(), user='user-a'))
     launches = [asyncio.ensure_future(_start(ts, _pipeline(), user='user-a')) for _ in range(2)]
-    while len(arrivals) < 3:
+    while len(arrivals) < 2 or not any(gate.users >= 2 for gate in ts._engines._control_starts.values()):
         await asyncio.sleep(0)
     release.set()
     other, *controls = await asyncio.gather(holder, *launches)

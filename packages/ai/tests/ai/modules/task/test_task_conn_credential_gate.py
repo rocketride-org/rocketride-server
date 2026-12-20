@@ -415,6 +415,8 @@ def _team_run(address, task_id):
         deployment=None,
         registered_at=0.0,
         live=True,
+        # No stop has begun ending it
+        stopping=0,
         # No end told yet: a running snapshot lists it (TaskControl.run_ended)
         run_ended=False,
         task=SimpleNamespace(get_status=lambda: status, is_task_complete=lambda: False, shared=False),

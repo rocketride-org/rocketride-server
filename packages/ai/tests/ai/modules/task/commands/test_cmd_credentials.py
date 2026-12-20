@@ -68,7 +68,7 @@ from ai.modules.task.commands.cmd_credentials import (
     SESSION_CHANGED,
     CredentialsCommands,
 )
-from ai.modules.task.task_credentials import DEFAULT_KEY
+from ai.modules.task.task_credentials import DEFAULT_KEY, CredentialDecl, NodeScopes, requirement
 from ai.modules.task.types import SessionChanged, TaskError
 
 ORG = 'org-1'
@@ -838,19 +838,43 @@ async def test_overview_using_is_the_callers_choice_and_missing_what_it_does_not
     assert use['choice'] == 'own-2' and use['using']['credentialId'] == 'own'
 
 
+def _recorded(names: Tuple[str, ...] = (), targets: Tuple[str, ...] = (), per_call: bool = False) -> List[str]:
+    """A node's scopes as a run or a validation records them (``task_credentials.requirement``)."""
+    scopes = NodeScopes(names, targets, per_call)
+    return requirement('node_1', CredentialDecl('qdrant'), scopes, '', '')['scopes']
+
+
 @pytest.mark.asyncio
 async def test_overview_missing_reads_a_login_types_tiers_and_a_per_call_nodes_mark_as_the_run_does(keyring):
     keyring.add('db', ORG, 'user', USER, provider='postgres')
     keyring.rows['db'] = dataclasses.replace(keyring.rows['db'], scopes=('read', '*'))
-    keyring.need('db_1', 'postgres', scopes=['read', 'write', 'hr'])
-    keyring.need('bucket_1', scopes=['/per-call'])
+    keyring.need('db_1', 'postgres', scopes=_recorded(('read', 'write'), ('hr',)))
+    keyring.need('bucket_1', scopes=_recorded(per_call=True))
 
     uses = _uses(await _call(_conn(), 'overview'))
 
     # A tier is a name: the pattern "*" lists every database, never the tier "write"
     assert uses[(AGENT, 'db_1')]['missing'] == ['write']
+    assert uses[(AGENT, 'db_1')]['scopes'] == ['read', 'write', 'hr']
     # A per-call node whose connection lists no target: its own mark
     assert uses[(AGENT, 'bucket_1')]['missing'] == ['/per-call']
+
+
+@pytest.mark.asyncio
+async def test_overview_missing_keeps_a_fixed_name_apart_from_a_target_as_the_run_does(keyring):
+    """A node declaring ``['read', {'field': 'collection'}]``: "read" is a fixed name, "docs" a target."""
+    keyring.rows['own'] = dataclasses.replace(keyring.rows['own'], scopes=('*',))
+    keyring.need('qdrant_1', scopes=_recorded(('read',), ('docs',)))
+    keyring.need('qdrant_2', scopes=_recorded(('read',), ('docs',), per_call=True))
+
+    uses = _uses(await _call(_conn(), 'overview'))
+
+    # The pattern "*" lists every collection, never the fixed name "read": the run refuses it, so the use shows it
+    assert uses[(AGENT, 'qdrant_1')]['missing'] == ['read']
+    assert uses[(AGENT, 'qdrant_1')]['scopes'] == ['read', 'docs']
+    # A per-call node's target read from another field is a target too
+    assert uses[(AGENT, 'qdrant_2')]['missing'] == ['read']
+    assert uses[(AGENT, 'qdrant_2')]['scopes'] == ['read', 'docs', '/per-call']
 
 
 @pytest.mark.asyncio
@@ -956,6 +980,55 @@ async def test_overview_names_one_default_in_its_options_and_its_connections_whe
     assert (connections['own'], connections['own-2']) == (True, False)
     # A level no use's ladder read is still read on its own
     assert connections['own-google'] is True
+
+
+@pytest.mark.asyncio
+async def test_overview_never_flags_a_connection_it_shows_unusable_as_the_default(keyring):
+    keyring.need('qdrant_1')
+    keyring.add('own-2', ORG, 'user', USER)
+    listed = keyring.list
+
+    def default_disabled_meanwhile(**arguments):
+        # Another request disables "own", the person's default, after the use's ladder was read (once)
+        if keyring.rows['own'].status == 'active' and not getattr(keyring, 'disabled_once', False):
+            keyring.disabled_once = True
+            keyring.rows['own'] = dataclasses.replace(keyring.rows['own'], status='disabled')
+        return listed(**arguments)
+
+    keyring.list = default_disabled_meanwhile
+
+    body = await _call(_conn(), 'overview')
+
+    connections = {row['id']: (row['status'], row['isDefault']) for row in body['connections']}
+    use = _uses(body)[(AGENT, 'qdrant_1')]
+    options = {o['credentialId']: o['isDefault'] for o in use['options']}
+    # One reply, one moment: "own" shown disabled is no default; "own-2", the usable one, is, wherever it is named
+    assert (connections['own'], connections['own-2']) == (('disabled', False), ('active', True))
+    assert use['using']['credentialId'] == 'own-2'
+    assert options == {'org-wide': True, 'home-team': True, 'own-2': True}
+
+
+@pytest.mark.asyncio
+async def test_overview_flags_no_connection_it_shows_unusable_even_while_the_keyring_keeps_changing(keyring):
+    keyring.need('qdrant_1')
+    keyring.add('own-2', ORG, 'user', USER)
+    listed = keyring.list
+
+    def flips(**arguments):
+        # Every listing finds "own" disabled, and every ladder read after it finds it active again
+        if arguments.get('scope_kind') == 'user':
+            keyring.rows['own'] = dataclasses.replace(keyring.rows['own'], status='disabled')
+            found = listed(**arguments)
+            keyring.rows['own'] = dataclasses.replace(keyring.rows['own'], status='active')
+            return found
+        return listed(**arguments)
+
+    keyring.list = flips
+
+    body = await _call(_conn(), 'overview')
+
+    connections = {row['id']: (row['status'], row['isDefault']) for row in body['connections']}
+    assert connections['own'] == ('disabled', False)
 
 
 @pytest.mark.asyncio
@@ -1477,6 +1550,49 @@ async def test_a_write_that_stood_leaves_its_receipt_when_a_later_step_fails(key
     with pytest.raises(PermissionError):
         await _use(_conn(), 'mine')
     assert entries == []
+
+
+@pytest.mark.asyncio
+async def test_a_choice_kept_leaves_its_receipt_and_is_answered_when_reading_the_default_after_it_fails(
+    keyring, monkeypatch
+):
+    """Choosing the default keeps the choice first: a failed read of the default after it leaves the choice stored, said."""
+    entries: List[Tuple[str, Any]] = []
+
+    async def audit(user_id, source, reason, request_data=None, response_data=None, org_id=None):
+        entries.append((reason, request_data))
+
+    monkeypatch.setattr(account, 'audit', audit)
+    keyring.need('qdrant_1')
+    keyring.add('own-2', ORG, 'user', USER)
+    keyring.choices[(ORG, 'user', USER, AGENT, 'qdrant_1')] = 'own-2'
+    kept, usable = keyring.set_choice, keyring.usable
+    written: List[bool] = []
+
+    def set_choice(**arguments):
+        kept(**arguments)
+        written.append(True)
+
+    def unreadable_after_the_write(**arguments):
+        if written:
+            raise RuntimeError('the keyring could not be read')
+        return usable(**arguments)
+
+    monkeypatch.setattr(keyring, 'set_choice', set_choice)
+    monkeypatch.setattr(keyring, 'usable', unreadable_after_the_write)
+
+    # "own" is the caller's default: its choice is kept, then the default is read again to clear it, and that read fails
+    try:
+        answer = await _use(_conn(), 'own')
+    except RuntimeError as failed:
+        answer = repr(failed)
+
+    # What stands is the choice of "own": its receipt, and the answer, say so
+    assert keyring.choices[(ORG, 'user', USER, AGENT, 'qdrant_1')] == 'own'
+    assert entries == [
+        ('credentials_use', {'agentKey': AGENT, 'nodeId': 'qdrant_1', 'credentialId': 'own', 'choice': 'own'})
+    ]
+    assert answer == {'agentKey': AGENT, 'nodeId': 'qdrant_1', 'choice': 'own'}
 
 
 # =============================================================================

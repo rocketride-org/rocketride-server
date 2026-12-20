@@ -1696,6 +1696,10 @@ def _seed_running_task(ts):
         # Its parameters map (the pipeline declares none) and its engine's sharing
         parameters={},
         isolated=False,
+        # No stop has begun ending it, and no node of it is credentialed
+        stopping=0,
+        caller_id='user-1',
+        connection_ids=lambda: {},
         # What a launch over it checks its spec on: a control with its identity, the dev launch's
         identity_copy=lambda: TaskControl(
             id=LAUNCH_ADDRESS,

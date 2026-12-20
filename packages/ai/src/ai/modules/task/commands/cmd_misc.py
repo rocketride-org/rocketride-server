@@ -82,7 +82,7 @@ from ..pipeline import (
     without_notes,
 )
 from .. import node_store, services_catalog
-from .cmd_monitor import owner_key, owner_wildcard_key
+from .cmd_monitor import control_key, owner_key, owner_wildcard_key
 
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
@@ -1116,6 +1116,8 @@ class MiscCommands(DAPConn):
                 control.run_kind, control.owner_id, control.project_id, control.source, control.pinned_version
             )
             project_wildcard_key = owner_wildcard_key(control.run_kind, control.owner_id, control.project_id)
+            # A subscription by token is held under the control's own key
+            token_key = control_key(control)
             for cid, conn in conn_items:
                 if not hasattr(conn, '_monitors'):
                     continue
@@ -1125,7 +1127,8 @@ class MiscCommands(DAPConn):
                     project_key in conn._monitors
                     or project_wildcard_key in conn._monitors
                     or '*' in conn._monitors
-                    or any(k.rsplit('.', 1)[0] == project_key for k in conn._monitors)
+                    or token_key in conn._monitors
+                    or any(k.rsplit('.', 1)[0] in (project_key, token_key) for k in conn._monitors)
                 ):
                     conn_tasks.setdefault(cid, []).append(task_name)
 

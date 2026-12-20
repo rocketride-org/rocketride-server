@@ -50,7 +50,9 @@ SubmitCommands: the DAP ``submit`` command (plan section 3).
 The result carries the stamps of plan 3.1: ``token`` (the control id),
 ``address``, ``resolved`` (the rung, ``@me`` for a pipeline the caller sent;
 ``team`` names the answering team), ``version`` (absent for a sent
-pipeline), ``engineKey``, ``converged``
+pipeline), ``engineKey``, ``credentials`` (the connection each credentialed
+node of the caller's own run resolved, ``{node id: connection id}``; absent
+for another caller's run and for a run with no credentialed node), ``converged``
 (``none``/``started``) and ``ignored`` (server-controlled arguments a NAME
 call passed: ``threads`` and ``args`` unless it is isolated and its own
 control answered, ``env``, ``ttl``; on a SPEC call, an ``env`` it sent,
@@ -248,7 +250,9 @@ class SubmitCommands(DAPConn):
         applied = launch is not None and control.isolated and control.caller_id == caller
         kept = ISOLATED_KEEPS if applied else ()
         ignored = [key for key in SERVER_CONTROLLED if args.get(key) is not None and key not in kept]
-        return control, self._stamps(control, converged='started' if resolution.started else 'none', ignored=ignored)
+        return control, self._stamps(
+            control, converged='started' if resolution.started else 'none', ignored=ignored, caller=caller
+        )
 
     async def _resolve_spec(
         self, request: Dict[str, Any], args: Dict[str, Any]
@@ -271,12 +275,27 @@ class SubmitCommands(DAPConn):
         # it did not apply (an ``env``; a useExisting attach's other spec)
         control = self._server.control_by_key(result['token'])
         return control, self._stamps(
-            control, converged=result.get('converged', 'none'), ignored=result.get('ignored') or []
+            control,
+            converged=result.get('converged', 'none'),
+            ignored=result.get('ignored') or [],
+            caller=str(getattr(self._account_info, 'userId', '') or ''),
         )
 
-    @staticmethod
-    def _stamps(control: 'TaskControl', *, converged: str, ignored: Optional[List[str]] = None) -> Dict[str, Any]:
-        """The ``SUBMIT_RESULT`` stamps of plan 3.1 for ``control``: the control id in the token slot."""
+    def _stamps(
+        self, control: 'TaskControl', *, converged: str, ignored: Optional[List[str]] = None, caller: str = ''
+    ) -> Dict[str, Any]:
+        """
+        The ``SUBMIT_RESULT`` stamps of plan 3.1 for ``control``: the control id in the token slot.
+
+        Args:
+            control: The control that answered.
+            converged: ``'started'`` or ``'none'``.
+            ignored: What of the call was not applied.
+            caller: The requesting user's id: ``credentials`` rides the stamps only for their own control.
+
+        Returns:
+            The stamps.
+        """
         stamps: Dict[str, Any] = {
             'token': control.control_id,
             'address': control.address,
@@ -293,6 +312,10 @@ class SubmitCommands(DAPConn):
             stamps['version'] = control.version
         if control.app_id:
             stamps['appId'] = control.app_id
+        # The connection each credentialed node resolved, for the caller's own control alone
+        connections = self._server.caller_connections(control, caller)
+        if connections:
+            stamps['credentials'] = connections
         return stamps
 
     # ==== Delivery ===============================================================

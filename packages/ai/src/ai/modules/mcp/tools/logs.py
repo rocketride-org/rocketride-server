@@ -3,8 +3,10 @@
 
 Backed by the engine's persisted continuum (``rrext_log``) — works for past
 and live runs, keyed by (projectId, source[, teamId]), never task tokens.
-The scope is the kind: a ``teamId`` addresses that team's deploy continuum,
-omitting it addresses your own dev stream.
+The scope is the kind: a ``teamId`` (a deploy_list row's audience) addresses
+a published run's deploy continuum, the caller's own ``=user/<uid>`` their
+personal (@me) one; omitting it addresses the stream of the pipelines the
+caller sent as a body.
 Runs recorded with pipelineTraceLevel 'none' have no flow events: chapters
 and console still exist, but traces come back empty.
 """
@@ -46,7 +48,10 @@ _KEY_SCHEMA = {
     'source': {'type': 'string', 'description': 'Source component id (returned by run tools)'},
     'teamId': {
         'type': 'string',
-        'description': "Team id addressing that team's deploy continuum; omit for the pipelines you ran yourself",
+        'description': 'The scope of a published run: the teamId of its deploy_list row, passed back unchanged '
+        "(a team's id or '=team/<tid>' for that team's run, '=org/<oid>' for the org's, '=user/<your uid>' for "
+        'your personal (@me) publication); omit only for a pipeline you sent as a body (run_pipeline, '
+        'run_dropper_pipe)',
     },
 }
 

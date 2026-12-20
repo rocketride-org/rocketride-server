@@ -107,8 +107,8 @@ async def start_server_task_as_team(
         org's own: a ``@public`` run is billed to the caller's org while its
         address stays the publisher's.
       - ``version`` is the artifact version the run starts from; ``pinned``
-        says the call named it and it is not the rung's published version
-        (plan 3.2), so the control has an identity of its own.
+        says the call named it (the rung's published version included, plan
+        3.2), so the control has an identity of its own.
       - ``caller_account`` is the caller's own session (a ``submit(name)``
         start): the pipeline's declared roots resolve through it (plan 2.5).
         None for a run with no caller.

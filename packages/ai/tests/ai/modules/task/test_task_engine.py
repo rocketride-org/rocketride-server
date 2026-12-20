@@ -142,7 +142,7 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     t._last_activity = 0.0
     t._last_pipeline_event = 0.0
     # No profile session open on it, as __init__ leaves it
-    t.profiling = set()
+    t.profiling = None
     t._status_updated = False
     t.info = {}
     # No metrics until a start sets them up, and no shares kept from a run, as __init__ leaves it
@@ -153,6 +153,8 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     # safety net (see TaskEngine.stamp_log_event): fresh-stream counter + no writer.
     t._log_seq_next = 1
     t._run_logs = {}
+    t._run_log_streams = {}
+    t._run_logs_left = {}
     t._run_log_open_lock = asyncio.Lock()
     t._run_logs_ending = False
     t._run_log_failed = set()
@@ -3950,6 +3952,8 @@ async def test_an_sse_event_leaves_with_the_wire_trace_id():
     t._server.broadcast_task_event = AsyncMock()
     t._holds = {'dev.user-1.acme.proj-test.src-id': True}
     t._run_logs = {}
+    t._run_log_streams = {}
+    t._run_logs_left = {}
     t._run_log_open_lock = asyncio.Lock()
     t._run_logs_ending = False
     t._run_log_failed = set()
@@ -4830,6 +4834,8 @@ async def test_a_shared_engines_failure_is_recorded_for_the_team_that_publishes_
     t._holds = {'starter-key': False, 'other-key': False}
     t._first_holder = 'starter-key'
     t._run_logs = {}
+    t._run_log_streams = {}
+    t._run_logs_left = {}
 
     if exit_event is not None:
         await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': exit_event})
@@ -4865,6 +4871,8 @@ async def test_a_shared_engines_failure_without_its_starter_is_recorded_with_no_
     t._holds = {'other-key': False}
     t._first_holder = first_holder
     t._run_logs = {}
+    t._run_log_streams = {}
+    t._run_logs_left = {}
 
     await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
     await TaskEngine._terminated(t)
@@ -4888,6 +4896,8 @@ async def test_a_stop_asked_for_after_a_crash_does_not_turn_the_holders_sentence
     t._holds = {}
     t._first_holder = ''
     t._run_logs = {}
+    t._run_log_streams = {}
+    t._run_logs_left = {}
 
     await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
     await TaskEngine._terminated(t)
@@ -4906,6 +4916,8 @@ async def test_a_private_engines_end_records_nothing(monkeypatch):
     t = _ending_task(1)
     t._server.broadcast_server_event = AsyncMock()
     t._run_logs = {}
+    t._run_log_streams = {}
+    t._run_logs_left = {}
 
     await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
     await TaskEngine._terminated(t)
@@ -4942,6 +4954,8 @@ async def test_a_failure_record_the_history_never_answers_is_given_up_and_the_te
     t._holds = {'starter-key': False}
     t._first_holder = 'starter-key'
     t._run_logs = {}
+    t._run_log_streams = {}
+    t._run_logs_left = {}
 
     await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
     await asyncio.wait_for(TaskEngine._terminated(t), 5)

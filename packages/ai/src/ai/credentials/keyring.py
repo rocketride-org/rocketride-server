@@ -427,7 +427,9 @@ class KeyringBackend(Protocol):
             pipeline_key: The pipeline (``task_credentials.pipeline_key``).
             nodes: One mapping per node that needs a credential: ``node_id``,
                 ``type`` (the credential type), ``scopes`` (a list: the
-                fixed names and targets the node needs), ``title`` (the
+                fixed names and targets the node needs, each a printable
+                text the store keeps as given: the server marks a fixed
+                name, ``task_credentials.NAME_MARK``), ``title`` (the
                 node's display title, ``''`` for none) and ``pipeline`` (the
                 pipeline's display name, ``''`` for none). A store keeps all
                 five and answers them from :meth:`requirements`: the Agent

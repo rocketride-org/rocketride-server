@@ -912,9 +912,10 @@ class TaskControl:
             the control unavailable (plan 7.2, the kill switch).
         deployment: The deployment this control resolved through, if any.
         version: The artifact version a published rung started from (None for a sent pipeline).
-        pinned: True when ``version`` was named by the call (``:<version>``)
-            and is not the rung's published version (plan 3.2): the index
-            key, the monitor key and the run-log stream carry it.
+        pinned: True when ``version`` was named by the call (``:<version>``),
+            the rung's published one included (plan 3.2): the index key, the
+            monitor key and the run-log stream carry it, and a promotion never
+            moves the control.
         roots: The physical roots the pipeline's declared ``roots`` resolved
             to through the run's OWNER when the control started (plan 2.5,
             ``file_store.declared_roots``). They are checked, not used: an
@@ -1216,7 +1217,7 @@ class TaskControl:
 
     @property
     def pinned_version(self) -> Optional[int]:
-        """The version a PINNED run serves (plan 3.2, C.36); None for the rung's published version and a sent pipeline."""
+        """The version a PINNED run serves, the one its call named (plan 3.2, C.36); None for a call that named none and a sent pipeline."""
         return self.version if self.pinned else None
 
     @property
@@ -1639,6 +1640,18 @@ class TaskControl:
             if self.pinned:
                 identity['pinned'] = True
         return identity
+
+    def connection_ids(self) -> Dict[str, str]:
+        """
+        The connection each credentialed node of the run resolved, by node id: the keyring row's id, never a secret.
+
+        Read from ``credentials``, the map the spec's checks resolved (a restart in place replaces it with its
+        spec), so it names what the run runs on now.
+
+        Returns:
+            ``{node id: connection id}``; empty when no node of the run is credentialed.
+        """
+        return {node_id: str(credential.account.row_id) for node_id, credential in self.credentials.items()}
 
     def publication(self) -> Tuple[str, Optional[int]]:
         """

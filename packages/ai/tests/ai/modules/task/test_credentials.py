@@ -57,6 +57,7 @@ from ai.common.scopes import target_refusal
 from ai.modules.task import task_engine
 from ai.modules.task.task_control import TaskControl, global_key_of
 from ai.modules.task.task_credentials import (
+    NAME_MARK,
     PER_CALL_SCOPE,
     REASON_LISTS_NOTHING,
     REASON_NEEDS_ACCESS,
@@ -82,7 +83,9 @@ from ai.modules.task.task_credentials import (
     pipeline_requirements,
     read_scopes,
     record_requirements,
+    recorded_scopes,
     select_account,
+    use_missing,
 )
 from ai.modules.task.types import TaskError
 
@@ -613,9 +616,39 @@ def test_a_per_call_scope_reads_no_value_so_whatever_the_field_holds_is_no_targe
 def test_a_per_call_nodes_requirement_and_refusal_say_any_target_its_connection_lists():
     decl = credential_decl(_breaking(scopes=['read', {'field': 'collection', 'perCall': True}]), PER_CALL_SCHEMA)
     scopes = NodeScopes(('read',), (), True)
-    assert requirement('store_1', decl, scopes, 'Store', 'Pipe')['scopes'] == ['read', PER_CALL_SCOPE]
+    # Recorded with the fixed name marked, so it reads back as a name; a refusal says it as itself
+    recorded = requirement('store_1', decl, scopes, 'Store', 'Pipe')['scopes']
+    assert recorded == [f'{NAME_MARK}read', PER_CALL_SCOPE]
+    assert recorded_scopes(recorded) == scopes
     entry = CredentialMissing('store_1', 'qdrant', REASON_NONE).asking(scopes)
     assert entry['scopes'] == ['read', PER_CALL_SCOPE]
+
+
+def test_a_recorded_use_reads_back_its_names_its_targets_and_its_per_call_mark():
+    scopes = NodeScopes(('read', 'points_read'), ('docs', 'My Docs'), True)
+    recorded = requirement('store_1', CredentialDecl('qdrant'), scopes, '', '')['scopes']
+
+    assert recorded == [f'{NAME_MARK}read', f'{NAME_MARK}points_read', 'docs', 'My Docs', PER_CALL_SCOPE]
+    assert recorded_scopes(recorded) == scopes
+    # Anything but a list, or an entry that is no text, reads as nothing; a mark with no name is none
+    assert recorded_scopes(None) == NodeScopes()
+    assert recorded_scopes(['docs', 7, NAME_MARK, None]) == NodeScopes((), ('docs',))
+
+
+def test_what_a_recorded_use_misses_is_the_runs_rule_a_fixed_name_never_admitted_by_a_pattern():
+    """A node declaring ``['read', {'field': 'collection'}]`` on a connection listing ``*``: the run refuses "read"."""
+    from ai.credentials.credential_types import parse_type
+
+    from ...credentials.types_fixture import bearer
+
+    ctype = parse_type('buckets', bearer(scoped=True))
+    recorded = requirement('store_1', CredentialDecl('buckets'), NodeScopes(('read',), ('docs',)), '', '')['scopes']
+    scopes = recorded_scopes(recorded)
+
+    assert use_missing(ctype, ['*'], scopes) == needs_beyond(ctype, ['*'], scopes) == ['read']
+    assert use_missing(ctype, ['read', 'do*'], scopes) == []
+    # A type the server does not know allows nothing
+    assert use_missing(None, ['*'], scopes) == ['read', 'docs']
 
 
 @pytest.mark.asyncio
@@ -1275,9 +1308,18 @@ async def test_a_storage_failure_reading_a_choice_is_no_missing_credential(store
 # =============================================================================
 
 
+#: The STORE node's fixed names and map values: a requirement keeps each behind NAME_MARK.
+STORE_NAMES = ('read', 'points_read', 'points_write')
+
+
+def _recorded(*scopes: str) -> List[str]:
+    """A STORE node's scopes as a requirement keeps them: its names marked, its targets as they are."""
+    return [f'{NAME_MARK}{scope}' if scope in STORE_NAMES else scope for scope in scopes]
+
+
 def _need(node_id: str = 'store_1', scopes=('read', 'points_read', 'docs'), title: str = '') -> Dict[str, Any]:
     """One STORE node's requirement, as the keyring is given it."""
-    return {'node_id': node_id, 'type': 'qdrant', 'scopes': list(scopes), 'title': title, 'pipeline': ''}
+    return {'node_id': node_id, 'type': 'qdrant', 'scopes': _recorded(*scopes), 'title': title, 'pipeline': ''}
 
 
 @pytest.mark.asyncio
@@ -1387,7 +1429,7 @@ async def test_a_published_pipelines_run_writes_no_rows_and_asks_for_the_served_
 async def test_a_store_that_keeps_no_titles_is_not_written_again_for_them(stores, keyring):
     """The SaaS store answers node id, type and scopes only: a title it dropped is no change."""
     keyring.needs[('org-1', SENT_KEY, 'user-a')] = [
-        {'node_id': 'store_1', 'type': 'qdrant', 'scopes': ['read', 'docs']}
+        {'node_id': 'store_1', 'type': 'qdrant', 'scopes': _recorded('read', 'docs')}
     ]
 
     await record_requirements(
@@ -1405,8 +1447,8 @@ async def test_a_store_that_keeps_no_titles_is_not_written_again_for_them(stores
 async def test_the_same_nodes_in_another_order_are_recorded_again(stores, keyring):
     """``agents`` lists a pipeline's nodes in the order recorded: a reorder alone is a change, a dropped title none."""
     keyring.needs[('org-1', SENT_KEY, 'user-a')] = [
-        {'node_id': 'store_1', 'type': 'qdrant', 'scopes': ['read', 'docs']},
-        {'node_id': 'store_2', 'type': 'qdrant', 'scopes': ['read', 'docs']},
+        {'node_id': 'store_1', 'type': 'qdrant', 'scopes': _recorded('read', 'docs')},
+        {'node_id': 'store_2', 'type': 'qdrant', 'scopes': _recorded('read', 'docs')},
     ]
     in_order = [_need('store_1', ('read', 'docs'), 'First'), _need('store_2', ('read', 'docs'), 'Second')]
 

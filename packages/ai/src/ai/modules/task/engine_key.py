@@ -37,14 +37,18 @@ IN the key: every component's provider, the connections in a stable order,
 the entry ``source`` and ``avoidMocks``: the SHAPE of the spec. OUT of the
 key: every component's configuration (per control: it rides the control's
 first open, plan 5.3), the ``parameters`` map, the trace level, threads,
-args, env values, per-call params, the owner, ``project_id``/``name``/
-``description``, layout and ttl. The resolved config is still computed here
+a caller's args, env values, per-call params, the owner, ``project_id``/``name``/
+``description``, layout and ttl. The arguments the SERVER sets for a
+deployment's run on a shared engine (the deploy rail's ``--trace=debugOut``)
+are in it: they are what that engine's runs get, so a run with them and one
+without never share an engine. The resolved config is still computed here
 (``EngineContent.resolved_config`` / ``config_by_index``): it validates the
 spec and is the control's configuration identity, never hashed into the
 engine key.
 
 SHARING IS BY SHAPE. The key of a run that is not isolated is the shape
-hash combined with the digest of every node version the run runs, and it
+hash combined with the digest of every node version the run runs (and with
+the server's arguments of a deployment's run, when it set any), and it
 names no owner: every control whose spec has that shape and those node
 versions, whoever owns it and however the spec reached the server, holds the
 one engine, each with its own IGlobal set. An engine names an owner exactly
@@ -74,7 +78,7 @@ component id order. The engine key is built on the shape hash
 import hashlib
 import json
 import sys
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 # ==== Policy constants =========================================================
 
@@ -726,6 +730,7 @@ class EngineContent:
         properties: str = '',
         control_id: str = '',
         nodes: Optional[Mapping[str, str]] = None,
+        server_args: Sequence[str] = (),
     ) -> str:
         """
         The engine key for this shape.
@@ -744,20 +749,34 @@ class EngineContent:
             nodes: Provider -> sha256 of every node version the spec runs,
                 uploaded and seeded: two versions of one node never share an
                 engine.
+            server_args: The engine arguments the SERVER set for a
+                deployment's run (the deploy rail's ``--trace=debugOut``),
+                none for any other run. Part of a shared key, so a run with
+                them never joins a shared engine started without them, nor
+                the reverse: at most one shared engine per shape and node
+                versions for each set of them. A private key ignores them (an
+                isolated run's own args are in its ``properties``; a
+                self-driven source's engine is its one control's).
 
         Returns:
             The engine key.
         """
         # A self-driven source's engine is its control's alone: the control joins the key
         control = control_id.rpartition('/')[2] if self.self_driven and control_id else ''
+        private = isolated or self.self_driven
         key_hash = self.key_hash
         if nodes:
             content = json.dumps([key_hash, sorted(nodes.items())])
             key_hash = hashlib.sha256(content.encode('utf-8')).hexdigest()
+        # The server's own arguments of a shared engine are what its runs get: a shared engine of other ones is
+        # another engine
+        if server_args and not private:
+            content = json.dumps([key_hash, sorted(str(arg) for arg in server_args)])
+            key_hash = hashlib.sha256(content.encode('utf-8')).hexdigest()
         return qualified_key(
             key_hash,
             owner_id=owner_id,
-            private=isolated or self.self_driven,
+            private=private,
             properties=properties,
             control=control,
         )

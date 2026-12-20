@@ -51,7 +51,7 @@ import asyncio
 import copy
 import re
 from types import SimpleNamespace
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -1267,7 +1267,8 @@ async def _racing_toned(ts, monkeypatch, tones, **arguments):
     Start the toned pipeline once per tone, all of them passing the lookup before any registers.
 
     Another project of the same shape holds the engine's start gate while the calls pass the lookup (no control of
-    theirs exists yet) and queue behind it; only then is the gate released.
+    theirs exists yet): the first queues behind it in the gate, the others behind the first in the pipe's
+    admission; only then is the gate released.
 
     Args:
         ts: The server.
@@ -1297,16 +1298,30 @@ async def _racing_toned(ts, monkeypatch, tones, **arguments):
 
     monkeypatch.setattr(TaskEngine, 'start_task', held_start)
     arrivals = []
+    admissions: List[str] = []
     try_start_lock = ts._engines.try_start_lock
+    control_start_lock = ts._engines.control_start_lock
+
+    def arrived_all() -> None:
+        """Signal once every call waits: at the gate, or behind another call of its pipe in the admission."""
+        queued = len(admissions) - len(set(admissions))
+        if len(arrivals) + queued == expected:
+            all_arrived.set()
 
     async def counting(key):
         """The gate's lock, counting who reached it and signalling when everyone has."""
         arrivals.append(key)
-        if len(arrivals) == expected:
-            all_arrived.set()
+        arrived_all()
         return await try_start_lock(key)
 
+    def admitting(key):
+        """The pipe's admission, counting who reached it and signalling when everyone has."""
+        admissions.append(key)
+        arrived_all()
+        return control_start_lock(key)
+
     monkeypatch.setattr(ts._engines, 'try_start_lock', counting)
+    monkeypatch.setattr(ts._engines, 'control_start_lock', admitting)
 
     # Step 2: the holder, then the calls, every one of them queued at the gate before it opens
     def start(pipeline, tone):

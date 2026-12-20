@@ -840,7 +840,9 @@ class DeployPipeCommands(_DeployBase):
         entry, lanes}}``, what each source's service declares about it (see
         ``interfaces.pipe_sources``). The caller's own ``@me`` control
         answers before any publication (for a pipeline they sent, the spec
-        it submitted; ``version`` is None), as it does for ``submit()``;
+        it submitted; ``version`` is None), as it does for ``submit()``; a
+        live control of a publication reports the version it serves, and a
+        publication with no live control the version that would start;
         nothing has to be running on any rung.
         """
         from .. import node_store, services_catalog
@@ -919,8 +921,10 @@ class DeployPipeCommands(_DeployBase):
             control: The resolved control.
 
         Returns:
-            ``{address, rung, version: None, name?, teamId?, interfaces, sources,
-            parameters}`` — a live run has no registry version to report.
+            ``{address, rung, version, name?, teamId?, interfaces, sources,
+            parameters}``: ``version`` is the registry version a live run of a
+            publication serves (the one a ``:N`` call named, or the rung's),
+            None for a pipeline its caller sent.
         """
         from .. import node_store, services_catalog
         from ..address import build_address, parse_address
@@ -937,6 +941,7 @@ class DeployPipeCommands(_DeployBase):
         pipeline = control.pipeline
         rung = control.rung
         owner_id = control.owner_id
+        version = control.version
         # The spec's nodes as the control resolved them at its start, read with the spec
         nodes = {**control.platform_nodes, **control.nodes}
         node_store.use(nodes)
@@ -947,7 +952,7 @@ class DeployPipeCommands(_DeployBase):
         body: Dict[str, Any] = {
             'address': build_address(parsed.developer_id, parsed.pipe_id),
             'rung': rung,
-            'version': None,
+            'version': version,
             'interfaces': interfaces,
             'sources': sources,
             'parameters': describe_parameters(pipeline or {}),

@@ -86,7 +86,7 @@ import threading
 import uuid
 from collections import OrderedDict, deque
 from collections.abc import Mapping, MutableMapping
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Deque, List
 from fastapi import WebSocket
 from dataclasses import dataclass, field, replace
@@ -198,7 +198,7 @@ from .launcher import Launcher, create_launcher
 from .types import LAUNCH_TYPE, EngineState, TaskError, TaskPermissionDenied
 from .task_credentials import resolve_credentials
 from .pipeline import MultipleSourcesError, resolve_implied_source
-from .commands.cmd_monitor import owner_key
+from .commands.cmd_monitor import control_key as control_subscription_key, owner_key
 from .address import (
     Address,
     Target,
@@ -1538,7 +1538,7 @@ class TaskServer(DAPBase):
             # or run-now run inside its window) keeps it from aging, and so
             # does an open profile session: looked at again one timer later,
             # in case that holder has gone or the session ended
-            if not engine.ages or engine.profiling:
+            if not engine.ages or engine.profiling is not None:
                 heapq.heappush(self._engine_expiry, (now + CONST_ENGINE_IDLE_TTL, gen, engine))
                 continue
 
@@ -1587,10 +1587,13 @@ class TaskServer(DAPBase):
         Whether a live connection of the control's caller watches it.
 
         Watching is a subscription that names the run
-        (``MonitorCommands.watches``; the bare ``'*'`` names none) or a
-        profile session open on the run's engine (``TaskEngine.profiling``).
-        Only the caller's own connections count: another person's monitor
-        never keeps the run. Monitors and profile sessions leave with their
+        (``MonitorCommands.watches``; the bare ``'*'`` names none), or a
+        profile session the caller opened on the run's engine
+        (``TaskEngine.profiling``) while the caller has a live connection,
+        any of theirs: a session outlives the connection that opened it, so
+        one whose user is gone keeps nothing, and the run ages and its ttl
+        stop ends it. Only the caller's own connections count: another
+        person's monitor never keeps the run. Monitors leave with their
         connection.
 
         Args:
@@ -1604,35 +1607,16 @@ class TaskServer(DAPBase):
         if not caller:
             return False
 
-        # Each of the caller's live connections, by its monitors or by a profile on the run's engine
+        # Each of the caller's live connections, by its monitors; any of them keeps a profile they opened
         engine = control.task
-        for connection_id, conn in list(self._connections.items()):
+        connected = False
+        for conn in list(self._connections.values()):
             if str(getattr(getattr(conn, '_account_info', None), 'userId', '') or '') != caller:
                 continue
-            if conn.watches(control) or (engine is not None and connection_id in engine.profiling):
+            if conn.watches(control):
                 return True
-        return False
-
-    def profiled_by(self, connection_id: int) -> List[TaskEngine]:
-        """
-        The engines on which a connection has a profile session open.
-
-        Looked for among the pooled engines and every engine a registered
-        control holds, so an engine a control still finishes requests on is
-        found too.
-
-        Args:
-            connection_id: The connection.
-
-        Returns:
-            Each such engine once.
-        """
-        found: Dict[int, TaskEngine] = {}
-        candidates = list(self._engines.values()) + [control.task for control in self._task_control.values()]
-        for engine in candidates:
-            if engine is not None and connection_id in engine.profiling:
-                found[id(engine)] = engine
-        return list(found.values())
+            connected = True
+        return connected and engine is not None and engine.profiling == caller
 
     async def _ttl_stop(self, stop: Awaitable[Any]) -> None:
         """
@@ -1791,13 +1775,10 @@ class TaskServer(DAPBase):
         if connection_id in self._connections:
             del self._connections[connection_id]
 
-        # End every profile session this connection still holds: the server's
-        # own and each engine's (each engine forgets it before it is told)
+        # Release the server process's own profile session when this
+        # connection owns it; a session on an engine outlives its connection
         if hasattr(conn, 'release_profiler'):
-            try:
-                await conn.release_profiler()
-            except Exception as e:
-                self.debug_message(f'Error releasing the profile sessions of connection {connection_id}: {e}')
+            conn.release_profiler()
 
         # If this connection never authenticated, release its unauthenticated slot
         if not getattr(conn, '_authenticated', False):
@@ -1984,13 +1965,14 @@ class TaskServer(DAPBase):
           ``@org/`` and ``=org/<oid>/`` name the active org only.
         - A ``:<version>`` pins a registry version on a published rung (plan
           3.2, ``_resolve_version``): the rung the root names, or on a bare
-          address the rung the ladder picks for the publications. The
-          caller's sent pipeline is no version: a call naming the published
-          version never repoints it. The rung's published version is an ordinary
-          call there; any other needs ``task.control`` on that rung, and
-          ``@public`` serves only ``ready`` versions. A refusal on that rung
-          is final. A pinned run is a control of its own (``:<version>`` in
-          its index key), never the rung's published-version control.
+          address the rung the ladder picks for the publications. It is
+          always answered by a control of that version's own (``:<version>``
+          in its index key), the published version included: never by the
+          caller's sent or isolated run, nor by their run of the rung's
+          published version, which are left as they are. The rung's
+          published version is an ordinary call there; any other needs
+          ``task.control`` on that rung, and ``@public`` serves only
+          ``ready`` versions. A refusal on that rung is final.
 
         On each rung the live control answers, else (``start``/``read``) a
         publication that can start one; candidates are ordered by rung, so a
@@ -2146,14 +2128,19 @@ class TaskServer(DAPBase):
         The version pins the rung the root names, or on a bare address the
         rung the ladder picks for the publications; nothing there is
         ``TASK_NOT_REGISTERED`` naming the rungs, and a refusal on that rung
-        is final. The rung's published version is an ordinary call: the
-        rung's own control answers. Any other version must be on the
-        publication's registry rail and not ``failed``, needs ``task.control``
-        on a team or the org rung, and on ``@public`` must be ``ready``; it is served by a
-        control of its own, keyed ``...:<version>`` (``control_key``), under
-        the rung's deployment and the rung table's attribution, so it
-        coexists with the published-version control and never shares its
-        identity.
+        is final. A version the call names is ALWAYS served by a control of
+        that version's own, keyed ``...:<version>`` (``control_key``), under
+        the rung's deployment and the rung table's attribution: never by the
+        caller's sent or isolated run of the pipe, and never by their run of
+        the rung's published version (which a promotion moves on), each of
+        which is left as it is and keeps answering the calls that name no
+        version. So one caller may run several versions of one pipe at once,
+        each on its own control (and, by the engine rule, on one engine per
+        shape and node versions), and a promotion never moves a named
+        version's control. The rung's published version needs nothing more
+        than an ordinary call; any other must be on the publication's
+        registry rail and not ``failed``, needs ``task.control`` on a team or
+        the org rung, and on ``@public`` must be ``ready``.
 
         Args:
             account_info: The request's account.
@@ -2185,23 +2172,10 @@ class TaskServer(DAPBase):
             raise self._not_registered(target.dotted, [f'@{rung}' for rung in plan.rungs], plan)
         rung_plan = RungPlan((pin.rung,), (pin.deployment.team,) if pin.rung == 'team' else (), plan.root)
 
-        # Step 2: the rung's published version is an ordinary call on that
-        # rung. The walk reads the pin again, so it is held to this version:
-        # a promotion in between never lets it act on (or start) another one,
-        # a bare name still means this version's default (read from this pin),
-        # and when nothing at this version answers there any more, the
-        # version is served pinned below
-        if target.version == pin.version:
-            try:
-                return await self._resolve_on(
-                    account_info, target._replace(version=None), rung_plan, require, mode, expect_pin=pin, launch=launch
-                )
-            except TaskError as e:
-                if e.code != TaskError.NOT_REGISTERED:
-                    raise
-
-        # Step 3: any other version is on the rail, needs task.control on a
-        # team or the org rung, on the store must be ready, and did not fail
+        # Step 2: the version is on the rail. The rung's published version is
+        # an ordinary call there; any other needs task.control on a team or the
+        # org rung, on the store must be ready, and did not fail
+        published = target.version == pin.version
         deployment = pin.deployment
         entries = await account.deployments_versions(deployment.org_id, deployment.project_id)
         entry = next((e for e in entries if int(e.get('version', 0)) == target.version), None)
@@ -2212,7 +2186,7 @@ class TaskServer(DAPBase):
                 address=target.dotted,
                 rungsTried=[f'@{pin.rung}'],
             )
-        if pin.rung in ('team', 'org'):
+        if not published and pin.rung in ('team', 'org'):
             perms = (
                 resolve_task_permissions(account_info, deployment.team)
                 if pin.rung == 'team'
@@ -2222,14 +2196,14 @@ class TaskServer(DAPBase):
                 raise TaskPermissionDenied(
                     f'Version {target.version} is not the published one: it needs task.control on the {pin.rung}'
                 )
-        elif pin.rung == 'public' and str(entry.get('state') or '') != 'ready':
+        elif not published and pin.rung == 'public' and str(entry.get('state') or '') != 'ready':
             raise TaskPermissionDenied(f'@public serves only ready versions; version {target.version} is not one')
         # A version whose deploy failed is served by no rung (the serving gate,
         # pipe_serving_block_of): its stored content is incomplete, so naming
         # it reaches it no more than a publication of it would. Checked after
         # the permission and the store's ready check, so only a caller who may
         # use the version learns its deploy failed
-        if version_deploy_failed(entries, target.version):
+        if not published and version_deploy_failed(entries, target.version):
             raise TaskError(
                 TaskError.NOT_REGISTERED,
                 f'Version {target.version} of {deployment.project_id} failed to deploy and is never served; '
@@ -2238,7 +2212,7 @@ class TaskServer(DAPBase):
                 rungsTried=[f'@{pin.rung}'],
             )
 
-        # Step 4: the caller's pinned control, attached when registered
+        # Step 3: the caller's control of the version, attached when registered
         attribution = caller_attribution(
             pin.rung, account_info, deployment=deployment, billing_stamp=pin.billing_team_id
         )
@@ -2293,7 +2267,7 @@ class TaskServer(DAPBase):
                 raise self._not_registered(target.dotted, [f'@{pin.rung}'], rung_plan)
             return Resolution(target, None, pinned_pin, False, artifact)
 
-        # Step 5: start it from the version's artifact
+        # Step 4: start it from the version's artifact
         control, started = await self._start_from_pin(
             pinned_pin, address, account_info, require, pinned=True, state_epoch=state_epoch, launch=launch
         )
@@ -2309,7 +2283,6 @@ class TaskServer(DAPBase):
         require: Optional[str],
         mode: str,
         *,
-        expect_pin: Optional[Pin] = None,
         launch: Optional[Dict[str, Any]] = None,
     ) -> Resolution:
         """
@@ -2334,11 +2307,6 @@ class TaskServer(DAPBase):
                 one rung a version picked.
             require: The permission the request needs.
             mode: ``start``, ``read`` or ``attach``.
-            expect_pin: The publication a ``:N`` call on the rung's published
-                version read: the walk is held to its version (a control or
-                publication of another version is passed over, never attached
-                to or started), and a bare name means its version's default
-                source, whatever the rung publishes by the time it is walked.
             launch: An isolated name call's ``threads`` and ``args``
                 (``resolve_target``), which a control this call starts starts
                 on; None for any other call.
@@ -2346,17 +2314,6 @@ class TaskServer(DAPBase):
         Returns:
             The ``Resolution``.
         """
-        # The version the call is held to, when it names one
-        expect_version = expect_pin.version if expect_pin is not None else None
-
-        def _held(candidate: Any) -> bool:
-            # A held refusal stands; otherwise the candidate's version must
-            # match (the walk already passed over controls of another version
-            # before it chose a source; this holds the publications)
-            if expect_version is None or isinstance(candidate, TaskError):
-                return True
-            return getattr(candidate, 'version', None) == expect_version
-
         rungs: List[str] = []
         if mode == RESOLVE_ATTACH:
             # A bare name means each rung's default source here as on a start, so a monitor, a stop or a
@@ -2377,15 +2334,10 @@ class TaskServer(DAPBase):
                             rungs,
                             walk,
                             unattended=True,
-                            expect_pin=expect_pin,
                             reads=reads,
                         )
                     except TaskError as e:
-                        if (
-                            e.code != TaskError.SOURCE_REQUIRED
-                            or getattr(e, 'sent', False)
-                            or expect_version is not None
-                        ):
+                        if e.code != TaskError.SOURCE_REQUIRED or getattr(e, 'sent', False):
                             raise
                         # An ambiguous rung is read again among the runs of the version it publishes, as a start
                         # reads it (_candidates): a run of a version no longer published never makes it ambiguous.
@@ -2410,7 +2362,7 @@ class TaskServer(DAPBase):
                             continue
                     break
                 rungs[:] = tried + [rung for rung in rungs if rung not in tried]
-                if control is not None and _held(control):
+                if control is not None:
                     return Resolution(target, self._check_engine_available(control), None, False)
             raise self._not_registered(target.dotted, rungs, plan)
         # The candidates in the ladder's order; read answers the one a start
@@ -2419,20 +2371,14 @@ class TaskServer(DAPBase):
         # so discovery and execution pick the same publication. A held refusal
         # (an ambiguous rung) is raised where it stands
         state_epoch = time.monotonic()
-        candidates = [
-            c
-            for c in await self._candidates(target.address, account_info, require, rungs, plan, expect_pin=expect_pin)
-            if _held(c)
-        ]
+        candidates = await self._candidates(target.address, account_info, require, rungs, plan)
         if mode == RESOLVE_READ:
             for candidate in candidates:
                 if isinstance(candidate, TaskError):
                     raise candidate
                 if isinstance(candidate, TaskControl):
                     # The publication a start would move this run to is the one described; the run is not moved
-                    promoted = None
-                    if expect_version is None:
-                        promoted = await self._promoted_pin(candidate, candidates, account_info)
+                    promoted = await self._promoted_pin(candidate, candidates, account_info)
                     if promoted is None:
                         return Resolution(target, candidate, None, False)
                     candidate = promoted
@@ -2452,11 +2398,8 @@ class TaskServer(DAPBase):
                 raise candidate
             if isinstance(candidate, TaskControl):
                 # The caller's run of a publication whose rung now publishes another version is moved to it here
-                # (plan 7.2's lazy repoint, _start_from_pin): its own rung's publication is read as it is now. A
-                # call held to a version (expect_version) keeps the run on it
-                promoted = None
-                if expect_version is None:
-                    promoted = await self._promoted_pin(candidate, candidates, account_info)
+                # (plan 7.2's lazy repoint, _start_from_pin): its own rung's publication is read as it is now
+                promoted = await self._promoted_pin(candidate, candidates, account_info)
                 if promoted is not None:
                     control, started = await self._start_from_pin(
                         promoted, target.address, account_info, require, state_epoch=state_epoch, launch=launch
@@ -2520,8 +2463,6 @@ class TaskServer(DAPBase):
         require: Optional[str],
         rungs: List[str],
         plan: RungPlan,
-        *,
-        expect_pin: Optional[Pin] = None,
     ) -> List[Union[TaskControl, Pin, TaskError]]:
         """
         What answers ``parsed`` for this caller on the plan's rungs, in the ladder's order. A pure read.
@@ -2565,10 +2506,6 @@ class TaskServer(DAPBase):
             require: The permission the request needs.
             rungs: Filled with the rungs the control walk tried.
             plan: The rungs the target walks.
-            expect_pin: The publication a ``:N`` call read: the control walk
-                passes over controls of every other version before it
-                chooses a source (``_walk_rungs``), and a bare name means
-                that version's default (``_walk_by_default``).
 
         Returns:
             The candidates in answer order, each a ``TaskControl``, a ``Pin``
@@ -2588,9 +2525,7 @@ class TaskServer(DAPBase):
         held: Optional[TaskError] = None
         reads = _BareNameReads()
         try:
-            live, _pins = await self._walk_by_default(
-                parsed, account_info, require, True, rungs, plan, expect_pin=expect_pin, reads=reads
-            )
+            live, _pins = await self._walk_by_default(parsed, account_info, require, True, rungs, plan, reads=reads)
         except TaskError as e:
             if e.code != TaskError.SOURCE_REQUIRED or getattr(e, 'sent', False):
                 raise
@@ -2633,9 +2568,8 @@ class TaskServer(DAPBase):
         # Step 3: an ambiguous rung (one whose publication names no default, or that publishes nothing) is read
         # again among the runs of the version it publishes. A run of a version no longer published stays live for
         # the requests open on it and until it idles out, and is no source of the published version: it never
-        # makes the bare name ambiguous. A call that names its version (``expect_pin``) is not read again,
-        # because its control walk was already held to that version and a second walk would find the same runs
-        if held is not None and expect_pin is None:
+        # makes the bare name ambiguous
+        if held is not None:
             live, held = self._published_among(
                 parsed, account_info, require, plan, tuple(pins) + reads.later_teams, held
             )
@@ -2686,7 +2620,7 @@ class TaskServer(DAPBase):
         rung that publishes nothing (its refusal stands). A source-less address is a call on the rung's
         published version, so only the live runs of that
         version are its sources: the rung is walked again held to the version (``_walk_rungs``'s
-        ``expect_version``, the rule a ``:N`` call on the published version already follows). A run of
+        ``expect_version``). A run of
         another version is passed over, never stopped: the requests open on it finish on it, a call naming
         its source still reaches it (and moves it, ``_start_from_pin``, when the published version has that
         source), and it leaves on its idle timer like any other run.
@@ -2751,7 +2685,6 @@ class TaskServer(DAPBase):
         plan: RungPlan,
         *,
         unattended: bool = False,
-        expect_pin: Optional[Pin] = None,
         reads: Optional[_BareNameReads] = None,
     ) -> Tuple[Optional[TaskControl], Optional[Tuple[Pin, ...]]]:
         """
@@ -2767,25 +2700,21 @@ class TaskServer(DAPBase):
         publication and keep no author's default once started (``_admit_spec`` stamps the run's own source
         on its pipeline), on a rung that publishes nothing,
         for a publication with several sources and no default, and, on an attach, for a publication
-        whose artifact cannot be read and, on an attach that names no version, for publications that
-        cannot be read at all. On ``@team`` the default is the one of the team the walk stopped
-        at, a later team's included (``resolve_pins`` gives the first publishing team's alone). A ``:N``
-        call on the rung's published version (``expect_pin``) means that version's default, among
-        that version's runs, read from the publication the call read for it even when the rung has been
-        promoted or withdrawn since. An address that names its source walks as given.
+        whose artifact cannot be read and, on an attach, for publications that cannot be read at all.
+        On ``@team`` the default is the one of the team the walk stopped at, a later team's included
+        (``resolve_pins`` gives the first publishing team's alone). An address that names its source
+        walks as given.
 
         Args:
             parsed: The parsed address.
             account_info: The request's account.
             require: The permission the request needs.
-            live_only: Consider only live (or dormant) controls.
+            live_only: Consider only live (or dormant) controls whose stop has not begun.
             rungs: Filled with the rungs the last walk tried, in order.
             plan: The rungs (and, on ``@team``, the teams) to walk.
             unattended: An attach: fall back to the run with no caller (``_walk_rungs``), and read a
-                publication whose artifact cannot be read as one with no default (with no ``expect_pin``,
-                publications that cannot be read as well).
-            expect_pin: The publication a ``:N`` call read: the walk is held to its version
-                (``_walk_rungs``), and on its rung its version's default is the bare name's meaning.
+                publication whose artifact cannot be read, and publications that cannot be read at all,
+                as having no default.
             reads: What the request has read so far, shared by its walks and filled by this one; None
                 reads afresh.
 
@@ -2797,17 +2726,11 @@ class TaskServer(DAPBase):
             TaskError: TASK_SOURCE_REQUIRED.
             PermissionError: No permission, or outside the key's endpoints scope.
             StorageError: A start or a read on a publication whose artifact cannot be read.
-            Exception: The failed read of the publications themselves, except on an attach that names no
-                version.
+            Exception: The failed read of the publications themselves, except on an attach.
         """
-        # The version the call is held to, when it names one
-        expect_version = expect_pin.version if expect_pin is not None else None
-
         # An address that names its source has no default to read
         if parsed.source is not None:
-            control = self._walk_rungs(
-                parsed, account_info, require, live_only, rungs, plan, unattended, expect_version
-            )
+            control = self._walk_rungs(parsed, account_info, require, live_only, rungs, plan, unattended)
             return control, None
 
         async def _pins_of(published: Tuple[str, ...], teams: Tuple[str, ...]) -> Tuple[Pin, ...]:
@@ -2817,7 +2740,7 @@ class TaskServer(DAPBase):
             An unversioned attach reads registered runs only, and before it learned what a bare name means it
             read none: a lookup that fails there (the publication rows cannot be read) leaves every rung's
             default unknown, so the live sources decide, as for an artifact that cannot be read
-            (``_published_default``). A start, a read and a call naming its version surface the failure.
+            (``_published_default``). A start and a read surface the failure.
 
             Raises:
                 TaskError, PermissionError: The lookup's refusals, on every verb.
@@ -2828,7 +2751,7 @@ class TaskServer(DAPBase):
             except (TaskError, PermissionError):
                 raise
             except Exception as e:
-                if not unattended or expect_pin is not None:
+                if not unattended:
                     raise
                 # Not remembered beyond this request: the next request reads the rows again
                 warning(
@@ -2839,8 +2762,7 @@ class TaskServer(DAPBase):
             return tuple(found.pins)
 
         # Each pass reads the default of the one rung the walk stopped at; a rung is read once per request,
-        # so the passes are bounded by the plan's rungs. A call held to the published version means that
-        # version's default as an unpinned call does, among its runs alone
+        # so the passes are bounded by the plan's rungs
         if reads is None:
             reads = _BareNameReads()
         while True:
@@ -2853,7 +2775,6 @@ class TaskServer(DAPBase):
                     rungs,
                     plan,
                     unattended,
-                    expect_version,
                     defaults=reads.defaults,
                 )
                 return control, reads.pins
@@ -2884,11 +2805,6 @@ class TaskServer(DAPBase):
                 reads.later_teams += later
                 pin = next(iter(later), None)
 
-            # A call held to a version means that version's default on the rung it read: the publication the call
-            # read decides, whatever the rung publishes by now (a promotion or a withdrawal since leaves that
-            # version's artifact, and so its default, as it was)
-            if expect_pin is not None and slot == (expect_pin.rung, expect_pin.deployment.team):
-                pin = expect_pin
             reads.defaults[slot] = (
                 await self._published_default(pin, parsed, attach=unattended) if pin is not None else None
             )
@@ -3002,16 +2918,17 @@ class TaskServer(DAPBase):
             parsed: The parsed address.
             account_info: The request's account.
             require: The permission the request needs.
-            live_only: Consider only live (or dormant) controls.
+            live_only: Consider only live (or dormant) controls whose stop has not begun.
             rungs: Filled with the rungs this walk tried, in order.
             plan: The rungs (and, on ``@team``, the teams) to walk.
             unattended: An attach: on the me, team and org rungs, fall back to
                 the run with no caller (a schedule, a run-now).
-            expect_version: A ``:N`` call's version (the rung's published
-                one): controls of any other version are passed over before
-                the source is chosen, so version 1's live sources never make
-                a source-less call on version 2 ambiguous; a sent pipeline,
-                which has no version, among them.
+            expect_version: The version the walk is held to (the rung's
+                published one, ``_published_among``): controls of any other
+                version are passed over before the source is chosen, so
+                version 1's live sources never make a source-less call on
+                version 2 ambiguous; a sent pipeline, which has no version,
+                among them.
             defaults: For a two-segment address, the default source of each
                 rung read so far, keyed ``(rung, team id or '')``; None (no
                 default) where the rung publishes nothing or its publication
@@ -3041,9 +2958,11 @@ class TaskServer(DAPBase):
             addresses = [build_address(parsed.developer_id, parsed.pipe_id, source) for source in sources if source]
 
         def _usable(control: Optional[TaskControl]) -> bool:
+            # A live control a stop has begun ending serves no new request: only a walk of every
+            # registered control (an attach's second pass) still finds it
             return (
                 control is not None
-                and (control.live or not live_only)
+                and ((control.live and not control.stopping) or not live_only)
                 and (expect_version is None or control.version == expect_version)
             )
 
@@ -3402,16 +3321,21 @@ class TaskServer(DAPBase):
         start, so the control starts isolated on them.
 
         A live control under the key that serves no publication (the caller's
-        sent pipeline) is answered as it is: the version is never put on it.
+        sent pipeline, on ``@me``) answers a call that named no version as it
+        is: the version is never put on it. A call that named its version
+        (``pinned``) looks under that version's own key, where no sent
+        pipeline is.
 
         Args:
             pin: The serving publication (its ``version`` the one to run).
             parsed: The parsed address.
             account_info: The request's account.
             require: The permission the request needs.
-            pinned: True when ``pin.version`` was named by the call and is not
-                the rung's published version (plan 3.2): the control's index
-                key carries it.
+            pinned: True when the call named ``pin.version`` (``:<version>``),
+                whether or not it is the rung's published one: the control's
+                index key carries it, so only a control of that version (never
+                the caller's sent run under the rung's key) answers, and a
+                promotion never moves it.
             state_epoch: When the caller read ``pin`` as enabled (before any
                 await that followed); a disable or remove since then refuses
                 the control at registration. None: now.
@@ -3514,10 +3438,11 @@ class TaskServer(DAPBase):
         # opened on. A source that drives itself (a listener, a poller, a scan)
         # is not repointed: a call to it is refused until it is stopped
         async with self._engines.control_start_lock(key):
-            running = [c for c in self._task_control.lookup(key) if c.live]
-            # The caller's sent pipeline under this key serves no publication: it answers as it is, and a call
-            # naming the published version never repoints it
-            existing = next((c for c in running if c.deployment is None), None)
+            # A control a stop is ending is passed over: it answers nothing more
+            running = [c for c in self._task_control.lookup(key) if c.live and not c.stopping]
+            # The caller's sent pipeline under this key serves no publication: it answers a call that named no
+            # version as it is, never repointed. A version's own key holds no sent pipeline
+            existing = None if pinned else next((c for c in running if c.deployment is None), None)
             if existing is not None:
                 return self._check_engine_available(self._verify_control(existing, account_info, require)), False
             existing = next((c for c in running if c.version == pin.version), None)
@@ -3612,6 +3537,10 @@ class TaskServer(DAPBase):
         pointer as it is). A failure of the new version's checks raises and leaves the control on its version.
         Logged as a restart is, with who, the control, and both versions.
 
+        The control is repointed only while it still serves the deployment and the version it served when this
+        call began: one that became its caller's sent run while the checks awaited is refused, never given the
+        version, and one another call moved to yet another version is left there.
+
         Args:
             control: The caller's live control of another version, under the key.
             pin: The rung's publication, its ``version`` the one to run.
@@ -3623,10 +3552,13 @@ class TaskServer(DAPBase):
 
         Returns:
             The repointed control, or None when the rung no longer publishes ``pin.version`` or the version's
-            source, as its spec was built, drives itself.
+            source, as its spec was built, drives itself, or another call moved the control to yet another
+            version meanwhile.
 
         Raises:
-            TaskError, PermissionError, ValueError: The new version's spec is refused, or the control is ending.
+            TaskError, PermissionError, ValueError: The new version's spec is refused, or the control is ending;
+                TASK_ENGINE_UNAVAILABLE (``reason='restarted'``) when the control became its caller's sent run
+                meanwhile.
         """
         # Step 1: the rung still publishes this version (the pointer may have moved again since the call read it)
         pins = await resolve_pins(
@@ -3642,8 +3574,10 @@ class TaskServer(DAPBase):
 
         # Step 2: the new version's spec, checked by the start's own checks on a copy of the control's identity:
         # nothing of the control is touched until they pass. Its run's own threads, arguments and trace level are
-        # kept; its declared roots resolve through the caller, as a start of the version would
+        # kept; its declared roots resolve through the caller, as a start of the version would. What the control
+        # serves is captured first: the awaits below may let a request change it
         old_version = control.version
+        captured = control.deployment
         candidate = control.identity_copy()
         candidate.pipeline = pipeline
         candidate.version = pin.version
@@ -3670,9 +3604,23 @@ class TaskServer(DAPBase):
         self._refuse_stopping(control)
         if control.key in self._engine_unavailable:
             self._check_engine_available(control)
+        # The same id may now be another run: one its caller's edit made their sent run serves no publication
+        # and is never given the version; the call is refused and the next one resolves what serves it then
+        if control.deployment is None or control.deployment != captured:
+            raise TaskError(
+                TaskError.ENGINE_UNAVAILABLE,
+                f'Task "{control.id}" became your own sent pipeline while it was being moved to version '
+                f'{pin.version}; send the request again',
+                address=control.address,
+                engineKey=control.spec_engine_key,
+                reason='restarted',
+            )
         if control.version == pin.version:
             # Another call repointed it meanwhile
             return control
+        # Another call moved it to yet another version meanwhile: this call's version is stale
+        if control.version != old_version:
+            return None
 
         # Step 4: the spec goes on the control in place, and with it the version and its listing, set first so no
         # await in the swap's teardown shows the new spec under the old version; the listeners hear of a move as
@@ -4644,6 +4592,13 @@ class TaskServer(DAPBase):
             keep_hold: Leave the hold to the caller.
         """
         self._unregister_control(control, keep_hold=keep_hold)
+
+        # The subscriptions by its token name this control alone: they go with it
+        by_token = control_subscription_key(control)
+        for conn in self._connections.values():
+            if hasattr(conn, '_monitors'):
+                for monitor_key in [k for k in conn._monitors if k == by_token or k.rsplit('.', 1)[0] == by_token]:
+                    conn._monitors.pop(monitor_key, None)
 
         # Remove monitor subscriptions that reference this control from all
         # connections — keys are owner-scoped, so build from the control.
@@ -6094,8 +6049,8 @@ class TaskServer(DAPBase):
                 ``@org`` org-owned, ``@public`` user-owned (a caller's) or
                 org-owned (unattended).
             version: The artifact version a published rung started from.
-            pinned: ``version`` was named by the call and is not the rung's
-                published version (plan 3.2): its own identity.
+            pinned: ``version`` was named by the call (``:<version>``),
+                the rung's published one included (plan 3.2): its own identity.
             caller_id: The caller the control runs for. Default: ``user_id``
                 for a sent pipeline, none for a publication's run.
             env_team: The run's team layer (plan 6.2): the team its doors
@@ -6128,7 +6083,12 @@ class TaskServer(DAPBase):
         Returns:
             Dict[str, Any]: The task's identity; ``token`` carries the CONTROL
                 ID for every verb after this, ``address`` the
-                ``developerId.pipelineId.source`` beside it, ``converged``
+                ``developerId.pipelineId.source`` beside it, ``credentials``
+                (only when the control is the launching user's own and a node
+                of the run is credentialed) the connection each credentialed
+                node resolved for this run, ``{node id: connection id}``,
+                as the run holds them when the reply is built (a restart in
+                place: its new pipeline's), ``converged``
                 ``'started'`` when this call created the control and
                 ``'none'`` when an existing one answered (as it was, or
                 restarted in place with the same token), ``ignored`` what of
@@ -6197,6 +6157,10 @@ class TaskServer(DAPBase):
             result = self._identity_stamps(control, reused=reused)
             result['converged'] = 'none' if reused else 'started'
             result['ignored'] = list(ignored)
+            # Step 2: the connection each credentialed node resolved, for the caller's own control alone
+            connections = self.caller_connections(control, user_id)
+            if connections:
+                result['credentials'] = connections
             return result
 
         # Initialize task control structure for new task
@@ -6398,266 +6362,295 @@ class TaskServer(DAPBase):
         # refused; a sent pipeline's live one is the caller's (the most
         # recently touched), else the caller's own control of a publication
         # that serves the address (``_serving_published``)
-        live = self._live_under(control.index_key, control.address)
-        if live and not sent:
-            raise ValueError(f'Pipeline is already running (task {live[0].id}); stop it and run again.')
-        # Two files of one app version may name the same address: a run of an
-        # app's own pipe is the caller's control of that very file only
-        live = [c for c in live if c.by_reference == control.by_reference]
-        mine = (live[0] if live else self._serving_published(control, owner_account)) if sent else None
+        def _serving_me() -> Optional[TaskControl]:
+            """What serves the pipe for the caller now: a sent pipeline's call only; a deployment's run is refused."""
+            live = self._live_under(control.index_key, control.address)
+            if live and not sent:
+                raise ValueError(f'Pipeline is already running (task {live[0].id}); stop it and run again.')
+            # Two files of one app version may name the same address: a run of an
+            # app's own pipe is the caller's control of that very file only
+            live = [c for c in live if c.by_reference == control.by_reference]
+            return (live[0] if live else self._serving_published(control, owner_account)) if sent else None
 
-        # The spec is checked on the control that will run it: this call's
-        # new one, or a copy of the identity of the caller's control that
-        # serves the pipe, so a restart of it in place needs nothing checked
-        # again. A control of a publication that this call restarts moves to
-        # the caller's sent-pipeline key: its copy takes the identity this
-        # call stamped for a sent pipeline, applied only once every check passed
-        spec = control
-        moves = False
-        if mine is not None:
-            moves = mine.deployment is not None
-            spec = mine.identity_copy()
-            if moves:
-                spec.take_identity(control)
-            spec.pipeline = control.pipeline
-            spec.isolated = control.isolated
-            spec.ttl, spec.trace_level = control.ttl, control.trace_level
-            self._admit_spec(spec)
+        mine = _serving_me()
 
-        # Everything a start resolves and checks before the control holds an
-        # engine, in the one implementation a restart runs too: the roots,
-        # the credit, the engine shape, the stored config and its identity,
-        # the global key and the hosted policy. A node's cloud database is not
-        # among them: it is authorized per handle at its open (R7 §7.5)
-        shape = await self._build_spec(spec, args, owner_account=owner_account, told=owner_account)
-        # A name call's start (``_start_from_pin``) checked the source's kind before the nodes were resolved for the
-        # run: checked again on the spec as built, before anything is acquired
-        self._require_control_of_self_driven(spec, shape, owner_account)
-        key = shape.key
+        # A sent pipeline that found nothing serving it is admitted one at a time per caller and pipe (its index
+        # key), whatever the engine shapes of the requests: the lookup is read again under the admission, so a
+        # second request that found nothing while the first was admitted answers by the request rules on the
+        # first's control, before any concurrency limit is asked of it. The order is this admission, then the
+        # engine key's start gate (``_acquire_engine``), as a publication's start takes its control start lock
+        # before the gate (``_start_from_pin``); the admission is left once the gate has answered. A request
+        # that finds the caller's control at once takes no admission
+        admission = AsyncExitStack()
+        async with admission:
+            if sent and mine is None:
+                await admission.enter_async_context(self._engines.control_start_lock(control.index_key))
+                mine = _serving_me()
 
-        def _note_attached(existing: TaskControl, checked: TaskControl) -> None:
-            """
-            Say what a ``useExisting`` attach did not apply: another spec.
+            # The spec is checked on the control that will run it: this call's
+            # new one, or a copy of the identity of the caller's control that
+            # serves the pipe, so a restart of it in place needs nothing checked
+            # again. A control of a publication that this call restarts moves to
+            # the caller's sent-pipeline key: its copy takes the identity this
+            # call stamped for a sent pipeline, applied only once every check passed
+            spec = control
+            moves = False
+            if mine is not None:
+                moves = mine.deployment is not None
+                spec = mine.identity_copy()
+                if moves:
+                    spec.take_identity(control)
+                spec.pipeline = control.pipeline
+                spec.isolated = control.isolated
+                spec.ttl, spec.trace_level = control.ttl, control.trace_level
+                self._admit_spec(spec)
 
-            The live control is kept as it runs; the reply's ``ignored`` names
-            what of this call it ignored, so an edit-and-rerun loop never
-            silently measures the old configuration (a restart applies it).
-            Only the pipeline is compared: an attach to an isolated run with
-            the pipeline it runs applied nothing it was sent.
-            """
-            if not self._identical(existing, checked, key, settings=False):
-                ignored.append('pipeline')
-                self.debug_message(
-                    f'Task "{existing.id}" is already running: reusing it (useExisting) and ignoring the '
-                    'submitted pipeline, which differs from the running one. Restart the task to apply it.'
-                )
+            # Everything a start resolves and checks before the control holds an
+            # engine, in the one implementation a restart runs too: the roots,
+            # the credit, the engine shape, the stored config and its identity,
+            # the global key and the hosted policy. A node's cloud database is not
+            # among them: it is authorized per handle at its open (R7 §7.5)
+            shape = await self._build_spec(spec, args, owner_account=owner_account, told=owner_account)
+            # A name call's start (``_start_from_pin``) checked the source's kind before the nodes were resolved for the
+            # run: checked again on the spec as built, before anything is acquired
+            self._require_control_of_self_driven(spec, shape, owner_account)
+            key = shape.key
 
-        async def _reuse(existing: TaskControl, *, wake: bool) -> Dict[str, Any]:
-            """
-            Answer with the caller's control as this call leaves it: as it was, or with its new spec put in place.
+            def _note_attached(existing: TaskControl, checked: TaskControl) -> None:
+                """
+                Say what a ``useExisting`` attach did not apply: another spec.
 
-            Args:
-                existing: The caller's control.
-                wake: Start its engine again when it is dormant, or start or
-                    join the engine a restart in place moved it to (a control
-                    found before the start gate, or one this call put in
-                    place; a twin in the gate runs on the engine the gate holds).
-
-            Raises:
-                TaskPermissionDenied: The control was removed while this
-                    call's spec was checked (``_put_in_place`` refuses the same way).
-                OutOfCreditsError: The engine would be built and the
-                    control's paying org may not spend (``ensure_engine``):
-                    the control stays registered and dormant, as it was
-                    before this call or with the spec put on it, for its
-                    next request.
-            """
-            # The control as it is after the checks: one removed meanwhile answers nothing
-            if self._task_control.get(existing.key) is not existing:
-                raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
-            # Its engine up (unless the gate already holds it for the twin) and, on a wait, its run confirmed
-            await self._bring_up(existing, start=wake, wait=wait_for_running)
-            return _return_results(existing, reused=True)
-
-        async def _answer(existing: TaskControl, checked: TaskControl, *, move: bool, wake: bool) -> Dict[str, Any]:
-            """
-            Apply the request rules to the caller's control that serves the pipe.
-
-            ``useExisting`` attaches as it runs. An isolated control answers
-            every request that is not isolated as it runs, naming the
-            pipeline it did not apply. A request identical to what the
-            control runs uses it as it is; any other is put on the control in
-            place (``_put_in_place``) with the call's ttl and trace level, and
-            a control of a publication moves to the caller's sent-pipeline
-            key. An in-place restart answers with the same control, reused,
-            as ``restart_task`` does, but as a start: once the control holds
-            the engine of its new key (started or joined) and, when the call
-            waits, the run there confirmed running. The requests still open
-            on the engine it left finish there.
-
-            Args:
-                existing: The caller's control.
-                checked: The control this call's spec was checked on.
-                move: ``existing`` came from a publication and ``checked``
-                    carries the identity it moves to.
-                wake: As for ``_reuse``.
-            """
-            if use_existing:
-                _note_attached(existing, checked)
-                return await _reuse(existing, wake=wake)
-            if existing.isolated and not control.isolated:
+                The live control is kept as it runs; the reply's ``ignored`` names
+                what of this call it ignored, so an edit-and-rerun loop never
+                silently measures the old configuration (a restart applies it).
+                Only the pipeline is compared: an attach to an isolated run with
+                the pipeline it runs applied nothing it was sent.
+                """
                 if not self._identical(existing, checked, key, settings=False):
                     ignored.append('pipeline')
-                return await _reuse(existing, wake=wake)
-            if self._identical(existing, checked, key):
-                return await _reuse(existing, wake=wake)
-            self._refuse_by_reference(existing)
-            await self._put_in_place(
-                existing, checked, shape, ttl=control.ttl, trace_level=control.trace_level, conn=conn, move=move
-            )
-            # A start, not the restart verb: the control's engine comes up now, whatever this call found
-            return await _reuse(existing, wake=True)
+                    self.debug_message(
+                        f'Task "{existing.id}" is already running: reusing it (useExisting) and ignoring the '
+                        'submitted pipeline, which differs from the running one. Restart the task to apply it.'
+                    )
 
-        # The caller's control serves the pipe: the request rules answer, and no new control is registered
-        if mine is not None:
-            return await _answer(mine, spec, move=moves, wake=True)
+            async def _reuse(existing: TaskControl, *, wake: bool) -> Dict[str, Any]:
+                """
+                Answer with the caller's control as this call leaves it: as it was, or with its new spec put in place.
 
-        # A new control is about to be registered: its paying org's limit on
-        # active controls is read now, before the start gate, and its count
-        # taken in the gate with no await before the registration
-        limit = await self._concurrency_limit_of(control)
+                Args:
+                    existing: The caller's control.
+                    wake: Start its engine again when it is dormant, or start or
+                        join the engine a restart in place moved it to (a control
+                        found before the start gate, or one this call put in
+                        place; a twin in the gate runs on the engine the gate holds).
 
-        # The moment the deployment's state is known good: the dispatch's read,
-        # or now for a run that resolved no deployment
-        state_epoch = time.monotonic() if deployment_epoch is None else float(deployment_epoch)
-        reused: Optional[TaskControl] = None
-        # Whether this call built the engine (its start tells every holder its
-        # run began), or attached to one another holder already runs (R59)
-        built = False
-        joining = asyncio.Event()
+                Raises:
+                    TaskPermissionDenied: The control was removed while this
+                        call's spec was checked (``_put_in_place`` refuses the same way).
+                    TaskError: TASK_STOPPED when a stop began ending the control, before or while its engine
+                        came up.
+                    OutOfCreditsError: The engine would be built and the
+                        control's paying org may not spend (``ensure_engine``):
+                        the control stays registered and dormant, as it was
+                        before this call or with the spec put on it, for its
+                        next request.
+                """
+                # The control as it is after the checks: one removed meanwhile answers nothing, and one a stop
+                # began ending meanwhile hands out no id the stop is about to retire
+                if self._task_control.get(existing.key) is not existing:
+                    raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
+                self._refuse_stopping(existing)
+                # Its engine up (unless the gate already holds it for the twin) and, on a wait, its run confirmed
+                await self._bring_up(existing, start=wake, wait=wait_for_running)
+                # Asked again after the waits: a stop that began during them is not answered with
+                self._refuse_stopping(existing)
+                return _return_results(existing, reused=True)
 
-        def _build() -> TaskEngine:
-            """Build this call's engine for the gate, noting that this call started it; none past the org's limit."""
-            nonlocal built
-            self._require_concurrency_room(control, limit)
-            built = True
-            return self._new_engine(control, shape)
+            async def _answer(existing: TaskControl, checked: TaskControl, *, move: bool, wake: bool) -> Dict[str, Any]:
+                """
+                Apply the request rules to the caller's control that serves the pipe.
 
-        def _register(engine: TaskEngine) -> None:
-            """Take this call's hold on ``engine`` under the gate, or hand it the twin that registered meanwhile."""
-            nonlocal reused
-            # A twin registered while this call waited in the gate (two
-            # launches of one pipe passed the lookup above together): a sent
-            # pipeline's caller gets that control and takes no hold of its
-            # own, never a second control of the pipe; the request rules then
-            # answer with it as after the lookup. A deployment run of this
-            # spec (or any, for useExisting) reads as already running, as above
-            for twin in self._task_control.lookup(control.index_key):
-                if twin.task is not engine or not twin.live or twin.by_reference != control.by_reference:
-                    continue
-                if not sent:
-                    if not (use_existing or self._identical(twin, control, key)):
+                ``useExisting`` attaches as it runs. An isolated control answers
+                every request that is not isolated as it runs, naming the
+                pipeline it did not apply. A request identical to what the
+                control runs uses it as it is; any other is put on the control in
+                place (``_put_in_place``) with the call's ttl and trace level, and
+                a control of a publication moves to the caller's sent-pipeline
+                key. An in-place restart answers with the same control, reused,
+                as ``restart_task`` does, but as a start: once the control holds
+                the engine of its new key (started or joined) and, when the call
+                waits, the run there confirmed running. The requests still open
+                on the engine it left finish there.
+
+                Args:
+                    existing: The caller's control.
+                    checked: The control this call's spec was checked on.
+                    move: ``existing`` came from a publication and ``checked``
+                        carries the identity it moves to.
+                    wake: As for ``_reuse``.
+                """
+                if use_existing:
+                    _note_attached(existing, checked)
+                    return await _reuse(existing, wake=wake)
+                if existing.isolated and not control.isolated:
+                    if not self._identical(existing, checked, key, settings=False):
+                        ignored.append('pipeline')
+                    return await _reuse(existing, wake=wake)
+                if self._identical(existing, checked, key):
+                    return await _reuse(existing, wake=wake)
+                self._refuse_by_reference(existing)
+                await self._put_in_place(
+                    existing, checked, shape, ttl=control.ttl, trace_level=control.trace_level, conn=conn, move=move
+                )
+                # A start, not the restart verb: the control's engine comes up now, whatever this call found
+                return await _reuse(existing, wake=True)
+
+            # The caller's control serves the pipe: the request rules answer, and no new control is registered
+            if mine is not None:
+                await admission.aclose()
+                return await _answer(mine, spec, move=moves, wake=True)
+
+            # A new control is about to be registered: its paying org's limit on
+            # active controls is read now, before the start gate, and its count
+            # taken in the gate with no await before the registration
+            limit = await self._concurrency_limit_of(control)
+
+            # The moment the deployment's state is known good: the dispatch's read,
+            # or now for a run that resolved no deployment
+            state_epoch = time.monotonic() if deployment_epoch is None else float(deployment_epoch)
+            reused: Optional[TaskControl] = None
+            # Whether this call built the engine (its start tells every holder its
+            # run began), or attached to one another holder already runs (R59)
+            built = False
+            joining = asyncio.Event()
+
+            def _build() -> TaskEngine:
+                """Build this call's engine for the gate, noting that this call started it; none past the org's limit."""
+                nonlocal built
+                self._require_concurrency_room(control, limit)
+                built = True
+                return self._new_engine(control, shape)
+
+            def _register(engine: TaskEngine) -> None:
+                """Take this call's hold on ``engine`` under the gate, or hand it the twin that registered meanwhile."""
+                nonlocal reused
+                # A twin registered while this call waited in the gate (two
+                # launches of one pipe passed the lookup above together): a sent
+                # pipeline's caller gets that control and takes no hold of its
+                # own, never a second control of the pipe; the request rules then
+                # answer with it as after the lookup. A deployment run of this
+                # spec (or any, for useExisting) reads as already running, as above
+                for twin in self._task_control.lookup(control.index_key):
+                    if twin.task is not engine or not twin.live or twin.by_reference != control.by_reference:
                         continue
-                    raise ValueError(f'Pipeline is already running (task {twin.id}); stop it and run again.')
-                reused = twin
-                return
-            # A new control past its paying org's limit on active controls is
-            # refused here, counted with no await before it is registered
-            self._require_concurrency_room(control, limit)
-            # A deployment disabled or removed while the artifact loaded or the
-            # engine started never gets a registered control (plan 7.2)
-            self._refuse_if_revoked(control, state_epoch)
-            # Hold it (a deploy-rail hold does not age the engine), register
-            # the control and schedule its idle expiry
-            engine.acquire(control.key, control.ttl, control.ages_engine)
-            control.task = engine
-            control.registered_at = state_epoch
-            self._task_control[control.key] = control
-            control.touch()
-            self._schedule_control(control)
-            # Attached to an engine another holder runs: this start tells the
-            # control's listeners its run began (below). Until it has, a
-            # restart waits on the barrier, so no listener
-            # hears a later move's end before this begin. Set in the step that
-            # registered the control, with no await between
-            if not built:
-                control.restarting = joining
-
-        # Attach to the live engine of the key, or start one (the start gate).
-        # A call cancelled on its way (the server stopping) rolls back as a
-        # failed one does, below: the engine's start ends its run, the gate
-        # takes it out of the pool, and the control this call registered goes
-        try:
-            await self._acquire_engine(key, _build, _register, address=control.address)
-
-            # The gate answered with a twin: the caller's control already runs
-            if reused is not None:
-                # The twin answers by the request rules, as a control found before the gate does; it runs on
-                # the engine the gate held, so nothing wakes it
-                return await _answer(reused, control, move=False, wake=False)
-
-            # A new control attached to an engine another holder already runs:
-            # that engine's start told its own holders, not this one, so this
-            # start sends the control's begin, as a request's join does (R59).
-            # The control is busy until the join settles, as through a request:
-            # the TTL pass never releases it before the call returns its token,
-            # and its idle clock runs from the join's end
-            if not built:
-                control.begin_request()
-                try:
-                    await self._announce_joined(control, control.task)
-                finally:
-                    control.end_request()
-                    joining.set()
-                    if control.restarting is joining:
-                        control.restarting = None
-
-            self._debug_task_started(control, trigger, control.ttl)
-
-            # Retrieve the task instance for status monitoring
-            if wait_for_running:
-                # Block until the engine confirms running, or a source that
-                # runs by itself completed cleanly (a fast scan started and
-                # finished); an engine that never does (no event for
-                # CONST_MAX_READY_TIME) is engine_start_failed
-                try:
-                    await control.task.wait_for_running(start=True)
-                except TimeoutError as exc:
-                    raise TaskError(
-                        TaskError.ENGINE_START_FAILED,
-                        f'The engine {control.task.engine_key!r} did not confirm running: {exc}',
-                        address=control.address,
-                        engineKey=control.task.engine_key,
-                    ) from exc
-                # The start has settled: the idle clock runs from here, not from the registration before a start
-                # that may have outlasted the ttl
+                    # A twin a stop is ending is passed over, as the lookup above passes it over
+                    if twin.stopping:
+                        continue
+                    if not sent:
+                        if not (use_existing or self._identical(twin, control, key)):
+                            continue
+                        raise ValueError(f'Pipeline is already running (task {twin.id}); stop it and run again.')
+                    reused = twin
+                    return
+                # A new control past its paying org's limit on active controls is
+                # refused here, counted with no await before it is registered
+                self._require_concurrency_room(control, limit)
+                # A deployment disabled or removed while the artifact loaded or the
+                # engine started never gets a registered control (plan 7.2)
+                self._refuse_if_revoked(control, state_epoch)
+                # Hold it (a deploy-rail hold does not age the engine), register
+                # the control and schedule its idle expiry
+                engine.acquire(control.key, control.ttl, control.ages_engine)
+                control.task = engine
+                control.registered_at = state_epoch
+                self._task_control[control.key] = control
                 control.touch()
+                self._schedule_control(control)
+                # Attached to an engine another holder runs: this start tells the
+                # control's listeners its run began (below). Until it has, a
+                # restart waits on the barrier, so no listener
+                # hears a later move's end before this begin. Set in the step that
+                # registered the control, with no await between
+                if not built:
+                    control.restarting = joining
 
-            # Return formatted results: this call created the control
-            return _return_results(control)
+            # Attach to the live engine of the key, or start one (the start gate).
+            # A call cancelled on its way (the server stopping) rolls back as a
+            # failed one does, below: the engine's start ends its run, the gate
+            # takes it out of the pool, and the control this call registered goes
+            try:
+                await self._acquire_engine(key, _build, _register, address=control.address)
+                # The control is registered (or the twin found): another request of the pipe finds it now
+                await admission.aclose()
 
-        except (Exception, asyncio.CancelledError):
-            # A barrier this call set goes with it: nothing waits on a control that is not kept
-            joining.set()
-            if control.restarting is joining:
-                control.restarting = None
-            # Distinguish a genuine creation failure from a user-requested
-            # stop that raced with startup / wait_for_running.  When the user
-            # terminates before the task reaches RUNNING, the exception
-            # propagates here but the task was NOT a creation failure. A call
-            # cancelled part way is cleaned up the same way, in the call:
-            # nothing it registered outlives it, a launch index entry included
-            engine = control.task
-            if engine is not None:
-                self._unregister_control(control, keep_hold=True)
-                if not engine.is_live:
-                    self.debug_message(f'Task stopped during startup: {control.id}...')
-                else:
-                    self.debug_message(f'Task creation failed, cleaned up: {control.id}...')
-                # The hold rule: an orphan nobody holds stops, an engine other
-                # controls hold is theirs and keeps running
-                await self.release_hold(engine, control, 'user')
-            raise
+                # The gate answered with a twin: the caller's control already runs
+                if reused is not None:
+                    # The twin answers by the request rules, as a control found before the gate does; it runs on
+                    # the engine the gate held, so nothing wakes it
+                    return await _answer(reused, control, move=False, wake=False)
+
+                # A new control attached to an engine another holder already runs:
+                # that engine's start told its own holders, not this one, so this
+                # start sends the control's begin, as a request's join does (R59).
+                # The control is busy until the join settles, as through a request:
+                # the TTL pass never releases it before the call returns its token,
+                # and its idle clock runs from the join's end
+                if not built:
+                    control.begin_request()
+                    try:
+                        await self._announce_joined(control, control.task)
+                    finally:
+                        control.end_request()
+                        joining.set()
+                        if control.restarting is joining:
+                            control.restarting = None
+
+                self._debug_task_started(control, trigger, control.ttl)
+
+                # Retrieve the task instance for status monitoring
+                if wait_for_running:
+                    # Block until the engine confirms running, or a source that
+                    # runs by itself completed cleanly (a fast scan started and
+                    # finished); an engine that never does (no event for
+                    # CONST_MAX_READY_TIME) is engine_start_failed
+                    try:
+                        await control.task.wait_for_running(start=True)
+                    except TimeoutError as exc:
+                        raise TaskError(
+                            TaskError.ENGINE_START_FAILED,
+                            f'The engine {control.task.engine_key!r} did not confirm running: {exc}',
+                            address=control.address,
+                            engineKey=control.task.engine_key,
+                        ) from exc
+                    # The start has settled: the idle clock runs from here, not from the registration before a start
+                    # that may have outlasted the ttl
+                    control.touch()
+
+                # Return formatted results: this call created the control
+                return _return_results(control)
+
+            except (Exception, asyncio.CancelledError):
+                # A barrier this call set goes with it: nothing waits on a control that is not kept
+                joining.set()
+                if control.restarting is joining:
+                    control.restarting = None
+                # Distinguish a genuine creation failure from a user-requested
+                # stop that raced with startup / wait_for_running.  When the user
+                # terminates before the task reaches RUNNING, the exception
+                # propagates here but the task was NOT a creation failure. A call
+                # cancelled part way is cleaned up the same way, in the call:
+                # nothing it registered outlives it, a launch index entry included
+                engine = control.task
+                if engine is not None:
+                    self._unregister_control(control, keep_hold=True)
+                    if not engine.is_live:
+                        self.debug_message(f'Task stopped during startup: {control.id}...')
+                    else:
+                        self.debug_message(f'Task creation failed, cleaned up: {control.id}...')
+                    # The hold rule: an orphan nobody holds stops, an engine other
+                    # controls hold is theirs and keeps running
+                    await self.release_hold(engine, control, 'user')
+                raise
 
     # ==== Spec calls: the checks a start and a restart share =====================
 
@@ -6687,6 +6680,9 @@ class TaskServer(DAPBase):
             engine = existing.task
             if engine.state is EngineState.STOPPING and not existing.dormant:
                 self._require_not_left_running(engine, address)
+                continue
+            # The control's own stop has begun, while its shared engine runs on for its other holders
+            if existing.stopping:
                 continue
             if engine.is_task_complete() and not existing.dormant:
                 self._unregister_control(existing, keep_hold=True)
@@ -6979,6 +6975,27 @@ class TaskServer(DAPBase):
             platform_nodes=control.platform_nodes,
             node_requirements=control.node_requirements,
         )
+
+    @staticmethod
+    def caller_connections(control: TaskControl, caller: str) -> Dict[str, str]:
+        """
+        The connection each credentialed node of ``control`` resolved, by node id, when ``caller`` is its caller.
+
+        What a start reply carries as ``credentials`` (``use``, ``submit``): ids only, never a secret, and only
+        to the person the run resolves its connections for. A run whose caller is someone else, or nobody (a
+        schedule's), names none.
+
+        Args:
+            control: The control that answered.
+            caller: The requesting user's id.
+
+        Returns:
+            ``{node id: connection id}`` (``TaskControl.connection_ids``); empty for another caller's run and for
+            a run with no credentialed node.
+        """
+        if not caller or control.caller_id != caller:
+            return {}
+        return control.connection_ids()
 
     @staticmethod
     def _identity_stamps(control: TaskControl, *, reused: bool) -> Dict[str, Any]:
@@ -7371,7 +7388,9 @@ class TaskServer(DAPBase):
         spec or named a publication. Such a run is on standard settings:
         ``CONST_DEFAULT_MAX_THREADS`` and no arguments, but those the server
         set itself for a deployment's run (the deploy rail's
-        ``--trace=debugOut``). An isolated run (``TaskControl.isolated``) gets
+        ``--trace=debugOut``), which are in the shared key too: a run with
+        them never joins a shared engine started without them, nor the
+        reverse, and a caller's own args are never in it. An isolated run (``TaskControl.isolated``) gets
         an engine of its caller's own, ``hash+<properties>:<callerId>``, on
         the call's ``threads`` and ``args`` (``--isolated`` among them), its
         paying org in the properties: the engine's remainder is its owner's
@@ -7445,6 +7464,8 @@ class TaskServer(DAPBase):
             properties=properties,
             control_id=control.control_id,
             nodes=nodes,
+            # The arguments the server set for a deployment's run are what a shared engine's runs get: in its key
+            server_args=engine_args if not control.isolated else (),
         )
         return key, threads, engine_args, content
 
@@ -8198,7 +8219,8 @@ class TaskServer(DAPBase):
 
         Raises:
             TaskError: The control runs an app's own pipe (``_refuse_by_reference``), or a refusal of the
-                spec's checks or of ``_put_in_place``.
+                spec's checks or of ``_put_in_place``; TASK_ENGINE_UNAVAILABLE (``reason='restarted'``) when
+                another pipeline or identity went on the control while the checks awaited (nothing changes).
             OutOfCreditsError: The run's paying org may not spend: at the spec's checks (nothing changed), or
                 when the isolated engine would be built (the control stays moved, dormant, for its next request).
         """
@@ -8206,7 +8228,9 @@ class TaskServer(DAPBase):
         self._refuse_by_reference(control)
 
         # Step 2: the same pipeline, isolated, checked by the start's own checks on a copy of the control's
-        # identity, its roots and node versions kept as the run resolved them
+        # identity, its roots and node versions kept as the run resolved them. The pipeline and the identity it
+        # was copied from are captured: the checks await, and a request may put another spec on the control
+        pipeline, deployment = control.pipeline, control.deployment
         candidate = control.identity_copy()
         candidate.pipeline = copy.deepcopy(control.pipeline)
         candidate.isolated = True
@@ -8221,8 +8245,20 @@ class TaskServer(DAPBase):
             record=False,
         )
 
-        # Step 3: in place, the control's own ttl and trace level kept
-        await self._put_in_place(control, candidate, shape)
+        def _unchanged() -> None:
+            """Refuse when another spec or identity went on the control while the checks awaited."""
+            if control.pipeline is not pipeline or control.deployment != deployment:
+                raise TaskError(
+                    TaskError.ENGINE_UNAVAILABLE,
+                    f'Task "{control.id}" was restarted with another pipeline while its isolation was prepared; '
+                    'send the request again',
+                    address=control.address,
+                    engineKey=control.spec_engine_key,
+                    reason='restarted',
+                )
+
+        # Step 3: in place, the control's own ttl and trace level kept, only on the pipeline it was checked for
+        await self._put_in_place(control, candidate, shape, unchanged=_unchanged)
 
         # Step 4: a start, not the restart verb: the isolated engine comes up and the run there confirms running
         await self._bring_up(control, wait=True)

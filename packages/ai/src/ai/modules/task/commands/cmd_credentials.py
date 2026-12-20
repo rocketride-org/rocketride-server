@@ -208,10 +208,13 @@ from ..task_credentials import (
     DEFAULT_KEY,
     MAX_PIPELINE_KEY,
     SHORT_NAME,
+    NodeScopes,
     TypeLadder,
+    all_needs,
     default_of_level,
     is_default_key,
     read_ladder,
+    recorded_scopes,
     use_choice,
     use_missing,
 )
@@ -246,6 +249,10 @@ SESSION_CHANGED = 'The session changed while the request ran, so nothing was add
 
 #: The refusal of an ``overview`` read for a session that changed while it ran: what it read was for the old one.
 _OVERVIEW_SESSION_CHANGED = 'The session changed while the overview was read: ask for it again'
+
+#: How many times ``overview`` reads the keyring at most, while its connections disagree with its ladders (a
+#: connection changed between the two reads).
+_OVERVIEW_READS = 3
 
 #: The field a type with scopes lists what a connection allows in
 #: (``<type>.scopes``): kept in the row's scopes, never among its fields.
@@ -1508,6 +1515,43 @@ def _defaults(
     return found
 
 
+def _one_moment(rows: Sequence[StoredRow], defaults: Set[str], ladders: Iterable[TypeLadder]) -> bool:
+    """
+    Whether one ``overview`` reading tells of one moment: the connections listed agree with the defaults and ladders read.
+
+    The ladders are read before the connections are listed, so a connection disabled, enabled, added or deleted in
+    between makes them disagree. They agree when each level's connections of a type that the listing holds have
+    exactly one default, one a run can use (``active``), or none when no such connection is listed; and when each
+    ladder's default of a level is that level's one listed and active, and the person's own connections it can use
+    are those listed active.
+
+    Args:
+        rows: The connections listed.
+        defaults: The ids of those that are their level's default (:func:`_defaults`).
+        ladders: The ladders the uses were resolved by.
+
+    Returns:
+        True when they agree.
+    """
+    groups: Dict[Tuple[str, str, str], List[StoredRow]] = {}
+    for row in rows:
+        groups.setdefault((row.scope_kind, row.scope_id, row.provider), []).append(row)
+    for group in groups.values():
+        active = {row.id for row in group if row.status == 'active'}
+        flagged = {row.id for row in group if row.id in defaults}
+        if len(flagged) != (1 if active else 0) or not flagged <= active:
+            return False
+    for ladder in ladders:
+        for level, owner in ladder.owners:
+            active = {row.id for row in groups.get((level, owner, ladder.provider), ()) if row.status == 'active'}
+            ref = ladder.default(level)
+            if (ref is None and active) or (ref is not None and ref.row_id not in active):
+                return False
+            if level == 'user' and {own.row_id for own in ladder.own} != active:
+                return False
+    return True
+
+
 def _choices_naming(backend: KeyringBackend, org_id: str, row: StoredRow) -> int:
     """
     How many stored per-use choices name a connection: every choice naming it but its default.
@@ -1545,7 +1589,7 @@ def _shown(row: Mapping[str, Any], caller: _Caller) -> bool:
     return recorder is None or recorder == caller.user_id
 
 
-def _uses_shown(backend: KeyringBackend, caller: _Caller) -> List[Dict[str, Any]]:
+def _uses_shown(backend: KeyringBackend, caller: _Caller) -> List[Tuple[Dict[str, Any], NodeScopes]]:
     """
     The recorded uses the caller is shown, one per node, by agent key and then in the order recorded; off the loop.
 
@@ -1554,13 +1598,15 @@ def _uses_shown(backend: KeyringBackend, caller: _Caller) -> List[Dict[str, Any]
         caller: Who asks.
 
     Returns:
-        Each ``{agentKey, agentName, kind, nodeId, nodeTitle, type, scopes}``: the agent's name is its pipeline's
-        display name, else its key; a node's title is its display title, else its id; ``kind`` is ``app`` for an
-        app's own pipe (``app:``) and ``agent`` for any other. A key the caller sent a copy of and the org's
-        rows also hold is one agent: the caller's own rows first, so a node both hold is listed, and named, as
-        the caller's copy needs it.
+        Each ``({agentKey, agentName, kind, nodeId, nodeTitle, type, scopes}, its scopes)``: the agent's name is its
+        pipeline's display name, else its key; a node's title is its display title, else its id; ``kind`` is
+        ``app`` for an app's own pipe (``app:``) and ``agent`` for any other; ``scopes`` what the node needs (its
+        names, its targets, then ``task_credentials.PER_CALL_SCOPE`` for a per-call node), and beside it the node's scopes
+        read back from the requirement (``task_credentials.recorded_scopes``). A key the caller sent a copy of
+        and the org's rows also hold is one agent: the caller's own rows first, so a node both hold is listed,
+        and named, as the caller's copy needs it.
     """
-    agents: Dict[str, List[Dict[str, Any]]] = {}
+    agents: Dict[str, List[Tuple[Dict[str, Any], NodeScopes]]] = {}
     names: Dict[str, str] = {}
     shown = [row for row in backend.requirements(org_id=caller.org_id) if _shown(row, caller)]
     # Stable: the caller's own rows before the org's, each in the order the store answers them
@@ -1570,26 +1616,29 @@ def _uses_shown(backend: KeyringBackend, caller: _Caller) -> List[Dict[str, Any]
             continue
         nodes = agents.setdefault(key, [])
         # A node once per agent: the first row the store answers for it
-        if any(node['nodeId'] == node_id for node in nodes):
+        if any(node['nodeId'] == node_id for node, _scopes in nodes):
             continue
         names[key] = names.get(key) or str(row.get('pipeline') or '')
-        scopes = row.get('scopes')
+        scopes = recorded_scopes(row.get('scopes'))
         nodes.append(
-            {
-                'agentKey': key,
-                'agentName': '',
-                'kind': 'app' if key.startswith(APP_KEY_PREFIX) else 'agent',
-                'nodeId': node_id,
-                'nodeTitle': str(row.get('title') or '') or node_id,
-                'type': kind,
-                'scopes': [scope for scope in scopes if isinstance(scope, str)] if isinstance(scopes, list) else [],
-            }
+            (
+                {
+                    'agentKey': key,
+                    'agentName': '',
+                    'kind': 'app' if key.startswith(APP_KEY_PREFIX) else 'agent',
+                    'nodeId': node_id,
+                    'nodeTitle': str(row.get('title') or '') or node_id,
+                    'type': kind,
+                    'scopes': all_needs(scopes),
+                },
+                scopes,
+            )
         )
-    uses: List[Dict[str, Any]] = []
+    uses: List[Tuple[Dict[str, Any], NodeScopes]] = []
     for key in sorted(agents):
-        for node in agents[key]:
+        for node, scopes in agents[key]:
             node['agentName'] = names.get(key) or key
-            uses.append(node)
+            uses.append((node, scopes))
     return uses
 
 
@@ -1923,6 +1972,10 @@ class CredentialsCommands(DAPConn):
               first, each ``{credentialId, name, scope, scopeId, scopeName, selectable, isDefault, note?,
               canEdit}``: ``selectable`` only for the caller's own, ``note`` only when one is due.
 
+            One answer tells of one moment: the keyring is read again (:data:`_OVERVIEW_READS` times at most)
+            while a connection changed between the uses' reading and the connections' listing, and a connection
+            the answer shows a run cannot use is never shown as a default.
+
         Raises:
             SessionChanged: The session changed while the keyring was read (another person, org or home team, or
                 other rights): nothing read for the old one is answered.
@@ -1934,10 +1987,11 @@ class CredentialsCommands(DAPConn):
         narrow = replace(reach, teams=tuple(team for team in reach.teams if team == caller.team_id))
         types = credential_types()
 
-        def read() -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        def read() -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], bool]:
+            """One reading: the connections, the uses, and whether the connections listed agree with the ladders."""
             ladders: Dict[str, TypeLadder] = {}
             uses: List[Dict[str, Any]] = []
-            for use in _uses_shown(backend, caller):
+            for use, scopes in _uses_shown(backend, caller):
                 kind = use['type']
                 ladder = ladders.get(kind)
                 if ladder is None:
@@ -1953,14 +2007,15 @@ class CredentialsCommands(DAPConn):
                 )
                 using = ladder.resolve(choice)
                 use['using'] = None if using is None else _option_ref(caller, ladder, using)
-                use['missing'] = [] if using is None else use_missing(types.get(kind), using.scopes, use['scopes'])
+                use['missing'] = [] if using is None else use_missing(types.get(kind), using.scopes, scopes)
                 use['choice'] = choice
                 use['options'] = _options(caller, narrow, ladder)
                 uses.append(use)
 
             # The connections: listed only by a keyring that can list. Each level's default as the uses' ladders
             # read it, so the options and the connections name one default; a level no ladder read is read here
-            rows = _visible_rows(backend, narrow) if callable(getattr(backend, 'list', None)) else []
+            lists = callable(getattr(backend, 'list', None))
+            rows = _visible_rows(backend, narrow) if lists else []
             known: Dict[Tuple[str, str, str], Optional[str]] = {}
             for ladder in ladders.values():
                 for level, owner in ladder.owners:
@@ -1971,10 +2026,23 @@ class CredentialsCommands(DAPConn):
             for use in uses:
                 if use['using'] is not None:
                     serves[use['using']['credentialId']] = serves.get(use['using']['credentialId'], 0) + 1
-            connections = [_listed(row, reach, row.id in defaults, serves.get(row.id, 0)) for row in rows]
+            # A connection the answer shows a run cannot use is never shown as a default
+            connections = [
+                _listed(row, reach, row.id in defaults and row.status == 'active', serves.get(row.id, 0))
+                for row in rows
+            ]
+            return connections, uses, not lists or _one_moment(rows, defaults, ladders.values())
+
+        def read_agreeing() -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+            """The first reading whose connections agree with its ladders; the last one read when none does."""
+            for _ in range(_OVERVIEW_READS - 1):
+                connections, uses, agree = read()
+                if agree:
+                    return connections, uses
+            connections, uses, _agree = read()
             return connections, uses
 
-        connections, uses = await asyncio.to_thread(read)
+        connections, uses = await asyncio.to_thread(read_agreeing)
         # Read for the reach the request began with: answered only while the session is still the caller's
         if not self._credentials_acts_for(caller):
             raise SessionChanged(_OVERVIEW_SESSION_CHANGED)
@@ -1993,7 +2061,9 @@ class CredentialsCommands(DAPConn):
         Only the caller's own choice, ever: a team or the workspace chooses nothing per use. Choosing the caller's
         current default for the use's type stores nothing and clears any stored choice: the ladder gives the same.
         The connection chosen is kept first, so the keyring checks it is active in the write that replaces an
-        earlier choice; the choice is then cleared only while that connection is still the caller's default.
+        earlier choice; the choice is then cleared only while that connection is still the caller's default. A read
+        of the default, or a clear, that fails after the write leaves the choice kept: the receipt and the answer
+        name it.
 
         Args:
             request: The DAP request.
@@ -2059,39 +2129,49 @@ class CredentialsCommands(DAPConn):
         if not self._credentials_acts_for(caller):
             raise SessionChanged(NOT_YOURS)
 
-        def write() -> Optional[str]:
-            """Keep the choice; clear it again when it is the caller's default. Returns what is stored."""
-            where = {
-                'org_id': caller.org_id,
-                'owner_kind': 'user',
-                'owner_id': caller.user_id,
-                'pipeline_key': key,
-                'node_id': node_id,
-            }
-            # The keyring checks the connection is the caller's and active in this write: one disabled since the
-            # check is refused here, and an earlier choice stays as it was
-            backend.set_choice(**where, row_id=chosen)
-            if chosen is None or provider is None:
-                return None
-            # The caller's default, read after that write: a connection still their default stores nothing (the
+        where = {
+            'org_id': caller.org_id,
+            'owner_kind': 'user',
+            'owner_id': caller.user_id,
+            'pipeline_key': key,
+            'node_id': node_id,
+        }
+
+        def settle(kind: str) -> Optional[str]:
+            """Clear the choice kept when it is the caller's default of its type. Returns what is stored."""
+            # The caller's default, read after the write: a connection still their default stores nothing (the
             # ladder already gives it); one that stopped being it stays stored
-            ladder = read_ladder(backend, org_id=caller.org_id, user_id=caller.user_id, team_id=None, provider=provider)
+            ladder = read_ladder(backend, org_id=caller.org_id, user_id=caller.user_id, team_id=None, provider=kind)
             default = ladder.default('user')
             if default is None or default.row_id != chosen:
                 return chosen
             backend.set_choice(**where, row_id=None)
             return None
 
+        # The keyring checks the connection is the caller's and active in this write: one disabled since the check is
+        # refused here, and an earlier choice stays as it was
         try:
-            stored = await asyncio.to_thread(write)
+            await asyncio.to_thread(lambda: backend.set_choice(**where, row_id=chosen))
         except KeyError:
             # Deleted or disabled since the check: not told apart
             raise PermissionError(NOT_YOURS) from None
         except ValueError as error:
             raise _keyring_refusal(error) from None
+
+        # Step 4: the choice of the caller's default cleared again. The choice kept stands whatever happens here: a
+        # read or a clear that fails leaves it stored, and the receipt and the answer say so
+        stored = chosen
+        if chosen is not None and provider is not None:
+            try:
+                stored = await asyncio.to_thread(settle, provider)
+            except Exception as error:
+                # The type only: a keyring's error may name a row
+                warning(f'A choice of the default was kept and not cleared: {type(error).__name__}')
+
+        # Step 5: the receipt of what stands
         await _audit(caller, 'use', {'agentKey': key, 'nodeId': node_id, 'credentialId': chosen, 'choice': stored})
 
-        # Step 4: the choice as the keyring holds it now
+        # Step 6: the choice as the keyring holds it now
         now = await asyncio.to_thread(
             use_choice, backend, org_id=caller.org_id, user_id=caller.user_id, key=key, node_id=node_id
         )

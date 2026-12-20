@@ -1,0 +1,397 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+"""What a control of a publication keeps and what it leaves when it becomes its caller's sent run in place.
+
+A different pipeline sent over the caller's own control of a team publication is put on that control in place, and
+the control takes the caller's sent-pipeline identity (``TaskServer._put_in_place`` with ``move``):
+
+- Its run log: output from then on goes to the caller's personal stream, never the team stream; a request tree opened
+  before the move keeps the stream it opened under.
+- A monitor subscribed to the control by its token keeps hearing it, the move's own events included.
+- A promotion's repoint, and a name call's isolation, that awaited while the move happened change nothing of it.
+
+And the admission of a caller's control, which those moves rely on:
+
+- Two requests of one caller and pipe that both found nothing serving them admit one control, whatever their shapes.
+- A control whose stop has begun is never answered with.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Dict, List
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from rocketride import EVENT_TYPE
+
+from ai.modules.task import run_log
+from ai.modules.task.commands.cmd_monitor import MonitorCommands
+from ai.modules.task.types import TaskError
+
+from . import test_request_rules as rules
+from .test_request_rules import BRIEF, _published, _send
+from .test_task_engine_sharing import _pipeline, _server
+
+catalog = rules.catalog
+engines = rules.engines
+deployments = rules.deployments
+serving = rules.serving
+
+
+# =============================================================================
+# HELPERS
+# =============================================================================
+
+
+class _StreamWriter:
+    """A run-log writer of one stream: its key, as the real writer names it, and every event appended to it."""
+
+    def __init__(self, key: str) -> None:
+        self.key = key
+        self.last_seq = 0
+        self.last_offered_seq = 0
+        self.chapter_begin_seq = None
+        self.is_live = True
+        self.is_opening = False
+        self.is_ending = False
+        self.appended: List[Dict[str, Any]] = []
+
+    def append(self, event) -> None:
+        self.appended.append(event)
+
+    def mark_ending(self) -> None:
+        self.is_ending = True
+
+    async def end_run(self, *_args, **_kwargs) -> bool:
+        self.is_live = False
+        return True
+
+
+def _logged_streams(ts, engine) -> Dict[str, _StreamWriter]:
+    """Open each control's writer on ``engine`` as a stub of its stream, as the real open names it: the streams by key."""
+    streams: Dict[str, _StreamWriter] = {}
+
+    async def open_run_log(key):
+        control = ts.control_by_key(key)
+        stream = run_log.continuum_key(
+            control.owner, control.project_id, control.source, control.run_kind, control.pinned_version
+        )
+        writer = streams.setdefault(stream, _StreamWriter(stream))
+        engine._run_logs[key] = writer
+        return writer
+
+    engine._open_run_log = open_run_log
+    return streams
+
+
+def _sse(trace: int) -> Dict[str, Any]:
+    """An SSE line of the request tree ``trace``."""
+    return {'event': 'apaevt_sse', 'body': {'traceId': trace, 'type': 'x'}}
+
+
+def _traces(writer: _StreamWriter) -> List[str]:
+    """The trace ids of the SSE lines a writer recorded."""
+    return [e['body']['traceId'] for e in writer.appended if e.get('event') == 'apaevt_sse']
+
+
+# =============================================================================
+# THE RUN LOG
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_after_the_move_new_output_goes_to_the_personal_stream_and_an_earlier_tree_keeps_its_own(
+    catalog, engines, deployments
+):
+    """A tree opened as the team's run records on the team stream; one opened after the move, on the caller's own."""
+    ts = _server()
+    published = await _published(ts, deployments)
+    engine = published.task
+    streams = _logged_streams(ts, engine)
+    ts.broadcast_task_event = AsyncMock()
+    team_stream = run_log.continuum_key(
+        published.owner, published.project_id, published.source, published.run_kind, published.pinned_version
+    )
+
+    # A tree opened while the control is the team publication's run, and its first line
+    ts.trace_owners.claim(engine.trace_ref(7), published.key, 11, team=published.audience, version=published.version)
+    await engine._forward_task_event(EVENT_TYPE.SSE, _sse(7))
+    assert _traces(streams[team_stream]) == [engine.trace_ref(7)]
+
+    # Another configuration of the same shape: the control stays on the engine and becomes the caller's sent run
+    await _send(ts, _pipeline(instructions=BRIEF))
+    assert published.deployment is None and published.task is engine
+    personal_stream = run_log.continuum_key(
+        published.owner, published.project_id, published.source, published.run_kind, published.pinned_version
+    )
+    assert personal_stream != team_stream
+
+    # A tree opened after the move, the earlier tree's next line, and the engine's status
+    ts.trace_owners.claim(engine.trace_ref(8), published.key, 11, team=published.audience, version=published.version)
+    await engine._forward_task_event(EVENT_TYPE.SSE, _sse(8))
+    await engine._forward_task_event(EVENT_TYPE.SSE, _sse(7))
+    await engine._forward_task_event(
+        EVENT_TYPE.SUMMARY, {'event': 'apaevt_status_update', 'body': {'completedCount': 1}}
+    )
+
+    assert set(streams) == {team_stream, personal_stream}
+    team, personal = streams[team_stream], streams[personal_stream]
+    assert _traces(team) == [engine.trace_ref(7), engine.trace_ref(7)]
+    assert _traces(personal) == [engine.trace_ref(8)]
+    assert any(e.get('event') == 'apaevt_status_update' for e in personal.appended)
+    assert not any(
+        e.get('event') == 'apaevt_status_update' and e['body'].get('runKind') == 'dev' for e in team.appended
+    )
+
+
+# =============================================================================
+# MONITORS
+# =============================================================================
+
+
+def _monitor(ts, number: int) -> MonitorCommands:
+    """A connection of user-a with no subscription yet, on the real subscription and delivery paths."""
+    listener = MonitorCommands.__new__(MonitorCommands)
+    listener._task_order = asyncio.Lock()
+    listener._server = ts
+    listener._monitors = {}
+    listener._account_info = rules._account('user-a')
+    listener._session_epoch = 0
+    listener._client_info = {}
+    listener.get_connection_id = MagicMock(return_value=number)
+    listener.debug_message = MagicMock()
+    listener.verify_permission = MagicMock()
+    listener.send_event = AsyncMock()
+    ts._connections[number] = listener
+    return listener
+
+
+def _heard(listener) -> List[tuple]:
+    """``(event, action, controlId)`` of every task event a listener was sent, in order."""
+    heard = []
+    for call in listener.send_event.await_args_list:
+        name = call.args[0] if call.args else call.kwargs.get('event')
+        body = call.kwargs.get('body') or {}
+        heard.append((name, body.get('action'), body.get('controlId')))
+    return heard
+
+
+@pytest.mark.asyncio
+async def test_a_monitor_by_token_keeps_hearing_the_control_after_the_move_and_a_team_wide_one_does_not(
+    catalog, engines, deployments
+):
+    """By token: the move's restart and what follows reach it. By the publication's team scope: nothing after the move."""
+    ts = _server()
+    ts._connections = {}
+    published = await _published(ts, deployments)
+    engine = published.task
+    _logged_streams(ts, engine)
+    ts.broadcast_server_event = AsyncMock()
+    by_token = _monitor(ts, 1)
+    team_wide = _monitor(ts, 2)
+    watched = EVENT_TYPE.TASK | EVENT_TYPE.SUMMARY
+    await by_token.set_monitor(token=published.control_id, type=watched)
+    await team_wide.set_monitor(
+        project_id=published.project_id, source=published.source, team_id='team-2', type=watched
+    )
+    by_token.send_event.reset_mock()
+    team_wide.send_event.reset_mock()
+
+    # Another configuration of the same shape: the control becomes the caller's sent run, then reports its status
+    await _send(ts, _pipeline(instructions=BRIEF))
+    assert published.deployment is None
+    await engine._forward_task_event(
+        EVENT_TYPE.SUMMARY, {'event': 'apaevt_status_update', 'body': {'completedCount': 1}}
+    )
+
+    heard = _heard(by_token)
+    assert ('apaevt_task', 'restart', published.key) in heard
+    assert ('apaevt_status_update', None, published.key) in heard
+    assert _heard(team_wide) == []
+
+
+# =============================================================================
+# A REPOINT AND AN ISOLATION THAT AWAITED WHILE THE MOVE HAPPENED
+# =============================================================================
+
+
+def _held_build(ts, monkeypatch, holds):
+    """Hold ``_build_spec`` for the spec ``holds`` picks until released: ``(arrived, release)``."""
+    arrived, release = asyncio.Event(), asyncio.Event()
+    build_spec = ts._build_spec
+
+    async def held(control, *args, **kwargs):
+        shape = await build_spec(control, *args, **kwargs)
+        if holds(control):
+            arrived.set()
+            await release.wait()
+        return shape
+
+    monkeypatch.setattr(ts, '_build_spec', held)
+    return arrived, release
+
+
+@pytest.mark.asyncio
+async def test_a_repoint_that_awaited_while_the_control_became_a_sent_run_leaves_the_sent_run(
+    catalog, engines, deployments, monkeypatch
+):
+    """A promotion's repoint checks the control still serves the deployment and version it read: the edit stands."""
+    ts = _server()
+    published = await _published(ts, deployments)
+    assert published.version == 1
+    deployments.deploy('=team/team-2', version=2, pipeline=_pipeline(instructions=['v2']))
+    arrived, release = _held_build(ts, monkeypatch, lambda c: c.deployment is not None and c.version == 2)
+
+    # The name call reads version 2 and holds in the repoint's checks; meanwhile the caller sends an edit
+    call = asyncio.ensure_future(rules._attempt(rules._call(ts)))
+    await asyncio.wait_for(arrived.wait(), 5)
+    await _send(ts, _pipeline(instructions=BRIEF))
+    assert published.deployment is None
+    release.set()
+    answer = await asyncio.wait_for(call, 5)
+
+    # The sent run is as the edit left it, and the call says to send it again
+    assert (published.deployment, published.version) == (None, None)
+    assert rules._instructions(published) == BRIEF
+    assert isinstance(answer, TaskError) and answer.code == TaskError.ENGINE_UNAVAILABLE
+    assert answer.reason == 'restarted'
+
+
+@pytest.mark.asyncio
+async def test_an_isolation_that_awaited_while_an_edit_went_on_the_control_never_restores_the_old_pipeline(
+    catalog, engines, deployments, monkeypatch
+):
+    """A name call asking for isolation copies the pipeline, then awaits its checks; an edit put meanwhile stands."""
+    ts = _server()
+    sent = rules._of(ts, await _send(ts, _pipeline()))
+    arrived, release = _held_build(ts, monkeypatch, lambda c: c.isolated and c.deployment is None)
+
+    call = asyncio.ensure_future(rules._attempt(rules._call(ts, args=['--isolated'])))
+    await asyncio.wait_for(arrived.wait(), 5)
+    await _send(ts, _pipeline(instructions=BRIEF))
+    assert rules._instructions(sent) == BRIEF
+    release.set()
+    answer = await asyncio.wait_for(call, 5)
+
+    # The edit stands, the run is not isolated by the stale call, and the call says to send it again
+    assert rules._instructions(sent) == BRIEF and not sent.isolated
+    assert isinstance(answer, TaskError) and answer.code == TaskError.ENGINE_UNAVAILABLE
+    assert answer.reason == 'restarted'
+
+
+# =============================================================================
+# ONE CONTROL PER CALLER AND PIPE, WHATEVER THE SHAPES OF TWO REQUESTS
+# =============================================================================
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('limit', [None, 1], ids=['room', 'last-slot'])
+async def test_two_sends_of_one_pipe_in_other_shapes_admit_one_control(
+    catalog, engines, deployments, monkeypatch, limit
+):
+    """Two requests of one caller and pipe that both found nothing: the second answers by the rules, on the first's."""
+    ts = _server()
+    if limit is not None:
+
+        async def at_limit(org_id):
+            return limit
+
+        monkeypatch.setattr(deployments, 'concurrency_limit', at_limit)
+
+    # The first holds once its spec is built; the second is let go once it reaches the admission or its own build
+    first_built, release, second_reached = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    builds = []
+    build_spec = ts._build_spec
+
+    async def held(control, *args, **kwargs):
+        builds.append(control)
+        if len(builds) == 2:
+            second_reached.set()
+        shape = await build_spec(control, *args, **kwargs)
+        if len(builds) == 1:
+            first_built.set()
+            await release.wait()
+        return shape
+
+    monkeypatch.setattr(ts, '_build_spec', held)
+    admissions = []
+    admission_lock = ts._engines.control_start_lock
+
+    def counted(key):
+        admissions.append(key)
+        if len(admissions) == 2:
+            second_reached.set()
+        return admission_lock(key)
+
+    monkeypatch.setattr(ts._engines, 'control_start_lock', counted)
+
+    first = asyncio.ensure_future(rules._attempt(_send(ts, _pipeline())))
+    await asyncio.wait_for(first_built.wait(), 5)
+    second = asyncio.ensure_future(rules._attempt(_send(ts, rules._rewired())))
+    await asyncio.wait_for(second_reached.wait(), 5)
+    release.set()
+    one, two = await asyncio.wait_for(asyncio.gather(first, second), 5)
+
+    assert isinstance(one, dict) and isinstance(two, dict), (one, two)
+    assert two['token'] == one['token'] and (two['reused'], two['converged']) == (True, 'none')
+    assert len(ts._task_control) == 1
+
+
+# =============================================================================
+# A CONTROL WHOSE STOP HAS BEGUN IS NEVER ANSWERED WITH
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_an_identical_send_over_a_control_whose_stop_began_starts_its_own(catalog, engines, deployments):
+    """The stop of one holder of a shared engine has begun: the lookup passes it over, and a new control answers."""
+    ts = _server()
+    first = await _send(ts, _pipeline())
+    stopping = rules._of(ts, first)
+    stopping.stopping = 1
+
+    again = await _send(ts, _pipeline())
+
+    assert again['token'] != first['token'] and again['converged'] == 'started'
+
+
+@pytest.mark.asyncio
+async def test_a_reused_control_whose_stop_began_while_its_engine_came_up_is_not_answered(
+    catalog, engines, deployments, monkeypatch
+):
+    """Asked again after the waits: a stop that began while the reused control's engine came up refuses the call."""
+    ts = _server()
+    control = rules._of(ts, await _send(ts, _pipeline()))
+    ensure_engine = ts.ensure_engine
+
+    async def stopped_meanwhile(target, **kwargs):
+        engine = await ensure_engine(target, **kwargs)
+        target.stopping = 1
+        return engine
+
+    monkeypatch.setattr(ts, 'ensure_engine', stopped_meanwhile)
+    answer = await rules._attempt(_send(ts, _pipeline()))
+
+    assert isinstance(answer, TaskError) and answer.code == TaskError.STOPPED
+    assert control.stopping == 1

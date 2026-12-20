@@ -373,16 +373,16 @@ async def test_a_rooted_name_never_falls_through(catalog, engines, deployments, 
 
 @pytest.mark.asyncio
 async def test_a_version_is_served_on_the_rung_the_ladder_picks(catalog, engines, deployments, data_path):
-    """:<version> is checked and served on its rung (C.36): the published version is the rung's own control."""
+    """:<version> is checked and served on its rung (C.36): the published version on a control of its own."""
     ts = _server()
     deployments.deploy('=team/team-1', billing='team-1')
     conn = _conn(ts, _caller())
 
-    # The published version on the rung the ladder picks: an ordinary call
+    # The published version on the rung the ladder picks: an ordinary call, answered by the version's own control
     body = await _submit(conn, name=f'{ADDRESS}:1', data=b'hello')
     assert (body['resolved'], body['version']) == ('@team', 1)
-    control = await _attach(ts, ADDRESS, _caller(), 'task.data')
-    assert (control.version, control.pinned) == (1, False)
+    control = await _attach(ts, f'{ADDRESS}:1', _caller(), 'task.data')
+    assert (control.version, control.pinned) == (1, True) and body['token'] == control.control_id
 
     # A rung with nothing published is not registered
     with pytest.raises(TaskError) as err:

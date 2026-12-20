@@ -49,23 +49,21 @@ Architecture:
 - Inherits from DAPConn to leverage DAP protocol handling
 - Uses the module-level profiler singleton from ai.common.cprofile_manager
 - Proxies to engine subprocesses via the same path as cmd_data.py
-- An engine records the connections with a session open on it
-  (``TaskEngine.profiling``); a connection's close ends its sessions
-  (``release_profiler``)
+- An engine records that a session is open on it and who opened it
+  (``TaskEngine.profiling``). A session on an engine outlives the connection
+  that opened it (the CLI starts, reads and stops one from separate
+  invocations): any stop ends it, and a connection's close ends only the
+  server process's own session (``release_profiler``)
 """
 
-import asyncio
-from typing import TYPE_CHECKING, Dict, Any
+from typing import TYPE_CHECKING, Dict, Any, Optional
 from ai.common.dap import DAPConn, TransportBase
-from ai.constants import CONST_PROFILE_RELEASE_TIMEOUT
 from .engine_access import engine_for, wait_running
 from ..engine_key import key_owner
 from ai.common.cprofile_manager import profiler
 
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
-    from ..task_control import TaskControl
-    from ..task_engine import TaskEngine
     from ..task_server import TaskServer
 
 
@@ -124,7 +122,7 @@ class CProfileCommands(DAPConn):
         """Build the owner identifier for this connection."""
         return f'task:{self._connection_id}'
 
-    def _check_profile_access(self, control: 'TaskControl') -> None:
+    def _check_profile_access(self, key: Optional[str], shared: bool) -> None:
         """
         Refuse to profile an engine whose profile would expose other holders' work.
 
@@ -136,7 +134,8 @@ class CProfileCommands(DAPConn):
         one person and is refused.
 
         Args:
-            control: The resolved control.
+            key: The engine key of the engine the request runs on (None when there is none).
+            shared: True when that engine is shared.
 
         Raises:
             PermissionError: The engine is shared, or its key names someone
@@ -148,10 +147,9 @@ class CProfileCommands(DAPConn):
             return
 
         # Step 2: anyone else, only a private engine whose key names them
-        engine = control.task
         requester = str(getattr(self._account_info, 'userId', '') or '')
-        if engine is not None and not engine.shared and requester:
-            if key_owner(engine.engine_key) == requester:
+        if key and not shared and requester:
+            if key_owner(key) == requester:
                 return
 
         # Step 3: refused, with what it needed (the permission_denied body)
@@ -166,15 +164,17 @@ class CProfileCommands(DAPConn):
         Forward a cProfile command to a pipeline's engine subprocess.
 
         Looks up the control by its id, checks the profiler gate (a private
-        engine or sys.admin), starts the engine again if it stopped on its
-        inactivity timer, waits for it to be running, then sends the request
-        via Task._send_data().  The subprocess response body is re-wrapped
+        engine or sys.admin) on the engine the request would run on, starts
+        the engine again if it stopped on its inactivity timer, checks the
+        gate again on the engine that start returned, waits for it to be
+        running, then sends the request via Task._send_data().  The subprocess response body is re-wrapped
         with the original inbound request's seq so the client can correlate it.
 
         The engine records who profiles it (``TaskEngine.profiling``): a start
-        the engine answered ``started`` adds this connection, and a stop,
-        answered or not, clears the record, since the engine holds one session
-        and any stop ends it.
+        the engine answered ``started`` records the requesting user, and a
+        stop through any connection, answered or not, clears the record, since
+        the engine holds one session and any stop ends it. The connection's
+        close leaves the session open.
 
         Args:
             request: The original inbound DAP request from the client.
@@ -191,13 +191,23 @@ class CProfileCommands(DAPConn):
         # engine subprocess.
         control = self._server.control_by_id(target, self._account_info, 'task.control')
 
-        # A profile is engine-level signal: a private engine or sys.admin only
-        self._check_profile_access(control)
+        # A profile is engine-level signal: a private engine or sys.admin only.
+        # Judged first on the engine the request would run on: the one a
+        # restart moved the spec to, else the one the control holds
+        moved, held = control.moved_to, control.task
+        if moved is not None:
+            self._check_profile_access(moved.key, moved.shared)
+        else:
+            self._check_profile_access(held.engine_key if held is not None else None, held is None or held.shared)
 
         # The engine to profile: one that stopped on its inactivity timer
         # starts again under the same key (plan 7.2), after the caller's team
         # access is re-checked for the restart
         task = await engine_for(self, control, 'task.control')
+
+        # Judged again on the engine the request is actually forwarded to: a
+        # restart during the waits may have moved the control onto another
+        self._check_profile_access(task.engine_key, task.shared)
 
         # A request into the engine is activity of this control only, and in
         # flight through it until the answer comes back
@@ -216,12 +226,12 @@ class CProfileCommands(DAPConn):
             # engine's profiler belongs to its data channel): nobody profiles
             # it any more, also when the stop failed on the way
             if stops:
-                task.profiling.clear()
+                task.profiling = None
 
-        # A session the engine opened is this connection's until a stop or its close (release_profiler)
+        # A session the engine opened is its user's until a stop, from any connection
         body = subprocess_response.get('body')
         if starts and isinstance(body, dict) and body.get('status') == 'started':
-            task.profiling.add(self._connection_id)
+            task.profiling = str(getattr(self._account_info, 'userId', '') or '')
 
         # Re-wrap with the original client request seq
         return self.build_response(request, body=body)
@@ -419,32 +429,13 @@ class CProfileCommands(DAPConn):
         result = profiler.threads()
         return self.build_response(request, body=result)
 
-    async def release_profiler(self) -> None:
+    def release_profiler(self) -> None:
         """
-        End every profiling session this connection still holds.
+        Release the server process's own profiling session when this connection owns it.
 
-        Called on disconnect. The server's own session, when this connection
-        owns it, is released (a silent no-op otherwise). Each engine this
-        connection still profiles forgets it first, with no await before, so
-        the engine can stop for idleness again whatever follows; then the
-        engine is told to stop the session, each stop bounded by
-        ``CONST_PROFILE_RELEASE_TIMEOUT``. An engine that does not answer, or
-        cannot take the request, is left to its own inactivity timer.
+        Called on disconnect to stop an abandoned session of the server
+        process; a silent no-op when this connection does not own it. A
+        session on an engine is not touched: it outlives the connection that
+        opened it, and any stop ends it.
         """
-        # Step 1: the server process's own session
         profiler.release(self._owner_id())
-
-        # Step 2: every engine this connection profiles forgets it at once
-        engines = self._server.profiled_by(self._connection_id)
-        for engine in engines:
-            engine.profiling.discard(self._connection_id)
-
-        # Step 3: each engine is told to end the session, all at once and each bounded
-        async def stop(engine: 'TaskEngine') -> None:
-            try:
-                request = {'type': 'request', 'command': 'rrext_cprofile_stop', 'arguments': {}}
-                await asyncio.wait_for(engine._send_data(request), timeout=CONST_PROFILE_RELEASE_TIMEOUT)
-            except Exception as e:
-                self.debug_message(f'Profile stop on engine "{engine.engine_key}" at disconnect failed: {e}')
-
-        await asyncio.gather(*(stop(engine) for engine in engines))

@@ -204,6 +204,12 @@ UNAVAILABLE_TEXT = 'the node has no connection of this type in this run'
 #: connection lists".
 PER_CALL_SCOPE = '/per-call'
 
+#: How a requirement keeps a fixed name (a declared name or a map value) apart from a target: the name behind this
+#: mark. A target never begins with it (every target is refused with a "/", ``rules.usable_target``), so a recorded
+#: use is read back as its node resolved it (:func:`recorded_scopes`): a pattern a connection lists admits a
+#: target, never a fixed name. The mark stays in the keyring: what a use needs is answered without it.
+NAME_MARK = '/name:'
+
 #: The code a validation's ``credentials`` answer names each reason by (R344 group 4a): a closed set
 #: beside the reason's text, which the errors keep word for word
 REASON_CODES: Dict[str, str] = {
@@ -1270,11 +1276,11 @@ class CredentialMissing(Exception):
             The entry (a ``needs additional access`` one keeps what its connection does not allow).
         """
         if 'scopes' not in self.entry:
-            self.entry['scopes'] = _needs(scopes)
+            self.entry['scopes'] = all_needs(scopes)
         return self.entry
 
 
-def _needs(scopes: NodeScopes) -> List[str]:
+def all_needs(scopes: NodeScopes) -> List[str]:
     """
     Everything a node needs, as a refusal lists it: its names, its targets, and the per-call mark.
 
@@ -1945,35 +1951,50 @@ async def ladder_account(
     return found
 
 
-def use_missing(ctype: Optional[CredentialType], allowed: Iterable[str], needed: Iterable[str]) -> List[str]:
+def recorded_scopes(recorded: Any) -> NodeScopes:
+    """
+    A node's scopes read back from its requirement's ``scopes``, as :func:`requirement` wrote them.
+
+    A fixed name is the text behind :data:`NAME_MARK`; :data:`PER_CALL_SCOPE` marks a per-call node; any other
+    entry is a target. Anything but text is skipped.
+
+    Args:
+        recorded: The requirement's ``scopes``: a list; anything else reads as none.
+
+    Returns:
+        The scopes: names and targets each once, in the order recorded.
+    """
+    names: List[str] = []
+    targets: List[str] = []
+    per_call = False
+    for need in recorded if isinstance(recorded, list) else ():
+        if not isinstance(need, str):
+            continue
+        if need == PER_CALL_SCOPE:
+            per_call = True
+        elif need.startswith(NAME_MARK):
+            if need[len(NAME_MARK) :]:
+                names.append(need[len(NAME_MARK) :])
+        else:
+            targets.append(need)
+    return NodeScopes(tuple(dict.fromkeys(names)), tuple(dict.fromkeys(targets)), per_call)
+
+
+def use_missing(ctype: Optional[CredentialType], allowed: Iterable[str], scopes: NodeScopes) -> List[str]:
     """
     What a recorded use needs that a connection does not allow: the run's own rule (:func:`needs_beyond`, :func:`lists_no_target`).
-
-    A requirement keeps the node's needs as one list (its names, its targets, and :data:`PER_CALL_SCOPE` for a
-    per-call node), so the node's scopes are read back from it: a per-call node's other needs are its names (a
-    per-call scope is its only field scope); a login type's tiers (``read``, ``write``) are names and the rest
-    its databases; any other need is read as a target, which a pattern the connection lists may admit.
 
     Args:
         ctype: The connection's type; None (one the server does not know) allows nothing.
         allowed: The connection's scopes.
-        needed: The use's recorded scopes.
+        scopes: The use's scopes, as its requirement recorded them (:func:`recorded_scopes`).
 
     Returns:
-        The needs the connection does not allow, in the use's order; :data:`PER_CALL_SCOPE` when a per-call node's
-        connection lists no target. Empty when it allows everything.
+        The needs the connection does not allow, names first, then targets; :data:`PER_CALL_SCOPE` when a per-call
+        node's connection lists no target. Empty when it allows everything.
     """
-    needs = [need for need in needed if isinstance(need, str)]
-    per_call = PER_CALL_SCOPE in needs
-    rest = [need for need in needs if need != PER_CALL_SCOPE]
     if ctype is None:
-        return list(dict.fromkeys(needs))
-    login = ctype.name in LOGIN_TYPES
-    if per_call:
-        scopes = NodeScopes(tuple(rest), (), True)
-    else:
-        names = tuple(need for need in rest if login and need in LOGIN_TIERS)
-        scopes = NodeScopes(names, tuple(need for need in rest if need not in names))
+        return all_needs(scopes)
     beyond = needs_beyond(ctype, allowed, scopes)
     if lists_no_target(ctype, allowed, scopes):
         beyond.append(PER_CALL_SCOPE)
@@ -1996,13 +2017,19 @@ def requirement(node_id: str, decl: CredentialDecl, scopes: NodeScopes, title: A
 
     Returns:
         ``{node_id, type, scopes, title, pipeline}``: the scopes are the
-        names, then the targets.
+        names, each behind :data:`NAME_MARK`, then the targets, then
+        :data:`PER_CALL_SCOPE` for a per-call node (:func:`recorded_scopes`
+        reads them back).
     """
     return {
         'node_id': node_id,
         'type': decl.type,
         # A per-call node needs "any target its connection lists" (PER_CALL_SCOPE)
-        'scopes': [*scopes.names, *scopes.targets, *([PER_CALL_SCOPE] if scopes.per_call else [])],
+        'scopes': [
+            *(f'{NAME_MARK}{name}' for name in scopes.names),
+            *scopes.targets,
+            *([PER_CALL_SCOPE] if scopes.per_call else []),
+        ],
         'title': _display(title),
         'pipeline': _display(pipeline),
     }
@@ -2424,7 +2451,7 @@ async def check_credentials(
                 {'id': node_id, 'message': f'The pipeline needs a credential for {missing_text(entry, detail)}'}
             )
             # What the row lacks only to a person who can view it; to anyone else, all the node needs
-            missing = list(beyond) if shown else _needs(scopes)
+            missing = list(beyond) if shown else all_needs(scopes)
             looked[index] = {'status': 'insufficient', **chosen, 'missing': missing}
         else:
             looked[index] = {'status': 'bound', **chosen}
