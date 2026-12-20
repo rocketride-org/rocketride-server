@@ -57,6 +57,7 @@ import asyncio
 import json
 import copy
 import os
+import sys
 import warnings
 from typing import Dict, Any, List, Optional, Union
 from .._json_numbers import (
@@ -582,14 +583,18 @@ class ExecutionMixin(DAPClient):
         elif not pipeline and not filepath:
             raise ValueError('Pipeline configuration or file path is required and must be specified')
 
-        if env:
+        # Asked once: the caller may change the dictionary while the call is awaited
+        env_ignored = bool(env)
+        if env_ignored:
             # FutureWarning, which Python shows by default: a DeprecationWarning raised
-            # for an imported file is hidden. No name or value of env is printed
+            # for an imported file is hidden. The message names the caller's line, and the
+            # warning is not raised at it (stacklevel): Python then prints the text of that
+            # line, which may hold the env itself. No name or value of env is printed
+            caller = sys._getframe(1)
             warnings.warn(
-                'use(env=...) is ignored: a pipeline reads no environment. '
-                'Type the value into the node, or use an Agent Connection.',
+                f'{caller.f_code.co_filename}:{caller.f_lineno}: use(env=...) is ignored: a pipeline reads no '
+                'environment. Type the value into the node, or use an Agent Connection.',
                 FutureWarning,
-                stacklevel=2,
             )
 
         # Build execution request with all parameters: the pipeline (a deep
@@ -658,7 +663,7 @@ class ExecutionMixin(DAPClient):
             raise RuntimeError('Server did not return a control id in successful response')
 
         self.debug_message(f'Pipeline execution started successfully, control id: {control_id}')
-        if env:
+        if env_ignored:
             # It is never sent, so the server cannot name it
             response_body = {**response_body, 'ignored': [*(response_body.get('ignored') or []), 'env']}
         return response_body

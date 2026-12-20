@@ -110,11 +110,34 @@ def test_use_accepts_an_env_and_sends_none():
         result = asyncio.run(start())
     ((command, arguments),) = client.sent
     assert command == 'execute' and 'env' not in arguments
-    # It warns the caller's line, names nothing of the env, and the result lists it
+    # It names the caller's line, and the result lists the env
     (warning,) = told
-    assert warning.filename == __file__
-    assert 'ROCKETRIDE_MODEL' not in str(warning.message) and 'large' not in str(warning.message)
+    line = start.__code__.co_firstlineno + 1
+    assert str(warning.message).startswith(f'{__file__}:{line}: use(env=...) is ignored')
     assert result['ignored'] == ['env']
+    # Python prints the text of the line a warning is raised at, and here the env is on the caller's
+    printed = warnings.formatwarning(warning.message, warning.category, warning.filename, warning.lineno)
+    assert 'is ignored' in printed
+    assert 'ROCKETRIDE_MODEL' not in printed and 'large' not in printed
+
+
+@pytest.mark.parametrize('before, after, ignored', [({'A': 'b'}, {}, ['env']), ({}, {'A': 'b'}, None)])
+def test_use_judges_the_env_as_it_was_passed(before, after, ignored):
+    """The caller changes its dictionary while the server answers: the warning and the result still agree."""
+    client, env = _client(), dict(before)
+    real = client.call
+
+    async def call(command, **arguments):
+        env.clear()
+        env.update(after)
+        return await real(command, **arguments)
+
+    client.call = call
+    with warnings.catch_warnings(record=True) as told:
+        warnings.simplefilter('always')
+        result = asyncio.run(client.use(pipeline=PIPELINE, env=env))
+    assert len(told) == len(ignored or [])
+    assert result.get('ignored') == ignored
 
 
 def test_use_keeps_what_the_server_ignored():
