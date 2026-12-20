@@ -75,6 +75,9 @@ import { registerRocketFsOps } from './ops/fsOps';
 import { registerRocketAppDevOps } from './ops/appdevOps';
 import { ModeSlider } from './surfaces/mode/ModeSlider';
 import { useRocketMode } from './surfaces/mode/rocketMode';
+import { builderStartScreen } from './surfaces/start/BuilderStart';
+import { appPrefsStore } from './surfaces/devtools/devToolPins';
+import { openSessionInGroup, openStartupSession } from './surfaces/startup/startupSession';
 
 // This app IS the cloud host: its `host.*` implementations register once at
 // module scope on the root realm's bus (idempotent across remounts).
@@ -140,6 +143,17 @@ const styles = {
 	} as CSSProperties,
 	statusError: {
 		color: 'var(--rr-error-color, #d9534f)',
+	} as CSSProperties,
+	// Builder's empty pane: a grid, since flexbox gap needs Chrome 84 / Safari 14.1
+	welcomeBuilder: {
+		display: 'grid',
+		flex: 1,
+		alignContent: 'center',
+		justifyItems: 'center',
+		rowGap: 12,
+		color: 'var(--rr-text-secondary)',
+		fontFamily: 'var(--rr-font-family)',
+		fontSize: 14,
 	} as CSSProperties,
 	welcome: {
 		display: 'flex',
@@ -328,7 +342,8 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		// in front of the workspace never loses it
 		setScopeLoss(peekScopeSwitchLoss());
 		// step: hand the agent this workspace's view, guides, scaffold, packer and dev sessions
-		setAgentHost(createRocketAgentHost(client, ws, report));
+		// (plus Builder mode's start screen, drawn by an empty conversation)
+		setAgentHost({ ...createRocketAgentHost(client, ws, report), startScreen: builderStartScreen(activeAppId) });
 		// step: restored pending changes refuse auto mode — prompt the user
 		if (ws.pendingBlocksAuto) setModeSwitchBlocked(true);
 		setManualCommit(ws.policy.getMode() === 'manual');
@@ -359,14 +374,9 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 			}
 		}
 
-		// step: an empty restored workspace opens straight into a fresh Agent
-		// conversation — the startup surface. Only when NO tabs were restored:
-		// an existing session's tabs come back exactly as left.
-		const restored = docs.getState();
-		if (Object.keys(restored.editors).length === 0) {
-			const session = AgentSession.newSession();
-			docs.openStaticDocument(`tool:agent/${session.sessionId}`, session.title);
-		}
+		// step: STARTUP SESSION — "no session exists" opens a fresh Agent conversation (the start screen in
+		// Builder mode); see openStartupSession for the rule in each mode
+		if (!(await openStartupSession(docs, appPrefsStore(activeAppId), () => AgentSession.newSession(), () => cancelled))) return;
 
 		setReady(true);
 		} catch (err) {
@@ -548,6 +558,11 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
  */
 const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs }) => {
 	const state = docs.useStore();
+	// Builder hides the Explorer, so its empty pane points at a new Agent session instead
+	const builderMode = useRocketMode().mode === 'builder';
+
+	/** Opens a fresh Agent conversation in an empty pane's group: in Builder mode its empty view is the start screen. */
+	const openNewSession = useCallback((groupId: string) => openSessionInGroup(docs, groupId, () => AgentSession.newSession()), [docs]);
 
 	// --- Ctrl+S handler -------------------------------------------------------
 
@@ -623,10 +638,20 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 							    when its tab is closed. */}
 							<div style={styles.content}>
 								{group.editorIds.length === 0 ? (
-									<div style={styles.welcome}>
-										<div style={{ fontSize: 16, fontWeight: 600 }}>Rocket Builder</div>
-										<div>Open a project from the Explorer or create a new one to get started.</div>
-									</div>
+									builderMode ? (
+										<div style={styles.welcomeBuilder}>
+											<div style={{ fontSize: 16, fontWeight: 600, color: 'var(--rr-text-primary)' }}>Nothing open</div>
+											<div>Start a new session to build something.</div>
+											<Button variant="primary" onClick={() => openNewSession(groupId)}>
+												New session
+											</Button>
+										</div>
+									) : (
+										<div style={styles.welcome}>
+											<div style={{ fontSize: 16, fontWeight: 600 }}>Rocket Builder</div>
+											<div>Open a project from the Explorer or create a new one to get started.</div>
+										</div>
+									)
 								) : (
 									group.editorIds.map((editorId, idx) => {
 										const editor = state.editors[editorId];

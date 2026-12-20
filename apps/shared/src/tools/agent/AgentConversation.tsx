@@ -41,6 +41,10 @@
 //
 // A brand-new conversation renders a welcome panel of example prompts in
 // place of the empty thread — clicking one sends it as the first request.
+// A host with a start screen (AgentHost.startScreen; rocket-ui's in Builder
+// mode) draws that instead, with its own prompt box, and the composer stays
+// hidden until the first message: the start screen IS this conversation, so
+// its first prompt continues the same session in place.
 //
 // Beside the composer, ApprovalModeSwitch sets the approval mode for every agent chat (the Settings setting),
 // and ModelPicker sets this conversation's model.
@@ -50,7 +54,7 @@
 // stops a running turn; reopening then re-reads disk.
 // =============================================================================
 
-import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
 import { Card, ChatView, ConnectionManager, ToggleGroup, getClient, useChatMessages, useShellConnection, useWorkspace, commonStyles } from 'shell';
 import type { ChatCardAction, DevToolProps } from 'shell';
@@ -86,6 +90,9 @@ const EXAMPLE_PROMPTS: Array<{ heading: string; prompt: string }> = [
 		prompt: 'Create a summarizer node that condenses long documents before they are indexed.',
 	},
 ];
+
+/** The start screen of a host that has none: never shown. */
+const NO_START_SCREEN = { shown: (): boolean => false, subscribe: (): (() => void) => () => {} };
 
 // =============================================================================
 // STYLES
@@ -362,6 +369,45 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 		</div>
 	);
 
+	// step: the host's start screen, when it wants one now, replaces the welcome and hides the composer
+	// while the thread is empty; the composer stays mounted, so nothing remounts when it shows again.
+	// A turn that runs before its first row lands shows the composer, so the start screen gives way to
+	// the welcome then: only one prompt box is ever on screen
+	const startScreen = findAgentHost()?.startScreen;
+	const startSource = startScreen ?? NO_START_SCREEN;
+	const startShown = useSyncExternalStore(startSource.subscribe, startSource.shown) && !!startScreen;
+	const StartView = startScreen?.View;
+	const composerHidden = startShown && messages.length === 0 && !isTyping;
+	// A send from the start screen: the composer that shows next takes the focus (below)
+	const startSent = useRef(false);
+	const sendFromStart = useCallback(
+		(...args: Parameters<typeof handleSend>) => {
+			startSent.current = true;
+			return handleSend(...args);
+		},
+		[handleSend]
+	);
+	const emptySlot = composerHidden && StartView ? <StartView sessionId={session.sessionId} disabled={!isConnected} draft={controls.draft} onSend={sendFromStart} /> : welcome;
+
+	// step: the start screen's box sent the first message and went away with the focus in it: hand the
+	// focus to the composer that now shows. Only after a send from the start screen (a mode switch shows
+	// the composer too, and Safari leaves a clicked button unfocused), and only when the focus fell to nothing
+	const rootRef = useRef<HTMLDivElement>(null);
+	const wasHidden = useRef(composerHidden);
+	useEffect(() => {
+		const showsNow = wasHidden.current && !composerHidden;
+		wasHidden.current = composerHidden;
+		if (!showsNow) return;
+		const sent = startSent.current;
+		startSent.current = false;
+		if (!sent) return;
+		const lost = !document.activeElement || document.activeElement === document.body;
+		if (!lost) return;
+		// The composer comes after the thread, so its box is the last one in the conversation
+		const boxes = rootRef.current?.querySelectorAll<HTMLTextAreaElement>('textarea');
+		boxes?.[boxes.length - 1]?.focus();
+	}, [composerHidden]);
+
 	// step: the connection also redraws the picker, since nothing can be read before it
 	// The composer's first row: the approval switch at the left edge, the model picker at the right
 	const composerControls = useMemo(
@@ -373,9 +419,9 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 	);
 
 	return (
-		<div style={styles.root}>
+		<div ref={rootRef} style={styles.root}>
 			{watch && <AgentWatchSlot place={watch} variant="strip" />}
-			<ChatView messages={shown} isTyping={isTyping} isConnected={isConnected} onSend={handleSend} placeholder="Reply to the agent..." emptySlot={welcome} controlsRow={composerControls} turn={controls} onCardAction={handleCardAction} />
+			<ChatView messages={shown} isTyping={isTyping} isConnected={isConnected} onSend={handleSend} placeholder="Reply to the agent..." emptySlot={emptySlot} controlsRow={composerControls} turn={controls} onCardAction={handleCardAction} composerHidden={composerHidden} />
 		</div>
 	);
 };

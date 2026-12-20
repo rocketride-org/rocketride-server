@@ -31,6 +31,7 @@
  * fake host built from the in-memory workspace.
  */
 
+import type { ComponentType } from 'react';
 import type { AgentWatchPlace, AppErrorRow, ConsoleRow, WatchStatus } from '../../tools/appdev/types';
 import type { IWorkspaceFileSystem } from '../vfs/vfsTypes';
 import { GRANTS, type Grant } from './grants';
@@ -367,6 +368,37 @@ export interface AgentHost {
 	 * telemetry (tests) leave it out, and nothing is reported. Each turn binds it with turnReport.
 	 */
 	readonly report?: AgentReport;
+	/**
+	 * A start screen a new conversation shows in place of its empty thread, with its own prompt box (the
+	 * composer is hidden until the first message). `shown()` says, live, whether the host wants it now
+	 * (rocket-ui: Builder mode); when it is false, or the host leaves this out, the stock welcome shows.
+	 */
+	startScreen?: AgentStartScreen;
+}
+
+/** What a conversation's start screen is drawn with: the conversation it starts. */
+export interface AgentStartViewProps {
+	/** The conversation (its tab is the static doc `tool:agent/<id>`). */
+	readonly sessionId: string;
+	/** True while nothing can be sent (no connection). */
+	readonly disabled: boolean;
+	/**
+	 * The conversation's unsent text, held by the chat and shared with its composer: text typed here
+	 * is still in the box when it is drawn again, and is in the composer when the composer shows.
+	 */
+	readonly draft?: { get(): string; set(text: string): void };
+	/** Sends the first message of this conversation; the thread then replaces the start screen. */
+	onSend(text: string): void;
+}
+
+/** A host's start screen for an empty conversation (AgentHost.startScreen). */
+export interface AgentStartScreen {
+	/** Whether the start screen shows now (read through useSyncExternalStore). */
+	shown(): boolean;
+	/** Calls `onChange` whenever `shown()` may have changed; returns the unsubscribe. */
+	subscribe(onChange: () => void): () => void;
+	/** The start screen itself. */
+	readonly View: ComponentType<AgentStartViewProps>;
 }
 
 // =============================================================================
