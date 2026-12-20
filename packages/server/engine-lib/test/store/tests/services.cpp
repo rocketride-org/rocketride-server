@@ -1926,6 +1926,40 @@ TEST_CASE("store::Services::oldFormatFailsLoad") {
     *file::remove(definition);
 }
 
+TEST_CASE("store::Services::retiredMultitenantCapability") {
+    const auto root = testPath() / "services-retired-multitenant";
+    const auto nodeDir = root / "mt_node";
+    if (!file::exists(root)) REQUIRE_NO_ERROR(file::mkdir(root));
+    if (!file::exists(nodeDir)) REQUIRE_NO_ERROR(file::mkdir(nodeDir));
+
+    const auto definition = nodeDir / "services.json";
+    REQUIRE_NO_ERROR(file::put(
+        definition,
+        R"({
+            "title": "MT Node",
+            "protocol": "mt_node://",
+            "classType": ["text"],
+            "capabilities": ["network", "multitenant"],
+            "register": "filter",
+            "node": "python",
+            "path": "nodes.mt_node",
+            "prefix": "mt_node",
+            "lanes": {"text": ["text"]},
+            "propertyDefinitions": {},
+            "properties": []
+        })"_tv));
+
+    const auto ccode = IServices::loadServices(root, (Text) "*");
+    REQUIRE_ERROR(ccode, Ec::InvalidParam,
+                  "The \"multitenant\" capability is retired");
+    REQUIRE(ccode.message().contains("share by shape"));
+    REQUIRE(ccode.message().contains("mt_node"));
+    REQUIRE(ccode.message().contains("services.json"));
+    REQUIRE_FALSE(IServices::getServiceDefinition((Text) "mt_node"));
+
+    *file::remove(definition);
+}
+
 //-----------------------------------------------------------------------------
 // A caller's own node definitions, passed as JSON with one call (develop
 // #2764, node rail 1a): parsed and expanded by the same property-model

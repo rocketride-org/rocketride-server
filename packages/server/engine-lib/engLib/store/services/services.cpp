@@ -2272,6 +2272,12 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
             def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::DEPRECATED;
         else if (cap == "experimental")
             def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::EXPERIMENTAL;
+        else if (cap == "multitenant")
+            return APERR(Ec::InvalidParam,
+                         "The \"multitenant\" capability is retired (engines "
+                         "now share by shape) - remove \"multitenant\" from "
+                         "\"capabilities\" in",
+                         definitionPath);
         else
             return APERR(Ec::InvalidParam, "Invalid cap setting", cap, "in",
                          definitionPath);
