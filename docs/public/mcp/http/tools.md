@@ -514,8 +514,8 @@ for runs that have already finished. All four accept `teamId` (string,
 optional) to address a team's deploy continuum instead of your own dev stream.
 
 Retention: runs are evicted after 7 days (dev) / 30 days (deploy), or earlier
-under storage caps. Runs recorded with `pipelineTraceLevel: 'none'` still have
-chapters and console output but empty traces.
+under storage caps. A run whose chapter says `traceLevel` `none` still has its
+chapter and console output but usually no traces.
 
 ### log_chapters
 

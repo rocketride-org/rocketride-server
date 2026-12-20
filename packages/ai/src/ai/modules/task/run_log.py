@@ -84,6 +84,7 @@ from ai.constants import (
 from ai.account.audience import parse_owner
 from ai.account.roots import format_root
 from ai.account.store import StorageNotFoundError
+from .caller_stamp import TRACE_LEVELS
 from .run_log_seal import ESCAPE, SEAL_STAMP, SEAL_VERSION, TOKEN_END, TOKEN_START, escape_record, is_sealed_record
 from .task_home import _is_link_status, _server_running
 
@@ -983,6 +984,7 @@ _IDENTITY_FIELDS = (
     'op',
     'pipeId',
     'traceId',
+    'traceLevel',
     'component',
     'componentId',
     'pipes',
@@ -1478,7 +1480,9 @@ class RunLogWriter:
                     'endTime': None,
                     'outcome': None,
                     # Whether THIS run recorded traces — None/'none' lets the
-                    # UI say "tracing was off" instead of "no data yet".
+                    # UI say "tracing was off" instead of "no data yet". The
+                    # level the run starts with; a request traced in more
+                    # detail raises it (_raise_trace_level)
                     'traceLevel': trace_level,
                 }
             )
@@ -1669,7 +1673,18 @@ class RunLogWriter:
                     return
             self._last_status_logged = now
 
+        self._raise_trace_level(message.get('body') or {})
         self._append_event(truncate_event(message))
+
+    def _raise_trace_level(self, body: Dict[str, Any]) -> None:
+        """The run's chapter says the level the run was started with, or a higher one a request in it was recorded at."""
+        chapters = self._control.get('chapters')
+        if (
+            chapters
+            and body.get('traceId')
+            and _level_rank(body.get('traceLevel')) > _level_rank(chapters[-1].get('traceLevel'))
+        ):
+            chapters[-1]['traceLevel'] = body['traceLevel']
 
     @property
     def seal_scope(self) -> Tuple[str, str]:
@@ -3040,6 +3055,12 @@ class RunLogReader:
 # =============================================================================
 # INTERNAL HELPERS
 # =============================================================================
+
+
+def _level_rank(level: Any) -> int:
+    """Where a trace level stands, from the least detailed; a word that is none of them counts as the least."""
+    name = str(level).lower()
+    return TRACE_LEVELS.index(name) if name in TRACE_LEVELS else 0
 
 
 def _lifecycle_event(action: str, **fields: Any) -> Dict[str, Any]:

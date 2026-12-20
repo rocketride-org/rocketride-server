@@ -85,8 +85,9 @@ export interface TaskChapter {
 	beginSeq: number;
 	endTime?: number | null;
 	outcome?: string | null;
-	/** The run's trace level (null/'none' = tracing off; absent on
-	    chapters recorded before the stamp existed). */
+	/** The trace level the run was started with, or a higher one that a
+	    request in it was recorded at (null/'none' = nothing traced; absent
+	    on chapters recorded before the stamp existed). */
 	traceLevel?: string | null;
 }
 
@@ -318,6 +319,83 @@ function upperBound(events: TaskEventMessage[], time: number): number {
 		else hi = mid;
 	}
 	return lo;
+}
+
+// =============================================================================
+// RUN BOUNDARIES
+// =============================================================================
+
+/**
+ * True when a folded message marks the start of a run: the writer's
+ * run-begin lifecycle marker (replayed from the log) or the task's
+ * begin announcement (live broadcast).
+ */
+export function isRunBegin(message: TaskEventMessage): boolean {
+	const action = (message.body as Record<string, unknown> | undefined)?.action;
+	return (message.event === 'apaevt_log_lifecycle' && action === 'run-begin') || (message.event === 'apaevt_task' && action === 'begin');
+}
+
+/**
+ * The chapter of a run that is under way and not in the chapters cache yet.
+ *
+ * Scans backward from the position for the newest run-begin marker: that is
+ * the run's true begin. Falls back to the first event after the last chapter
+ * only when no marker exists in the window (marker evicted or pre-marker
+ * stream).
+ *
+ * Only a run-begin marker names the run's trace level. On any other event
+ * `traceLevel` is the level of that one request, so the key stays ABSENT:
+ * a request that asked for none must not say that tracing is off.
+ *
+ * @param fold - The events held, by time.
+ * @param firstIdx - Index of the first one after the last chapter.
+ * @param position - The cursor's time.
+ * @returns The chapter, with no end.
+ */
+function openChapter(fold: TaskEventMessage[], firstIdx: number, position: number): TaskChapter {
+	let first = fold[firstIdx];
+	for (let i = upperBound(fold, position) - 1; i >= firstIdx; i--) {
+		if (isRunBegin(fold[i])) {
+			first = fold[i];
+			break;
+		}
+	}
+	const { eventTime, logSeq, traceLevel } = first.body;
+	const chapter: TaskChapter = { beginTime: eventTime, beginSeq: logSeq, endTime: null, outcome: null };
+	if (isRunBegin(first) && typeof traceLevel === 'string') chapter.traceLevel = traceLevel;
+	return chapter;
+}
+
+/**
+ * The track at a position: a chapter, or the run under way that has none yet.
+ *
+ * @param chapters - The chapters held, by time.
+ * @param fold - The events held, by time.
+ * @param position - The cursor's time.
+ * @returns The chapter, and whether the position lies in it; null before any run.
+ */
+export function trackAt(chapters: TaskChapter[], fold: TaskEventMessage[], position: number): { chapter: TaskChapter; active: boolean } | null {
+	let lastEnded: TaskChapter | null = null;
+	for (const chapter of chapters) {
+		const end = chapter.endTime ?? Number.POSITIVE_INFINITY;
+		if (chapter.beginTime <= position && position <= end) {
+			return { chapter, active: chapter.endTime == null || position < chapter.endTime };
+		}
+		if (end <= position && (lastEnded === null || end >= (lastEnded.endTime ?? 0))) {
+			lastEnded = chapter;
+		}
+	}
+
+	// Live-edge rule: events after the last closed chapter = the next
+	// run, not yet in the chapters cache.
+	const afterTime = lastEnded?.endTime ?? Number.NEGATIVE_INFINITY;
+	const firstIdx = lastEnded === null ? (fold.length > 0 ? 0 : -1) : lowerBound(fold, afterTime + 0.001);
+	if (firstIdx >= 0 && firstIdx < fold.length && fold[firstIdx].body.eventTime <= position) {
+		return { chapter: openChapter(fold, firstIdx, position), active: true };
+	}
+
+	if (lastEnded !== null) return { chapter: lastEnded, active: false };
+	return null;
 }
 
 // =============================================================================
@@ -631,16 +709,6 @@ export function useTaskEvents(options: UseTaskEventsOptions): UseTaskEventsResul
 	// =========================================================================
 
 	/**
-	 * True when a folded message marks the start of a run — the writer's
-	 * run-begin lifecycle marker (replayed from the log) or the task's
-	 * begin announcement (live broadcast).
-	 */
-	const isRunBegin = (message: TaskEventMessage): boolean => {
-		const action = (message.body as Record<string, unknown> | undefined)?.action;
-		return (message.event === 'apaevt_log_lifecycle' && action === 'run-begin') || (message.event === 'apaevt_task' && action === 'begin');
-	};
-
-	/**
 	 * Resolve the EFFECTIVE track for a position: the chapter containing it,
 	 * else the last chapter that ended before it — extended by one rule for
 	 * the live edge: chapters refresh slowly, so events in the fold AFTER
@@ -652,46 +720,7 @@ export function useTaskEvents(options: UseTaskEventsOptions): UseTaskEventsResul
 	 */
 	const resolveTrack = useCallback(
 		(position: number): { chapter: TaskChapter; active: boolean } | null => {
-			const chapters = timeline?.chapters ?? [];
-			let lastEnded: TaskChapter | null = null;
-			for (const chapter of chapters) {
-				const end = chapter.endTime ?? Number.POSITIVE_INFINITY;
-				if (chapter.beginTime <= position && position <= end) {
-					return { chapter, active: chapter.endTime == null || position < chapter.endTime };
-				}
-				if (end <= position && (lastEnded === null || end >= (lastEnded.endTime ?? 0))) {
-					lastEnded = chapter;
-				}
-			}
-
-			// Live-edge rule: events after the last closed chapter = the next
-			// run, not yet in the chapters cache.
-			const fold = foldRef.current;
-			const afterTime = lastEnded?.endTime ?? Number.NEGATIVE_INFINITY;
-			const firstIdx = lastEnded === null ? (fold.length > 0 ? 0 : -1) : lowerBound(fold, afterTime + 0.001);
-			if (firstIdx >= 0 && firstIdx < fold.length && fold[firstIdx].body.eventTime <= position) {
-				// Scan backward from the position for the newest run-begin
-				// marker — that is the synthetic track's true begin. Fall back
-				// to the first post-chapter event only when no marker exists
-				// in the window (marker evicted or pre-marker stream).
-				let first = fold[firstIdx];
-				for (let i = upperBound(fold, position) - 1; i >= firstIdx; i--) {
-					if (isRunBegin(fold[i])) {
-						first = fold[i];
-						break;
-					}
-				}
-				// traceLevel spreads conditionally: an ABSENT key means "no
-				// stamp" (pre-stamp marker, or the non-marker fallback event)
-				// and must stay absent — null would claim tracing was OFF.
-				return {
-					chapter: { beginTime: first.body.eventTime, beginSeq: first.body.logSeq, endTime: null, outcome: null, ...(typeof first.body.traceLevel === 'string' ? { traceLevel: first.body.traceLevel } : {}) },
-					active: true,
-				};
-			}
-
-			if (lastEnded !== null) return { chapter: lastEnded, active: false };
-			return null;
+			return trackAt(timeline?.chapters ?? [], foldRef.current, position);
 		},
 		[timeline],
 	);

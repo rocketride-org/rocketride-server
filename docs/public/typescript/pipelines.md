@@ -227,7 +227,7 @@ sensitive:
 | --- | --- |
 | `summary` | `apaevt_status_update`: the periodic full task status |
 | `task` | `apaevt_task`: start, stop and state changes |
-| `flow` | `apaevt_flow`: the per-component trace; only for a run started with a `pipelineTraceLevel` other than `none` |
+| `flow` | `apaevt_flow`: the per-component trace; only for a run started, or a request sent, with a `pipelineTraceLevel` other than `none` |
 | `output` | console output from the task |
 | `sse` | `apaevt_sse`: progress messages from nodes, such as an agent's steps |
 | `detail` | per-object processing events (`apaevt_status_*`) |

@@ -5,8 +5,8 @@ Backed by the engine's persisted continuum (``rrext_log``) — works for past
 and live runs, keyed by (projectId, source[, teamId]), never task tokens.
 The scope is the kind: a ``teamId`` addresses that team's deploy continuum,
 omitting it addresses your own dev stream.
-Runs recorded with pipelineTraceLevel 'none' have no flow events: chapters
-and console still exist, but traces come back empty.
+A run whose chapter says traceLevel 'none' usually has no flow events:
+its chapter and console still exist, but traces come back empty.
 """
 
 import asyncio

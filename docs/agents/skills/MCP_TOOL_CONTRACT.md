@@ -48,8 +48,8 @@ the MCP `is_error` flag mirrors it, and `structured_content` mirrors the text JS
 
 All keyed by `(projectId, source[, teamId])` **returned by `run_pipeline`/`run_dropper_pipe`** —
 never by task token. Omit `teamId` for your own dev runs. Works for past and live runs.
-Retention: 7 days (dev) / 30 days (deploy). Runs started with `pipelineTraceLevel: "none"` have
-chapters/console but **empty traces**.
+Retention: 7 days (dev) / 30 days (deploy). A run whose chapter says `traceLevel` `none` has
+chapters/console but usually **empty traces**.
 
 | Tool | Purpose |
 |---|---|

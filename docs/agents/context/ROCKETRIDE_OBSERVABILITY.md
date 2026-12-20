@@ -441,6 +441,7 @@ SHA-256 of those facts; there is no day in it. Nothing per request rides the sta
   pipes: string[],                             // current component stack for this pipe
   component?: string,                          // component this op refers to (on "leave", the leaving one); pair enter/leave by identity, not stack position
   traceId: string,                             // the request tree, `nodeId.engineId.n` (never reused; opaque)
+  traceLevel?: string,                         // the level this request ran at
   trace: {                                     // shape depends on pipelineTraceLevel
     lane?: string,
     data?: object,                             // input/intermediate data
@@ -455,7 +456,16 @@ SHA-256 of those facts; there is no day in it. Nothing per request rides the sta
 }
 ```
 
-This is the data that lets you reconstruct _why_ a pipeline produced what it
+Three places name a trace level, and each says something else:
+
+- `traceLevel` on the `run-begin` event: the level the run was started with. It never changes.
+- `traceLevel` on an event that carries a `traceId`: the level that one request ran at, its own or else the
+  run's. It is left out when the server cannot tell the request: more than five seconds after it closed, or, until
+  it is answered, when its engine was started again just before it was sent.
+- `traceLevel` of a chapter: the level the run was started with, or a higher one that a request in it was recorded
+  at. It rises while the run is live and never falls.
+
+`apaevt_flow` is the data that lets you reconstruct _why_ a pipeline produced what it
 produced: each component entry/exit with its lane data and any error. Group
 by `traceId`, not by `id`: one request's frames share its `traceId`, while a
 slot serves many requests in turn. The engine emits the underlying `>DBG`
@@ -499,6 +509,7 @@ its events would carry that holder's `pipeId` and `traceId`. Body shape:
 {
   pipeId: number,      // the pipe SLOT (reused across bindings)
   traceId: string,     // the request tree, `nodeId.engineId.n` (never reused; opaque)
+  traceLevel?: string, // the level this request ran at (see 5.3)
   type: string,        // node-defined event type
   data: object         // node-defined payload
 }
@@ -563,7 +574,7 @@ runs; the live-broadcast equivalents are the `apaevt_task` begin/end events.
   trigger: string,             // what started the run ("manual", "scheduled", ...)
   user: string,                // display identity of the run owner
   pipelineHash: string,        // hash/version of the pipeline config
-  traceLevel: string | null,   // the run's pipelineTraceLevel
+  traceLevel: string | null,   // the pipelineTraceLevel the run was started with
   orgId: string,
   teamId: string
 }
@@ -686,8 +697,8 @@ if (org) {
   continuum of its own that is not listed: open it with `version`.
 - **`chapters`** returns per-run `beginTime`, `beginSeq`, `endTime` (null
   while the run is live), `outcome` (`"ok" | "error" | "cancelled"`, null
-  while live), and `traceLevel`, plus segment activity spans and the
-  retention horizon.
+  while live), and `traceLevel` (the run's own level, or a higher one that a
+  request in it was recorded at, see 5.3), plus segment activity spans and the retention horizon.
 - **`read`** pages events by seq or time range (`fromSeq`/`toSeq`,
   `fromTime`/`toTime`); a `nextSeq` in the response is your continuation
   cursor, and `truncatedAtSeq` means the range reached below the retention
