@@ -879,3 +879,33 @@ async def test_log_segment_response_offloads_to_send_text_raw_and_enforces_r324(
     assert len(sent_fallback) == 1
     assert sent_fallback[0]['success'] is False
     assert sent_fallback[0]['request_seq'] == 7
+
+    # 3. Same-principal re-auth downgrading _protocol from 2 to 1 during offload re-encodes with legacy_wire
+    from ai.modules.task import legacy_wire
+
+    sent_raw.clear()
+    sent_fallback.clear()
+    conn._protocol = 2
+    conn._account_info = MagicMock(userId='alice', organization={'id': 'org-1'})
+    switched = False
+    legacy_calls: list[int] = []
+    real_legacy_encode = legacy_wire.encode
+
+    def tracking_legacy_encode(payload):
+        legacy_calls.append(1)
+        return real_legacy_encode(payload)
+
+    monkeypatch.setattr(legacy_wire, 'encode', tracking_legacy_encode)
+
+    async def downgrading_to_thread(fn, *a, **kw):
+        nonlocal switched
+        res = await real_to_thread(fn, *a, **kw)
+        if not switched:
+            switched = True
+            conn._protocol = 1
+        return res
+
+    monkeypatch.setattr(asyncio, 'to_thread', downgrading_to_thread)
+    await TaskConn.send(conn, msg)
+    assert len(sent_raw) == 1 and not sent_fallback
+    assert legacy_calls == [1]

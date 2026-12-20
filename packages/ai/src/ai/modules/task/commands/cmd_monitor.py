@@ -464,28 +464,23 @@ class MonitorCommands(DAPConn):
                 await self.send_event(evt_name, id=control.id, body=body)
 
         # Fast-path before control lookup, permission checks, and key derivation:
-        # a non-direct connection with no matching monitor subscription drops the event in O(1).
+        # a non-direct connection with no matching monitor subscription drops the event quickly.
+        # When prepared keys are available, check them directly instead of scanning all subscriptions.
         if not direct:
-            event_mask = getattr(event_type, 'value', event_type)
-            if not self._monitors or not any(
-                getattr(pref, 'value', pref) & event_mask for pref in self._monitors.values()
-            ):
+            if not self._monitors:
                 return
+            if prepared is not None and prepared.keys is not None:
+                if not prepared.matches_monitors(self._monitors, event_type):
+                    return
+            else:
+                event_mask = getattr(event_type, 'value', event_type)
+                if not any(getattr(pref, 'value', pref) & event_mask for pref in self._monitors.values()):
+                    return
 
-        # Get the task by its registry key (reuse pre-resolved control when broadcast provided it)
-        control = (
-            prepared.control
-            if (prepared is not None and prepared.control is not None)
-            else self._server.control_by_key(key)
-        )
-
-        # Fast-path subscription check before visibility/permission work when keys are precomputed
-        if (
-            not direct
-            and prepared is not None
-            and prepared.keys is not None
-            and not prepared.matches_monitors(self._monitors, event_type)
-        ):
+        # Verify the control is still live in the registry at delivery time; if prepared carried a
+        # snapshot of a control that was since removed or replaced under key, refuse delivery.
+        control = self._server.control_by_key(key)
+        if prepared is not None and prepared.control is not None and control is not prepared.control:
             return
 
         # Whether this person sees the run at all is THE one rule (run_view):

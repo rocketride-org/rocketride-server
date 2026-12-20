@@ -532,29 +532,31 @@ class TaskConn(
                 and 'send' not in getattr(transport, '__dict__', {})
                 and not (callable(debug_on) and debug_on())
             ):
-                proto = self._protocol
                 epoch = getattr(self, '_session_epoch', 0)
                 standing = holding_standing(self)
 
-                def _encode_log_response() -> str:
+                def _encode_log_response(target_proto: int) -> str:
                     out = run_log_seal.backstop(message)
-                    if proto == 1:
+                    if target_proto == 1:
                         out = legacy_wire.encode(out)
                     return json.dumps(out)
 
-                text = await asyncio.to_thread(_encode_log_response)
-                if getattr(self, '_session_epoch', 0) != epoch and holding_standing(self) != standing:
-                    self.debug_message("The reply to 'rrext_log' was withheld: the session changed")
-                    refusal = self.build_exception(
-                        {'seq': message.get('request_seq'), 'command': message.get('command')},
-                        SessionChanged(REPLY_SESSION_CHANGED),
-                    )
-                    if self._protocol == 1:
-                        refusal = legacy_wire.encode(refusal)
-                    await super().send(refusal)
-                    return
-                await transport.send_text_raw(text)
-                return
+                for _ in range(2):
+                    proto = self._protocol
+                    text = await asyncio.to_thread(_encode_log_response, proto)
+                    if getattr(self, '_session_epoch', 0) != epoch and holding_standing(self) != standing:
+                        self.debug_message("The reply to 'rrext_log' was withheld: the session changed")
+                        refusal = self.build_exception(
+                            {'seq': message.get('request_seq'), 'command': message.get('command')},
+                            SessionChanged(REPLY_SESSION_CHANGED),
+                        )
+                        if self._protocol == 1:
+                            refusal = legacy_wire.encode(refusal)
+                        await super().send(refusal)
+                        return
+                    if self._protocol == proto:
+                        await transport.send_text_raw(text)
+                        return
 
         # No client ever receives a sealed span's token (run_log_seal): every reader serves one as ``***``, and this
         # is the last check, for a path that does not; the message is the same object when it holds none

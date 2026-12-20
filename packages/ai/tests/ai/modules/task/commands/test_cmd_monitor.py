@@ -1381,3 +1381,22 @@ async def test_prepared_broadcast_event_serializes_once_across_many_subscribers(
 
     bin_prep = PreparedBroadcastEvent.for_task(control, {'event': STREAM_EVENT, 'body': {'data': b'raw'}})
     assert bin_prep.is_binary is True
+
+    # Verify a prepared delivery is dropped if the control was removed or replaced before delivery
+    sent_raw.clear()
+    ts._task_control.clear()
+
+    def missing_control(k):
+        raise KeyError(k)
+
+    ts.control_by_key = missing_control
+    with pytest.raises(KeyError):
+        await ts._connections[0].send_task_event(
+            EVENT_TYPE.FLOW, key=KEY, event=event, prepared=PreparedBroadcastEvent.for_task(control, event)
+        )
+    replacement = _control()
+    ts.control_by_key = lambda k: replacement
+    await ts._connections[0].send_task_event(
+        EVENT_TYPE.FLOW, key=KEY, event=event, prepared=PreparedBroadcastEvent.for_task(control, event)
+    )
+    assert sent_raw == []

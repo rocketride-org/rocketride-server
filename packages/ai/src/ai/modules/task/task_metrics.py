@@ -2709,8 +2709,9 @@ class TaskMetrics:
         # private engine's owner (the line below), split across the controls
         # of a shared one (posted to their usage rows here)
         try:
-            # Adopt any now-claimable unclaimed/orphan trees before settling and splitting
+            # Adopt any now-claimable unclaimed/orphan trees and retry any deferred CPU reservations
             self._adopt_orphans()
+            self._settle_pending_reservations()
             # A tree the server ended whose wait for the engine's last copy is
             # over is final first: its GPU is posted, its figures its control's
             self._settle_trees()
@@ -3178,11 +3179,13 @@ class TaskMetrics:
         pending = self._unclaimed_buckets.get(trace_id)
         if pending is not None:
             try:
-                if self._take_bucket(trace_id, pending):
-                    self._unclaimed_buckets.pop(trace_id, None)
-                    self._unclaimed.pop(trace_id, None)
+                self._take_bucket(trace_id, pending)
             except Exception as e:  # noqa: BLE001 - the binding's close goes on; an operator sees what failed
                 error(f'[TaskMetrics] Error adopting unclaimed request tree {trace_id} at the end of its binding: {e}')
+            finally:
+                if trace_id in self.traces or trace_id in self._closed_trees:
+                    self._unclaimed_buckets.pop(trace_id, None)
+                    self._unclaimed.pop(trace_id, None)
         # Its last copy already in: final now (the rest wait for the next snapshot or report, _settle_trees).
         # The caller is a binding's close (end_binding): a failure here is
         # logged and never interrupts that close
@@ -3237,6 +3240,8 @@ class TaskMetrics:
         if usage is None:
             return
         control = self._control(usage)
+        if trace_id in self._reserved:
+            self._settle_claim(trace_id, control, usage.control_key)
         try:
             priced = self._trace_priced(usage)
             tokens = self._by_resource(priced)
@@ -3392,21 +3397,31 @@ class TaskMetrics:
             key: That control's key.
         """
         # Its totals now count with its control's: what earlier splits
-        # already weighed for it is counted as seen, so it is not weighed twice
+        # already weighed for it is counted as seen once, so retries never weigh it twice
         for name, ms in (self._weighed.pop(trace_id, None) or {}).items():
             control.seen[name] = control.seen.get(name, 0.0) + ms
-        reserved = self._reserved.pop(trace_id, 0.0)
+        reserved = self._reserved.get(trace_id, 0.0)
         if reserved <= 0:
+            self._reserved.pop(trace_id, None)
             return
-        # At the rate in force now, not the windows' it was reserved in
+        # At the rate in force now, not the windows' it was reserved in; keep the
+        # reservation pending if reading billing rates fails so a later report retries it.
         from ai.account import account
 
         # A rate that is no price (_usable_rate) posts nothing: the reserved share goes to nobody
         rate = _usable_rate(account.get_billing_rates().get('cpu_compute'))
         # Held to the control's bound like any share; what it cannot take is charged to nobody
-        reserved = self._bounded({key: reserved}, {key: 1.0}).get(key, 0.0)
-        if rate is not None and reserved > 0:
-            self._post_cpu_share(control, reserved, rate)
+        bounded = self._bounded({key: reserved}, {key: 1.0}).get(key, 0.0)
+        if rate is not None and bounded > 0:
+            self._post_cpu_share(control, bounded, rate)
+        self._reserved.pop(trace_id, None)
+
+    def _settle_pending_reservations(self) -> None:
+        """Retry CPU reservations whose earlier settlement failed (e.g. billing-rate outage)."""
+        for trace_id in list(self._reserved):
+            usage = self.traces.get(trace_id) or self._final_usage.get(trace_id)
+            if usage is not None:
+                self._settle_claim(trace_id, self._control(usage), usage.control_key)
 
     def _give_up(self, trace_id: int) -> None:
         """
@@ -3500,7 +3515,7 @@ class TaskMetrics:
             k: max(counters.get(k, 0), int(usage.counters.get(k, 0))) for k in {*counters, *usage.counters}
         }
         control = self._control(usage)
-        if claimed:
+        if claimed or trace_id in self._reserved:
             self._settle_claim(trace_id, control, usage.control_key)
         # The engine's last copy of the tree (a mark node code can forge: it
         # closes nothing, R327). An open copy after a marked one shows that
@@ -3548,7 +3563,12 @@ class TaskMetrics:
         if self._orphans:
             now = time.time()
             for trace_id, (bucket, arrived) in list(self._orphans.items()):
-                if self._take_bucket(trace_id, bucket):
+                try:
+                    adopted = self._take_bucket(trace_id, bucket)
+                finally:
+                    if trace_id in self.traces or trace_id in self._closed_trees:
+                        self._orphans.pop(trace_id, None)
+                if adopted:
                     self._orphans.pop(trace_id, None)
                 elif now - arrived > CONST_ORPHAN_BUCKET_SECONDS:
                     # Given up while still held, so what it measured unweighed is read
@@ -3556,9 +3576,12 @@ class TaskMetrics:
                     self._orphans.pop(trace_id, None)
         if self._unclaimed_buckets:
             for trace_id, bucket in list(self._unclaimed_buckets.items()):
-                if self._take_bucket(trace_id, bucket):
-                    self._unclaimed_buckets.pop(trace_id, None)
-                    self._unclaimed.pop(trace_id, None)
+                try:
+                    self._take_bucket(trace_id, bucket)
+                finally:
+                    if trace_id in self.traces or trace_id in self._closed_trees:
+                        self._unclaimed_buckets.pop(trace_id, None)
+                        self._unclaimed.pop(trace_id, None)
 
     def tokens_for(self, usage: TraceUsage) -> Dict[str, float]:
         """

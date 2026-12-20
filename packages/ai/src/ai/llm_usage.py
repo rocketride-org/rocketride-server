@@ -180,12 +180,12 @@ def llm_model_name_within(
     if kind not in _KNOWN_KINDS:
         kind = f'llm.{_OTHER}'
     if len(provider) > CONST_LLM_LABEL_MAX:
-        return f'{kind}:{_OTHER}:{_OTHER}'
+        provider = _OTHER
     if len(model) > CONST_LLM_LABEL_MAX:
         model = _OTHER
 
     if model != _OTHER:
-        candidate = name if kind == parts[0] else f'{kind}:{provider}:{model}'
+        candidate = name if (kind == parts[0] and provider == parts[1]) else f'{kind}:{provider}:{model}'
         if candidate in table:
             return candidate
         if held is None:

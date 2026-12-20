@@ -3711,14 +3711,16 @@ class TaskEngine(DAPBase):
         metrics = self._task_metrics
         if metrics is not None:
             metrics.request_began(control_key)
-        # The status carries the requests in flight: its next broadcast shows this one
-        self._mark_status_dirty(control_key)
+        # The status carries the requests in flight: its next broadcast shows this one.
+        # On a private engine every holder sees the engine-wide in-flight count.
+        dirty_key = control_key if getattr(self, 'shared', False) else None
+        self._mark_status_dirty(dirty_key)
         try:
             yield
         finally:
             if metrics is not None:
                 metrics.request_ended(control_key)
-            self._mark_status_dirty(control_key)
+            self._mark_status_dirty(dirty_key)
 
     def bindings_of(self, control_key: str) -> int:
         """
@@ -4572,7 +4574,7 @@ class TaskEngine(DAPBase):
             else set()
         )
         holds = getattr(self, '_holds', None)
-        if not holds or len(holds) <= 1:
+        if not holds or len(holds) <= 1 or not getattr(self, 'shared', False):
             self._mark_status_dirty()
             return
         self._mark_controls_dirty((self._active_status_controls() | mutated) & holds.keys())
@@ -5839,11 +5841,12 @@ class TaskEngine(DAPBase):
             detail_targets: Optional[Set[str]] = None
             if event_type in ('apaevt_status_object', 'apaevt_status_counts') and len(self._holds) > 1:
                 active = self._active_status_controls()
-                self._mark_controls_dirty(active)
-                if not self.shared:
-                    # On a multi-holder private (@spec) engine, scope high-frequency
-                    # DETAIL events to active/dirty controls instead of fanning out to
-                    # every idle sibling inline on the engine receive loop.
+                if getattr(self, 'shared', False):
+                    self._mark_controls_dirty(active)
+                else:
+                    # Private holders all see the same engine-wide counts in SUMMARY;
+                    # keep high-frequency DETAIL scoped to active/dirty controls.
+                    self._mark_status_dirty()
                     detail_targets = active or set(getattr(self, '_status_dirty_controls', None) or ())
                     if not detail_targets:
                         return

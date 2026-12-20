@@ -250,3 +250,34 @@ async def test_fan_out_task_event_keeps_lifecycle_events_sequential():
         release_first.set()
         await asyncio.wait_for(fan_out, timeout=1.0)
     assert second_received.is_set()
+
+
+@pytest.mark.asyncio
+async def test_private_multi_holder_notifies_all_holders_on_engine_wide_status_changes(catalog, engines):
+    """On a private multi-holder engine, shared counts, requestsInFlight, and metrics mark all holders dirty."""
+    ts = _server()
+    a, b = await _two_holders(ts, shared=False)
+    engine = a.task
+    _capture(ts)
+    _unlogged(engine)
+
+    # 1) request_in_flight marks all private holders dirty (broadcast_all)
+    engine._status_updated = False
+    engine._status_broadcast_all = False
+    engine._status_dirty_controls.clear()
+    with engine.request_in_flight(a.key):
+        assert engine._status_broadcast_all is True
+
+    # 2) _on_metrics_updated marks all private holders dirty
+    engine._status_updated = False
+    engine._status_broadcast_all = False
+    engine._status_dirty_controls.clear()
+    engine._on_metrics_updated()
+    assert engine._status_broadcast_all is True
+
+    # 3) apaevt_status_counts marks all private holders dirty for SUMMARY while scoping DETAIL to active controls
+    engine._status_updated = False
+    engine._status_broadcast_all = False
+    engine._status_dirty_controls.clear()
+    await engine.on_event({'event': 'apaevt_status_counts', 'body': {'totalCount': 5}})
+    assert engine._status_broadcast_all is True

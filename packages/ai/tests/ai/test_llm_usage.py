@@ -134,3 +134,24 @@ def test_overflow_keys_and_oversized_other_labels_are_bounded():
     mgr._reset()
     mgr._count_engine('llm.input:openai:fresh-model', 7)
     assert mgr._counters == {'llm.input:openai:fresh-model': 7}
+
+
+def test_oversized_provider_matches_between_usage_name_and_raw_counter_booking():
+    """Oversized providers normalize identically via llm_usage_name and raw llm_model_name_within."""
+    from ai.llm_usage import CONST_LLM_LABEL_MAX, llm_model_name_within, llm_usage_name
+
+    long_provider = 'p' * (CONST_LLM_LABEL_MAX + 1)
+    via_usage = llm_model_name_within({}, llm_usage_name('llm.input', long_provider, 'm1'))
+    via_raw = llm_model_name_within({}, f'llm.input:{long_provider}:m1')
+    assert via_usage == via_raw == 'llm.input:other:m1'
+    # Once per-model slots are full, oversized provider folds to global overflow :other:other
+    full_table = {'llm.input:openai:m0': 1}
+    assert llm_model_name_within(full_table, f'llm.input:{long_provider}:m1', limit=1) == 'llm.input:other:other'
+    assert (
+        llm_model_name_within(full_table, llm_usage_name('llm.input', long_provider, 'm1'), limit=1)
+        == 'llm.input:other:other'
+    )
+    # Oversized model with normal provider still uses provider-level overflow
+    long_model = 'm' * (CONST_LLM_LABEL_MAX + 1)
+    assert llm_usage_name('llm.input', 'openai', long_model) == 'llm.input:openai:other'
+    assert llm_model_name_within({}, llm_usage_name('llm.input', 'openai', long_model)) == 'llm.input:openai:other'
