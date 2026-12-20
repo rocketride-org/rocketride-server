@@ -644,6 +644,32 @@ TEST_CASE("store::bindings") {
             pipe.reset();
             REQUIRE_NO_ERROR(teardownTest.disconnect());
         }
+
+        // Part 3: a duplicate cb_open while an Entry is already open throws
+        // without clearing pyCurrentEntry, so the active Entry stays alive
+        // through close() / putPipe() even after the caller drops its own ref.
+        {
+            auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+            REQUIRE_NO_ERROR(pipe);
+            _block() {
+                engine::python::LockPython lock;
+                py::object engMod = py::module_::import("engLib");
+                py::object first = engMod.attr("Entry")();
+                first.attr("name") = "active-entry.txt";
+                py::object second = engMod.attr("Entry")();
+                second.attr("name") = "duplicate-entry.txt";
+                (*pipe)->cb_open(first);
+                REQUIRE_THROWS_AS((*pipe)->cb_open(second), Error);
+                REQUIRE(static_cast<bool>((*pipe)->pyCurrentEntry));
+                REQUIRE((*pipe)->pyCurrentEntry.is(first));
+                first = {};
+                second = {};
+                py::module_::import("gc").attr("collect")();
+                (*pipe)->cb_close();
+                REQUIRE_FALSE(static_cast<bool>((*pipe)->pyCurrentEntry));
+            }
+            REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
+        }
     }
 
     REQUIRE_NO_ERROR(test.disconnect());
