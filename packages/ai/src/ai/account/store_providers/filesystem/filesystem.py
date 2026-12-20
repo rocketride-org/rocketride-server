@@ -6,6 +6,7 @@ import asyncio
 import errno
 import hashlib
 import os
+import re
 import shutil
 import stat
 import sys
@@ -53,6 +54,8 @@ _KEPT_PREFIX = _CREATE_PREFIX + 'kept-'
 #: How old (by modification time) a temporary must be before the start-up sweep removes it: far longer than any
 #: write takes, and a write handle's temporary is touched by every chunk, so only a write a crash abandoned is this old.
 _STALE_TEMPORARY_SECONDS = 60 * 60
+
+_UNEXPANDED_ENV_RE = re.compile(r'\$\{[^}]+\}|%[^%]+%')
 
 #: The folder, directly under the store's root, holding the lock file of every path a locked operation names
 #: (``FilesystemStore._lock_path``). It is outside every user, team and org tree, so no client path resolves into
@@ -821,7 +824,8 @@ class FilesystemStore(IStore):
             secret_key: Passed to the base store.
 
         Raises:
-            ValueError: If the URL is not a filesystem URL or does not name an absolute path.
+            ValueError: If the URL is not a filesystem URL, is empty, contains NUL bytes, or has an unexpanded
+                environment variable placeholder.
         """
         super().__init__(url, secret_key)
 
@@ -831,46 +835,59 @@ class FilesystemStore(IStore):
         raw = url[len('filesystem://') :]
         if '\x00' in raw:
             raise ValueError('Filesystem store URL path must not contain NUL bytes')
-        if not raw or not Path(raw).is_absolute():
-            raise ValueError(f'Filesystem store URL requires an absolute path: filesystem://{store_display_name(raw)}')
+        if not raw:
+            raise ValueError('Filesystem store URL requires a non-empty path')
+        if _UNEXPANDED_ENV_RE.search(raw):
+            raise ValueError(
+                f'Filesystem store URL contains an unexpanded environment variable: filesystem://{store_display_name(raw)}'
+            )
 
-        # Keep the validated root unresolved until first use (or probe() on its
-        # worker thread) so constructing the store never blocks the caller's
-        # thread on a hung network mount.
-        self._raw_root = Path(raw)
+        # Anchor relative paths to the working directory once without touching the
+        # store path on disk; defer Path.resolve() until first use (or probe() on
+        # its worker thread) so construction never blocks on a hung network mount.
+        self._raw_root = Path(os.path.abspath(raw))
         self._resolved_root: Optional[Path] = None
         self._root_lock = threading.Lock()
+        self._sweep_needed = False
 
         # The start-up sweep of stale temporaries, off the caller's thread
-        self._sweeper = threading.Thread(
+        self._sweeper = self._start_sweeper()
+
+    def _start_sweeper(self) -> threading.Thread:
+        sweeper = threading.Thread(
             target=self._run_sweep,
             name='FilesystemStore-sweep',
             daemon=True,
         )
-        self._sweeper.start()
+        sweeper.start()
+        return sweeper
 
     @property
     def _root_path(self) -> Path:
         """The canonical (resolved, Windows ``\\\\?\\``-prefixed) store root, resolved once lazily."""
+        retry_sweep = False
         if self._resolved_root is None:
             with self._root_lock:
                 if self._resolved_root is None:
                     self._resolved_root = _os_path(self._raw_root.resolve())
+                    if self._sweep_needed:
+                        self._sweep_needed = False
+                        retry_sweep = True
+        if retry_sweep:
+            self._sweeper = self._start_sweeper()
         return self._resolved_root
-
-    @_root_path.setter
-    def _root_path(self, value: Path) -> None:
-        with self._root_lock:
-            self._resolved_root = value
 
     def _run_sweep(self) -> None:
         """Resolve the shared canonical root off the caller's thread, then sweep stale temporaries."""
         try:
             root = self._root_path
         except (OSError, RuntimeError):
-            return
-        if isinstance(root, Path):
-            _sweep_stale_temporaries(root)
+            with self._root_lock:
+                if self._resolved_root is None:
+                    self._sweep_needed = True
+                    return
+                root = self._resolved_root
+        _sweep_stale_temporaries(root)
 
     # =========================================================================
     # Public Methods (IStore Interface Implementation)

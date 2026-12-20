@@ -35,6 +35,7 @@ server's refusal sentences, with no credential in them.
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 import threading
 import time
@@ -537,34 +538,6 @@ def test_filesystem_probe_refuses_a_root_that_is_a_file(tmp_path):
     assert root.read_text() == 'not a folder'
 
 
-class _StuckRoot:
-    """A store root on a filesystem that does not answer: its metadata reads block until ``release`` is set."""
-
-    def __init__(self, release):
-        self._release = release
-        self.parent = self
-
-    def stat(self):
-        self._release.wait(5)
-        raise FileNotFoundError(2, 'No such file or directory', '/mnt/stuck/store')
-
-    def __str__(self):
-        return '/mnt/stuck/store'
-
-
-class _RefusedRoot:
-    """A store root whose metadata read the system refuses."""
-
-    def __init__(self):
-        self.parent = self
-
-    def stat(self):
-        raise PermissionError(13, 'Permission denied', '/mnt/locked/store')
-
-    def __str__(self):
-        return '/mnt/locked/store'
-
-
 def test_filesystem_probe_refuses_a_root_below_a_file(tmp_path):
     """
     ``<file>/store``: no write could ever make that folder, so the start is refused.
@@ -589,15 +562,24 @@ def test_filesystem_probe_passes_a_root_several_missing_folders_deep(tmp_path):
     assert root.is_dir()
 
 
-def test_filesystem_probe_reads_a_refused_metadata_read_as_unreachable_with_the_reason(tmp_path):
+def test_filesystem_probe_reads_a_refused_metadata_read_as_unreachable_with_the_reason(tmp_path, monkeypatch):
     """No permission to look at the root: the start is refused with the system's reason, not crashed."""
-    store = FilesystemStore(f'filesystem://{tmp_path.as_posix()}')
-    store._root_path = _RefusedRoot()
+    target = tmp_path / 'locked' / 'store'
+    resolved = filesystem_module._os_path(target.resolve())
+    real_stat = Path.stat
+
+    def refused_stat(self, *args, **kwargs):
+        if self == resolved:
+            raise PermissionError(13, 'Permission denied', str(self))
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'stat', refused_stat)
+    store = FilesystemStore(f'filesystem://{target.as_posix()}')
     with pytest.raises(StoreUnavailable) as exc:
         _probe(store)
     assert exc.value.missing is False
     assert exc.value.reason == 'PermissionError: Permission denied'
-    assert exc.value.what == 'The store folder /mnt/locked/store'
+    assert exc.value.what == f'The store folder {resolved}'
 
 
 @pytest.mark.full
@@ -605,12 +587,77 @@ def test_filesystem_probe_that_gets_no_answer_in_time_is_unreachable_and_does_no
     """A network filesystem that does not answer: refused at the limit, the event loop never blocked on its stat."""
     monkeypatch.setattr(filesystem_module, 'PROBE_TIMEOUT_SECONDS', 0.2)
     release = threading.Event()
-    store = FilesystemStore(f'filesystem://{tmp_path.as_posix()}')
-    store._root_path = _StuckRoot(release)
+    target = tmp_path / 'stuck' / 'store'
+    resolved = filesystem_module._os_path(target.resolve())
+    real_stat = Path.stat
+
+    def stuck_stat(self, *args, **kwargs):
+        if self == resolved:
+            release.wait(5)
+            raise FileNotFoundError(2, 'No such file or directory', str(self))
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'stat', stuck_stat)
+    store = FilesystemStore(f'filesystem://{target.as_posix()}')
     refusal, seconds = _refusal_with_a_call_still_blocked(store, release)
     assert refusal.missing is False
     assert refusal.reason == "no answer within 0.2 s, the start-up check's limit"
     assert seconds < 2, seconds
+
+
+def test_filesystem_relative_root_does_not_resolve_in_init_and_probes_cleanly(tmp_path, monkeypatch):
+    """Relative roots are anchored to CWD in __init__ without touching the store path on disk."""
+    monkeypatch.chdir(tmp_path)
+    target = Path(os.path.abspath('rel/store'))
+    real_resolve = Path.resolve
+    resolve_calls = []
+
+    def tracking_resolve(self, *args, **kwargs):
+        if self == target:
+            resolve_calls.append(self)
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'resolve', tracking_resolve)
+    monkeypatch.setattr(FilesystemStore, '_start_sweeper', lambda self: None)
+
+    store = FilesystemStore('filesystem://rel/store')
+    assert resolve_calls == []
+    assert store._raw_root == target
+
+    assert _probe(store) is None
+    assert resolve_calls == [target]
+    assert (tmp_path / 'rel' / 'store').is_dir()
+
+
+def test_filesystem_sweeper_retries_after_root_resolution_recovers(tmp_path, monkeypatch):
+    """If the startup sweep exits because root resolution failed, a later successful probe retries the sweep."""
+    target = tmp_path / 'recovered' / 'store'
+    real_resolve = Path.resolve
+    broken = {'flag': True}
+    swept = []
+    swept_done = threading.Event()
+
+    def flaky_resolve(self, *args, **kwargs):
+        if self == target and broken['flag']:
+            raise RuntimeError(f'Symlink loop from {self}')
+        return real_resolve(self, *args, **kwargs)
+
+    def record_sweep(root):
+        swept.append(root)
+        swept_done.set()
+        return 0
+
+    monkeypatch.setattr(Path, 'resolve', flaky_resolve)
+    monkeypatch.setattr(filesystem_module, '_sweep_stale_temporaries', record_sweep)
+
+    store = FilesystemStore(f'filesystem://{target.as_posix()}')
+    store._sweeper.join(timeout=2)
+    assert swept == []
+
+    broken['flag'] = False
+    assert _probe(store) is None
+    assert swept_done.wait(timeout=2)
+    assert swept == [filesystem_module._os_path(target.resolve())]
 
 
 @pytest.mark.full
