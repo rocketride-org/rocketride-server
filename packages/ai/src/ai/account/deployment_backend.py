@@ -1307,6 +1307,8 @@ class FileDeploymentBackend:
         snapshot: Dict[str, Any],
         actor: Dict[str, Any],
         state: str = 'enabled',
+        *,
+        preserve_disabled: bool = False,
     ) -> Dict[str, Any]:
         """Create or repoint one audience's binding (upsert-in-place).
 
@@ -1316,6 +1318,9 @@ class FileDeploymentBackend:
         + manifest snapshot and lands the binding in `state`: 'enabled' by
         default (a repoint re-enables), or 'disabled' when the caller carries a
         prior disabled state through the bump in the same write (the reseed).
+        When ``preserve_disabled`` is True, an existing 'disabled' binding stays
+        disabled inside the atomic mutation even if it was disabled after the
+        caller's prior read.
         """
         _safe_id(org_id, 'org_id')
         _safe_id(app_id, 'app_id')
@@ -1335,13 +1340,14 @@ class FileDeploymentBackend:
                 raise ValueError(f'{app_id} v{version} is a {entry.get("kind") or "pipe"}, not a {kind}')
             publishes = self._publishes_of(meta)
             existing = publishes.get(key) or {}
+            effective_state = 'disabled' if preserve_disabled and existing.get('state') == 'disabled' else state
             now = time.time()
             # A pipe pointer repointed here keeps what the pointer verbs
             # stamped: its schedules and its billing team.
             row = {
                 'kind': kind,
                 'version': version,
-                'state': state,
+                'state': effective_state,
                 'snapshot': dict(snapshot or {}),
                 'billingTeamId': existing.get('billingTeamId', ''),
                 'schedules': existing.get('schedules', {}),

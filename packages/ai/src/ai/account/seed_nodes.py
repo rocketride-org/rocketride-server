@@ -55,6 +55,7 @@
 """Edition-neutral seeding of the seeded nodes from nodes.json."""
 
 import asyncio
+import inspect
 import io
 import json
 import os
@@ -91,6 +92,18 @@ _PYCACHE = '__pycache__'
 
 # The marker at the top of a packed node: ``{"name": <folder>}``.
 MARKER_FILE = '.rrnode'
+
+# Bounded concurrency for the startup manifest walk (remote store GETs + zip checks).
+_SEED_CONCURRENCY = 16
+
+
+def _supports_kwarg(fn: Any, name: str) -> bool:
+    """Whether ``fn`` accepts keyword argument ``name`` (or arbitrary ``**kwargs``)."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
 # =============================================================================
@@ -573,11 +586,21 @@ async def bind_seed_public(
     ):
         return False
     state = 'disabled' if public is not None and public.get('state') == 'disabled' else 'enabled'
-    await account.publish_set(org_id, kind, name, PUBLIC_AUDIENCE, version, snapshot, actor, state=state)
+    kwargs: Dict[str, Any] = {'state': state}
+    if _supports_kwarg(account.publish_set, 'preserve_disabled'):
+        kwargs['preserve_disabled'] = True
+    await account.publish_set(org_id, kind, name, PUBLIC_AUDIENCE, version, snapshot, actor, **kwargs)
     return True
 
 
-async def seed_manifest_node(account: Any, org_id: str, entry: Dict[str, Any], actor: Dict[str, Any]) -> bool:
+async def seed_manifest_node(
+    account: Any,
+    org_id: str,
+    entry: Dict[str, Any],
+    actor: Dict[str, Any],
+    *,
+    files_cache: Optional[Dict[str, Dict[str, bytes]]] = None,
+) -> bool:
     """
     Register one nodes.json entry: a rail version and its public binding.
 
@@ -609,8 +632,14 @@ async def seed_manifest_node(account: Any, org_id: str, entry: Dict[str, Any], a
     node_id = str(entry['id'])
     module_id = str(entry['moduleId'])
 
-    # Step 1: the folder this build seeds from
-    files = local_node_files(module_id)
+    # Step 1: the folder this build seeds from (shared across definitions of one folder during a walk)
+    if files_cache is not None:
+        files = files_cache.get(module_id)
+        if files is None:
+            files = local_node_files(module_id)
+            files_cache[module_id] = files
+    else:
+        files = local_node_files(module_id)
     digest = node_digest(files)
     if digest is None:
         warning(f'[seed_nodes] no node folder at {_local_node_root(module_id)}: {node_id} is not seeded (rebuild)')
@@ -678,25 +707,30 @@ async def seed_nodes_from_manifest(account: Any, org_id: str, actor: Dict[str, A
 
     from ai.common.node_summary import NotOffered
 
-    seeded = 0
-    skipped = 0
-    failed = 0
-    for entry in entries:
-        try:
-            if await seed_manifest_node(account, org_id, entry, actor):
-                seeded += 1
-            else:
-                skipped += 1
-        except NotOffered as exc:
-            # A node this engine does not offer (a debug-only node in a release engine) is not put on the
-            # rail, as it was never in this engine's catalogue: left out, and no failure of the seed
-            skipped += 1
-            debug(f'[seed_nodes] {entry.get("id", "?")} is not offered by this engine and is not seeded: {exc}')
-        except Exception as exc:
-            failed += 1
-            debug(f'[seed_nodes] FAILED to seed {entry.get("id", "?")}: {exc}')
-            # Where the operator who ran the seed is looking
-            print(f'seed FAILED: {entry.get("id", "?")}: {exc}', file=sys.stderr)
+    files_cache: Dict[str, Dict[str, bytes]] = {}
+    sem = asyncio.Semaphore(_SEED_CONCURRENCY)
+
+    async def _seed_one(entry: Dict[str, Any]) -> str:
+        async with sem:
+            try:
+                if await seed_manifest_node(account, org_id, entry, actor, files_cache=files_cache):
+                    return 'seeded'
+                return 'skipped'
+            except NotOffered as exc:
+                # A node this engine does not offer (a debug-only node in a release engine) is not put on the
+                # rail, as it was never in this engine's catalogue: left out, and no failure of the seed
+                debug(f'[seed_nodes] {entry.get("id", "?")} is not offered by this engine and is not seeded: {exc}')
+                return 'skipped'
+            except Exception as exc:
+                debug(f'[seed_nodes] FAILED to seed {entry.get("id", "?")}: {exc}')
+                # Where the operator who ran the seed is looking
+                print(f'seed FAILED: {entry.get("id", "?")}: {exc}', file=sys.stderr)
+                return 'failed'
+
+    outcomes = await asyncio.gather(*(_seed_one(entry) for entry in entries))
+    seeded = outcomes.count('seeded')
+    skipped = outcomes.count('skipped')
+    failed = outcomes.count('failed')
 
     debug(f'[seed_nodes] seeded {seeded} node(s), {skipped} already on the rail or not offered, {failed} failed')
     return {'total': len(entries), 'seeded': seeded, 'skipped': skipped, 'failed': failed}

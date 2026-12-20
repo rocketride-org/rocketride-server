@@ -646,3 +646,66 @@ def test_package_matches_rejects_conflicting_directory_entry_and_keeps_valid_dir
         for rel, body in files.items():
             zf.writestr(f'echo/{rel}', body)
     assert seed_nodes._package_matches(bad.getvalue(), 'echo', files) is False
+
+
+def test_damaged_package_repair_preserves_binding_disabled_between_read_and_write(env, monkeypatch):
+    """If an admin disables the public binding after bind_seed_public reads it, repair still writes it disabled."""
+    store_dir, _seed = env
+    _boot()
+
+    pkg_path = os.path.join(_content_dir(store_dir, ECHO, 1), node_deploy.PACKAGE_FILE)
+    with open(pkg_path, 'wb') as handle:
+        handle.write(b'corrupt-zip')
+
+    real_publish_get = Account.publish_get
+    raced = False
+
+    async def disable_after_read(self, org_id, kind, app_id, audience):
+        nonlocal raced
+        row = await real_publish_get(self, org_id, kind, app_id, audience)
+        if not raced and app_id == ECHO and row is not None and row.get('state') == 'enabled':
+            raced = True
+            await self.publish_set_state(org_id, kind, app_id, audience, 'disabled', ADMIN)
+        return row
+
+    monkeypatch.setattr(Account, 'publish_get', disable_after_read)
+    account = _boot()
+
+    assert raced is True
+    bound = asyncio.run(account.publish_get('local', 'node', ECHO, seed_nodes.PUBLIC_AUDIENCE))
+    assert (bound['version'], bound['state']) == (2, 'disabled')
+
+
+def test_seed_nodes_from_manifest_checks_packages_concurrently_within_bound(env, monkeypatch):
+    """Current-seed package verification runs concurrently under the semaphore bound."""
+    from ai.account.seed_apps import SYSTEM_ACTOR
+
+    _store_dir, _seed = env
+    account = _boot()
+
+    real_read = node_deploy.read_package
+    in_flight = 0
+    max_in_flight = 0
+    started = asyncio.Event()
+
+    async def tracked_read(node):
+        nonlocal in_flight, max_in_flight
+        in_flight += 1
+        max_in_flight = max(max_in_flight, in_flight)
+        if max_in_flight >= 2:
+            started.set()
+        try:
+            try:
+                await asyncio.wait_for(started.wait(), timeout=0.2)
+            except asyncio.TimeoutError:
+                pass
+            return await real_read(node)
+        finally:
+            in_flight -= 1
+
+    monkeypatch.setattr(node_deploy, 'read_package', tracked_read)
+    monkeypatch.setattr(seed_nodes, '_SEED_CONCURRENCY', 2)
+    summary = asyncio.run(account.seed_nodes_from_manifest('local', SYSTEM_ACTOR))
+
+    assert (summary['seeded'], summary['failed'], summary['skipped']) == (0, 0, summary['total'])
+    assert max_in_flight == 2
