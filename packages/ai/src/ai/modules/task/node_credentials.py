@@ -483,22 +483,16 @@ async def _report_refusal(
     Best-effort: never alters the ``ChannelRefused`` raised to the node, never mutates a shared engine's status,
     and never leaks a refusal to another holder or to OPS.
     """
-    if not callable(getattr(task, '_forward_task_event', None)) or not callable(getattr(task, 'build_event', None)):
+    if not callable(getattr(task, 'report_to_owner', None)):
         return
     try:
-        from rocketride import EVENT_TYPE
-
-        from ai.constants import CONST_STATUS_HISTORY_LIMIT
-
-        from .task_engine import cap_status_message
-
         reason = str(refusal)
         prefix = f'{COMMAND}: '
         if reason.startswith(prefix):
             reason = reason[len(prefix) :]
         message = f'Node "{node_id}" ({type_name}): {reason}'
 
-        trace_id: Optional[str] = None
+        trace_id = ''
         if isinstance(correlation_id, str) and correlation_id:
             bindings = getattr(task, '_bindings', None)
             binding = bindings.get(correlation_id) if isinstance(bindings, dict) else None
@@ -509,37 +503,7 @@ async def _report_refusal(
             ):
                 trace_id = task.trace_ref(binding.trace_id)
 
-        shared = bool(getattr(task, 'shared', False))
-        holds = getattr(task, '_holds', ())
-        control_key = getattr(control, 'key', None)
-        server = getattr(task, '_server', None)
-        owners = getattr(server, 'trace_owners', None)
-        owner = owners.owner(trace_id) if (trace_id and owners is not None) else None
-        owns_trace = bool(
-            owner is not None
-            and owner.control_key == control_key
-            and owner.control_key in holds
-            and not getattr(owner, 'late', False)
-        )
-
-        if not shared:
-            if control_key not in holds:
-                return
-            status = getattr(task, '_status', None)
-            if status is not None and isinstance(getattr(status, 'errors', None), list):
-                status.errors.append(cap_status_message(message))
-                if len(status.errors) > CONST_STATUS_HISTORY_LIMIT:
-                    status.errors = status.errors[-CONST_STATUS_HISTORY_LIMIT:]
-                task._status_updated = True
-            can_route = owns_trace or any(task._runs_here(k) for k in holds)
-        else:
-            can_route = owns_trace
-
-        if can_route:
-            body: Dict[str, Any] = {'category': 'console', 'output': f'{message}\n'}
-            if trace_id:
-                body['traceId'] = trace_id
-            await task._forward_task_event(EVENT_TYPE.OUTPUT, task.build_event('output', body=body))
+        await task.report_to_owner(getattr(control, 'key', None), message, trace_id=trace_id)
     except Exception as e:
         debug(f'Task {getattr(task, "id", "?")}: {COMMAND} refusal report failed: {type(e).__name__}')
 

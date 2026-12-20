@@ -38,6 +38,8 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, Optional, Set, Tuple
 
+from rocketlib import debug
+
 from ai.account.base import OutOfCreditsError
 from ai.common.dap import DAPConn, TransportBase
 from ai.constants import CONST_DATA_SHUTDOWN_TIMEOUT
@@ -184,59 +186,18 @@ async def record_object_error(
     Best-effort: never masks or alters the request's reply or exception, never mutates a shared engine's
     engine-level status, and never leaks an error to another holder or to OPS.
     """
-    if (
-        not message
-        or not callable(getattr(engine, '_forward_task_event', None))
-        or not callable(getattr(engine, 'build_event', None))
-    ):
-        return
-    if getattr(engine, '_is_terminating', False):
+    if not message or not callable(getattr(engine, 'report_to_owner', None)):
         return
     try:
-        from rocketride import EVENT_TYPE
-
-        from ai.constants import CONST_STATUS_HISTORY_LIMIT
-
         from .. import credential_scrub
-        from ..task_engine import cap_status_message
 
         masked = credential_scrub.mask(message, [control.key])
-        if not masked:
-            return
-
-        shared = bool(getattr(engine, 'shared', False))
-        holds = getattr(engine, '_holds', ())
-        owners = getattr(server, 'trace_owners', None)
-        owner = owners.owner(trace_id) if (trace_id and owners is not None) else None
-        owns_trace = bool(
-            owner is not None
-            and owner.control_key == control.key
-            and owner.control_key in holds
-            and not getattr(owner, 'late', False)
-        )
-
-        if not shared:
-            if control.key not in holds:
-                return
-            runs_here = engine._runs_here(control.key)
-            if runs_here:
-                status = getattr(engine, '_status', None)
-                if status is not None and isinstance(getattr(status, 'errors', None), list):
-                    status.errors.append(cap_status_message(masked))
-                    if len(status.errors) > CONST_STATUS_HISTORY_LIMIT:
-                        status.errors = status.errors[-CONST_STATUS_HISTORY_LIMIT:]
-                    engine._status_updated = True
-            can_route = owns_trace or runs_here
-        else:
-            can_route = owns_trace
-
-        if can_route:
-            body: Dict[str, Any] = {'category': 'console', 'output': f'{masked}\n'}
-            if owns_trace:
-                body['traceId'] = trace_id
-            await engine._forward_task_event(EVENT_TYPE.OUTPUT, engine.build_event('output', body=body))
-    except Exception:
-        pass
+    except Exception as exc:
+        debug(f'Task {getattr(engine, "id", "?")}: object error mask failed: {type(exc).__name__}')
+        return
+    if not masked:
+        return
+    await engine.report_to_owner(control.key, masked, trace_id=trace_id, server=server)
 
 
 def _answered_trace(body: Any) -> str:

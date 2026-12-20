@@ -5061,6 +5061,64 @@ class TaskEngine(DAPBase):
             # A key the server no longer knows is a plain holder until it goes
             return False
 
+    async def report_to_owner(
+        self,
+        control_key: Optional[str],
+        message: str,
+        trace_id: str = '',
+        *,
+        server: Any = None,
+    ) -> None:
+        """
+        Record an owner-scoped error on a private engine's status and forward console output to the owning control.
+
+        Best-effort: never raises, never mutates a shared engine's engine-level status, and never routes to
+        another holder or to the ops stream.
+        """
+        if (
+            not message
+            or not control_key
+            or getattr(self, '_is_terminating', False)
+            or not callable(getattr(self, '_forward_task_event', None))
+            or not callable(getattr(self, 'build_event', None))
+        ):
+            return
+        try:
+            shared = bool(getattr(self, 'shared', False))
+            holds = getattr(self, '_holds', ())
+            srv = server if server is not None else getattr(self, '_server', None)
+            owners = getattr(srv, 'trace_owners', None)
+            owner = owners.owner(trace_id) if (trace_id and owners is not None) else None
+            owns_trace = bool(
+                owner is not None
+                and owner.control_key == control_key
+                and owner.control_key in holds
+                and not getattr(owner, 'late', False)
+            )
+
+            if not shared:
+                if control_key not in holds:
+                    return
+                runs_here = self._runs_here(control_key)
+                if runs_here:
+                    status = getattr(self, '_status', None)
+                    if status is not None and isinstance(getattr(status, 'errors', None), list):
+                        status.errors.append(cap_status_message(message))
+                        if len(status.errors) > CONST_STATUS_HISTORY_LIMIT:
+                            status.errors = status.errors[-CONST_STATUS_HISTORY_LIMIT:]
+                        self._status_updated = True
+                can_route = owns_trace or runs_here
+            else:
+                can_route = owns_trace
+
+            if can_route:
+                body: Dict[str, Any] = {'category': 'console', 'output': f'{message}\n'}
+                if owns_trace:
+                    body['traceId'] = trace_id
+                await self._forward_task_event(EVENT_TYPE.OUTPUT, self.build_event('output', body=body))
+        except Exception as exc:
+            debug(f'Task {getattr(self, "id", "?")}: owner error report failed: {type(exc).__name__}')
+
     def _route(self, type: EVENT_TYPE, event_name: str, body: Dict[str, Any]) -> List[tuple]:
         """
         The controls an event is delivered to, as ``(control_key, opener_conn_id, late)``.
