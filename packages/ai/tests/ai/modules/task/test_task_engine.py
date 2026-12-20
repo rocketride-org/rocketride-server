@@ -4628,13 +4628,41 @@ async def test_stop_task_drains_in_flight_request_before_terminate(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_stop_task_drain_respects_timeout_and_non_graceful_interrupts(monkeypatch):
-    """Drain shares the cancel-wait budget with SIGTERM, skips straight to kill on expiry, and defaults off."""
+    """After drain expiry stop_task still sends SIGTERM with a full grace window before kill, and defaults off."""
     monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 0.05)
     t = _stoppable_task()
     with TaskEngine.request_in_flight(t, 'ctrl-1'):
         await asyncio.wait_for(TaskEngine.stop_task(t, reason='user', graceful=True), timeout=2.0)
-    t._launch.terminate.assert_not_called()
-    t._launch.kill.assert_called_once()
+    t._launch.terminate.assert_called_once()
+    t._launch.kill.assert_not_called()
+
+    # If the engine ignores SIGTERM after drain expiry, stop_task waits the full grace window before kill().
+    grace = 0.08
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', grace)
+    t_stuck = _stoppable_task()
+    exited = asyncio.Event()
+    events: list[tuple[str, float]] = []
+    loop = asyncio.get_running_loop()
+
+    def _ignore_term():
+        events.append(('terminate', loop.time()))
+
+    def _force_kill():
+        events.append(('kill', loop.time()))
+        t_stuck._launch.returncode = -9
+        t_stuck._status.state = TASK_STATE.COMPLETED.value
+        exited.set()
+
+    t_stuck._launch = SimpleNamespace(
+        returncode=None,
+        terminate=MagicMock(side_effect=_ignore_term),
+        kill=MagicMock(side_effect=_force_kill),
+        wait=exited.wait,
+    )
+    with TaskEngine.request_in_flight(t_stuck, 'ctrl-1'):
+        await asyncio.wait_for(TaskEngine.stop_task(t_stuck, reason='user', graceful=True), timeout=2.0)
+    assert [name for name, _ in events] == ['terminate', 'kill']
+    assert events[1][1] - events[0][1] >= grace * 0.8
 
     monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 10.0)
     t2 = _stoppable_task()

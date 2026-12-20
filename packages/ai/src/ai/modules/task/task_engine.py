@@ -6834,11 +6834,12 @@ class TaskEngine(DAPBase):
                 self._stop_reason = reason
 
                 # Let requests already in flight finish and return their answers
-                # before SIGTERM tears their pipe down mid-node (bounded by the
-                # cancel wait budget, shared with the SIGTERM wait). Non-graceful
+                # before SIGTERM tears their pipe down mid-node. Non-graceful
                 # stops (operator, revoked credential) skip or wake the drain.
-                term_timeout = CONST_CANCEL_WAIT_TIMEOUT_SECONDS
-                force_kill = False
+                # Every stop still sends SIGTERM with the full cancel-wait grace
+                # window so the engine runs its end hooks, writes its final
+                # metrics snapshot, and (on k8s) receives the pod delete SIGTERM
+                # before kill() closes attach stdin.
                 if (
                     graceful
                     and not self._is_terminating
@@ -6858,15 +6859,11 @@ class TaskEngine(DAPBase):
                         while getattr(self, '_in_flight', 0) > 0 and not getattr(self, '_drain_aborted', False):
                             remaining = drain_deadline - loop.time()
                             if remaining <= 0:
-                                force_kill = True
                                 break
                             zero.clear()
                             await asyncio.wait_for(zero.wait(), timeout=remaining)
-                        else:
-                            term_timeout = drain_deadline - loop.time()
-                            force_kill = term_timeout <= 0
                     except asyncio.TimeoutError:
-                        force_kill = True
+                        pass
                     except asyncio.CancelledError:
                         self._is_terminating = True
                         if engine is not None and engine.returncode is None:
@@ -6884,18 +6881,14 @@ class TaskEngine(DAPBase):
 
                     # Graceful shutdown with timeout
                     try:
-                        if not force_kill:
-                            # Phase 1: Graceful termination
-                            self.debug_message('Sending termination signal to subprocess')
-                            engine.terminate()
+                        # Phase 1: Graceful termination
+                        self.debug_message('Sending termination signal to subprocess')
+                        engine.terminate()
 
-                            try:
-                                await asyncio.wait_for(engine.wait(), timeout=term_timeout)
-                                self.debug_message('Subprocess terminated gracefully')
-                            except asyncio.TimeoutError:
-                                force_kill = True
-
-                        if force_kill:
+                        try:
+                            await asyncio.wait_for(engine.wait(), timeout=CONST_CANCEL_WAIT_TIMEOUT_SECONDS)
+                            self.debug_message('Subprocess terminated gracefully')
+                        except asyncio.TimeoutError:
                             # Phase 2: Force termination
                             self.debug_message('Graceful termination timed out, force-killing subprocess')
                             engine.kill()
