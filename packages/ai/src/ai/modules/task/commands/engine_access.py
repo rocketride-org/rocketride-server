@@ -69,6 +69,13 @@ def _names_a_run(target: Union[str, Target]) -> bool:
     return bool(target) and (target if isinstance(target, Target) else parse_target(target)).root == KIND_CONTROL
 
 
+def named_version(target: Union[str, Target]) -> Optional[int]:
+    """The version a target names, or None: a request that names one is never run on another."""
+    if not target:
+        return None
+    return (target if isinstance(target, Target) else parse_target(target)).version
+
+
 async def call_by_name(
     conn,
     info: Any,
