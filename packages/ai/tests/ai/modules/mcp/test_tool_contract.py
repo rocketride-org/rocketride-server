@@ -155,6 +155,23 @@ def test_three_corrected_descriptions(registry):
     assert 'not terminated' in descriptions['deploy_remove']
 
 
+# A word that narrows or refuses: a clause about clearing that holds one does not let clearing reach any component
+_NARROWS = re.compile(r'\b(not|no|never|none|only|must|cannot|denied|sources?|reject\w*|refus\w*)\b', re.IGNORECASE)
+
+
+def _clearing_reaches_any_component(text: str, component: str = 'any component') -> bool:
+    """
+    Whether ``text`` says clearing reaches every component, and nothing in that clause narrows it.
+
+    Clauses end at a full stop, a semicolon or an opening parenthesis. The
+    clauses that name clearing (``clear``, ``manual``) and ``component`` must
+    exist, and none may refuse or narrow: "to clear, any component that is not
+    a source is rejected" is the opposite of what the server does.
+    """
+    clauses = [c for c in re.split(r'[.;(]', text) if re.search(r'clear|manual', c, re.IGNORECASE) and component in c]
+    return bool(clauses) and not any(_NARROWS.search(c) for c in clauses)
+
+
 def test_what_takes_a_schedule_is_said_where_a_host_and_a_person_read_it(registry):
     """The server refuses a request source, a listener without a window and a node that is no source."""
     tool = next(t for t in registry.tools() if t.name == 'deploy_set_schedule')
@@ -174,7 +191,19 @@ def test_what_takes_a_schedule_is_said_where_a_host_and_a_person_read_it(registr
         assert 'never a request source' in text or re.search(r'request source[^.]*takes no schedule', text), where
         assert 'listener' in text and 'only with' in text.split('listener')[1] and 'ttl' in text, where
         # Clearing asks none of it, and each says so: read alone, the rule would keep a stored schedule that no longer fits
-        assert re.search(r'manual[^.]*any component', text) or re.search(r'to clear[^.]*any component', text), where
+        assert _clearing_reaches_any_component(text), where
     ttl = tool.input_schema['properties']['ttl']['description']
-    assert 'not needed to clear' in ttl
-    assert 'to clear' in capability._MISSING_HINTS['source_id']
+    assert re.search(r'not needed to clear', ttl) and 'required to clear' not in ttl.lower()
+    assert _clearing_reaches_any_component(capability._MISSING_HINTS['source_id'], 'the component whose schedule goes')
+
+
+def test_a_text_that_refuses_clearing_is_not_read_as_allowing_it():
+    """The check itself: each way of narrowing clearing fails it, the server's words pass."""
+    assert _clearing_reaches_any_component("To clear ('manual'), any component of that version")
+    assert not _clearing_reaches_any_component("To clear ('manual'), any component that is not a source is rejected")
+    assert not _clearing_reaches_any_component("Clearing ('manual') works on any component that is a source")
+    assert not _clearing_reaches_any_component("To clear ('manual'), any component but a request source is refused")
+    assert not _clearing_reaches_any_component('Clearing works only on a source, never on any component')
+    assert not _clearing_reaches_any_component("A request source takes no schedule. 'manual' clears it")
+    hint = "pass a source (to clear with 'manual', only of a source; the component whose schedule goes)"
+    assert not _clearing_reaches_any_component(hint, 'the component whose schedule goes')

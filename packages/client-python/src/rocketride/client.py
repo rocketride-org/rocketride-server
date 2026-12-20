@@ -500,8 +500,11 @@ class RocketRideClient(
             source: The source component identifier.
             team_id: Address the team's deploy run: a deployment row's
                 ``teamId`` passed back unchanged (a row of your
-                organization's place or of the store finds the run there),
-                or a team id; empty for the first run that answers (above).
+                organization's place or of the store finds the run there;
+                on the store's, only your own run, and a schedule's or a
+                run-now's run there only on a local install, where you and
+                the organization have one id), or a team id; empty for the
+                first run that answers (above).
 
         Returns:
             The control id.

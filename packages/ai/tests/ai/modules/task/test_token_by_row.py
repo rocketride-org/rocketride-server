@@ -366,6 +366,9 @@ def test_every_text_about_the_lookup_says_so():
         text = ' '.join(text.replace('*', ' ').split())
         assert 'first run that answers' in text and 'own dev run' not in text, where
         assert 'full name' in text and "another publisher's store pipeline" in text, where
+        # A store row finds only your own run there, but on a local install, where the ids are one
+        assert 'only your own run' in text or 'your own run; one a schedule' in text, where
+        assert 'only on a local install' in text, where
 
 
 # ==== The pipeline by its full name ===========================================
