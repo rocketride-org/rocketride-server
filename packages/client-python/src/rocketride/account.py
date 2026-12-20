@@ -107,8 +107,8 @@ class AccountApi:
         Set the user's TEAM ORDER in the active organization: the teams ``@team`` resolution walks.
 
         The first team in the order that publishes a name answers for it; the
-        FIRST team overall is the HOME team — dev-mode runs bill to it. Teams
-        left out of ``order`` follow in membership order.
+        FIRST team overall is the HOME team — runs of pipelines you send bill
+        to it. Teams left out of ``order`` follow in membership order.
 
         Args:
             order: Team IDs, the home team first. The home team must carry
@@ -121,7 +121,7 @@ class AccountApi:
         Make a team the user's HOME team: move it to the front of their team order.
 
         Args:
-            team_id: The team ID to put first — dev-run billing resolves against it.
+            team_id: The team ID to put first — the billing of pipelines you send resolves against it.
         """
         await self._client.call('rrext_account_me', subcommand='set_dev_team', teamId=team_id)
 

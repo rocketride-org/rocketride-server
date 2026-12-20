@@ -240,12 +240,16 @@ class SUBMIT_RESULT(TypedDict, total=False):
 
     token: str  # The control id that answered: opaque, transient, valid for the life of the control; never persist it
     address: str  # The address that answered: developerId.pipelineId.source (the stable identity, beside the id)
-    resolved: Literal['@spec', '@me', '@team', '@org', '@public']  # The rung that answered
+    resolved: Literal['@me', '@team', '@org', '@public']  # The rung that answered: a pipeline you sent answers on '@me'
     team: str  # On '@team': the answering team
-    version: int  # The artifact version (absent on '@spec')
-    engineKey: str  # The engine the request ran on (shape key, owner-qualified)
-    converged: Literal['none', 'started']  # 'none': an existing control answered; 'started': this call created one
+    version: int  # The artifact version that answered (absent when no publication answered: a pipeline you sent)
+    engineKey: str  # The engine the request ran on (its shape key; owner-qualified only for an engine of its own)
+    # 'none': a run of yours that already served the pipe answered (as it was, or restarted in
+    # place with the pipeline you sent); 'started': this call started one
+    converged: Literal['none', 'started']
     # Arguments the server did not apply: the server-controlled ones a name call passed
-    # (threads/args/ttl/appId), and env on any start that carried one
+    # (threads/args/ttl/appId), the threads and args of a run on a shared engine, pipeline
+    # when a run of yours answered without the pipeline you sent (a use_existing attach, or
+    # your Play run of that pipe), and env on any start that carried one
     ignored: List[str]
     appId: str  # The app the spec run was started for (absent for a name call and a spec run for no app)

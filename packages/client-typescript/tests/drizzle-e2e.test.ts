@@ -84,7 +84,7 @@ const TEST_TABLE = 'rr_drizzle_e2e_tx_smoke';
 /** Node ID for the db_postgres node in the pipeline below. */
 const DB_NODE_ID = 'db_postgres_1';
 
-/** The pipeline's project id: its dev run reads the node's connection choice under `dev:<project id>`. */
+/** The pipeline's project id: its run reads the node's connection choice under `<developerId>.<project id>`. */
 const PROJECT_ID = 'a1b2c3d4-drz-e2e-0000-000000000001';
 
 /** Drizzle schema for the isolation table. */

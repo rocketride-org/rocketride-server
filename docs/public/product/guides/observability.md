@@ -72,7 +72,7 @@ traces are empty, which is the most common "why can't I replay this?" answer.
 
 ## Retention
 
-Runs are kept **7 days (dev streams) / 30 days (deploy continuums)**, within a
+Runs are kept **30 days**, within a
 size budget of ~1 GB per stream: past it the oldest data is evicted first
 (a run larger than the budget keeps its newest part). A stream also holds at
 most 4,096 segments, and every run end seals at least one: once 4,096 runs (or

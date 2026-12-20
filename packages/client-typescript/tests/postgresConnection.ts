@@ -29,7 +29,7 @@
  * credential, so a run is refused until a connection resolves for the node.
  * A suite adds a `postgres` connection with the test database's address and
  * login, chooses it for the node as the person's own choice (`use`) under the
- * key the pipeline's dev run reads it under (`dev:<project_id>`), runs, then
+ * key the pipeline's run reads it under (`<developerId>.<project_id>`), runs, then
  * deletes it, as the node test framework does for every node that declares a
  * credential (nodes/test/framework/runner.py).
  *
@@ -60,7 +60,7 @@ export const PG_CONFIG = {
  * names in its config.
  *
  * @param client - A connected client, signed in as the person the run is for.
- * @param projectId - The run's effective `project_id`: its dev run reads the person's choice under `dev:<project_id>`. A run started with a `token` override takes the token as its `project_id`, so pass that same token here.
+ * @param projectId - The run's effective `project_id`: its run reads the person's choice under `<developerId>.<project_id>` (the signed-in organization's developer id). A run started with a `token` override takes the token as its `project_id`, so pass that same token here.
  * @param nodeId - The `db_postgres` component's id.
  * @param prefix - What the connection's name starts with, so a leftover is easy to find.
  * @returns The connection's id, for {@link removePostgresConnection}.
@@ -85,7 +85,7 @@ export async function addPostgresConnection(client: RocketRideClient, projectId:
 	// refused choice deletes the connection, since the caller never receives its
 	// id to remove it
 	try {
-		await client.credentials.use(`dev:${projectId}`, nodeId, created.id);
+		await client.credentials.use(`${client.getAccountInfo()?.organization?.developerId ?? ''}.${projectId}`, nodeId, created.id);
 	} catch (error) {
 		await removePostgresConnection(client, created.id);
 		throw error;

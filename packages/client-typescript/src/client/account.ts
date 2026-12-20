@@ -78,7 +78,7 @@ export class AccountApi {
 	/**
 	 * Sets the user's TEAM ORDER in the active organization: the teams `@team` resolution walks.
 	 * The first team that publishes a name answers for it; the first team overall is the HOME
-	 * team — dev-mode runs bill to it. Teams left out follow in membership order.
+	 * team — runs of pipelines you send bill to it. Teams left out follow in membership order.
 	 *
 	 * @param order - Team IDs, the home team first (it must carry `task.control`).
 	 */

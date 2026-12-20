@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: fe0d7f5a86d7449ed19f41021759ed2938a0e28b
+// Source commit: 519ab163b6b2dc6ab02d8cd4d2fd91d0ec57bf7c
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -1335,13 +1335,13 @@ export interface UsageRollup {
 export interface PublicationUsage {
     /** Published pipe name, `developerId.pipeId`. */
     pipe: string;
-    /** Rung that answered: `dev`, `me`, `team` or `public`. */
+    /** Rung that answered: `me`, `team`, `org` or `public`. A pipeline a person sent answers on `me`. */
     rung: string;
-    /** Answering team (the publication's audience slot), or null for a development run. */
+    /** Answering team (the publication's audience slot), or null when no publication answered (a pipeline a person sent). */
     team: string | null;
     /** Display name of the answering team when it is one of the org's own teams, else null. */
     teamName: string | null;
-    /** Artifact version that answered, or null for a development run. */
+    /** Artifact version that answered, or null when no publication answered (a pipeline a person sent). */
     version: number | null;
     /** Requests served in the period. */
     requestCount: number;
@@ -1940,7 +1940,9 @@ export interface CredentialUseOption extends CredentialUsing {
  */
 export interface CredentialUse {
     /**
-     * The app's or agent's key: `dev:<project_id>`, `<developerId>.<pipeId>` or
+     * The app's or agent's key: `<developerId>.<project_id>` (a published pipe's
+     * registry name, and the key of a pipeline the caller sent, in their developer
+     * id or the namespace of the `appId` it was labelled for) or
      * `app:<appId>/<project_id>` (the pipe's `project_id`, not its file path).
      * Pass it back to `credentials.use()` unchanged rather than building it.
      */
@@ -2281,22 +2283,28 @@ export interface SUBMIT_RESULT {
     /**
      * The control id that answered: an opaque transient handle, valid for the
      * life of the control, that every data and control verb takes. Never
-     * persist it: it dies with the control and a restart mints a new one.
+     * persist it: it dies with the control. A restart in place keeps it.
      */
     token: string;
     /** The address that answered: `developerId.pipelineId.source` (the stable identity, beside the id) */
     address?: string;
-    /** The rung that answered (`'@org'` is the org rung, plan 3.2) */
-    resolved: "@spec" | "@me" | "@team" | "@org" | "@public";
+    /** The rung that answered (`'@org'` is the org rung, plan 3.2). A pipeline you sent answers on `'@me'`. */
+    resolved: "@me" | "@team" | "@org" | "@public";
     /** On `@team`: the answering team */
     team?: string;
-    /** The artifact version (absent on `@spec`) */
+    /** The artifact version that answered (absent when no publication answered: a pipeline you sent) */
     version?: number;
-    /** The engine the request ran on (shape key, owner-qualified) */
+    /** The engine the request ran on (its shape key; owner-qualified only for an engine of its own) */
     engineKey: string;
-    /** `'none'` when an existing control answered, `'started'` when this call created one */
+    /** `'none'` when a run of yours that already served the pipe answered (as it was, or restarted in place with the pipeline you sent), `'started'` when this call started one */
     converged: "none" | "started";
-    /** Arguments the server did not apply: the server-controlled ones a name call passed (threads/args/ttl/appId), and `env` on any start that carried one */
+    /**
+     * Arguments the server did not apply: the server-controlled ones a name call
+     * passed (threads/args/ttl/appId), the `threads` and `args` of a run on a
+     * shared engine, `pipeline` when a run of yours answered without the pipeline
+     * you sent (a `useExisting` attach, or your Play run of that pipe), and `env`
+     * on any start that carried one
+     */
     ignored: string[];
     /** The app the spec run was started for (absent for a name call and for a spec run started for no app) */
     appId?: string;
@@ -2377,9 +2385,9 @@ export interface PipeParameter {
 export interface PipeInterfaces {
     /** The pipe address (`developerId.pipelineId`). */
     address: string;
-    /** The rung that answers you: `spec` (your own live control, no publication), `me`, `team`, `org` or `public`. */
-    rung: "spec" | "me" | "team" | "org" | "public";
-    /** The registry version that publication points at; null when your own `spec` control answered (it has none). */
+    /** The rung that answers you: `me`, `team`, `org` or `public`. A live run of a pipeline you sent answers on `me`. */
+    rung: "me" | "team" | "org" | "public";
+    /** The registry version that publication points at; null when your live run of a pipeline you sent answered (it has none). */
     version: number | null;
     /** The pipeline's display name, its own `name`; absent when it has none, or on a server that predates it. Show this, never the address. */
     name?: string;
@@ -3187,7 +3195,7 @@ export interface ConnectResult {
     /**
      * ID of the user's HOME team (the first of `teamOrder`). It carries NO
      * authorization meaning: it is the billing and environment-layer context
-     * for dev runs and for `@me` publishes. Team-scoped operations always name
+     * for pipelines you send and for `@me` publishes. Team-scoped operations always name
      * their team explicitly — there is no default-team fallback.
      */
     devTeam: string;
@@ -4329,12 +4337,13 @@ export interface ValidationError {
  * `connection`), `lists_no_target` (a per-call node's connection lists no
  * target of its own to choose from per call: it comes with `level` and
  * `connection`).
- * Not looked up: `no_project_id`, `single_component`,
+ * Not looked up: `no_project_id`, `no_developer_id` (neither an `appId` nor
+ * the organization's developer id names the key's namespace), `single_component`,
  * `signed_out`, `keyring_silent`, `session_changed`,
  * `pipeline_key_too_long`, `node_error` (the node's own credential settings
  * are refused in `errors`).
  */
-export type CredentialBindingReason = "no_connection_of_type" | "no_keyring" | "connection_mismatch" | "lists_no_target" | "no_project_id" | "single_component" | "signed_out" | "keyring_silent" | "session_changed" | "pipeline_key_too_long" | "node_error";
+export type CredentialBindingReason = "no_connection_of_type" | "no_keyring" | "connection_mismatch" | "lists_no_target" | "no_project_id" | "no_developer_id" | "single_component" | "signed_out" | "keyring_silent" | "session_changed" | "pipeline_key_too_long" | "node_error";
 /**
  * Whether one node that needs a credential has one bound for the caller, as
  * `validate()` found it: the lookup a start makes, stopped before any secret
@@ -5229,7 +5238,7 @@ declare class AccountApi {
     /**
      * Sets the user's TEAM ORDER in the active organization: the teams `@team` resolution walks.
      * The first team that publishes a name answers for it; the first team overall is the HOME
-     * team — dev-mode runs bill to it. Teams left out follow in membership order.
+     * team — runs of pipelines you send bill to it. Teams left out follow in membership order.
      *
      * @param order - Team IDs, the home team first (it must carry `task.control`).
      */
@@ -7467,16 +7476,18 @@ export declare class DataPipe {
  *
  * - `{ token }` — monitors one control by its control id (a `use()`/`submit()`
  *   result's `token`); a restart keeps the id, so the subscription stays.
- * - `{ projectId, source }` — monitors the CALLER's own dev run of the
- *   project/source (the server binds the connection's user identity).
+ * - `{ projectId, source }` — monitors the CALLER's own run of a pipeline
+ *   they sent for the project/source (runKind `'dev'`; the server binds the
+ *   connection's user identity).
  * - `{ teamId, projectId, source }` — monitors the team's DEPLOYED run.
  * - `{ runKind: 'deploy', projectId, source }` — monitors the CALLER's own
  *   PERSONAL (@me) deploy run: deploy-kind but user-owned, the one case
  *   teamId-presence cannot express.
  *
  * teamId present always addresses the team's deploy continuum (runKind is
- * ignored there); absent, the optional runKind selects between your dev
- * run (default) and your personal deploy run. teamId also takes a row's
+ * ignored there); absent, the optional runKind selects between your run of
+ * a pipeline you sent (`'dev'`, the default) and your personal deploy run.
+ * teamId also takes a row's
  * audience as the server returned it (`=org/<oid>` watches the org's run).
  * `version` subscribes a PINNED run (a version other than its rung's
  * published one), which publishes under its own key.
@@ -7754,13 +7765,20 @@ export declare class RocketRideClient extends DAPClient {
      * `component`): the pipe is the publisher's, not the caller's;
      * its text is the app's own file (`pipe`), read from the app's source.
      *
+     * A `pipeline`'s connections are checked, and what its nodes need is
+     * recorded for the caller, under the key its run reads its choices under:
+     * `<namespace>.<project_id>`, the namespace the session's developer id, or,
+     * with `appId`, the app's (the text before its first dot), as a run of the
+     * same pipeline labelled for that app keys.
+     *
      * @param options.pipeline - Pipeline configuration to validate (XOR with app)
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
      * @param options.source - Optional override for the source component ID
+     * @param options.appId - The app a `pipeline` is labelled for, `developerId.slug`, exactly as on {@link use}; never beside `app`
      * @returns Promise resolving to validation result with errors, warnings,
      *          and resolved component; `credentials` (when any node needs one) says, per node,
      *          whether a credential is bound for the caller, and if not why (`CredentialBinding`)
-     * @throws Error when not exactly one of pipeline or app is given, or `app` lacks `appId` or `version`
+     * @throws Error when not exactly one of pipeline or app is given, `app` lacks `appId` or `version`, or `app` comes with `appId`
      * @throws Error naming the path of a `NaN` or `Infinity` in `pipeline`, before anything is sent
      *         (JSON would carry it as `null`)
      * @throws CommandException if the server refuses the command (`code` says why, when it sends one);
@@ -7784,6 +7802,7 @@ export declare class RocketRideClient extends DAPClient {
         pipeline?: PipelineConfig | Record<string, unknown>;
         app?: AppPipeRef;
         source?: string;
+        appId?: string;
     }): Promise<ValidationResult>;
     /**
      * Start an RocketRide pipeline for processing data.
@@ -7801,12 +7820,41 @@ export declare class RocketRideClient extends DAPClient {
      * `{ pipeline: { ... } }`. `project_id` is REQUIRED: a spec without one is
      * refused with `invalid_argument` naming the field.
      *
-     * A spec call addresses your own `@spec` rung. The server looks for your live
-     * control with the same `project_id` and the same resolved configuration and
-     * reuses it (the same `token` comes back); otherwise it creates one. A spec
-     * whose configuration differs under the same `project_id` is a NEW control
-     * on the same engine, and the earlier one lives until it is stopped or its
-     * idle ttl ends.
+     * A pipeline you send runs as your own run, on `@me`. The server answers the
+     * call with what already serves that pipe for you:
+     * - Nothing serves it: a new run of yours starts (`converged: 'started'`,
+     *   `reused: false`).
+     * - Your run of the pipe runs the same pipeline: it answers as it is, and
+     *   the same `token` comes back.
+     * - Your run of the pipe runs another pipeline: it is restarted in place with
+     *   the one you sent, with this call's `ttl` and `pipelineTraceLevel`. It
+     *   keeps its `token` and your monitors; requests already open finish on
+     *   what they opened on. A run you reached by name from a published pipe
+     *   becomes your own run of the pipeline you sent.
+     * In the last two cases the reply has `converged: 'none'` and `reused: true`.
+     * Only your own run is ever changed by what you send: other people's runs of
+     * the same pipe are never touched.
+     *
+     * "The same pipeline" compares the resolved configuration, the roots, the
+     * parameters, the pipeline's shape and the version of every node. The name,
+     * description, layout, notes, `ttl` and `pipelineTraceLevel` are not
+     * compared.
+     *
+     * Runs of the same pipeline shape and node versions share one engine,
+     * whoever started them. A shared engine runs on standard settings: the
+     * `threads` and `args` you pass are not applied, and the reply lists them in
+     * `ignored`. The builder's Play runs on an engine of its own, where they
+     * apply. While your Play run of a pipe is live, it answers your other calls
+     * for that pipe as it is, with `pipeline` in `ignored` when the pipeline
+     * differs. A pipeline whose source drives itself (a scan or a listener)
+     * keeps an engine of its own, paid by its owner.
+     *
+     * Every start and restart checks your organization's credit, and is refused
+     * with `OUT_OF_CREDITS` when it has none left. A call that would start a
+     * new run is refused with `TASK_ENGINE_UNAVAILABLE` when your organization
+     * already has as many active runs as its plan allows; the message names
+     * the limit. An idle run counts until its ttl ends. Open source sets no
+     * such limit.
      *
      * An app that runs its own pipeline passes its `appId` (its registry name,
      * `developerId.slug`). It is attribution only: the server checks its
@@ -7842,16 +7890,16 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.filepath - Path to a `.pipe` or JSON file containing pipeline configuration (Node.js only)
      * @param options.pipeline - Flat PipelineConfig object (alternative to filepath)
      * @param options.source - Override pipeline source
-     * @param options.threads - Number of threads for execution (omit to let the server decide)
-     * @param options.useExisting - Attach to the control already live for this `project_id` whatever its configuration (the result's `reused` flag says it happened)
-     * @param options.args - Command line arguments to pass to pipeline
+     * @param options.threads - Number of threads for execution. Applied on the engine of its own that the builder's Play runs on; on a shared engine it is not applied and is listed in `ignored`
+     * @param options.useExisting - Attach to your run that serves this pipe as it runs, whatever its pipeline (the result's `reused` flag says it happened; `ignored` lists `pipeline` when it runs another one)
+     * @param options.args - Command line arguments to pass to the pipeline. Applied on the engine of its own that the builder's Play runs on; on a shared engine they are not applied and are listed in `ignored`
      * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
      * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field.
      * @param options.env - Deprecated and ignored, never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection
      * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, the client from `useShellConnection()`/`useClient()` adds it when the call sets none; through `getClient()` pass `useWorkspace().activeAppId` when it is a registry name, and nothing for a `local.<slug>` preview or a first-party app's bare id). Omit it outside an app
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, in an app loaded from a deployed version, `{ pipe }`: the app's client fills the rest; a dev preview passes `version` itself)
      *
-     * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app
+     * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app. `reused` and `converged` say whether a run of yours answered (`true`, `'none'`) or this call started one (`false`, `'started'`); `ignored` lists what of the call was not applied
      * @throws Error if not exactly one of pipeline, filepath or app is provided, if `app` lacks `appId` or `version`, or if `token` or `appId` rides beside `app`
      * @throws Error naming the path of a `NaN` or `Infinity` in the pipeline, before anything is sent (JSON would carry it as `null`)
      * @throws CommandException with code `TASK_INVALID_ARGUMENT` when `appId` is not `developerId.slug`
@@ -7896,20 +7944,32 @@ export declare class RocketRideClient extends DAPClient {
      * Run ONE request through a named or inline pipeline: `use()` plus one `send()`.
      *
      * Exactly one of `name`, `pipeline` or `filepath`. A `name` is the address
-     * `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through the
-     * fixed rungs: your live `@spec` control (attach only), your `@me` deployment, the
-     * first team in your team order that publishes it, then `@public`. A rooted one
-     * walks only the rung its root names and never falls through: `@me/`, `@spec/`,
-     * `@public/`, `@<team>/` or `=team/<tid>/` (one of your teams). A published rung
-     * starts from its artifact when nothing is live. A `pipeline`/`filepath` addresses your own `@spec` rung: the control
-     * with the same `project_id` and resolved configuration is reused, otherwise
-     * one is created (`converged: 'started'`); a different configuration under
-     * the same `project_id` is a new control on the same engine. `project_id`
-     * is REQUIRED on a spec call (`invalid_argument` naming the field).
+     * `[<root>/]developerId.pipelineId[.source]`. A name call uses whatever serves
+     * that pipe for you, as it is: your live run of it (one you sent, or one an
+     * earlier name call started), looked up in your order `@me`, the teams in
+     * your team order, `@org`, then `@public`. When nothing serves you, the
+     * published version starts. A rooted name walks only the rung its root
+     * names and never falls through: `@me/`, `@public/`, `@<team>/` or
+     * `=team/<tid>/` (one of your teams).
+     *
+     * A `pipeline`/`filepath` runs as your own run, on `@me`, by the same rules
+     * as `use()`: nothing serves the pipe for you, and a new run starts
+     * (`converged: 'started'`); your run of it runs the same pipeline, and it
+     * answers as it is; it runs another pipeline, and it is restarted in place
+     * with the one you sent, keeping its `token` (both `converged: 'none'`). A
+     * run you reached by name from a published pipe becomes your own run of the
+     * pipeline you sent. Only your own run is ever changed by what you send.
+     * `project_id` is REQUIRED on a spec call (`invalid_argument` naming the
+     * field).
      *
      * The pipeline stays up after the call and expires on its idle ttl.
      * `threads`/`args`/`ttl`/`appId` apply to spec calls only; a name call
-     * ignores them and lists them in `ignored`. `appId` names the app a spec is
+     * ignores them and lists them in `ignored`. On a spec call, `threads` and
+     * `args` are applied only on the engine of its own that the builder's Play
+     * runs on: runs of the same pipeline shape and node versions share one
+     * engine on standard settings, and there they are listed in `ignored`.
+     * Credit and your organization's limit on active runs are checked as on
+     * `use()`. `appId` names the app a spec is
      * run for, exactly as on `use()`: attribution only, the server runs the
      * spec in the app's namespace and stamps the usage with it; a named
      * pipeline's usage is attributed to its own publication, whoever calls it.
@@ -7938,8 +7998,8 @@ export declare class RocketRideClient extends DAPClient {
      *                 `text/plain` and binary as `application/octet-stream`, whether the payload
      *                 travels inline or through a pipe
      * @param options.onSSE - Callback for the request's SSE events
-     * @param options.threads - Engine threads (spec calls only)
-     * @param options.args - Engine arguments (spec calls only)
+     * @param options.threads - Engine threads (spec calls only; applied on Play's engine of its own, listed in `ignored` on a shared engine)
+     * @param options.args - Engine arguments (spec calls only; applied on Play's engine of its own, listed in `ignored` on a shared engine)
      * @param options.ttl - Idle ttl in seconds (spec calls only)
      * @param options.pipelineTraceLevel - Trace level for this pipeline's requests
      * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
@@ -8011,7 +8071,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.projectId - The project identifier.
      * @param options.source - The source component identifier.
      * @param options.pipeline - The pipeline configuration to restart with.
-     * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
+     * @param options.teamId - Address the team's DEPLOY run; omit for your own run of a pipeline you sent.
      * @throws Error when `options.token` is missing or empty, or when the pipeline holds a `NaN` or
      *   `Infinity` (named by its path, before anything is sent: JSON would carry it as `null`).
      */
@@ -8044,7 +8104,7 @@ export declare class RocketRideClient extends DAPClient {
      * `use()` or `submit()` returned stays valid across a restart).
      *
      * The scope IS the kind: pass teamId to resolve the team's DEPLOYED run;
-     * omit it to resolve your own dev run.
+     * omit it to resolve your own run of a pipeline you sent.
      *
      * THROWS when there is no such run, and when there is one the caller may
      * not see: the server resolves the run and checks `task.monitor` through
@@ -8054,7 +8114,7 @@ export declare class RocketRideClient extends DAPClient {
      *
      * @param options.projectId - The project identifier.
      * @param options.source - The source component identifier.
-     * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
+     * @param options.teamId - Address the team's DEPLOY run; omit for your own run of a pipeline you sent.
      * @returns The control id.
      * @throws CommandException - No such run, or one this caller may not monitor.
      */

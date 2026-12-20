@@ -137,11 +137,12 @@ export function getChatPipeline() {
  * Gives the chat pipeline's LLM node its connection: a keyring connection made
  * from the env key, chosen for the node as the person's own choice (`use`).
  *
- * The choice is kept under the key the run reads it under: a dev run's
- * `dev:<project id>`, where the project id is the `token` override when the
- * run passes one: the server writes the token over the spec's `project_id`
- * before it derives the key (`TaskServer.start_task`), so the pipeline's own
- * `project_id` is NOT the key then. Ollama needs no connection. The connection's summary never
+ * The choice is kept under the key the run reads it under:
+ * `<developerId>.<project id>`, the signed-in organization's developer id, where
+ * the project id is the `token` override when the run passes one: the server
+ * writes the token over the spec's `project_id` before it derives the key
+ * (`TaskServer.start_task`), so the pipeline's own `project_id` is NOT the key
+ * then. Ollama needs no connection. The connection's summary never
  * carries the key, and nothing here logs it.
  *
  * @param client - A connected client
@@ -163,7 +164,7 @@ export async function connectChatLLM(client: RocketRideClient, projectId: string
 	};
 	try {
 		// The person's own choice for this use: an older connection of theirs of the type (their default) is not used
-		await client.credentials.use(`dev:${projectId}`, component.id, created.id);
+		await client.credentials.use(`${client.getAccountInfo()?.organization?.developerId ?? ''}.${projectId}`, component.id, created.id);
 	} catch (err) {
 		// The connection was made but never chosen: it goes, so a failed setup
 		// leaves nothing behind. The use failure stays the one thrown; a

@@ -149,9 +149,10 @@ async def connect_chat_llm(client: Any, project_id: str) -> Optional[str]:
     """
     Give the chat pipeline's LLM node its connection: a keyring connection made from the env key, the person's own choice for the node.
 
-    The choice is kept under the key the run reads it under: a dev run's
-    ``dev:<project id>``, where the project id is the ``token`` override when
-    the run passes one: the server writes the token over the spec's
+    The choice is kept under the key the run reads it under:
+    ``<developerId>.<project id>``, the signed-in organization's developer id,
+    where the project id is the ``token`` override when the run passes one:
+    the server writes the token over the spec's
     ``project_id`` before it derives the key (``TaskServer.start_task``), so
     the pipeline's own ``project_id`` is NOT the key then. Ollama needs no
     connection. The connection's summary
@@ -176,7 +177,10 @@ async def connect_chat_llm(client: Any, project_id: str) -> Optional[str]:
     )
     try:
         # The person's own choice for this use: an older connection of theirs of the type (their default) is not used
-        await client.credentials.use(f'dev:{project_id}', component['id'], created['id'])
+        organization = (client.get_account_info() or {}).get('organization') or {}
+        await client.credentials.use(
+            f'{organization.get("developerId") or ""}.{project_id}', component['id'], created['id']
+        )
     except BaseException:
         # The connection was made but never chosen: it goes, so a failed setup
         # leaves nothing behind. The use failure stays the one raised; a

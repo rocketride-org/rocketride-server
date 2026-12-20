@@ -79,20 +79,20 @@ the types you want, as in the example above.
 
 Replace `token: "*"` to narrow or widen what you receive. The scope IS the
 kind: adding `teamId` addresses the team's DEPLOYED run of the pipeline;
-omitting it addresses your own dev run (there is no run-kind argument).
+omitting it addresses your own run of a pipeline you sent (there is no run-kind argument).
 
 | Scope                      | Set with                                    | Receives                                       |
 | -------------------------- | ------------------------------------------- | ---------------------------------------------- |
 | One running control        | `token` (the control id; a restart keeps it) | Events for that control only |
-| Your dev run (any restart) | `projectId` + `source`                      | Your own dev run of that pipeline              |
+| Your sent run (any restart) | `projectId` + `source`                     | Your own run of that pipeline, as you sent it  |
 | A team's deployed run      | `teamId` + `projectId` + `source`           | That team's deploy run of the pipeline         |
 | One pipe within a pipeline | `projectId` + `source` + `pipeId`           | That one pipe                                  |
 | All sources in a project   | `projectId` + `source: "*"` (+ `teamId`)    | Project-wide within the chosen scope           |
 | All your tasks             | `token: "*"`                                | Everything your token owns                     |
 
-A project/source subscription only ever receives YOUR OWN dev runs —
-another user's dev run of the same pipeline is watchable only via its task
-token.
+A project/source subscription only ever receives YOUR OWN runs of pipelines
+you sent — another user's run of the same pipeline is watchable only via its
+task token.
 
 ### Seeded on subscribe
 
@@ -332,7 +332,7 @@ Besides `rrext_monitor`, sent the same way over the socket:
 | Command                 | Uses                                  | Returns       | Purpose                                          |
 | ----------------------- | ------------------------------------- | ------------- | ------------------------------------------------ |
 | `rrext_get_task_status` | `token` (the control id)              | `TASK_STATUS` (carries `controlId` and `address`) | Fetch current status synchronously |
-| `rrext_get_token`       | `projectId` + `source` (+ `teamId`)   | `{ token }`   | Resolve a running task's control id — `teamId` addresses the team's deployed run, omitted = your dev run; finds a control another session started |
+| `rrext_get_token`       | `projectId` + `source` (+ `teamId`)   | `{ token }`   | Resolve a running task's control id — `teamId` addresses the team's deployed run, omitted = your own run of a pipeline you sent; finds a control another session started |
 | `execute`               | `{ pipeline, pipelineTraceLevel?, … }`| `{ token, address }` | Start a pipeline; `token` is the control id (transient, never persist it), `address` the stable identity; `pipeline.project_id` is required (`invalid_argument`). Sets the trace level that gates `FLOW` |
 | `restart`               | `{ token, projectId, source, pipeline, teamId?, env? }` | `{ token, address, ... }` | Put the pipeline on the same control in place: the same control id comes back in `token`, and `token`-keyed monitors stay; nothing is started, the next request starts the engine the new pipeline needs, or joins it when it already runs (until then the control's status carries `awaitingRequestAfterRestart: true`, and `TASK` listeners get an `end` with `reason: "restart"`). `token`, the control id, is required: a restart without it is refused (`permission_denied`); with only the project and source, read it with `rrext_get_token` first. A run that belongs to a person is restarted with a changed pipeline only by that person (the user, in the run's org); anyone else (a teammate, an org admin, sys.admin) restarts it with the pipeline it runs, compared field by field, or is refused (`permission_denied`). Such a restart keeps the run's own `env` values, threads, args, trace level and ttl: the request's `env`, `threads`, `args`, `pipelineTraceLevel` and `ttl` are ignored, and the reply names the ones it carried in `ignored`. A run with no person (a team, org or public run-now or schedule) is restarted with a change by anyone who may restart it |
 | `rrext_engine_stop`     | `{ engineKey, reason? }`              | -             | Stop an engine outright, whoever holds it: `sys.admin`, or the OWNER of an engine whose key carries their owner id (every rung today). Each holder's next request fails with `engine_unavailable` |

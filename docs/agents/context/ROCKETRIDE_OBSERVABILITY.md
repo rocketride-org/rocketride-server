@@ -277,8 +277,8 @@ Authoritative type definitions ship inside the installed SDK packages:
 Every `begin`, `end` and `restart` a subscriber receives carries `controlId`:
 the server sends one copy per receiving control, stamped with that control.
 One `projectId` + `source` can have several live controls at once (each
-person's development run, a team's deployed run, a control per
-configuration), so `projectId` + `source` names a pipeline, not a run: key a
+person's own run, a team's deployed run), so `projectId` + `source` names a
+pipeline, not a run: key a
 list of running controls by `controlId`. A restart keeps the control, so
 `controlId` does not name one run either: identify a run by the `beginSeq`
 its `begin` carries (the key of its chapter in the control's run log), when
@@ -678,10 +678,11 @@ if (org) {
 ```
 
 - **`streams`** takes only `projectId` + `source` and lists the published-version
-  continuum of that source in each scope you may read (own dev, own `@me` deploy,
-  each team deploy you can monitor, the org's for an org admin), tagged with
-  `teamId`, `teamName`, `runKind`, `ownerKind` and carrying the `chapters` body. A
-  scheduled team run and your dev run log into different places; `chapters` reads
+  continuum of that source in each scope you may read (own `dev` for pipelines you
+  sent, own `@me` deploy, each team deploy you can monitor, the org's for an org
+  admin), tagged with `teamId`, `teamName`, `runKind`, `ownerKind` and carrying the
+  `chapters` body. A scheduled team run and your run of a pipeline you sent log
+  into different places; `chapters` reads
   one, this lists them all. A pinned version's run (`:<version>`) logs into a
   continuum of its own that is not listed: open it with `version`.
 - **`chapters`** returns per-run `beginTime`, `beginSeq`, `endTime` (null
@@ -743,7 +744,7 @@ await client.deleteLog({ projectId, name });
 Use these to persist a digest your service produced; reading the server's own
 recording is §8.1.
 
-**Retention caveat:** the run log is a window (size + age retention), not an
+**Retention caveat:** the run log is a window (size + age retention: 30 days for every run), not an
 archive: the chapters response carries the horizon, `read` flags
 `truncatedAtSeq` when a range falls below it, and `delete` can advance it.
 For long-term history, copy what you need into your own store — the DVR is

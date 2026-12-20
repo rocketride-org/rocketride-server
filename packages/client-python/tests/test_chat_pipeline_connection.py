@@ -24,7 +24,7 @@
 
 The converted LLM schemas refuse a config ``apikey``: the chat pipeline
 carries none, and ``connect_chat_llm`` makes a connection from the env key
-and chooses it for the node (``use``) under the run's ``dev:<project id>`` key. The
+and chooses it for the node (``use``) under the run's ``<developerId>.<project id>`` key. The
 TypeScript side is ``tests/chat-pipeline-connection.test.ts``.
 """
 
@@ -70,6 +70,10 @@ class _Client:
     def __init__(self, refuse_use: bool = False, refuse_delete: bool = False) -> None:
         self.credentials = _Credentials(refuse_use, refuse_delete)
 
+    def get_account_info(self):
+        # Signed in to an organization whose developer id is acme
+        return {'organization': {'developerId': 'acme'}}
+
 
 @pytest.fixture
 def only(monkeypatch):
@@ -111,24 +115,24 @@ def test_the_key_becomes_a_connection_chosen_for_the_node(only, variable, creden
         'user',
         {'apikey': DUMMY},
     )
-    assert use == ('use', 'dev:py-chat-1234', node, 'cred-1')
+    assert use == ('use', 'acme.py-chat-1234', node, 'cred-1')
 
     asyncio.run(disconnect_chat_llm(client, connection))
     assert client.credentials.calls[-1] == ('delete', 'cred-1')
 
 
 def test_the_choice_is_kept_under_the_run_token_not_the_pipelines_own_project_id(only):
-    """The live tests pass use() a token, which the server makes the spec's project_id: the key is dev:<token>.
+    """The live tests pass use() a token, which the server makes the spec's project_id: the key is <developerId>.<token>.
 
     The server's half is test_credentials.py's
-    test_a_run_with_a_token_override_reads_its_choices_under_dev_and_the_token.
+    test_a_run_with_a_token_override_reads_its_choices_under_its_namespace_and_the_token.
     """
     only('ROCKETRIDE_OPENAI_KEY')
     client = _Client()
     asyncio.run(connect_chat_llm(client, 'py-chat-1234'))
     [use] = [call for call in client.credentials.calls if call[0] == 'use']
-    assert use[1] == 'dev:py-chat-1234'
-    assert use[1] != f'dev:{get_chat_pipeline()["project_id"]}'
+    assert use[1] == 'acme.py-chat-1234'
+    assert use[1] != f'acme.{get_chat_pipeline()["project_id"]}'
 
 
 def test_ollama_needs_no_connection(only):

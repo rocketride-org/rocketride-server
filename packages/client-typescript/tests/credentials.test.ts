@@ -52,7 +52,7 @@ describe('CredentialsApi', () => {
 	it('overview sends the overview subcommand and returns the server\'s answer unchanged', async () => {
 		const using = { credentialId: 'row-1', name: 'prod-vectors', scope: 'user', scopeId: 'user-1', scopeName: 'Ada Lovelace' };
 		const use = {
-			agentKey: 'dev:docBrain', agentName: 'Doc brain', kind: 'agent', nodeId: 'qdrant_1', nodeTitle: 'Knowledge base', type: 'qdrant', scopes: ['invoices'],
+			agentKey: 'acme.docBrain', agentName: 'Doc brain', kind: 'agent', nodeId: 'qdrant_1', nodeTitle: 'Knowledge base', type: 'qdrant', scopes: ['invoices'],
 			using, missing: [], choice: null,
 			options: [{ ...using, selectable: true, isDefault: true, canEdit: true }, { credentialId: 'row-9', name: 'team-vectors', scope: 'team', scopeId: 'team-1', scopeName: 'Builders', selectable: false, isDefault: true, note: 'your connection is used', canEdit: false }],
 		};
@@ -71,16 +71,16 @@ describe('CredentialsApi', () => {
 	});
 
 	it('use sends the agent, the node and the connection, and returns the stored choice', async () => {
-		const client = fakeClient({ agentKey: 'dev:docBrain', nodeId: 'qdrant_1', choice: 'row-2' });
-		expect(await new CredentialsApi(client).use('dev:docBrain', 'qdrant_1', 'row-2')).toEqual({ agentKey: 'dev:docBrain', nodeId: 'qdrant_1', choice: 'row-2' });
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'use', agentKey: 'dev:docBrain', nodeId: 'qdrant_1', credentialId: 'row-2' });
+		const client = fakeClient({ agentKey: 'acme.docBrain', nodeId: 'qdrant_1', choice: 'row-2' });
+		expect(await new CredentialsApi(client).use('acme.docBrain', 'qdrant_1', 'row-2')).toEqual({ agentKey: 'acme.docBrain', nodeId: 'qdrant_1', choice: 'row-2' });
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'use', agentKey: 'acme.docBrain', nodeId: 'qdrant_1', credentialId: 'row-2' });
 	});
 
 	it('use sends a null connection to clear the choice', async () => {
-		const client = fakeClient({ agentKey: 'dev:docBrain', nodeId: 'qdrant_1', choice: null });
-		expect((await new CredentialsApi(client).use('dev:docBrain', 'qdrant_1', null)).choice).toBeNull();
+		const client = fakeClient({ agentKey: 'acme.docBrain', nodeId: 'qdrant_1', choice: null });
+		expect((await new CredentialsApi(client).use('acme.docBrain', 'qdrant_1', null)).choice).toBeNull();
 		// The null is sent, not left out: it is what clears
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'use', agentKey: 'dev:docBrain', nodeId: 'qdrant_1', credentialId: null });
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'use', agentKey: 'acme.docBrain', nodeId: 'qdrant_1', credentialId: null });
 	});
 
 	it('setDefault sends the credential and returns the record', async () => {

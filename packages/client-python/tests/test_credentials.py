@@ -94,7 +94,7 @@ async def test_overview_sends_the_overview_subcommand_and_returns_the_servers_an
         'scopeName': 'Ada Lovelace',
     }
     use = {
-        'agentKey': 'dev:docBrain',
+        'agentKey': 'acme.docBrain',
         'agentName': 'Doc brain',
         'kind': 'agent',
         'nodeId': 'qdrant_1',
@@ -140,28 +140,28 @@ async def test_overview_sends_the_overview_subcommand_and_returns_the_servers_an
 
 @pytest.mark.asyncio
 async def test_use_sends_the_agent_the_node_and_the_connection_and_returns_the_stored_choice():
-    fake = FakeClient({'agentKey': 'dev:docBrain', 'nodeId': 'qdrant_1', 'choice': 'row-2'})
-    assert await CredentialsApi(fake).use('dev:docBrain', 'qdrant_1', 'row-2') == {
-        'agentKey': 'dev:docBrain',
+    fake = FakeClient({'agentKey': 'acme.docBrain', 'nodeId': 'qdrant_1', 'choice': 'row-2'})
+    assert await CredentialsApi(fake).use('acme.docBrain', 'qdrant_1', 'row-2') == {
+        'agentKey': 'acme.docBrain',
         'nodeId': 'qdrant_1',
         'choice': 'row-2',
     }
     assert fake.calls == [
         (
             'rrext_credentials',
-            {'subcommand': 'use', 'agentKey': 'dev:docBrain', 'nodeId': 'qdrant_1', 'credentialId': 'row-2'},
+            {'subcommand': 'use', 'agentKey': 'acme.docBrain', 'nodeId': 'qdrant_1', 'credentialId': 'row-2'},
         )
     ]
 
 
 @pytest.mark.asyncio
 async def test_use_sends_a_none_connection_to_clear_the_choice():
-    fake = FakeClient({'agentKey': 'dev:docBrain', 'nodeId': 'qdrant_1', 'choice': None})
-    assert (await CredentialsApi(fake).use('dev:docBrain', 'qdrant_1', None))['choice'] is None
+    fake = FakeClient({'agentKey': 'acme.docBrain', 'nodeId': 'qdrant_1', 'choice': None})
+    assert (await CredentialsApi(fake).use('acme.docBrain', 'qdrant_1', None))['choice'] is None
     # The None is sent, not left out: it is what clears
     assert fake.calls[0][1] == {
         'subcommand': 'use',
-        'agentKey': 'dev:docBrain',
+        'agentKey': 'acme.docBrain',
         'nodeId': 'qdrant_1',
         'credentialId': None,
     }

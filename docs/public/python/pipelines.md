@@ -75,18 +75,64 @@ started = await client.use(pipeline=pipeline, use_existing=True, app_id='acme.br
 # started['address'] == 'acme.<project_id>.<source>'
 ```
 
-**One control per spec.** The server keys your control by `project_id` and the
-resolved configuration. A second `use()` of the same spec while the first is live
-returns the same control id; a spec whose configuration differs under the same
-`project_id` is a new control (on the same engine), and the earlier one lives until
-you stop it or its idle ttl ends. To run two copies of one spec at once, give the
-copy its own pipeline id: either a different `project_id` in the config, or `token`,
-which does the same without editing the config:
+**One run of yours per pipe.** A pipeline you send runs as your own run, on
+`@me`, like any other run of yours. The server answers each `use()` with what
+already serves that pipe for you:
+
+- **Nothing serves it.** A new run of yours starts. The reply has
+  `converged: 'started'` and `reused: False`.
+- **Your run of the pipe runs the same pipeline.** It answers as it is, and the
+  same control id comes back.
+- **Your run of the pipe runs another pipeline.** It is restarted in place with
+  the one you sent, and takes this call's `ttl` and `pipelineTraceLevel`. It
+  keeps its control id and your monitors, and requests already open finish on
+  what they opened on. If you reached that run by name from a published pipe,
+  it becomes your own run of the pipeline you sent: a later call by name gets
+  it, until it ends and the published version answers again.
+
+In the last two cases the reply has `converged: 'none'` and `reused: True`.
+Only your own run is ever changed by what you send: other people's runs of the
+same pipe, and the published version, are never touched. An admin of your
+organization sees the runs of pipelines you send as they see your published
+ones.
+
+"The same pipeline" compares the resolved configuration, the roots, the
+parameters, the pipeline's shape and the version of every node it uses. The
+name, description, layout, notes, `ttl` and `pipelineTraceLevel` are not
+compared, so changing only those restarts nothing.
+
+To run two copies of one spec at once, give the copy its own pipeline id:
+either a different `project_id` in the config, or `token`, which does the same
+without editing the config:
 
 ```python
 result = await client.use(filepath='pipeline.pipe', token='runB')
 # result['address'] == 'acme.runB.chat_1'
 ```
+
+**Engines are shared.** Runs of the same pipeline shape and node versions share
+one engine, whoever started them; each run is still its own, with its own
+control id. A shared engine runs on standard settings: the `threads` and `args`
+you pass are not applied, and the reply lists them in `ignored`. On a shared
+engine your run pays for the CPU its own requests used. A pipeline whose source
+drives itself (a scan or a listener) keeps an engine of its own, paid by its
+owner.
+
+**Play.** The builder's Play runs your pipeline on an engine of its own, where
+the task arguments and thread count apply. While your Play run of a pipe is
+live, it answers your other calls for that pipe as it is: a `use()` that sends
+another pipeline gets the Play run, with `pipeline` in `ignored`. A Play run is
+kept while you watch it (a monitor of yours on it) or profile it; once you stop
+watching, it ends on its idle ttl.
+
+**Credit and limits.** Every start and restart checks your organization's
+credit, whatever started it, and is refused with `OUT_OF_CREDITS` when there is
+none left. An organization's plan also sets how many runs it may have active at
+once. A call that would start a new run past that limit is refused with
+`TASK_ENGINE_UNAVAILABLE`, and the message names the limit; using, restarting
+or attaching to a run that is already yours is never refused for it. An idle
+run counts until its ttl ends, so `terminate()` a run you are done with. Open
+source sets no limit.
 
 The value is one address segment (letters, digits, `_` and `-`); anything else
 is refused the way an invalid `project_id` is. It is a name inside your own
@@ -98,13 +144,14 @@ team's deployed run). After an override the run's pipeline id is the `token`
 value, so look it up with `project_id='runB'`; the config's original
 `project_id` finds the run started without an override, if any.
 
-**Check `reused` before trusting the result.** `use_existing` attaches to the
-control already live for that `project_id` whatever its configuration, rather than
-resolving the one you submitted, and the result's `reused` flag is `True` when that
-happened. A reused control keeps the configuration it was created with — the
-pipeline in this call is ignored, edits included — along with whatever state it has
-accumulated. Benchmarks and A/B comparisons are where an unnoticed reuse costs the
-most. Call `restart()` to apply new configuration to a running task: it puts the
+**Check `ignored` before trusting the result.** `use_existing` attaches to your
+run that serves the pipe as it runs, whatever its configuration, rather than
+applying the one you sent: `reused` is `True`, and `ignored` lists `pipeline`
+when the running pipeline differs. An attached run keeps its configuration (the
+pipeline in this call is not applied, edits included) along with whatever state
+it has accumulated. Benchmarks and A/B comparisons are where an unnoticed attach
+costs the most. Call `restart()` to apply new configuration to a running task
+by its control id: it puts the
 pipeline on the same control, so the control id you hold stays valid. Nothing is
 started by the restart: when the new configuration needs another engine, the
 control's next request starts it (or joins it, when it already runs for another
@@ -128,13 +175,15 @@ The server tells the two apart by form: a control id always starts with
 `=control/`, which no address can.
 
 An address may start with a **root** that names one rung: `@me/acme.docBrain`
-(your personal deployment), `@spec/acme.docBrain` (your own Play'd run),
+(your personal deployment, or your own run of a pipeline you sent),
 `@public/acme.docBrain` (the store), `@Production/acme.docBrain` (a team of
 yours by name, in any case) or `=team/<tid>/acme.docBrain` (by id, which
 survives a rename). A rooted address walks only that rung and never falls
 through: nothing serving there is `TASK_NOT_REGISTERED` naming that one rung.
-A bare address walks the ladder (`@spec`, `@me`, your teams in team order,
-`@public`). There is no per-call `team` option: write the root instead. A
+A bare address walks the ladder (`@me`, your teams in team order, `@public`)
+and uses the first run of yours it finds as it is, a pipeline you sent
+included; when none is live, the first rung that publishes the pipe starts it.
+There is no per-call `team` option: write the root instead. A
 `:<version>` suffix (`acme.docBrain:12`) and `@org/` parse but are refused as
 not yet supported.
 
@@ -145,8 +194,8 @@ starts it. Another source that is running answers only when you name it
 (`acme.docBrain.chat_1`), and the same holds when you monitor or look up a
 run by name. A pipe with several sources and no default needs the source
 named: several live sources are refused with `TASK_SOURCE_REQUIRED`, which
-lists them. Your own Play'd `@spec` runs keep no default, so there one live
-run answers a source-less address and several need the source named. An API
+lists them. A pipeline you sent has no publication and so no default: one live
+run of it answers a source-less address, and several need the source named. An API
 key scoped to a source other than the default reaches its run only by the
 full address: the source-less address means the default, which is outside
 the key's scope, and is refused.
@@ -221,7 +270,7 @@ ends. Each `begin` and `end` carries `name`, `projectId`, `source` and
 `controlId`, the control it is about (the `TASK_EVENT` types do not declare
 `controlId`; read it from the body). Key the list by `controlId`: several
 controls of one `projectId` + `source` can run at once (each person's
-development run, a team's deployed run), so those two name a pipeline, not a
+own run, a team's deployed run), so those two name a pipeline, not a
 control. Add the entry on `begin` and drop the one whose `controlId` an `end`
 names, whatever its `reason`, if it has one (such as `'user'`, `'ttl'`, or
 `'restart'` when a restart moved the control off its engine: a restart keeps

@@ -44,7 +44,7 @@ import type { IStoreState } from './store';
 // =============================================================================
 
 /** trace_test › Embed: OpenAI, which nothing in the sample workspace provides. */
-const EMBED = { agentKey: 'dev:trace_test', nodeId: 'n7' };
+const EMBED = { agentKey: 'acme.trace_test', nodeId: 'n7' };
 
 /**
  * A store over the sample workspace, seen by its workspace admin.
@@ -552,7 +552,7 @@ test('setUse, setDefault, update, remove and test each run through the seam and 
 
 	// setUse: the Researcher back to the ladder (their own default)
 	let before = loads();
-	await store.actions.setUse('dev:company_research', 'n4', null);
+	await store.actions.setUse('acme.company_research', 'n4', null);
 	assert.notEqual(loads(), before);
 	assert.equal(loads()?.overview.uses.find((use) => use.nodeId === 'n4')?.using?.connectionId, 'c1');
 

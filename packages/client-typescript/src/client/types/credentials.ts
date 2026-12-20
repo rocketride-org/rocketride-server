@@ -301,7 +301,9 @@ export interface CredentialUseOption extends CredentialUsing {
  */
 export interface CredentialUse {
 	/**
-	 * The app's or agent's key: `dev:<project_id>`, `<developerId>.<pipeId>` or
+	 * The app's or agent's key: `<developerId>.<project_id>` (a published pipe's
+	 * registry name, and the key of a pipeline the caller sent, in their developer
+	 * id or the namespace of the `appId` it was labelled for) or
 	 * `app:<appId>/<project_id>` (the pipe's `project_id`, not its file path).
 	 * Pass it back to `credentials.use()` unchanged rather than building it.
 	 */

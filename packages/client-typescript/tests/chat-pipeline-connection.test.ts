@@ -27,7 +27,7 @@
  *
  * The converted LLM schemas refuse a config `apikey`: the chat pipeline
  * carries none, and `connectChatLLM` makes a connection from the env key and
- * chooses it for the node (`use`) under the run's `dev:<project id>` key. The Python
+ * chooses it for the node (`use`) under the run's `<developerId>.<project id>` key. The Python
  * side is `tests/test_chat_pipeline_connection.py`.
  */
 
@@ -59,7 +59,9 @@ function makeClient(refuseUse = false, refuseDelete = false): { client: RocketRi
 			if (refuseDelete) throw new Error('keyring unavailable');
 		},
 	};
-	return { client: { credentials } as unknown as RocketRideClient, calls };
+	// Signed in to an organization whose developer id is acme
+	const getAccountInfo = () => ({ organization: { developerId: 'acme' } });
+	return { client: { credentials, getAccountInfo } as unknown as RocketRideClient, calls };
 }
 
 describe('the chat pipeline LLM connection', () => {
@@ -90,7 +92,7 @@ describe('the chat pipeline LLM connection', () => {
 		const disconnect = await connectChatLLM(client, 'ts-chat-1234');
 		expect(calls[0][0]).toBe('create');
 		expect(calls[0][1]).toMatchObject({ type, scope: 'user', secretFields: { apikey: DUMMY } });
-		expect(calls[1]).toEqual(['use', 'dev:ts-chat-1234', node, 'cred-1']);
+		expect(calls[1]).toEqual(['use', 'acme.ts-chat-1234', node, 'cred-1']);
 
 		await disconnect();
 		expect(calls[2]).toEqual(['delete', 'cred-1']);
@@ -132,8 +134,8 @@ describe('the chat pipeline LLM connection', () => {
 		const { client, calls } = makeClient();
 		await connectChatLLM(client, 'ts-chat-1234');
 		const use = calls.find((call) => call[0] === 'use')!;
-		expect(use[1]).toBe('dev:ts-chat-1234');
-		expect(use[1]).not.toBe(`dev:${getChatPipeline().project_id}`);
+		expect(use[1]).toBe('acme.ts-chat-1234');
+		expect(use[1]).not.toBe(`acme.${getChatPipeline().project_id}`);
 	});
 
 	it('makes no connection for Ollama', async () => {

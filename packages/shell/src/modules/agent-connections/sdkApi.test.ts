@@ -158,7 +158,7 @@ const OVERVIEW: WireOverview = {
 			choice: null,
 			options: [{ credentialId: 'k1', name: 'team-vectors', scope: 'team', scopeId: 'dev', scopeName: 'Development', selectable: false, isDefault: true, canEdit: true }],
 		},
-		{ agentKey: 'dev:trace', agentName: 'trace', kind: 'agent', nodeId: 'n2', nodeTitle: 'Post', type: 'slack', scopes: [], using: null, missing: [], choice: null, options: [] },
+		{ agentKey: 'acme.trace', agentName: 'trace', kind: 'agent', nodeId: 'n2', nodeTitle: 'Post', type: 'slack', scopes: [], using: null, missing: [], choice: null, options: [] },
 		{
 			agentKey: 'acme.writer',
 			agentName: 'Writer',
@@ -267,7 +267,7 @@ test('the overview’s uses: what each resolves to, what is missing, the choice 
 			choice: null,
 			options: [{ connectionId: 'k1', name: 'team-vectors', level: { kind: 'team', teamId: 'dev' }, ownerName: 'Development', selectable: false, isDefault: true, canEdit: true }],
 		},
-		{ agentKey: 'dev:trace', agentName: 'trace', kind: 'agent', nodeId: 'n2', nodeTitle: 'Post', type: 'slack', scopes: [], using: null, missing: [], choice: null, options: [] },
+		{ agentKey: 'acme.trace', agentName: 'trace', kind: 'agent', nodeId: 'n2', nodeTitle: 'Post', type: 'slack', scopes: [], using: null, missing: [], choice: null, options: [] },
 		{
 			agentKey: 'acme.writer',
 			agentName: 'Writer',

@@ -105,11 +105,11 @@ export const USES: IMemoryUseSeed[] = [
 	{ agentKey: 'app:acme.maildigest/main', agentName: 'Mail Digest', kind: 'app', nodeId: 'n9', nodeTitle: 'Summarize', type: 'anthropic', scopes: [] },
 	{ agentKey: 'app:acme.maildigest/main', agentName: 'Mail Digest', kind: 'app', nodeId: 'n10', nodeTitle: 'Read inbox', type: 'google', scopes: ['gmail.read'] },
 	{ agentKey: 'acme.anthropic', agentName: 'Anthropic', kind: 'agent', nodeId: 'n1', nodeTitle: 'Anthropic', type: 'anthropic', scopes: [] },
-	{ agentKey: 'dev:company_research', agentName: 'company_research', kind: 'agent', nodeId: 'n4', nodeTitle: 'Researcher', type: 'anthropic', scopes: [] },
-	{ agentKey: 'dev:company_research', agentName: 'company_research', kind: 'agent', nodeId: 'n5', nodeTitle: 'Web search', type: 'tavily', scopes: [] },
-	{ agentKey: 'dev:company_research', agentName: 'company_research', kind: 'agent', nodeId: 'n11', nodeTitle: 'Write sheet', type: 'google', scopes: ['sheets.edit'] },
-	{ agentKey: 'dev:trace_test', agentName: 'trace_test', kind: 'agent', nodeId: 'n6', nodeTitle: 'Summarize', type: 'anthropic', scopes: [] },
-	{ agentKey: 'dev:trace_test', agentName: 'trace_test', kind: 'agent', nodeId: 'n7', nodeTitle: 'Embed', type: 'openai', scopes: [] },
+	{ agentKey: 'acme.company_research', agentName: 'company_research', kind: 'agent', nodeId: 'n4', nodeTitle: 'Researcher', type: 'anthropic', scopes: [] },
+	{ agentKey: 'acme.company_research', agentName: 'company_research', kind: 'agent', nodeId: 'n5', nodeTitle: 'Web search', type: 'tavily', scopes: [] },
+	{ agentKey: 'acme.company_research', agentName: 'company_research', kind: 'agent', nodeId: 'n11', nodeTitle: 'Write sheet', type: 'google', scopes: ['sheets.edit'] },
+	{ agentKey: 'acme.trace_test', agentName: 'trace_test', kind: 'agent', nodeId: 'n6', nodeTitle: 'Summarize', type: 'anthropic', scopes: [] },
+	{ agentKey: 'acme.trace_test', agentName: 'trace_test', kind: 'agent', nodeId: 'n7', nodeTitle: 'Embed', type: 'openai', scopes: [] },
 ];
 
 /**

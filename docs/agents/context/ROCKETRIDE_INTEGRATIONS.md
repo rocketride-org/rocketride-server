@@ -216,12 +216,14 @@ on the request.
 | Account key with an `endpoints` list (Settings › Account › API Keys) | `task.data` on the listed addresses or `developerId.pipelineId.*` | several webhooks of one integration |
 | Full account key | your whole account | first-party callers and your own automation |
 
-The server resolves the address through the caller's rungs: your Play'd control (`@spec`),
-your personal deployment (`@me`), the first team in your team order that publishes it
-(`@team`), then the store (`@public`). A key with an `endpoints` scope starts at `@me`: a
-production webhook never lands on a Play'd control. A published pipe that is not running is
-started by the call; a Play'd control that is not up falls through to the next rung, and a
-name nothing publishes fails with `not_found` listing the rungs tried.
+The server resolves the address through the caller's rungs and uses the first run of the
+caller's that serves it, as it is: `@me` (a live run of a pipeline the caller sent, such as a
+Play'd one, or their personal deployment), the first team in their team order that publishes
+it (`@team`), then the store (`@public`). A key with an `endpoints` scope is the account's
+own credential, so it reaches that account's live run of a pipeline it sent like any other
+call: stop a Play'd run before pointing a production webhook at the same pipe. A published
+pipe that is not running is started by the call, and a name nothing publishes fails with
+`not_found` listing the rungs tried.
 
 ### Calling it
 
@@ -317,8 +319,8 @@ Any pipeline with a `webhook` (or `chat`/`dropper`) source is callable with n8n'
 
 The pipeline's `response_*` nodes determine what the HTTP Request node receives back, so a
 typical n8n workflow is `Webhook trigger -> HTTP Request (RocketRide) -> Respond to
-Webhook`. A deployed pipeline that is not running is started by the call; a Play'd control
-that is not up falls through to the next rung (§Authentication).
+Webhook`. A deployed pipeline that is not running is started by the call; a live run of a
+pipeline the key's account sent answers first (§Authentication).
 
 ### Calling n8n from a pipeline (`tool_n8n`)
 

@@ -85,7 +85,7 @@ const WORKSPACE: IUsing = { connectionId: 'c3', name: 'acme-claude', level: { ki
  * @returns The use.
  */
 function use(parts: Partial<IUse>): IUse {
-	return { agentKey: 'dev:a', agentName: 'a', kind: 'agent', nodeId: 'n1', nodeTitle: 'Node', type: 'anthropic', scopes: [], using: MINE, missing: [], choice: null, options: [], ...parts };
+	return { agentKey: 'acme.a', agentName: 'a', kind: 'agent', nodeId: 'n1', nodeTitle: 'Node', type: 'anthropic', scopes: [], using: MINE, missing: [], choice: null, options: [], ...parts };
 }
 
 /**
@@ -114,7 +114,7 @@ function connection(parts: Partial<IConnection> & Pick<IConnection, 'name' | 'ty
 // =============================================================================
 
 test('a use’s key names its app or agent and its node, never two uses alike', () => {
-	assert.equal(keyForUse({ agentKey: 'dev:a', nodeId: 'n1' }), 'dev:a\nn1');
+	assert.equal(keyForUse({ agentKey: 'acme.a', nodeId: 'n1' }), 'acme.a\nn1');
 	assert.notEqual(keyForUse({ agentKey: 'a', nodeId: 'b/c' }), keyForUse({ agentKey: 'a/b', nodeId: 'c' }));
 });
 
@@ -185,10 +185,10 @@ test('by app or agent: a group per app or agent by name, with its kind, its serv
 		groups.map((group) => [group.key, group.title, group.kind, group.summary]),
 		[
 			['app:acme.anthropic', 'Anthropic', 'agent', 'Anthropic'],
-			['app:dev:company_research', 'company_research', 'agent', 'Anthropic, Google and Tavily'],
+			['app:acme.company_research', 'company_research', 'agent', 'Anthropic, Google and Tavily'],
 			['app:app:acme.maildigest/main', 'Mail Digest', 'app', 'Anthropic and Google'],
 			['app:app:acme.stockresearch/main', 'Stock Research', 'app', 'Anthropic, Google and Qdrant'],
-			['app:dev:trace_test', 'trace_test', 'agent', 'Anthropic and OpenAI'],
+			['app:acme.trace_test', 'trace_test', 'agent', 'Anthropic and OpenAI'],
 		],
 	);
 	// Each group's uses: by service, then by node
@@ -199,7 +199,7 @@ test('by app or agent: a group per app or agent by name, with its kind, its serv
 });
 
 test('the order ignores case, a tie goes by node, and a service named twice is named once', () => {
-	const uses = [use({ agentName: 'beta', nodeTitle: 'b' }), use({ agentName: 'Alpha', nodeTitle: 'z' }), use({ agentName: 'alpha', nodeTitle: 'a', agentKey: 'dev:alpha' }), use({ agentName: 'beta', nodeTitle: 'A', nodeId: 'n2' })];
+	const uses = [use({ agentName: 'beta', nodeTitle: 'b' }), use({ agentName: 'Alpha', nodeTitle: 'z' }), use({ agentName: 'alpha', nodeTitle: 'a', agentKey: 'acme.alpha' }), use({ agentName: 'beta', nodeTitle: 'A', nodeId: 'n2' })];
 	const [group] = groupUses(uses, 'service', TYPES);
 	assert.deepEqual(
 		group.uses.map((candidate) => `${candidate.agentName} ${candidate.nodeTitle}`),

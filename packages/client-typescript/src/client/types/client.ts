@@ -396,7 +396,7 @@ export interface ConnectResult {
 	/**
 	 * ID of the user's HOME team (the first of `teamOrder`). It carries NO
 	 * authorization meaning: it is the billing and environment-layer context
-	 * for dev runs and for `@me` publishes. Team-scoped operations always name
+	 * for pipelines you send and for `@me` publishes. Team-scoped operations always name
 	 * their team explicitly — there is no default-team fallback.
 	 */
 	devTeam: string;

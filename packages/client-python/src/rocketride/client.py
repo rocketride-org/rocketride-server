@@ -478,7 +478,7 @@ class RocketRideClient(
         ``use()`` or ``submit()`` returned stays valid across a restart).
 
         The scope IS the kind: pass ``team_id`` to resolve the team's
-        DEPLOYED run; omit it to resolve your own dev run.
+        DEPLOYED run; omit it to resolve your own run of a pipeline you sent.
 
         RAISES when there is no such run, and when there is one the caller may
         not see: the server resolves the run and checks ``task.monitor``
@@ -489,7 +489,8 @@ class RocketRideClient(
         Args:
             project_id: The project identifier.
             source: The source component identifier.
-            team_id: Address the team's deploy run; empty for your own dev run.
+            team_id: Address the team's deploy run; empty for your own run of
+                a pipeline you sent.
 
         Returns:
             The control id.

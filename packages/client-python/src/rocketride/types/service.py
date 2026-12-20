@@ -183,7 +183,8 @@ class VALIDATION_ERROR(TypedDict, total=False):
 #: config names; with level and connection), ``lists_no_target`` (a per-call node's connection lists
 #: no target of its own to choose from per call; with level and connection).
 #: Not looked up:
-#: ``no_project_id``, ``single_component``, ``signed_out``, ``keyring_silent``, ``session_changed``,
+#: ``no_project_id``, ``no_developer_id`` (neither an ``app_id`` nor the organization's developer id
+#: names the key's namespace), ``single_component``, ``signed_out``, ``keyring_silent``, ``session_changed``,
 #: ``pipeline_key_too_long``, ``node_error`` (the node's own credential settings are refused in
 #: ``errors``).
 CREDENTIAL_BINDING_REASON = Literal[
@@ -192,6 +193,7 @@ CREDENTIAL_BINDING_REASON = Literal[
     'connection_mismatch',
     'lists_no_target',
     'no_project_id',
+    'no_developer_id',
     'single_component',
     'signed_out',
     'keyring_silent',

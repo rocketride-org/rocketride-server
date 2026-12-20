@@ -94,7 +94,7 @@ the pipeline: whose data a door reaches is decided by the server for every
 request, never across an organization.
 
 - **A request with a caller** (a webhook, a chat, a tool call), on every rung
-  (`@spec`, `@me`, a team, `@org`, `@public`): the default door is the
+  (`@me`, a team, `@org`, `@public`, a pipeline you sent included): the default door is the
   **caller's own**; `@team` is the caller's default team; `@org` the caller's
   organization; `@<team name>` that team of the caller's organization, for a
   member only. Two people calling one team deployment never see each other's
@@ -1018,8 +1018,8 @@ written explicitly, and the sink for that is `filestore`, config
   `skip`. One `{ "path": ..., "url"? }` reference per file goes out on `json`.
 - **Fetching afterwards:** the same store is the one the client SDK reaches — `fs_list_dir()`,
   `fs_read()` / `fs_read_string()`, `fs_get_url()` (signed browser URL) — or re-ingest with
-  `filestore_source` (config `path`, optional `recursive`). Development runs anchor to your
-  user file tree, deployed runs to the task's team subtree; relative paths behave identically.
+  `filestore_source` (config `path`, optional `recursive`). Runs of a pipeline you sent anchor
+  to your user file tree, deployed runs to the task's team subtree; relative paths behave identically.
 
 ### Pattern 19: Video understanding (`twelvelabs`)
 

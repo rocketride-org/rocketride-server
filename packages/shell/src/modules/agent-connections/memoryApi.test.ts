@@ -62,16 +62,16 @@ const ANALYST: IUseAt = { agentKey: 'app:acme.stockresearch/main', nodeId: 'n2' 
 const FILINGS: IUseAt = { agentKey: 'app:acme.stockresearch/main', nodeId: 'n3' };
 
 /** company_research › Researcher: Anthropic, no choice (the person's own default, MyClaude). */
-const RESEARCHER: IUseAt = { agentKey: 'dev:company_research', nodeId: 'n4' };
+const RESEARCHER: IUseAt = { agentKey: 'acme.company_research', nodeId: 'n4' };
 
 /** company_research › Web search: Tavily, only the workspace has one. */
-const WEB_SEARCH: IUseAt = { agentKey: 'dev:company_research', nodeId: 'n5' };
+const WEB_SEARCH: IUseAt = { agentKey: 'acme.company_research', nodeId: 'n5' };
 
 /** company_research › Write sheet: Google, needs sheets.edit that rod-gmail does not allow. */
-const WRITE_SHEET: IUseAt = { agentKey: 'dev:company_research', nodeId: 'n11' };
+const WRITE_SHEET: IUseAt = { agentKey: 'acme.company_research', nodeId: 'n11' };
 
 /** trace_test › Embed: OpenAI, nothing anywhere. */
-const EMBED: IUseAt = { agentKey: 'dev:trace_test', nodeId: 'n7' };
+const EMBED: IUseAt = { agentKey: 'acme.trace_test', nodeId: 'n7' };
 
 /** Another team: never the caller's home team. */
 const DS = { id: 'team-ds', name: 'Data Science' };

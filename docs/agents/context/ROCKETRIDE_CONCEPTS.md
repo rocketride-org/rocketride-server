@@ -203,19 +203,33 @@ or requesting signed entry URLs, it predates the current platform.
 - **Pipelines run on the server** — always. Your script or app is a remote
   control holding a task token, not the executor. Closing your laptop does
   not stop a server task (unless its ttl ends it).
+- **There is one kind of run.** A pipeline you send (`use(spec)`, `submit`
+  with a pipeline) runs as your own run on `@me`, like any run of yours.
+  A call answers with what already serves that pipe for you: the same
+  pipeline uses your run as it is, another pipeline restarts your run in
+  place (same control id), and a call by name uses your live run or starts
+  the published version. Only your own run is ever changed by what you send.
 - **Engines are shared by shape.** An engine process is keyed by the
-  pipeline's SHAPE (its nodes, wiring and source), never by configuration.
-  Your own runs (`@spec`: Play, `use(spec)`) get an engine per shape that is
-  yours alone. A published pipe (`@me`, `@<team>`, `@public`) runs on
-  ONE engine per shape for every caller: each caller has their own control,
-  configuration, environment and billing, and each control its own set of
-  node globals inside that process. One exception: a source that drives
-  itself (a listener or poller such as Discord, Telegram, a mailbox or a
-  scan; any source that is not a webhook, chat, dropper or tools door) gets
-  an engine per running pipe. Nothing else decides sharing: there is no certification. On a shared
-  engine, engine-level output (bare `print`, counts, exit codes) goes to the
-  operators' ops stream, never to a caller: debug your node in your own
-  `@spec` run and report to callers through `self.debug/warning/error`.
+  pipeline's SHAPE (its nodes, wiring and source) and the version of every
+  node, never by configuration, owner or app. Runs of one shape share ONE
+  engine for every caller, a pipeline you send included: each caller has
+  their own control, configuration, environment and billing (a run pays for
+  the CPU its own requests used), and each control its own set of node
+  globals inside that process. A shared engine runs on standard settings: a
+  call's `threads` and `args` are not applied and come back in `ignored`.
+  Two exceptions: the builder's Play runs on an engine of its own, where the
+  task arguments and thread count apply; and a source that drives itself (a
+  listener or poller such as Discord, Telegram, a mailbox or a scan; any
+  source that is not a webhook, chat, dropper or tools door) gets an engine
+  per running pipe, paid by its owner. Nothing else decides sharing: there is
+  no certification. On a shared engine, engine-level output (bare `print`,
+  counts, exit codes) goes to the operators' ops stream, never to a caller:
+  debug your node with Play, on its own engine, and report to callers through
+  `self.debug/warning/error`.
+- **Credit and limits.** Every start and restart checks the organization's
+  credit. An organization's plan sets how many runs it may have active at
+  once (idle runs count until their ttl ends); a start past it is refused.
+  Open source sets no limit.
 - **Apps run in the browser** (or a VS Code webview) against the shell.
   During development the App Builder serves your app live with hot reload;
   deployed versions are served from the store's immutable version

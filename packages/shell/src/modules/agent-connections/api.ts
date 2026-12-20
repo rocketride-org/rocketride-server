@@ -170,7 +170,7 @@ export interface IUseOption extends IUsing {
  * would resolve it now.
  */
 export interface IUse {
-	/** The app's or agent's key, as its run reads its choices (`dev:<project>`, `<developerId>.<pipeId>`, `app:<appId>/<project_id>`); passed back to `setUse` unchanged. */
+	/** The app's or agent's key, as its run reads its choices (`<developerId>.<project_id>`, a publication's and a sent pipeline's alike; `app:<appId>/<project_id>`); passed back to `setUse` unchanged. */
 	agentKey: string;
 	/** Its display name. */
 	agentName: string;

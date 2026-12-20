@@ -65,7 +65,7 @@ function recordingClient(reply?: Record<string, unknown>): { client: RocketRideC
 		const args = (message.arguments ?? {}) as Record<string, unknown>;
 		sent.push({ command: String(message.command), arguments: args });
 		if (reply) return reply;
-		const body: Record<string, unknown> = { token: CONTROL_ID, address: 'store.docBrain.webhook_1', resolved: '@spec', converged: 'started', ignored: [] };
+		const body: Record<string, unknown> = { token: CONTROL_ID, address: 'store.docBrain.webhook_1', resolved: '@me', converged: 'started', ignored: [] };
 		if (args.appId !== undefined && args.pipeline !== undefined) body.appId = args.appId;
 		return { success: true, body };
 	};

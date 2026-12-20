@@ -102,8 +102,9 @@ for use in overview['uses']:
   - `connections`: your own, your home team's and the workspace's (not those of
     other teams you administer), each as `list()` shows it, with `isDefault` and
     `usedBy` (how many of your uses resolve to it).
-  - `uses`: every published agent and app of the org, plus your own dev pipelines
-    (never another person's), one entry per node that needs a connection, sorted by
+  - `uses`: every published agent and app of the org, plus the pipelines you sent
+    (never another person's; a copy you sent of a published agent is listed under
+    that agent's key, as your copy needs it), one entry per node that needs a connection, sorted by
     `agentKey` then position. Each `CredentialUse` carries `agentKey`,
     `agentName`, `kind` (`'app'` for an `app:` key, else `'agent'`), `nodeId`,
     `nodeTitle`, `type`, the `scopes` it needs (scope names and targets, such as a

@@ -198,29 +198,35 @@ export interface SUBMIT_RESULT {
 	/**
 	 * The control id that answered: an opaque transient handle, valid for the
 	 * life of the control, that every data and control verb takes. Never
-	 * persist it: it dies with the control and a restart mints a new one.
+	 * persist it: it dies with the control. A restart in place keeps it.
 	 */
 	token: string;
 
 	/** The address that answered: `developerId.pipelineId.source` (the stable identity, beside the id) */
 	address?: string;
 
-	/** The rung that answered (`'@org'` is the org rung, plan 3.2) */
-	resolved: '@spec' | '@me' | '@team' | '@org' | '@public';
+	/** The rung that answered (`'@org'` is the org rung, plan 3.2). A pipeline you sent answers on `'@me'`. */
+	resolved: '@me' | '@team' | '@org' | '@public';
 
 	/** On `@team`: the answering team */
 	team?: string;
 
-	/** The artifact version (absent on `@spec`) */
+	/** The artifact version that answered (absent when no publication answered: a pipeline you sent) */
 	version?: number;
 
-	/** The engine the request ran on (shape key, owner-qualified) */
+	/** The engine the request ran on (its shape key; owner-qualified only for an engine of its own) */
 	engineKey: string;
 
-	/** `'none'` when an existing control answered, `'started'` when this call created one */
+	/** `'none'` when a run of yours that already served the pipe answered (as it was, or restarted in place with the pipeline you sent), `'started'` when this call started one */
 	converged: 'none' | 'started';
 
-	/** Arguments the server did not apply: the server-controlled ones a name call passed (threads/args/ttl/appId), and `env` on any start that carried one */
+	/**
+	 * Arguments the server did not apply: the server-controlled ones a name call
+	 * passed (threads/args/ttl/appId), the `threads` and `args` of a run on a
+	 * shared engine, `pipeline` when a run of yours answered without the pipeline
+	 * you sent (a `useExisting` attach, or your Play run of that pipe), and `env`
+	 * on any start that carried one
+	 */
 	ignored: string[];
 
 	/** The app the spec run was started for (absent for a name call and for a spec run started for no app) */
@@ -311,9 +317,9 @@ export interface PipeParameter {
 export interface PipeInterfaces {
 	/** The pipe address (`developerId.pipelineId`). */
 	address: string;
-	/** The rung that answers you: `spec` (your own live control, no publication), `me`, `team`, `org` or `public`. */
-	rung: 'spec' | 'me' | 'team' | 'org' | 'public';
-	/** The registry version that publication points at; null when your own `spec` control answered (it has none). */
+	/** The rung that answers you: `me`, `team`, `org` or `public`. A live run of a pipeline you sent answers on `me`. */
+	rung: 'me' | 'team' | 'org' | 'public';
+	/** The registry version that publication points at; null when your live run of a pipeline you sent answered (it has none). */
 	version: number | null;
 	/** The pipeline's display name, its own `name`; absent when it has none, or on a server that predates it. Show this, never the address. */
 	name?: string;
