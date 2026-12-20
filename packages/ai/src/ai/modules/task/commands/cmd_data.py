@@ -45,7 +45,7 @@ from ai.constants import CONST_DATA_SHUTDOWN_TIMEOUT
 
 from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
-from ..task_control import OpenPipe, is_control_id
+from ..task_control import OpenPipe, control_identity_stamps, is_control_id
 from ..types import SessionChanged, TaskError, require_session, session_standing, standing_holds
 from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
 
@@ -873,26 +873,16 @@ class DataCommands(DAPConn):
     @staticmethod
     def _stamp_control(body: Dict[str, Any], control: 'TaskControl', version: Optional[int]) -> None:
         """
-        Stamp the control identity (controlId, address, rung, team, version, appId) onto a data response.
+        Stamp the control identity (controlId, address, resolved, team, version, appId) onto a data response.
 
-        Mirrors ``cmd_submit._stamps`` so every data path — ``send()``, ``pipe().close()``,
-        ``POST /webhook/<address>``, ``POST /task/data/<address>``, and MCP ``send_data`` —
-        reports which rung and version served the request.
+        Uses ``control_identity_stamps`` alongside ``cmd_submit._stamps`` so every
+        data path — ``send()``, ``pipe().close()``, ``POST /webhook/<address>``,
+        ``POST /task/data/<address>``, and MCP ``send_data`` — reports which rung
+        and version served the request.
         """
         body['controlId'] = control.control_id
         body['address'] = control.address
-        rung = getattr(control, 'rung', None)
-        if isinstance(rung, str) and rung:
-            body['resolved'] = f'@{rung}'
-            if rung == 'team':
-                owner_id = getattr(control, 'owner_id', '')
-                if isinstance(owner_id, str) and owner_id:
-                    body['team'] = owner_id
-        if isinstance(version, int) and not isinstance(version, bool):
-            body['version'] = version
-        app_id = getattr(control, 'app_id', '')
-        if isinstance(app_id, str) and app_id:
-            body['appId'] = app_id
+        body.update(control_identity_stamps(control, version))
 
     @staticmethod
     def _note_processed(control: 'TaskControl', arguments: Dict[str, Any], succeeded: bool) -> None:

@@ -2071,3 +2071,27 @@ class TaskControl:
 
         now = time.monotonic() if now is None else now
         return max(0.0, now - last)
+
+
+def control_identity_stamps(control: 'TaskControl', version: Optional[int]) -> Dict[str, Any]:
+    """
+    Build the shared ``resolved`` / ``team`` / ``version`` / ``appId`` identity stamps for a control response.
+
+    Shared by ``cmd_data._stamp_control`` (which stamps the publication version
+    that served the pipe/frame) and ``cmd_submit._stamps`` (which stamps
+    ``control.version``).
+    """
+    stamps: Dict[str, Any] = {}
+    rung = getattr(control, 'rung', None)
+    if isinstance(rung, str) and rung:
+        stamps['resolved'] = f'@{rung}'
+        if rung == 'team':
+            owner_id = getattr(control, 'owner_id', '')
+            if isinstance(owner_id, str) and owner_id:
+                stamps['team'] = owner_id
+    if isinstance(version, int) and not isinstance(version, bool):
+        stamps['version'] = version
+    app_id = getattr(control, 'app_id', '')
+    if isinstance(app_id, str) and app_id:
+        stamps['appId'] = app_id
+    return stamps

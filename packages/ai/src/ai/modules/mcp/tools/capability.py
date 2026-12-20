@@ -15,6 +15,8 @@ enable/disable/remove act on one team's deployment, addressed by
 
 from typing import Any, Dict, Optional
 
+from ai.account.file_store import MAX_URL_EXPIRES_IN
+
 from ..errors import _bad
 from ..tooling import ToolHints, ToolRegistry
 from ._common import engine_call as _engine_call
@@ -52,7 +54,12 @@ _STORE_GET_URL_SCHEMA = {
     'type': 'object',
     'properties': {
         'path': {'type': 'string', 'description': 'Store-relative file path'},
-        'expires_in': {'type': 'integer', 'minimum': 1, 'description': 'URL lifetime in seconds (default 3600)'},
+        'expires_in': {
+            'type': 'integer',
+            'minimum': 1,
+            'maximum': MAX_URL_EXPIRES_IN,
+            'description': f'URL lifetime in seconds (1 to {MAX_URL_EXPIRES_IN}, default {MAX_URL_EXPIRES_IN})',
+        },
         'download_name': {'type': 'string', 'description': 'Optional filename for the browser download'},
     },
     'required': ['path'],
@@ -235,9 +242,17 @@ async def _store_get_url(client, tasks, args: Dict[str, Any]) -> dict:
 
     expires_in = args.get('expires_in')
     if expires_in is None:
-        expires_in = 3600
-    elif not isinstance(expires_in, int) or isinstance(expires_in, bool) or expires_in < 1:
-        return _bad('expires_in must be a positive integer', 'omit it to use the 3600-second default')
+        expires_in = MAX_URL_EXPIRES_IN
+    elif (
+        not isinstance(expires_in, int)
+        or isinstance(expires_in, bool)
+        or expires_in < 1
+        or expires_in > MAX_URL_EXPIRES_IN
+    ):
+        return _bad(
+            f'expires_in must be an integer between 1 and {MAX_URL_EXPIRES_IN} seconds',
+            f'omit it to use the {MAX_URL_EXPIRES_IN}-second default',
+        )
     url, err = await _engine_call(
         client.fs_get_url(path, expires_in=expires_in, download_name=args.get('download_name')), 'store_get_url'
     )

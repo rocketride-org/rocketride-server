@@ -71,6 +71,7 @@ from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
 from ai.constants import CONST_SUBMIT_INLINE_MAX
 
 from ..address import parse_target, refuse_team_option
+from ..task_control import control_identity_stamps
 from ..types import TaskError, require_session
 
 if TYPE_CHECKING:
@@ -247,23 +248,16 @@ class SubmitCommands(DAPConn):
     @staticmethod
     def _stamps(control: 'TaskControl', *, converged: str, ignored: Optional[List[str]] = None) -> Dict[str, Any]:
         """The ``SUBMIT_RESULT`` stamps of plan 3.1 for ``control``: the control id in the token slot."""
-        stamps: Dict[str, Any] = {
+        return {
             'token': control.control_id,
             'address': control.address,
-            'resolved': f'@{control.rung}',
+            **control_identity_stamps(control, control.version),
             # The engine the spec runs on: for a control a restart moved, the
             # one this request starts or joins
             'engineKey': control.spec_engine_key,
             'converged': converged,
             'ignored': list(ignored or []),
         }
-        if control.rung == 'team':
-            stamps['team'] = control.owner_id
-        if control.version is not None:
-            stamps['version'] = control.version
-        if control.app_id:
-            stamps['appId'] = control.app_id
-        return stamps
 
     # ==== Delivery ===============================================================
 

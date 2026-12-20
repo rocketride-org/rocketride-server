@@ -580,13 +580,18 @@ async def test_deploy_state_tools_return_the_updated_record(fake_engine, tool, o
 
 @pytest.mark.asyncio
 async def test_store_get_url_rejects_invalid_expires_in(fake_engine):
-    """Zero, negative, boolean, and string expires_in all return BadRequest
-    without reaching the engine seam.
+    """Zero, negative, boolean, string, and over-maximum expires_in all return
+    BadRequest without reaching the engine seam, and the schema advertises the cap.
     """
+    from ai.account.file_store import MAX_URL_EXPIRES_IN
+
     registry = ToolRegistry()
     capability.register(registry)
 
-    for bad_value in (0, -5, True, '60'):
+    schema = next(tool.input_schema for tool in registry.tools() if tool.name == 'store_get_url')
+    assert schema['properties']['expires_in']['maximum'] == MAX_URL_EXPIRES_IN
+
+    for bad_value in (0, -5, True, '60', MAX_URL_EXPIRES_IN + 1, 7200):
         result = await registry.handler('store_get_url')(fake_engine, None, {'path': 'f.txt', 'expires_in': bad_value})
         assert result['ok'] is False, bad_value
         assert result['error_type'] == 'BadRequest', bad_value

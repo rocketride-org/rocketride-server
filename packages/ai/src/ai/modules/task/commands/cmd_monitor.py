@@ -549,9 +549,6 @@ class MonitorCommands(DAPConn):
                         target
                         for _k, target in self._server._task_control.items()
                         if target.task is not None
-                        and not target.run_ended
-                        and self._may_monitor(target)
-                        and in_endpoint_scope(endpoints, target.address)
                         and (
                             (
                                 wildcard_version is None
@@ -567,6 +564,9 @@ class MonitorCommands(DAPConn):
                                 == wildcard_key
                             )
                         )
+                        and not target.run_ended
+                        and self._may_monitor(target)
+                        and in_endpoint_scope(endpoints, target.address)
                     ]
                 else:
                     targets = []
