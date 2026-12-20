@@ -34,9 +34,10 @@ import { Button } from '../../components/button/Button';
 import type { FirstUseMode } from '../../components/workspace/firstUse';
 import { ConnectionManager } from '../../connection/connection';
 import { ShellIdentityContext } from '../../hooks/useAuthUser';
-import { find, shallow } from '../../util/testShallow';
+import { find, findAll, shallow } from '../../util/testShallow';
 import { PlanTokensCard } from '../billing/components/PlanTokensCard';
 import { createShellDesktopAdapter } from './adapter';
+import { DesktopGroup } from './DesktopGroup';
 import { DesktopView, StarterAddsNotice, startDesktop, starterAddsMessage } from './DesktopView';
 import { SIGNUP_DESKTOP, START_APP_NAMES, START_APPS } from './firstUseApps';
 import type { DesktopAdapter, DesktopViewProps } from './types';
@@ -384,4 +385,104 @@ test('stacked, the plan box is drawn above the desktop, at its own width', () =>
 	assert.equal(layout.row.flexWrap, 'wrap-reverse');
 	// The box does not grow to the row's width: it keeps the width it is drawn for
 	assert.equal(String(layout.side.flex).split(/\s+/)[0], '0');
+});
+
+// =============================================================================
+// THE PERSON'S GROUPS
+// =============================================================================
+
+/** Two apps, in the host's order. */
+const GROUP_APPS = [
+	{ id: 'acme.notes', moduleId: 'acme_notes', name: 'Notes' },
+	{ id: 'acme.planner', moduleId: 'acme_planner', name: 'Planner' },
+];
+
+/** A stored layout of My apps [Planner] and Reading [Notes]. */
+const READING_LAYOUT = {
+	version: 1,
+	rev: 1,
+	groups: [
+		{ id: 'mine', name: 'My apps', collapsed: false, apps: [{ id: 'acme.planner', by: ['me'] }] },
+		{ id: 'g_reading', name: 'Reading', collapsed: false, apps: [{ id: 'acme.notes', by: ['me'] }] },
+	],
+};
+
+/**
+ * Draws the desktop for a signed-in person whose sign-in reply carries the given layout.
+ *
+ * @param desktopLayout - The reply's layout (absent for none).
+ * @param props - Extra view props.
+ * @returns The tree.
+ */
+function drawWithLayout(desktopLayout: unknown, props: Partial<DesktopViewProps> = {}): React.ReactElement {
+	identity._currentValue = { userId: 'u1', ...(desktopLayout === undefined ? {} : { desktopLayout }) };
+	Reflect.set(globalThis, 'document', { getElementById: () => ({}) });
+	try {
+		return shallow(DesktopView as (p: DesktopViewProps) => React.ReactElement, { apps: GROUP_APPS, showQuote: false, onAddApps: () => {}, ...props }).render();
+	} finally {
+		Reflect.deleteProperty(globalThis, 'document');
+	}
+}
+
+/** The app grids in a tree: the elements styled with grid columns. */
+const grids = (tree: React.ReactElement): React.ReactElement[] => findAll(tree, (element) => !!((element.props as AnyProps).style as CSSProperties | undefined)?.gridTemplateColumns);
+
+test('with no layout, the desktop is the one grid it always was, with no groups', () => {
+	const tree = drawWithLayout(undefined);
+	assert.equal(findAll(tree, (element) => element.type === DesktopGroup).length, 0);
+	const all = grids(tree);
+	assert.equal(all.length, 1);
+	// the host's order, then the add tile
+	const cells = Children.toArray((all[0].props as AnyProps).children).filter(isValidElement) as React.ReactElement[];
+	assert.deepEqual(cells.slice(0, 2).map((cell) => (cell.props as AnyProps).app.id), ['acme.notes', 'acme.planner']);
+	assert.equal(cells[2].type, 'button');
+});
+
+test('with a layout, the groups are drawn in its order, My apps first, with headings', () => {
+	const tree = drawWithLayout(READING_LAYOUT);
+	const groups = findAll(tree, (element) => element.type === DesktopGroup);
+	assert.deepEqual(groups.map((group) => (group.props as AnyProps).group.id), ['mine', 'g_reading']);
+	assert.deepEqual(groups.map((group) => (group.props as AnyProps).heading), [true, true]);
+	// each group's tiles, then the add tile at the end of My apps only
+	const cells = groups.map((group) => Children.toArray((group.props as AnyProps).children).filter(isValidElement) as React.ReactElement[]);
+	assert.deepEqual(cells[0].map((cell) => (cell.type === 'button' ? 'add' : (cell.props as AnyProps).app.id)), ['acme.planner', 'add']);
+	assert.deepEqual(cells[1].map((cell) => (cell.props as AnyProps).app.id), ['acme.notes']);
+});
+
+test('a layout with one drawn group has no heading, and that group is never folded away', () => {
+	const layout = { version: 1, groups: [{ id: 'mine', name: 'My apps', collapsed: true, apps: [] }, { id: 'g_tools', name: 'Tools', collapsed: false, apps: [] }] };
+	const groups = findAll(drawWithLayout(layout), (element) => element.type === DesktopGroup);
+	assert.equal(groups.length, 1);
+	assert.equal((groups[0].props as AnyProps).heading, false);
+	assert.equal((groups[0].props as AnyProps).collapsed, false);
+});
+
+test('without the header, the desktop is the one grid even with a layout', () => {
+	const tree = drawWithLayout(READING_LAYOUT, { showHeader: false });
+	assert.equal(findAll(tree, (element) => element.type === DesktopGroup).length, 0);
+	assert.equal(grids(tree).length, 1);
+});
+
+test('a layout that cannot be read leaves the one grid', () => {
+	const tree = drawWithLayout({ version: 2, groups: [] });
+	assert.equal(findAll(tree, (element) => element.type === DesktopGroup).length, 0);
+	assert.equal(grids(tree).length, 1);
+});
+
+test('a collapsed group keeps its heading, says how many apps it holds, and hides its grid', () => {
+	const group = { id: 'g_reading', name: 'Reading', collapsed: true, mine: false, apps: GROUP_APPS };
+	const tree = DesktopGroup({ group, heading: true, collapsed: true, gridStyle: { display: 'grid' }, children: null });
+	assert.equal((tree.props as AnyProps)['aria-labelledby'], 'rr-group-g_reading-h');
+	const name = find(tree, (element) => element.type === 'h2');
+	assert.equal((name?.props as AnyProps).children, 'Reading');
+	const count = find(tree, (element) => element.type === 'span');
+	assert.equal((count?.props as AnyProps).children, '2 apps');
+	const grid = find(tree, (element) => (element.props as AnyProps).id === 'rr-group-g_reading-g');
+	assert.equal((grid?.props as AnyProps).hidden, true);
+	assert.equal(((grid?.props as AnyProps).style as CSSProperties).display, 'none');
+
+	// with no heading, the section is named for the reader and has no h2
+	const lone = DesktopGroup({ group: { ...group, collapsed: false }, heading: false, collapsed: false, gridStyle: { display: 'grid' }, children: null });
+	assert.equal((lone.props as AnyProps)['aria-label'], 'Your apps');
+	assert.equal(find(lone, (element) => element.type === 'h2'), undefined);
 });

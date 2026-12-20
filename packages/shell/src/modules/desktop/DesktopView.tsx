@@ -31,9 +31,11 @@ import { GuidedTour } from '../../components/guided-tour/GuidedTour';
 import { useAppTour, useFirstUse, type FirstUseMode } from '../../components/workspace/firstUse';
 import { useOptionalWorkspace } from '../../components/workspace/WorkspaceContext';
 import { DesktopAppCard } from './DesktopAppCard';
+import { DesktopGroup } from './DesktopGroup';
 import { FirstUseDialog } from './FirstUseDialog';
 import { ADD_ATTR, HEADER_ATTR, TILE_MENU_STOP, desktopTour, tourMenuApp } from './desktopTour';
 import { startAppName, startChanges } from './firstUseApps';
+import { drawnGroups, readLayout, showGroups, showHeadings } from './groups';
 import { RevealText } from './RevealText';
 import { useStaggerReveal } from './useStaggerReveal';
 import { createShellDesktopAdapter, defaultLaunch, launchAgent } from './adapter';
@@ -42,7 +44,7 @@ import { getGreeting } from './greeting';
 import { DESKTOP_QUOTES, currentQuoteIndex } from './quotes';
 import { PlanTokensCard } from '../billing/components/PlanTokensCard';
 import { useAuthUser } from '../../hooks/useAuthUser';
-import type { DesktopAdapter, DesktopViewProps } from './types';
+import type { DesktopAdapter, DesktopApp, DesktopViewProps } from './types';
 
 // =============================================================================
 // STYLES
@@ -164,6 +166,19 @@ const S = {
 		gap: 24,
 		width: '100%',
 		maxWidth: 1080,
+	} as CSSProperties,
+
+	/** The person's groups, one under the other, where the single grid would be. */
+	groups: {
+		display: 'flex',
+		flexDirection: 'column' as const,
+		width: '100%',
+		maxWidth: 1080,
+	} as CSSProperties,
+
+	/** Each group after the first, spaced from the one above (margins, not flexbox gap). */
+	groupAfter: {
+		marginTop: 32,
 	} as CSSProperties,
 
 	/** The "Add apps and agents" tile — a dashed outline the size of its neighbours. */
@@ -365,6 +380,12 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const authUser = useAuthUser();
 	const hasPlanBox = showHeader && !!authUser?.platformPlan;
 
+	// The person's groups, where the sign-in reply carries them (read
+	// structurally). Without them the Desktop is the one grid. Memoised so the
+	// document keeps its identity between renders.
+	const rawLayout = (authUser as { desktopLayout?: unknown } | null)?.desktopLayout;
+	const layout = useMemo(() => (showHeader ? readLayout(rawLayout) : null), [showHeader, rawLayout]);
+
 	const greeting = useMemo(
 		() => greetingOverride ?? getGreeting(greetingName),
 		[greetingOverride, greetingName],
@@ -428,6 +449,62 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		closeTour();
 	}, [closeTour]);
 
+	/**
+	 * One app's tile.
+	 *
+	 * @param app - The app.
+	 * @param i - Its place in the entrance cascade, counted across the whole Desktop.
+	 * @returns The card.
+	 */
+	const renderCard = (app: DesktopApp, i: number): React.ReactElement => (
+		<DesktopAppCard
+			key={app.id}
+			app={app}
+			onLaunch={isAgent(app) ? () => launchAgent(app) : launch}
+			adapter={isAgent(app) ? agentAdapter : adapter}
+			status={statusOf(app.id)}
+			allowRemove={allowRemove}
+			resolveIcon={resolveIcon}
+			popoverBoundarySelector={popoverBoundarySelector}
+			animStyle={reveal.getItemStyle(i)}
+			menuOpen={tourStop === TILE_MENU_STOP && app.id === menuAppId}
+		/>
+	);
+
+	// The "Add apps and agents" tile: with a Catalog to open, the last cell of the grid (of My apps, with groups)
+	const addTile = onAddApps && (
+		// Raw button: the shell has no tile control (a dashed, tile-sized
+		// drop-in for the grid); Button is a text button.
+		<button type="button" style={S.addTile} onClick={onAddApps} title="Browse the Catalog and add apps and agents to your desktop" {...{ [ADD_ATTR]: '' }}>
+			<Plus size={18} />
+			Add apps and agents
+		</button>
+	);
+
+	/**
+	 * The person's groups, one grid each, in their order: My apps first,
+	 * headings once more than one group is drawn. A lone group is never
+	 * folded away, as it has no heading to open it from.
+	 *
+	 * @param doc - The tidy layout.
+	 * @returns The groups' column.
+	 */
+	const renderGroups = (doc: NonNullable<typeof layout>): React.ReactElement => {
+		const drawn = drawnGroups(showGroups(doc, apps), { editing: false, dragging: null });
+		const heading = showHeadings(drawn.length, false);
+		let index = 0;
+		return (
+			<div key={reveal.revealKey} style={S.groups}>
+				{drawn.map((group, g) => (
+					<DesktopGroup key={group.id} group={group} heading={heading} collapsed={heading && group.collapsed} gridStyle={S.grid} style={g > 0 ? S.groupAfter : undefined}>
+						{group.apps.map((app) => renderCard(app, index++))}
+						{group.mine && addTile}
+					</DesktopGroup>
+				))}
+			</div>
+		);
+	};
+
 	// The desktop itself: the greeting row, the notice, the host's slot and the cards
 	const content = (
 		<>
@@ -469,32 +546,17 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			{/* Empty state without the header row (picker/compact surfaces). */}
 			{!showHeader && apps.length === 0 && <p style={S.greetingSub}>{emptyMessage}</p>}
 
-			{/* App grid — with a Catalog to open, it is there even when empty: the add tile is the way to fill it */}
+			{/* App grid: with a Catalog to open, it is there even when empty; the add tile is the way to fill it.
+			    With the person's groups, one grid per group, My apps first; the add tile is the last cell of My apps. */}
 			{(apps.length > 0 || onAddApps) && (
-				<div key={reveal.revealKey} style={S.grid}>
-					{apps.map((app, i) => (
-						<DesktopAppCard
-							key={app.id}
-							app={app}
-							onLaunch={isAgent(app) ? () => launchAgent(app) : launch}
-							adapter={isAgent(app) ? agentAdapter : adapter}
-							status={statusOf(app.id)}
-							allowRemove={allowRemove}
-							resolveIcon={resolveIcon}
-							popoverBoundarySelector={popoverBoundarySelector}
-							animStyle={reveal.getItemStyle(i)}
-							menuOpen={tourStop === TILE_MENU_STOP && app.id === menuAppId}
-						/>
-					))}
-					{onAddApps && (
-						// Raw button: the shell has no tile control (a dashed, tile-sized
-						// drop-in for the grid); Button is a text button.
-						<button type="button" style={S.addTile} onClick={onAddApps} title="Browse the Catalog and add apps and agents to your desktop" {...{ [ADD_ATTR]: '' }}>
-							<Plus size={18} />
-							Add apps and agents
-						</button>
-					)}
-				</div>
+				layout ? (
+					renderGroups(layout)
+				) : (
+					<div key={reveal.revealKey} style={S.grid}>
+						{apps.map(renderCard)}
+						{addTile}
+					</div>
+				)
 			)}
 		</>
 	);
