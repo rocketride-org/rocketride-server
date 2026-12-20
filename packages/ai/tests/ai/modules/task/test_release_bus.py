@@ -334,7 +334,6 @@ async def test_a_run_of_a_deleted_team_that_started_before_the_release_is_never_
             user_id='user-a',
             team_id='team-1',
             org_id='org-1',
-            run_kind='dev',
             developer_id='acme',
             deployment_epoch=state_epoch,
         )

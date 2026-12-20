@@ -67,7 +67,7 @@ from ai.account.models import (
 from rocketride import EVENT_TYPE, TASK_STATE, TASK_STATUS
 from ..address import in_endpoint_scope
 from ai.account.app_deploy import _developer_id_of
-from ai.account.roots import KIND_ME, KIND_ORG, KIND_SPEC, KIND_TEAM, format_root
+from ai.account.roots import KIND_ME, KIND_ORG, KIND_TEAM, format_root
 from ai.modules.task.address import ENDPOINT_ANY_SOURCE, build_address
 from ai.modules.task.task_control import RESOLVE_ATTACH
 from ai.modules.task.types import SessionChanged, TaskError, TaskPermissionDenied, require_session
@@ -87,12 +87,13 @@ def owner_key(run_kind: str, owner_id: str, project_id: str, source: str, versio
     Build the owner-scoped monitor subscription key for a run.
 
     Monitor keys are ALWAYS owner-scoped — there is no unscoped project
-    key: a deploy run's owner is its team OR its user (@me), a dev run's
-    owner is its user, so two teams' deploys, two users' dev runs, and a
-    dev-vs-deploy pair of the same pipeline all land on distinct keys and
-    never alias. The run_kind SEGMENT is what separates a user's dev run
-    from that same user's personal (@me) deploy of the same pipeline —
-    both are user-owned, so owner_id alone would alias them.
+    key: a publication's run (``deploy``) is owned by its team OR its user
+    (@me), a pipeline the caller sent (``dev``) by its user, so two teams'
+    runs, two users' sent pipelines, and a sent-vs-published pair of the
+    same pipeline all land on distinct keys and never alias. The run_kind
+    SEGMENT (``TaskControl.run_kind``) is what separates a user's sent
+    pipeline from that same user's run of their personal (@me) publication
+    — both are user-owned, so owner_id alone would alias them.
 
     run_kind is a REQUIRED leading argument (mirroring the key layout) so
     a call site can never silently omit it and collapse the continua.
@@ -105,8 +106,8 @@ def owner_key(run_kind: str, owner_id: str, project_id: str, source: str, versio
     Args:
         run_kind (str): 'dev' | 'deploy' — the run's continuum
         owner_id (str): The run's owner — teamId for @team deploys, the org
-            id for @org (and unattended @public) runs, userId for dev runs,
-            @me deploys and a caller's @public run
+            id for @org (and unattended @public) runs, userId for sent
+            pipelines, @me deploys and a caller's @public run
         project_id (str): Project identity of the run
         source (str): Source component id of the run
         version (Optional[int]): The pinned version, or None
@@ -411,7 +412,7 @@ class MonitorCommands(DAPConn):
 
         # The owner-scoped keys the run's events reach (control_monitor_keys):
         # events land on the key of the run's OWNER (team for @team deploys,
-        # user for dev and @me), so a dev run, an @me deploy, and a @team
+        # user for a sent pipeline and @me), so a sent run, an @me deploy, and a @team
         # deploy of the same pipeline never alias in the keyspace. Every
         # match below, '*' included, carries only a run this connection sees
         # (run_view above).
@@ -737,11 +738,11 @@ class MonitorCommands(DAPConn):
 
         Subscription keys are owner-scoped (see :func:`owner_key`).
         ``team_id`` set addresses the team's deploy run; absent, the
-        caller's OWN runs — the dev continuum by default, or the caller's
-        personal (@me) deploy continuum when ``run_kind='deploy'``. A
-        project/source subscription therefore only ever receives the
-        caller's own events — a teammate's dev run is watchable only via
-        its task token.
+        caller's OWN runs — their sent pipelines' continuum (``dev``) by
+        default, or the caller's personal (@me) deploy continuum when
+        ``run_kind='deploy'``. A project/source subscription therefore only
+        ever receives the caller's own events — a teammate's sent run is
+        watchable only via its task token.
 
         Args:
             token (str): Unique identifier for the task to monitor
@@ -752,7 +753,7 @@ class MonitorCommands(DAPConn):
             team_id (str): Owner team — subscribe to that team's deploy run;
                 empty subscribes the caller's own runs
             run_kind (str): Teamless scope selector: '' / 'dev' = the
-                caller's dev runs; 'deploy' = the caller's personal @me
+                caller's sent pipelines; 'deploy' = the caller's personal @me
                 deploy runs. Ignored when team_id is set (a team scope is
                 always the deploy continuum).
             org_id (str): The active org — subscribe to the org's deploy
@@ -865,8 +866,9 @@ class MonitorCommands(DAPConn):
             # subscription before the launch). When it does, ONE resolver
             # names it (plan 3.2): the caller's developer id, the pipe and the
             # source; a key's endpoints scope is enforced inside it. The
-            # address is ROOTED at the continuum the key names (=team/<tid>/,
-            # @me/ or @spec/), so a dev-keyed subscription never reads a
+            # address is ROOTED at the owner the key names (=team/<tid>/,
+            # =org/<oid>/ or @me/), and on @me the run found must be of the
+            # kind the key names, so a dev-keyed subscription never reads a
             # personal deploy's status, nor the reverse; the all-sources
             # scope ('*') is no address at all
             developer_id = _developer_id_of(self)
@@ -885,9 +887,11 @@ class MonitorCommands(DAPConn):
                 elif org_id:
                     target = format_root(KIND_ORG, org_id, True, address)
                 else:
-                    target = format_root(KIND_ME if key_kind == 'deploy' else KIND_SPEC, rest=address)
+                    target = format_root(KIND_ME, rest=address)
                 resolution = await self._server.resolve_target(info, target, 'task.monitor', mode=RESOLVE_ATTACH)
                 control = resolution.control
+                if control.run_kind != key_kind:
+                    raise TaskError(TaskError.NOT_REGISTERED, f'no {key_kind} run of {address!r} is running')
 
                 # The task is running, we can fill it in
                 event_id = control.id
@@ -1050,7 +1054,7 @@ class MonitorCommands(DAPConn):
         # Get the project_id/source/pipeId if specified. Optional teamId
         # selects the team scope (that team's deploy run). Absent teamId is
         # the caller's OWN runs, where optional runKind picks the continuum:
-        # absent/'dev' = dev runs (today's behavior), 'deploy' = the
+        # absent/'dev' = the caller's sent pipelines, 'deploy' = the
         # caller's personal @me deploy runs — the ONE case teamId-presence
         # cannot express.
         project_id = args.get('projectId', None)

@@ -698,7 +698,7 @@ async def test_the_stamp_names_the_control_and_its_request(catalog, engines, eng
         'user-a',
         'org-1',
         control.address,
-        'spec',
+        'me',
     )
     assert stamp['controlId'] == control.control_id and is_control_id(stamp['controlId'])
     assert stamp['teamId'] == control.env_team
@@ -1125,7 +1125,7 @@ def _per_call(call, rounds: int = 500, repeats: int = 3) -> float:
 
 def _stamp_units(prepare) -> float:
     """What one frame's stamp costs through ``prepare``, in reference units timed in this process just before it."""
-    control = MagicMock(address='acme.docBrain.webhook_1', rung='spec', orgId='org-1', env={}, trace_level=None)
+    control = MagicMock(address='acme.docBrain.webhook_1', rung='me', orgId='org-1', env={}, trace_level=None)
     control.control_id = '=control/' + 'a' * 32
     control.env_team = 'team-1'
     conn = MagicMock(_account_info=_caller(), request_context=None)
@@ -1938,7 +1938,6 @@ async def _teams_control(ts):
         user_id='user-a',
         team_id='team-1',
         org_id='org-1',
-        run_kind='deploy',
         owner_kind='team',
         rung='team',
         developer_id='acme',

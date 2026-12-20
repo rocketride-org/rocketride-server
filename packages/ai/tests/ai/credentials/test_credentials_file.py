@@ -644,6 +644,30 @@ def test_each_recorder_keeps_their_own_requirements_of_one_dev_pipeline(ring, pa
             ring.put_requirements(org_id=ORG, pipeline_key='dev:a', nodes=[], recorded_by=recorder)
 
 
+def test_a_persons_requirements_and_the_orgs_live_side_by_side_under_one_key(ring, path):
+    """A developer's sent copy of a pipe they published: their rows and the org's under one key, each replaced alone."""
+    ring.put_requirements(org_id=ORG, pipeline_key='acme.search', nodes=_needs(('store_1', ['docs'])))
+    ring.put_requirements(
+        org_id=ORG, pipeline_key='acme.search', nodes=_needs(('store_1', ['other']), ('llm_1', [])), recorded_by=USER
+    )
+
+    def held(backend=ring):
+        return sorted(
+            (row['recorded_by'] or '', row['node_id'], row['scopes'])
+            for row in backend.requirements(org_id=ORG, pipeline_key='acme.search')
+        )
+
+    both = [('', 'store_1', ['docs']), (USER, 'llm_1', []), (USER, 'store_1', ['other'])]
+    assert held() == both and held(FileKeyringBackend(path)) == both
+
+    # The org's rows replaced whole, as a recompute writes them: the person's stay
+    ring.put_requirements(org_id=ORG, pipeline_key='acme.search', nodes=_needs(('store_2', [])))
+    assert held() == [('', 'store_2', []), (USER, 'llm_1', []), (USER, 'store_1', ['other'])]
+    # The person's removed: the org's stay
+    ring.put_requirements(org_id=ORG, pipeline_key='acme.search', nodes=[], recorded_by=USER)
+    assert held() == [('', 'store_2', [])]
+
+
 def test_a_file_whose_requirements_name_no_recorder_is_read_as_recorded_for_nobody(ring, path):
     ring.put_requirements(org_id=ORG, pipeline_key='acme.search', nodes=_needs(('store_1', ['docs'])))
     with open(path, encoding='utf-8') as f:

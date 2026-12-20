@@ -218,12 +218,14 @@ async def _private_run(client, seen: List[str]) -> None:
     """A dev run of the person's own pipeline: a private engine."""
     project = str(uuid.uuid4())
     pipeline = _pipeline(project)
+    developer = ((client.get_account_info() or {}).get('organization') or {}).get('developerId')
     mine = await client.credentials.create(
         type='exa', scope='user', name=f'masking-{project[:8]}', secret_fields={'apikey': SECRET}
     )
     seen.append(('connection', mine['id']))
-    # The person's own choice for the node: an older exa connection of theirs (their default) would hold no SECRET
-    await client.credentials.use(f'dev:{project}', _NODE_ID, mine['id'])
+    # The person's own choice for the node, under the key a pipeline they send reads (<developerId>.<project>): an
+    # older exa connection of theirs (their default) would hold no SECRET
+    await client.credentials.use(f'{developer}.{project}', _NODE_ID, mine['id'])
     started = await client.use(pipeline=pipeline)
     token = started['token']
     await client.add_monitor({'token': token}, _MONITOR_TYPES)

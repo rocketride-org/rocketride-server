@@ -26,7 +26,7 @@
 // node it saved. A DIRECT connection has no pipe of its own, so this module
 // starts one for it — a two-node spec (a `tools` source hosting the
 // configured database node) through `client.use()`, which answers the id
-// of the caller's @spec control in the token slot. The node holds no login:
+// of the caller's own control in the token slot. The node holds no login:
 // before each start the record's keyring connection is made the person's own
 // choice for it (`credentials.use`), under the key the temp pipeline's run
 // reads it under. The project id names the record AND the connection
@@ -46,7 +46,7 @@ import type { SqlEndpoint } from './types';
 import type { SavedSqlConnection } from './savedConnections';
 import { getSavedConnection } from './savedConnections';
 import { isOldProfileForm, withoutLogin } from './keyring';
-import { DIRECT_PROJECT_PREFIX, TOOLS_PROVIDER, TOOLS_SOURCE_ID, directAgentKey, directNodeId, directProjectId } from './directPipe';
+import { DIRECT_PROJECT_PREFIX, TOOLS_PROVIDER, TOOLS_SOURCE_ID, directAgentKey, directAppId, directNamespace, directNodeId, directProjectId } from './directPipe';
 import type { DirectPair } from './directPipe';
 
 // =============================================================================
@@ -55,30 +55,6 @@ import type { DirectPair } from './directPipe';
 
 /** Idle ttl of a direct connection's temp pipeline (seconds). */
 const DIRECT_TTL_SECONDS = 15 * 60;
-
-// =============================================================================
-// THE APP THE TEMP PIPELINES RUN FOR
-// =============================================================================
-
-/**
- * The shell's active app id in this realm, passed as `appId` when a temp
- * pipeline starts: the run is attributed to that app and lives in its
- * namespace, so a user whose organization has no developer id can open a
- * direct connection. Undefined until the realm's root says which app is
- * active; a temp pipeline then starts with no `appId`, as it always did.
- */
-let activeAppId: string | undefined;
-
-/**
- * Names the app this realm's temp pipelines run for: the app the user has
- * open in the shell. Called by the mount that knows it (`useWorkspace()`);
- * a realm that cannot know it never calls this.
- *
- * @param appId - The shell's active app id, or undefined to send none.
- */
-export function setDirectAppId(appId: string | undefined): void {
-	activeAppId = appId || undefined;
-}
 
 // =============================================================================
 // KEYS
@@ -241,8 +217,8 @@ export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlCo
 	const key = endpointKeyForConnection(conn);
 	// The app at open time, not at revival: a revival after the shell switched
 	// apps restarts the same connection, so it stays attributed to the app
-	// that opened it.
-	const appId = activeAppId;
+	// that opened it, and its connection choice stays in that app's namespace.
+	const appId = directAppId();
 	const start = async (revival: boolean): Promise<void> => {
 		// Step 1: the record as it is NOW. A revival after the record was
 		// edited or moved into a connection starts with its current config and
@@ -271,6 +247,8 @@ export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlCo
 		const pair: DirectPair = { recordId: record.id, provider: record.provider, connectionId: record.connectionId };
 		const projectId = directProjectId(pair);
 		const nodeId = directNodeId(record.provider);
+		// The namespace the run lives in, the app's or the account's: none refuses the start here
+		const namespace = directNamespace(client, appId);
 
 		// Step 3: this realm's live control started under another project id
 		// (another connection or provider) is stopped at once; the ttl ends
@@ -301,7 +279,7 @@ export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlCo
 		if (current && !(now?.mode === 'direct' && now.connectionId === pair.connectionId && now.provider === pair.provider)) {
 			throw new Error(`${record.name} was deleted or moved to another connection while it was starting, so it is not started with the previous one`);
 		}
-		await client.credentials.use(directAgentKey(pair), nodeId, record.connectionId);
+		await client.credentials.use(directAgentKey(pair, namespace), nodeId, record.connectionId);
 
 		// Step 5: the temp pipeline, its node config without any login field
 		// an old record may still hold

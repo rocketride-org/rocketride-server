@@ -62,10 +62,10 @@ Central orchestration server managing:
   ``(owner, rung, project_id, hash(resolved config))`` and handled by a
   control id, each holding exactly one engine
 - Engines (``TaskEngine``): the running processes, keyed by the SHAPE of the
-  spec: qualified by its owner on ``@spec`` (one engine per owner per shape),
-  bare on the published rungs (one engine per shape for every caller, each
-  control with its own IGlobal set), except a shape that can serve one owner
-  only (a self-driven source), which keeps its owner on every rung
+  spec and its node versions: bare and shared (one engine per shape for every
+  caller, each control with its own IGlobal set), except an isolated run's,
+  which is its caller's, and a shape that can serve one control only (a
+  self-driven source), which keeps its owner
 - DAP connections (debugging and control interfaces)
 - Event broadcasting (real-time monitoring and notifications)
 - Resource management (automatic cleanup and metrics)
@@ -135,7 +135,7 @@ from ai.account.models import (
     run_view,
 )
 from ai.account.pipe_deploy import Pin, listing_of, resolve_pins, team_root, teams_to_probe, version_deploy_failed
-from ai.account.roots import KIND_CONTROL, KIND_ME, KIND_NONE, KIND_ORG, KIND_PUBLIC, KIND_SPEC, KIND_TEAM
+from ai.account.roots import KIND_CONTROL, KIND_ME, KIND_NONE, KIND_ORG, KIND_PUBLIC, KIND_TEAM
 from ai.account.file_store import declared_roots
 from ai.account.store import StorageError, Store
 from ai.account.server_bus import (
@@ -170,7 +170,6 @@ from .task_control import (
     is_control_id,
     mint_control_id,
     parse_ttl,
-    sent_key,
 )
 from .engine_key import (
     CONST_OWNER_SEPARATOR,
@@ -487,7 +486,7 @@ def _require_format(pipeline: Dict[str, Any], version: bool) -> None:
 
 def _runs_a_version(control: Any) -> bool:  # noqa: ANN401
     """
-    Whether a control runs a registry version: a deployment's run, or a run of an app's own pipe.
+    Whether a control runs a registry version: a publication's run, or a run of an app's own pipe.
 
     Its refusals say to publish the pipeline again, as validate of that pipe says.
 
@@ -497,7 +496,7 @@ def _runs_a_version(control: Any) -> bool:  # noqa: ANN401
     Returns:
         True for a registry version.
     """
-    return control.run_kind != 'dev' or control.by_reference is not None
+    return control.deployment is not None or control.by_reference is not None
 
 
 def _require_valid_parameters(pipeline: Dict[str, Any]) -> None:
@@ -833,7 +832,7 @@ class ControlRegistry(MutableMapping):
 
     def for_org(self, org_id: str) -> List[TaskControl]:
         """
-        Every registered control ``org_id`` pays for (``billing.org_id``), idle and dormant ones included.
+        Every registered control ``org_id`` pays for (``billing.org_id``), idle, dormant and ended ones included.
 
         Args:
             org_id: The paying org.
@@ -871,13 +870,13 @@ class ControlRegistry(MutableMapping):
 # =============================================================================
 
 
-#: What owns a run on each rung (plan 8.3): its run kind and the owner kinds that fit.
-_RUNG_OWNERS: Dict[str, Tuple[str, Tuple[str, ...]]] = {
-    'spec': ('dev', ('user',)),
-    'me': ('deploy', ('user',)),
-    'team': ('deploy', ('team',)),
-    'org': ('deploy', ('org',)),
-    'public': ('deploy', ('user', 'org')),
+#: Who may own a run on each rung (plan 8.3): the owner kinds that fit. A
+#: pipeline the caller sends is on ``me``, owned by the caller.
+_RUNG_OWNERS: Dict[str, Tuple[str, ...]] = {
+    'me': ('user',),
+    'team': ('team',),
+    'org': ('org',),
+    'public': ('user', 'org'),
 }
 
 
@@ -887,9 +886,9 @@ class RungPlan:
     The rungs one target walks (plan 3.2).
 
     Attributes:
-        rungs: The rungs, in the fixed order (``spec``, ``me``, ``team``,
-            ``org``, ``public``): all of them for a bare address, one for a
-            rooted one.
+        rungs: The rungs, in the fixed order (``me``, ``team``, ``org``,
+            ``public``): all of them for a bare address, one for a rooted
+            one. A publication can answer on each.
         teams: The team ids ``@team`` probes, in order: the caller's team
             order (a scoped key's frozen team), or the one team a team root
             names; empty when ``team`` is not walked.
@@ -900,11 +899,6 @@ class RungPlan:
     rungs: Tuple[str, ...]
     teams: Tuple[str, ...] = ()
     root: str = ''
-
-    @property
-    def published(self) -> Tuple[str, ...]:
-        """The plan's published rungs, the ones a publication can answer (every rung but ``@spec``)."""
-        return tuple(rung for rung in self.rungs if rung != 'spec')
 
 
 def _rungs_after(plan: RungPlan, rung: str, team_id: str) -> RungPlan:
@@ -1914,7 +1908,7 @@ class TaskServer(DAPBase):
         The control a client names by its id, re-checked against the caller (plan section 1).
 
         Every verb that names a control id comes here: the registry hit is
-        followed by the owner check (the owner on ``@spec``/``@me``,
+        followed by the owner check (the owner on ``@me``,
         membership on ``@team``, ``sys.admin`` anywhere), never by the id
         alone. A foreign id and an unknown id are refused the SAME way,
         ``permission_denied``: the registry is no existence oracle.
@@ -1977,11 +1971,12 @@ class TaskServer(DAPBase):
 
         - A control id is one registry hit, the caller re-checked
           (``control_by_id``).
-        - A bare address walks the ladder in the fixed order (``@spec``, then
-          ``@me``, then each team in the caller's team order, then ``@org``,
-          then ``@public``); ``@spec`` is attach-only and skipped for a key
-          with an ``endpoints`` scope (a production webhook never lands on
-          the owner's Play'd run).
+        - A bare address walks the ladder in the fixed order (``@me``, then
+          each team in the caller's team order, then ``@org``, then
+          ``@public``). On ``@me`` the caller's own control answers first,
+          a pipeline they sent included, whatever key the call was made
+          with; a key with an ``endpoints`` scope is held to it there as on
+          every rung.
         - A rooted address walks ONLY its root's rung and never falls
           through: nothing serving there is ``TASK_NOT_REGISTERED`` naming
           that one rung. ``@<team>/`` and ``=team/<tid>/`` need membership,
@@ -1989,8 +1984,9 @@ class TaskServer(DAPBase):
           ``@org/`` and ``=org/<oid>/`` name the active org only.
         - A ``:<version>`` pins a registry version on a published rung (plan
           3.2, ``_resolve_version``): the rung the root names, or on a bare
-          address the rung the ladder picks for the publications (``@spec``
-          refuses a version). The rung's published version is an ordinary
+          address the rung the ladder picks for the publications. The
+          caller's sent pipeline is no version: a call naming the published
+          version never repoints it. The rung's published version is an ordinary
           call there; any other needs ``task.control`` on that rung, and
           ``@public`` serves only ``ready`` versions. A refusal on that rung
           is final. A pinned run is a control of its own (``:<version>`` in
@@ -2047,7 +2043,7 @@ class TaskServer(DAPBase):
 
         Raises:
             TaskError: TASK_INVALID_ARGUMENT (grammar, a refused or retired
-                root, a ``@spec`` version), TASK_SOURCE_REQUIRED, or
+                root), TASK_SOURCE_REQUIRED, or
                 TASK_NOT_REGISTERED (with ``rungsTried``) when nothing answers.
             PermissionError: Unauthenticated, no permission, a team root the
                 caller is not a member of (or not a scoped key's frozen
@@ -2117,7 +2113,7 @@ class TaskServer(DAPBase):
         label = target.root_text
 
         # Step 2: the caller's own rungs
-        if target.root in (KIND_SPEC, KIND_ME, KIND_PUBLIC):
+        if target.root in (KIND_ME, KIND_PUBLIC):
             return RungPlan((target.root,), (), label)
 
         # Step 3: one team, by name (ignoring case) or by id, a member's only
@@ -2147,9 +2143,8 @@ class TaskServer(DAPBase):
         """
         A ``:<version>`` call (plan 3.2, C.36): the version pinned on the rung the target picks.
 
-        ``@spec`` refuses a version. Otherwise the version pins the rung the
-        root names, or on a bare address the rung the ladder picks for the
-        publications (``@spec`` skipped); nothing there is
+        The version pins the rung the root names, or on a bare address the
+        rung the ladder picks for the publications; nothing there is
         ``TASK_NOT_REGISTERED`` naming the rungs, and a refusal on that rung
         is final. The rung's published version is an ordinary call: the
         rung's own control answers. Any other version must be on the
@@ -2173,8 +2168,7 @@ class TaskServer(DAPBase):
             The ``Resolution``.
 
         Raises:
-            TaskError: TASK_INVALID_ARGUMENT (``field='version'``) for a
-                ``@spec`` version; TASK_NOT_REGISTERED when no publication
+            TaskError: TASK_NOT_REGISTERED when no publication
                 serves the rung, the version is not on its rail or failed to
                 deploy, or (attach) no control runs it; TASK_SOURCE_REQUIRED.
             TaskPermissionDenied: The caller may not reach the version
@@ -2183,27 +2177,15 @@ class TaskServer(DAPBase):
         # Deferred: the account singleton loads after this module
         from ai.account import account
 
-        text = format_target(target)
-
-        # Step 1: a spec run has no version
-        if plan.rungs == ('spec',):
-            raise TaskError(
-                TaskError.INVALID_ARGUMENT,
-                f'{text!r}: a @spec run is the spec you submitted and has no version',
-                field='version',
-            )
-
-        # Step 2: the publication the version pins: the rung the root names,
-        # or the one the ladder picks (skipping @spec)
-        published = RungPlan(plan.published, plan.teams, plan.root)
+        # Step 1: the publication the version pins: the rung the root names, or the one the ladder picks
         state_epoch = time.monotonic()
-        pins = await resolve_pins('pipe', account_info, target.dotted, rungs=published.rungs, teams=published.teams)
+        pins = await resolve_pins('pipe', account_info, target.dotted, rungs=plan.rungs, teams=plan.teams)
         pin = pins.first
         if pin is None:
-            raise self._not_registered(target.dotted, [f'@{rung}' for rung in published.rungs], published)
+            raise self._not_registered(target.dotted, [f'@{rung}' for rung in plan.rungs], plan)
         rung_plan = RungPlan((pin.rung,), (pin.deployment.team,) if pin.rung == 'team' else (), plan.root)
 
-        # Step 3: the rung's published version is an ordinary call on that
+        # Step 2: the rung's published version is an ordinary call on that
         # rung. The walk reads the pin again, so it is held to this version:
         # a promotion in between never lets it act on (or start) another one,
         # a bare name still means this version's default (read from this pin),
@@ -2218,7 +2200,7 @@ class TaskServer(DAPBase):
                 if e.code != TaskError.NOT_REGISTERED:
                     raise
 
-        # Step 4: any other version is on the rail, needs task.control on a
+        # Step 3: any other version is on the rail, needs task.control on a
         # team or the org rung, on the store must be ready, and did not fail
         deployment = pin.deployment
         entries = await account.deployments_versions(deployment.org_id, deployment.project_id)
@@ -2256,7 +2238,7 @@ class TaskServer(DAPBase):
                 rungsTried=[f'@{pin.rung}'],
             )
 
-        # Step 5: the caller's pinned control, attached when registered
+        # Step 4: the caller's pinned control, attached when registered
         attribution = caller_attribution(
             pin.rung, account_info, deployment=deployment, billing_stamp=pin.billing_team_id
         )
@@ -2311,7 +2293,7 @@ class TaskServer(DAPBase):
                 raise self._not_registered(target.dotted, [f'@{pin.rung}'], rung_plan)
             return Resolution(target, None, pinned_pin, False, artifact)
 
-        # Step 6: start it from the version's artifact
+        # Step 5: start it from the version's artifact
         control, started = await self._start_from_pin(
             pinned_pin, address, account_info, require, pinned=True, state_epoch=state_epoch, launch=launch
         )
@@ -2401,12 +2383,13 @@ class TaskServer(DAPBase):
                     except TaskError as e:
                         if (
                             e.code != TaskError.SOURCE_REQUIRED
-                            or getattr(e, 'rung', '') == 'spec'
+                            or getattr(e, 'sent', False)
                             or expect_version is not None
                         ):
                             raise
                         # An ambiguous rung is read again among the runs of the version it publishes, as a start
-                        # reads it (_candidates): a run of a version no longer published never makes it ambiguous
+                        # reads it (_candidates): a run of a version no longer published never makes it ambiguous.
+                        # Several pipelines the caller sent are no version of anything: that ambiguity stands
                         control, held = self._published_among(
                             target.address,
                             account_info,
@@ -2500,8 +2483,8 @@ class TaskServer(DAPBase):
         """
         The publication a caller's live run should now be moved to, or None when it runs the published version.
 
-        Only a run of a publication's published version is moved: a dev run has no publication, and a run of a
-        named ``:N`` version keeps that version by name. The rung's publication is the one among ``candidates``
+        Only a run of a publication's published version is moved: a sent pipeline's run has no publication, and a
+        run of a named ``:N`` version keeps that version by name. The rung's publication is the one among ``candidates``
         on the run's own rung and deployment (the ladder already read it); ``@me`` answers with its control
         alone, so its publication is read here.
 
@@ -2543,9 +2526,9 @@ class TaskServer(DAPBase):
         """
         What answers ``parsed`` for this caller on the plan's rungs, in the ladder's order. A pure read.
 
-        - The caller's registered ``@spec`` or ``@me`` control, when there is
-          one, is the whole answer: ``@spec`` has no publication to compare
-          with, and nothing outranks ``@me``.
+        - The caller's registered ``@me`` control, when there is one, is the
+          whole answer: nothing outranks ``@me``, and a pipeline the caller
+          sent, which runs there, has no publication to compare with.
         - Otherwise the serving publications and the caller's registered
           control (``@team``, ``@org`` or ``@public``) are merged by rung rank
           — ``@me``, each team in the plan's order, ``@org``, ``@public`` — a
@@ -2562,7 +2545,9 @@ class TaskServer(DAPBase):
           from the control walk: no default is known there) is HELD at its
           place in that order: an earlier rung's publication still answers
           first, and the refusal stands where the rung's control would have
-          stood. On ``@spec`` it is raised at once (nothing comes before it).
+          stood. Several pipelines the caller sent under the bare name are
+          raised at once (they are on ``@me``, which nothing comes before,
+          and they are no version of a publication).
         - A held rung that publishes a version with no default is read again
           among the live runs of that version (``_published_among``): a run
           of another version is passed over, so the published version's one
@@ -2591,15 +2576,15 @@ class TaskServer(DAPBase):
             caller when it is reached); empty when no rung has anything.
 
         Raises:
-            TaskError: TASK_SOURCE_REQUIRED on ``@spec``.
+            TaskError: TASK_SOURCE_REQUIRED for several pipelines the caller sent.
             PermissionError: No permission, or outside the key's endpoints scope.
             StorageError: The plan's publications cannot be read.
         """
         # Step 1: the caller's registered control on the plan's rungs, a bare
         # name read as each rung's default source; an ambiguous rung is held
-        # at its place in the order (only @spec, which nothing precedes,
-        # raises at once). What the walk reads is kept even when it raises,
-        # so a held rung reuses the publications it read
+        # at its place in the order (several sent pipelines, on @me, which
+        # nothing precedes, raise at once). What the walk reads is kept even
+        # when it raises, so a held rung reuses the publications it read
         held: Optional[TaskError] = None
         reads = _BareNameReads()
         try:
@@ -2607,7 +2592,7 @@ class TaskServer(DAPBase):
                 parsed, account_info, require, True, rungs, plan, expect_pin=expect_pin, reads=reads
             )
         except TaskError as e:
-            if e.code != TaskError.SOURCE_REQUIRED or getattr(e, 'rung', '') == 'spec':
+            if e.code != TaskError.SOURCE_REQUIRED or getattr(e, 'sent', False):
                 raise
             live, held = None, e
         except StorageError:
@@ -2618,19 +2603,17 @@ class TaskServer(DAPBase):
             if reads.pins is None:
                 raise
             live = None
-        if live is not None and live.rung in ('spec', 'me'):
+        if live is not None and live.rung == 'me':
             return [live]
 
         # Step 2: the publications (the ones the walk read for the defaults,
         # when it read them), merged with the control by rung rank
         if reads.pins is not None:
             pins: Tuple[Pin, ...] = reads.pins
-        elif plan.published:
+        elif plan.rungs:
             pins = tuple(
                 (
-                    await resolve_pins(
-                        'pipe', account_info, build_address(*parsed), rungs=plan.published, teams=plan.teams
-                    )
+                    await resolve_pins('pipe', account_info, build_address(*parsed), rungs=plan.rungs, teams=plan.teams)
                 ).pins
             )
         else:
@@ -2780,8 +2763,9 @@ class TaskServer(DAPBase):
         the walk stops there before checking any of them (``_DefaultUnread``), the rung's default is read,
         and the walk runs again over the same rungs, in the same order, with the same checks. Where no
         default is known the live sources decide as before (one answers, several raise
-        ``TASK_SOURCE_REQUIRED``): on ``@spec``, whose run keeps no author's default once started
-        (``_admit_spec`` stamps the run's own source on its pipeline), on a rung that publishes nothing,
+        ``TASK_SOURCE_REQUIRED``): among the pipelines the caller sent, which answer on ``@me`` before its
+        publication and keep no author's default once started (``_admit_spec`` stamps the run's own source
+        on its pipeline), on a rung that publishes nothing,
         for a publication with several sources and no default, and, on an attach, for a publication
         whose artifact cannot be read and, on an attach that names no version, for publications that
         cannot be read at all. On ``@team`` the default is the one of the team the walk stopped
@@ -2878,7 +2862,7 @@ class TaskServer(DAPBase):
 
             # The plan's publications, read once per request (none known after a failed read on an attach)
             if reads.pins is None:
-                reads.pins = await _pins_of(plan.published, plan.teams)
+                reads.pins = await _pins_of(plan.rungs, plan.teams)
 
             # The rung's default: none for a rung that publishes nothing (on @team, the team the walk stopped at)
             rung, team_id = slot
@@ -2984,25 +2968,30 @@ class TaskServer(DAPBase):
         One walk of the plan's rungs over the registry indexes: the first hit, verified, or None.
 
         Every probe is an index lookup (plan 3.2), never a registry walk:
-        ``@spec``/``@me``/``@public`` are one name-index probe each
-        (``<rung>.<userId>.<address>``), ``@team`` is one probe per team in
-        the plan (``team.<teamId>.<userId>.<address>``: the caller's OWN
-        control of that team's publication; first hit wins, the order is
-        total, so there is no ambiguity), ``@org`` one probe
-        (``org.<orgId>.<userId>.<address>``), and a two-segment address first
+        ``@me`` is one name-index probe (``me.<userId>.<userId>.<address>``:
+        the caller's own control, a pipeline they sent or their run of their
+        personal publication), ``@team`` is one probe per team in the plan
+        (``team.<teamId>.<userId>.<address>``: the caller's OWN control of
+        that team's publication; first hit wins, the order is total, so
+        there is no ambiguity), ``@org`` one probe
+        (``org.<orgId>.<userId>.<address>``), ``@public`` one probe
+        (``public.<userId>.<address>``), and a two-segment address first
         reads the pipe's registered sources. The cost is O(caller's teams x
         sources) whatever the registry holds. With ``defaults``
         (``_walk_by_default``) a two-segment address is the default source of
         the version each rung publishes: on such a rung only that source's run
-        answers. Where no default is known (``@spec``, a rung that publishes
-        nothing, a publication with several sources and no default) it
-        resolves when exactly one source answers; several raise
-        ``TASK_SOURCE_REQUIRED``. A run with no caller (a schedule, a
+        answers, except a pipeline the caller sent, which answers on ``@me``
+        whatever ``@me`` publishes. Where no default is known (the caller's
+        sent pipelines, a rung that publishes nothing, a publication with
+        several sources and no default) it resolves when exactly one source
+        answers; several raise ``TASK_SOURCE_REQUIRED`` (``sent`` set when
+        they are sent pipelines). A run with no caller (a schedule, a
         run-now) is under ``-`` in its key and never answers a caller's data
         request; an attach (``unattended``: a monitor, a stop) falls back to
-        it on the team and org rungs when the caller has no control of their
-        own there, for a caller who may watch that run (plan 8.3: the team's
-        members with ``task.monitor``, the org's admins). A caller whose own
+        it on the me, team and org rungs when the caller has no control of
+        their own there, for a caller who may watch that run (plan 8.3: the
+        publisher of a personal one, the team's members with
+        ``task.monitor``, the org's admins). A caller whose own
         controls there are all of another source than the rung's default
         gets no fallback: a start by the bare name would start the default
         under their name, never answer with the unattended run, so the
@@ -3016,17 +3005,18 @@ class TaskServer(DAPBase):
             live_only: Consider only live (or dormant) controls.
             rungs: Filled with the rungs this walk tried, in order.
             plan: The rungs (and, on ``@team``, the teams) to walk.
-            unattended: An attach: on the team and org rungs, fall back to the
-                run with no caller (a schedule, a run-now).
+            unattended: An attach: on the me, team and org rungs, fall back to
+                the run with no caller (a schedule, a run-now).
             expect_version: A ``:N`` call's version (the rung's published
                 one): controls of any other version are passed over before
                 the source is chosen, so version 1's live sources never make
-                a source-less call on version 2 ambiguous.
+                a source-less call on version 2 ambiguous; a sent pipeline,
+                which has no version, among them.
             defaults: For a two-segment address, the default source of each
                 rung read so far, keyed ``(rung, team id or '')``; None (no
                 default) where the rung publishes nothing or its publication
                 names no default. None walks every source, as an address with
-                its source and ``@spec`` always do.
+                its source and the caller's sent pipelines always do.
 
         Returns:
             The control the first answering rung resolved, or None.
@@ -3057,8 +3047,15 @@ class TaskServer(DAPBase):
                 and (expect_version is None or control.version == expect_version)
             )
 
-        def _pick(candidates: List[TaskControl], rung: str, team_id: str = '') -> Optional[TaskControl]:
-            """One control, or the source-required error (naming its rung and team) when several sources answer."""
+        def _pick(
+            candidates: List[TaskControl], rung: str, team_id: str = '', *, sent: bool = False
+        ) -> Optional[TaskControl]:
+            """
+            One control, or the source-required error (naming its rung and team) when several sources answer.
+
+            ``sent`` marks candidates that are pipelines the caller sent: their ambiguity is no publication's,
+            and the error carries it so the resolver raises it at once.
+            """
             if not candidates:
                 return None
             if len(candidates) > 1:
@@ -3070,13 +3067,14 @@ class TaskServer(DAPBase):
                     sources=sources,
                     rung=rung,
                     teamId=team_id,
+                    sent=sent,
                 )
             return candidates[0]
 
         def _narrowed(found: List[TaskControl], rung: str, owner_id: str) -> List[TaskControl]:
             """``found`` held to the rung's default source when the address names none and ``defaults`` is given."""
-            # An address with its source, a walk without defaults, and @spec (no publication) keep every source
-            if defaults is None or parsed.source is not None or rung == 'spec' or not found:
+            # An address with its source and a walk without defaults keep every source
+            if defaults is None or parsed.source is not None or not found:
                 return found
             # The rung's default is read before any of its controls is checked or chosen
             slot = (rung, owner_id if rung == 'team' else '')
@@ -3095,11 +3093,14 @@ class TaskServer(DAPBase):
             """The caller's own control on ``rung`` under ``owner_id``: one index probe per full address, the most recent usable one."""
             found = []
             for a in addresses:
-                # The caller's sent-pipeline control is under its own key (``sent_key``)
-                key = sent_key(user_id, a) if rung == SENT_RUNG else control_key(rung, owner_id, a, user_id)
-                usable = [c for c in registry.lookup(key) if _usable(c)]
+                usable = [c for c in registry.lookup(control_key(rung, owner_id, a, user_id)) if _usable(c)]
                 if usable:
                     found.append(usable[0])
+            # A pipeline the caller sent (on @me, under the key their own publication's run takes) is theirs
+            # whatever the rung publishes: it answers before the rung's default is read
+            sent = [c for c in found if rung == SENT_RUNG and c.deployment is None]
+            if sent:
+                return _pick(sent, rung, sent=True)
             # A caller whose own runs here are all of another source than the default is marked, so the
             # attach's fallback to the unattended run is not taken on this rung
             own = _narrowed(found, rung, owner_id)
@@ -3128,23 +3129,20 @@ class TaskServer(DAPBase):
                     found.append(usable[0])
             return _pick(_narrowed(found, rung, owner_id), rung, owner_id if rung == 'team' else '')
 
-        # Step 2: @spec, the caller's own presence. Attach-only, and skipped
-        # for a scoped (machine) credential.
-        if endpoints is None and SENT_RUNG in plan.rungs:
-            rungs.append(f'@{SENT_RUNG}')
-            control = _exact(SENT_RUNG, user_id)
-            if control is not None:
-                return self._verify_control(control, account_info, require)
-
-        # Step 3: @me, the caller's personal (user-owned) deployment run
+        # Step 2: @me, the caller's own control: a pipeline they sent, or their run of their personal
+        # publication. Their run of it with no caller (a schedule, a run-now) is under '-' and answers an
+        # attach only, where they have no control of their own. Whatever the credential, a scoped key's
+        # endpoints hold here as on every rung
         if 'me' in plan.rungs:
             rungs.append('@me')
             control = _exact('me', user_id)
+            if control is None and ('me', user_id) not in narrowed_away:
+                control = _no_caller('me', user_id)
             if control is not None:
                 check_endpoint_scope(endpoints, control.address)
                 return self._verify_control(control, account_info, require)
 
-        # Step 4: @team, the plan's teams in order (the caller's team order,
+        # Step 3: @team, the plan's teams in order (the caller's team order,
         # a rooted address's one team, or a scoped key's frozen team): the
         # caller's own control of each team's publication, one probe per team
         # and address; the team's other callers and its unattended runs are
@@ -3160,7 +3158,7 @@ class TaskServer(DAPBase):
                     check_endpoint_scope(endpoints, control.address)
                     return self._verify_control(control, account_info, require)
 
-        # Step 5: @org, the caller's own control of the active org's publication
+        # Step 4: @org, the caller's own control of the active org's publication
         if 'org' in plan.rungs:
             rungs.append('@org')
             org_id = str((getattr(account_info, 'organization', None) or {}).get('id') or '')
@@ -3174,7 +3172,7 @@ class TaskServer(DAPBase):
                 check_endpoint_scope(endpoints, control.address)
                 return self._verify_control(control, account_info, require)
 
-        # Step 6: @public, the caller's own control on a store publication
+        # Step 5: @public, the caller's own control on a store publication
         if 'public' in plan.rungs:
             rungs.append('@public')
             control = _exact('public', user_id)
@@ -3189,8 +3187,7 @@ class TaskServer(DAPBase):
         The not-found error: the address and the rungs ACTUALLY tried (plan 3.8).
 
         A rooted address names its one rung as the caller wrote it
-        (``@Development``, ``=team/<tid>``, ``@me``), tried or not: a scoped
-        key's ``@spec/`` walks nothing and is still refused naming ``@spec``.
+        (``@Development``, ``=team/<tid>``, ``@me``), tried or not.
         """
         tried = [plan.root] if plan.root else list(rungs_tried)
         return TaskError(
@@ -4352,16 +4349,30 @@ class TaskServer(DAPBase):
             return None
         return await account.concurrency_limit(org_id)
 
+    def _active_controls_of(self, org_id: str) -> int:
+        """
+        How many active controls ``org_id`` pays for: the registered ones that are live (running, idle or dormant).
+
+        Args:
+            org_id: The paying org.
+
+        Returns:
+            The count; 0 for ``''``.
+        """
+        return sum(1 for control in self._task_control.for_org(org_id) if control.live)
+
     def _require_concurrency_room(self, control: TaskControl, limit: Optional[int]) -> None:
         """
-        Refuse to register a new control when its paying org's registered controls already reach ``limit``.
+        Refuse to register a new control when its paying org's active controls already reach ``limit``.
 
-        Every registered control the org pays for counts, idle and dormant
-        ones included until the ttl sweep removes them. Called with no await
-        before the registration it guards, so two starts cannot both take
-        the org's last place. Only a start that would register a new control
-        calls it: a control used, attached to, restarted or woken is already
-        counted.
+        Every LIVE control the org pays for counts (``_active_controls_of``):
+        an idle one, and a dormant one whose next request starts its engine
+        again, until the ttl sweep ends it. One whose run ended (a ttl stop
+        leaves it registered for the cleanup pass) takes no place. Called
+        with no await before the registration it guards, so two starts
+        cannot both take the org's last place. Only a start that would
+        register a new control calls it: a control used, attached to,
+        restarted or woken is already counted.
 
         Args:
             control: The control about to be registered.
@@ -4373,7 +4384,7 @@ class TaskServer(DAPBase):
         """
         if limit is None:
             return
-        active = len(self._task_control.for_org(control.billing.org_id))
+        active = self._active_controls_of(control.billing.org_id)
         if active >= limit:
             raise TaskError(
                 TaskError.ENGINE_UNAVAILABLE,
@@ -5169,7 +5180,7 @@ class TaskServer(DAPBase):
         The publisher's kill switch (disable/remove, plan 7.2): each such
         control is removed, and an engine stops when no hold remains on it.
         Holds of controls that did not resolve through the deployment (the
-        owner's own @spec run of identical content) keep their engine.
+        owner's own sent run of identical content) keep their engine.
 
         Args:
             deployment: The deployment that was disabled or removed.
@@ -6008,7 +6019,6 @@ class TaskServer(DAPBase):
         user_id: str = '',
         team_id: str = '',
         org_id: str = '',
-        run_kind: str = 'dev',
         owner_kind: str = '',
         trigger: str = '',
         developer_id: str = '',
@@ -6027,9 +6037,13 @@ class TaskServer(DAPBase):
         """
         Resolve a spec to a control and acquire its hold on an engine, starting one if needed.
 
-        A SENT pipeline follows the request rules: one control per caller and
-        pipe. What serves the pipe for the caller is their control under their
-        sent-pipeline key (``sent_key``), else their own control of a
+        A start with no ``deployment`` runs a pipeline the caller SENT, on
+        ``@me``, owned by the caller; one with a ``deployment`` (the trusted
+        dispatch only) runs that publication. A sent pipeline follows the
+        request rules: one control per caller and pipe. What serves the pipe
+        for the caller is their control under their @me key (``sent_key``:
+        a sent pipeline's, or their own run of their personal publication),
+        else their own control of a
         publication that serves the address, in ladder order
         (``_serving_published``; a pipeline sent for an app looks at its own
         key only). With none, a control is created and holds the engine for
@@ -6069,19 +6083,21 @@ class TaskServer(DAPBase):
                 ``owner_kind``.
             developer_id: The owner org's developer id — the address namespace.
                 Required: the address exists from the first run.
-            deployment: The deployment a deployment run resolved through
+            deployment: The deployment a publication's run resolved through
                 (trusted dispatch only); its disable/remove releases the hold.
+                None for a pipeline the caller sent. The control's
+                ``run_kind`` is read from it.
             rung: The rung that answered, stamped from the audience (trusted
-                dispatch only for a deployment run): ``'me'``, ``'team'``,
-                ``'org'`` or ``'public'``; a dev run is ``'spec'``. It must fit
-                the run: ``@me`` is user-owned, ``@team`` team-owned, ``@org``
-                org-owned, ``@public`` user-owned (a caller's) or org-owned
-                (unattended).
+                dispatch only for a publication's run): ``'me'``, ``'team'``,
+                ``'org'`` or ``'public'``; a sent pipeline is on ``'me'``. It
+                must fit the run: ``@me`` is user-owned, ``@team`` team-owned,
+                ``@org`` org-owned, ``@public`` user-owned (a caller's) or
+                org-owned (unattended).
             version: The artifact version a published rung started from.
             pinned: ``version`` was named by the call and is not the rung's
                 published version (plan 3.2): its own identity.
             caller_id: The caller the control runs for. Default: ``user_id``
-                on a dev run, none on a deployment run.
+                for a sent pipeline, none for a publication's run.
             env_team: The run's team layer (plan 6.2): the team its doors
                 and node connections resolve through. Default: ``team_id``.
             owner_account: The session the pipeline's declared ``roots`` are
@@ -6094,12 +6110,12 @@ class TaskServer(DAPBase):
                 read and the registration is closed. Default: now.
             listing: The store listing of the version a published rung
                 started from (trusted dispatch only). Default: free.
-            app_id: The app a ``@spec`` run is started for (attribution
+            app_id: The app a sent pipeline is started for (attribution
                 only, its grammar already checked); '' for none. The caller passes
                 the app's namespace as ``developer_id``. The control carries
                 it to its usage rows and its index key holds it (the same spec
                 for another app, or for none, is another control); it never
-                changes which engine the run gets. Only a dev run takes one.
+                changes which engine the run gets. Only a sent pipeline takes one.
             by_reference: The app pipe the request's ``pipeline`` was loaded
                 from by the server's own resolver (``app_pipe``, R252), for
                 ``app_id``'s by-reference run; None for a pipeline the call
@@ -6126,11 +6142,11 @@ class TaskServer(DAPBase):
             TaskError: TASK_INVALID_ARGUMENT when the spec has no
                 ``project_id`` (``field='project_id'``), or when an identity,
                 the project id (or the ``token`` override of it), the source
-                or a component id breaks the address grammar, or when a dev
-                launch does not name the authenticated user;
+                or a component id breaks the address grammar, or when the
+                launch of a sent pipeline does not name the authenticated user;
                 TASK_ENGINE_UNAVAILABLE with ``reason='concurrency_limit'``
                 and ``limit`` when the call would register a new control and
-                its paying org's registered controls already reach the
+                its paying org's active controls already reach the
                 org's limit (``AccountBase.concurrency_limit``);
                 TASK_INVALID_ARGUMENT (``field='token'``) when the caller's
                 control runs an app's own pipe and the request differs; the
@@ -6213,38 +6229,44 @@ class TaskServer(DAPBase):
         if token_override is not None:
             validate_segment(token_override, 'token')
 
+        # Where the pipeline comes from: a publication (the trusted dispatch
+        # passes its deployment) or the call itself. A control keeps it for
+        # its life, and its run_kind is read from it
+        sent = deployment is None
+        control.deployment = deployment
+
         # Identity boundary: the ids that enter the registry key, the monitor
         # keys and the storage tree carry no path or audience characters. A
-        # run with no caller carries no ledger user (but an unattended @me,
-        # whose publisher is its user), and @org and @public no ledger team
+        # sent pipeline always has its user and team; a run with no caller
+        # carries no ledger user (but an unattended @me, whose publisher is
+        # its user), and @org and @public no ledger team
         control.client_id = client_id
-        control.userId = validate_identity(user_id, 'userId') if (user_id or run_kind == 'dev') else ''
-        control.teamId = validate_identity(team_id, 'teamId') if (team_id or run_kind == 'dev') else ''
+        control.userId = validate_identity(user_id, 'userId') if (user_id or sent) else ''
+        control.teamId = validate_identity(team_id, 'teamId') if (team_id or sent) else ''
         control.orgId = validate_identity(org_id, 'orgId') if (org_id or owner_kind == 'org') else ''
-        control.caller_id = (user_id if run_kind == 'dev' else '') if caller_id is None else caller_id
+        control.caller_id = (user_id if sent else '') if caller_id is None else caller_id
         control.env_team = team_id if env_team is None else env_team
-        # Run classification MUST be set before the key is built below: the
-        # registry key scopes by the run's OWNER (user for dev, team for
-        # deploy), which is derived from run_kind.
-        control.run_kind = run_kind
-        # The identity block of the task file is filled from client_id; on a
-        # dev launch that MUST be the authenticated user (plan S13).
-        if run_kind == 'dev' and client_id != user_id:
+        # The identity block of the task file is filled from client_id, which
+        # MUST be the run's user (plan S13): the authenticated user of a sent
+        # pipeline, the attribution's user on the trusted dispatch
+        if client_id != user_id:
             raise TaskError(
                 TaskError.INVALID_ARGUMENT,
-                'A dev run must be launched as the authenticated user',
+                'A run must be launched as the authenticated user',
                 field='userId',
             )
-        # Owner scope: explicit when the launch path knows the rung (@me -> user,
-        # @team -> team); else derived from run_kind. MUST precede key
-        # building and monitor-key building — both scope by the owner.
-        # A team-owned DEV run is rejected outright: no launch path produces
-        # it, and its key would collide with the same team's deploy run.
-        if owner_kind in ('team', 'org') and run_kind == 'dev':
-            raise ValueError(f'owner_kind={owner_kind!r} is only valid for deploy runs')
-        control.owner_kind = owner_kind or ('team' if run_kind == 'deploy' else 'user')
-        if control.owner_kind not in OWNER_KINDS:
+        # Owner scope, before key building and monitor-key building (both
+        # scope by the owner). A sent pipeline is its caller's: a team- or
+        # org-owned one is refused outright (no launch path produces it). A
+        # publication's run names its owner kind, stamped from the audience
+        # by the trusted dispatch (@me -> user, @team -> team, @org -> org)
+        if sent:
+            if owner_kind not in ('', 'user'):
+                raise ValueError(f'owner_kind={owner_kind!r} is not valid for a pipeline the caller sent')
+            owner_kind = 'user'
+        if owner_kind not in OWNER_KINDS:
             raise ValueError(f'invalid owner_kind: {owner_kind!r}')
+        control.owner_kind = owner_kind
         # The address namespace: every run has one from its first start.
         if not developer_id:
             raise TaskError(
@@ -6257,11 +6279,11 @@ class TaskServer(DAPBase):
                 requires='developerId',
             )
         control.developer_id = developer_id
-        # The app the run is started for: a dev run's only. A published rung
-        # is paid for through its publication, so an app there is a caller's
-        # mistake in the trusted dispatch, refused rather than dropped
-        if app_id and run_kind != 'dev':
-            raise ValueError('only a spec run is started for an app')
+        # The app the run is started for: a sent pipeline's only. A published
+        # rung is paid for through its publication, so an app there is a
+        # caller's mistake in the trusted dispatch, refused rather than dropped
+        if app_id and not sent:
+            raise ValueError('only a pipeline the caller sends is run for an app')
         # A by-reference run is the app's own pipe exactly as its version
         # shipped it (R252): it is the run's app's, and nothing of the call
         # renames it, so a token override is refused rather than applied
@@ -6314,19 +6336,21 @@ class TaskServer(DAPBase):
         # pipeline that passed (the parameters map is checked with its nodes)
         self._admit_spec(control)
 
-        # The rung and the handle. The rung is STAMPED from the audience that
-        # answered (plan 8.3), never derived from the owner: a dev run is
-        # @spec; a deployment run's rung comes from the trusted dispatch and
-        # must fit its owner: @me is user-owned, @team team-owned, @org
-        # org-owned, and @public either a caller's own (user-owned) control
-        # or the unattended run of the store pointer (a schedule, a run-now),
-        # which the org owns. The control id is minted here and is the
-        # registry key; it leaves with the result only when this call creates
-        # the control (plan section 1)
-        rung = rung or (SENT_RUNG if control.run_kind == 'dev' else '')
-        fits = _RUNG_OWNERS.get(rung, ('', ()))
-        if fits[0] != control.run_kind or control.owner_kind not in fits[1]:
-            raise ValueError(f'rung {rung!r} does not fit a {control.owner_kind}-owned {control.run_kind} run')
+        # The rung and the handle. A pipeline the caller sent is on @me, its
+        # caller's own; a publication's rung is STAMPED from the audience that
+        # answered (plan 8.3) by the trusted dispatch, never derived from the
+        # owner, and must fit its owner: @me is user-owned, @team team-owned,
+        # @org org-owned, and @public either a caller's own (user-owned)
+        # control or the unattended run of the store pointer (a schedule, a
+        # run-now), which the org owns. The control id is minted here and is
+        # the registry key; it leaves with the result only when this call
+        # creates the control (plan section 1)
+        if sent:
+            if rung not in ('', SENT_RUNG):
+                raise ValueError(f'rung {rung!r} does not fit a pipeline the caller sent: it runs on {SENT_RUNG}')
+            rung = SENT_RUNG
+        if control.owner_kind not in _RUNG_OWNERS.get(rung, ()):
+            raise ValueError(f'rung {rung!r} does not fit a {control.owner_kind}-owned run')
         if not control.owner_id:
             raise TaskError(
                 TaskError.INVALID_ARGUMENT,
@@ -6341,10 +6365,10 @@ class TaskServer(DAPBase):
         control.trigger = trigger
         control.ttl = CONST_DEFAULT_TTL if ttl is None else ttl
         control.trace_level = args.get('pipelineTraceLevel')
-        control.deployment = deployment
         control.version = version
         control.listing = listing or Listing()
-        control.pinned = bool(pinned and version is not None and control.rung != 'spec')
+        # Only a publication's run serves a version, pinned or not
+        control.pinned = bool(pinned and version is not None and not sent)
 
         # A task starts by execute and nothing else: a request naming no
         # command, or any other, is refused, never defaulted
@@ -6362,15 +6386,13 @@ class TaskServer(DAPBase):
         if not control.isolated:
             if args.get('threads') is not None:
                 ignored.append('threads')
-            if args.get('args') and deployment is None:
+            if args.get('args') and sent:
                 ignored.append('args')
 
         # A pipeline the caller sent follows the request rules: one control per
         # caller and pipe. A deployment's run is one per index key: the pin
-        # path attaches before it starts
-        sent = control.run_kind == 'dev'
-
-        # The caller's controls under this call's own index key: a finished
+        # path attaches before it starts. The caller's controls under this
+        # call's own index key: a finished
         # one is replaced, one a stop is ending is passed over, and the live
         # ones remain. A deployment's run beside a live one of its key is
         # refused; a sent pipeline's live one is the caller's (the most
@@ -6678,12 +6700,12 @@ class TaskServer(DAPBase):
         """
         The caller's own live control of a publication that serves the address a sent pipeline names.
 
-        What serves the pipe for the caller after their sent-pipeline control: the walk a name call takes
-        (``_walk_rungs``), on the published rungs in ladder order. Only a control that runs for this very caller
-        answers; another caller's (an unattended run of a personal publication included) is never theirs. A
-        pipeline sent for an app looks at the caller's control for that app alone, so no publication answers
-        it. A publication the caller may no longer act on, or whose engine an operator stopped, does not serve
-        them: the pipeline they send then starts as their own.
+        What serves the pipe for the caller after their control under their @me key: the walk a name call
+        takes (``_walk_rungs``), in ladder order. Only the caller's own control answers: the walk passes over
+        a run with no caller (the schedule of their personal publication is under ``-``) and goes on down the
+        ladder. A pipeline sent for an app looks at the caller's control for that app alone, so no publication
+        answers it. A publication the caller may no longer act on, or whose engine an operator stopped, does not
+        serve them: the pipeline they send then starts as their own.
 
         Args:
             control: The sent pipeline's new control (its address and caller set).
@@ -6697,7 +6719,7 @@ class TaskServer(DAPBase):
         plan = RungPlan(RUNGS, tuple(teams_to_probe(account_info)))
         parsed = Address(control.developer_id, control.project_id or '', control.source)
         try:
-            found = self._walk_rungs(parsed, account_info, None, True, [], RungPlan(plan.published, plan.teams))
+            found = self._walk_rungs(parsed, account_info, None, True, [], plan)
         except PermissionError:
             return None
         if found is None or found.caller_id != control.caller_id:
@@ -8844,14 +8866,15 @@ class TaskServer(DAPBase):
         Counts running tasks by run kind and how many are unbounded (ttl 0,
         never stopped by the TTL monitor), naming the oldest unbounded one.
         Silent when no task is running. A second line counts each paying
-        org's registered controls, idle and dormant ones included: what the
-        org's limit on active controls is held against.
+        org's active controls, idle and dormant ones included: what the
+        org's limit on active controls is held against
+        (``_active_controls_of``).
         """
         controls = [c for c in list(self._task_control.values()) if c]
         by_org: Dict[str, int] = {}
         for control in controls:
             org_id = control.billing.org_id
-            if org_id:
+            if org_id and control.live:
                 by_org[org_id] = by_org.get(org_id, 0) + 1
         if by_org:
             orgs = ', '.join(f'{org_id}: {count}' for org_id, count in sorted(by_org.items()))

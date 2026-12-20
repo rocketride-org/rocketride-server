@@ -62,8 +62,8 @@ class TraceUsage:
         billing: Who pays (plan 8.3): the request's caller and their home team.
         address: The control's address (``developerId.pipeId.source``).
         rung: The rung the control resolved on.
-        team: The answering publication's audience slot (``''`` on a dev run).
-        version: The answering artifact version (None on a dev run).
+        team: The answering publication's audience slot (``''`` for a sent pipeline).
+        version: The answering artifact version (None for a sent pipeline).
         app_id: The app a spec run was started for (``''`` for none).
     """
 

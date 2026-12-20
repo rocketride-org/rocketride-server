@@ -75,7 +75,7 @@ The file:
           "scopes": ["<a fixed name or a target the node needs>"],
           "title": "<the node's display title, or ''>",
           "pipeline": "<the pipeline's display name, or ''>",
-          "recorded_by": "<the person a dev pipeline's requirement was recorded for, or null>",
+          "recorded_by": "<the person who sent the pipeline the requirement was recorded for, or null>",
           "updated_at": "2026-11-30T18:04:05Z"
         }
       ]
@@ -102,9 +102,11 @@ The file:
 - **Requirements** are what each credentialed node of a pipeline needs (its
   credential type and scopes), keyed by (org, pipeline, recorder, node) and
   replaced per pipeline and recorder: what the Agent Connections screens
-  list. The recorder is the person a dev pipeline (``dev:...``) was
-  validated or run by, so each person's unpublished work is theirs alone to
-  see; a published pipeline's requirements have none and are the org's.
+  list. The recorder is the person who sent the pipeline to a validation or
+  a run, so what each person's sent copy needs is theirs alone to see; a
+  published pipeline's requirements have none and are the org's. Both live
+  under the same key side by side: a write for one recorder never touches
+  another's, nor the rows recorded for nobody.
 - **Scopes** of an account are what it allows: catalog short names and
   targets (a collection's name), each non-empty printable text that is one
   path segment the shared scope rule can match (``ai.common.scopes``,
@@ -1577,14 +1579,14 @@ class FileKeyringBackend:
 
         Args:
             org_id: The org.
-            pipeline_key: The pipeline (``<developerId>.<pipeId>``, or ``dev:...``).
+            pipeline_key: The pipeline (``<developerId>.<pipeId>``, or ``app:<appId>/<projectId>``).
             nodes: One mapping per node: ``node_id``, ``type`` (the credential
                 type), ``scopes`` (the names and targets it needs) and,
                 optional, ``title`` (the node's display title) and
                 ``pipeline`` (the pipeline's display name). Empty removes the
                 pipeline's requirements of this recorder.
-            recorded_by: The person a dev pipeline is recorded for; None for
-                a published pipeline, whose requirements are the org's. What
+            recorded_by: The person who sent the pipeline; None for a
+                published pipeline, whose requirements are the org's. What
                 another person (or nobody) recorded for the same pipeline is
                 left as it is.
 
@@ -1622,8 +1624,9 @@ class FileKeyringBackend:
             One dict per node, by pipeline key and then in the order recorded
             (pipeline order): ``pipeline_key``, ``node_id``, ``type``,
             ``scopes``, ``title``, ``pipeline``, ``recorded_by`` (the person
-            it was recorded for, or None) and ``updated_at``; copies. A dev
-            pipeline two people recorded is answered once for each.
+            it was recorded for, or None) and ``updated_at``; copies. A
+            pipeline two people sent is answered once for each, beside the
+            rows recorded for nobody under the same key.
 
         Raises:
             CredentialsFileError: The keyring file cannot be read or is corrupt.

@@ -26,12 +26,12 @@ Each is pinned as the public start path answers it today: the exception, its
 message or code, and that the refused start registered no control and built
 no engine.
 
-- A dev run is user-owned: a dev start that names a team or org owner is
-  refused at the identity boundary, with its own message.
-- Only a spec run is started for an app: a deployment start that names one
-  is refused at the identity boundary, before its spec is read.
-- A dev run's org pays: a dev start whose org may not spend is refused with
-  the out-of-credits error before any engine is built.
+- A pipeline the caller sends is user-owned: a sent start that names a team
+  or org owner is refused at the identity boundary, with its own message.
+- Only a pipeline the caller sends is run for an app: a deployment start that
+  names one is refused at the identity boundary, before its spec is read.
+- A sent pipeline's org pays: a sent start whose org may not spend is refused
+  with the out-of-credits error before any engine is built.
 """
 
 from __future__ import annotations
@@ -67,36 +67,36 @@ def _nothing_started(ts) -> bool:
 
 
 # =============================================================================
-# A DEV RUN IS USER-OWNED
+# A SENT PIPELINE IS USER-OWNED
 # =============================================================================
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('owner_kind', ['team', 'org'])
-async def test_a_dev_start_owned_by_a_team_or_org_is_refused_with_its_own_message(catalog, engines, owner_kind):
-    """Pins task_server.py start_task: ``owner_kind`` team or org on a dev run is refused, naming the owner kind.
+async def test_a_sent_start_owned_by_a_team_or_org_is_refused_with_its_own_message(catalog, engines, owner_kind):
+    """Pins task_server.py start_task: ``owner_kind`` team or org on a sent pipeline is refused, naming the owner kind.
 
     The rung-fit check later in the start would refuse the same start too
-    (``spec`` fits a user-owned dev run only), with another message: the
-    message is what tells this check's refusal apart.
+    (``me`` fits a user-owned run only), with another message: the message
+    is what tells this check's refusal apart.
     """
     ts = _server()
 
     with pytest.raises(ValueError) as err:
-        await _start(ts, _pipeline(), run_kind='dev', owner_kind=owner_kind)
+        await _start(ts, _pipeline(), owner_kind=owner_kind)
 
-    assert str(err.value) == f'owner_kind={owner_kind!r} is only valid for deploy runs'
+    assert str(err.value) == f'owner_kind={owner_kind!r} is not valid for a pipeline the caller sent'
     assert _nothing_started(ts)
 
 
 # =============================================================================
-# ONLY A SPEC RUN IS STARTED FOR AN APP
+# ONLY A PIPELINE THE CALLER SENDS IS RUN FOR AN APP
 # =============================================================================
 
 
 @pytest.mark.asyncio
 async def test_a_deployment_start_that_names_an_app_is_refused_before_its_spec_is_read(catalog, engines):
-    """Pins task_server.py start_task: ``app_id`` on a run that is not a dev run is refused at the identity boundary.
+    """Pins task_server.py start_task: ``app_id`` on a publication's run is refused at the identity boundary.
 
     The index key would refuse a published rung with an app too
     (``control_key``, the same message), but only after the spec was built;
@@ -112,29 +112,29 @@ async def test_a_deployment_start_that_names_an_app_is_refused_before_its_spec_i
             await ts.start_task(
                 _request(pipeline),
                 None,
+                client_id='user-a',
                 user_id='user-a',
                 team_id='team-1',
                 org_id='org-1',
-                run_kind='deploy',
                 owner_kind='team',
                 developer_id='acme',
                 deployment=deployment,
                 rung='team',
                 app_id='acme.viewer',
             )
-        assert (err.type, str(err.value)) == (ValueError, 'only a spec run is started for an app')
+        assert (err.type, str(err.value)) == (ValueError, 'only a pipeline the caller sends is run for an app')
 
     assert _nothing_started(ts)
 
 
 # =============================================================================
-# A DEV RUN'S ORG PAYS
+# A SENT PIPELINE'S ORG PAYS
 # =============================================================================
 
 
 @pytest.mark.asyncio
-async def test_a_dev_start_whose_org_may_not_spend_is_refused_and_builds_no_engine(catalog, engines, monkeypatch):
-    """Pins task_server.py _build_spec: a dev run asks its org's credit before anything launches.
+async def test_a_sent_start_whose_org_may_not_spend_is_refused_and_builds_no_engine(catalog, engines, monkeypatch):
+    """Pins task_server.py _build_spec: a sent pipeline asks its org's credit before anything launches.
 
     The account's refusal comes back as OutOfCreditsError (code
     OUT_OF_CREDITS) naming the run's address; no control is registered and
@@ -145,7 +145,7 @@ async def test_a_dev_start_whose_org_may_not_spend_is_refused_and_builds_no_engi
     ts = _server()
 
     with pytest.raises(OutOfCreditsError) as err:
-        await _start(ts, _pipeline(), run_kind='dev', org='org-1')
+        await _start(ts, _pipeline(), org='org-1')
 
     assert err.value.code == 'OUT_OF_CREDITS'
     assert str(err.value) == f'{REFUSAL} ({sharing.ADDRESS})'

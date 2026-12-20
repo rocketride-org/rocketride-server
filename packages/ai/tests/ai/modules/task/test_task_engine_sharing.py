@@ -303,12 +303,23 @@ async def _start(
     """
     Start (or attach) a control as ``user``, the way on_execute does.
 
-    A deployment run is stamped with the rung its owner answers on (the
-    trusted dispatch stamps it from the audience): a user-owned one on
-    ``@me``, a team-owned one on its team's rung.
+    ``run_kind='deploy'`` (or a ``deployment``) starts a publication's run
+    the way the trusted dispatch does: with its deployment (its owner's
+    audience when the test names none), its owner kind (a team by default)
+    and the rung its owner answers on: a user-owned one on ``@me``, a
+    team-owned one on its team's rung. Any other start is a pipeline the
+    caller sent.
     """
     request = {'command': 'execute', 'arguments': {'pipeline': copy.deepcopy(pipeline), **arguments}}
-    rung = '' if run_kind == 'dev' else {'user': 'me', 'team': 'team', 'org': 'org'}[owner_kind or 'team']
+    rung = ''
+    if run_kind == 'deploy' or deployment is not None:
+        owner_kind = owner_kind or 'team'
+        rung = {'user': 'me', 'team': 'team', 'org': 'org'}[owner_kind]
+        if deployment is None:
+            owner_id = {'user': user, 'team': team, 'org': org}[owner_kind]
+            deployment = DeploymentRef(
+                org_id=org, team_id=f'={owner_kind}/{owner_id}', project_id=f'acme.{pipeline.get("project_id")}'
+            )
     result = await ts.start_task(
         request,
         MagicMock(),
@@ -316,7 +327,6 @@ async def _start(
         user_id=user,
         team_id=team,
         org_id=org,
-        run_kind=run_kind,
         owner_kind=owner_kind,
         developer_id='acme',
         deployment=deployment,
@@ -536,7 +546,7 @@ async def test_the_same_configuration_reuses_the_control(catalog, engines):
 
 @pytest.mark.asyncio
 async def test_use_existing_attaches_to_the_live_control_of_the_project_whatever_its_config(catalog, engines):
-    """useExisting: the caller's live @spec control of that project_id answers, its running spec kept, stamped reused."""
+    """useExisting: the caller's live sent control of that project_id answers, its running spec kept, stamped reused."""
     ts = _server()
     a = await _start(ts, _pipeline(instructions=['Be brief.']), user='user-a')
 
@@ -573,7 +583,7 @@ async def test_specs_differing_only_in_parameters_share_one_engine(catalog, engi
 
 @pytest.mark.asyncio
 async def test_every_spec_engine_is_shared_by_shape(catalog, engines):
-    """On @spec the key is the shape: the owner's runs and another user's share one engine, each on a control of its own."""
+    """A sent run's key is the shape: the owner's runs and another user's share one engine, each on a control of its own."""
     ts = _server()
 
     mine = await _start(ts, _pipeline(), user='user-a')
@@ -622,7 +632,6 @@ async def _publish(ts, pipeline, *, user, rung='public', team='team-1', org='org
         user_id=user,
         team_id=team,
         org_id=org,
-        run_kind='deploy',
         owner_kind='user',
         rung=rung,
         developer_id='acme',
@@ -651,11 +660,12 @@ async def test_two_users_configs_of_one_published_shape_share_one_engine(catalog
     assert (a.billing.org_id, a.billing.user_id) == ('org-a', 'user-a')
     assert (b.billing.org_id, b.billing.user_id) == ('org-b', 'user-b')
 
-    # @me shares the same way, and so does the owner's sent spec of the shape
+    # @me shares the same way; the owner's identical sent spec of the shape is answered by their own control
+    # on @me (one control per caller and pipe), on the same engine
     mine = await _publish(ts, _pipeline(), user='user-a', rung='me')
-    dev = await _start(ts, _pipeline(), user='user-a')
+    sent = await _start(ts, _pipeline(), user='user-a')
     assert mine.task is a.task
-    assert dev is not mine and dev.task is a.task
+    assert sent is mine and sent.task is a.task
 
 
 @pytest.mark.asyncio
@@ -995,7 +1005,7 @@ async def test_stop_on_dev_releases_only_that_hold(catalog, engines):
 
 @pytest.mark.asyncio
 async def test_stop_on_the_last_hold_stops_the_engine(catalog, engines):
-    """The last hold's Stop takes the engine with it, and a @spec control is gone."""
+    """The last hold's Stop takes the engine with it, and a sent run's control is gone."""
     ts = _server()
     a = await _start(ts, _pipeline(), user='user-a')
     engine = a.task
@@ -1429,7 +1439,6 @@ async def _rail_run(ts, *, trigger: str, ttl: int, source: str = 'prompt_1', wai
         user_id='',
         team_id='team-1',
         org_id='org-1',
-        run_kind='deploy',
         owner_kind='team',
         rung='team',
         developer_id='acme',
@@ -1647,7 +1656,7 @@ async def test_a_data_request_is_activity_of_its_own_control_only(catalog, engin
 
 @pytest.mark.asyncio
 async def test_pipeline_events_are_activity_of_the_run_whose_request_made_them_only(catalog, engines, clock):
-    """A dev run's events restart its own idle clock: a busy neighbour on the engine keeps no idle run alive."""
+    """A sent run's events restart its own idle clock: a busy neighbour on the engine keeps no idle run alive."""
     ts = _server()
     busy = await _start(ts, _pipeline(), user='user-a', ttl=60)
     idle = await _start(ts, _copy(), user='user-a', ttl=60)
@@ -1878,7 +1887,7 @@ async def test_a_failed_restart_leaves_the_control_dormant(catalog, engines, clo
 
 @pytest.mark.asyncio
 async def test_terminate_on_a_dormant_dev_control_means_gone(catalog, engines, clock):
-    """Stop means gone: a dormant @spec control is removed, its stopped engine is not stopped twice."""
+    """Stop means gone: a dormant sent run's control is removed, its stopped engine is not stopped twice."""
     ts = _server()
     control = await _start(ts, _pipeline(), user='user-a', ttl=3600)
     engine = control.task
@@ -2021,7 +2030,7 @@ async def test_an_operator_stop_never_restarts(catalog, engines):
 
 @pytest.mark.asyncio
 async def test_terminate_after_a_crash_still_means_gone(catalog, engines):
-    """Stop means gone: terminate on a crash-dormant @spec control removes it without a second stop."""
+    """Stop means gone: terminate on a crash-dormant sent run's control removes it without a second stop."""
     ts = _server()
     control = await _start(ts, _pipeline(), user='user-a', ttl=3600)
     await _crash(control.task)
@@ -2154,7 +2163,6 @@ async def test_a_deployment_revoked_while_its_run_started_is_never_registered(ca
             user_id='',
             team_id='team-1',
             org_id='org-1',
-            run_kind='deploy',
             owner_kind='team',
             rung='team',
             developer_id='acme',
@@ -2909,20 +2917,20 @@ async def test_a_later_stop_signals_an_engine_left_running_again_and_holds_its_k
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('rung', ['spec', 'public'])
+@pytest.mark.parametrize('rung', ['sent', 'public'])
 async def test_a_door_engine_left_running_does_not_hold_its_key(catalog, unkillable, rung):
     """
     A webhook's requests reach only the engine their control holds: the next
-    start, any org's on a published rung, builds anew.
+    start, a sent pipeline's or any org's on a published rung, builds anew.
     """
     ts = _server()
-    if rung == 'spec':
+    if rung == 'sent':
         first = await _start(ts, _pipeline(), user='user-a')
     else:
         first = await _publish(ts, _pipeline(), user='user-a', org='org-a')
     engine = await _stop_left_running(ts, first)
 
-    if rung == 'spec':
+    if rung == 'sent':
         again = await _start(ts, _pipeline(), user='user-a')
     else:
         again = await _publish(ts, _pipeline(), user='user-b', org='org-b')
@@ -3402,21 +3410,21 @@ def _caller(
 
 
 @pytest.mark.asyncio
-async def test_play_creates_the_dev_control_and_a_name_call_attaches_to_it(catalog, engines, deployments):
-    """@spec is attach-only: a name finds the caller's Play'd control and starts nothing."""
+async def test_play_creates_the_sent_control_and_a_name_call_attaches_to_it(catalog, engines, deployments):
+    """The caller's sent run is their control on @me: a name finds it and starts nothing, whatever @me publishes."""
     ts = _server()
     deployments.deploy('=user/user-a', billing='team-1')
     played = await _start(ts, _pipeline(), user='user-a')
 
     resolved = await _resolve(ts, ADDRESS, _caller('user-a'), 'task.data')
 
-    assert resolved is played and resolved.rung == 'spec'
+    assert resolved is played and resolved.rung == 'me' and resolved.deployment is None
     assert list(ts._task_control) == [played.key]
 
 
 @pytest.mark.asyncio
-async def test_a_dead_dev_falls_through_to_me_started_from_the_artifact(catalog, engines, deployments):
-    """Stop means gone: the name falls through to @me, which starts from the artifact with trigger='submit'."""
+async def test_a_dead_sent_run_gives_way_to_me_started_from_the_artifact(catalog, engines, deployments):
+    """Stop means gone: the name gets @me's publication, started from the artifact with trigger='submit'."""
     ts = _server()
     deployments.deploy('=user/user-a', billing='team-1')
     played = await _start(ts, _pipeline(), user='user-a')
@@ -3424,7 +3432,7 @@ async def test_a_dead_dev_falls_through_to_me_started_from_the_artifact(catalog,
 
     control = await _resolve(ts, ADDRESS, _caller('user-a'), 'task.data')
 
-    assert control.rung == 'me' and control.index_key == f'me.user-a.{ADDRESS}'
+    assert control is not played and control.rung == 'me' and control.index_key == f'me.user-a.user-a.{ADDRESS}'
     assert (control.run_kind, control.owner_kind, control.owner_id) == ('deploy', 'user', 'user-a')
     assert control.trigger == 'submit'
     assert control.deployment == DeploymentRef(org_id='org-1', team_id='=user/user-a', project_id='acme.docBrain')
@@ -3457,7 +3465,7 @@ async def test_without_a_personal_deployment_the_team_answers(catalog, engines, 
 
 @pytest.mark.asyncio
 async def test_a_non_owner_falls_past_the_owners_play_to_the_publication(catalog, engines, deployments):
-    """Nobody can name another user's control: user-b reaches the team publication, not user-a's @spec."""
+    """Nobody can name another user's control: user-b reaches the team publication, not user-a's sent run."""
     ts = _server()
     deployments.deploy('=team/team-1')
     played = await _start(ts, _pipeline(), user='user-a')
@@ -3505,8 +3513,8 @@ async def test_public_needs_ready_and_an_enabled_binding(catalog, engines, deplo
 
 
 @pytest.mark.asyncio
-async def test_a_scoped_key_skips_dev_and_starts_at_me(catalog, engines, deployments):
-    """A production webhook key never lands on the owner's Play'd run (@spec is skipped)."""
+async def test_a_scoped_key_reaches_its_users_sent_run_on_me(catalog, engines, deployments):
+    """A scoped (machine) key is no exemption: its name call reaches its user's sent run, which @me answers first."""
     ts = _server()
     deployments.deploy('=user/user-a', billing='team-1')
     played = await _start(ts, _pipeline(), user='user-a')
@@ -3514,7 +3522,7 @@ async def test_a_scoped_key_skips_dev_and_starts_at_me(catalog, engines, deploym
 
     control = await _resolve(ts, ADDRESS, scoped, 'task.data')
 
-    assert control is not played and control.rung == 'me'
+    assert control is played and control.rung == 'me' and control.deployment is None
 
     # Outside its scope the key is refused before anything starts
     with pytest.raises(PermissionError):
@@ -3523,10 +3531,10 @@ async def test_a_scoped_key_skips_dev_and_starts_at_me(catalog, engines, deploym
 
 @pytest.mark.asyncio
 async def test_not_registered_lists_the_rungs_actually_tried(catalog, engines, deployments):
-    """not_found names the rungs walked; a scoped key never tried @spec."""
+    """not_found names the rungs walked, the same ladder for a scoped key."""
     ts = _server()
     for account, rungs in (
-        (_caller('user-a'), ['@spec', '@me', '@team', '@org', '@public']),
+        (_caller('user-a'), ['@me', '@team', '@org', '@public']),
         (_caller('user-a', endpoints=[ADDRESS]), ['@me', '@team', '@org', '@public']),
     ):
         with pytest.raises(TaskError) as err:
@@ -3643,10 +3651,10 @@ async def test_the_environment_is_the_callers_home_team_and_the_ledger_the_servi
 
 @pytest.mark.asyncio
 async def test_a_two_segment_address_with_several_live_sources_needs_a_source(catalog, engines):
-    """Two Play'd ``@spec`` runs: the source index finds both and the caller must name one.
+    """Two sent runs on @me: the source index finds both and the caller must name one.
 
-    ``@spec`` publishes nothing, so no default source is read there (each run's pipeline carries the source
-    it was started on); the default rule of a publishing rung is in ``test_resolve_target``.
+    A sent pipeline is no publication, so no default source is read for it (each run's pipeline carries the
+    source it was started on); the default rule of a publishing rung is in ``test_resolve_target``.
     """
     ts = _server()
     webhook = await _start(ts, _pipeline(), user='user-a')
@@ -3684,7 +3692,14 @@ async def test_a_resolve_touches_constant_entries_however_large_the_registry():
         other.address = f'acme.pipe{n}.webhook_1'
         other.control_id = other.key = f'=control/{n:032x}'
         registry[other.key] = other
-    mine = TaskControl(developer_id='acme', project_id='docBrain', source='webhook_1', userId='user-a', teamId='team-1')
+    mine = TaskControl(
+        developer_id='acme',
+        project_id='docBrain',
+        source='webhook_1',
+        userId='user-a',
+        caller_id='user-a',
+        teamId='team-1',
+    )
     mine.address = ADDRESS
     mine.control_id = mine.key = '=control/' + 'a' * 32
     mine.task = MagicMock()
@@ -3693,14 +3708,14 @@ async def test_a_resolve_touches_constant_entries_however_large_the_registry():
     registry[mine.key] = mine
     teams = tuple(f'team-{n}' for n in range(5))
 
-    # A hit on @spec: one name-index probe
+    # A hit on @me: one name-index probe
     registry.probes = 0
     assert await _attach(ts, ADDRESS, _caller('user-a', teams=teams), 'task.data') is mine
     assert registry.probes == 1
 
     # A miss on every rung, twice (live, then registered). An attach also
-    # probes each team's and the org's run with no caller (plan 8.3 watchers):
-    # spec + me + 2 per team + 2 for the org + public per walk
+    # probes the caller's own, each team's and the org's run with no caller
+    # (plan 8.3 watchers): 2 for me + 2 per team + 2 for the org + public per walk
     registry.probes = 0
     with pytest.raises(TaskError):
         await _attach(ts, 'acme.nowhere.webhook_1', _caller('user-a', teams=teams), 'task.data')

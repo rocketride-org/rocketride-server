@@ -250,22 +250,48 @@ async def test_on_execute_foreign_team_resolves_to_dev_team():
 
 
 @pytest.mark.asyncio
-async def test_on_execute_run_kind_cannot_be_spoofed_via_dap(monkeypatch):
-    """arguments.run_kind/trigger are IGNORED: run classification comes only
-    from the trusted in-process dispatch attributes, so a remote client can
-    never write into the deploy continuum or claim a scheduled trigger.
+async def test_on_execute_a_deployment_is_never_taken_from_dap_arguments(monkeypatch):
+    """arguments.deployment/runKind/trigger are IGNORED: what makes a run a
+    publication's (its deployment) rides only the trusted in-process dispatch
+    attributes, so a remote client can never write into the deploy continuum,
+    serve through another's publication or claim a scheduled trigger.
     """
     server = MagicMock()
     server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
     conn = _make_conn(account_info=_account_info(), server=server)
+    spoofed = {'orgId': 'org-1', 'teamId': '=team/team-1', 'projectId': 'acme.pipe'}
 
     await TaskCommands.on_execute(
-        conn, {'arguments': {'pipeline': {'components': []}, 'run_kind': 'deploy', 'trigger': 'schedule'}}
+        conn,
+        {
+            'arguments': {
+                'pipeline': {'components': []},
+                'deployment': spoofed,
+                'runKind': 'deploy',
+                'run_kind': 'deploy',
+                'trigger': 'schedule',
+            }
+        },
     )
 
-    # A client's own run is always a @spec run: nothing it sends classifies it
+    # A client's own run is always a pipeline it sent: nothing it sends classifies it
     kwargs = server.start_task.call_args.kwargs
-    assert 'run_kind' not in kwargs and 'trigger' not in kwargs and 'rung' not in kwargs
+    assert not {'deployment', 'run_kind', 'trigger', 'rung'} & set(kwargs)
+
+
+@pytest.mark.asyncio
+async def test_on_execute_a_trusted_start_with_no_deployment_is_refused():
+    """The dispatch's run is a publication's: one with no deployment would be taken for a sent pipeline, so it is refused."""
+    from ai.modules.task.task_control import unattended_attribution
+
+    server = MagicMock()
+    server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
+    conn = _make_conn(account_info=_account_info(), server=server)
+    conn._trusted_attribution = unattended_attribution('=team/team-1', org_id='org-1')
+
+    with pytest.raises(ValueError, match='names the deployment'):
+        await TaskCommands.on_execute(conn, {'arguments': {'pipeline': {'components': []}}})
+    server.start_task.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -275,20 +301,26 @@ async def test_on_execute_trusted_attributes_classify_deploy_runs(monkeypatch):
     unattended team run has no user layer and no caller. A request's env is
     passed to nothing.
     """
-    from ai.modules.task.task_control import unattended_attribution
+    from ai.modules.task.task_control import DeploymentRef, unattended_attribution
 
     server = MagicMock()
     server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
     conn = _make_conn(account_info=_account_info(), server=server)
     conn._trusted_attribution = unattended_attribution('=team/team-1', org_id='org-1')
     conn._trusted_trigger = 'schedule'
+    conn._trusted_deployment = DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='acme.pipe')
 
     await TaskCommands.on_execute(
         conn, {'arguments': {'pipeline': {'components': []}, 'env': {'ROCKETRIDE_X': 'spoofed'}}}
     )
 
     kwargs = server.start_task.call_args.kwargs
-    assert (kwargs['run_kind'], kwargs['trigger'], kwargs['rung']) == ('deploy', 'schedule', 'team')
+    assert (kwargs['deployment'], kwargs['trigger'], kwargs['rung']) == (
+        conn._trusted_deployment,
+        'schedule',
+        'team',
+    )
+    assert 'run_kind' not in kwargs
     assert (kwargs['owner_kind'], kwargs['user_id'], kwargs['team_id'], kwargs['org_id']) == (
         'team',
         '',
@@ -630,7 +662,7 @@ async def test_on_rrext_get_tasks_filters_to_caller_and_running_only():
             owner_id=owner_id,
             owner=f'={owner_kind}/{owner_id}',
             pinned_version=None,
-            run_identity=lambda: {'address': token, 'rung': 'team' if run_kind == 'deploy' else 'spec'},
+            run_identity=lambda: {'address': token, 'rung': 'team' if run_kind == 'deploy' else 'me'},
             audience=f'=team/{team_id}' if run_kind == 'deploy' else '',
             source='src',
             pipeline={'name': 'my-pipeline', 'description': 'desc'},
@@ -691,7 +723,7 @@ async def test_on_rrext_get_tasks_falls_back_to_source_name():
         owner_id='user-1',
         owner='=user/user-1',
         pinned_version=None,
-        run_identity=lambda: {'address': 'acme.pipe.1', 'rung': 'spec'},
+        run_identity=lambda: {'address': 'acme.pipe.1', 'rung': 'me'},
         audience='',
         source='my-source',
         pipeline=None,
@@ -755,12 +787,17 @@ def _visible_run(address, owner_kind, caller_id, *, team_id='team-1', org_id='or
         # team: task.monitor or team.admin on team-1 adds the team's other callers, never a personal run
         (['task.monitor'], False, {'acme.p.own_org_call', 'acme.p.teammate_team_run'}),
         (['team.admin'], False, {'acme.p.own_org_call', 'acme.p.teammate_team_run'}),
-        # org: an org admin lists every run of org-1, a member's @me run included, never a member's personal dev
-        # run and never org-2's (failing first: the member's dev run was listed)
+        # org: an org admin lists every run of org-1, a member's sent run and @me run included, never org-2's
         (
             [],
             True,
-            {'acme.p.own_org_call', 'acme.p.teammate_team_run', 'acme.p.teammate_me', 'acme.p.teammate_org_call'},
+            {
+                'acme.p.own_org_call',
+                'acme.p.teammate_team_run',
+                'acme.p.teammate_personal',
+                'acme.p.teammate_me',
+                'acme.p.teammate_org_call',
+            },
         ),
     ],
 )
@@ -819,7 +856,7 @@ def _published_control(publisher_org, *, version=None, pinned=False):
         None if publisher_org is None else DeploymentRef(org_id=publisher_org, team_id='@public', project_id='docBrain')
     )
     # Where the run lives, as TaskControl.run_identity tells it (test_run_identity.py pins the real one)
-    identity = {'address': 'acme.docBrain.webhook_1', 'rung': 'public' if deployment else 'spec'}
+    identity = {'address': 'acme.docBrain.webhook_1', 'rung': 'public' if deployment else 'me'}
     if deployment and version is not None:
         identity['version'] = version
         if pinned:
@@ -967,7 +1004,7 @@ async def test_the_task_list_tells_a_runs_rung_version_and_pin_as_its_events_do(
     """One meaning in every list: ``version`` is the version SERVED, and ``pinned`` says the caller pinned it."""
     server = MagicMock()
     server._task_control = {
-        'spec': _published_control(None),
+        'sent': _published_control(None),
         'published': _published_control('org-1', version=3),
         'pinned': _published_control('org-1', version=3, pinned=True),
     }
@@ -975,11 +1012,11 @@ async def test_the_task_list_tells_a_runs_rung_version_and_pin_as_its_events_do(
 
     rows = (await TaskCommands.on_rrext_get_tasks(conn, {}))['body']['tasks']
 
-    # A spec run serves no version; a publication's run names the one it
-    # serves; only a `:N` run is pinned (and only its version opens a pinned
-    # run's own monitor key and log stream)
+    # A sent pipeline (on @me) serves no version; a publication's run names the
+    # one it serves; only a `:N` run is pinned (and only its version opens a
+    # pinned run's own monitor key and log stream)
     assert [(row['rung'], row['version'], row['pinned']) for row in rows] == [
-        ('spec', None, False),
+        ('me', None, False),
         ('public', 3, False),
         ('public', 3, True),
     ]

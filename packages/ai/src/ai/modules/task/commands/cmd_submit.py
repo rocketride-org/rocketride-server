@@ -26,8 +26,9 @@ SubmitCommands: the DAP ``submit`` command (plan section 3).
 ``submit()`` is ``use()`` plus one request, sharing one resolver:
 
 1. resolve to a control: a NAME goes through ``TaskServer.resolve_target``:
-   a bare address walks the rungs (``@spec`` attach-only, then ``@me``,
-   ``@team`` in the caller's team order, ``@public``), a rooted one
+   a bare address walks the rungs (``@me``, where the caller's own control
+   answers first, a pipeline they sent included, then ``@team`` in the
+   caller's team order, ``@org``, ``@public``), a rooted one
    (``@<team>/...``, ``=team/<tid>/...``, ``@me/...``) only its root's rung,
    and a published rung starts from its artifact when nothing is live; a call
    with ``--isolated`` among its ``args`` keeps its ``threads`` and ``args``
@@ -47,13 +48,15 @@ SubmitCommands: the DAP ``submit`` command (plan section 3).
 4. leave the hold in place: the control expires on its own idle ttl.
 
 The result carries the stamps of plan 3.1: ``token`` (the control id),
-``address``, ``resolved`` (the rung, ``team`` names the answering team),
-``version`` (absent on ``@spec``), ``engineKey``, ``converged``
+``address``, ``resolved`` (the rung, ``@me`` for a pipeline the caller sent;
+``team`` names the answering team), ``version`` (absent for a sent
+pipeline), ``engineKey``, ``converged``
 (``none``/``started``) and ``ignored`` (server-controlled arguments a NAME
-call passed: ``threads`` and ``args`` unless it is isolated, ``env``, ``ttl``;
-on a SPEC call, an ``env`` it sent, which no call applies, and what a
-``useExisting`` attach, or the caller's isolated run answering a call that is
-not isolated, did not apply: ``pipeline``), and ``appId``
+call passed: ``threads`` and ``args`` unless it is isolated and its own
+control answered, ``env``, ``ttl``; on a SPEC call, an ``env`` it sent,
+which no call applies, and what a ``useExisting`` attach, or the caller's
+isolated run answering a call that is not isolated, did not apply:
+``pipeline``), and ``appId``
 on a spec run started for an app. A spec call may name the app it runs for
 (``appId``, attribution only): the run is stamped with it and lives in the
 app's namespace (``TaskCommands.on_execute``); a NAME call ignores it and
@@ -219,7 +222,10 @@ class SubmitCommands(DAPConn):
         isolated run (``--isolated`` among its ``args``) keeps its ``threads``
         and ``args``: the published version starts isolated on them, or the
         caller's own control that answers is put on an isolated engine with
-        them (``TaskServer.resolve_target``'s ``launch``).
+        them (``TaskServer.resolve_target``'s ``launch``). A control of
+        another caller's that the name reaches (by its id) answers as it
+        runs, and the call's ``threads`` and ``args`` are listed in
+        ``ignored``.
         """
         # Deferred: the engine module imports the connection, which imports this one
         from ..task_engine import wants_isolation
@@ -236,8 +242,11 @@ class SubmitCommands(DAPConn):
         resolution = await self._server.resolve_target(self._account_info, target, 'task.data', launch=launch)
         control = resolution.control
 
-        # Step 4: the stamps
-        kept = ISOLATED_KEEPS if launch is not None else ()
+        # Step 4: the stamps. An isolated call's own settings apply only where its caller's control runs
+        # isolated on them: another caller's control answers as it runs
+        caller = str(getattr(self._account_info, 'userId', '') or '')
+        applied = launch is not None and control.isolated and control.caller_id == caller
+        kept = ISOLATED_KEEPS if applied else ()
         ignored = [key for key in SERVER_CONTROLLED if args.get(key) is not None and key not in kept]
         return control, self._stamps(control, converged='started' if resolution.started else 'none', ignored=ignored)
 
@@ -247,12 +256,12 @@ class SubmitCommands(DAPConn):
         """
         A SPEC call: what serves the pipe for the caller, by the request rules (``TaskServer.start_task``).
 
-        Runs the ordinary dev execute path (dev team, plans, the address
-        grammar): the caller's control is used as it is for an identical
-        spec and restarted in place with any other; with nothing serving
-        them, the spec gets a control of its own.
+        Runs the ordinary execute path of a sent pipeline (the home team,
+        plans, the address grammar): the caller's control is used as it is
+        for an identical spec and restarted in place with any other; with
+        nothing serving them, the spec gets a control of its own on ``@me``.
         """
-        # Step 1: execute as a dev run; the token slot of the result is the control id
+        # Step 1: execute the sent pipeline; the token slot of the result is the control id
         execute_args = {key: value for key, value in args.items() if key not in ('name', 'data')}
         execute = {**request, 'command': 'execute', 'arguments': execute_args}
         response = await self.on_execute(execute)

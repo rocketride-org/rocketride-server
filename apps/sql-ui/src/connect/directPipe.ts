@@ -25,7 +25,8 @@
 // A direct record's temp pipeline runs under a project id that names BOTH the
 // record and the keyring connection it was started with:
 // `sqlconn-<record id>-<connection id>`. Its run reads its connection choice
-// under that id's dev key, and the resolver only ever chooses that very
+// under `<namespace>.<that id>` (the namespace the app it runs for, else the
+// account's developer id), and the resolver only ever chooses that very
 // connection there, so any live control under the id, started from any realm,
 // before a reload or left behind by a stop that failed, was started with that
 // connection. A record that moves to another connection gets another project
@@ -52,14 +53,42 @@ export const TOOLS_PROVIDER = 'rocketride.tools';
 export const TOOLS_SOURCE_ID = 'tools_1';
 /** Project-id prefix of the temp pipelines, and of a direct endpoint's key. */
 export const DIRECT_PROJECT_PREFIX = 'sqlconn-';
-/**
- * The prefix of the key an unpublished pipeline's run reads its connection
- * choices under: `dev:<project id>` (the server's `pipeline_key_for`). An
- * `appId` on the start never changes it.
- */
-const DEV_AGENT_KEY_PREFIX = 'dev:';
 /** One address segment, as the server's project-id grammar takes it. */
 const SEGMENT = /^[A-Za-z0-9_-]+$/;
+
+// =============================================================================
+// THE APP THE TEMP PIPELINES RUN FOR
+// =============================================================================
+
+/**
+ * The shell's active app id in this realm, passed as `appId` when a temp
+ * pipeline starts: the run is attributed to that app and lives in its
+ * namespace, so a user whose organization has no developer id can open a
+ * direct connection, and its connection choice is kept in that namespace too.
+ * Undefined until the realm's root says which app is active; a temp pipeline
+ * then starts with no `appId`, in the account's own namespace.
+ */
+let activeAppId: string | undefined;
+
+/**
+ * Names the app this realm's temp pipelines run for: the app the user has
+ * open in the shell. Called by the mount that knows it (`useWorkspace()`);
+ * a realm that cannot know it never calls this.
+ *
+ * @param appId - The shell's active app id, or undefined to send none.
+ */
+export function setDirectAppId(appId: string | undefined): void {
+	activeAppId = appId || undefined;
+}
+
+/**
+ * The app this realm's temp pipelines run for now.
+ *
+ * @returns The shell's active app id, or undefined when none was named.
+ */
+export function directAppId(): string | undefined {
+	return activeAppId;
+}
 
 // =============================================================================
 // TYPES
@@ -118,14 +147,33 @@ export function directNodeId(provider: string): string {
 }
 
 /**
+ * The namespace a temp pipeline's run lives in, and its connection choice is
+ * kept under: the app's it runs for (its id up to the first dot), else the
+ * account's developer id, as the server keys a pipeline the caller sends.
+ *
+ * @param client - The realm's client.
+ * @param appId - The app the temp pipeline runs for, or undefined for none.
+ * @returns The namespace.
+ * @throws When no app is named and the account's organization has no developer id: the server would start no run.
+ */
+export function directNamespace(client: RocketRideClient, appId: string | undefined): string {
+	const namespace = appId ? appId.split('.')[0] : client.getAccountInfo()?.organization?.developerId;
+	if (!namespace) {
+		throw new Error('Your organization has no developer id, so a direct connection cannot be opened outside an app: register one, or open the connection from an app');
+	}
+	return namespace;
+}
+
+/**
  * The agent key a temp pipeline reads the person's connection choice under:
- * the dev key of its project id.
+ * `<namespace>.<project id>` (the server's `pipeline_key_for`).
  *
  * @param pair - The record and its connection.
- * @returns `dev:sqlconn-<record id>-<connection id>`.
+ * @param namespace - The namespace the run lives in ({@link directNamespace}).
+ * @returns `<namespace>.sqlconn-<record id>-<connection id>`.
  */
-export function directAgentKey(pair: DirectPair): string {
-	return `${DEV_AGENT_KEY_PREFIX}${directProjectId(pair)}`;
+export function directAgentKey(pair: DirectPair, namespace: string): string {
+	return `${namespace}.${directProjectId(pair)}`;
 }
 
 // =============================================================================
@@ -136,33 +184,39 @@ export function directAgentKey(pair: DirectPair): string {
  * Forget what a retired record and connection pair left in the keyring: the
  * person's choice for its node, then the requirements recorded for them
  * under its key (a validation of the pipeline with no credentialed node
- * records none, which removes them). Never throws; each step that fails is
- * logged and the next still runs.
+ * records none, which removes them). Both are keyed in the namespace of the
+ * app this realm's temp pipelines run for now ({@link directAppId}), else the
+ * account's. Never throws; each step that fails is logged and the next still
+ * runs.
  *
  * @param client - The owner realm's client.
  * @param pair - The retired pair.
  */
 export async function forgetDirectPair(client: RocketRideClient, pair: DirectPair): Promise<void> {
 	let projectId: string;
+	let namespace: string;
+	const appId = activeAppId;
 	try {
 		projectId = directProjectId(pair);
+		namespace = directNamespace(client, appId);
 	} catch {
-		// No temp pipeline ever ran under ids that break the grammar
+		// No temp pipeline ever ran under ids that break the grammar, or with no namespace
 		return;
 	}
 
 	// Step 1: the person's own choice for the node, where the resolver made it, cleared
 	try {
-		await client.credentials.use(`${DEV_AGENT_KEY_PREFIX}${projectId}`, directNodeId(pair.provider), null);
+		await client.credentials.use(directAgentKey(pair, namespace), directNodeId(pair.provider), null);
 	} catch (err) {
 		console.log('[sql-ui] could not clear the connection choice of a retired temp pipeline', projectId, err);
 	}
 
-	// Step 2: the recorded requirements, replaced by none
+	// Step 2: the recorded requirements, replaced by none, under the same key: the app's namespace when there is one
 	try {
 		await client.validate({
 			pipeline: { schema: PIPELINE_FORMAT_SCHEMA, project_id: projectId, source: TOOLS_SOURCE_ID, components: [{ id: TOOLS_SOURCE_ID, provider: TOOLS_PROVIDER, config: {} }] },
 			source: TOOLS_SOURCE_ID,
+			...(appId ? { appId } : {}),
 		});
 	} catch (err) {
 		console.log('[sql-ui] could not remove the recorded requirements of a retired temp pipeline', projectId, err);

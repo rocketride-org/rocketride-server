@@ -290,10 +290,47 @@ async def test_a_run_of_a_published_key_writes_no_rows_of_its_own_and_recomputes
 
 
 @pytest.mark.asyncio
-async def test_a_dev_runs_rows_are_still_its_persons(world):
-    ring, _ = world
-    await record_requirements(ORG, 'dev:docBrain', [_need('store_1')], 'user-a')
-    assert ring.needs[(ORG, 'dev:docBrain', 'user-a')] == [_need('store_1')]
+async def test_a_sent_runs_rows_are_its_senders_beside_the_orgs_and_ask_for_no_recompute(world):
+    """A developer sends an edited copy of a pipe they published: their rows under its key, the org's left as served."""
+    ring, registry = world
+    registry.artifacts[1] = {'needs': [_need('store_1')]}
+    _serve(registry, 1, _row(1, TEAM))
+    await served.on_serve_change(ORG, PIPE, 'deploy')
+    ring.writes.clear()
+    registry.fail = True
+
+    await record_requirements(
+        ORG, PIPE, [_need('store_1', scopes=('read', 'docs')), _need('llm_1', 'openai')], 'user-a', sent=True
+    )
+
+    assert ring.needs == {
+        (ORG, PIPE, None): [_need('store_1')],
+        (ORG, PIPE, 'user-a'): [_need('store_1', scopes=('read', 'docs')), _need('llm_1', 'openai')],
+    }
+    # The registry was never asked: a sent run's rows are its sender's, never a recompute's
+    assert ring.writes == [PIPE]
+
+
+@pytest.mark.asyncio
+async def test_a_persons_rows_under_a_published_key_survive_every_recompute(world):
+    """A recompute writes the rows nobody recorded, whole; a sender's rows under the same key are never its to replace."""
+    ring, registry = world
+    mine = [_need('llm_1', 'openai')]
+    ring.needs[(ORG, PIPE, 'user-a')] = list(mine)
+    registry.artifacts[1] = {'needs': [_need('store_1')]}
+    registry.artifacts[2] = {'needs': [_need('store_2')]}
+
+    # Served, changed, then withdrawn: the org's rows follow every serve change, the person's stay
+    _serve(registry, 1, _row(1, TEAM))
+    await served.on_serve_change(ORG, PIPE, 'deploy')
+    assert ring.rows(PIPE) == [_need('store_1')] and ring.needs[(ORG, PIPE, 'user-a')] == mine
+    _serve(registry, 1, _row(1, TEAM, state='disabled'))
+    _serve(registry, 2, _row(2, TEAM))
+    await served.on_serve_change(ORG, PIPE, 'deploy')
+    assert ring.rows(PIPE) == [_need('store_2')] and ring.needs[(ORG, PIPE, 'user-a')] == mine
+    _serve(registry, 2, _row(2, TEAM, state='disabled'))
+    await served.on_serve_change(ORG, PIPE, 'disabled')
+    assert ring.rows(PIPE) == [] and ring.needs[(ORG, PIPE, 'user-a')] == mine
 
 
 @pytest.mark.asyncio
@@ -327,7 +364,6 @@ async def test_a_runs_wait_for_the_first_recompute_is_bounded_and_the_recompute_
 def test_the_artifact_of_a_key():
     assert served.artifact_of_key(PIPE) == PIPE
     assert served.artifact_of_key(f'app:{APP}/doc') == APP
-    assert served.artifact_of_key('dev:docBrain') is None
     assert served.artifact_of_key('') is None
 
 

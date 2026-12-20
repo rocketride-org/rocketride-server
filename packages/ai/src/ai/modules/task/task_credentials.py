@@ -90,11 +90,11 @@ refused together, in one ``TASK_AUTH_REQUIRED``.
 What each credentialed node needs (its type and scopes) is recorded in the
 keyring as the pipeline's REQUIREMENTS (:func:`record_requirements`): when a
 control's credentials are resolved, a run that is then refused included, and
-when a dev pipeline is validated (``rrext_validate``). ``rrext_credentials``
+when a pipeline is validated (``rrext_validate``). ``rrext_credentials``
 ``overview`` lists them as uses, each with the connection the ladder gives it.
-A dev pipeline's are recorded for the person who validated or ran it
-(``recorded_by``) and listed to them alone; a published pipeline's are the
-org's.
+What a pipeline its caller SENT needs is recorded for that person
+(``recorded_by``) and listed to them alone, beside the org's rows of the same
+key; a published pipeline's, and an app's own pipe's, are the org's.
 
 The keyring is synchronous and may block, so every call to it runs on a
 worker thread; service definitions and schemas are read on the server's loop,
@@ -159,19 +159,15 @@ CREDENTIALS_BLOCK = 'credentials'
 #: the label's scope rule (``ai.credentials.label``), since they travel in it.
 SHORT_NAME = re.compile(r'[a-z0-9_]{1,64}')
 
-#: What a dev pipeline's key starts with (:func:`pipeline_key_for`): one
-#: person's unpublished work, whose requirements are recorded for them.
-DEV_KEY_PREFIX = 'dev:'
-
 #: What an app's own pipe's key starts with (:func:`app_key_for`): the
 #: pipe the server loaded from a version of the app (R252), whose
 #: requirements are the org's, as a published pipeline's are.
 APP_KEY_PREFIX = 'app:'
 
 #: The reserved pipeline key a level's explicit default is kept under: a choice row of that level with this key
-#: and the credential type as its node id. No real key can be it: a dev key starts ``dev:``, an app's ``app:``, and
-#: a published one is ``<developerId>.<pipeId>`` (a dot). Never an agent or a use, never given requirements, never
-#: counted as a use; a deleted credential, user or team takes its rows with it as it takes every choice of it
+#: and the credential type as its node id. No real key can be it: an app's starts ``app:`` and every other is
+#: ``<namespace>.<projectId>`` (a dot). Never an agent or a use, never given requirements, never counted as a use;
+#: a deleted credential, user or team takes its rows with it as it takes every choice of it
 DEFAULT_KEY = 'default'
 
 
@@ -221,6 +217,10 @@ REASON_CODES: Dict[str, str] = {
 #: Why a validation did not look a node's connection up, by code, with its sentence (R344 group 4a).
 UNCHECKED_REASONS: Dict[str, str] = {
     'no_project_id': 'The pipeline names no project_id, so it has no key its run reads its connections under',
+    'no_developer_id': (
+        'The organization has no developer id and no appId was given, so the pipeline has no key its run reads '
+        'its connections under'
+    ),
     'single_component': 'A single component is validated without its pipeline, so its connection is not looked up',
     'signed_out': 'No one is signed in to an org, so no connection is looked up',
     'keyring_silent': 'The keyring did not answer, so this connection was not looked up',
@@ -1595,28 +1595,19 @@ def lists_no_target(ctype: CredentialType, allowed: Iterable[str], scopes: NodeS
     return not [scope for scope in allowed_scopes(ctype, allowed) if scope not in scopes.names]
 
 
-def pipeline_key_for(project_id: Optional[str], publisher: Optional[str] = None) -> str:
+def pipeline_key_for(namespace: str, project_id: Optional[str]) -> str:
     """
     The pipeline its choices and requirements are kept under: the one rule, for a run and a validation alike.
 
-    The first form that applies:
-
-    - A standalone registered or published pipe: its registry name,
-      ``<developerId>.<pipeId>``, the same on every rung and every version.
-      Only a run that resolved through a deployment names its ``publisher``
-      (:func:`pipeline_key`).
-    - Any other pipeline: ``dev:<project id>/<pipeline source path>``, one
-      person's unpublished work. No source path reaches the server (a client
-      sends the parsed pipeline, not where it came from), so the form is
-      ``dev:<project id>`` until one does.
-
-    A run for an app (a spec call naming ``appId``) keys as any other
-    unpublished run: the app id is the caller's word, checked only for its
-    grammar, and the pipeline is the body the caller sent, so keying on the
-    app would let any member who names an app run their own pipeline on the
-    choices made for the app's. An app's own key (:func:`app_key_for`) is
-    given only to a run of the app's pipe the server loaded itself, from a
-    version it serves the caller (:func:`pipeline_key`, R252).
+    ``<namespace>.<project id>``: a published pipe's registry name, the same
+    on every rung and every version, and the same key for that pipe when its
+    developer sends it. The namespace is the run's address namespace: the
+    publisher's developer id for a publication, the sender's for a pipeline
+    the caller sent, and the app's (``appId`` up to its first dot) for one
+    sent labelled for an app. Choices are each person's own, so a label
+    reaches no choice anyone else made; an app's own pipe keys apart
+    (:func:`app_key_for`), given only to the pipe the server loaded itself
+    (:func:`pipeline_key`, R252).
 
     One function for both ends: a control's run reads its choices under it
     and ``rrext_validate`` records a pipeline's requirements under it, so the
@@ -1626,16 +1617,13 @@ def pipeline_key_for(project_id: Optional[str], publisher: Optional[str] = None)
     where the credentials are resolved, before any keyring is read.
 
     Args:
+        namespace: The run's address namespace (a developer id).
         project_id: The pipeline's project id.
-        publisher: The developer id a deployment resolved the pipe under;
-            None for every run that did not resolve through one.
 
     Returns:
         The key.
     """
-    if publisher:
-        return f'{publisher}.{project_id}'
-    return f'{DEV_KEY_PREFIX}{project_id}'
+    return f'{namespace}.{project_id}'
 
 
 def app_key_for(app_id: str, project_id: Optional[str]) -> str:
@@ -1648,7 +1636,7 @@ def app_key_for(app_id: str, project_id: Optional[str]) -> str:
     (:func:`pipeline_key_for` says why). The same on every version of the
     app, so a redeploy keeps every choice. Like a published pipeline's key
     it is the org's: its requirements are recorded for nobody and every
-    member of the org is shown them (:func:`is_dev_key` is False for it).
+    member of the org is shown them (:func:`record_requirements`).
     A key longer than a keyring keeps is refused as any other
     (:func:`overlong_key`).
 
@@ -1682,29 +1670,15 @@ def overlong_key(key: str) -> Optional[str]:
     )
 
 
-def is_dev_key(key: Any) -> bool:
-    """
-    Whether a pipeline key is a dev pipeline's: one person's unpublished work.
-
-    Args:
-        key: A pipeline key (:func:`pipeline_key`).
-
-    Returns:
-        True for the dev form (``dev:...``).
-    """
-    return isinstance(key, str) and key.startswith(DEV_KEY_PREFIX)
-
-
 def pipeline_key(control: 'TaskControl') -> str:
     """
     The key a control's run reads its choices under: :func:`pipeline_key_for` for the control.
 
-    A control's pipe is a publication when it runs one (``run_kind``
-    ``deploy``: it resolved through a deployment, under ``developer_id``).
-    A control the server's resolver marked by-reference (``by_reference``,
-    set on the trusted side only, R252) runs the app's own pipe and keys
-    by the app (:func:`app_key_for`); any other control's ``app_id`` never
-    takes part (:func:`pipeline_key_for` says why).
+    Every control keys under its address namespace (``developer_id``: the
+    publisher's, the sender's, or the app's a sent pipeline is labelled
+    for) and its project id. A control the server's resolver marked
+    by-reference (``by_reference``, set on the trusted side only, R252) runs
+    the app's own pipe and keys by the app (:func:`app_key_for`).
 
     Args:
         control: The control.
@@ -1714,8 +1688,22 @@ def pipeline_key(control: 'TaskControl') -> str:
     """
     if control.by_reference is not None:
         return app_key_for(control.by_reference.app_id, control.project_id)
-    publisher = control.developer_id if control.run_kind == 'deploy' else None
-    return pipeline_key_for(control.project_id, publisher)
+    return pipeline_key_for(control.developer_id, control.project_id)
+
+
+def was_sent(control: 'TaskControl') -> bool:
+    """
+    Whether a control runs a pipeline its caller sent: no deployment resolved it and the server loaded no app pipe for it.
+
+    What such a pipeline needs is its sender's alone (:func:`record_requirements`).
+
+    Args:
+        control: The control.
+
+    Returns:
+        True for a sent pipeline.
+    """
+    return control.deployment is None and control.by_reference is None
 
 
 async def select_account(control: 'TaskControl', node_id: str, decl: CredentialDecl) -> AccountRef:
@@ -2101,7 +2089,13 @@ def pipeline_requirements(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
 
 
 async def record_requirements(
-    org_id: str, key: str, nodes: List[Dict[str, Any]], user_id: Any = None, served_org: str = ''
+    org_id: str,
+    key: str,
+    nodes: List[Dict[str, Any]],
+    user_id: Any = None,
+    served_org: str = '',
+    *,
+    sent: bool = False,
 ) -> None:
     """
     Record a pipeline's requirements in the keyring, when they differ from what it holds.
@@ -2111,35 +2105,39 @@ async def record_requirements(
     requirements are what the Agent Connections screens list, and neither a
     run nor a validation fails over them.
 
-    A dev pipeline's (:func:`is_dev_key`) are recorded for the person
-    (``recorded_by``), beside any another person recorded for the same key,
-    and ``rrext_credentials`` ``overview`` shows them to that person alone;
-    with no person they are not recorded, since nobody would be shown them.
-    :data:`DEFAULT_KEY` is no pipeline's: nothing is ever recorded under it.
-    A published pipeline's, and an app's own pipe's (:func:`app_key_for`),
-    are NOT written here (R76 gap 1, R301): they are the org's, a function of
-    the versions actually served, which ``served_requirements`` recomputes
-    whole on every serve change. A run or validation of such a key asks for
-    that recompute once per key per process (bounded, never failing the
-    run), so a key published before this server has rows and an older
-    server's run-written rows are replaced. A run of an old version never
-    replaces the org's rows (R301).
+    A pipeline the caller sent (``sent``) has its requirements recorded for
+    that person (``recorded_by``), beside any another person recorded for the
+    same key and beside the org's rows of it (a developer sends an edited
+    copy of a pipe they published: the same key), and ``rrext_credentials``
+    ``overview`` shows them to that person alone; with no person they are
+    not recorded, since nobody would be shown them. :data:`DEFAULT_KEY` is
+    no pipeline's: nothing is ever recorded under it. A published
+    pipeline's, and an app's own pipe's (:func:`app_key_for`), are NOT
+    written here (R76 gap 1, R301): they are the org's, a function of the
+    versions actually served, which ``served_requirements`` recomputes whole
+    on every serve change, never touching a person's rows. A run or
+    validation of such a key asks for that recompute once per key per
+    process (bounded, never failing the run), so a key published before this
+    server has rows and an older server's run-written rows are replaced. A
+    run of an old version never replaces the org's rows (R301).
 
     Args:
         org_id: The org; with none, nothing is recorded.
         key: The pipeline's key (:func:`pipeline_key`).
         nodes: Its requirements (:func:`requirement`), in pipeline order;
-            none removes what was recorded. Read for a dev key only.
-        user_id: The person who validated or ran the pipeline; read only for a dev key.
+            none removes what was recorded. Read for a sent pipeline only.
+        user_id: The person who validated or ran the pipeline; read only for a sent pipeline.
         served_org: The org that PUBLISHES a published key, when it is not the
             run's own (a member of org B running org A's public pipe: the
             deployment's org). Its served versions are read there, and the
             rows written for ``org_id`` (review M1). Empty: the run's own org.
+        sent: The caller sent the pipeline (:func:`was_sent`; a validation of a
+            pipeline it was given); False for a publication and an app's own pipe.
     """
     backend = keyring_backend()
     if backend is None or not org_id or is_default_key(key):
         return
-    if not is_dev_key(key):
+    if not sent:
         from .served_requirements import on_run
 
         try:
@@ -2773,7 +2771,9 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
     else:
         publisher = ''
     if record:
-        await record_requirements(control.orgId, key, needs, control.userId, served_org=publisher)
+        await record_requirements(
+            control.orgId, key, needs, control.userId, served_org=publisher, sent=was_sent(control)
+        )
 
     async def shown_to_told(account: AccountRef) -> bool:
         """Whether the person told can view the row: their own list's reach, read once, and never on another's ladder."""

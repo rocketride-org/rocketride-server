@@ -68,7 +68,7 @@ class _Keyring:
             self.choices[(kind, owner)] = row_id
 
     def choice(self, *, org_id, owner_kind, owner_id, pipeline_key, node_id):
-        if org_id != ORG or node_id != 'store_1' or pipeline_key != task_credentials.pipeline_key_for('proj-1'):
+        if org_id != ORG or node_id != 'store_1' or pipeline_key != task_credentials.pipeline_key_for('acme', 'proj-1'):
             return None
         return self.choices.get((owner_kind, owner_id))
 
@@ -167,7 +167,7 @@ def _control(row_id, *, caller_id='user-a', provider='store_qdrant', type_name='
         by_reference=None,
         run_kind='dev',
         project_id='proj-1',
-        developer_id='',
+        developer_id='acme',
         # The control resolved no rail node: its lookups see the engine's alone (TaskControl.own_nodes)
         own_nodes=contextlib.nullcontext,
     )

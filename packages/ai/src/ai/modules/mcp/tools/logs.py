@@ -37,7 +37,7 @@ LOG_TRACES_MAX_N = 50
 LOG_TRACES_DEFAULT_N = 20
 
 _RETENTION_HINT = (
-    'runs are evicted after 7 days (dev) / 30 days (deploy), or earlier under '
+    'runs are evicted after 30 days, or earlier under '
     'segment/chapter caps; re-run the pipeline to produce a fresh trace'
 )
 _ADDRESSING_HINT = 'use the projectId and source returned by run_pipeline / run_dropper_pipe'
@@ -46,7 +46,7 @@ _KEY_SCHEMA = {
     'source': {'type': 'string', 'description': 'Source component id (returned by run tools)'},
     'teamId': {
         'type': 'string',
-        'description': "Team id addressing that team's deploy continuum; omit for your own dev runs",
+        'description': "Team id addressing that team's deploy continuum; omit for the pipelines you ran yourself",
     },
 }
 

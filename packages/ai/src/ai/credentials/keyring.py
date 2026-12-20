@@ -417,8 +417,10 @@ class KeyringBackend(Protocol):
 
         Rows are unique per ``(org_id, pipeline_key, recorded_by, node_id)``
         and replaced per ``(org_id, pipeline_key, recorded_by)``: two people
-        who validate the same dev pipeline (one ``dev:`` key, the project's)
-        each keep their own rows, and neither's call removes the other's.
+        who send copies of the same pipeline (one key, ``<developerId>.<projectId>``)
+        each keep their own rows, neither's call removes the other's, and
+        neither touches the rows recorded for nobody under that key (the
+        org's, of the pipe's publication), nor does a write of those touch theirs.
 
         Args:
             org_id: The org.
@@ -432,9 +434,9 @@ class KeyringBackend(Protocol):
                 Connections screens show the two names. Empty removes this
                 recorder's rows of the pipeline.
             recorded_by: The person the rows are recorded for: the server
-                sends the caller's id for a dev pipeline (a ``dev:`` key),
-                whose rows only that person is shown, and None for a
-                published one, whose rows everyone in the org is shown.
+                sends the caller's id for a pipeline the caller sent, whose
+                rows only that person is shown, and None for a published
+                one (or an app's own pipe), whose rows everyone in the org is shown.
 
         Raises:
             ValueError: The pipeline key, the recorder or a node is not well

@@ -2363,7 +2363,6 @@ async def _team_run(ts, pipeline, *, person: str = 'user-a'):
         user_id=person,
         team_id='team-1',
         org_id='org-1',
-        run_kind='deploy',
         owner_kind='team',
         rung='team',
         developer_id='acme',

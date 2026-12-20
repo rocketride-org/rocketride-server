@@ -2341,12 +2341,12 @@ class TaskEngine(DAPBase):
                 shared engine)
             team_id: Owning team id (rides the task file as trusted identity)
             org_id: Owning org id (rides the task file as trusted identity)
-            run_kind: Run classification ('dev' | 'deploy') — picks the
-                run-log continuum; only the trusted dispatch sets 'deploy'
+            run_kind: The starting control's ``run_kind`` ('dev' | 'deploy'):
+                the default ``runKind`` of an event no control claims, and
+                the run label of the engine's log lines
             trigger: What fired the run ('' | 'manual' | 'schedule' | 'submit');
-                '' is the interactive-dev spelling (only the trusted
-                dispatch stamps manual/schedule); stamped on the
-                run-begin marker
+                '' is a sent pipeline's (only the trusted dispatch stamps
+                manual/schedule/submit); stamped on the run-begin marker
             self_driven: The entry source drives itself (its declared
                 ``sourceKind`` is ``listener`` or ``scan``): the engine runs
                 work no caller sent (``EngineShape.self_driven``)
@@ -2618,13 +2618,12 @@ class TaskEngine(DAPBase):
 
         # Run-log writer — the per-task event continuum (created at subprocess
         # start; None if logging setup failed, which must never break the run).
-        # run_kind separates the dev and deploy continua; the deploy feature's
-        # trusted dispatch path sets 'deploy', everything else logs as 'dev'.
-        # Both classifications gate run-log scoping and token ownership
-        # downstream — reject anything outside the closed
-        # vocabulary HERE, the one construction choke point, so a bad value
-        # can never pick a storage scope. ('' trigger = an interactive dev
-        # run: only the trusted dispatch stamps manual/schedule/process.)
+        # run_kind is the starting control's ('deploy' for a publication's
+        # run, 'dev' for a sent pipeline): the default runKind of an event no
+        # control claims, and the engine's log label. Reject anything outside
+        # the closed vocabulary HERE, the one construction choke point.
+        # ('' trigger = a sent pipeline: only the trusted dispatch stamps
+        # manual/schedule/submit.)
         if run_kind not in ('dev', 'deploy'):
             raise ValueError(f'invalid run_kind: {run_kind!r}')
         if trigger not in ('', 'manual', 'schedule', 'submit'):
@@ -2650,10 +2649,10 @@ class TaskEngine(DAPBase):
         # until the next start, so none is left open that the teardown's clear would drop unended
         self._run_logs_ending = False
         self._run_kind: str = run_kind
-        # Owner scope: 'user' (interactive .use OR a personal @me deploy) vs
-        # 'team' (a @team deploy). Decides where the run's working files and
-        # run-log live — user tree vs team tree — independently of run_kind.
-        self._owner_kind: str = owner_kind or ('team' if run_kind == 'deploy' else 'user')
+        # Owner scope of the starting control: 'user' (a sent pipeline, a
+        # personal @me deploy), 'team' (a @team deploy) or 'org'. Every start
+        # stamps it; an unstamped one is a user's (TaskControl.owner_type)
+        self._owner_kind: str = owner_kind or 'user'
         self._run_trigger: str = trigger
 
         # Subprocess debugging flag
@@ -5669,7 +5668,7 @@ class TaskEngine(DAPBase):
         # An exit line the process outlived (TransportStdio._exit_frame): a
         # node printed it. Nothing ends and the holders hear nothing; the
         # platform does. Refused before the activity below, so forged lines
-        # never keep a dev run from expiring
+        # never keep a run from expiring
         if event_type == 'apaevt_exit_ignored':
             await self._refuse_frame(
                 'exit', f'an exit line on {body.get("channel")}: the process was still running after it'

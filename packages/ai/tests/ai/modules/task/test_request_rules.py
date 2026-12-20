@@ -752,29 +752,27 @@ async def test_json_never_touches_another_callers_control(catalog, engines, depl
 
 @pytest.mark.asyncio
 async def test_a_pinned_call_at_the_published_version_leaves_my_sent_run(catalog, engines, deployments):
-    """``:1`` at the published version runs the publication; my sent run of the pipe keeps its pipeline."""
+    """``:1`` at the published version reaches my sent run of the pipe on @me: answered as it is, its pipeline kept."""
     ts = _server()
     deployments.deploy('=user/user-a')
     sent = _of(ts, await _send(ts, _pipeline(instructions=BRIEF)))
 
     body = await _call(ts, f'{ADDRESS}:1')
 
-    assert body['token'] != sent.control_id and body['version'] == 1
+    assert body['token'] == sent.control_id and 'version' not in body and body['resolved'] == '@me'
     assert _instructions(sent) == BRIEF and sent.deployment is None and sent.version is None
 
 
 @pytest.mark.asyncio
 async def test_a_pinned_call_answers_a_sent_run_under_its_publications_key_as_it_is(catalog, engines, deployments):
-    """A run with no publication under the key a ``:N`` call starts on is answered as it is, never repointed."""
+    """A run with no publication under the key a ``:N`` call starts on is answered as it is, never repointed.
+
+    A caller's sent pipeline and their personal publication's run share the caller's @me key.
+    """
     ts = _server()
     deployments.deploy('=user/user-a')
     sent = _of(ts, await _send(ts, _pipeline(instructions=BRIEF)))
-    # The sent run under the @me key the publication's run takes: where a caller's sent pipeline and their
-    # personal publication meet once sent pipelines run on @me
-    registry = ts._task_control
-    del registry[sent.key]
-    sent.rung = 'me'
-    registry[sent.key] = sent
+    assert sent.index_key == f'me.user-a.user-a.{ADDRESS}'
 
     resolution = await ts.resolve_target(_account(), f'{ADDRESS}:1', 'task.data')
 
@@ -1034,7 +1032,6 @@ def test_the_registry_moves_a_control_under_another_identity_with_every_index():
     """Same id; the name index, the owner, the deployment and the paying org are all the new identity's."""
     published = _registered(
         rung='team',
-        run_kind='deploy',
         owner_kind='team',
         userId='user-a',
         teamId='team-2',
@@ -1043,14 +1040,16 @@ def test_the_registry_moves_a_control_under_another_identity_with_every_index():
         deployment=DEPLOYMENT,
         version=1,
     )
-    sent = TaskControl(rung='spec', run_kind='dev', owner_kind='user', userId='user-a', teamId='team-1', orgId='org-2')
+    sent = TaskControl(
+        rung='me', owner_kind='user', userId='user-a', caller_id='user-a', teamId='team-1', orgId='org-2'
+    )
     registry = ControlRegistry({published.key: published})
     old_index = published.index_key
 
     registry.move(published, sent)
 
     assert registry[published.key] is published and len(registry) == 1
-    assert (published.rung, published.owner) == ('spec', '=user/user-a')
+    assert (published.rung, published.owner, published.run_kind) == ('me', '=user/user-a', 'dev')
     assert (published.deployment, published.version) == (None, None)
     assert registry.lookup(old_index) == [] and registry.lookup(published.index_key) == [published]
     assert registry.for_owner('=team/team-2') == [] and registry.for_owner('=user/user-a') == [published]
@@ -1061,11 +1060,14 @@ def test_the_registry_moves_a_control_under_another_identity_with_every_index():
 
 def test_the_registry_moves_only_the_control_registered_under_its_id():
     """A control that is not the registered one under its id is refused, and the registry is unchanged."""
-    registered = _registered(rung='spec', run_kind='dev', owner_kind='user', userId='user-a', orgId='org-1')
-    stranger = _registered(rung='spec', run_kind='dev', owner_kind='user', userId='user-a', orgId='org-1')
+    sent = {'rung': 'me', 'owner_kind': 'user', 'userId': 'user-a', 'caller_id': 'user-a', 'orgId': 'org-1'}
+    registered = _registered(**sent)
+    stranger = _registered(**sent)
     registry = ControlRegistry({registered.key: registered})
 
     with pytest.raises(KeyError):
-        registry.move(stranger, TaskControl(rung='spec', owner_kind='user', userId='user-b', orgId='org-1'))
+        registry.move(
+            stranger, TaskControl(rung='me', owner_kind='user', userId='user-b', caller_id='user-b', orgId='org-1')
+        )
 
     assert registry[registered.key] is registered and stranger.userId == 'user-a'

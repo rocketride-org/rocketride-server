@@ -209,7 +209,12 @@ class TaskCommands(DAPConn):
 
             if trusted is not None:
                 # The dispatch computed the whole row: owner, payer, ledger
-                # user and team, team layer, caller
+                # user and team, team layer, caller; and the deployment the
+                # run serves, which makes it a publication's run (a run with
+                # none is a pipeline the caller sent, never the dispatch's)
+                deployment = getattr(self, '_trusted_deployment', None)
+                if deployment is None:
+                    raise ValueError("A publication's run names the deployment it serves")
                 response = await self._server.start_task(
                     request,
                     self,
@@ -219,10 +224,9 @@ class TaskCommands(DAPConn):
                     team_id=trusted.team_id,
                     org_id=trusted.org_id,
                     developer_id=_developer_id_of(self) or '',
-                    run_kind='deploy',
                     owner_kind=trusted.owner_kind,
                     trigger=getattr(self, '_trusted_trigger', '') or '',
-                    deployment=getattr(self, '_trusted_deployment', None),
+                    deployment=deployment,
                     deployment_epoch=getattr(self, '_trusted_deployment_epoch', None),
                     rung=trusted.rung,
                     version=getattr(self, '_trusted_version', None),
@@ -235,12 +239,13 @@ class TaskCommands(DAPConn):
                 )
                 return self.build_response(request, body=response)
 
-            # A @spec run: the ledger team is the session's HOME team (the
-            # first of its team order, pre-resolved as devTeam; a scoped
-            # key's frozen team). A client-supplied teamId is IGNORED, never
-            # honored — the caller must not be able to pick the team a run is
+            # A pipeline the caller sent runs on @me, theirs: the ledger team
+            # is the session's HOME team (the first of its team order,
+            # pre-resolved as devTeam; a scoped key's frozen team). A
+            # client-supplied teamId is IGNORED, never honored — the caller
+            # must not be able to pick the team a run is
             # billed/authorized/secret-resolved under (same doctrine as the
-            # org IDOR fixes). Billing must never guess: no team = no dev run.
+            # org IDOR fixes). Billing must never guess: no team = no run.
             team_id = info.devTeam
             if not team_id:
                 raise PermissionError(_NO_DEV_TEAM_MESSAGE)
@@ -498,8 +503,8 @@ class TaskCommands(DAPConn):
 
         The operator's stop (plan 7.2), and the OWNER's (plan 7.1: the verb
         that frees a GPU). ``sys.admin`` and ``internal`` may stop any engine;
-        anyone else may stop an engine whose key carries their owner id (a
-        ``@spec`` engine, or a published shape that serves one owner): their
+        anyone else may stop an engine whose key carries their owner id (an
+        isolated run's engine, or a self-driven shape that serves one owner): their
         own user id, or a team they hold ``task.control`` on. A shared engine
         (a bare key) is nobody's: only an operator stops it, since it serves
         other callers. The engine stops regardless of holds, and every
@@ -550,8 +555,8 @@ class TaskCommands(DAPConn):
         """
         Whether this caller may read ``control``'s pipeline source (R176).
 
-        A control's own spec (a dev run, ``deployment`` None) is its caller's
-        to read. A control that serves through a publication runs the
+        A control's own spec (a pipeline the caller sent, ``deployment`` None)
+        is its caller's to read. A control that serves through a publication runs the
         publisher's pipeline, and its source is the publisher organization's
         alone: a caller of another organization's ``@public`` agent monitors
         its run without reading what the agent is made of.
@@ -810,26 +815,27 @@ class TaskCommands(DAPConn):
                             # The engine's availability (plan 7.5)
                             'engineState': engine_state,
                             # Owning team — lets clients attribute a task to a
-                            # TEAM deployment vs a dev run of the same project.
+                            # TEAM deployment vs a sent pipeline of the same project.
                             'teamId': control.teamId,
-                            # Run classification straight from the control —
-                            # clients must not infer deploy-ness from teamId
-                            # (dev runs carry an attribution team too).
+                            # Run classification, read from the control: 'deploy'
+                            # for a publication's run, 'dev' for a sent pipeline.
+                            # Clients must not infer it from teamId (a sent
+                            # pipeline carries an attribution team too).
                             'runKind': control.run_kind,
                             # Trusted owner scope: a personal (@me) deploy's
                             # teamId is only billing attribution — clients
                             # match personal deployments by ownerKind='user'
                             # + ownerId, never by the billing team.
-                            'ownerKind': control.owner_kind or ('team' if control.run_kind == 'deploy' else 'user'),
+                            'ownerKind': control.owner_kind or 'user',
                             'ownerId': control.owner_id,
                             # The same two facts as the server composes them
                             # (plan 2.5): who owns the run, and the audience
                             # of the publication it serves through ('' for a
-                            # dev run). Clients pass them back unchanged.
+                            # sent pipeline). Clients pass them back unchanged.
                             'owner': control.owner,
                             'audience': control.audience,
                             # The rung that serves the run, the registry
-                            # version it SERVES (None on a spec run) and
+                            # version it SERVES (None for a sent pipeline) and
                             # whether the caller pinned that version (a `:N`
                             # call), with ONE meaning here, on every task
                             # event and on a running-snapshot row. A pinned

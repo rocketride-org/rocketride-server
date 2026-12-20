@@ -80,7 +80,7 @@ def _account_info():
     )
 
 
-def _running_control(*, rung='spec', owner_id='user-1', engine_key='hash-1:user-1', shared=False):
+def _running_control(*, rung='me', owner_id='user-1', engine_key='hash-1:user-1', shared=False):
     """TaskControl stub whose task is running and echoes _send_data calls."""
     task = SimpleNamespace(
         wait_for_running=AsyncMock(),
@@ -194,7 +194,7 @@ async def test_every_proxy_handler_authorizes_the_target(handler):
     [
         {'rung': 'team', 'owner_id': 'team-1', 'engine_key': 'hash-1:team-1'},
         {'rung': 'public', 'owner_id': 'user-1', 'engine_key': 'hash-1', 'shared': True},
-        {'rung': 'spec', 'owner_id': 'user-1', 'engine_key': 'hash-1', 'shared': True},
+        {'rung': 'me', 'owner_id': 'user-1', 'engine_key': 'hash-1', 'shared': True},
     ],
     ids=['team', 'public', 'shared-engine'],
 )
@@ -216,7 +216,7 @@ async def test_operators_may_profile_any_engine(sys_permissions, shape):
 @pytest.mark.parametrize(
     'shape',
     [
-        {'rung': 'spec', 'owner_id': 'user-1', 'engine_key': 'hash-1+0123456789ab:user-1'},
+        {'rung': 'me', 'owner_id': 'user-1', 'engine_key': 'hash-1+0123456789ab:user-1'},
         {'rung': 'me', 'owner_id': 'user-1', 'engine_key': 'hash-1:user-1'},
         {'rung': 'public', 'owner_id': 'user-1', 'engine_key': 'hash-1~' + 'a' * 32 + ':user-1'},
         {'rung': 'team', 'owner_id': 'team-1', 'engine_key': 'hash-1+0123456789ab:user-1'},
@@ -245,7 +245,7 @@ async def test_a_user_may_profile_a_private_engine_whose_key_names_them(shape):
     [
         {'rung': 'team', 'owner_id': 'team-1', 'engine_key': 'hash-1:team-1'},
         {'rung': 'org', 'owner_id': 'org-1', 'engine_key': 'hash-1~' + 'a' * 32 + ':org-1'},
-        {'rung': 'spec', 'owner_id': 'user-1', 'engine_key': 'hash-1', 'shared': True},
+        {'rung': 'me', 'owner_id': 'user-1', 'engine_key': 'hash-1', 'shared': True},
         {'rung': 'me', 'owner_id': 'user-1', 'engine_key': 'hash-1:user-2'},
     ],
     ids=['team', 'org', 'shared-engine', 'another-owners-engine'],

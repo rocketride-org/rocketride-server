@@ -35,7 +35,7 @@ from rocketride import EVENT_TYPE
 
 from ai.modules.task import task_server as task_server_module
 from ai.modules.task.pipeline import FORMAT_MARKER_MISSING, FORMAT_MARKER_MISSING_VERSION
-from ai.modules.task.task_control import TaskControl
+from ai.modules.task.task_control import DeploymentRef, TaskControl
 from ai.modules.task.task_server import ControlRegistry, EngineRegistry, TaskServer
 from ai.modules.task.types import EngineState, TaskError
 from tests.loop_sleep import break_after, patch_module_sleep
@@ -108,7 +108,7 @@ def _make_control(*, key=KEY, user_id='user-1', team_id='team-1', task=None, ttl
         id='acme.proj-1.src-1',
         key=key,
         control_id=key,
-        index_key=f'spec.{user_id}.acme.proj-1.src-1',
+        index_key=f'me.{user_id}.{user_id}.acme.proj-1.src-1',
         config_hash='',
         global_key='',
         last_activity=0.0,
@@ -621,13 +621,12 @@ def test_verify_control_sys_admin_bypasses():
     assert TaskServer._verify_control(control, account, 'task.data') is control
 
 
-def _seen_run(owner_kind, caller_id, *, team_id='team-1', org_id='org-1', run_kind=None):
+def _seen_run(owner_kind, caller_id, *, team_id='team-1', org_id='org-1'):
     """A run as run_view reads it: its owner, its caller, its ledger team and paying org."""
     owner_id = {'user': caller_id or 'user-a', 'team': team_id, 'org': org_id}[owner_kind]
     return SimpleNamespace(
         owner_kind=owner_kind,
         owner_id=owner_id,
-        run_kind=run_kind or ('dev' if owner_kind == 'user' else 'deploy'),
         caller_id=caller_id,
         teamId=team_id if owner_kind != 'org' else '',
         orgId=org_id,
@@ -654,8 +653,8 @@ def _seer(user_id='user-a', *, team_perms=('task.data',), org_admin=False):
         (_seer('user-a'), _seen_run('org', 'user-a')),
         # team: task.monitor on the run's team
         (_seer('user-z', team_perms=('task.monitor',)), _seen_run('team', 'user-a')),
-        # org: an org admin sees a member's @me run
-        (_seer('user-z', team_perms=(), org_admin=True), _seen_run('user', 'user-a', run_kind='deploy')),
+        # org: an org admin sees a member's own run, sent or of their @me publication
+        (_seer('user-z', team_perms=(), org_admin=True), _seen_run('user', 'user-a')),
     ],
 )
 def test_verify_control_task_monitor_asks_run_view(account, run):
@@ -670,10 +669,9 @@ def test_verify_control_task_monitor_refuses_a_run_the_person_does_not_see():
         TaskServer._verify_control(_seen_run('team', 'user-a'), member, 'task.monitor')
     with pytest.raises(PermissionError, match='no permissions for this task'):
         TaskServer._verify_control(_seen_run('org', 'user-a'), member, 'task.monitor')
-    # A member's personal dev run is theirs: an org admin of the same org is refused it
-    admin = _seer('user-z', team_perms=(), org_admin=True)
+    # A member's own run is not a teammate's to watch
     with pytest.raises(PermissionError):
-        TaskServer._verify_control(_seen_run('user', 'user-a', run_kind='dev'), admin, 'task.monitor')
+        TaskServer._verify_control(_seen_run('user', 'user-a'), member, 'task.monitor')
     # Acting is unchanged: an org run's caller holds task.data on it and no task.control
     with pytest.raises(PermissionError, match="'task.control' denied"):
         TaskServer._verify_control(_seen_run('org', 'user-a'), _seer('user-a'), 'task.control')
@@ -999,7 +997,7 @@ async def test_remove_task_calls_stop_and_broadcasts():
     task.release.return_value = 0
     # The control's one hold: the engine's last
     task.holds = frozenset({key})
-    # A user-owned dev control (monitor-key cleanup builds the owner-scoped key from it)
+    # A user-owned sent pipeline's control (monitor-key cleanup builds the owner-scoped key from it)
     control = TaskControl(
         id='acme.proj-1.src-1',
         key=key,
@@ -1008,7 +1006,6 @@ async def test_remove_task_calls_stop_and_broadcasts():
         developer_id='acme',
         userId='u1',
         teamId='t1',
-        run_kind='dev',
         task=task,
         project_id='proj-1',
         source='src-1',
@@ -1646,7 +1643,7 @@ LAUNCH_IDENTITY = {'client_id': 'user-1', 'user_id': 'user-1', 'team_id': 'team-
 
 # The address, the index key and the control id of a dev launch of ``_launch_pipeline()``.
 LAUNCH_ADDRESS = 'acme.project-1.src'
-LAUNCH_INDEX = f'spec.user-1.{LAUNCH_ADDRESS}'
+LAUNCH_INDEX = f'me.user-1.user-1.{LAUNCH_ADDRESS}'
 LAUNCH_ID = '=control/ab1e5ab1e5ab1e5ab1e5ab1e5ab1e5ab'
 
 
@@ -1710,9 +1707,8 @@ def _seed_running_task(ts):
             userId='user-1',
             teamId='team-1',
             caller_id='user-1',
-            run_kind='dev',
             owner_kind='user',
-            rung='spec',
+            rung='me',
             project_id='project-1',
             source='src',
         ),
@@ -1915,7 +1911,8 @@ async def test_start_task_refuses_a_deployment_run_without_its_format_marker_say
         await ts.start_task(
             {'command': 'execute', 'arguments': {'pipeline': pipeline}},
             conn=MagicMock(),
-            run_kind='deploy',
+            owner_kind='team',
+            deployment=DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='acme.project-1'),
             **LAUNCH_IDENTITY,
         )
 

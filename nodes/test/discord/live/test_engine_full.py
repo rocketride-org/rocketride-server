@@ -271,6 +271,12 @@ def _fake(params: Dict[str, Any], fake: FakeLLM) -> Dict[str, Any]:
 CAPTURE_NODE_ID = 'capture_db'
 
 
+def _key(engine: EngineSession, project_id: str) -> str:
+    """The key a pipeline this session sends reads its connection choices under: ``<developerId>.<project_id>``."""
+    organization = (engine.client.get_account_info() or {}).get('organization') or {}
+    return f'{organization.get("developerId") or ""}.{project_id}'
+
+
 def _with_capture(
     engine: EngineSession,
     connections: List[str],
@@ -315,7 +321,7 @@ def _with_capture(
     )
     connections.append(created['id'])
     engine.run(
-        engine.client.credentials.use(f'dev:{pipeline["project_id"]}', CAPTURE_NODE_ID, created['id']),
+        engine.client.credentials.use(_key(engine, pipeline['project_id']), CAPTURE_NODE_ID, created['id']),
         timeout=60,
     )
 
@@ -490,7 +496,7 @@ def fake_llm(engine):
 
     The connection (``openai_compatible``: the fake's URL and a dummy key) is
     added and made the person's own choice for ``FAKE_LLM_NODE_ID`` (``use``)
-    under the key the pipeline's dev run reads (``dev:<PROJECT_ID>``), as the node
+    under the key the pipeline's run reads (``<developerId>.<PROJECT_ID>``), as the node
     test framework's runner does (``framework/runner.py``). One choice serves
     the module: every ``_fake`` pipeline has the same project id and node id.
     Plain http to the loopback fake passes the egress proxy on a server of
@@ -512,7 +518,7 @@ def fake_llm(engine):
         )
         connection_id = created['id']
         engine.run(
-            engine.client.credentials.use(f'dev:{PROJECT_ID}', FAKE_LLM_NODE_ID, connection_id),
+            engine.client.credentials.use(_key(engine, PROJECT_ID), FAKE_LLM_NODE_ID, connection_id),
             timeout=60,
         )
         yield server

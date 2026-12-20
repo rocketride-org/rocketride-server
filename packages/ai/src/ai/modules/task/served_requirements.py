@@ -45,10 +45,11 @@ the SERVED versions, recomputed WHOLE:
   (:func:`on_serve_change`, from ``deploy_events.broadcast_deploy_changed``,
   which every deploy, publish, review and build change reaches) and once per
   key per process on a run's start (:func:`on_run`), which also replaces rows
-  an older server's runs and validations wrote. Runs and validations no longer
-  write these keys' rows (``record_requirements``); a dev key's rows are
-  unchanged. Every write is the complete set for nobody (one replace), so the
-  last recompute's answer stands.
+  an older server's runs and validations wrote. Runs and validations of these
+  pipes write no rows of their own (``record_requirements``). Every write is
+  the complete set for nobody (one replace), so the last recompute's answer
+  stands; the rows a person's sent copy of the pipe recorded for them under
+  the same key are never read or replaced here.
 
 Within one server a lock and an epoch per artifact order the recomputes: one
 that finishes behind a newer serve change runs again before it returns.
@@ -69,7 +70,7 @@ from rocketlib import warning
 
 from ai.credentials.keyring import keyring_backend
 
-from .task_credentials import APP_KEY_PREFIX, app_key_for, is_dev_key, pipeline_requirements
+from .task_credentials import APP_KEY_PREFIX, app_key_for, pipeline_requirements
 
 # ==== Constants ===================================================================
 
@@ -126,7 +127,7 @@ def reset() -> None:
 
 def artifact_of_key(key: str) -> Optional[str]:
     """
-    The artifact a published or app pipe key's rows come from, or None for a dev key.
+    The artifact a published or app pipe key's rows come from, or None for no key.
 
     Args:
         key: A pipeline key (``task_credentials.pipeline_key``).
@@ -135,7 +136,7 @@ def artifact_of_key(key: str) -> Optional[str]:
         The registry name: the pipe's (``<developerId>.<pipeId>``, the key
         itself) or the app's (``<appId>`` of ``app:<appId>/<projectId>``).
     """
-    if not isinstance(key, str) or not key or is_dev_key(key):
+    if not isinstance(key, str) or not key:
         return None
     if key.startswith(APP_KEY_PREFIX):
         app_id = key[len(APP_KEY_PREFIX) :].split('/', 1)[0]
@@ -425,6 +426,7 @@ async def recompute(org_id: str, artifact_id: str, served_org: str = '') -> None
         held: Dict[str, List[Dict[str, Any]]] = {}
         for row in backend.requirements(org_id=org_id):
             key = row.get('pipeline_key')
+            # The org's rows only: a person's rows of the same key (their sent copy) are theirs, never replaced here
             if (row.get('recorded_by') or None) is not None or not isinstance(key, str):
                 continue
             if key == artifact_id or (prefix is not None and key.startswith(prefix)):
@@ -556,7 +558,7 @@ async def on_run(org_id: str, key: str, served_org: str = '') -> None:
 
     Args:
         org_id: The run's org, whose rows are written.
-        key: The run's pipeline key; a dev key does nothing here.
+        key: The run's pipeline key.
         served_org: The org that publishes the key (a run of another org's
             public pipe: its deployment's org); ``org_id`` when empty.
     """

@@ -838,10 +838,10 @@ class DeployPipeCommands(_DeployBase):
         node under the pipe address (see ``interfaces.pipe_interfaces``) —
         and ``sources`` is ``{source address: {nodeId, name, title, kind,
         entry, lanes}}``, what each source's service declares about it (see
-        ``interfaces.pipe_sources``). The caller's ``@spec``
-        control answers before any publication (the spec it submitted;
-        ``version`` is None), as it does for ``submit()``; nothing has to be
-        running on any rung.
+        ``interfaces.pipe_sources``). The caller's own ``@me`` control
+        answers before any publication (for a pipeline they sent, the spec
+        it submitted; ``version`` is None), as it does for ``submit()``;
+        nothing has to be running on any rung.
         """
         from .. import node_store, services_catalog
         from ..address import build_address, refuse_team_option
@@ -864,9 +864,9 @@ class DeployPipeCommands(_DeployBase):
 
         # Step 2: THE decision every name call makes (TaskServer.resolve_target
         # in read mode, plan 3.2): what answers this target for this caller, in
-        # the ladder's order — @spec, @me, the teams in team order, @public, or
+        # the ladder's order — @me, the teams in team order, @org, @public, or
         # the one rung a root names — without starting anything. The answer is
-        # the caller's registered control (the spec it submitted; @spec has no
+        # the caller's registered control (a sent pipeline's has no
         # publication, and a dormant control's spec stays readable) or a
         # publication's pin with the registry artifact the decision read.
         # Nothing has to be running on any rung; no rung answering is

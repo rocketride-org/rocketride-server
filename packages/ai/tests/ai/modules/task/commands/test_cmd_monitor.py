@@ -190,7 +190,7 @@ def _control(
         address=ADDRESS,
         key=KEY,
         control_id=KEY,
-        index_key=f'spec.{user_id}.{ADDRESS}',
+        index_key=f'me.{user_id}.{user_id}.{ADDRESS}',
         run_kind=run_kind,
         owner_kind=kind,
         owner_id=team_id if kind == 'team' else user_id,
@@ -201,7 +201,7 @@ def _control(
         # run carries its version and pinned: True)
         run_identity=lambda: {
             'address': ADDRESS,
-            'rung': 'spec' if run_kind == 'dev' else ('team' if kind == 'team' else 'me'),
+            'rung': 'team' if kind == 'team' else 'me',
             **({'version': pinned_version, 'pinned': True} if pinned_version is not None else {}),
         },
         # No end told yet: a running snapshot lists it (TaskControl.run_ended)
@@ -482,14 +482,13 @@ async def test_a_plain_org_caller_holding_only_task_data_receives_their_own_flow
 
 
 @pytest.mark.asyncio
-async def test_an_org_admin_receives_a_members_me_run_and_nothing_of_their_dev_run():
-    """A member's personal dev run is theirs alone; their @me run is the org's to watch. Both carry the org."""
-    # Failing first: every run stamped with the org reached its admins, a member's dev run included
-    dev = _control(user_id='user-2', run_kind='dev')
+async def test_an_org_admin_receives_a_members_sent_run_as_their_me_run():
+    """A member's sent run and their @me run are both the org's to watch: an admin sees one as the other."""
+    sent = _control(user_id='user-2', run_kind='dev')
     me = _control(user_id='user-2', run_kind='deploy', owner_kind='user')
-    for run in (dev, me):
+    for run in (sent, me):
         run.orgId = 'org-1'
-    assert not await _delivered(_org_admin(), dev)
+    assert await _delivered(_org_admin(), sent)
     assert await _delivered(_org_admin(), me)
 
 

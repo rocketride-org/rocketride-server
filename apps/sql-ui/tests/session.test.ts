@@ -28,7 +28,8 @@ import assert from 'node:assert/strict';
 import type { RocketRideClient } from 'shell';
 import type { DirectConnection, SqlEndpoint } from '../src/connect';
 import { createSqlSession } from '../src/connect/session';
-import { resolveEndpoint, setDirectAppId } from '../src/connect/resolver';
+import { resolveEndpoint } from '../src/connect/resolver';
+import { setDirectAppId } from '../src/connect';
 import { applySavedConnections, getSavedConnections, resetSavedConnections } from '../src/connect/savedConnections';
 import { isOldProfileForm } from '../src/connect/keyring';
 
@@ -74,6 +75,9 @@ const DIRECT: DirectConnection = {
 /** The keyring of a fake client: a choice is accepted and kept nowhere. */
 const KEYRING = { use: async (agentKey: string, nodeId: string, credentialId: string | null) => ({ agentKey, nodeId, choice: credentialId }) };
 
+/** The signed-in account a fake client answers: its organization's developer id names a temp pipeline's namespace. */
+const ACCOUNT = () => ({ organization: { developerId: 'acme' } });
+
 // A revival starts the record as the realm's list holds it now, and refuses
 // one the list no longer holds: the realm resolving a direct connection
 // holds its record, so these tests do too.
@@ -92,6 +96,7 @@ function fakeClient(behave: (call: IToolCall, index: number) => unknown): IFakeC
 	const state = { starts: 0 };
 	const client = {
 		credentials: KEYRING,
+		getAccountInfo: ACCOUNT,
 		use: async () => {
 			state.starts += 1;
 			return { token: 'acme.sqlconn-c1.tools_1' };
@@ -202,6 +207,7 @@ describe('retry policy', () => {
 		let toolCalls = 0;
 		const client = {
 			credentials: KEYRING,
+			getAccountInfo: ACCOUNT,
 			use: async (spec: { appId?: string }) => {
 				appIds.push(spec.appId);
 				return { token: 'acme.sqlconn-c1.tools_1' };
@@ -235,6 +241,7 @@ describe('a record saved in the old profile form', () => {
 		const calls: string[] = [];
 		const configs: unknown[] = [];
 		const client = {
+			getAccountInfo: ACCOUNT,
 			credentials: {
 				use: async (agentKey: string, nodeId: string, credentialId: string | null) => {
 					calls.push('credentials.use');

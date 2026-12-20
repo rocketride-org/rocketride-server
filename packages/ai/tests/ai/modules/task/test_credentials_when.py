@@ -58,7 +58,7 @@ from . import test_credentials as credentials_tests
 from . import test_task_engine_sharing as sharing
 from .test_credentials import (
     BLOCK,
-    DEV_KEY,
+    SENT_KEY,
     ROW,
     SCHEMA,
     SERVICE,
@@ -474,7 +474,7 @@ async def test_a_validation_asks_no_connection_of_a_node_whose_declaration_does_
         org_id='org-1',
         user_id='user-a',
         team_id='team-1',
-        key=DEV_KEY,
+        key=SENT_KEY,
         told=_caller('user-a'),
     )
 
@@ -495,7 +495,7 @@ async def test_a_start_asks_no_connection_of_a_node_whose_declaration_does_not_a
         # The key mode: no connection held, and none asked
         control = await _start(_proxied(), _stored(_node('store_1')))
         assert control.credentials == {}
-        assert ring.needs.get(('org-1', DEV_KEY, 'user-a'), []) == []
+        assert ring.needs.get(('org-1', SENT_KEY, 'user-a'), []) == []
 
         # The connection mode: refused naming the node, as any credentialed node is
         with pytest.raises(TaskError) as refused:
@@ -707,7 +707,7 @@ async def test_a_sealed_pipes_validation_asks_for_a_connection_where_a_sealed_se
         org_id='org-1',
         user_id='user-a',
         team_id='team-1',
-        key=DEV_KEY,
+        key=SENT_KEY,
         told=_caller('user-a'),
     )
     assert [entry['id'] for entry in check.bindings] == NEEDING

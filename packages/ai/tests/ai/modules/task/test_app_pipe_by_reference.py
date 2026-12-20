@@ -51,7 +51,6 @@ from ai.modules.task import app_pipe
 from ai.modules.task.task_control import REF_SUFFIX, AppPipeRef, TaskControl, control_key
 from ai.modules.task.task_credentials import (
     app_key_for,
-    is_dev_key,
     pipeline_key,
 )
 from ai.modules.task.task_engine import TaskEngine
@@ -193,7 +192,7 @@ async def test_a_by_reference_run_runs_the_versions_pipe_marked_as_the_apps(cata
         app_id=APP, version=VERSION, path=PIPE, project_id='docBrain', org_id='org-pub'
     )
     assert (control.app_id, control.developer_id, body['address']) == (APP, 'store', APP_ADDRESS)
-    assert control.index_key == f'spec.user-a.{APP_ADDRESS}@{APP}{REF_SUFFIX}.{VERSION}'
+    assert control.index_key == f'me.user-a.user-a.{APP_ADDRESS}@{APP}{REF_SUFFIX}.{VERSION}'
     assert control.pipeline['project_id'] == 'docBrain' and control.pipeline['name'] == 'Doc brain'
     # The entitlement asked for the version the call named; the registry read in the org whose tree serves it
     assert app_version.asked == [(APP, VERSION)]
@@ -210,7 +209,7 @@ async def test_a_by_reference_submit_delivers_through_the_apps_control(
     ts = _server()
     body = await _submit(_conn(ts), app=_app(), data=b'hello')
 
-    assert (body['answer'], body['resolved'], body['appId'], body['address']) == ('ok', '@spec', APP, APP_ADDRESS)
+    assert (body['answer'], body['resolved'], body['appId'], body['address']) == ('ok', '@me', APP, APP_ADDRESS)
     assert ts._task_control[body['token']].by_reference is not None
     with pytest.raises(TaskError) as err:
         await _submit(_conn(ts), app=_app(), pipeline=_pipeline(), data=b'hello')
@@ -505,18 +504,20 @@ async def test_a_body_sent_run_of_the_same_app_and_address_never_attaches_to_the
     assert body_control.by_reference is None
 
 
-def test_the_ref_suffix_is_a_by_reference_spec_runs_alone():
-    """The key of a body-sent app run is unchanged; #ref.<version> needs an app and the spec rung, one key per version."""
-    plain = control_key('spec', 'user-a', APP_ADDRESS, app_id=APP)
-    assert plain == f'spec.user-a.{APP_ADDRESS}@{APP}'
-    assert control_key('spec', 'user-a', APP_ADDRESS, app_id=APP, ref_version=3) == f'{plain}#ref.3'
-    assert control_key('spec', 'user-a', APP_ADDRESS, app_id=APP, ref_version=4) == f'{plain}#ref.4'
+def test_the_ref_suffix_is_a_by_reference_sent_runs_alone():
+    """The key of a body-sent app run is unchanged; #ref.<version> needs an app and the me rung, one key per version."""
+    plain = control_key('me', 'user-a', APP_ADDRESS, 'user-a', app_id=APP)
+    assert plain == f'me.user-a.user-a.{APP_ADDRESS}@{APP}'
+    assert control_key('me', 'user-a', APP_ADDRESS, 'user-a', app_id=APP, ref_version=3) == f'{plain}#ref.3'
+    assert control_key('me', 'user-a', APP_ADDRESS, 'user-a', app_id=APP, ref_version=4) == f'{plain}#ref.4'
     with pytest.raises(ValueError):
-        control_key('spec', 'user-a', APP_ADDRESS, ref_version=3)
+        control_key('me', 'user-a', APP_ADDRESS, 'user-a', ref_version=3)
     with pytest.raises(ValueError):
-        control_key('me', 'user-a', APP_ADDRESS, app_id=APP, ref_version=3)
+        control_key('team', 'team-1', APP_ADDRESS, 'user-a', app_id=APP, ref_version=3)
     # A restart's identity copy keeps the mark, so both keys stay
-    control = TaskControl(rung='spec', userId='user-a', address=APP_ADDRESS, app_id=APP, by_reference=_ref())
+    control = TaskControl(
+        rung='me', userId='user-a', caller_id='user-a', address=APP_ADDRESS, app_id=APP, by_reference=_ref()
+    )
     copied = control.identity_copy()
     assert (copied.by_reference, copied.index_key) == (control.by_reference, control.index_key)
 
@@ -623,18 +624,16 @@ async def test_concurrent_by_reference_starts_of_two_versions_never_share_a_twin
 
 
 def test_only_a_by_reference_control_keys_by_the_app():
-    """Decision 4: a body run naming the app keys as dev work; the server's own load keys as the app's."""
-    body = TaskControl(developer_id='store', project_id='docBrain', run_kind='dev', app_id=APP)
-    by_ref = TaskControl(developer_id='store', project_id='docBrain', run_kind='dev', app_id=APP, by_reference=_ref())
-    assert pipeline_key(body) == 'dev:docBrain'
+    """Decision 4: a body run naming the app keys as any sent pipeline, in its namespace; the server's own load as the app's."""
+    body = TaskControl(developer_id='store', project_id='docBrain', app_id=APP)
+    by_ref = TaskControl(developer_id='store', project_id='docBrain', app_id=APP, by_reference=_ref())
+    assert pipeline_key(body) == 'store.docBrain'
     assert pipeline_key(by_ref) == app_key_for(APP, 'docBrain') == f'app:{APP}/docBrain'
-    # The app's key is the org's: recorded for nobody, shown to every member
-    assert is_dev_key(pipeline_key(body)) and not is_dev_key(pipeline_key(by_ref))
 
 
 @pytest.mark.asyncio
 async def test_the_by_reference_mark_is_never_taken_from_arguments(catalog, engines, deployments, app_version):
-    """A body call that sends anything shaped like the mark is still a body call: dev key, no #ref."""
+    """A body call that sends anything shaped like the mark is still a body call: the sent key, no #ref."""
     ts = _server()
     forged = {'appId': APP, 'version': VERSION, 'path': PIPE, 'project_id': 'docBrain'}
     body = await _execute(
@@ -642,7 +641,7 @@ async def test_the_by_reference_mark_is_never_taken_from_arguments(catalog, engi
     )
     control = ts._task_control[body['token']]
     assert control.by_reference is None and REF_SUFFIX not in control.index_key
-    assert pipeline_key(control) == 'dev:docBrain'
+    assert pipeline_key(control) == 'store.docBrain'
 
 
 @pytest.mark.asyncio

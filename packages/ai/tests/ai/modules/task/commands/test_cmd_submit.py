@@ -179,6 +179,28 @@ async def test_an_isolated_name_call_keeps_its_threads_and_args_and_ignores_the_
 
 
 @pytest.mark.asyncio
+async def test_an_isolated_name_call_that_reaches_another_callers_control_names_its_threads_and_args_ignored(
+    catalog, engines, deployments, data_path
+):
+    """A name (here a control id) that resolves to another caller's control answers with it as it runs.
+
+    Isolation puts only the caller's own control on an engine of theirs, so the
+    call's threads and args are applied to nothing, and the reply says so.
+    """
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    theirs = await _submit(_conn(ts, _caller('user-b')), name=ADDRESS)
+
+    body = await _submit(
+        _conn(ts, _caller('user-a')), name=theirs['token'], threads=4, args=['--isolated'], data=b'hello'
+    )
+
+    control = ts._task_control[body['token']]
+    assert body['token'] == theirs['token'] and control.caller_id == 'user-b' and not control.isolated
+    assert body['converged'] == 'none' and body['ignored'] == ['threads', 'args']
+
+
+@pytest.mark.asyncio
 async def test_an_inline_submit_claims_its_request_tree_for_the_control(catalog, engines, deployments, data_path):
     """The round trip's tree is the submitting control's, this connection first, and counts in its stats (plan 7.5)."""
     ts = _server()
@@ -300,7 +322,7 @@ async def test_rung_order_and_the_rungs_tried(catalog, engines, deployments):
     with pytest.raises(TaskError) as err:
         await _submit(_conn(_server(), _caller()), name=ADDRESS)
     assert err.value.code == TaskError.NOT_REGISTERED
-    assert err.value.rungsTried == ['@spec', '@me', '@team', '@org', '@public']
+    assert err.value.rungsTried == ['@me', '@team', '@org', '@public']
 
 
 @pytest.mark.asyncio
@@ -337,11 +359,15 @@ async def test_a_rooted_name_never_falls_through(catalog, engines, deployments, 
     ts = _server()
     deployments.deploy('=team/team-1', billing='team-1')
     conn = _conn(ts, _caller(teams=('team-1', 'team-2')))
-    for root in ('@me', '@public', '=team/team-2', '@Team-2', '@spec'):
+    for root in ('@me', '@public', '=team/team-2', '@Team-2'):
         with pytest.raises(TaskError) as err:
             await _submit(conn, name=f'{root}/{ADDRESS}')
         assert err.value.code == TaskError.NOT_REGISTERED, root
         assert err.value.rungsTried == [root], root
+    # The retired @spec root is a grammar refusal, naming where a sent pipeline runs
+    with pytest.raises(TaskError) as err:
+        await _submit(conn, name=f'@spec/{ADDRESS}')
+    assert (err.value.code, err.value.field) == (TaskError.INVALID_ARGUMENT, 'token') and '@me' in str(err.value)
     assert list(ts._task_control) == []
 
 
@@ -358,10 +384,7 @@ async def test_a_version_is_served_on_the_rung_the_ladder_picks(catalog, engines
     control = await _attach(ts, ADDRESS, _caller(), 'task.data')
     assert (control.version, control.pinned) == (1, False)
 
-    # @spec has no versions; a rung with nothing published is not registered
-    with pytest.raises(TaskError) as err:
-        await _submit(conn, name=f'@spec/{ADDRESS}:1')
-    assert err.value.field == 'version' and 'no version' in str(err.value)
+    # A rung with nothing published is not registered
     with pytest.raises(TaskError) as err:
         await _submit(conn, name=f'@me/{ADDRESS}:1')
     assert err.value.code == TaskError.NOT_REGISTERED and err.value.rungsTried == ['@me']
@@ -556,7 +579,7 @@ async def test_a_failed_wait_for_running_ends_its_request_and_the_control_still_
     catalog, engines, deployments, data_path, clock, monkeypatch
 ):
     """The request a failed wait began is ended with it: the in-flight count goes back and the idle ttl still runs."""
-    # A @spec control with a 60 s idle ttl, after one request that ran
+    # A sent pipeline's control with a 60 s idle ttl, after one request that ran
     ts = _server()
     conn = _conn(ts, _caller())
     first = await _submit(conn, pipeline=_pipeline(), data=b'a', ttl=60)
@@ -586,20 +609,20 @@ async def test_a_failed_wait_for_running_ends_its_request_and_the_control_still_
 
 @pytest.mark.asyncio
 async def test_a_spec_call_creates_then_reuses_the_spec_control(catalog, engines, deployments, data_path):
-    """submit(spec) creates the caller's @spec control; the same identity answers with the same id."""
+    """submit(spec) creates the caller's control on @me; the same identity answers with the same id."""
     ts = _server()
     conn = _conn(ts, _caller())
 
     first = await _submit(conn, pipeline=_pipeline(), data=b'a')
     second = await _submit(conn, pipeline=_pipeline(), data=b'b')
 
-    assert (first['resolved'], first['converged']) == ('@spec', 'started')
+    assert (first['resolved'], first['converged']) == ('@me', 'started')
     assert 'version' not in first and is_control_id(first['token']) and first['address'] == ADDRESS
     assert (second['token'], second['converged']) == (first['token'], 'none')
     assert first['engineKey'] == second['engineKey']
     # A name call by the owner attaches to the same control
     named = await _submit(conn, name=ADDRESS)
-    assert (named['resolved'], named['token']) == ('@spec', first['token'])
+    assert (named['resolved'], named['token']) == ('@me', first['token'])
 
 
 @pytest.mark.asyncio

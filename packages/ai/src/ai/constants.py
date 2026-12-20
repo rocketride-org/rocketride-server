@@ -157,17 +157,16 @@ CONST_LOG_RETAINED_BYTES = 1024 * 1024 * 1024  # 1 GB retained per stream
 CONST_LOG_SEGMENTS = 4096
 
 # Chapters cap: newest-N run chapters kept in the control file (in addition
-# to horizon trimming) so the control file stays small under rapid dev runs.
+# to horizon trimming) so the control file stays small under rapid short runs.
 CONST_LOG_CHAPTERS = 512
 
 # Per-event payload cap: larger event payload fields are truncated with a
 # marker before logging (metadata + timestamps always survive).
 CONST_LOG_EVENT_PAYLOAD_BYTES = 64 * 1024  # 64 KB
 
-# Stream history age per run kind (seconds): segments wholly older than this
-# are evicted even when the stream is under its byte budget.
-CONST_LOG_HISTORY_SECONDS_DEV = 7 * 24 * 60 * 60  # 7 days
-CONST_LOG_HISTORY_SECONDS_DEPLOY = 30 * 24 * 60 * 60  # 30 days
+# Stream history age (seconds), the same for every run: segments wholly older
+# than this are evicted even when the stream is under its byte budget.
+CONST_LOG_HISTORY_SECONDS = 30 * 24 * 60 * 60  # 30 days
 
 # Status-event sampling: at most one apaevt_status_update is logged per this
 # many seconds (coarse post-hoc metrics without bloating the log).

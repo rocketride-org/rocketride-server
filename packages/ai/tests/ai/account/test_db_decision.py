@@ -48,7 +48,7 @@ TARGET = {
     'actor_user_id': 'alice',
     'door': 'database',
     'control_id': '=control/aaaa',
-    'rung': 'spec',
+    'rung': 'me',
     'limits': {},
     'owner_kind': 'user',
     'owner_id': 'alice',

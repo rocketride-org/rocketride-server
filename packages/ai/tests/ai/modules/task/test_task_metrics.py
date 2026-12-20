@@ -1078,7 +1078,7 @@ def _app_usage(app_id='store.viewer', project='docBrain'):
         control_key='=control/1',
         billing=_attribution(),
         address=f'store.{project}.chat',
-        rung='spec',
+        rung='me',
         app_id=app_id,
     )
 
@@ -1087,22 +1087,20 @@ def test_the_usage_key_without_an_app_is_the_key_of_before():
     """No app hashes exactly the eight facts it always did: the ledger's existing rows keep their keys."""
     import hashlib
 
-    facts = ('org-1', 'user-a', 'team-home', 'acme.docBrain', 'spec', '', '', 'tokens')
+    facts = ('org-1', 'user-a', 'team-home', 'acme.docBrain', 'me', '', '', 'tokens')
     expected = 'usage:' + hashlib.sha256('\x1f'.join(facts).encode('utf-8')).hexdigest()
-    plain = task_metrics.usage_key('org-1', 'user-a', 'team-home', 'acme.docBrain', 'spec', None, None, 'tokens')
+    plain = task_metrics.usage_key('org-1', 'user-a', 'team-home', 'acme.docBrain', 'me', None, None, 'tokens')
     assert plain == expected
     for absent in (None, ''):
         assert (
-            task_metrics.usage_key(
-                'org-1', 'user-a', 'team-home', 'acme.docBrain', 'spec', None, None, 'tokens', absent
-            )
+            task_metrics.usage_key('org-1', 'user-a', 'team-home', 'acme.docBrain', 'me', None, None, 'tokens', absent)
             == expected
         )
 
 
 def test_the_usage_key_changes_with_the_app():
     """An app is a fact of the key: two apps, and an app and none, are different rows of one fixed length."""
-    args = ('org-1', 'user-a', 'team-home', 'store.docBrain', 'spec', None, None, 'tokens')
+    args = ('org-1', 'user-a', 'team-home', 'store.docBrain', 'me', None, None, 'tokens')
     keys = {
         task_metrics.usage_key(*args),
         task_metrics.usage_key(*args, 'store.viewer'),
@@ -1122,12 +1120,12 @@ def test_a_row_carries_the_app_beside_the_callers_own_columns():
     assert row['app_id'] == 'store.viewer'
     assert (row['org_id'], row['user_id'], row['team_id']) == ('org-1', 'user-a', 'team-home')
     assert row['idempotency_key'] == task_metrics.usage_key(
-        'org-1', 'user-a', 'team-home', 'store.docBrain', 'spec', None, None, 'tokens', 'store.viewer'
+        'org-1', 'user-a', 'team-home', 'store.docBrain', 'me', None, None, 'tokens', 'store.viewer'
     )
     assert row['context'] == {
         'address': 'store.docBrain.chat',
         'pipe': 'store.docBrain',
-        'rung': 'spec',
+        'rung': 'me',
         'team': None,
         'version': None,
         'app_id': 'store.viewer',
@@ -1405,7 +1403,7 @@ def test_gpu_no_org_can_be_charged_for_stays_on_the_private_owners_line(fake_psu
         control_key='a',
         billing=SimpleNamespace(org_id='', user_id='user-a', team_id=''),
         address='dev.pipe.src',
-        rung='spec',
+        rung='me',
     )
     tm.set_service_up(True)
     tm.end_tree(1)

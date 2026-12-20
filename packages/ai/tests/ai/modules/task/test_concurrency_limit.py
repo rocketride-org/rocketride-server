@@ -198,6 +198,27 @@ async def test_an_idle_control_counts_until_the_ttl_sweep_removes_it(catalog, en
 
 
 @pytest.mark.asyncio
+async def test_a_control_its_ttl_ended_takes_no_place_while_it_waits_for_the_cleanup(
+    catalog, engines, clock, monkeypatch
+):
+    """A ttl stop leaves the ended control registered for the cleanup pass: it is no active run, so it is not counted.
+
+    A dormant control, whose next request starts its engine again, still counts
+    (``test_an_idle_control_counts_until_the_ttl_sweep_removes_it``).
+    """
+    ts = _server()
+    _limited(monkeypatch, 1)
+    ended = await _start(ts, _pipeline(), ttl=60)
+    clock.advance(61)
+    await ts._ttl_cycle()
+    assert ts._task_control.get(ended.key) is ended and not ended.live
+
+    started = await _start(ts, _copy())
+
+    assert started.live and set(ts._task_control) == {ended.key, started.key}
+
+
+@pytest.mark.asyncio
 async def test_a_schedule_fire_counts_and_is_refused_at_the_limit(catalog, engines, deployments):
     """A fire is a new control of its org: it fills the org's one place, and the next fire is refused."""
     deployments.concurrency_limit = AsyncMock(return_value=1)

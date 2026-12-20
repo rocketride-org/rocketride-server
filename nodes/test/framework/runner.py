@@ -137,12 +137,15 @@ class NodeTestRunner:
         type to the keyring (its fields and secret fields are the node's
         ``test.connection``, a ``${NAME}`` value read from the environment)
         and makes it the person's own choice for the node (``use``), under
-        the key the pipeline's dev run reads it under: an older connection
-        of the person's of the type (their default) is not the one used.
+        the key the pipeline's run reads it under (``<developerId>.<project_id>``,
+        the signed-in organization's developer id): an older connection of the
+        person's of the type (their default) is not the one used.
 
         Args:
             pipeline: The pipeline about to start (``project_id``, ``components``).
         """
+        organization = (self.client.get_account_info() or {}).get('organization') or {}
+        key = f'{organization.get("developerId") or ""}.{pipeline["project_id"]}'
         for component in pipeline.get('components', []):
             provider = component.get('provider')
             node = self.config if provider == self.config.provider else get_node_test_config(provider)
@@ -158,7 +161,7 @@ class NodeTestRunner:
                 secret_fields=_from_env(connection.get('secretFields') or {}),
             )
             self._connections.append(created['id'])
-            await self.client.credentials.use(f'dev:{pipeline["project_id"]}', component['id'], created['id'])
+            await self.client.credentials.use(key, component['id'], created['id'])
             print(f'[SETUP] Connection {created["name"]} ({block["type"]}) chosen for {component["id"]}')
 
     async def teardown(self):

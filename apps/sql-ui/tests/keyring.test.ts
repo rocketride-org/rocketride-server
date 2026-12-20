@@ -52,6 +52,10 @@ import {
 	deleteSavedConnection, getSavedConnection, getSavedConnections, loadSavedConnections, replaceSavedConnectionIfUnchanged, resetSavedConnections, upsertSavedConnection,
 } from '../src/connect/savedConnections';
 import { endpointForConnection, releaseDirectEndpoint, resolveEndpoint, revivalFor } from '../src/connect/resolver';
+import { setDirectAppId } from '../src/connect';
+
+/** The signed-in account a fake client answers: its organization's developer id names a temp pipeline's namespace. */
+const ACCOUNT = () => ({ organization: { developerId: 'acme' } });
 
 // =============================================================================
 // FIXTURES
@@ -199,6 +203,7 @@ function fakeStoreClient(stored: SavedSqlConnection[]): { client: RocketRideClie
 	const forgets: Array<[string, unknown]> = [];
 	const store = { failing: false };
 	const client = {
+		getAccountInfo: ACCOUNT,
 		fsMkdir: async () => undefined,
 		fsReadJson: async () => JSON.parse(JSON.stringify(stored)),
 		fsWriteJson: async (_path: string, value: unknown) => {
@@ -651,6 +656,7 @@ describe('the temp pipeline\'s connection choice', () => {
 		const calls: Array<[string, unknown]> = [];
 		let started = 0;
 		const client = {
+			getAccountInfo: ACCOUNT,
 			credentials: {
 				use: async (agentKey: string, nodeId: string, credentialId: string | null) => {
 					calls.push(['credentials.use', { agentKey, nodeId, credentialId }]);
@@ -758,7 +764,7 @@ describe('the temp pipeline\'s connection choice', () => {
 		await resolveEndpoint(second.client, { ...conn, connectionId: 'conn-k2' });
 		assert.deepEqual(second.calls.map(([name]) => name), ['credentials.use', 'use']);
 		assert.notEqual(projectOf(second.calls[1]), projectOf(first.calls[1]));
-		assert.equal((second.calls[0]![1] as { agentKey: string }).agentKey, `dev:${projectOf(second.calls[1])}`);
+		assert.equal((second.calls[0]![1] as { agentKey: string }).agentKey, `acme.${projectOf(second.calls[1])}`);
 		await releaseDirectEndpoint(second.client, endpoint.key);
 	});
 
@@ -770,6 +776,7 @@ describe('the temp pipeline\'s connection choice', () => {
 		// Every start attaches to the one control, ctl-1: first with the record's settings, then (the
 		// record edited meanwhile) with the previous ones, which no restart cures
 		const client = {
+			getAccountInfo: ACCOUNT,
 			credentials: { use: async (agentKey: string, nodeId: string, credentialId: string | null) => ({ agentKey, nodeId, choice: credentialId }) },
 			use: async (spec: unknown) => {
 				calls.push(['use', spec]);
@@ -814,7 +821,7 @@ describe('the temp pipeline\'s connection choice', () => {
 		assert.equal(revivalFor(endpointForConnection(conn).key), undefined);
 	});
 
-	it('chooses the record\'s connection under dev:<project id> for <provider>_1, before the pipeline starts', async () => {
+	it('chooses the record\'s connection under <developerId>.<project id> for <provider>_1, before the pipeline starts', async () => {
 		const { client, calls } = recordingClient();
 		const conn: DirectConnection = { id: 'c9', name: 'Shop', mode: 'direct', provider: 'rocketride.db_postgres', config: { database: 'shop', host: 'stale', password: 'stale-secret' }, connectionId: 'conn-k1' };
 		await resolveEndpoint(client, conn);
@@ -823,10 +830,10 @@ describe('the temp pipeline\'s connection choice', () => {
 		const choose = calls[0]![1] as { agentKey: string; nodeId: string; credentialId: unknown };
 		const spec = calls[1]![1] as { pipeline: { project_id: string; components: Array<{ id: string; provider: string; config: Record<string, unknown> }> } };
 
-		// The key is the dev key of the very project id the pipeline starts
-		// under, and the node is the database component it starts
-		assert.equal(choose.agentKey, 'dev:sqlconn-c9-conn-k1');
-		assert.equal(choose.agentKey, `dev:${spec.pipeline.project_id}`);
+		// The key is the account's developer id and the very project id the
+		// pipeline starts under, and the node is the database component it starts
+		assert.equal(choose.agentKey, 'acme.sqlconn-c9-conn-k1'); // gitleaks:allow (a test agent key, not a secret)
+		assert.equal(choose.agentKey, `acme.${spec.pipeline.project_id}`);
 		assert.equal(choose.nodeId, 'db_postgres_1');
 		assert.equal(choose.nodeId, spec.pipeline.components.find((c) => c.provider === 'rocketride.db_postgres')!.id);
 		// The person's own choice for this use: their default for the type may be another connection
@@ -834,6 +841,27 @@ describe('the temp pipeline\'s connection choice', () => {
 
 		// The node config the pipeline starts with carries no login field
 		assert.deepEqual(spec.pipeline.components[1]!.config, { database: 'shop' });
+	});
+
+	it('chooses under the app\'s namespace when the temp pipeline runs for an app, and refuses a start with no namespace', async () => {
+		const conn: DirectConnection = { id: 'c25', name: 'Labelled', mode: 'direct', provider: 'rocketride.db_postgres', config: { database: 'l' }, connectionId: 'conn-k1' };
+		const { client, calls } = recordingClient();
+		try {
+			// The run lives in the app's namespace, so its choice is kept there: the server keys it so
+			setDirectAppId('store.sql');
+			const endpoint = await resolveEndpoint(client, conn);
+			assert.equal((calls[0]![1] as { agentKey: string }).agentKey, 'store.sqlconn-c25-conn-k1');
+			assert.equal((calls[1]![1] as { appId?: string }).appId, 'store.sql');
+			await releaseDirectEndpoint(client, endpoint.key);
+		} finally {
+			setDirectAppId(undefined);
+		}
+
+		// No app, and an organization with no developer id: no key the run could read, so nothing is chosen or started
+		const bare = recordingClient();
+		(bare.client as unknown as { getAccountInfo: () => unknown }).getAccountInfo = () => ({ organization: { developerId: null } });
+		await assert.rejects(resolveEndpoint(bare.client, { ...conn, id: 'c26' }), /has no developer id/);
+		assert.deepEqual(bare.calls, []);
 	});
 
 	it('gives a database node named tools an id of its own, never the tools source\'s', async () => {
@@ -881,7 +909,7 @@ describe('a retired record and connection pair', () => {
 
 		// The person's own choice for the old pair's node is cleared, for the node it was made for
 		assert.deepEqual(forgets.map(([name]) => name), ['credentials.use', 'validate']);
-		assert.deepEqual(forgets[0]![1], { agentKey: 'dev:sqlconn-c20-conn-k1', nodeId: 'db_postgres_1', credentialId: null });
+		assert.deepEqual(forgets[0]![1], { agentKey: 'acme.sqlconn-c20-conn-k1', nodeId: 'db_postgres_1', credentialId: null }); // gitleaks:allow (a test agent key, not a secret)
 
 		// Its pipeline is validated with no credentialed node, under the same
 		// key, so the requirements the Agent Connections listing shows go
@@ -889,6 +917,25 @@ describe('a retired record and connection pair', () => {
 		assert.equal(validated.pipeline.project_id, 'sqlconn-c20-conn-k1');
 		assert.deepEqual(validated.pipeline.components.map((c) => c.provider), ['rocketride.tools']);
 		assert.equal(validated.source, 'tools_1');
+		assert.equal((validated as { appId?: string }).appId, undefined);
+	});
+
+	it('forgets a pair of an app\'s temp pipelines in the app\'s namespace, its validate naming the app', async () => {
+		const conn: DirectConnection = { id: 'c27', name: 'App', mode: 'direct', provider: 'rocketride.db_postgres', config: { database: 'a' }, connectionId: 'conn-k1' };
+		const { client, forgets } = fakeStoreClient([conn]);
+		await loadSavedConnections(client);
+		try {
+			setDirectAppId('store.sql');
+			deleteSavedConnection(conn.id);
+			await settle();
+		} finally {
+			setDirectAppId(undefined);
+		}
+
+		// The choice cleared under the key the app's runs read, and the requirements removed under the same one
+		assert.deepEqual(forgets.map(([name]) => name), ['credentials.use', 'validate']);
+		assert.equal((forgets[0]![1] as { agentKey: string }).agentKey, 'store.sqlconn-c27-conn-k1');
+		assert.equal((forgets[1]![1] as { appId?: string }).appId, 'store.sql');
 	});
 
 	it('leaves the keyring when the record is deleted, and stays when only its settings change', async () => {
@@ -904,7 +951,7 @@ describe('a retired record and connection pair', () => {
 		deleteSavedConnection(conn.id);
 		await settle();
 		assert.deepEqual(forgets.map(([name]) => name), ['credentials.use', 'validate']);
-		assert.equal((forgets[0]![1] as { agentKey: string }).agentKey, 'dev:sqlconn-c21-conn-k3');
+		assert.equal((forgets[0]![1] as { agentKey: string }).agentKey, 'acme.sqlconn-c21-conn-k3'); // gitleaks:allow (a test agent key, not a secret)
 		assert.equal((forgets[1]![1] as Validated).pipeline.project_id, 'sqlconn-c21-conn-k3');
 	});
 
@@ -921,7 +968,7 @@ describe('a retired record and connection pair', () => {
 		await Promise.all([away, back]);
 		await settle();
 		assert.deepEqual(forgets.map(([name]) => name), ['credentials.use', 'validate']);
-		assert.equal((forgets[0]![1] as { agentKey: string }).agentKey, 'dev:sqlconn-c24-conn-k8');
+		assert.equal((forgets[0]![1] as { agentKey: string }).agentKey, 'acme.sqlconn-c24-conn-k8'); // gitleaks:allow (a test agent key, not a secret)
 		assert.equal((forgets[1]![1] as Validated).pipeline.project_id, 'sqlconn-c24-conn-k8');
 	});
 

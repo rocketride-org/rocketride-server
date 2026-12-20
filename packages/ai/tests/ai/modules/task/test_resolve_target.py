@@ -69,7 +69,6 @@ DOTTED = Address('acme', 'docBrain', 'parsePDF')
     [
         ('acme.docBrain.parsePDF', Target('none', '', False, DOTTED, None)),
         ('acme.docBrain', Target('none', '', False, Address('acme', 'docBrain', None), None)),
-        ('@spec/acme.docBrain.parsePDF', Target('spec', '', False, DOTTED, None)),
         ('@me/acme.docBrain.parsePDF', Target('me', '', False, DOTTED, None)),
         ('@ME/acme.docBrain.parsePDF', Target('me', '', False, DOTTED, None)),
         ('@Development/acme.docBrain.parsePDF', Target('team', 'Development', False, DOTTED, None)),
@@ -121,6 +120,8 @@ def test_every_refused_root_and_form_is_invalid_argument(text, message):
         ('@team/Development/acme.docBrain', '@team/ is retired: write @<team>/<address> or =team/<tid>/<address>'),
         ('@TEAM/t1/acme.docBrain', '@team/ is retired'),
         ('@user/acme.docBrain', '@user is retired: write @me/<address>'),
+        ('@spec/acme.docBrain', '@spec is retired: a pipeline you send runs under @me; write @me/<address>'),
+        ('@SPEC/acme.docBrain:1', '@spec is retired'),
     ],
 )
 def test_the_retired_spellings_name_their_replacement(text, message):
@@ -188,17 +189,18 @@ async def _attach(ts, target, account, require='task.monitor'):
 
 
 async def test_each_root_walks_only_its_rung_and_never_falls_through():
-    """Every rung has a live control; each root answers with its own and nothing else."""
+    """Every rung but @public has a live control; each root answers with its own and nothing else.
+
+    The caller's sent pipeline is their control on @me: the bare name and ``@me/`` reach it.
+    """
     ts = _server()
-    spec = _control(ts, run_kind='dev')
-    me = _control(ts, run_kind='deploy', owner_kind='user')
+    sent = _control(ts, run_kind='dev')
     team = _control(ts, run_kind='deploy', owner_kind='team', team_id='team-1')
     caller = _account()
-    address = spec.address
+    address = sent.address
 
-    assert await _attach(ts, address, caller) is spec
-    assert await _attach(ts, f'@spec/{address}', caller) is spec
-    assert await _attach(ts, f'@me/{address}', caller) is me
+    assert await _attach(ts, address, caller) is sent
+    assert await _attach(ts, f'@me/{address}', caller) is sent
     assert await _attach(ts, f'=team/team-1/{address}', caller) is team
     assert await _attach(ts, f'@dev/{address}', caller) is team
     with pytest.raises(TaskError) as excinfo:
@@ -213,7 +215,7 @@ async def test_a_rooted_miss_names_the_one_rung_as_written():
         await _attach(ts, '@Dev/acme.docBrain.parsePDF', _account())
     assert excinfo.value.rungsTried == ['@Dev'] and '@Dev' in str(excinfo.value)
     with pytest.raises(TaskError) as excinfo:
-        await _attach(ts, '@me/acme.docBrain.parsePDF', _account())
+        await _attach(ts, '@me/acme.docBrain.other', _account())
     assert excinfo.value.rungsTried == ['@me']
 
 
@@ -241,12 +243,24 @@ async def test_a_scoped_keys_frozen_team_refuses_any_other_team_root():
         await _attach(ts, f'@Production/{own.address}', scoped, 'task.data')
 
 
-async def test_a_scoped_key_never_reaches_spec_even_by_root():
-    ts = _server()
-    dev = _control(ts, run_kind='dev')
-    with pytest.raises(TaskError) as excinfo:
-        await _attach(ts, f'@spec/{dev.address}', _account(endpoints=[dev.address]), 'task.data')
-    assert excinfo.value.code == TaskError.NOT_REGISTERED and excinfo.value.rungsTried == ['@spec']
+@pytest.mark.parametrize('args', [[], ['--isolated']], ids=['sent', 'isolated'])
+async def test_a_scoped_keys_name_call_reaches_its_users_sent_run(catalog, engines, deployments, args):
+    """A scoped (machine) key is no exemption: its name call reaches its user's sent or isolated run on @me."""
+    ts = sharing._server()
+    sent = await sharing._start(ts, _pipeline(), user='user-a', args=args)
+
+    resolved = await _resolve(ts, ADDRESS, _caller('user-a', endpoints=[ADDRESS]), 'task.data')
+
+    assert resolved is sent and resolved.isolated == bool(args)
+
+
+async def test_a_scoped_keys_endpoints_still_hold_at_me(catalog, engines, deployments):
+    """The key's endpoints scope is checked on @me as for any @me control: a sent run outside it is refused."""
+    ts = sharing._server()
+    await sharing._start(ts, _pipeline(), user='user-a')
+
+    with pytest.raises(PermissionError, match='scope'):
+        await _resolve(ts, ADDRESS, _caller('user-a', endpoints=['acme.otherPipe.*']), 'task.data')
 
 
 async def test_org_roots_walk_the_org_rung_of_the_active_org_only():
@@ -294,12 +308,6 @@ def _team_reader(perms):
     account = _caller(teams=('team-1',))
     account.organization['teams'][0]['permissions'] = list(perms)
     return account
-
-
-async def test_a_version_on_spec_is_refused(catalog, engines, deployments):
-    with pytest.raises(TaskError) as excinfo:
-        await _resolve(_server(), f'@spec/{ADDRESS}:1', _caller(), 'task.data')
-    assert excinfo.value.field == 'version' and 'no version' in str(excinfo.value)
 
 
 def _rail(deployments, version, state='ready'):
@@ -449,13 +457,16 @@ async def test_a_scoped_key_reads_a_pinned_version_only_on_its_endpoints(catalog
 
 
 async def test_a_version_on_a_bare_address_is_pinned_on_the_rung_the_ladder_picks(catalog, engines, deployments):
-    """Plan 3.2: the ladder picks the rung (skipping @spec) and pins the version there; a refusal there is final."""
+    """Plan 3.2: the ladder picks the publications' rung and pins the version there; a refusal there is final.
+
+    The caller's sent pipeline, live on @me, is no version: the pinned call gets a control of its own.
+    """
     deployments.deploy('=user/user-a', version=2, billing='team-1')
     _rail(deployments, 1, 'private')
     ts = _server()
     played = await sharing._start(ts, _pipeline(), user='user-a')
     pinned = await _resolve(ts, f'{ADDRESS}:1', _caller(), 'task.data')
-    assert pinned is not played and pinned.index_key == f'me.user-a.{ADDRESS}:1'
+    assert pinned is not played and pinned.index_key == f'me.user-a.user-a.{ADDRESS}:1'
     assert (pinned.teamId, pinned.env_team) == ('team-1', 'team-1')
 
     # Team-1 serves v2 and the store serves v1 ready: a member without

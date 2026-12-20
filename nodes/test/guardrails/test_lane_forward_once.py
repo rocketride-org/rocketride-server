@@ -143,7 +143,7 @@ async def _deliveries(client, pipeline: Dict[str, Any], lane: str, mime_type: st
     A node whose service declares a credential (the LLM) runs on a keyring
     connection, as in every framework-run test: the framework's runner adds
     one from the node's `test.connection` and chooses it at the person's own
-    level under the key this run reads (`dev:<project_id>`; no `token`
+    level under the key this run reads (`<developerId>.<project_id>`; no `token`
     override is passed), then deletes it after the run, also when the run
     fails. It prints the connection's name and type, never its key.
 

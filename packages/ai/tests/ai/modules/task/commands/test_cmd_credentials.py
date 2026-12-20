@@ -92,8 +92,8 @@ SUBCOMMANDS = (
     'delete',
 )
 
-#: The agent (a dev pipeline) the tests choose for, as its run keys it.
-AGENT = 'dev:docBrain'
+#: The agent the tests choose for, as its run keys it: a pipeline USER sent, under their developer id and its project id.
+AGENT = 'lovelace.docBrain'
 
 #: Secret values the tests send: none may come back in an answer or an error.
 APIKEY = 'qd-live-THIS-IS-THE-SECRET-0123456789'  # gitleaks:allow (a fixture: the tests prove it never comes back)
@@ -291,9 +291,9 @@ class _Keyring:
         """
         Record one node's requirement, as a run or a validation would have.
 
-        A dev pipeline's is recorded for USER unless ``recorded_by`` says who; a published one's for nobody.
+        AGENT's is recorded for USER, who sent it, unless ``recorded_by`` says who; any other key's for nobody.
         """
-        recorder = USER if key.startswith('dev:') else None
+        recorder = USER if key == AGENT else None
         self.needs.append(
             {
                 'org_id': org_id,
@@ -855,30 +855,55 @@ async def test_overview_missing_reads_a_login_types_tiers_and_a_per_call_nodes_m
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('role', [MEMBER, TEAM_ADMIN, ORG_ADMIN], ids=['member', 'team admin', 'org admin'])
-async def test_overview_shows_a_dev_pipeline_to_the_person_who_recorded_it_alone(keyring, role):
+async def test_overview_shows_a_persons_rows_to_that_person_alone_and_rows_recorded_for_nobody_to_the_org(
+    keyring, role
+):
     keyring.need('qdrant_1', pipeline='Mine')
-    # The same dev key recorded by a colleague too, their own dev pipeline, and one recorded for nobody
+    # The same key sent by a colleague too, and their own sent pipeline
     keyring.need('qdrant_1', recorded_by='user-2', scopes=['theirs'], pipeline='Theirs')
-    keyring.need('qdrant_2', key='dev:theirWork', recorded_by='user-2')
-    keyring.need('qdrant_3', key='dev:nobodys', recorded_by=None)
-    # A published agent is everyone's in the org
+    keyring.need('qdrant_2', key='lovelace.theirWork', recorded_by='user-2')
+    # A published agent's rows, recorded for nobody, are everyone's in the org; the colleague's copy of it they sent
+    # is theirs alone, under the same key
     keyring.need('store_1', key='acme.search')
+    keyring.need('mail_1', key='acme.search', recorded_by='user-2', pipeline='Their copy')
 
     mine = await _call(_conn(_info(**role)), 'overview')
     theirs = await _call(_conn(_info(user='user-2', **role)), 'overview')
     third = await _call(_conn(_info(user='user-3', **role)), 'overview')
 
-    # Whatever the role: an admin is shown no more of another person's dev work than a member
-    assert [(use['agentKey'], use['agentName'], use['scopes']) for use in mine['uses']] == [
-        ('acme.search', 'acme.search', []),
-        (AGENT, 'Mine', []),
+    # Whatever the role: an admin is shown no more of another person's sent work than a member
+    assert [(use['agentKey'], use['nodeId'], use['agentName'], use['scopes']) for use in mine['uses']] == [
+        ('acme.search', 'store_1', 'acme.search', []),
+        (AGENT, 'qdrant_1', 'Mine', []),
     ]
-    assert [(use['agentKey'], use['agentName'], use['scopes']) for use in theirs['uses']] == [
-        ('acme.search', 'acme.search', []),
-        (AGENT, 'Theirs', ['theirs']),
-        ('dev:theirWork', 'dev:theirWork', []),
+    # The sender's own rows of a key first, then the org's: a node once, its name the sender's copy's
+    assert [(use['agentKey'], use['nodeId'], use['agentName'], use['scopes']) for use in theirs['uses']] == [
+        ('acme.search', 'mail_1', 'Their copy', []),
+        ('acme.search', 'store_1', 'Their copy', []),
+        (AGENT, 'qdrant_1', 'Theirs', ['theirs']),
+        ('lovelace.theirWork', 'qdrant_2', 'lovelace.theirWork', []),
     ]
-    assert [use['agentKey'] for use in third['uses']] == ['acme.search']
+    assert [(use['agentKey'], use['nodeId']) for use in third['uses']] == [('acme.search', 'store_1')]
+
+
+@pytest.mark.asyncio
+async def test_overview_lists_a_node_its_sender_recorded_too_as_the_senders_and_use_takes_its_type(keyring):
+    """A person who sent an edited copy of a published agent sees the node as their copy needs it, and may choose for it."""
+    # The org's row first, as a store answers it, then the person's own of the same node, another type
+    keyring.need('store_1', key='acme.search', scopes=['docs'])
+    keyring.need('store_1', 'openai', key='acme.search', recorded_by=USER)
+    keyring.add('own-openai', ORG, 'user', USER, provider='openai')
+    keyring.add('own-openai-2', ORG, 'user', USER, provider='openai')
+
+    uses = _uses(await _call(_conn(), 'overview'))
+    assert [(key, uses[key]['type']) for key in uses] == [(('acme.search', 'store_1'), 'openai')]
+
+    # A connection of the type the person's own row records is theirs to choose, whatever the org's row says
+    try:
+        answer = await _use(_conn(), 'own-openai-2', node_id='store_1', agent='acme.search')
+    except PermissionError as refused:
+        answer = str(refused)
+    assert answer == {'agentKey': 'acme.search', 'nodeId': 'store_1', 'choice': 'own-openai-2'}
 
 
 @pytest.mark.asyncio
@@ -1056,18 +1081,18 @@ async def test_use_checks_the_type_of_a_recorded_use_and_takes_one_not_recorded_
     # A use not recorded yet (a fresh key, before its first run): their own of any type, kept; its run checks it.
     # A second google connection, so the one chosen is not the person's default (which would store nothing)
     keyring.add('own-google-2', ORG, 'user', USER, provider='google')
-    answer = await _use(_conn(), 'own-google-2', node_id='unrecorded_1', agent='dev:fresh')
-    assert answer == {'agentKey': 'dev:fresh', 'nodeId': 'unrecorded_1', 'choice': 'own-google-2'}
-    assert keyring.choices == {(ORG, 'user', USER, 'dev:fresh', 'unrecorded_1'): 'own-google-2'}
+    answer = await _use(_conn(), 'own-google-2', node_id='unrecorded_1', agent='lovelace.fresh')
+    assert answer == {'agentKey': 'lovelace.fresh', 'nodeId': 'unrecorded_1', 'choice': 'own-google-2'}
+    assert keyring.choices == {(ORG, 'user', USER, 'lovelace.fresh', 'unrecorded_1'): 'own-google-2'}
     # Still only their own, active: another person's or a team's is refused there too
     for row_id in ('someone-else', 'home-team', 'own-disabled'):
         with pytest.raises(PermissionError, match=NOT_YOURS):
-            await _use(_conn(), row_id, node_id='unrecorded_1', agent='dev:fresh')
+            await _use(_conn(), row_id, node_id='unrecorded_1', agent='lovelace.fresh')
 
 
 @pytest.mark.asyncio
 async def test_use_checks_a_type_against_the_requirement_the_caller_is_shown(keyring):
-    # A colleague recorded the same dev node as an openai one: not this person's requirement
+    # A colleague recorded the same node of their sent copy as an openai one: not this person's requirement
     keyring.need('qdrant_1', 'openai', recorded_by='user-2')
     keyring.need('qdrant_1')
     keyring.add('own-2', ORG, 'user', USER)
@@ -1115,7 +1140,7 @@ async def test_a_use_is_refused_when_the_session_changes_while_the_keyring_is_re
     'arguments, field',
     [
         ({'agentKey': '', 'nodeId': 'qdrant_1', 'credentialId': 'own'}, 'agentKey'),
-        ({'agentKey': 'dev:doc\nBrain', 'nodeId': 'qdrant_1', 'credentialId': 'own'}, 'agentKey'),
+        ({'agentKey': 'lovelace.doc\nBrain', 'nodeId': 'qdrant_1', 'credentialId': 'own'}, 'agentKey'),
         ({'nodeId': 'qdrant_1', 'credentialId': 'own'}, 'agentKey'),
         ({'agentKey': DEFAULT_KEY, 'nodeId': 'qdrant', 'credentialId': 'own'}, 'agentKey'),
         ({'agentKey': AGENT, 'nodeId': 'qdrant 1', 'credentialId': 'own'}, 'nodeId'),
@@ -3151,7 +3176,7 @@ async def test_a_refusal_naming_no_argument_of_the_request_names_none_and_never_
 ):
     def refuse(*_, **__):
         # As the SaaS store refuses: a ValueError naming no field the request has, its text quoting a value
-        error = ValueError('pipeline_key must be 1-255 characters, not dev:' + 'x' * 300)
+        error = ValueError('pipeline_key must be 1-255 characters, not acme.' + 'x' * 300)
         raise error if field is None else _Refused(field, str(error))
 
     setattr(keyring, call, refuse)

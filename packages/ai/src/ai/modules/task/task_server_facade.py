@@ -192,8 +192,8 @@ async def start_server_task_as_team(
     # reads 'ttl', and a deploy run ALWAYS sends it. 0 means no window
     # (run until the pipeline exits); N means seconds until shutdown (the
     # 'fixed window' schedule option). Omitting it would silently apply
-    # the server's DEFAULT idle timeout, which is a dev-task policy.
-    # The per-source execution settings ride the same way as a dev run:
+    # the server's DEFAULT idle timeout, which is a caller's run's policy.
+    # The per-source execution settings ride the same way as a sent pipeline's:
     # 'pipelineTraceLevel' plus '--trace=debugOut' in the task args.
     arguments: Dict[str, Any] = {'pipeline': pipeline, 'ttl': int(ttl) if ttl else 0}
     if trace_level:
@@ -208,10 +208,10 @@ async def start_server_task_as_team(
 
     # The response carries the control id in the token slot (plan section
     # 1): the registry key the in-process callers hold. Nothing is resolved
-    # through the caller rungs: for a @me deploy the synthetic account IS the
-    # owning user, so a name walk would try @spec first and hand back that
-    # user's Play'd run of the same pipeline (same address) instead of this
-    # deploy run.
+    # through the caller rungs: for a @me publication the synthetic account
+    # IS the owning user, so a name walk would hand back that user's own
+    # control of the same pipeline (same address), a pipeline they sent
+    # included, instead of this run.
     return server.control_by_key(exec_response['body']['token']).key
 
 

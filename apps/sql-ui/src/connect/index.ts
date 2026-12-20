@@ -54,4 +54,5 @@ export {
 	recordLoginOf, refreshListedConnections, useListedConnectionIds, withoutLogin,
 } from './keyring';
 export type { ConnectionNeed, CreatedForRetry, LoginDraft, MoveCommit, MoveFailure, RecordLogin, SqlKeyring } from './keyring';
-export { resolveEndpoint, setDirectAppId, endpointForConnection, endpointForOpenTool, releaseDirectEndpoint, endpointKeyForConnection, isDirectEndpointKey } from './resolver';
+export { resolveEndpoint, endpointForConnection, endpointForOpenTool, releaseDirectEndpoint, endpointKeyForConnection, isDirectEndpointKey } from './resolver';
+export { setDirectAppId } from './directPipe';

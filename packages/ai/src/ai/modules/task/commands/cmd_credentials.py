@@ -56,8 +56,8 @@ node's config name no connection. One command, ``rrext_credentials``, whose
     ``{ctx, connections, uses}``; each use with the connection the ladder
     gives it now, what that connection does not allow, the caller's own
     choice and the options a screen offers (every published agent's and
-    app's uses of the org, and the caller's own dev pipelines', never
-    another person's);
+    app's uses of the org, and those of the pipelines the caller sent,
+    never another person's);
   - ``use`` ``{agentKey, nodeId, credentialId|null}``: set or clear the
     caller's own choice for one use; only their own active connection of
     the use's type; choosing their current default stores nothing;
@@ -211,7 +211,6 @@ from ..task_credentials import (
     TypeLadder,
     default_of_level,
     is_default_key,
-    is_dev_key,
     read_ladder,
     use_choice,
     use_missing,
@@ -1524,13 +1523,14 @@ def _shown(row: Mapping[str, Any], caller: _Caller) -> bool:
     """
     Whether a requirement row is the caller's to see.
 
-    A dev pipeline is one person's unpublished work: its rows are shown to
-    the person they were recorded for and to nobody else, one recorded for
-    nobody included. A published pipeline's are shown to everyone in the org,
-    and so, on purpose, are an app's own pipe's (``app:<appId>/<project id>``,
-    R252): they were recorded from the bytes the server loaded from the
-    app's version. A row under the reserved key the levels' defaults are kept
-    under (``DEFAULT_KEY``) is no agent's and is shown to no one.
+    A row recorded for a person (``recorded_by``: what a pipeline they sent
+    needs) is shown to that person and to nobody else, whatever the key, so
+    a person's sent copy of a published pipe is theirs alone. A row recorded
+    for nobody is the org's, shown to everyone in it: a published pipeline's,
+    and so, on purpose, an app's own pipe's (``app:<appId>/<project id>``,
+    R252), recorded from the bytes the server loaded from the app's version.
+    A row under the reserved key the levels' defaults are kept under
+    (``DEFAULT_KEY``) is no agent's and is shown to no one.
 
     Args:
         row: The keyring's requirement row (``pipeline_key``, ``recorded_by``).
@@ -1539,12 +1539,10 @@ def _shown(row: Mapping[str, Any], caller: _Caller) -> bool:
     Returns:
         True when the caller is shown it.
     """
-    key = row.get('pipeline_key')
-    if is_default_key(key):
+    if is_default_key(row.get('pipeline_key')):
         return False
-    if not is_dev_key(key):
-        return True
-    return row.get('recorded_by') == caller.user_id
+    recorder = row.get('recorded_by') or None
+    return recorder is None or recorder == caller.user_id
 
 
 def _uses_shown(backend: KeyringBackend, caller: _Caller) -> List[Dict[str, Any]]:
@@ -1558,15 +1556,17 @@ def _uses_shown(backend: KeyringBackend, caller: _Caller) -> List[Dict[str, Any]
     Returns:
         Each ``{agentKey, agentName, kind, nodeId, nodeTitle, type, scopes}``: the agent's name is its pipeline's
         display name, else its key; a node's title is its display title, else its id; ``kind`` is ``app`` for an
-        app's own pipe (``app:``) and ``agent`` for any other.
+        app's own pipe (``app:``) and ``agent`` for any other. A key the caller sent a copy of and the org's
+        rows also hold is one agent: the caller's own rows first, so a node both hold is listed, and named, as
+        the caller's copy needs it.
     """
     agents: Dict[str, List[Dict[str, Any]]] = {}
     names: Dict[str, str] = {}
-    for row in backend.requirements(org_id=caller.org_id):
+    shown = [row for row in backend.requirements(org_id=caller.org_id) if _shown(row, caller)]
+    # Stable: the caller's own rows before the org's, each in the order the store answers them
+    for row in sorted(shown, key=lambda held: (held.get('recorded_by') or None) is None):
         key, node_id, kind = row.get('pipeline_key'), row.get('node_id'), row.get('type')
         if not all(isinstance(value, str) and value for value in (key, node_id, kind)):
-            continue
-        if not _shown(row, caller):
             continue
         nodes = agents.setdefault(key, [])
         # A node once per agent: the first row the store answers for it
@@ -1911,8 +1911,9 @@ class CredentialsCommands(DAPConn):
             - ``connections``: the caller's own, their HOME team's and the workspace's (never another team's, even
               one they administer), whatever their status, as ``list`` shows them with ``isDefault``; ``usedBy`` is
               how many of the caller's uses resolve to it now. Empty on a keyring that cannot list.
-            - ``uses``: one per credentialed node of every agent and app the caller is shown (published and
-              ``app:`` keys for everyone in the org; a ``dev:`` key only for the person who recorded it), by
+            - ``uses``: one per credentialed node of every agent and app the caller is shown (rows recorded for
+              nobody, a publication's and an app's own pipe's, to everyone in the org; rows recorded for a person,
+              what a pipeline they sent needs, to that person only, their own first under a key both hold), by
               ``agentKey`` then in the order recorded: ``{agentKey, agentName, kind, nodeId, nodeTitle, type,
               scopes, using, missing, choice, options}``. ``using`` is the connection the ladder gives the caller
               now (``{credentialId, name, scope, scopeId, scopeName}``) or None; ``missing`` what the use needs
@@ -1998,8 +1999,8 @@ class CredentialsCommands(DAPConn):
             request: The DAP request.
             args: ``agentKey`` (as ``overview`` lists it, or a key not recorded yet: a fresh key chosen for
                 before its first run), ``nodeId`` and ``credentialId``: one of the caller's own connections
-                (``user``), active, and of the use's recorded type when its requirement is recorded (any type
-                when none is: the run checks it); None clears the choice.
+                (``user``), active, and of a type the use's requirement records when one is recorded (any
+                type when none is: the run checks it); None clears the choice.
 
         Returns:
             ``{agentKey, nodeId, choice}``: the caller's choice for the use as the keyring holds it now, or None.
@@ -2030,9 +2031,10 @@ class CredentialsCommands(DAPConn):
             """The chosen connection's type, or None when the choice is cleared."""
             if chosen is None:
                 return None
-            # The use's type, when its requirement is recorded (as the caller is shown it). A use not recorded
-            # yet (a fresh key, chosen for before its first run) takes the caller's own of any type: its run
-            # checks the type, and a row of another type is skipped there
+            # The use's types, when its requirement is recorded (as the caller is shown it): the org's row and
+            # the caller's own of a copy they sent may each name one. A use not recorded yet (a fresh key, chosen
+            # for before its first run) takes the caller's own of any type: its run checks the type, and a row
+            # of another type is skipped there
             recorded = [
                 row.get('type')
                 for row in backend.requirements(org_id=caller.org_id, pipeline_key=key)
@@ -2042,7 +2044,7 @@ class CredentialsCommands(DAPConn):
             # A row of the server's own internal type is no caller's to choose, whatever a node declares
             if row is None or is_internal_type(row.provider) or row.scope != 'user':
                 raise PermissionError(NOT_YOURS)
-            if recorded and row.provider != recorded[0]:
+            if recorded and row.provider not in recorded:
                 raise PermissionError(NOT_YOURS)
             ladder = read_ladder(
                 backend, org_id=caller.org_id, user_id=caller.user_id, team_id=None, provider=row.provider
