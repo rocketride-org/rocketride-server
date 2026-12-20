@@ -116,8 +116,8 @@ Each entry is one of:
   `hidden`, `secret`, `readonly`, `required`. Standard constraints also apply:
   `minLength`/`maxLength` for strings, `minimum`/`maximum` and
   `exclusiveMinimum`/`exclusiveMaximum` for numbers, and `pattern` for strings.
-- **Empty text** — the `default` stands in for a field left out, not for empty
-  text. Empty text is an error in:
+- **Empty text** — the `default` stands in for a field left out, outside a list
+  only, and never for empty text. Empty text is an error in:
   - a `required` field, unless its type is one the engine does not check, such as
     `upload`;
   - a selector outside a list: its value must name a branch;
