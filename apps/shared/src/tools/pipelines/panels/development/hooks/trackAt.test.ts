@@ -160,8 +160,8 @@ test('a request trimmed from the events held still raises its run, up to the pos
 		}
 		assert.equal(chapter.traceLevel, 'none');
 	}
-	// Only those that raised are kept: of the five rows, metadata and Full
-	assert.deepEqual(trim([UNTRACED, ...ROWS], 6)[1].raises, ROWS.slice(0, 2));
+	// Only those that raised are kept, after the begin of their run: of the five rows, metadata and Full
+	assert.deepEqual(trim([UNTRACED, ...ROWS], 6)[1].raises, [UNTRACED, ...ROWS.slice(0, 2)]);
 });
 
 test('what was trimmed raises only its own run, and each run is kept from its own begin', () => {
@@ -177,4 +177,41 @@ test('what was trimmed raises only its own run, and each run is kept from its ow
 		assert.equal(trackAt(chapters, held, 12, trimmed.raises)!.chapter.traceLevel, 'full');
 		assert.equal(trackAt(chapters, held, 40, trimmed.raises)!.chapter.traceLevel, 'metadata');
 	}
+});
+
+test('a request of the next run, sent before the last one ended, does not raise the last one', () => {
+	// On a shared engine the next run's first request can reach it while the last run's log still closes: its time is
+	// before the last run's end, its logSeq after the next run's begin, and the server raises the next run with it
+	const lastBegin = event('apaevt_log_lifecycle', { action: 'run-begin', eventTime: 10, logSeq: 3, traceLevel: 'none' });
+	const lastEnd = event('apaevt_log_lifecycle', { action: 'run-end', eventTime: 15, logSeq: 10 });
+	const nextBegin = event('apaevt_log_lifecycle', { action: 'run-begin', eventTime: 15.1, logSeq: 11, traceLevel: 'none' });
+	const early = event('apaevt_flow', { eventTime: 14.9, logSeq: 12, traceId: '2.0.1', traceLevel: 'full' });
+	const after = [16, 17, 18].map((eventTime, i) => event('output', { eventTime, logSeq: 13 + i }));
+	const fold = [lastBegin, lastEnd, nextBegin, early, ...after];
+	const last = { beginTime: 10, beginSeq: 3, endTime: 15, outcome: 'ok', traceLevel: 'none' };
+	const next = { beginTime: 15.1, beginSeq: 11, endTime: null, outcome: null, traceLevel: 'none' };
+	// With the next run's chapter held, and before it is (the chapters are refreshed slowly)
+	for (const chapters of [[last, next], [last]]) {
+		for (const counts of [[], [4], [2, 2], [3, 1]]) {
+			const [held, trimmed] = trim(fold, ...counts);
+			assert.equal(trackAt(chapters, held, 14.95, trimmed.raises)!.chapter.traceLevel, 'none', `${chapters.length} chapters, trims ${counts}`);
+			// The next run is raised by it (unheld, its chapter is made from its begin, when that is still held)
+			if (chapters.length === 2 || counts.length === 0) {
+				assert.equal(trackAt(chapters, held, 20, trimmed.raises)!.chapter.traceLevel, 'full', `${chapters.length} chapters, trims ${counts}`);
+			}
+		}
+	}
+});
+
+test("the task's own begin, after the run's begin marker, neither ends the run nor begins another", () => {
+	const marker = event('apaevt_log_lifecycle', { action: 'run-begin', eventTime: 10, logSeq: 3, traceLevel: 'none' });
+	const task = event('apaevt_task', { action: 'begin', eventTime: 10.1, logSeq: 4 });
+	const request = event('apaevt_flow', { eventTime: 11, logSeq: 5, traceId: '1.0.1', traceLevel: 'full' });
+	const run = { beginTime: 10, beginSeq: 3, endTime: 15, outcome: 'ok', traceLevel: 'none' };
+	for (const counts of [[], [2], [3]]) {
+		const [held, trimmed] = trim([marker, task, request, event('output', { eventTime: 16, logSeq: 6 })], ...counts);
+		assert.equal(trackAt([run], held, 12, trimmed.raises)!.chapter.traceLevel, 'full');
+	}
+	// Past the run's end, the events after it are the next run's, and its task begin is not
+	assert.deepEqual(trackAt([run], [marker, task, request, event('output', { eventTime: 16, logSeq: 6 })], 20)!.chapter, { beginTime: 16, beginSeq: 6, endTime: null, outcome: null });
 });

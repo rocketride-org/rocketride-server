@@ -347,6 +347,11 @@ export function isRunBegin(message: TaskEventMessage): boolean {
 	return (message.event === 'apaevt_log_lifecycle' && action === 'run-begin') || (message.event === 'apaevt_task' && action === 'begin');
 }
 
+/** True for the writer's run-begin marker: where the server begins a run's chapter, and ends the one before. */
+function isChapterBegin(message: TaskEventMessage): boolean {
+	return message.event === 'apaevt_log_lifecycle' && message.body.action === 'run-begin';
+}
+
 /** The trace levels, from the least detailed. Any other word counts as the least, as on the server. */
 const TRACE_LEVELS = ['none', 'metadata', 'summary', 'full'];
 
@@ -364,7 +369,8 @@ function requestLevel(message: TaskEventMessage): string | null {
 /**
  * What trimming took out of the fold that raised a run's level: the events of
  * requests, oldest first, in each run only those higher than every earlier
- * one, so that a few stand for any number.
+ * one, so that a few stand for any number. Between the runs, the run-begin
+ * marker of the later one, which ends the requests of the earlier.
  */
 export interface Trimmed {
 	raises: TaskEventMessage[];
@@ -382,6 +388,12 @@ export interface Trimmed {
 export function trimFold(fold: TaskEventMessage[], count: number, trimmed: Trimmed): void {
 	for (const message of fold.splice(0, count)) {
 		if (isRunBegin(message)) trimmed.rank = 0;
+		if (isChapterBegin(message)) {
+			// Of the begins after the last request kept, the newest ends that request's run and begins the next one's
+			const last = trimmed.raises.length - 1;
+			if (last >= 0 && isChapterBegin(trimmed.raises[last])) trimmed.raises[last] = message;
+			else trimmed.raises.push(message);
+		}
 		const level = requestLevel(message);
 		if (level !== null && levelRank(level) > trimmed.rank) {
 			trimmed.rank = levelRank(level);
@@ -396,9 +408,10 @@ export function trimFold(fold: TaskEventMessage[], count: number, trimmed: Trimm
  * The server raises a chapter's level when it records a request at a higher
  * one. The chapter held here is from the run's begin or the last refresh, so
  * the events held raise it meanwhile, and those trimmed from them. A run's
- * events are the ones from its begin on in logSeq order: the event that
- * opened the run's log has an earlier time than its begin. A chapter that
- * names no level stays so.
+ * events are the ones from its begin to the next run's begin in logSeq order,
+ * as on the server: the event that opened the run's log has an earlier time
+ * than its begin, and can have one earlier than the last run's end. A chapter
+ * that names no level stays so.
  *
  * @param chapter - The chapter held.
  * @param fold - The events held, in logSeq order.
@@ -414,21 +427,25 @@ function raisedLevel(chapter: TaskChapter, fold: TaskEventMessage[], position: n
 		const asked = requestLevel(message);
 		if (asked !== null && levelRank(asked) > levelRank(level)) level = asked;
 	};
+	// The next run's begin marker ends the run
+	const ended = (message: TaskEventMessage) => message.body.logSeq > chapter.beginSeq && isChapterBegin(message);
 	for (const message of raises) {
+		if (ended(message)) break;
 		if (message.body.logSeq >= chapter.beginSeq && message.body.eventTime <= cap) raise(message);
 	}
 	const end = upperBound(fold, cap);
-	for (let i = lowerSeq(fold, chapter.beginSeq); i < end; i++) raise(fold[i]);
+	for (let i = lowerSeq(fold, chapter.beginSeq); i < end && !ended(fold[i]); i++) raise(fold[i]);
 	return level === chapter.traceLevel ? chapter : { ...chapter, traceLevel: level };
 }
 
 /**
  * The chapter of a run that is under way and not in the chapters cache yet.
  *
- * Scans backward from the position for the newest run-begin marker: that is
- * the run's true begin. Falls back to the first event after the last chapter
- * only when no marker exists in the window (marker evicted or pre-marker
- * stream).
+ * Scans backward from the position for the newest run-begin marker after the
+ * last chapter's begin in logSeq order: that is the run's true begin (an
+ * event after it can have an earlier time). Falls back to the first event
+ * after the last chapter only when no marker exists in the window (marker
+ * evicted or pre-marker stream).
  *
  * Only a run-begin marker names the run's trace level. On any other event
  * `traceLevel` is the level of that one request, so without a marker the key
@@ -437,12 +454,14 @@ function raisedLevel(chapter: TaskChapter, fold: TaskEventMessage[], position: n
  * @param fold - The events held, by time.
  * @param firstIdx - Index of the first one after the last chapter.
  * @param position - The cursor's time.
+ * @param floorIdx - Index of the first one after the last chapter's begin (at most firstIdx).
  * @returns The chapter, with no end.
  */
-function openChapter(fold: TaskEventMessage[], firstIdx: number, position: number): TaskChapter {
+function openChapter(fold: TaskEventMessage[], firstIdx: number, position: number, floorIdx = firstIdx): TaskChapter {
 	let first = fold[firstIdx];
-	for (let i = upperBound(fold, position) - 1; i >= firstIdx; i--) {
-		if (isRunBegin(fold[i])) {
+	for (let i = upperBound(fold, position) - 1; i >= Math.min(floorIdx, firstIdx); i--) {
+		// Before firstIdx the last chapter's own events lie too: only a marker there is the next run's begin
+		if (i >= firstIdx ? isRunBegin(fold[i]) : isChapterBegin(fold[i])) {
 			first = fold[i];
 			break;
 		}
@@ -479,7 +498,8 @@ export function trackAt(chapters: TaskChapter[], fold: TaskEventMessage[], posit
 	const afterTime = lastEnded?.endTime ?? Number.NEGATIVE_INFINITY;
 	const firstIdx = lastEnded === null ? (fold.length > 0 ? 0 : -1) : lowerBound(fold, afterTime + 0.001);
 	if (firstIdx >= 0 && firstIdx < fold.length && fold[firstIdx].body.eventTime <= position) {
-		return { chapter: raisedLevel(openChapter(fold, firstIdx, position), fold, position, raises), active: true };
+		const floorIdx = lastEnded === null ? 0 : lowerSeq(fold, lastEnded.beginSeq + 1);
+		return { chapter: raisedLevel(openChapter(fold, firstIdx, position, floorIdx), fold, position, raises), active: true };
 	}
 
 	if (lastEnded !== null) return { chapter: lastEnded, active: false };
