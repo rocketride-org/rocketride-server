@@ -36,7 +36,7 @@
 import type { ServiceProperty } from 'rocketride';
 
 import { credentialFieldPaths, credentialsDeclOf, withoutCredentialFields } from './credentialFields';
-import { EDITOR_OWNED_KEYS, IConfigTree, ILeafEntry, INodeSchema, RETIRED_ROOT_KEYS, UNCHECKED_TYPES, arrayItem, deleteAtPath, dottedNames, effectiveValue, enumValues, flattenLeaves, isFlagged, isGroup, isReachable, isSelector, splitPath } from './model';
+import { EDITOR_OWNED_KEYS, IConfigTree, ILeafEntry, INodeSchema, RETIRED_ROOT_KEYS, UNCHECKED_TYPES, arrayItem, deleteAtPath, dottedNames, effectiveValue, enumValues, flattenLeaves, isFlagged, isGroup, isReachable, isSelector, selectorBranches, splitPath } from './model';
 
 // =============================================================================
 // Types
@@ -158,8 +158,8 @@ export function validateLeafValue(descriptor: Record<string, unknown>, value: un
 }
 
 /**
- * The first null in a list, in its inner lists and in the lists its rows hold. A null is no element of any declared
- * kind, objects included; a null field of a row is a field left out.
+ * The first null in a list, in its inner lists and in the lists its rows hold, at any depth. A null is no element of any
+ * declared kind, objects included; a null field of a row is a field left out.
  *
  * @param item - The list's item.
  * @param list - The elements.
@@ -172,16 +172,35 @@ function nullItem(item: ServiceProperty, list: unknown[]): string | null {
 		const at = `item ${index + 1}`;
 		if (element === null || element === undefined) return at;
 		const inner = arrayItem(item);
-		if (item.type === 'array' && inner && Array.isArray(element)) {
-			const missing = nullItem(inner, element);
-			if (missing) return `${at}, ${missing}`;
+		const missing = item.type === 'array' && inner && Array.isArray(element) ? nullItem(inner, element) : isGroup(item) ? nullInRow(item.properties as ServiceProperty[], element) : null;
+		if (missing) return `${at}, ${missing}`;
+	}
+	return null;
+}
+
+/**
+ * The first null in the lists a row holds: in its own fields, in a group of fields, and in the block of the branch a
+ * selector selects, which sits beside the selector under the branch's name.
+ *
+ * @param fields - The fields the row declares.
+ * @param row - The row.
+ * @returns Where it is (`topics: item 3`, `options, topics: item 3`), or null when there is none.
+ */
+function nullInRow(fields: ServiceProperty[], row: unknown): string | null {
+	if (row === null || typeof row !== 'object') return null;
+	const values = row as Record<string, unknown>;
+	for (const field of fields) {
+		const name = String(field.name);
+		const item = arrayItem(field);
+		if (field.type === 'array' && item && Array.isArray(values[name])) {
+			const missing = nullItem(item, values[name]);
+			if (missing) return `${name}: ${missing}`;
 		}
-		for (const field of isGroup(item) ? (item.properties as ServiceProperty[]) : []) {
-			const held = (element as Record<string, unknown>)[String(field.name)];
-			const fieldItem = arrayItem(field);
-			const missing = field.type === 'array' && fieldItem && Array.isArray(held) ? nullItem(fieldItem, held) : null;
-			if (missing) return `${at}, ${field.name}: ${missing}`;
-		}
+		const chosen = values[name] === undefined ? field.default : values[name];
+		const branch = selectorBranches(field).find(([value]) => value === chosen);
+		const [block, inside] = isGroup(field) ? [name, field.properties as ServiceProperty[]] : [String(chosen), branch?.[1]?.properties];
+		const missing = inside ? nullInRow(inside, values[block]) : null;
+		if (missing) return `${block}, ${missing}`;
 	}
 	return null;
 }

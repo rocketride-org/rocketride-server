@@ -169,6 +169,15 @@ test('a null in a list is refused, naming its place', () => {
 	assert.equal(list(words, [['a'], ['b', null]]), 'item 2, item 2 needs a value');
 	assert.equal(list({ type: 'object', properties: [{ name: 'topics', ...words }, { name: 'note', type: 'string' }] }, [{ topics: ['a'] }, { topics: [null] }]), 'item 2, topics: item 1 needs a value');
 	assert.equal(list({ type: 'object', properties: [{ name: 'topics', ...words }] }, [{ topics: null }, {}]), null);
+	// In a group of fields inside a row, at any depth, and in the block of the branch a selector selects
+	const group = { type: 'object', properties: [{ name: 'options', properties: [{ name: 'topics', ...words }, { name: 'more', properties: [{ name: 'tags', ...words }] }] }] };
+	assert.equal(list(group, [{ options: { topics: [null] } }]), 'item 1, options, topics: item 1 needs a value');
+	assert.equal(list(group, [{}, { options: { topics: ['a'], more: { tags: ['b', null] } } }]), 'item 2, options, more, tags: item 2 needs a value');
+	for (const row of [{}, { options: null }, { options: {} }, { options: { topics: null, more: null } }, { options: { topics: ['a'] } }]) assert.equal(list(group, [row]), null, JSON.stringify(row));
+	const choice = { type: 'object', properties: [{ name: 'mode', type: 'string', default: 'plain', enum: { plain: { properties: [{ name: 'topics', ...words }] }, other: { properties: [{ name: 'tags', ...words }] }, none: {} } }] };
+	assert.equal(list(choice, [{ plain: { topics: [null] } }]), 'item 1, plain, topics: item 1 needs a value');
+	assert.equal(list(choice, [{ mode: 'other', other: { tags: [null] } }]), 'item 1, other, tags: item 1 needs a value');
+	for (const row of [{ mode: 'none' }, { mode: 'other' }, { mode: 'other', other: { tags: ['a'] } }]) assert.equal(list(choice, [row]), null, JSON.stringify(row));
 	// Items of no declared kind are not judged
 	for (const item of [undefined, {}, { type: 'auto' }]) assert.equal(list(item, [null]), null);
 	assert.equal(validateLeafValue({ type: 'array', item: { type: 'string' } }, null, true), null);

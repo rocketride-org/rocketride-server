@@ -223,7 +223,7 @@ def test_a_blank_server_name_is_a_config_error():
         _make({'serverName': ''}).beginGlobal()
     g = _make({'serverName': None})
     g.beginGlobal()
-    assert _instance_on(g)._vectordb_server_name() != ''
+    assert _instance_on(g)._vectordb_server_name() == 'chroma'
 
 
 def test_a_non_string_server_name_is_a_config_error():
