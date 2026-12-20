@@ -301,12 +301,15 @@ class AdmittedBinding(NamedTuple):
         dispatch: It came from the trusted in-process deploy dispatch, the one
             start that holds no credential: what the doors tell the account's
             ``credential_limits`` (``deploy``) when a handle opens (R7 C21).
+        running: True from the send of an open or a one-frame request until the engine answered that it completed:
+            one that ends while True failed or was cut, and counts in the run's failures (``_count_cut``).
     """
 
     control_key: str
     caller: Optional['AccountInfo']
     trace_id: Optional[int] = None
     dispatch: bool = False
+    running: bool = False
 
 
 # Environment the task subprocess inherits from the engine. The engine process
@@ -3495,6 +3498,8 @@ class TaskEngine(DAPBase):
                 raise RuntimeError(f'You are looking for a "{provider}", but this pipeline isn\'t it')
 
         # A stream frame: an event of this connection's own numbering (build_event), no reply
+        if args.get('subcommand') in ('open', 'process'):
+            self._mark_running(args, True)
         progress.append(client)
         if stream:
             await client._send(client.build_event(STREAM_EVENT, body=args))
@@ -3529,6 +3534,8 @@ class TaskEngine(DAPBase):
         if client.did_fail(response):
             code = response.get('code')
             message = credential_scrub.mask(response.get('message', 'Data request failed'), keys)
+            if code == CONST_ENGINE_ENDING_CODE:
+                self._mark_running(args, False)
             if code == OutOfCreditsError.code:
                 raise OutOfCreditsError(message)
             if code == SubscriptionRequiredError.code:
@@ -3538,6 +3545,8 @@ class TaskEngine(DAPBase):
             if isinstance(code, str) and code:
                 raise TaskError(code, message)
             raise RuntimeError(message)
+        if args.get('subcommand') in ('process', 'close') and 'error' not in (response.get('body') or {}):
+            self._mark_running(args, False)
 
         # A successful answer can carry a failure's text too: a close's ``error`` (the object failed) and a tool
         # result's ``error`` member. Those members are masked like a failed answer's message, and so is the rest
@@ -3730,6 +3739,31 @@ class TaskEngine(DAPBase):
         rest = trace_ref[len(prefix) :] if trace_ref.startswith(prefix) else ''
         return int(rest) if rest.isascii() and rest.isdigit() else None
 
+    #: The requests of this run that ended without the engine completing them
+    _failed_seen = 0
+
+    def _mark_running(self, args: Dict[str, Any], running: bool) -> None:
+        """Note on the request's binding whether the engine has it and has not completed it."""
+        correlation_id = (args.get('_caller') or {}).get('correlationId')
+        binding = self._bindings.get(correlation_id)
+        if binding is not None:
+            self._bindings[correlation_id] = binding._replace(running=running)
+
+    def _count_cut(self) -> None:
+        """
+        Put the requests that failed or were cut in a private run's last counts, the engine's own report, which can miss them.
+
+        The numbers are only raised, to what the server saw itself: a failure the engine had reported already is not
+        added again. A scan's or a listener's counts are its engine's alone, and a shared engine's callers each see
+        their own control's.
+        """
+        if self.shared or self.self_driven:
+            return
+        status = self._status
+        cut = self._failed_seen + sum(1 for binding in self._bindings.values() if binding.running)
+        status.failedCount = max(status.failedCount, cut)
+        status.totalCount = max(status.totalCount, status.completedCount + status.failedCount)
+
     def end_binding(self, correlation_id: str) -> None:
         """
         Forget a binding that closed (or never opened): its nodes reach no state or files after this, and its tree is final.
@@ -3747,6 +3781,8 @@ class TaskEngine(DAPBase):
             correlation_id: The binding's request id.
         """
         binding = self._bindings.pop(correlation_id, None)
+        if binding is not None and binding.running:
+            self._failed_seen += 1
         if binding is not None and binding.trace_id is not None and self._task_metrics is not None:
             self._task_metrics.end_tree(binding.trace_id)
         # Its door handles close with it, rolling back (R7 §7.2), on the core's loop: whether or not this one runs
@@ -4232,6 +4268,7 @@ class TaskEngine(DAPBase):
         # The file handles its nodes opened through self.files close with it
         # (plan 5.7): a node that died mid-write leaves no lock behind; its
         # bindings end with it
+        self._count_cut()
         self._bindings.clear()
         try:
             await door_channel.release_engine(self)
@@ -6627,6 +6664,7 @@ class TaskEngine(DAPBase):
             self._ended_stop = None
             self.dormant_reason = None
             self._ran = False
+            self._failed_seen = 0
 
             # Every start is a new launch: a new engineId, so the trace ids
             # of a dormant restart never alias the previous launch's (plan 7.4)

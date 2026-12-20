@@ -5689,8 +5689,8 @@ async def test_start_task_clears_the_previous_runs_crash_state(monkeypatch):
     t._crash = 'SIGSEGV (code 11)'
     t._process_killed = True
     t._gave_up = True
-    # Nor is it one that ran
-    t._ran = True
+    # Nor is it one that ran, and it counts its cut requests from zero
+    t._ran, t._failed_seen = True, 3
 
     with pytest.raises(_LaunchStop):
         await TaskEngine.start_task(t)
@@ -5698,7 +5698,7 @@ async def test_start_task_clears_the_previous_runs_crash_state(monkeypatch):
     assert t._crash is None
     assert t._process_killed is False
     assert t._gave_up is False
-    assert t._ran is False
+    assert (t._ran, t._failed_seen) == (False, 0)
 
 
 async def test_an_engine_that_ends_while_the_run_log_opens_ends_the_start(monkeypatch):

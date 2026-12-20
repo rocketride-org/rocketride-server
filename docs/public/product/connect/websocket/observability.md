@@ -214,7 +214,8 @@ request sends `begin`.
   `5` COMPLETED · `6` CANCELLED), `completed`, `startTime`, `endTime`.
 - **Activity:** `status`, `currentObject`, `currentSize`.
 - **Counts:** `totalCount` / `completedCount` / `failedCount`, the matching
-  `*Size` fields, `wordsCount` / `wordsSize`.
+  `*Size` fields, `wordsCount` / `wordsSize`. On a private run, data sent to it
+  and cut by the end of its engine counts in `failedCount`.
 - **Rates:** `rateCount`, `rateSize` (instantaneous).
 - **History:** `errors`, `warnings`, `notes`; `errors` and `warnings` are
   **capped at the last 1000 entries**, so persist them as they arrive or older

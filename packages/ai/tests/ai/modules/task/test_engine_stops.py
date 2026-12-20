@@ -1435,3 +1435,135 @@ async def test_data_for_one_version_keeps_its_version_across_the_wait(world, doo
         await asyncio.wait_for(call, 5)
     assert told.value.code == TaskError.ENGINE_UNAVAILABLE
     assert world.made == [old] and not world.ran
+
+
+# =============================================================================
+# THE COUNTS OF A PRIVATE RUN
+# =============================================================================
+
+
+async def _private(world, *, reported=(0, 0, 0)):
+    """A run of one person, whose engine last reported ``reported`` (total, completed, failed)."""
+    control = await sharing._start(world.ts, _pipeline())
+    engine = world.engine
+    engine.shared = False
+    status = engine._status
+    status.totalCount, status.completedCount, status.failedCount = reported
+    return control, engine
+
+
+def _counts(engine):
+    """Total, completed and failed, as the engine's last status says."""
+    status = engine._status
+    return status.totalCount, status.completedCount, status.failedCount
+
+
+async def _running(world, control, door='process'):
+    """A request the engine runs until it ends."""
+    world.process[world.engine].gate = asyncio.Event()
+    had = len(world.ran)
+    call = asyncio.ensure_future(_call(world.rungs, door, control.key))
+    await _until(lambda: len(world.ran) > had, 'the request runs')
+    return call
+
+
+@pytest.mark.parametrize('code', [-9, 0, 1])
+async def test_a_private_run_counts_the_requests_its_end_cut(world, code):
+    """N1. Before: the last status showed the engine's own last report, with no failure."""
+    control, engine = await _private(world, reported=(3, 2, 1))
+    await _call(world.rungs, 'open', control.key)
+    calls = [await _running(world, control), await _running(world, control, 'open')]
+    await world.exit(engine, code)
+    told = await asyncio.gather(*calls, return_exceptions=True)
+    assert all(_cut(error) for error in told)
+    # Two that ran and one open pipe, raised over the one failure the engine had reported
+    assert _counts(engine) == (5, 2, 3)
+    final = [call.args[1]['body'] for call in engine._forward_task_event.await_args_list if 'body' in call.args[1]]
+    assert [body['failedCount'] for body in final if isinstance(body, dict) and body.get('final')][-1:] == [3]
+
+
+async def test_a_failure_the_engine_had_reported_is_not_counted_again(world):
+    """N2. The server saw one request fail; the engine's report already had it."""
+    control, engine = await _private(world)
+    world.answers['process'] = {'success': False, 'message': 'the node threw'}
+    with pytest.raises(RuntimeError, match='the node threw'):
+        await _call(world.rungs, 'process', control.key)
+    engine._status.totalCount, engine._status.failedCount = 1, 1
+    await world.exit(engine)
+    assert _counts(engine) == (1, 0, 1)
+
+
+async def test_closing_a_dead_pipe_or_a_late_call_adds_nothing(world):
+    """N2. The pipe counted when the engine ended; the caller's next frame is not another failure."""
+    control, engine = await _private(world)
+    pipe = _pipe(await _call(world.rungs, 'open', control.key))
+    await world.exit(engine)
+    assert _counts(engine) == (1, 0, 1)
+    for frame, error, words in (
+        ('write', TaskError, 'Stopped unexpectedly'),
+        ('close', TaskError, 'Stopped unexpectedly'),
+        ('close', PermissionError, 'is not open on your control'),
+    ):
+        with pytest.raises(error, match=words):
+            await _call(world.rungs, frame, control.key, **pipe, data=b'x')
+    assert _counts(engine) == (1, 0, 1)
+
+
+async def test_a_request_the_engines_door_refused_is_no_failure_of_that_engine(world):
+    """N2. The fresh engine took it."""
+    control, engine = await _private(world)
+    world.process[engine].ending = True
+    call = asyncio.ensure_future(_call(world.rungs, 'open', control.key))
+    await asyncio.sleep(0.05)
+    world.exit(engine)
+    await asyncio.wait_for(call, 5)
+    assert world.engine is not engine and _counts(engine) == (0, 0, 0)
+
+
+@pytest.mark.parametrize('done', ['process', 'close'])
+async def test_a_request_the_engine_completed_is_no_failure(world, done):
+    """N2. Answered, then the engine ends: nothing was cut."""
+    control, engine = await _private(world, reported=(1, 1, 0))
+    if done == 'process':
+        await _call(world.rungs, 'process', control.key)
+    else:
+        pipe = _pipe(await _call(world.rungs, 'open', control.key))
+        await _call(world.rungs, 'close', control.key, **pipe)
+    await world.exit(engine)
+    assert _counts(engine) == (1, 1, 0)
+
+
+async def test_a_tool_call_without_a_pipe_is_not_counted(world):
+    """N2. As the engine itself counts."""
+    control, engine = await _private(world)
+    call = await _running(world, control, 'tool')
+    await world.exit(engine)
+    assert _cut((await asyncio.gather(call, return_exceptions=True))[0])
+    assert _counts(engine) == (0, 0, 0)
+
+
+async def test_the_next_engine_of_a_private_run_counts_from_zero(world):
+    """N2. Each engine's counts are its own."""
+    control, engine = await _private(world)
+    call = await _running(world, control)
+    await world.exit(engine)
+    await asyncio.gather(call, return_exceptions=True)
+    await _call(world.rungs, 'process', control.key)
+    assert world.engine is not engine and _counts(world.engine) == (0, 0, 0)
+    world.engine.shared = False
+    await world.exit(world.engine)
+    assert _counts(world.engine) == (0, 0, 0)
+
+
+@pytest.mark.parametrize('kind', ['shared', 'self driven'])
+async def test_a_shared_engine_and_a_scan_keep_the_counts_they_reported(world, monkeypatch, kind):
+    """N2. A caller of a shared engine has their own counts; a scan's are its engine's."""
+    control, engine = await _private(world, reported=(4, 4, 0))
+    if kind == 'shared':
+        engine.shared = True
+    call = await _running(world, control)
+    if kind != 'shared':
+        monkeypatch.setattr(TaskEngine, 'self_driven', property(lambda self: True), raising=False)
+    await world.exit(engine)
+    await asyncio.gather(call, return_exceptions=True)
+    assert _counts(engine) == (4, 4, 0)
