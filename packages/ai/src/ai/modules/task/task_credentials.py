@@ -2466,6 +2466,26 @@ async def connection_id_of(row_id: str) -> Optional[str]:
     return await asyncio.get_running_loop().run_in_executor(None, method, row_id)
 
 
+def _auth_required(
+    missing: List[Dict[str, Any]],
+    key: str,
+    details: Optional[Dict[int, MissingDetail]] = None,
+) -> TaskError:
+    """Build the ``TASK_AUTH_REQUIRED`` refusal naming every node that cannot run."""
+    # Each entry carries its own sentence (``text``), the very words the message joins, built from the same
+    # entry, so a client shows it per node and a collapsed entry's text holds nothing the entry does not
+    by_index = details or {}
+    for index, entry in enumerate(missing):
+        entry['text'] = missing_text(entry, by_index.get(index))
+    nodes = ', '.join(entry['text'] for entry in missing)
+    return TaskError(
+        TaskError.AUTH_REQUIRED,
+        f'The pipeline needs a credential for {nodes}',
+        missing=missing,
+        pipelineKey=key,
+    )
+
+
 async def resolve_credentials(control: 'TaskControl', told: Any = None, *, record: bool = True) -> None:
     """
     Resolve every node with a credential: its keyring row, its scopes and the value its config carries (spec §5).
@@ -2667,17 +2687,7 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
     # Step 7: one refusal naming every node that cannot run, so a client asks
     # for them together; the agent's key lets it open that agent's choices
     if missing:
-        # Each entry carries its own sentence (``text``), the very words the message joins, built from the same
-        # entry, so a client shows it per node and a collapsed entry's text holds nothing the entry does not
-        for index, entry in enumerate(missing):
-            entry['text'] = missing_text(entry, details.get(index))
-        nodes = ', '.join(entry['text'] for entry in missing)
-        raise TaskError(
-            TaskError.AUTH_REQUIRED,
-            f'The pipeline needs a credential for {nodes}',
-            missing=missing,
-            pipelineKey=key,
-        )
+        raise _auth_required(missing, key, details)
 
     # The connection each node runs on, by an id that is the row's alone and no secret (R377):
     # a node keys its own state by it (db_hotdata's scratch database per connection). Asked
@@ -2696,15 +2706,7 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
             value = with_connection(resolved.value, connection, resolved.account)
             credentials[node_id] = NodeCredential(resolved.account, resolved.scopes, value)
     if missing:
-        for entry in missing:
-            entry['text'] = missing_text(entry)
-        nodes = ', '.join(entry['text'] for entry in missing)
-        raise TaskError(
-            TaskError.AUTH_REQUIRED,
-            f'The pipeline needs a credential for {nodes}',
-            missing=missing,
-            pipelineKey=key,
-        )
+        raise _auth_required(missing, key)
 
     # Step 8: every node's record at once, as a new dict. Each node's scopes
     # lie within what its connection allows (Step 6, ``needs_beyond``), the
