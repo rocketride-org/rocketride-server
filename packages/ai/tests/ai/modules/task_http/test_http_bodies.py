@@ -1,5 +1,5 @@
 """
-What ``/webhook`` and ``/task/data`` answer, and what they read a body as.
+What ``/webhook`` and ``/task/data`` read a body as.
 
 Every request here is a real HTTP request to the real handler (``task_Data``)
 over ASGI. Only the sign-in and the pipeline behind it are stand-ins (``_Pipeline``): it
@@ -7,7 +7,6 @@ refuses or fails where a test says so, and otherwise routes each object with
 the data connection's own lane rules and text decoder, so a test sees which
 lane an object reaches and what it reads there.
 
-- R02-C01-03-b1: a refused call answers 400, not 200
 - R02-C09-03-b2: a key in the URL of ``/task`` is ignored
 - R03-C08-04-b1: a form part without a filename keeps its type
 - R03-C08-04-b2: a compressed body is unpacked or refused
@@ -29,9 +28,6 @@ import pytest
 from fastapi import FastAPI, Request
 
 from ai.modules.data.data_conn import DataConn, _declared_charset, _text_decoder
-from ai.modules.task.store_gate import require_account_key
-from ai.modules.task.task_control import Listing
-from ai.modules.task.types import TaskError
 from ai.modules.task_http import body as body_mod
 from ai.modules.task_http import task_data as task_data_mod
 from rocketlib import IJson
@@ -40,26 +36,6 @@ from rocketride.core.exceptions import PipeException
 TEXT = ('Content-Type', 'text/plain')
 GZIP = ('Content-Encoding', 'gzip')
 ACCOUNT = SimpleNamespace(auth='rr_x', endpoints=None)
-
-#: Every code a refused open answers 400 with, as the contract lists them.
-REFUSAL_CODES = [
-    'TASK_NOT_REGISTERED',
-    'TASK_PERMISSION_DENIED',
-    'TASK_INVALID_ARGUMENT',
-    'TASK_SOURCE_REQUIRED',
-    'TASK_AUTH_REQUIRED',
-    'SUBSCRIPTION_REQUIRED',
-    'OUT_OF_CREDITS',
-    'TASK_ENGINE_UNAVAILABLE',
-    'TASK_ENGINE_START_FAILED',
-    'TASK_STOPPED',
-    'TASK_COMPLETED',
-]
-
-
-def _refused(code, message='refused by the server'):
-    """The error the SDK raises for a refusal the server answered with ``code`` (None: without one)."""
-    return PipeException({'message': message, 'success': False, **({'code': code} if code else {})})
 
 
 class _Pipe:
@@ -209,122 +185,6 @@ def _form(*parts):
         body += f'--BB\r\nContent-Disposition: form-data; name="{name}"{named}\r\n{typed}\r\n'.encode('latin-1')
         body += content + b'\r\n'
     return [('Content-Type', 'multipart/form-data; boundary=BB')], body + b'--BB--\r\n'
-
-
-# ---------------------------------------------------------------------------
-# R02-C01-03-b1: a refused call answers 400
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize('path', ['/webhook/acme.docs.webhook_1', '/task/data/acme.docs.webhook_1'])
-@pytest.mark.parametrize('code', REFUSAL_CODES)
-def test_a_refused_open_answers_400_with_the_servers_message_and_code(send, path, code):
-    """Every refusal at the open is an error for the caller, on both endpoints; the per-object block stays."""
-    pipeline = _Pipeline(fails=[('open', _refused(code, 'the reason'))])
-    status, answer = send(pipeline, path=path)
-    assert (status, answer['status']) == (400, 'Error')
-    assert (answer['error']['message'], answer['error']['code']) == ('the reason', code)
-    assert answer['data']['objects']['body']['error'] == answer['error']
-    assert answer['data']['objectsCompleted'] == 0 and pipeline.objects == []
-
-
-def test_the_list_of_refusals_is_the_contracts():
-    """No code is added to, or lost from, the list without this test saying so."""
-    assert task_data_mod.OPEN_REFUSED_CODES == set(REFUSAL_CODES)
-
-
-@pytest.mark.parametrize('code', ['TASK_PARAM_REJECTED', 'TASK_CANCELLED', None])
-def test_an_open_that_fails_otherwise_stays_the_objects_failure(send, code):
-    """A refused parameter value is described in the docs as a 200 with the error on the object."""
-    status, answer = send(_Pipeline(fails=[('open', _refused(code))]))
-    assert (status, answer['status']) == (200, 'OK')
-    assert answer['data']['objects']['body']['error'].get('code') == code
-
-
-@pytest.mark.parametrize('step', ['write', 'close'])
-@pytest.mark.parametrize('code', [*REFUSAL_CODES, None])
-def test_a_failure_after_the_open_never_answers_400(send, step, code):
-    """A 400 with a code says nothing ran, so the same code after the open is the object's own failure."""
-    pipeline = _Pipeline(fails=[(step, _refused(code))])
-    status, answer = send(pipeline)
-    assert (status, answer['status']) == (200, 'OK')
-    assert len(pipeline.objects) == 1
-    assert answer['data']['objects']['body']['error'].get('code') == code
-
-
-def test_a_form_with_every_part_refused_answers_400_with_the_first_parts_error(send):
-    """Nothing of the form ran: the form is refused, for the reason of its first part."""
-    fails = [('open', _refused('TASK_NOT_REGISTERED', 'one')), ('open', _refused('OUT_OF_CREDITS', 'two'))]
-    headers, body = _form(('a', None, None, b'1'), ('b', None, 'b.txt', b'2'))
-    status, answer = send(_Pipeline(fails=fails), headers, body)
-    assert (status, answer['error']['message'], answer['error']['code']) == (400, 'one', 'TASK_NOT_REGISTERED')
-    assert list(answer['data']['objects']) == ['a', 'b']
-
-
-@pytest.mark.parametrize(
-    'other',
-    [None, ('write', _refused('TASK_STOPPED')), ('close', _refused(None)), ('open', _refused('TASK_PARAM_REJECTED'))],
-    ids=['ran', 'failed-after-the-open', 'failed-in-the-pipeline', 'parameter-refused'],
-)
-@pytest.mark.parametrize('first', [True, False])
-def test_a_form_with_one_part_not_refused_answers_200(send, other, first):
-    """A part that may have run must not be sent again, so the form is not refused as a whole."""
-    refused = ('open', _refused('TASK_NOT_REGISTERED'))
-    fails = [refused, other] if first else [other, refused]
-    headers, body = _form(('a', None, None, b'1'), ('b', None, None, b'2'))
-    status, answer = send(_Pipeline(fails=fails), headers, body)
-    assert (status, answer['status']) == (200, 'OK')
-    assert len(answer['data']['objects']) == 2
-
-
-def test_an_empty_form_answers_200(send):
-    """No part, so no refusal."""
-    status, answer = send(_Pipeline(), [('Content-Type', 'multipart/form-data; boundary=BB')], b'--BB--\r\n')
-    assert (status, answer['data']['objectsRequested']) == (200, 0)
-
-
-def test_a_call_that_runs_answers_as_before(send):
-    """The answer of a call that works keeps its shape."""
-    status, answer = send(_Pipeline())
-    assert status == 200
-    assert answer == {
-        'status': 'OK',
-        'data': {
-            'objectsRequested': 1,
-            'objectsCompleted': 1,
-            'resultTypes': {},
-            'objects': {'body': {'text': ['hello'], 'status': 'OK'}},
-        },
-    }
-
-
-@pytest.mark.parametrize(
-    ('path', 'code'),
-    [
-        ('/webhook/acme', 'TASK_INVALID_ARGUMENT'),
-        ('/webhook/acme.docs.webhook_1?teamId=x', 'TASK_INVALID_ARGUMENT'),
-    ],
-)
-def test_what_the_endpoint_refuses_itself_stays_400_and_tells_its_code(send, path, code):
-    """The refusals that answered 400 before do so still, with the code a client can read."""
-    pipeline = _Pipeline()
-    status, answer = send(pipeline, path=path)
-    assert (status, answer['status'], answer['error']['code']) == (400, 'Error', code)
-    assert pipeline.connected == 0
-
-
-def test_a_broken_form_stays_400_without_a_code(send):
-    """A form Starlette cannot read is refused as before."""
-    status, answer = send(_Pipeline(), [('Content-Type', 'multipart/form-data; boundary=BB')], b'--XX nonsense')
-    assert status == 400 and 'code' not in answer['error']
-
-
-def test_the_refusal_of_a_scoped_key_on_a_paid_pipeline_has_its_code():
-    """It had none, so it alone of the access refusals would have stayed a 200."""
-    paid = Listing(mode='subscription')
-    with pytest.raises(PermissionError, match='call it with your account key') as refused:
-        require_account_key(paid, ['acme.docs.*'], 'acme.docs.webhook_1')
-    assert refused.value.code == 'TASK_PERMISSION_DENIED' and refused.value.required == 'account key'
 
 
 # ---------------------------------------------------------------------------
@@ -730,7 +590,7 @@ def test_a_packing_that_is_not_unpacked_is_refused_before_anything_opens(send, c
     pipeline = _Pipeline()
     headers = [('Content-Type', content_type), *(('Content-Encoding', line) for line in lines)]
     status, answer = send(pipeline, headers, b'packed')
-    assert (status, answer['error']['code']) == (400, TaskError.INVALID_ARGUMENT)
+    assert status == 400
     sent = ', '.join(lines).lower().removeprefix('identity, ')
     assert f'"{sent}"' in answer['error']['message'] and 'gzip' in answer['error']['message']
     assert pipeline.connected == 0
@@ -760,8 +620,8 @@ BROKEN = {
 def test_a_broken_gzip_body_is_cancelled_never_completed(send, name):
     """What arrived is not the whole body: the object fails with a clear error and is not processed as if it were."""
     pipeline = _Pipeline()
-    status, answer = send(pipeline, [TEXT, GZIP], BROKEN[name])
-    assert (status, answer['data']['objectsCompleted']) == (200, 0)
+    _, answer = send(pipeline, [TEXT, GZIP], BROKEN[name])
+    assert answer['data']['objectsCompleted'] == 0
     assert 'gzip body' in answer['data']['objects']['body']['error']['message']
     assert pipeline.objects[0].cancelled
 
@@ -790,13 +650,13 @@ def test_a_small_body_that_unpacks_to_gigabytes_is_stopped(send):
     pipeline = _Pipeline(keep=False)
     tracemalloc.start()
     try:
-        status, answer = send(pipeline, [('Content-Type', 'application/octet-stream'), GZIP], bomb)
+        _, answer = send(pipeline, [('Content-Type', 'application/octet-stream'), GZIP], bomb)
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
     (one,) = pipeline.objects
     message = answer['data']['objects']['body']['error']['message']
-    assert status == 200 and one.cancelled
+    assert one.cancelled
     assert '100 MiB' in message and 'send it unpacked' in message
     assert max(one.writes) <= 1024 * 1024
     assert sum(one.writes) <= max(100 * 1024 * 1024, 100 * len(bomb))

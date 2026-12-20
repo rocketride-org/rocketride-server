@@ -8,71 +8,15 @@ from typing import Any, AsyncIterator, Dict, List, Mapping, Union, Optional, Cor
 from pydantic import BaseModel
 from rocketlib import Entry, getObject
 from rocketlib.config import coerce
-from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.constants import CONST_HTTP_CHUNK_SIZE
-from ai.web import WebServer, response, Request, Result, Header, formatException
+from ai.web import WebServer, exception, response, Request, Header, formatException
 from ai.modules.task.address import Target, check_endpoint_scope, format_target, parse_target
 from ai.modules.task.types import TaskError
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 from starlette.datastructures import UploadFile
 from starlette.requests import ClientDisconnect
 from rocketride import RocketRideClient
 from .body import BrokenBody, FormField, body_of, is_gzip, read_form, typed_field
-
-# The codes the server refuses an object's open with: the target, the caller's
-# rights, the plan and credits, the engine. Raised at the open, no node has
-# seen the object. A refused parameter (TASK_PARAM_REJECTED) is not here: the
-# docs describe it as the object's own failure, in a 200.
-OPEN_REFUSED_CODES = frozenset(
-    {
-        TaskError.NOT_REGISTERED,
-        TaskError.PERMISSION_DENIED,
-        TaskError.INVALID_ARGUMENT,
-        TaskError.SOURCE_REQUIRED,
-        TaskError.AUTH_REQUIRED,
-        TaskError.ENGINE_UNAVAILABLE,
-        TaskError.ENGINE_START_FAILED,
-        TaskError.STOPPED,
-        TaskError.COMPLETED,
-        SubscriptionRequiredError.code,
-        OutOfCreditsError.code,
-    }
-)
-
-
-def _error_envelope(e: Exception) -> Dict[str, Any]:
-    """
-    The error envelope for ``e``, with the server's machine-readable code when it has one.
-
-    The code (SUBSCRIPTION_REQUIRED, OUT_OF_CREDITS, TASK_*) crosses the DAP
-    hop on the exception, so an HTTP caller classifies on it the way an SDK
-    caller does.
-
-    Args:
-        e: The failure.
-
-    Returns:
-        ``{status: 'Error', error: {message, file?, lineno?, code?}}``.
-    """
-    envelope = formatException(e).model_dump()
-    code = getattr(e, 'code', None)
-    if isinstance(code, str) and code and isinstance(envelope.get('error'), dict):
-        envelope['error']['code'] = code
-    return envelope
-
-
-def _refusal(e: Exception) -> Response:
-    """
-    The ``400`` a request that cannot be served answers with.
-
-    Args:
-        e: Why it cannot.
-
-    Returns:
-        The error envelope (``_error_envelope``) as the response.
-    """
-    content = Result(**_error_envelope(e))
-    return JSONResponse(content=content.model_dump(exclude_none=True), status_code=400)
 
 
 class DataResult(BaseModel):
@@ -123,10 +67,6 @@ class RequestProcessing:
         # so has a packed body that breaks off
         self._pipes: Set[Any] = set()
         self._abandoned = False
-
-        # The opens the server refused (OPEN_REFUSED_CODES): when every object
-        # of the request is among them, the request itself is refused
-        self._refused: List[Exception] = []
 
     async def _abort(self) -> None:
         """
@@ -199,12 +139,6 @@ class RequestProcessing:
                     await pipe.cancel()
                     raise ClientDisconnect()
                 yield pipe
-        except Exception as e:
-            # The open itself was refused: no node has seen the object. The
-            # same code on a later write or close is the object's own failure
-            if held is None and getattr(e, 'code', None) in OPEN_REFUSED_CODES:
-                self._refused.append(e)
-            raise
         finally:
             # Step 3: done or failed, and the SDK context manager's close has
             # finished: the pipe is no longer this request's to cancel
@@ -534,7 +468,14 @@ class RequestProcessing:
         """
         if isinstance(result, Exception):
             # For failed uploads, add formatted exception to results dict
-            dataResults.objects[unique_key] = _error_envelope(result)
+            envelope = formatException(result).model_dump()
+            # A refusal keeps the server's machine-readable code across the
+            # DAP hop (SUBSCRIPTION_REQUIRED, OUT_OF_CREDITS, TASK_*), so an
+            # HTTP caller classifies on it the way an SDK caller does
+            code = getattr(result, 'code', None)
+            if isinstance(code, str) and code and isinstance(envelope.get('error'), dict):
+                envelope['error']['code'] = code
+            dataResults.objects[unique_key] = envelope
         else:
             # Get the data returned (it was in binary)
             # Handle types if present
@@ -699,9 +640,7 @@ class RequestProcessing:
             request: The FastAPI request containing the data to process
 
         Returns:
-            Union[response, Dict]: The response containing processing results with unique key mapping;
-            ``400`` when the server refused every object at its open (``OPEN_REFUSED_CODES``), or
-            when the request cannot be read
+            Union[response, Dict]: The response containing processing results with unique key mapping
         """
         try:
             # Get the MIME type from the request to determine processing method
@@ -717,19 +656,11 @@ class RequestProcessing:
                 self._client.debug_message('Routing to single request processing')
                 results = await self._processSingle(request)
 
-            # Every object refused at its open: nothing ran, so the request
-            # answers as a refusal, not as a success whose objects all failed.
-            # The per-object results stay beside the error
-            if self._refused and len(self._refused) == results.objectsRequested:
-                error = next(iter(results.objects.values()))['error']
-                content = Result(status='Error', data=results.model_dump(), error=error)
-                return JSONResponse(content=content.model_dump(exclude_none=True), status_code=400)
-
             return response(results.model_dump())
 
         except Exception as e:
             self._client.debug_message(f'Error in request processing: {e}')
-            return _refusal(e)
+            return exception(e)
 
 
 # Query-string names that are NOT parameters: addressing and credentials
@@ -929,9 +860,9 @@ async def _params_of(client: RocketRideClient, address: str, pairs: List[Tuple[s
         return {}
 
     # Step 2: the declared parameters. A target the caller cannot reach is
-    # refused by the open, which runs the same resolver and every gate, and
-    # its refusal carries the code; this door does not answer for it first,
-    # and the values go on as text
+    # refused by the open, which runs the same resolver and every gate, in
+    # the per-object envelope that carries its code; this door does not
+    # answer for it first, and the values go on as text
     try:
         declared = (await client.interfaces(address)).get('parameters') or []
     except Exception as e:
@@ -1032,7 +963,7 @@ async def task_Data(
 
     except Exception as e:
         # Handle any unexpected errors during processing
-        return _refusal(e)
+        return exception(e)
 
     finally:
         # Always disconnect the client to clean up resources
