@@ -1871,3 +1871,48 @@ async def test_set_events_rollback_excludes_failed_snapshotted_owners():
     if shell._monitor_resyncs:
         await asyncio.gather(*list(shell._monitor_resyncs))
     assert sorted(shell._monitor_keys.get(key_str, {}).keys()) == ['detail', 'summary']
+
+
+async def test_remove_monitor_during_pending_set_events_is_not_undone_by_rollback():
+    """A remove_monitor completing while set_events is pending stays removed if set_events fails."""
+    tok = '=control/0123456789abcdef0123456789abcdef'
+    key_str = f't:{tok}'
+    shell = _ClientShell()
+    await shell.add_monitor({'token': tok}, ['summary'])
+    shell.calls.clear()
+
+    gates: list[asyncio.Future] = []
+
+    async def gated_call(command, **kwargs):
+        shell.calls.append(kwargs)
+        fut = asyncio.get_running_loop().create_future()
+        gates.append(fut)
+        await fut
+
+    shell.call = gated_call
+
+    with pytest.warns(DeprecationWarning):
+        t_set = asyncio.create_task(shell.set_events(tok, ['summary']))
+        await asyncio.sleep(0)
+        t_rm = asyncio.create_task(shell.remove_monitor({'token': tok}, ['summary']))
+        await asyncio.sleep(0)
+
+        # remove_monitor succeeds while set_events is pending; then set_events is refused
+        gates[1].set_result(None)
+        await t_rm
+        gates[0].set_exception(RuntimeError('set_events refused'))
+        with pytest.raises(RuntimeError, match='set_events refused'):
+            await t_set
+
+    await asyncio.sleep(0)
+    while len(gates) > 2:
+        fut = gates.pop()
+        if not fut.done():
+            fut.set_result(None)
+        await asyncio.sleep(0)
+    if shell._monitor_resyncs:
+        await asyncio.gather(*list(shell._monitor_resyncs))
+
+    assert key_str not in shell._monitor_keys
+    for resync_call in shell.calls[2:]:
+        assert resync_call['types'] == []

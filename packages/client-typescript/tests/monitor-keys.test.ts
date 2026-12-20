@@ -470,4 +470,43 @@ describe('monitor key scope', () => {
 		}
 		expect(Array.from(internals._monitorKeys.get(`t:${tok}`)?.keys() ?? []).sort()).toEqual(['detail', 'summary']);
 	});
+
+	it('removeMonitor during pending setEvents is not undone when setEvents fails', async () => {
+		const { client, calls } = makeClientShell();
+		const tok = '=control/0123456789abcdef0123456789abcdef';
+		const internals = client as unknown as {
+			_monitorKeys: Map<string, Map<string, number>>;
+			_callMonitor: (args: unknown, token?: string) => Promise<void>;
+		};
+
+		await client.addMonitor({ token: tok }, ['summary']);
+		calls.length = 0;
+
+		const resolvers: Array<() => void> = [];
+		const rejectors: Array<(err: Error) => void> = [];
+		internals._callMonitor = (args, token) =>
+			new Promise<void>((resolve, reject) => {
+				calls.push({ args, opts: token === undefined ? undefined : { token } });
+				resolvers.push(resolve);
+				rejectors.push(reject);
+			});
+
+		const pSet = client.setEvents(tok, ['summary']);
+		const pRemove = client.removeMonitor({ token: tok }, ['summary']);
+
+		resolvers[1]();
+		await pRemove;
+		rejectors[0](new Error('setEvents refused'));
+		await expect(pSet).rejects.toThrow('setEvents refused');
+
+		while (resolvers.length > 2) {
+			resolvers.pop()!();
+			await Promise.resolve();
+		}
+
+		expect(internals._monitorKeys.has(`t:${tok}`)).toBe(false);
+		for (const call of calls.slice(2)) {
+			expect((call.args as { types: string[] }).types).toEqual([]);
+		}
+	});
 });

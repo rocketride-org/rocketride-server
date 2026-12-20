@@ -254,7 +254,13 @@ class IInstance(IInstanceBase):
             # Step 2: bind the protocol version before publishing the session id so a failed
             # or quota-limited second write never leaves a reusable session id without its version
             wrote_protocol = False
+            prev_protocol = None
             if protocol_version:
+                if saved:
+                    try:
+                        prev_protocol = self.state.get(self._protocol_key())
+                    except Exception:
+                        prev_protocol = None
                 self.state.put(
                     self._protocol_key(),
                     {'session_id': session_id, 'protocol_version': protocol_version},
@@ -264,10 +270,17 @@ class IInstance(IInstanceBase):
             try:
                 self.state.put(key, session_id, ttl=ttl)
             except Exception:
-                if wrote_protocol and hasattr(self.state, 'delete'):
+                if wrote_protocol:
                     try:
-                        if self.state.get(key) != session_id:
-                            self.state.delete(self._protocol_key())
+                        current = self.state.get(key)
+                        if current == session_id:
+                            pass
+                        elif current and isinstance(prev_protocol, dict) and prev_protocol.get('session_id') == current:
+                            self.state.put(self._protocol_key(), prev_protocol, ttl=ttl)
+                        elif not current and hasattr(self.state, 'delete'):
+                            stored_protocol = self.state.get(self._protocol_key())
+                            if isinstance(stored_protocol, dict) and stored_protocol.get('session_id') == session_id:
+                                self.state.delete(self._protocol_key())
                     except Exception:
                         pass
                 raise

@@ -105,6 +105,7 @@ interface MonitorReplaceSnapshot {
 	refCounts: Map<string, number>;
 	owners: Map<string, number[]>;
 	landed: Set<number>;
+	callId?: number;
 }
 
 /** The refusal of the retired per-call `team` option (plan 11.1 B44); the server words it the same way. */
@@ -3419,6 +3420,7 @@ export class RocketRideClient extends DAPClient {
 		} else {
 			this._monitorKeys.delete(keyStr);
 		}
+		snapshot.callId = id;
 		return { snapshot, id };
 	}
 
@@ -3449,6 +3451,26 @@ export class RocketRideClient extends DAPClient {
 				owners.set(t, cur ? [...held, ...cur] : [...held]);
 			}
 			for (const ownerId of snapshot.landed) this._monitorAddsLanded.add(ownerId);
+		}
+	}
+
+	private _removeFromReplaceSnapshots(keyStr: string, t: string, given: number | undefined): void {
+		for (const snapshot of this._monitorReplaceSnapshots) {
+			if (snapshot.keyStr !== keyStr) continue;
+			if (given !== undefined && given !== snapshot.callId) continue;
+			const current = snapshot.refCounts.get(t) ?? 0;
+			if (current <= 0) continue;
+			if (current <= 1) snapshot.refCounts.delete(t);
+			else snapshot.refCounts.set(t, current - 1);
+			const held = snapshot.owners.get(t);
+			if (held && held.length > 0) {
+				const at = Math.max(0, held.findIndex((id) => snapshot.landed.has(id)));
+				const [dropped] = held.splice(at, 1);
+				if (held.length === 0) snapshot.owners.delete(t);
+				if (dropped !== undefined && !Array.from(snapshot.owners.values()).some((h) => h.includes(dropped))) {
+					snapshot.landed.delete(dropped);
+				}
+			}
 		}
 	}
 
@@ -3553,7 +3575,13 @@ export class RocketRideClient extends DAPClient {
 	async removeMonitor(key: MonitorKey, types: string[]): Promise<void> {
 		const keyStr = this._monitorKeyToString(key);
 		const refCounts = this._monitorKeys.get(keyStr);
-		if (!refCounts) return;
+		if (!refCounts) {
+			for (const raw of types) {
+				const t = typeof raw === 'string' ? raw.toLowerCase() : raw;
+				this._removeFromReplaceSnapshots(keyStr, t, undefined);
+			}
+			return;
+		}
 
 		// Decrement reference counts; each gives up the oldest reference whose add landed, or the oldest when none has (F77, N2)
 		const owners = this._monitorAdds.get(keyStr);
@@ -3566,11 +3594,15 @@ export class RocketRideClient extends DAPClient {
 				refCounts.set(t, current - 1);
 			}
 			const held = owners?.get(t);
+			let given: number | undefined;
 			if (held && held.length > 0) {
 				const at = Math.max(0, held.findIndex((id) => this._monitorAddsLanded.has(id)));
-				const [given] = held.splice(at, 1);
+				[given] = held.splice(at, 1);
 				this._forgetMonitorAddIfUnheld(owners!, given);
 				if (held.length === 0) owners!.delete(t);
+			}
+			if (current === 0 || given !== undefined) {
+				this._removeFromReplaceSnapshots(keyStr, t, current > 0 ? given : undefined);
 			}
 		}
 

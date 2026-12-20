@@ -2792,8 +2792,9 @@ class TaskServer(DAPBase):
                 start or a read: the publication that would answer it is broken, and the call says so.
         """
         # Deferred: the account singleton loads after this module
+        import rocketlib
+
         from ai.account import account
-        from ai.account.node_deploy import PLATFORM_NAMESPACE
 
         # Step 1: a version whose default was read before answers from memory; using it keeps it from
         # being the next to leave
@@ -2815,12 +2816,15 @@ class TaskServer(DAPBase):
                 artifact_nodes = await node_store.resolve(account_info, pipeline, strict=False)
                 with node_store.using(artifact_nodes):
                     source, _present = self._artifact_source(pipeline, parsed)
-                # Caller-scoped non-platform nodes may vary by caller; only cache platform-only/explicit defaults.
+                # Rail-served nodes (including platform-namespace nodes, which platform-org callers
+                # can override per user or team) may vary by caller; only cache inferred defaults
+                # when every component provider is an engine built-in.
                 components = [c for c in pipeline.get('components') or [] if isinstance(c, dict)]
-                cacheable = all(
-                    isinstance(c.get('provider'), str) and c['provider'].partition('.')[0] == PLATFORM_NAMESPACE
-                    for c in components
-                    if c.get('provider')
+                providers = [
+                    c['provider'] for c in components if isinstance(c.get('provider'), str) and c.get('provider')
+                ]
+                cacheable = not artifact_nodes and all(
+                    rocketlib.getServiceDefinition(provider) is not None for provider in providers
                 )
             else:
                 source, _present = self._artifact_source(pipeline, parsed)

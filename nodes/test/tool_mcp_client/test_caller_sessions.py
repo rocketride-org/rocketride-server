@@ -1097,6 +1097,28 @@ def test_keep_failure_preserves_resolved_protocol_version_and_incomplete_claim_i
         assert quota_state.get(_key(g)) is None
         assert quota_state.values == {}
         assert deleted_sids == ['s-3']
+
+        # 3. A failed replacement claim restores the previous session's protocol binding instead of deleting it
+        class _FailSessionKeyPut(_FakeState):
+            def __init__(self, fail_key):
+                super().__init__()
+                self.fail_key = fail_key
+                self.armed = False
+
+            def put(self, key, value, ttl=None):
+                if self.armed and key == self.fail_key:
+                    raise RuntimeError('transient session key write error')
+                super().put(key, value, ttl)
+
+        rep_state = _FailSessionKeyPut(_key(g))
+        rep_state.put(_key(g), 's-prev')
+        rep_state.put(f'{_key(g)}.protocol', {'session_id': 's-prev', 'protocol_version': '2025-06-18'})
+        rep_state.armed = True
+        r4 = _request(g, state=rep_state)
+        with pytest.raises(RuntimeError, match='transient session key write error'):
+            r4._claim('s-next', 's-prev', '2025-11-25')
+        assert rep_state.get(_key(g)) == 's-prev'
+        assert rep_state.get(f'{_key(g)}.protocol') == {'session_id': 's-prev', 'protocol_version': '2025-06-18'}
     finally:
         g.endGlobal()
 

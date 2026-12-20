@@ -1665,10 +1665,12 @@ async def test_published_default_resolves_modeless_rail_served_node_via_node_sto
     assert calls == [(reader, False)]
 
 
-async def test_published_default_caches_platform_only_artifacts_and_not_non_platform_ones(
+async def test_published_default_caches_only_builtin_artifacts_and_not_rail_served_ones(
     engines, deployments, monkeypatch
 ):
-    """Non-platform artifacts skip _default_sources so per-caller node sets stay isolated; platform-only ones cache."""
+    """Rail-served artifacts (even rocketride.* overrides) skip _default_sources; engine built-in ones cache."""
+    import rocketlib
+
     from ai.account.pipe_deploy import resolve_pins
     from ai.modules.task import task_server as task_server_module
 
@@ -1685,7 +1687,7 @@ async def test_published_default_caches_platform_only_artifacts_and_not_non_plat
     deployments.deploy('=team/team-1', version=1, pipeline=custom_pipeline)
     [pin_custom] = (await resolve_pins('pipe', caller_a, 'acme.docBrain', rungs=('team',), teams=('team-1',))).pins
 
-    platform_pipeline = {
+    rail_platform_pipeline = {
         'schema': 2,
         'project_id': 'docBrain',
         'components': [
@@ -1696,8 +1698,31 @@ async def test_published_default_caches_platform_only_artifacts_and_not_non_plat
             }
         ],
     }
-    deployments.deploy('=team/team-1', version=2, pipeline=platform_pipeline)
-    [pin_platform] = (await resolve_pins('pipe', caller_a, 'acme.docBrain', rungs=('team',), teams=('team-1',))).pins
+    deployments.deploy('=team/team-1', version=2, pipeline=rail_platform_pipeline)
+    [pin_rail_platform] = (
+        await resolve_pins('pipe', caller_a, 'acme.docBrain', rungs=('team',), teams=('team-1',))
+    ).pins
+
+    builtin_pipeline = {
+        'schema': 2,
+        'project_id': 'docBrain',
+        'components': [
+            {
+                'id': 'disc_src',
+                'provider': 'rocketride.discord',
+                'config': {'type': 'rocketride.discord'},
+            }
+        ],
+    }
+    deployments.deploy('=team/team-1', version=3, pipeline=builtin_pipeline)
+    [pin_builtin] = (await resolve_pins('pipe', caller_a, 'acme.docBrain', rungs=('team',), teams=('team-1',))).pins
+
+    orig_service_def = rocketlib.getServiceDefinition
+    monkeypatch.setattr(
+        rocketlib,
+        'getServiceDefinition',
+        lambda p: None if p in ('acme.caller_source', 'rocketride.seeded_modeless') else orig_service_def(p),
+    )
 
     resolve_calls = []
 
@@ -1709,13 +1734,15 @@ async def test_published_default_caches_platform_only_artifacts_and_not_non_plat
                 return {'acme.caller_source': _modeless_node('acme.caller_source', mode_declared=False)}
             return {'acme.caller_source': _modeless_node('acme.caller_source', mode_declared=True)}
         if 'rocketride.seeded_modeless' in providers:
-            return {'rocketride.seeded_modeless': _modeless_node('rocketride.seeded_modeless', mode_declared=False)}
+            if account_info.userId == 'user-a':
+                return {'rocketride.seeded_modeless': _modeless_node('rocketride.seeded_modeless', mode_declared=False)}
+            return {'rocketride.seeded_modeless': _modeless_node('rocketride.seeded_modeless', mode_declared=True)}
         return {}
 
     monkeypatch.setattr(task_server_module.node_store, 'resolve', fake_resolve)
     ts = _server()
 
-    # Non-platform artifact: NOT cached, so caller_a and caller_b each get their own answer
+    # Non-platform rail-served artifact: NOT cached, so caller_a and caller_b each get their own answer
     custom_key = (pin_custom.deployment.org_id, pin_custom.deployment.project_id, pin_custom.version)
     assert (
         await ts._published_default(pin_custom, Address('acme', 'docBrain', None), account_info=caller_a)
@@ -1725,19 +1752,33 @@ async def test_published_default_caches_platform_only_artifacts_and_not_non_plat
     assert await ts._published_default(pin_custom, Address('acme', 'docBrain', None), account_info=caller_b) is None
     assert custom_key not in task_server_module._default_sources
 
-    # Platform-only artifact: cached on first call; second caller hits _default_sources without re-resolving
-    platform_key = (pin_platform.deployment.org_id, pin_platform.deployment.project_id, pin_platform.version)
+    # Rail-served platform-namespace artifact: NOT cached either (platform-org callers can override per user/team)
+    rail_plat_key = (
+        pin_rail_platform.deployment.org_id,
+        pin_rail_platform.deployment.project_id,
+        pin_rail_platform.version,
+    )
     assert (
-        await ts._published_default(pin_platform, Address('acme', 'docBrain', None), account_info=caller_a)
+        await ts._published_default(pin_rail_platform, Address('acme', 'docBrain', None), account_info=caller_a)
         == 'plat_src'
     )
-    assert task_server_module._default_sources[platform_key] == 'plat_src'
-    platform_calls_after_first = sum(1 for _, p in resolve_calls if 'rocketride.seeded_modeless' in p)
+    assert rail_plat_key not in task_server_module._default_sources
     assert (
-        await ts._published_default(pin_platform, Address('acme', 'docBrain', None), account_info=caller_b)
-        == 'plat_src'
+        await ts._published_default(pin_rail_platform, Address('acme', 'docBrain', None), account_info=caller_b) is None
     )
-    assert sum(1 for _, p in resolve_calls if 'rocketride.seeded_modeless' in p) == platform_calls_after_first == 1
+    assert rail_plat_key not in task_server_module._default_sources
+
+    # Engine built-in artifact: cached on first call; second caller hits _default_sources without re-resolving
+    builtin_key = (pin_builtin.deployment.org_id, pin_builtin.deployment.project_id, pin_builtin.version)
+    assert (
+        await ts._published_default(pin_builtin, Address('acme', 'docBrain', None), account_info=caller_a) == 'disc_src'
+    )
+    assert task_server_module._default_sources[builtin_key] == 'disc_src'
+    builtin_calls_after_first = sum(1 for _, p in resolve_calls if 'rocketride.discord' in p)
+    assert (
+        await ts._published_default(pin_builtin, Address('acme', 'docBrain', None), account_info=caller_b) == 'disc_src'
+    )
+    assert sum(1 for _, p in resolve_calls if 'rocketride.discord' in p) == builtin_calls_after_first == 1
 
 
 async def test_start_from_pin_source_required_lists_modeless_sources(engines, deployments, monkeypatch):

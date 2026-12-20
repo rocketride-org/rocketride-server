@@ -327,23 +327,27 @@ Deletes the connection and every choice of it. Same roles as `update`.
   certificate field (on Windows for S3, install it in the Windows certificate
   store).
 - **Exclusive CA trust:** setting a server CA (`caCertificate`, or `sslrootcert`
-  for MySQL and MariaDB when TLS mode is `verify-ca`, `verify-full`, `require`
-  with a CA, or `prefer` with a client certificate `sslcert`) on a Qdrant,
-  Hotdata, MySQL/MariaDB, HydraDB, or Cognee connection trusts that CA and
-  `RR_OUTBOUND_CA_FILE` only (not public roots alongside them, matching
-  Postgres, Chroma, and Milvus). On MySQL and MariaDB, `prefer` (the default,
-  except when a client certificate `sslcert` is set, which upgrades `prefer` to
-  `require`), `allow`, and `disable` do not build that TLS context or load
-  `sslrootcert`. Clear the CA field if the server uses a public certificate.
+  for MySQL and MariaDB when TLS mode is `verify-ca`, `verify-full`, or
+  `require` with a CA) on a Qdrant, Hotdata, MySQL/MariaDB, HydraDB, or Cognee
+  connection trusts that CA and `RR_OUTBOUND_CA_FILE` only (not public roots
+  alongside them, matching Postgres, Chroma, and Milvus). On MySQL and MariaDB,
+  `prefer` with a client certificate `sslcert` upgrades to `require` and builds
+  a TLS context that loads `sslrootcert`, but uses `CERT_NONE` and does not
+  verify the server certificate; set TLS mode to `verify-full` when server
+  identity must be verified. Plain `prefer` (the default, without `sslcert`),
+  `allow`, and `disable` do not build that TLS context or load `sslrootcert`.
+  Clear the CA field if the server uses a public certificate.
 - **CA field validation and limit:** connection CA fields (`caCertificate`,
   `sslrootcert`) must contain valid PEM certificate text and are capped at
   64 KB. This is enforced on save and at node start whenever the node loads the
   CA (every node except S3 and Azure Blob Storage, whose engine still loads an
   existing stored CA over 64 KB until the connection is saved again, and
   MySQL/MariaDB in `prefer` without `sslcert`, `allow`, or `disable` mode where
-  `sslrootcert` is not loaded). Put large provider bundles in the server's
-  `RR_OUTBOUND_CA_FILE` (for S3 on Windows, install them in the Windows
-  certificate store instead, as S3 on Windows does not apply CA files).
+  `sslrootcert` is not loaded). Put larger provider bundles in the server's
+  `RR_OUTBOUND_CA_FILE` (capped at 256 KiB at server start; keep only the
+  required CAs if a bundle exceeds that limit; for S3 on Windows, install them
+  in the Windows certificate store instead, as S3 on Windows does not apply CA
+  files).
 
 ## Testing a connection
 
