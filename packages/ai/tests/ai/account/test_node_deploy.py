@@ -1354,3 +1354,85 @@ async def test_uploaded_node_stores_definition_under_dist_not_inline_and_keeps_l
     assert node_deploy.is_uploaded(legacy_row) is True
     assert (await engine.definition_of(legacy_row))['protocol'] == 'acme.echo://'
     assert engine._icon_of(legacy_row, {'icon': 'echo.svg'}) == '<svg/>'
+
+
+@pytest.mark.asyncio
+async def test_summary_cache_resists_scan_thrashing_and_coalesces_concurrent_misses(monkeypatch):
+    """R09-C07-02-b3: SUMMARY_CACHE_SIZE matches 2048, avoids 0% scan thrashing, and coalesces concurrent misses."""
+    import asyncio
+    import threading
+
+    assert node_deploy.SUMMARY_CACHE_SIZE == 2048
+
+    monkeypatch.setattr(node_deploy, 'SUMMARY_CACHE_SIZE', 50)
+    monkeypatch.setattr(node_deploy, '_summaries', OrderedDict())
+    calls = 0
+
+    def fake_summary(node):
+        nonlocal calls
+        calls += 1
+        return {'summary': {'protocol': f"{node['nodeId']}://"}}
+
+    monkeypatch.setattr(node_deploy, 'summary_record', fake_summary)
+    rows = [{'nodeId': f'acme.n{i}', 'sha256': f's{i}', 'services': {'services.json': {}}} for i in range(55)]
+    for row in rows:
+        assert await node_deploy._summary_of_row(row) == {'protocol': f"{row['nodeId']}://"}
+    calls = 0
+    for _ in range(3):
+        for row in rows:
+            await node_deploy._summary_of_row(row)
+    # Pure LRU has 0% hit rate on +10% overflow; scan-resistant index keeps >=70% hits
+    assert 1.0 - (calls / (3 * len(rows))) >= 0.70
+
+    # Concurrent misses for the same digest share one summary_record call
+    monkeypatch.setattr(node_deploy, '_summaries', OrderedDict())
+    started = threading.Event()
+    release = threading.Event()
+    concurrent_calls = 0
+
+    def slow_summary(node):
+        nonlocal concurrent_calls
+        concurrent_calls += 1
+        started.set()
+        release.wait(timeout=5.0)
+        return {'summary': {'protocol': 'acme.race://'}}
+
+    monkeypatch.setattr(node_deploy, 'summary_record', slow_summary)
+    race_row = {'nodeId': 'acme.race', 'sha256': 'race-sha', 'services': {'services.json': {}}}
+    tasks = [asyncio.create_task(node_deploy._summary_of_row(race_row)) for _ in range(5)]
+    await asyncio.to_thread(started.wait, 5.0)
+    await asyncio.sleep(0)
+    release.set()
+    results = await asyncio.gather(*tasks)
+    assert concurrent_calls == 1
+    assert all(r == {'protocol': 'acme.race://'} for r in results)
+    assert node_deploy._summarizing == {}
+
+    # Waiter cancellation does not cancel shared computation for peer waiters; failures are not cached
+    started.clear()
+    release.clear()
+    concurrent_calls = 0
+    cancel_row = {'nodeId': 'acme.cancel', 'sha256': 'cancel-sha', 'services': {'services.json': {}}}
+    t1 = asyncio.create_task(node_deploy._summary_of_row(cancel_row))
+    t2 = asyncio.create_task(node_deploy._summary_of_row(cancel_row))
+    await asyncio.to_thread(started.wait, 5.0)
+    await asyncio.sleep(0)
+    t1.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t1
+    release.set()
+    assert await t2 == {'protocol': 'acme.race://'}
+    assert concurrent_calls == 1 and node_deploy._summarizing == {}
+
+    fail_calls = 0
+
+    def failing_summary(node):
+        nonlocal fail_calls
+        fail_calls += 1
+        raise RuntimeError('boom')
+
+    monkeypatch.setattr(node_deploy, 'summary_record', failing_summary)
+    fail_row = {'nodeId': 'acme.fail', 'sha256': 'fail-sha', 'services': {'services.json': {}}}
+    assert await node_deploy._summary_of_row(fail_row) is None
+    assert await node_deploy._summary_of_row(fail_row) is None
+    assert fail_calls == 2 and 'fail-sha' not in node_deploy._summaries and node_deploy._summarizing == {}

@@ -66,7 +66,7 @@ from rocketlib import debug, warning
 from rocketlib.config import _CachedSchema
 
 from ai.account import account
-from ai.common.node_summary import engine_entry
+from ai.common.node_summary import ScanResistantCacheIndex, engine_entry
 
 #: How many expanded node versions are kept in this process, the least recently used dropped first. Workspaces
 #: fetch one node at a time where its digest changed, so the bound holds every version the active callers are served
@@ -79,6 +79,7 @@ _SCHEMA_KEYS = ('properties', 'params', 'capabilities')
 # digest is the node folder's, which several ids of one folder share (a folder may define several nodes),
 # so the id is part of the key
 _expanded: 'OrderedDict[Tuple[str, str], Dict[str, Any]]' = OrderedDict()
+_expanded_index: 'ScanResistantCacheIndex[Tuple[str, str], Dict[str, Any]]' = ScanResistantCacheIndex()
 
 # The nodes the request being served resolved: provider -> node (``use``)
 _resolved: contextvars.ContextVar[Dict[str, Dict[str, Any]]] = contextvars.ContextVar('resolved_nodes', default={})
@@ -204,9 +205,8 @@ async def expanded(node: Dict[str, Any]) -> Dict[str, Any]:
     key = _expansion_key(node)
     if not key[0]:
         return await _expand(node)
-    found = _expanded.get(key)
+    found = _expanded_index.get(_expanded, key, EXPANDED_CACHE_SIZE)
     if found is not None:
-        _expanded.move_to_end(key)
         return found
     # Requests that need one version at the same moment share one read and one expansion of it. The
     # expansion is a task of its own that keeps its own result (``_keep``), and every request waits on it
@@ -236,9 +236,7 @@ def _keep(key: Tuple[str, str], done: 'asyncio.Future[Dict[str, Any]]') -> None:
     _expanding.pop(key, None)
     if done.cancelled() or done.exception() is not None:
         return
-    _expanded[key] = done.result()
-    while len(_expanded) > EXPANDED_CACHE_SIZE:
-        _expanded.popitem(last=False)
+    _expanded_index.put(_expanded, key, done.result(), EXPANDED_CACHE_SIZE)
 
 
 async def _expand(node: Dict[str, Any]) -> Dict[str, Any]:
@@ -274,11 +272,12 @@ def _report_declaration(definition: Dict[str, Any], schema: Dict[str, Any]) -> N
 # ==== One node version's requirement files =======================================
 
 #: How many node versions' requirement files are kept in this process, the least recently used dropped first
-REQUIREMENTS_CACHE_SIZE = 512
+REQUIREMENTS_CACHE_SIZE = 2048
 
 # (content digest, node id) -> {path inside the node: text}: one node version's requirement and override
 # files. A version never changes, so an entry is never stale
 _requirements: 'OrderedDict[Tuple[str, str], Dict[str, str]]' = OrderedDict()
+_requirements_index: 'ScanResistantCacheIndex[Tuple[str, str], Dict[str, str]]' = ScanResistantCacheIndex()
 
 
 async def requirement_files(node: Dict[str, Any]) -> Dict[str, str]:
@@ -304,15 +303,12 @@ async def requirement_files(node: Dict[str, Any]) -> Dict[str, str]:
         Exception: The store cannot list or read the files, or the package cannot be read.
     """
     key = _expansion_key(node)
-    found = _requirements.get(key) if key[0] else None
+    found = _requirements_index.get(_requirements, key, REQUIREMENTS_CACHE_SIZE) if key[0] else None
     if found is not None:
-        _requirements.move_to_end(key)
         return dict(found)
     files = await _read_requirement_files(node)
     if key[0]:
-        _requirements[key] = files
-        while len(_requirements) > REQUIREMENTS_CACHE_SIZE:
-            _requirements.popitem(last=False)
+        _requirements_index.put(_requirements, key, files, REQUIREMENTS_CACHE_SIZE)
     return dict(files)
 
 

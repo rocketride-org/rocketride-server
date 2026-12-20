@@ -44,6 +44,7 @@ import json5
 from rocketlib import warning
 
 from ai.common.node_packages import NodePackageInvalid, is_requirement_file, zip_content_digest
+from ai.common.node_summary import ScanResistantCacheIndex
 from ai.constants import CONST_NODES_CONTRACT
 
 from .app_deploy import _ZIP_MAX_ZIPPED, _zip_guard
@@ -700,11 +701,30 @@ def _node_of_row(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 #: How many summaries computed for uploaded rows that hold none are kept, by content digest
-SUMMARY_CACHE_SIZE = 512
+SUMMARY_CACHE_SIZE = 2048
 
 # Content digest -> the summary computed for an uploaded row that holds none (``summary_record``); a version
 # never changes, so an entry is never stale
 _summaries: 'OrderedDict[str, Dict[str, Any]]' = OrderedDict()
+_summary_index: 'ScanResistantCacheIndex[str, Dict[str, Any]]' = ScanResistantCacheIndex()
+_summarizing: Dict[str, 'asyncio.Future[Optional[Dict[str, Any]]]'] = {}
+
+
+async def _compute_summary(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    try:
+        return (await asyncio.to_thread(summary_record, node))['summary']
+    except Exception as e:  # noqa: BLE001 - one node that cannot be summarized is left out, named
+        warning(f'NODE_SUMMARY_UNAVAILABLE: {node.get("nodeId")} is not listed: {e}')
+        return None
+
+
+def _keep_summary(digest: str, done: 'asyncio.Future[Optional[Dict[str, Any]]]') -> None:
+    _summarizing.pop(digest, None)
+    if done.cancelled() or done.exception() is not None:
+        return
+    summary = done.result()
+    if summary is not None:
+        _summary_index.put(_summaries, digest, summary, SUMMARY_CACHE_SIZE)
 
 
 async def _summary_of_row(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -723,20 +743,17 @@ async def _summary_of_row(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if not isinstance(node.get('services'), dict):
         return None
     digest = str(node.get('sha256') or '')
-    cached = _summaries.get(digest) if digest else None
-    if cached is not None:
-        _summaries.move_to_end(digest)
-        return cached
-    try:
-        summary = (await asyncio.to_thread(summary_record, node))['summary']
-    except Exception as e:  # noqa: BLE001 - one node that cannot be summarized is left out, named
-        warning(f'NODE_SUMMARY_UNAVAILABLE: {node.get("nodeId")} is not listed: {e}')
-        return None
     if digest:
-        _summaries[digest] = summary
-        while len(_summaries) > SUMMARY_CACHE_SIZE:
-            _summaries.popitem(last=False)
-    return summary
+        cached = _summary_index.get(_summaries, digest, SUMMARY_CACHE_SIZE)
+        if cached is not None:
+            return cached
+        pending = _summarizing.get(digest)
+        if pending is None:
+            pending = asyncio.ensure_future(_compute_summary(node))
+            _summarizing[digest] = pending
+            pending.add_done_callback(lambda done, d=digest: _keep_summary(d, done))
+        return await asyncio.shield(pending)
+    return await _compute_summary(node)
 
 
 # In-flight list_nodes() reads keyed by caller node-resolution scope so concurrent
