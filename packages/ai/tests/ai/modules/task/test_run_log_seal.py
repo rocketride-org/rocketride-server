@@ -338,3 +338,29 @@ def test_deep_nesting_does_not_hit_recursion_limit_in_seal_walkers():
 
     escaped = seal.escape_record({'body': _nest_list(depth, f'raw{seal.TOKEN_START}')})
     assert _unwrap_list(escaped['body'], depth) == f'raw{seal.ESCAPE}{seal.TOKEN_START}'
+
+
+def test_run_log_seal_walkers_reject_cycles_and_allow_shared_dag_nodes():
+    """Cyclic dicts/lists raise ValueError instead of looping forever; shared non-cyclic subtrees still work."""
+    cyclic_dict: dict = {}
+    cyclic_dict['self'] = cyclic_dict
+
+    cyclic_list: list = []
+    cyclic_list.append(cyclic_list)
+
+    for cyclic in (cyclic_dict, cyclic_list):
+        with pytest.raises(ValueError, match='cyclic container'):
+            seal._walk(cyclic, seal.escape)
+        with pytest.raises(ValueError, match='cyclic container'):
+            seal.backstop(cyclic)
+        with pytest.raises(ValueError, match='cyclic container'):
+            seal.seal_copies(cyclic, ['secret-val'], lambda text: f'<{text}>')
+
+    # Non-cyclic shared reference (DAG) must succeed in every walker
+    shared = {'v': 'secret-val'}
+    dag = {'a': shared, 'b': [shared]}
+    assert seal._walk(dag, lambda s: s.upper()) == {'a': {'v': 'SECRET-VAL'}, 'b': [{'v': 'SECRET-VAL'}]}
+    assert seal.backstop(dag) is dag
+    client_copy, stored_copy = seal.seal_copies(dag, ['secret-val'], lambda text: f'<{text}>')
+    assert client_copy == {'a': {'v': '***'}, 'b': [{'v': '***'}]}
+    assert stored_copy == {'a': {'v': '<secret-val>'}, 'b': [{'v': '<secret-val>'}]}

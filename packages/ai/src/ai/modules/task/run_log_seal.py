@@ -63,7 +63,7 @@ import os
 import re
 import secrets
 import threading
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from .credential_scrub import MASK, held_spans, replace_spans
 
@@ -130,43 +130,38 @@ def client_text(text: str) -> str:
     return read_text(text, lambda _match: MASK)
 
 
+def _entries(container: Any):
+    return iter(container.items()) if isinstance(container, Mapping) else enumerate(container)
+
+
 def _walk(value: Any, change: Callable[[str], str]) -> Any:
     if isinstance(value, str):
         return change(value)
     if not isinstance(value, (Mapping, list)):
         return value
     root: Any = {} if isinstance(value, Mapping) else [None] * len(value)
-    stack: List[Tuple[Any, Any]] = [(value, root)]
+    active: Set[int] = {id(value)}
+    stack: List[Tuple[Any, Any, Any]] = [(value, root, _entries(value))]
     while stack:
-        src, dst = stack.pop()
-        if isinstance(src, Mapping):
-            for name, item in src.items():
-                if isinstance(item, str):
-                    dst[name] = change(item)
-                elif isinstance(item, Mapping):
-                    child: Dict[Any, Any] = {}
-                    dst[name] = child
-                    stack.append((item, child))
-                elif isinstance(item, list):
-                    child_list: List[Any] = [None] * len(item)
-                    dst[name] = child_list
-                    stack.append((item, child_list))
-                else:
-                    dst[name] = item
+        src, dst, it = stack[-1]
+        try:
+            key, item = next(it)
+        except StopIteration:
+            stack.pop()
+            active.discard(id(src))
+            continue
+        if isinstance(item, str):
+            dst[key] = change(item)
+        elif isinstance(item, (Mapping, list)):
+            item_id = id(item)
+            if item_id in active:
+                raise ValueError('cyclic container in run_log_seal._walk')
+            child: Any = {} if isinstance(item, Mapping) else [None] * len(item)
+            dst[key] = child
+            active.add(item_id)
+            stack.append((item, child, _entries(item)))
         else:
-            for idx, item in enumerate(src):
-                if isinstance(item, str):
-                    dst[idx] = change(item)
-                elif isinstance(item, Mapping):
-                    child = {}
-                    dst[idx] = child
-                    stack.append((item, child))
-                elif isinstance(item, list):
-                    child_list = [None] * len(item)
-                    dst[idx] = child_list
-                    stack.append((item, child_list))
-                else:
-                    dst[idx] = item
+            dst[key] = item
     return root
 
 
@@ -250,11 +245,9 @@ def backstop(value: Any) -> Any:
     if not isinstance(value, (Mapping, list)):
         return value
 
-    def _entries(container: Any):
-        return iter(container.items()) if isinstance(container, Mapping) else enumerate(container)
-
     # Iterative post-order walk preserving copy-on-write identity:
     # frame = [orig, entries_iter, copy_or_none, pending_key, pending_child]
+    active: Set[int] = {id(value)}
     stack: List[List[Any]] = [[value, _entries(value), None, None, None]]
     while True:
         frame = stack[-1]
@@ -264,6 +257,7 @@ def backstop(value: Any) -> Any:
         except StopIteration:
             result = orig if copy_obj is None else copy_obj
             stack.pop()
+            active.discard(id(orig))
             if not stack:
                 return result
             parent = stack[-1]
@@ -284,6 +278,10 @@ def backstop(value: Any) -> Any:
                         frame[2] = copy_obj
                     copy_obj[key] = new_item
         elif isinstance(item, (Mapping, list)):
+            item_id = id(item)
+            if item_id in active:
+                raise ValueError('cyclic container in run_log_seal.backstop')
+            active.add(item_id)
             frame[3] = key
             frame[4] = item
             stack.append([item, _entries(item), None, None, None])
@@ -385,44 +383,35 @@ def seal_copies(value: Any, forms: Sequence[str], seal: Callable[[str], str]) ->
 
     root_c: Any = {} if isinstance(value, Mapping) else [None] * len(value)
     root_s: Any = {} if isinstance(value, Mapping) else [None] * len(value)
-    stack: List[Tuple[Any, Any, Any]] = [(value, root_c, root_s)]
+    active: Set[int] = {id(value)}
+    stack: List[Tuple[Any, Any, Any, Any]] = [(value, root_c, root_s, _entries(value))]
     while stack:
-        src, dst_c, dst_s = stack.pop()
-        if isinstance(src, Mapping):
-            for name, item in src.items():
-                # A key holding a held value is masked in both copies: readers never unseal a key
-                spans = held_spans(name, forms) if forms and isinstance(name, str) and name else []
-                key = replace_spans(name, spans, lambda _held: MASK) if spans else name
-                if isinstance(item, str):
-                    dst_c[key], dst_s[key] = _seal_str(item)
-                elif isinstance(item, Mapping):
-                    child_c: Dict[Any, Any] = {}
-                    child_s: Dict[Any, Any] = {}
-                    dst_c[key], dst_s[key] = child_c, child_s
-                    stack.append((item, child_c, child_s))
-                elif isinstance(item, list):
-                    list_c: List[Any] = [None] * len(item)
-                    list_s: List[Any] = [None] * len(item)
-                    dst_c[key], dst_s[key] = list_c, list_s
-                    stack.append((item, list_c, list_s))
-                else:
-                    dst_c[key] = dst_s[key] = item
+        src, dst_c, dst_s, it = stack[-1]
+        try:
+            raw_key, item = next(it)
+        except StopIteration:
+            stack.pop()
+            active.discard(id(src))
+            continue
+        if isinstance(src, Mapping) and forms and isinstance(raw_key, str) and raw_key:
+            # A key holding a held value is masked in both copies: readers never unseal a key
+            spans = held_spans(raw_key, forms)
+            key = replace_spans(raw_key, spans, lambda _held: MASK) if spans else raw_key
         else:
-            for idx, item in enumerate(src):
-                if isinstance(item, str):
-                    dst_c[idx], dst_s[idx] = _seal_str(item)
-                elif isinstance(item, Mapping):
-                    child_c = {}
-                    child_s = {}
-                    dst_c[idx], dst_s[idx] = child_c, child_s
-                    stack.append((item, child_c, child_s))
-                elif isinstance(item, list):
-                    list_c = [None] * len(item)
-                    list_s = [None] * len(item)
-                    dst_c[idx], dst_s[idx] = list_c, list_s
-                    stack.append((item, list_c, list_s))
-                else:
-                    dst_c[idx] = dst_s[idx] = item
+            key = raw_key
+        if isinstance(item, str):
+            dst_c[key], dst_s[key] = _seal_str(item)
+        elif isinstance(item, (Mapping, list)):
+            item_id = id(item)
+            if item_id in active:
+                raise ValueError('cyclic container in run_log_seal.seal_copies')
+            child_c: Any = {} if isinstance(item, Mapping) else [None] * len(item)
+            child_s: Any = {} if isinstance(item, Mapping) else [None] * len(item)
+            dst_c[key], dst_s[key] = child_c, child_s
+            active.add(item_id)
+            stack.append((item, child_c, child_s, _entries(item)))
+        else:
+            dst_c[key] = dst_s[key] = item
     return root_c, root_s
 
 
