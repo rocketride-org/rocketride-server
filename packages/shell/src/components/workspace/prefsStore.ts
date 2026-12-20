@@ -83,6 +83,8 @@ export interface ShellPrefsMap {
 	desktopTiles?: 'cards' | 'icons';
 	/** True when the Desktop's plan box is minimised to its ring; absent means the default for the window size. */
 	planBoxMinimised?: boolean;
+	/** When the bell was last opened, per workspace: org id -> epoch seconds. */
+	bellSeenAt?: Record<string, number>;
 }
 
 /**

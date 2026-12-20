@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-20T23:50:26.563Z
-// Source commit: 2c01148f3f06263222fc8f151c2d1dcbe1ba06d8
+// Generated:     2026-12-21T00:23:33.294Z
+// Source commit: b5d7261454a7860e0658da47cf9fecb7f8575c7e
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -1110,6 +1110,49 @@ export interface TeamMemberRecord {
  * Controls which tab panel is active and which data is fetched.
  */
 export type AccountSection = "profile" | "billing" | "api-keys" | "organization" | "teams" | "members";
+/** An app named on an inbox line. */
+export interface InboxApp {
+    /** The app's project id. */
+    id: string;
+    /** The app's display name. */
+    name: string;
+}
+/** A team named on an inbox line; `whole` means the whole workspace, and `name` is then the workspace's name. */
+export interface InboxTeam {
+    /** The team's id. */
+    id: string;
+    /** The team's name, or the workspace's name when `whole` is true. */
+    name: string;
+    /** True when the line is about the whole workspace rather than one team. */
+    whole: boolean;
+}
+/**
+ * One line of the signed-in person's inbox in the active workspace.
+ * `key` is stable across reads; `at` is epoch seconds (server time).
+ */
+export type InboxLine = {
+    key: string;
+    kind: "tokens";
+    at: number;
+    state: "out" | "low";
+    paid: boolean;
+    workspace: string;
+} | {
+    key: string;
+    kind: "team_added";
+    at: number;
+    app: InboxApp;
+    team: InboxTeam;
+} | {
+    key: string;
+    kind: "team_joined";
+    at: number;
+    team: InboxTeam;
+};
+/** The reply of `getInbox`: the lines, standing ones first, then newest first. */
+export interface InboxReply {
+    lines: InboxLine[];
+}
 /**
  * The set of mutable profile fields submitted when saving profile edits.
  * All fields are strings; an empty string means no change.
@@ -5590,6 +5633,14 @@ declare class AccountApi {
      * @param scopeId - For org: orgId. For team: teamId (unused).
      */
     setEnv(scope: "org" | "team" | "user", env: Record<string, string | null>, scopeId?: string): Promise<void>;
+    /**
+     * Read the signed-in person's inbox for one workspace: the lines the
+     * bell shows. The server builds them when read; nothing is stored.
+     *
+     * @param orgId - The workspace to read lines for.
+     * @returns The lines, standing ones first, then newest first.
+     */
+    getInbox(orgId: string): Promise<InboxReply>;
 }
 declare class BillingApi {
     /** @param client - The parent RocketRideClient that owns this namespace. */
@@ -13724,6 +13775,8 @@ export interface ShellPrefsMap {
     desktopTiles?: "cards" | "icons";
     /** True when the Desktop's plan box is minimised to its ring; absent means the default for the window size. */
     planBoxMinimised?: boolean;
+    /** When the bell was last opened, per workspace: org id -> epoch seconds. */
+    bellSeenAt?: Record<string, number>;
 }
 /**
  * The first-use record of one workspace: how its owner said they use
@@ -20144,6 +20197,13 @@ interface PlanTokensCardProps {
  */
 export declare function PlanTokensCard({ minimisable, windowWidth }?: PlanTokensCardProps): React$1.ReactElement | null;
 /**
+ * The bell: a dot while something is new or stands, and "Notifications"
+ * on click. Opening it marks everything seen.
+ *
+ * @returns The button and its panel, or null.
+ */
+export declare function Bell(): React$1.ReactElement | null;
+/**
  * The curated set of value symbols shell exposes to remote apps.
  *
  * Per the design-owner decision this covers shell's ENTIRE value export
@@ -20406,6 +20466,7 @@ export declare const shellApi: {
     readonly PLATFORM_APP_NAME: string;
     readonly holdsPlatformPlan: typeof holdsPlatformPlan;
     readonly isPlatformAppId: typeof isPlatformAppId;
+    readonly Bell: typeof Bell;
     readonly getAppVersionOverride: typeof getAppVersionOverride;
     readonly applyAppVersionOverride: typeof applyAppVersionOverride;
     readonly versionedEntryUrl: typeof versionedEntryUrl;

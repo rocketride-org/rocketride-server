@@ -201,6 +201,42 @@ export interface TeamMemberRecord {
 export type AccountSection = 'profile' | 'billing' | 'api-keys' | 'organization' | 'teams' | 'members';
 
 // =============================================================================
+// INBOX
+// =============================================================================
+
+/** An app named on an inbox line. */
+export interface InboxApp {
+	/** The app's project id. */
+	id: string;
+
+	/** The app's display name. */
+	name: string;
+}
+
+/** A team named on an inbox line; `whole` means the whole workspace, and `name` is then the workspace's name. */
+export interface InboxTeam {
+	/** The team's id. */
+	id: string;
+
+	/** The team's name, or the workspace's name when `whole` is true. */
+	name: string;
+
+	/** True when the line is about the whole workspace rather than one team. */
+	whole: boolean;
+}
+
+/**
+ * One line of the signed-in person's inbox in the active workspace.
+ * `key` is stable across reads; `at` is epoch seconds (server time).
+ */
+export type InboxLine = { key: string; kind: 'tokens'; at: number; state: 'out' | 'low'; paid: boolean; workspace: string } | { key: string; kind: 'team_added'; at: number; app: InboxApp; team: InboxTeam } | { key: string; kind: 'team_joined'; at: number; team: InboxTeam };
+
+/** The reply of `getInbox`: the lines, standing ones first, then newest first. */
+export interface InboxReply {
+	lines: InboxLine[];
+}
+
+// =============================================================================
 // PROFILE UPDATE
 // =============================================================================
 

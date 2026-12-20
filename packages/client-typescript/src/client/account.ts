@@ -32,7 +32,7 @@
 
 import type { RocketRideClient } from './client.js';
 import type { ConnectResult, DesktopLayout } from './types/client.js';
-import type { OrgDetail, DeleteOrgPrecheck, ApiKeyRecord, MemberRecord, TeamRecord, TeamDetail, ProfileUpdate, CreateKeyParams, InviteMemberParams, InvitedMember, TeamMemberParams, AppRequestRecord } from './types/account.js';
+import type { OrgDetail, DeleteOrgPrecheck, ApiKeyRecord, MemberRecord, TeamRecord, TeamDetail, ProfileUpdate, CreateKeyParams, InviteMemberParams, InvitedMember, TeamMemberParams, AppRequestRecord, InboxReply } from './types/account.js';
 import { CommandException } from './exceptions/index.js';
 
 /** The refusal of every stored-environment call; the server words it the same way. */
@@ -496,5 +496,20 @@ export class AccountApi {
 	 */
 	async setEnv(scope: 'org' | 'team' | 'user', env: Record<string, string | null>, scopeId?: string): Promise<void> {
 		throw new CommandException({ message: STORED_ENV_REMOVED });
+	}
+
+	// =========================================================================
+	// INBOX
+	// =========================================================================
+
+	/**
+	 * Read the signed-in person's inbox for one workspace: the lines the
+	 * bell shows. The server builds them when read; nothing is stored.
+	 *
+	 * @param orgId - The workspace to read lines for.
+	 * @returns The lines, standing ones first, then newest first.
+	 */
+	async getInbox(orgId: string): Promise<InboxReply> {
+		return this.client.call<InboxReply>('rrext_account_me', { subcommand: 'inbox', orgId });
 	}
 }

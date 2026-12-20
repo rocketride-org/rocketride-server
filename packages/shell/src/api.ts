@@ -607,12 +607,14 @@ import { DesktopView } from './modules/desktop';
 import { EnvironmentView } from './modules/environment';
 import { CheckoutModal, PlanPicker } from './modules/checkout';
 import { UpgradeModal, PlanTokensCard, PLATFORM_APP_ID, PLATFORM_APP_NAME, holdsPlatformPlan, isPlatformAppId } from './modules/billing';
+import { Bell } from './modules/bell';
 
 export {
 	formatNumber, formatTime, formatUptime, formatTimeAgo, formatDayTime,
 	AccountView, DesktopView, EnvironmentView,
 	CheckoutModal, PlanPicker, UpgradeModal,
 	PlanTokensCard, PLATFORM_APP_ID, PLATFORM_APP_NAME, holdsPlatformPlan, isPlatformAppId,
+	Bell,
 };
 
 // The org's platform plan as the sign-in reply carries it (what holdsPlatformPlan takes).
@@ -860,6 +862,7 @@ export const shellApi = {
 	get PLATFORM_APP_NAME() { return PLATFORM_APP_NAME; },
 	get holdsPlatformPlan() { return holdsPlatformPlan; },
 	get isPlatformAppId() { return isPlatformAppId; },
+	get Bell() { return Bell; },
 	// The catalog picker (Open / Add / Adding tiles over rrext_public_catalog
 	// + rrext_app desktop_add) — the one picker both launcher hosts mount.
 	// Desktop version selector — session override read + apply/clear

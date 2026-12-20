@@ -427,6 +427,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	'account.deleteOrgPrecheck': FREE,
 	'account.listMyAppRequests': FREE,
 	'account.listAppRequests': FREE,
+	'account.getInbox': FREE,
 	'account.getProfile': never(ACCOUNT_DETAILS),
 	'account.getEnvironmentKeys': never(STORED_ENV),
 	'account.getEnv': never(STORED_ENV),

@@ -1,0 +1,116 @@
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+// =============================================================================
+
+// =============================================================================
+// BELL - the notifications button, its dot and its panel
+// =============================================================================
+//
+// A host places it in its own header, beside the account button. It draws
+// nothing with nobody signed in, or when the server has no inbox to read.
+
+import React, { useCallback, useRef, useState } from 'react';
+import type { CSSProperties } from 'react';
+import { Bell as BellIcon } from 'lucide-react';
+import type { InboxLine } from 'rocketride';
+
+import { AnchoredPopup } from '../../components/AnchoredPopup';
+import { openBillingSettings } from '../billing/components/PlanTokensCard';
+import { BellPanel } from './BellPanel';
+import { bellLabel, clickAction } from './inboxModel';
+import { useInbox } from './useInbox';
+
+// =============================================================================
+// STYLES
+// =============================================================================
+
+const styles = {
+	/** The button: a 36px square, beside the account button. */
+	button: {
+		position: 'relative',
+		display: 'flex',
+		alignItems: 'center',
+		justifyContent: 'center',
+		width: 36,
+		height: 36,
+		marginLeft: 8,
+		padding: 0,
+		border: 'none',
+		borderRadius: 8,
+		background: 'transparent',
+		color: 'var(--rr-text-primary)',
+		cursor: 'pointer',
+	} as CSSProperties,
+
+	/** The dot: something is new, or something stands. */
+	dot: {
+		position: 'absolute',
+		top: 6,
+		right: 7,
+		width: 9,
+		height: 9,
+		boxSizing: 'border-box',
+		borderRadius: '50%',
+		background: 'var(--rr-accent)',
+		boxShadow: '0 0 0 2px var(--rr-bg-default)',
+	} as CSSProperties,
+
+	/** The panel's box. */
+	popup: {
+		width: 380,
+		maxHeight: 480,
+		overflowY: 'auto',
+		background: 'var(--rr-bg-paper)',
+		border: '1px solid var(--rr-border)',
+		borderRadius: 8,
+		boxShadow: '0 4px 16px var(--rr-shadow-widget)',
+	} as CSSProperties,
+};
+
+// =============================================================================
+// COMPONENT
+// =============================================================================
+
+/**
+ * The bell: a dot while something is new or stands, and "Notifications"
+ * on click. Opening it marks everything seen.
+ *
+ * @returns The button and its panel, or null.
+ */
+export function Bell(): React.ReactElement | null {
+	const { orgId, lines, count, failed, refresh, markSeen } = useInbox();
+	const [open, setOpen] = useState(false);
+	const anchorRef = useRef<HTMLButtonElement>(null);
+
+	const toggle = useCallback(() => {
+		if (open) {
+			setOpen(false);
+			return;
+		}
+		markSeen();
+		refresh();
+		setOpen(true);
+	}, [open, markSeen, refresh]);
+
+	const close = useCallback(() => setOpen(false), []);
+
+	const onLine = useCallback((l: InboxLine) => {
+		if (clickAction(l) === 'billing') openBillingSettings();
+		setOpen(false);
+	}, []);
+
+	if (!orgId || failed) return null;
+
+	return (
+		<>
+			<button ref={anchorRef} type="button" style={styles.button} aria-label={bellLabel(count)} title="Notifications" aria-haspopup="dialog" aria-expanded={open} onClick={toggle}>
+				<BellIcon size={16} aria-hidden="true" />
+				{count > 0 && <span style={styles.dot} aria-hidden="true" />}
+			</button>
+			<AnchoredPopup anchorRef={anchorRef} open={open} onClose={close} placement="below" align="end" style={styles.popup}>
+				<BellPanel lines={lines ?? []} onLine={onLine} />
+			</AnchoredPopup>
+		</>
+	);
+}

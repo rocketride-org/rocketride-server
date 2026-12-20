@@ -1,0 +1,104 @@
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+// =============================================================================
+
+// node:test suite for the bell's model: the dot count, the seen time after
+// opening, the words of every line and where a click goes. Run by
+// `./builder shell:test`.
+
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { InboxLine } from 'rocketride';
+import { bellLabel, clickAction, dayOf, isQuiet, isStanding, kindLabel, lineText, metaLine, newCount, sections, seenAfterOpening } from './inboxModel';
+
+/** 2026-12-20T10:00:00Z in epoch seconds. */
+const DAY = Date.parse('2026-12-20T10:00:00Z') / 1000;
+
+const outFree: InboxLine = { key: 'tokens', kind: 'tokens', at: DAY + 500, state: 'out', paid: false, workspace: 'Example workspace' };
+const outPaid: InboxLine = { key: 'tokens', kind: 'tokens', at: DAY + 500, state: 'out', paid: true, workspace: 'Example workspace' };
+const low: InboxLine = { key: 'tokens', kind: 'tokens', at: DAY + 500, state: 'low', paid: true, workspace: 'Example workspace' };
+const added: InboxLine = { key: 'team_added:=team/t1:p1', kind: 'team_added', at: DAY, app: { id: 'p1', name: 'Sample app' }, team: { id: 't1', name: 'Team A', whole: false } };
+const addedAll: InboxLine = { key: 'team_added:=org/o1:p2', kind: 'team_added', at: DAY - 100, app: { id: 'p2', name: 'Other app' }, team: { id: 'o1', name: 'Example workspace', whole: true } };
+const joined: InboxLine = { key: 'team_joined:t2', kind: 'team_joined', at: DAY + 100, team: { id: 't2', name: 'Team B', whole: false } };
+
+test('only out of tokens stands; running low is quiet', () => {
+	assert.equal(isStanding(outFree), true);
+	assert.equal(isStanding(low), false);
+	assert.equal(isStanding(added), false);
+	assert.equal(isQuiet(low), true);
+	assert.equal(isQuiet(outFree), false);
+	assert.equal(isQuiet(joined), false);
+});
+
+test('newCount: a standing line counts even when seen, a low line never, others only when newer than the seen time', () => {
+	assert.equal(newCount(null, null), 0);
+	assert.equal(newCount([], 0), 0);
+	assert.equal(newCount([outFree], DAY + 10_000), 1);
+	assert.equal(newCount([low], null), 0);
+	assert.equal(newCount([added, joined], null), 2);
+	assert.equal(newCount([added, joined], DAY), 1);
+	assert.equal(newCount([added, joined], DAY + 100), 0);
+	const all = [outFree, low, added, addedAll, joined];
+	assert.equal(newCount(all, null), 4);
+	// After opening, only the standing line still lights the dot
+	assert.equal(newCount(all, seenAfterOpening(all, null)), 1);
+});
+
+test('seenAfterOpening ignores the tokens line and never goes backwards', () => {
+	assert.equal(seenAfterOpening([outFree, added, joined], null), DAY + 100);
+	assert.equal(seenAfterOpening([outFree], null), 0);
+	assert.equal(seenAfterOpening([added], DAY + 9_000), DAY + 9_000);
+	assert.equal(seenAfterOpening(null, 42), 42);
+});
+
+test('bellLabel', () => {
+	assert.equal(bellLabel(0), 'Notifications');
+	assert.equal(bellLabel(2), 'Notifications, 2 new');
+});
+
+test('sections: tokens wait on you, the rest are earlier, newest first', () => {
+	const { waiting, earlier } = sections([addedAll, outFree, added, joined]);
+	assert.deepEqual(waiting, [outFree]);
+	assert.deepEqual(earlier, [joined, added, addedAll]);
+	assert.deepEqual(sections([]), { waiting: [], earlier: [] });
+});
+
+test('lineText for every kind, both tokens sentences included', () => {
+	assert.deepEqual(lineText(outFree), { text: 'Example workspace is out of tokens', sub: 'Buy tokens or choose a plan in Settings, Billing.' });
+	assert.deepEqual(lineText(outPaid), { text: 'Example workspace is out of tokens', sub: 'Buy tokens in Settings, Billing.' });
+	assert.deepEqual(lineText(low), { text: 'Example workspace is running low on tokens', sub: 'Buy tokens in Settings, Billing.' });
+	assert.deepEqual(lineText(added), { text: 'Team A added Sample app' });
+	assert.deepEqual(lineText(addedAll), { text: 'Example workspace added Other app' });
+	assert.deepEqual(lineText(joined), { text: 'You were added to Team B' });
+});
+
+test('kindLabel names where a line comes from', () => {
+	assert.equal(kindLabel(outFree), 'Billing');
+	assert.equal(kindLabel(added), 'From your team');
+	assert.equal(kindLabel(addedAll), 'From your workspace');
+	assert.equal(kindLabel(joined), 'Your teams');
+});
+
+test('metaLine: the tokens line has no day; a team line has its day', () => {
+	assert.equal(dayOf('2026-12-20T10:00:00Z'), '20 Dec');
+	assert.equal(metaLine(outFree), 'Billing');
+	assert.equal(metaLine(added), 'From your team · 20 Dec');
+	assert.equal(metaLine(joined), 'Your teams · 20 Dec');
+});
+
+test('a tokens line opens Billing; every other line just closes the panel', () => {
+	assert.equal(clickAction(outFree), 'billing');
+	assert.equal(clickAction(low), 'billing');
+	assert.equal(clickAction(added), 'close');
+	assert.equal(clickAction(joined), 'close');
+});
+
+test('no string contains an em-dash', () => {
+	const words: string[] = [bellLabel(0), bellLabel(3)];
+	for (const l of [outFree, outPaid, low, added, addedAll, joined]) {
+		const { text, sub } = lineText(l);
+		words.push(text, sub ?? '', kindLabel(l), metaLine(l));
+	}
+	for (const w of words) assert.ok(!w.includes('\u2014'), w);
+});
