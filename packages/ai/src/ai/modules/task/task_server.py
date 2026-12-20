@@ -1004,14 +1004,16 @@ class LeftCopy(NamedTuple):
     Attributes:
         copy: The copy as the server log names it (``@me v2``, ``@team team-1 v1``).
         why: Why it was left.
-        on_its_rung: It was left while the call moved the run (its rung published another version or nothing, or
-            the run ended), so a call that names its rung or its version looks again too: on that rung, and for
-            that version.
+        rung: Its rung, when it was left while the call moved the run (its rung published another version or
+            nothing, or the run ended): a call that names its rung or its version looks again too, on that rung,
+            and for that version. Else ''.
+        team: That rung's team, on ``team``.
     """
 
     copy: str
     why: str
-    on_its_rung: bool = False
+    rung: str = ''
+    team: str = ''
 
 
 def _engine_failure(error: BaseException, engine: Optional[TaskEngine]) -> bool:
@@ -2501,6 +2503,10 @@ class TaskServer(DAPBase):
         version = f' v{copy.version}' if copy.version is not None else ''
         return f'@{copy.rung}{team}{version}'
 
+    def _left_on_its_rung(self, copy: Union[TaskControl, Pin], why: str) -> LeftCopy:
+        """A copy any call by name looks again for, on the copy's own rung when the name gives a rung or a version."""
+        return LeftCopy(self.copy_label(copy), why, copy.rung, copy.deployment.team if copy.rung == 'team' else '')
+
     def _is_withdrawn(self, control: TaskControl) -> bool:
         """Whether the publication ``control`` runs was unpublished or disabled after the run was registered."""
         return self._revoked_after(control, control.registered_at) == 'unpublished'
@@ -3653,7 +3659,9 @@ class TaskServer(DAPBase):
                 # being moved (``left``): the call then looks at the same rung again, if it named it
                 why = await self._no_longer_serves(pin, parsed, source, account_info) or left
                 if why:
-                    refused.left_copy = LeftCopy(self.copy_label(pin), why, bool(left))
+                    refused.left_copy = (
+                        self._left_on_its_rung(pin, why) if left else LeftCopy(self.copy_label(pin), why)
+                    )
                 raise refused
             # Starting a listener or a scan is controlling a task: on the team
             # rung it needs task.control on the pipe's team, whatever the

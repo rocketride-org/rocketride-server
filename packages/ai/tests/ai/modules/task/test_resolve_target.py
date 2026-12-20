@@ -2401,6 +2401,28 @@ async def test_a_call_that_names_the_version_still_needs_the_permission_a_pinned
         await _call(rungs, name=f'=team/team-1/{ADDRESS}:2', account=reader)
 
 
+@pytest.mark.parametrize(('audience', 'later', 'tried'), [(ME, TEAM, '@me'), (TEAM, PUBLIC, '=team/team-1')])
+async def test_a_call_that_names_only_the_version_stays_on_the_rung_first_picked(
+    rungs, monkeypatch, audience, later, tried
+):
+    """D2. ``:2`` picked a rung; it is unpublished while the call moves the run, and a later rung publishes 2 as well."""
+    from ai.modules.task import task_server as task_server_module
+
+    mine = await _on_version_1(rungs, audience)
+    rungs.publish(later, 2)
+
+    async def unpublished():
+        rungs.remove_row(audience)
+
+    # The first read picks the rung, the second finds its run; then it goes, before the run is moved
+    _once(monkeypatch, task_server_module, 'resolve_pins', unpublished, at=2)
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, name=f'{ADDRESS}:2')
+    assert (refused.value.code, refused.value.rungsTried) == (TaskError.NOT_REGISTERED, [tried])
+    assert rungs.sent == [] and rungs.control(RUNG_OF[later][1:]) is None and mine.version == 1
+    _nothing_left(rungs)
+
+
 async def test_a_version_that_fails_its_checks_and_is_rolled_back_meanwhile_fails_no_call(rungs, monkeypatch):
     """D1. Version 2 cannot run; its publisher puts version 1 back while a call is finding that out."""
     mine = await _on_version_1(rungs, ME)
@@ -2521,7 +2543,7 @@ async def test_a_call_by_run_id_is_looked_up_once(rungs, monkeypatch):
     async def lost(*args, **kwargs):
         looks.append(1)
         error = TaskError(TaskError.ENGINE_UNAVAILABLE, 'lost', reason='superseded')
-        error.left_copy = LeftCopy('@me v1', 'its rung publishes v2 now', True)
+        error.left_copy = LeftCopy('@me v1', 'its rung publishes v2 now', 'me')
         raise error
 
     rungs.ts.resolve_target = lost
@@ -2843,6 +2865,8 @@ async def test_a_waiting_call_starts_the_newer_version_it_read(rungs, monkeypatc
     made = _starts(rungs, monkeypatch, 'fails', 'fails')
     first = [asyncio.ensure_future(_call(rungs)) for _ in range(2)]
     while not made:
+        # A call that ends before it starts an engine says why, instead of leaving this waiting for ever
+        assert not any(call.done() for call in first), await asyncio.gather(*first, return_exceptions=True)
         await asyncio.sleep(0)
     rungs.publish(ME, 2, pipeline=_pipeline(extra=_PROMPT_2))
     second = [asyncio.ensure_future(_call(rungs)) for _ in range(2)]
