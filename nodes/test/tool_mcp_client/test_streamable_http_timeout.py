@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""The streamable HTTP MCP client enforces ``timeout_s`` as a total response deadline, including slow-drip bodies."""
+"""The streamable HTTP MCP client enforces ``timeout_s`` as a total response deadline, including headers, redirects, and slow-drip bodies."""
 
 from __future__ import annotations
 
@@ -69,6 +69,41 @@ def _start_server(mode_ref: dict, closed: threading.Event, stop: threading.Event
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
                 stop.wait(5.0)
+            elif mode == 'header_drip':
+                raw_headers = (
+                    b'HTTP/1.1 200 OK\r\n'
+                    b'Content-Type: application/json\r\n'
+                    + b''.join(f'X-Pad-{i}: {"a" * 16}\r\n'.encode() for i in range(20))
+                    + b'Content-Length: 2\r\n\r\n{}'
+                )
+                self._drip(raw_headers, interval=0.05)
+            elif mode == 'redirect_body_drip':
+                body = b'r' * 200
+                self.send_response(307)
+                self.send_header('Location', '/mcp-final')
+                self.send_header('Content-Type', 'text/plain')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self._drip(body, interval=0.08)
+            elif mode == 'redirect_chain_slow':
+                stop.wait(0.2)
+                if self.path == '/mcp':
+                    body = b'redirecting'
+                    self.send_response(307)
+                    self.send_header('Location', '/mcp-hop2')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    self.wfile.flush()
+                else:
+                    stop.wait(0.3)
+                    body = json.dumps({'jsonrpc': '2.0', 'id': mid, 'result': {'tools': []}}).encode()
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    self.wfile.flush()
             elif mode == 'error_drip':
                 body = b'e' * 200
                 self.send_response(500)
@@ -208,3 +243,23 @@ def test_stream_read_restored_before_pool_release(mcp_server, monkeypatch):
     assert len(released) == 1
     assert len(parsed) == 1
     assert released[0].read is sentinel
+
+
+@pytest.mark.parametrize('mode', ['header_drip', 'redirect_body_drip', 'redirect_chain_slow'])
+def test_total_deadline_covers_slow_headers_and_redirects(mcp_server, mode):
+    """Slow-drip headers, slow-drip redirect bodies, and slow redirect hops all obey ``timeout_s``."""
+    url, mode_ref, closed = mcp_server
+    mode_ref['mode'] = mode
+    with httpx.Client(follow_redirects=True) as http:
+        client = McpStreamableHttpClient(endpoint=url, http_client=http, timeout_s=0.35)
+        started = time.monotonic()
+        with pytest.raises(TimeoutError, match='timed out'):
+            client.list_tools()
+        elapsed = time.monotonic() - started
+        assert elapsed < 1.2
+        if mode != 'redirect_chain_slow':
+            assert closed.wait(1.0)
+
+        # Pool recovers cleanly after aborting the timed-out connection.
+        mode_ref['mode'] = 'ok'
+        assert client.list_tools() == []

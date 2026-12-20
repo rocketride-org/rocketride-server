@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -358,30 +359,38 @@ class McpStreamableHttpClient:
             raise TimeoutError(f'MCP request {req_id} timed out waiting for response')
         deadline = time.monotonic() + self._timeout_s
 
-        # Streamed: the answer may be an SSE stream, read only until the response to this request arrives
-        with self._http.stream('POST', self._endpoint, content=data, headers=headers, timeout=self._timeout_s) as resp:
-            status = resp.status_code
-            if not 200 <= status < 300:
-                with _bound_stream_deadline(resp, deadline, req_id=req_id):
-                    error_body = _safe_read(resp)
-                raise McpHttpStatusError(status=status, body=error_body)
-            resp_headers = dict(resp.headers.items())
-            if status == 202:
-                # Shouldn't happen for a request, but tolerate.
-                return None, resp_headers
+        try:
+            with _enforce_total_deadline(deadline, req_id=req_id):
+                # Streamed: the answer may be an SSE stream, read only until the response to this request arrives
+                with self._http.stream(
+                    'POST', self._endpoint, content=data, headers=headers, timeout=self._timeout_s
+                ) as resp:
+                    status = resp.status_code
+                    if not 200 <= status < 300:
+                        with _bound_stream_deadline(resp, deadline, req_id=req_id):
+                            error_body = _safe_read(resp)
+                        raise McpHttpStatusError(status=status, body=error_body)
+                    resp_headers = dict(resp.headers.items())
+                    if status == 202:
+                        # Shouldn't happen for a request, but tolerate.
+                        return None, resp_headers
 
-            ctype = (resp.headers.get('Content-Type') or '').lower()
-            if 'text/event-stream' in ctype:
-                with _bound_stream_deadline(resp, deadline, req_id=req_id):
-                    result = self._read_sse_until_response(
-                        ResponseLines(resp, deadline=deadline), req_id=req_id, deadline=deadline
-                    )
-                return result, resp_headers
+                    ctype = (resp.headers.get('Content-Type') or '').lower()
+                    if 'text/event-stream' in ctype:
+                        with _bound_stream_deadline(resp, deadline, req_id=req_id):
+                            result = self._read_sse_until_response(
+                                ResponseLines(resp, deadline=deadline), req_id=req_id, deadline=deadline
+                            )
+                        return result, resp_headers
 
-            with _bound_stream_deadline(resp, deadline, req_id=req_id):
-                body = _read_body(resp, deadline=deadline, req_id=req_id)
-            result = _parse_jsonrpc_response_body(body=body, req_id=req_id)
-            return result, resp_headers
+                    with _bound_stream_deadline(resp, deadline, req_id=req_id):
+                        body = _read_body(resp, deadline=deadline, req_id=req_id)
+                    result = _parse_jsonrpc_response_body(body=body, req_id=req_id)
+                    return result, resp_headers
+        except Exception as exc:
+            if _is_timeout_exc(exc):
+                raise TimeoutError(f'MCP request {req_id} timed out waiting for response') from None
+            raise
 
     def _read_sse_until_response(self, resp: ResponseLines, *, req_id: str, deadline: float | None = None) -> Any:  # noqa: ANN401
         if deadline is None:
@@ -394,8 +403,10 @@ class McpStreamableHttpClient:
                 raise TimeoutError(f'SSE stream timed out waiting for response id={req_id}')
             try:
                 raw = resp.readline()
-            except TimeoutError:
-                raise TimeoutError(f'SSE stream timed out waiting for response id={req_id}') from None
+            except Exception as exc:
+                if _is_timeout_exc(exc):
+                    raise TimeoutError(f'SSE stream timed out waiting for response id={req_id}') from None
+                raise
             if not raw:
                 # Stream ended; if no response seen, error.
                 raise TimeoutError(f'SSE stream ended before response id={req_id}')
@@ -429,6 +440,101 @@ class McpStreamableHttpClient:
         return dict(self._headers)
 
 
+_THREAD_DEADLINE = threading.local()
+_HTTPCORE_HOOK_LOCK = threading.Lock()
+_HTTPCORE_DEADLINE_HOOKED = False
+_HTTPCORE_SYNC_STREAM_TYPE: type | None = None
+
+
+def _is_timeout_exc(exc: BaseException) -> bool:
+    """True when ``exc`` represents a read, connect, write, or pool timeout."""
+    return isinstance(exc, TimeoutError) or type(exc).__name__ in (
+        'ReadTimeout',
+        'ConnectTimeout',
+        'WriteTimeout',
+        'PoolTimeout',
+        'TimeoutException',
+    )
+
+
+def _install_httpcore_deadline_hooks() -> None:
+    """Wrap httpcore sync socket operations once so thread-local deadlines bound headers and redirects."""
+    global _HTTPCORE_DEADLINE_HOOKED, _HTTPCORE_SYNC_STREAM_TYPE
+    if _HTTPCORE_DEADLINE_HOOKED:
+        return
+    with _HTTPCORE_HOOK_LOCK:
+        if _HTTPCORE_DEADLINE_HOOKED:
+            return
+        try:
+            import httpcore
+            from httpcore._backends.sync import SyncBackend, SyncStream
+        except ImportError:
+            _HTTPCORE_DEADLINE_HOOKED = True
+            return
+
+        orig_read = SyncStream.read
+        orig_start_tls = SyncStream.start_tls
+        orig_connect_tcp = SyncBackend.connect_tcp
+
+        def _clamped_timeout(timeout: float | None, exc_cls: type[Exception]) -> float | None:
+            active = getattr(_THREAD_DEADLINE, 'active', None)
+            if active is None:
+                return timeout
+            deadline, req_id = active
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise exc_cls(f'MCP request {req_id} timed out waiting for response')
+            return remaining if timeout is None else min(timeout, remaining)
+
+        def deadline_read(self: Any, max_bytes: int, timeout: float | None = None) -> bytes:
+            return orig_read(self, max_bytes, timeout=_clamped_timeout(timeout, httpcore.ReadTimeout))
+
+        def deadline_start_tls(
+            self: Any, ssl_context: Any, server_hostname: str | None = None, timeout: float | None = None
+        ) -> Any:
+            return orig_start_tls(
+                self,
+                ssl_context,
+                server_hostname=server_hostname,
+                timeout=_clamped_timeout(timeout, httpcore.ConnectTimeout),
+            )
+
+        def deadline_connect_tcp(
+            self: Any,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: Any = None,
+        ) -> Any:
+            return orig_connect_tcp(
+                self,
+                host,
+                port,
+                timeout=_clamped_timeout(timeout, httpcore.ConnectTimeout),
+                local_address=local_address,
+                socket_options=socket_options,
+            )
+
+        SyncStream.read = deadline_read  # type: ignore[method-assign]
+        SyncStream.start_tls = deadline_start_tls  # type: ignore[method-assign]
+        SyncBackend.connect_tcp = deadline_connect_tcp  # type: ignore[method-assign]
+        _HTTPCORE_SYNC_STREAM_TYPE = SyncStream
+        _HTTPCORE_DEADLINE_HOOKED = True
+
+
+@contextlib.contextmanager
+def _enforce_total_deadline(deadline: float, *, req_id: str) -> Iterator[None]:
+    """Enforce monotonic ``deadline`` across connect, headers, redirect hops, and body reads on this thread."""
+    _install_httpcore_deadline_hooks()
+    prev = getattr(_THREAD_DEADLINE, 'active', None)
+    _THREAD_DEADLINE.active = (deadline, req_id)
+    try:
+        yield
+    finally:
+        _THREAD_DEADLINE.active = prev
+
+
 @contextlib.contextmanager
 def _bound_stream_deadline(resp: 'httpx.Response', deadline: float, *, req_id: str) -> Iterator[None]:
     """Clamp every read on ``resp``'s underlying network stream to the time left until ``deadline``."""
@@ -437,6 +543,13 @@ def _bound_stream_deadline(resp: 'httpx.Response', deadline: float, *, req_id: s
         return
     extensions = getattr(resp, 'extensions', None)
     stream = extensions.get('network_stream') if isinstance(extensions, dict) else None
+    if (
+        _HTTPCORE_SYNC_STREAM_TYPE is not None
+        and isinstance(stream, _HTTPCORE_SYNC_STREAM_TYPE)
+        and getattr(_THREAD_DEADLINE, 'active', None) is not None
+    ):
+        yield
+        return
     orig_read = getattr(stream, 'read', None)
     if orig_read is None:
         yield
