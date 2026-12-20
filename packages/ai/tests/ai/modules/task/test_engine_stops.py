@@ -29,6 +29,7 @@ answers. ``world.ran`` lists every request a node ran, so a request that ran twi
 """
 
 import asyncio
+import os
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -58,6 +59,10 @@ _SEND, _RUNNING, _ENDED = TaskEngine._send_data, TaskEngine.wait_for_running, Ta
 
 #: Every way a caller starts a request
 DOORS = ['submit', 'open', 'process', 'tool']
+
+#: What a process that crashed leaves as its exit code: the signal that ended it, or on Windows, which has none, an
+#: exception code
+CRASH = 0xC0000005 if os.name == 'nt' else -9
 
 #: How an engine ends by itself (``_World.exit``)
 ENDS = ['crash', 'unseen', 'idle']
@@ -174,7 +179,7 @@ class _World:
         if not process.lost.done():
             process.lost.set_exception(ConnectionError('Connection lost'))
 
-    def exit(self, engine, code=-9, *, until=None, how='crash'):
+    def exit(self, engine, code=CRASH, *, until=None, how='crash'):
         """The engine's real teardown runs, and ends once ``until`` is set.
 
         ``how``: 'crash' is a process that is gone with ``code``; 'unseen' one whose exit the server learns only at the
@@ -662,7 +667,7 @@ async def test_an_engine_whose_process_is_gone_is_waited_for_before_its_teardown
     engine = world.engine
     monkeypatch.setattr(task_engine, 'CONST_ENGINE_END_WAIT', 0.2)
     world.lose(engine)
-    engine._launch.returncode = -9
+    engine._launch.returncode = CRASH
     with pytest.raises(TaskError, match='still stopping') as told:
         await asyncio.wait_for(_call(world.rungs, door, name), 5)
     assert told.value.code == TaskError.ENGINE_UNAVAILABLE and not told.value.wire_fields()
@@ -1007,7 +1012,7 @@ async def test_a_request_in_line_for_the_start_gate_looks_again_at_its_run(world
         await start(engine)
         if end == 'completed':
             engine._exit_event_seen, engine._status.exitCode = True, 0
-        ended = world.exit(engine, 0 if end == 'completed' else -9, until=gone if end == 'still ending' else None)
+        ended = world.exit(engine, 0 if end == 'completed' else CRASH, until=gone if end == 'still ending' else None)
         await (asyncio.sleep(0.01) if end == 'still ending' else ended)
 
     monkeypatch.setattr(TaskEngine, 'start_task', starts)
@@ -1467,7 +1472,7 @@ async def _running(world, control, door='process'):
     return call
 
 
-@pytest.mark.parametrize('code', [-9, 0, 1])
+@pytest.mark.parametrize('code', [CRASH, 0, 1])
 async def test_a_private_run_counts_the_requests_its_end_cut(world, code):
     """N1. Before: the last status showed the engine's own last report, with no failure."""
     control, engine = await _private(world, reported=(3, 2, 1))
