@@ -58,7 +58,7 @@
 
 import asyncio
 import json
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Tuple
 
 from rocketlib import debug
 
@@ -90,7 +90,7 @@ from ai.account.pipe_bundle import (
 from ai.common.dap import DAPConn, TransportBase
 from ai.common.list_rows import paginate_rows, split_range_suffix
 
-from .artifact_check import require_whole_artifact
+from .artifact_check import require_not_overtaken, require_whole_artifact
 from ..address import validate_component_ids, validate_segment
 from ..deploy_events import broadcast_deploy_changed, broadcast_review_state, release_deployment_holds
 from ..deployment_failures import FAILURE_ACTION
@@ -157,48 +157,6 @@ def _canonical_json(value: Any) -> Any:
 # deploy-changed invalidation signal — shared by rrext_deploy (this file) and
 # rrext_deploy_pipe (cmd_pipe.py). Carries no on_* command method of its own.
 # =============================================================================
-
-
-def require_not_overtaken(
-    project_id: str,
-    version: int,
-    before: Optional[Dict[str, Any]],
-    now: Optional[Dict[str, Any]],
-    *,
-    added: bool = False,
-) -> None:
-    """
-    Refuse a deploy whose rung another request moved or removed while the version's artifact was read.
-
-    That one was asked for later, or answered first, so this request does not undo it. Disabling, enabling and
-    schedules are no move: a deploy leaves them as they are.
-
-    Args:
-        project_id: The registry name.
-        version: The version this request deploys.
-        before: The rung's deployment before the read (``deployments_get``).
-        now: The same after it.
-        added: The same request added the version, which stands.
-
-    Raises:
-        ValueError: The rung was moved to another version, or removed.
-    """
-
-    def move(deployment: Optional[Dict[str, Any]]) -> Optional[Tuple[Any, Any]]:
-        return (deployment.get('version'), deployment.get('deployedAt')) if deployment else None
-
-    if move(now) == move(before) or (now or {}).get('version') == version:
-        return
-    stands = f'it is at version {now["version"]} now' if now else 'it was removed'
-    left = (
-        f'version {version} was added and not deployed. Deploy it'
-        if added
-        else f'this request changed nothing. Deploy version {version} again'
-    )
-    raise ValueError(
-        f'The publication of {project_id} was changed while version {version} was being read: {stands}, and '
-        f'{left} if it should still be served'
-    )
 
 
 class _DeployBase(DAPConn):

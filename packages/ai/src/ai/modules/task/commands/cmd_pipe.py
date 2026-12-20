@@ -76,8 +76,8 @@ from ai.account.pipe_deploy import listing_of, version_deploy_failed
 from ai.common.dap import TransportBase
 from ai.common.list_rows import paginate_rows
 
-from .artifact_check import require_whole_artifact
-from .cmd_deploy import _DEPLOY_DONE_SESSION_CHANGED, _RUN_SESSION_CHANGED, _DeployBase, require_not_overtaken
+from .artifact_check import require_not_overtaken, require_whole_artifact
+from .cmd_deploy import _DEPLOY_DONE_SESSION_CHANGED, _RUN_SESSION_CHANGED, _DeployBase
 from ..task_control import DeploymentRef, unattended_attribution
 from ..types import session_standing
 

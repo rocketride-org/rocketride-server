@@ -40,12 +40,16 @@ at most :data:`MAX_READS` are made at a time, the others in turn, so deploys
 never take the worker threads every other store read needs. Once the store has
 left that many without an answer, a deploy that would have to wait behind them
 is refused at once. No lock is held meanwhile.
+
+As the read may take that long, a deploy looks at its rung before and after
+it, and gives way to a request that moved the rung in between
+(:func:`require_not_overtaken`).
 """
 
 import asyncio
 import json
 import time
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from rocketlib import debug
 
@@ -120,6 +124,48 @@ async def require_whole_artifact(
             'it could start. Deploy another version, or add it again'
         ) from error
     raise ValueError(f'{name} could not be read ({error}); {again}') from error
+
+
+def require_not_overtaken(
+    project_id: str,
+    version: int,
+    before: Optional[Dict[str, Any]],
+    now: Optional[Dict[str, Any]],
+    *,
+    added: bool = False,
+) -> None:
+    """
+    Refuse a deploy whose rung another request moved or removed while the version's artifact was read.
+
+    That one was asked for later, or answered first, so this request does not undo it. Disabling, enabling and
+    schedules are no move: a deploy leaves them as they are.
+
+    Args:
+        project_id: The registry name.
+        version: The version this request deploys.
+        before: The rung's deployment before the read (``deployments_get``).
+        now: The same after it.
+        added: The same request added the version, which stands.
+
+    Raises:
+        ValueError: The rung was moved to another version, or removed.
+    """
+
+    def move(deployment: Optional[Dict[str, Any]]) -> Optional[Tuple[Any, Any]]:
+        return (deployment.get('version'), deployment.get('deployedAt')) if deployment else None
+
+    if move(now) == move(before) or (now or {}).get('version') == version:
+        return
+    stands = f'it is at version {now["version"]} now' if now else 'it was removed'
+    left = (
+        f'version {version} was added and not deployed. Deploy it'
+        if added
+        else f'this request changed nothing. Deploy version {version} again'
+    )
+    raise ValueError(
+        f'The publication of {project_id} was changed while version {version} was being read: {stands}, and '
+        f'{left} if it should still be served'
+    )
 
 
 async def _read(account: Any, org_id: str, project_id: str, version: int) -> Any:
