@@ -137,7 +137,7 @@ otherwise the defaults keep the validator and its provenance records consistent.
 the keys read from each fact. The defaults are `amount`, `currency`, `metric`,
 and `category`. Change all relevant names to match an upstream extraction
 schema; changing only one can turn valid facts into missing-field warnings.
-Blank or whitespace-only configured names fall back to their defaults.
+A name left out takes its default; a blank or whitespace-only one is refused.
 
 ### Category → metric keywords
 

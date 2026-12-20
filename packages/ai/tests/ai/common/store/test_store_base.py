@@ -217,11 +217,13 @@ def test_server_name_taken_from_the_call_when_present():
     assert g.serverName == 'defaultname'
 
 
-def test_a_blank_server_name_keeps_the_class_default():
-    """A blank value names no namespace: the class default stands."""
-    g = _make({'serverName': ''})
+def test_a_blank_server_name_is_a_config_error():
+    """The schema asks for a name (minLength 1) and has one to default to: a blank is refused, a null is the default."""
+    with pytest.raises(ConfigError, match='"serverName" must be at least 1 characters'):
+        _make({'serverName': ''}).beginGlobal()
+    g = _make({'serverName': None})
     g.beginGlobal()
-    assert _instance_on(g)._vectordb_server_name() == 'defaultname'
+    assert _instance_on(g)._vectordb_server_name() != ''
 
 
 def test_a_non_string_server_name_is_a_config_error():

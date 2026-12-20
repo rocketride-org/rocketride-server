@@ -138,6 +138,42 @@ test('a stale secureParameters block holds no secret: a required secret it lists
 // The form a schema asks for
 // =============================================================================
 
+test('a blank the rule of a setting with a default refuses is refused, in the words the engine refuses it with', () => {
+	const blank = (leaf: Record<string, unknown>) => validateLeafValue({ type: 'string', default: 'text', ...leaf }, '', true);
+	assert.equal(blank({ minLength: 1 }), 'must be at least 1 characters');
+	assert.equal(blank({ pattern: '^[a-z]+$' }), 'must have the form ^[a-z]+$');
+	assert.equal(blank({ pattern: '^[a-z]+$', patternDescription: 'must be a word' }), 'must be a word');
+	assert.equal(blank({ minLength: 1, required: true }), 'is required');
+	// Not set, as before: no rule, no default of its own, a choice, a number, a pattern that does not compile
+	for (const leaf of [{}, { minLength: 0 }, { pattern: '^[a-z]*$' }, { default: undefined, minLength: 1 }, { default: '', minLength: 3 }, { minLength: 1, enum: [['a', 'A']] }, { type: 'integer', default: 9200 }, { pattern: '^[a-z' }]) {
+		assert.equal(blank(leaf), null, JSON.stringify(leaf));
+	}
+	// Inside a list it is left to the node
+	assert.equal(validateLeafValue({ type: 'array', item: { type: 'string', default: 'a', minLength: 1 } }, [''], true), null);
+});
+
+test('the form refuses a stored blank the save refuses', () => {
+	const schema = { properties: [{ name: 'laneName', path: 'laneName', type: 'string', default: 'text', minLength: 1 }] } as unknown as Parameters<typeof validateConfig>[0];
+	assert.deepEqual(validateConfig(schema, { laneName: '' }), [{ path: 'laneName', message: 'must be at least 1 characters' }]);
+	assert.deepEqual(validateConfig(schema, {}), []);
+});
+
+test('a null in a list is refused, naming its place', () => {
+	const list = (item: Record<string, unknown> | undefined, value: unknown[]) => validateLeafValue({ type: 'array', ...(item && { item }) }, value, true);
+	for (const item of [{ type: 'string' }, { type: 'integer' }, { type: 'object' }, { type: 'array', item: { type: 'string' } }, { properties: [{ name: 'topic', type: 'string' }] }]) {
+		assert.equal(list(item, [null]), 'item 1 needs a value', JSON.stringify(item));
+	}
+	assert.equal(list({ type: 'string' }, ['a', undefined]), 'item 2 needs a value');
+	// In an inner list, and in a list a row holds
+	const words = { type: 'array', item: { type: 'string' } };
+	assert.equal(list(words, [['a'], ['b', null]]), 'item 2, item 2 needs a value');
+	assert.equal(list({ type: 'object', properties: [{ name: 'topics', ...words }, { name: 'note', type: 'string' }] }, [{ topics: ['a'] }, { topics: [null] }]), 'item 2, topics: item 1 needs a value');
+	assert.equal(list({ type: 'object', properties: [{ name: 'topics', ...words }] }, [{ topics: null }, {}]), null);
+	// Items of no declared kind are not judged
+	for (const item of [undefined, {}, { type: 'auto' }]) assert.equal(list(item, [null]), null);
+	assert.equal(validateLeafValue({ type: 'array', item: { type: 'string' } }, null, true), null);
+});
+
 test('a value its pattern refuses is refused, in the words the engine refuses it with', () => {
 	const leaf = { type: 'string', pattern: '^[A-Za-z0-9:_-]{0,127}:$' };
 	// The pattern is named and the value never: it comes from the schema and is safe to show,
