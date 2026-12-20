@@ -873,7 +873,9 @@ def test_stamped_status_user_notes_isolate_per_control_and_preserve_engine_notes
     assert TaskEngine.notes_for_control(t, 'ctrl-a', t._status.notes) == [webhook_note, unkeyed_a]
     assert TaskEngine.notes_for_control(t, 'ctrl-b', t._status.notes) == [webhook_note, b_note]
 
-    # Late stamped event/clear from a released control must NOT fall through to the sole remaining holder
+    # Late stamped event/clear from a released control must NOT fall through to the sole remaining holder,
+    # even after trace_owners forgets A's owner record (unregister / grace expiry).
+    del owners_map['eng-1:1:10']
     del t._holds['ctrl-a']
     t._control_notes.pop('ctrl-a', None)
     TaskEngine._update_status(t, {'event': 'apaevt_status_user', 'body': {'traceId': 10, 'notes': []}})
@@ -882,6 +884,30 @@ def test_stamped_status_user_notes_isolate_per_control_and_preserve_engine_notes
         t, {'event': 'apaevt_status_user', 'body': {'traceId': 10, 'notes': [{'nodeId': 'probe_1', 'note': 'late-A'}]}}
     )
     assert TaskEngine.notes_for_control(t, 'ctrl-b', t._status.notes) == [webhook_note, b_note]
+
+    # Verify TaskControl.project_status for B still presents only B's note + engine note
+    from ai.modules.task.task_control import TaskControl
+
+    ctrl_b = TaskControl()
+    ctrl_b.key = 'ctrl-b'
+    ctrl_b.id = 'ctrl-b'
+    ctrl_b.address = 'org.projB.webhook_1'
+    ctrl_b.project_id = 'projB'
+    ctrl_b.source = 'webhook_1'
+    ctrl_b.pipeline = {'name': 'Pipe B'}
+    ctrl_b.engine_starting = False
+    ctrl_b.task = t
+    assert ctrl_b.project_status({'notes': t._status.notes}, shared=False)['notes'] == [
+        {'url-text': 'Endpoint URL', 'url-link': '{host}/webhook/org.projB.webhook_1'},
+        b_note,
+    ]
+
+    # Self-driven source engines (scans, listeners) own their engine exclusively and call getPipe()
+    # without a trace_owners claim, so an unclaimed stamped note routes to the sole running holder.
+    t.self_driven = True
+    src_note = {'nodeId': 'scan_1', 'note': 'source-work'}
+    TaskEngine._update_status(t, {'event': 'apaevt_status_user', 'body': {'traceId': 99, 'notes': [src_note]}})
+    assert TaskEngine.notes_for_control(t, 'ctrl-b', t._status.notes) == [webhook_note, b_note, src_note]
 
     # _reset_status clears both engine-level and per-control notes
     TaskEngine._reset_status(t)

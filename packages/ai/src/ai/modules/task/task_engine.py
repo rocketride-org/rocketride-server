@@ -5596,8 +5596,12 @@ class TaskEngine(DAPBase):
                 if owner is not None:
                     if owner.control_key in self._holds:
                         target_key = owner.control_key
-                elif len(self._holds) == 1:
-                    target_key = next(iter(self._holds))
+                elif getattr(self, 'self_driven', False):
+                    # Self-driven sources (scans, listeners) own their engine exclusively
+                    # and call getPipe() directly without a trace_owners claim.
+                    running = [key for key in self._holds if self._runs_here(key)]
+                    if len(running) == 1:
+                        target_key = running[0]
                 if target_key is not None:
                     control_notes = getattr(self, '_control_notes', None)
                     if control_notes is None:
