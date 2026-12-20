@@ -166,7 +166,7 @@ export function validateLeafValue(descriptor: Record<string, unknown>, value: un
  * @returns Where it is (`item 2`, `item 1, topics: item 3`), or null when there is none.
  */
 function nullItem(item: ServiceProperty, list: unknown[]): string | null {
-	const declared = isGroup(item) || (typeof item.type === 'string' && !UNCHECKED_TYPES.has(item.type));
+	const declared = (isGroup(item) && (item.properties as ServiceProperty[]).length > 0) || (typeof item.type === 'string' && !UNCHECKED_TYPES.has(item.type));
 	for (let index = 0; declared && index < list.length; index++) {
 		const element = list[index];
 		const at = `item ${index + 1}`;

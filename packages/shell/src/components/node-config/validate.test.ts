@@ -179,7 +179,7 @@ test('a null in a list is refused, naming its place', () => {
 	assert.equal(list(choice, [{ mode: 'other', other: { tags: [null] } }]), 'item 1, other, tags: item 1 needs a value');
 	for (const row of [{ mode: 'none' }, { mode: 'other' }, { mode: 'other', other: { tags: ['a'] } }]) assert.equal(list(choice, [row]), null, JSON.stringify(row));
 	// Items of no declared kind are not judged
-	for (const item of [undefined, {}, { type: 'auto' }]) assert.equal(list(item, [null]), null);
+	for (const item of [undefined, {}, { type: 'auto' }, { properties: [] }]) assert.equal(list(item, [null]), null);
 	assert.equal(validateLeafValue({ type: 'array', item: { type: 'string' } }, null, true), null);
 });
 

@@ -47,7 +47,7 @@ The Google Cloud project whose Firestore database the node reads and writes. Lef
 
 ### Database ID
 
-The Firestore database this node connects to, defaulting to `(default)`, which is the name Google Cloud gives the first database created in a project. Change it only when the project holds several named Firestore databases and this node should target one of the others. A blank value is treated as `(default)`.
+The Firestore database this node connects to, defaulting to `(default)`, which is the name Google Cloud gives the first database created in a project. Change it only when the project holds several named Firestore databases and this node should target one of the others. Left out, it is `(default)`; a blank value is refused.
 
 ### Account variables
 

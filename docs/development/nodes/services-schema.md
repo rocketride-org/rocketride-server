@@ -116,6 +116,11 @@ Each entry is one of:
   `hidden`, `secret`, `readonly`, `required`. Standard constraints also apply:
   `minLength`/`maxLength` for strings, `minimum`/`maximum` and
   `exclusiveMinimum`/`exclusiveMaximum` for numbers, and `pattern` for strings.
+- **Blank text in a field with a `default`** — a `minLength` above 0, or a
+  `pattern` blank text does not match, makes a blank an error; it does not fall
+  back to the `default`, which stands in only for a field left out. A field with
+  an `enum` is not held to this. A blank that is not refused reaches the node as
+  written.
 - **`pattern` and `patternDescription`** — `pattern` is the form a string value
   must have, and it is enforced: the engine refuses a value its leaf's pattern
   refuses while the config resolves, and the node panel refuses it before the
