@@ -234,7 +234,8 @@ async def run_upload(args) -> int:
         # step: resolve the task token (start a pipeline when asked to)
         task_token = token
         manage_pipeline = bool(pipeline) and not token
-        terminate_pipeline = False
+        created_control = False
+        minted_upload_token = False
         if manage_pipeline:
             pipeline_config = load_pipeline_config(pipeline)
             # Keep the pipeline's own project_id so chosen Agent Connections (dev:<project_id>)
@@ -252,24 +253,34 @@ async def run_upload(args) -> int:
                 )
                 if not inner.get('project_id'):
                     use_kwargs['token'] = f'upload-{uuid.uuid4().hex}'
+                    minted_upload_token = True
             use_result = await client.use(**use_kwargs)
             task_token = use_result.get('token', '')
-            # Only tear down a control this command created; leave an existing one running.
-            terminate_pipeline = use_result.get('converged') != 'none'
+            created_control = use_result.get('converged') != 'none'
             # The private address, so a caller can follow or stop this run
             out.line(f'Token: {task_token}')
 
-        # step: send the files and collect per-file results — the teardown
-        # sits in a finally so a raised send still stops the pipeline this
-        # command started, instead of leaving it alive until its TTL expires
+        # step: send the files and collect per-file results — cleanup sits in a
+        # finally so a raised send still releases the pipeline. A private
+        # upload-<uuid> control terminates directly; a project_id control
+        # releases its attachment so overlapping uploads cannot terminate each
+        # other's unfinished transfers.
         start_time = time.time()
         try:
             results = await client.send_files(valid_files, task_token, max_concurrent=args.max_concurrent)
         finally:
-            # step: tear down a pipeline this command started
-            if terminate_pipeline and task_token:
+            if manage_pipeline and task_token:
                 try:
-                    await client.terminate(task_token)
+                    if minted_upload_token and created_control:
+                        await client.terminate(task_token)
+                    elif not minted_upload_token and hasattr(client, 'build_request') and hasattr(client, 'request'):
+                        await client.request(
+                            client.build_request(
+                                'rrext_release_task',
+                                token=task_token,
+                                arguments={'created': created_control},
+                            )
+                        )
                 except Exception as error:  # noqa: BLE001
                     out.line(f'warning: failed to terminate upload pipeline: {error}')
         elapsed_seconds = time.time() - start_time

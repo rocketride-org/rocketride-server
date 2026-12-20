@@ -383,6 +383,16 @@ class TaskCommands(DAPConn):
             self.debug_message(f'Failed to terminate task "{control_id}": {str(e)}')
             raise
 
+    async def on_rrext_release_task(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Release this connection's attachment to a shared ``@spec`` control without stopping other callers."""
+        control = self.get_control(request, 'task.control')
+        args = request.get('arguments') or {}
+        created = bool(args.get('created', False))
+        terminated = await self._server.release_task_attachment(
+            control, self._server._conn_id_of(self), created=created
+        )
+        return self.build_response(request, body={'terminated': terminated})
+
     async def on_restart(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
         Handle DAP 'restart' command: put a new pipeline on a running control in place.

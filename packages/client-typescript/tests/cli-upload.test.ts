@@ -310,6 +310,7 @@ describe('rocketride upload --pipeline: preserves project_id for connection choi
 	function stubPipelineClient(converged: 'started' | 'none' = 'started') {
 		const used: Array<Record<string, unknown>> = [];
 		const terminated: string[] = [];
+		const released: Array<Record<string, unknown>> = [];
 		jest.spyOn(common, 'connectClient').mockImplementation(async () => {
 			return {
 				use: jest.fn(async (opts: Record<string, unknown>) => {
@@ -319,12 +320,17 @@ describe('rocketride upload --pipeline: preserves project_id for connection choi
 				sendFiles: jest.fn(async (files: Array<{ objinfo: { filepath: string; size: number } }>) =>
 					files.map((file) => ({ action: 'complete', filepath: file.objinfo.filepath, file_size: file.objinfo.size }))
 				),
+				buildRequest: jest.fn((command: string, opts: Record<string, unknown>) => ({ command, ...opts })),
+				request: jest.fn(async (msg: Record<string, unknown>) => {
+					released.push(msg);
+					return { success: true, body: { terminated: false } };
+				}),
 				terminate: jest.fn(async (token: string) => {
 					terminated.push(token);
 				}),
 			} as unknown as RocketRideClient;
 		});
-		return { used, terminated };
+		return { used, terminated, released };
 	}
 
 	async function uploadWithPipeline(pipePath: string, ...files: string[]): Promise<void> {
@@ -345,40 +351,43 @@ describe('rocketride upload --pipeline: preserves project_id for connection choi
 	it.each([
 		['flat', { schema: 2, project_id: 'my-rag', components: [] }],
 		['wrapped', { pipeline: { schema: 2, project_id: 'my-rag', components: [] } }],
-	])('omits token for %s pipeline with project_id and terminates started control', async (_kind, body) => {
+	])('omits token for %s pipeline with project_id and releases attachment instead of blind terminate', async (_kind, body) => {
 		const pipePath = write('rag.pipe', JSON.stringify(body));
 		const doc = write('doc.txt');
-		const { used, terminated } = stubPipelineClient('started');
-
-		await uploadWithPipeline(pipePath, doc);
-
-		expect(process.exitCode).toBe(0);
-		expect(used[0].token).toBeUndefined();
-		expect(terminated).toEqual(['=control/test-upload']);
-	});
-
-	it('leaves an already-running control alive when converged is none', async () => {
-		const pipePath = write('rag.pipe', JSON.stringify({ schema: 2, project_id: 'my-rag', components: [] }));
-		const doc = write('doc.txt');
-		const { used, terminated } = stubPipelineClient('none');
+		const { used, terminated, released } = stubPipelineClient('started');
 
 		await uploadWithPipeline(pipePath, doc);
 
 		expect(process.exitCode).toBe(0);
 		expect(used[0].token).toBeUndefined();
 		expect(terminated).toEqual([]);
+		expect(released).toEqual([{ command: 'rrext_release_task', token: '=control/test-upload', arguments: { created: true } }]);
 	});
 
-	it('mints an upload-<uuid> token when pipeline omits project_id', async () => {
+	it('releases borrowed attachment without terminating when converged is none', async () => {
+		const pipePath = write('rag.pipe', JSON.stringify({ schema: 2, project_id: 'my-rag', components: [] }));
+		const doc = write('doc.txt');
+		const { used, terminated, released } = stubPipelineClient('none');
+
+		await uploadWithPipeline(pipePath, doc);
+
+		expect(process.exitCode).toBe(0);
+		expect(used[0].token).toBeUndefined();
+		expect(terminated).toEqual([]);
+		expect(released).toEqual([{ command: 'rrext_release_task', token: '=control/test-upload', arguments: { created: false } }]);
+	});
+
+	it('mints an upload-<uuid> token when pipeline omits project_id and terminates it directly', async () => {
 		const pipePath = write('anon.pipe', JSON.stringify({ schema: 2, components: [] }));
 		const doc = write('doc.txt');
-		const { used, terminated } = stubPipelineClient('started');
+		const { used, terminated, released } = stubPipelineClient('started');
 
 		await uploadWithPipeline(pipePath, doc);
 
 		expect(process.exitCode).toBe(0);
 		expect(String(used[0].token)).toMatch(/^upload-/);
 		expect(terminated).toEqual(['=control/test-upload']);
+		expect(released).toEqual([]);
 	});
 });
 

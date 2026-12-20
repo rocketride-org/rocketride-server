@@ -4178,3 +4178,111 @@ async def test_cancelling_end_control_run_log_while_waiting_for_lock_still_close
     assert second.key not in engine._run_logs
     writer_b.end_run.assert_awaited_once_with('cancelled', '', reason='user')
     assert len(engine._ending_run_logs) == 0
+
+
+@pytest.mark.asyncio
+async def test_overlapping_upload_attachments_do_not_terminate_until_last_releases(catalog, engines):
+    """Creator releasing while another overlapping upload holds an attachment keeps the control alive until both release."""
+    ts = _server()
+    conn1 = MagicMock()
+    conn1.get_connection_id.return_value = 101
+    conn2 = MagicMock()
+    conn2.get_connection_id.return_value = 102
+    pipeline = _pipeline(project_id='upload-shared')
+
+    r1 = await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': pipeline}},
+        conn=conn1,
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-a',
+        org_id='org-a',
+        developer_id='acme',
+    )
+    r2 = await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': pipeline}},
+        conn=conn2,
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-a',
+        org_id='org-a',
+        developer_id='acme',
+    )
+    assert r1['converged'] == 'started' and r2['converged'] == 'none' and r1['token'] == r2['token']
+    control = ts.control_by_key(r1['token'])
+
+    # Creator finishes first: borrower is still attached, so control stays running
+    assert await ts.release_task_attachment(control, 101, created=True) is False
+    assert r1['token'] in ts._task_control and control.task.is_live
+
+    # Borrower finishes second: no attachments or open pipes remain, so control stops cleanly
+    assert await ts.release_task_attachment(control, 102, created=False) is True
+    assert r1['token'] not in ts._task_control
+
+
+@pytest.mark.asyncio
+async def test_upload_release_leaves_persistent_start_control_running(catalog, engines):
+    """A control started by a connection that disconnected without releasing stays alive after an upload releases."""
+    ts = _server()
+    start_conn = MagicMock()
+    start_conn.get_connection_id.return_value = 201
+    start_conn._authenticated = True
+    start_conn._account_info = SimpleNamespace(userId='user-a')
+    start_conn._client_info = {}
+    upload_conn = MagicMock()
+    upload_conn.get_connection_id.return_value = 202
+    pipeline = _pipeline(project_id='upload-persistent')
+
+    r_start = await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': pipeline}},
+        conn=start_conn,
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-a',
+        org_id='org-a',
+        developer_id='acme',
+    )
+    await ts._dapbase_on_disconnected(start_conn)
+
+    r_upload = await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': pipeline}},
+        conn=upload_conn,
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-a',
+        org_id='org-a',
+        developer_id='acme',
+    )
+    assert r_upload['converged'] == 'none' and r_upload['token'] == r_start['token']
+    control = ts.control_by_key(r_start['token'])
+
+    assert await ts.release_task_attachment(control, 202, created=False) is False
+    assert r_start['token'] in ts._task_control and control.task.is_live
+
+
+@pytest.mark.asyncio
+async def test_upload_release_does_not_stop_control_while_open_pipe_is_active(catalog, engines):
+    """A creator releasing while an open pipe is active leaves the control running."""
+    ts = _server()
+    conn = MagicMock()
+    conn.get_connection_id.return_value = 301
+    pipeline = _pipeline(project_id='upload-open-pipe')
+
+    res = await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': pipeline}},
+        conn=conn,
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-a',
+        org_id='org-a',
+        developer_id='acme',
+    )
+    control = ts.control_by_key(res['token'])
+    control.open_pipes[1] = [MagicMock()]
+
+    assert await ts.release_task_attachment(control, 301, created=True) is False
+    assert res['token'] in ts._task_control and control.task.is_live
+
+    control.open_pipes.clear()
+    assert await ts.release_task_attachment(control, 301, created=False) is True
+    assert res['token'] not in ts._task_control

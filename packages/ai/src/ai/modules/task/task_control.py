@@ -1137,6 +1137,15 @@ class TaskControl:
     # The engine whose run the control's listeners last heard begin
     run_engine: Optional['TaskEngine'] = field(default=None, repr=False, compare=False)
 
+    # Live connections whose execute call created or reused this @spec control (conn_id -> attach count)
+    attached_conns: Dict[int, int] = field(default_factory=dict, repr=False, compare=False)
+
+    # True once an ephemeral creator (upload --pipeline) released its attachment; cleared if another caller persists it
+    release_on_empty: bool = field(default=False, repr=False, compare=False)
+
+    # True once a connection attached to this control disconnected without releasing (e.g. `rocketride start`)
+    persistent: bool = field(default=False, repr=False, compare=False)
+
     @property
     def owner_type(self) -> str:
         """``'user'``, ``'team'`` or ``'org'``: who owns this control, the run_kind default when unstamped."""

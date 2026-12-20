@@ -53,6 +53,7 @@ class _FakeClient:
         self.sent: List[str] = []
         self.used: List[Dict[str, Any]] = []
         self.terminated: List[str] = []
+        self.released: List[Dict[str, Any]] = []
         self.converged = converged
 
     def is_connected(self) -> bool:
@@ -71,6 +72,13 @@ class _FakeClient:
     async def send_files(self, files, token, max_concurrent=5) -> List[Dict[str, Any]]:
         self.sent.extend(files)
         return [{'action': 'complete', 'filepath': f, 'file_size': os.path.getsize(f)} for f in files]
+
+    def build_request(self, command: str, *, token: str = None, arguments: Dict[str, Any] = None) -> Dict[str, Any]:
+        return {'command': command, 'token': token, 'arguments': arguments or {}}
+
+    async def request(self, message: Dict[str, Any]) -> Dict[str, Any]:
+        self.released.append(message)
+        return {'success': True, 'body': {'terminated': False}}
 
     async def terminate(self, token) -> None:
         self.terminated.append(token)
@@ -321,7 +329,10 @@ async def test_upload_with_pipeline_keeps_project_id_for_connection_choices(monk
     code = await _upload_with_pipeline(monkeypatch, client, pipe_path, str(doc))
     assert code == 0
     assert 'token' not in client.used[0]
-    assert client.terminated == ['=control/test-upload']
+    assert client.terminated == []
+    assert client.released == [
+        {'command': 'rrext_release_task', 'token': '=control/test-upload', 'arguments': {'created': True}}
+    ]
 
 
 async def test_upload_with_pipeline_leaves_existing_control_running(monkeypatch, tmp_path):
@@ -333,6 +344,9 @@ async def test_upload_with_pipeline_leaves_existing_control_running(monkeypatch,
     assert code == 0
     assert 'token' not in client.used[0]
     assert client.terminated == []
+    assert client.released == [
+        {'command': 'rrext_release_task', 'token': '=control/test-upload', 'arguments': {'created': False}}
+    ]
 
 
 async def test_upload_with_pipeline_without_project_id_mints_upload_token(monkeypatch, tmp_path):
@@ -344,6 +358,7 @@ async def test_upload_with_pipeline_without_project_id_mints_upload_token(monkey
     assert code == 0
     assert client.used[0]['token'].startswith('upload-')
     assert client.terminated == ['=control/test-upload']
+    assert client.released == []
 
 
 async def _upload_raw(monkeypatch, client, *argv: str) -> Dict[str, Any]:

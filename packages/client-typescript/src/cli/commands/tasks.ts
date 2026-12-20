@@ -364,21 +364,22 @@ export function registerTaskCommands(program: Command): void {
 				// step: resolve the task token (start a pipeline when asked to)
 				let taskToken: string | undefined = effectiveToken;
 				const managePipeline = Boolean(effectivePipeline) && !effectiveToken;
-				let terminatePipeline = false;
+				let createdControl = false;
+				let mintedUploadToken = false;
 				if (managePipeline) {
 					const pipelineConfig = loadPipelineConfig(effectivePipeline!);
 					// Keep the pipeline's own project_id so chosen Agent Connections (dev:<project_id>)
 					// resolve; only mint an upload-<uuid> id when an object pipeline omits project_id.
 					const hasObjectConfig = typeof pipelineConfig === 'object' && pipelineConfig !== null && !Array.isArray(pipelineConfig);
+					mintedUploadToken = hasObjectConfig && !pipelineConfig.project_id;
 					const useResult = await client.use({
 						pipeline: pipelineConfig,
 						threads: options.threads,
-						...(hasObjectConfig && !pipelineConfig.project_id ? { token: `upload-${randomUUID()}` } : {}),
+						...(mintedUploadToken ? { token: `upload-${randomUUID()}` } : {}),
 						args: options.args || [],
 					});
 					taskToken = useResult.token;
-					// Only tear down a control this command created; leave an existing one running.
-					terminatePipeline = useResult.converged !== 'none';
+					createdControl = useResult.converged !== 'none';
 					// The private address, so a caller can follow or stop this run
 					out.line(`Token: ${taskToken}`);
 				}
@@ -400,11 +401,21 @@ export function registerTaskCommands(program: Command): void {
 					});
 					results = await client.sendFiles(fileObjects, taskToken!, maxConcurrent);
 				} finally {
-					// step: tear down a pipeline this command started — in a
-					// finally so a failed send never strands the pipeline
-					if (terminatePipeline && taskToken) {
+					// step: clean up a private upload-<uuid> control directly, or release
+					// this command's attachment to a shared project_id control so overlapping
+					// uploads never terminate each other's unfinished transfers
+					if (managePipeline && taskToken) {
 						try {
-							await client.terminate(taskToken);
+							if (mintedUploadToken && createdControl) {
+								await client.terminate(taskToken);
+							} else if (!mintedUploadToken && typeof client.buildRequest === 'function' && typeof client.request === 'function') {
+								await client.request(
+									client.buildRequest('rrext_release_task', {
+										token: taskToken,
+										arguments: { created: createdControl },
+									})
+								);
+							}
 						} catch (error) {
 							out.line(`warning: failed to terminate upload pipeline: ${error}`);
 						}

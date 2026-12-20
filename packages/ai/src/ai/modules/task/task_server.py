@@ -1676,6 +1676,14 @@ class TaskServer(DAPBase):
         if connection_id in self._connections:
             del self._connections[connection_id]
 
+        # A connection that attached to a @spec control via execute and disconnected without releasing
+        # (such as `rocketride start`) expects that control to outlive the connection
+        for _key, control in list(self._task_control.items()):
+            if connection_id in control.attached_conns:
+                control.attached_conns.pop(connection_id, None)
+                control.persistent = True
+                control.release_on_empty = False
+
         # If this connection never authenticated, release its unauthenticated slot
         if not getattr(conn, '_authenticated', False):
             self.release_unauthed_slot(getattr(conn, '_client_ip', ''))
@@ -6269,17 +6277,22 @@ class TaskServer(DAPBase):
             # An attach is activity on the control: its idle ttl runs from
             # this call, before a dormant engine's start below can take long
             existing_control.touch()
-            # Reusing asks the account nothing about databases: the engine
-            # holds none, and each handle a binding opens is authorized at
-            # its open, with the binding's own caller (R7 §7.5)
-            await self.ensure_engine(existing_control)
-            # A wait on a start: a source that runs by itself and already
-            # finished cleanly started (TaskEngine.wait_for_running). The
-            # start has settled: the idle clock runs from here, not from
-            # before a start that may have outlasted the ttl
-            if wait_for_running:
-                await existing_control.task.wait_for_running(start=True)
-                existing_control.touch()
+            attached_conn_id = self._attach_connection(existing_control, conn)
+            try:
+                # Reusing asks the account nothing about databases: the engine
+                # holds none, and each handle a binding opens is authorized at
+                # its open, with the binding's own caller (R7 §7.5)
+                await self.ensure_engine(existing_control)
+                # A wait on a start: a source that runs by itself and already
+                # finished cleanly started (TaskEngine.wait_for_running). The
+                # start has settled: the idle clock runs from here, not from
+                # before a start that may have outlasted the ttl
+                if wait_for_running:
+                    await existing_control.task.wait_for_running(start=True)
+                    existing_control.touch()
+            except BaseException:
+                self._detach_connection(existing_control, attached_conn_id)
+                raise
             return _return_results(existing_control, reused=True)
 
         # The moment the deployment's state is known good: the dispatch's read,
@@ -6312,6 +6325,7 @@ class TaskServer(DAPBase):
                 if control.rung != 'spec':
                     raise ValueError(f'Pipeline is already running (task {twin.id}); stop it and run again.')
                 reused = twin
+                self._attach_connection(reused, conn)
                 return
             # A deployment disabled or removed while the artifact loaded or the
             # engine started never gets a registered control (plan 7.2)
@@ -6322,6 +6336,7 @@ class TaskServer(DAPBase):
             control.task = engine
             control.registered_at = state_epoch
             self._task_control[control.key] = control
+            self._attach_connection(control, conn)
             control.touch()
             self._schedule_control(control)
             # Attached to an engine another holder runs: this start tells the
@@ -6348,9 +6363,13 @@ class TaskServer(DAPBase):
                 # An attach is activity on the twin, as on a control found before the gate; once a start
                 # it waited on has settled, its idle clock runs from then
                 reused.touch()
-                if wait_for_running:
-                    await reused.task.wait_for_running(start=True)
-                    reused.touch()
+                try:
+                    if wait_for_running:
+                        await reused.task.wait_for_running(start=True)
+                        reused.touch()
+                except BaseException:
+                    self._detach_connection(reused, self._conn_id_of(conn))
+                    raise
                 return _return_results(reused, reused=True)
 
             # A new control attached to an engine another holder already runs:
@@ -7927,6 +7946,58 @@ class TaskServer(DAPBase):
                 'start it again once it has stopped',
                 address=control.address,
             )
+
+    @staticmethod
+    def _conn_id_of(conn: Any) -> Optional[int]:
+        """Return the numeric connection id of ``conn``, or None when absent."""
+        getter = getattr(conn, 'get_connection_id', None)
+        conn_id = getter() if callable(getter) else getattr(conn, '_connection_id', None)
+        return conn_id if isinstance(conn_id, int) and not isinstance(conn_id, bool) else None
+
+    def _attach_connection(self, control: TaskControl, conn: Any) -> Optional[int]:
+        """Record one live execute attachment of ``conn`` on a ``@spec`` control."""
+        if control.rung != 'spec':
+            return None
+        conn_id = self._conn_id_of(conn)
+        if conn_id is None:
+            return None
+        control.attached_conns[conn_id] = control.attached_conns.get(conn_id, 0) + 1
+        return conn_id
+
+    @staticmethod
+    def _detach_connection(control: TaskControl, conn_id: Optional[int]) -> None:
+        """Remove one live execute attachment of ``conn_id`` on ``control``."""
+        if conn_id is None:
+            return
+        remaining = control.attached_conns.get(conn_id, 0) - 1
+        if remaining > 0:
+            control.attached_conns[conn_id] = remaining
+        else:
+            control.attached_conns.pop(conn_id, None)
+
+    async def release_task_attachment(
+        self, control: TaskControl, conn_id: Optional[int], *, created: bool = False
+    ) -> bool:
+        """
+        Release one connection's ephemeral attachment to a ``@spec`` control, stopping it only when unshared and idle.
+
+        Returns:
+            True when releasing this attachment stopped the control, False when it stayed running.
+        """
+        if control.rung != 'spec':
+            return False
+        self._detach_connection(control, conn_id)
+        if created and not control.persistent:
+            control.release_on_empty = True
+        if (
+            control.release_on_empty
+            and not control.persistent
+            and not control.attached_conns
+            and not self._holds_old_global(control)
+        ):
+            await self.stop_task(control.key)
+            return True
+        return False
 
     async def stop_task(self, key: str, reason: str = 'user') -> bool:
         """
