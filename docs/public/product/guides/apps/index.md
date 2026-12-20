@@ -196,7 +196,30 @@ export default defineConfig(() => ({
 }));
 ```
 
-### 8. Build and deploy
+### 8. tsconfig.json
+
+The server build runs `tsc --noEmit` automatically before bundling whenever `tsconfig.json` is present at the app root (unless `appManifest.typecheck` is set to `false`). Without `tsconfig.json`, server-side typechecking is skipped.
+
+```json
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "noEmit": true
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx"],
+  "exclude": ["node_modules", "dist"]
+}
+```
+
+### 9. Build and deploy
 
 ```bash
 npx rsbuild build
@@ -239,7 +262,7 @@ interface AppManifest {
   contributes?: { configuration?: AppConfiguration };
   /** Additional workspace folders packaged with the app for server builds. */
   include?: string[];
-  /** Set to false to skip the server build's `tsc --noEmit` check. Default: true. */
+  /** Set to false to skip the server build's `tsc --noEmit` check. Default: true (runs when `tsconfig.json` is present at the app root). */
   typecheck?: boolean;
   /** Server-computed: MF module identifier (derived from id). */
   moduleId?: string;
