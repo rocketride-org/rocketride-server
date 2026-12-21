@@ -1207,17 +1207,19 @@ class DataMixin(DAPClient):
                     }
                 )
 
-                # Step 3: Transfer data in chunks
-                with open(filepath, 'rb') as f:
-                    while True:
-                        chunk = f.read(chunk_size)
-                        if not chunk:
-                            break
-
-                        await pipe.write(chunk)
-                        bytes_sent += len(chunk)
-
-                        # Send progress event
+                # Step 3: Transfer data. JSON is one value: the server's json
+                # lane parses each write on its own, so a .json file goes in one
+                # write (a stream of frames on a server that takes them), never
+                # in chunk_size pieces; one over the transport limit is refused
+                if mimetype.split(';', 1)[0].strip().lower() == 'application/json':
+                    with open(filepath, 'rb') as f:
+                        payload = f.read()
+                    if payload:
+                        if self._streams() and len(payload) > constants.STREAM_CHUNK:
+                            await pipe.write_streamed(payload)
+                        else:
+                            await pipe.write(payload)
+                        bytes_sent += len(payload)
                         await send_upload_event(
                             {
                                 'action': 'write',
@@ -1226,6 +1228,25 @@ class DataMixin(DAPClient):
                                 'file_size': file_size,
                             }
                         )
+                else:
+                    with open(filepath, 'rb') as f:
+                        while True:
+                            chunk = f.read(chunk_size)
+                            if not chunk:
+                                break
+
+                            await pipe.write(chunk)
+                            bytes_sent += len(chunk)
+
+                            # Send progress event
+                            await send_upload_event(
+                                {
+                                    'action': 'write',
+                                    'filepath': filepath,
+                                    'bytes_sent': bytes_sent,
+                                    'file_size': file_size,
+                                }
+                            )
 
                 # Step 4: Close pipe and get result
                 await send_upload_event(
@@ -1243,6 +1264,12 @@ class DataMixin(DAPClient):
             except Exception as e:
                 file_exception = e
                 self.debug_message(f'Error uploading {filepath}: {e}')
+                # A write the server or the transport refused leaves the pipe open: close it
+                if pipe is not None and pipe.is_opened:
+                    try:
+                        await pipe.close()
+                    except Exception:
+                        pass  # Ignore cleanup errors
 
             # Calculate upload time
             upload_time = time.time() - start_time

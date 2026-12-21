@@ -2566,6 +2566,94 @@ async def test_send_files_keeps_the_task_token_out_of_debug_messages(tmp_path) -
     assert not [line for line in lines if 'secret-task-token' in line]
 
 
+class _RecordingPipe:
+    """A pipe that records what send_files writes to it."""
+
+    def __init__(self, fail_write: bool = False) -> None:
+        self.writes: list = []
+        self.streamed: list = []
+        self.closed = 0
+        self.is_opened = False
+        self.pipe_id = 1
+        self._fail_write = fail_write
+
+    async def open(self):
+        self.is_opened = True
+        return self
+
+    async def write(self, buffer: bytes) -> None:
+        if self._fail_write:
+            raise ValueError('The message is too large')
+        self.writes.append(buffer)
+
+    async def write_streamed(self, buffer: bytes) -> None:
+        self.streamed.append(buffer)
+
+    async def close(self):
+        self.closed += 1
+        self.is_opened = False
+        return {'ok': True}
+
+
+def _client_with_pipe(pipe: _RecordingPipe, *, streams: bool = False) -> RocketRideClient:
+    client = RocketRideClient(uri='http://127.0.0.1:1', auth='test-key')
+    client.pipe = AsyncMock(return_value=pipe)
+    client._connect_result = {'serverFeatures': ['stream'] if streams else []}
+    return client
+
+
+@pytest.mark.asyncio
+async def test_send_files_sends_a_json_file_over_one_mib_in_one_write(tmp_path) -> None:
+    """The server's json lane parses each write on its own: a .json upload is one write, never 1 MiB pieces."""
+    payload = json.dumps({'rows': ['x' * 100] * 20_000}).encode()
+    assert len(payload) > 1024 * 1024
+    (tmp_path / 'big.json').write_bytes(payload)
+    pipe = _RecordingPipe()
+    client = _client_with_pipe(pipe)
+
+    results = await client.send_files([str(tmp_path / 'big.json')], 'task-token')
+
+    assert client.pipe.call_args.args[2] == 'application/json'
+    assert pipe.writes == [payload] and pipe.streamed == []
+    assert results[0]['action'] == 'complete' and results[0]['bytes_sent'] == len(payload)
+
+
+@pytest.mark.asyncio
+async def test_send_files_streams_a_json_file_as_one_value_to_a_streaming_server(tmp_path) -> None:
+    """A server that takes streamed writes gets the JSON as one streamed write, as TypeScript sendFiles does."""
+    payload = json.dumps({'rows': ['x' * 100] * 20_000}).encode()
+    (tmp_path / 'big.json').write_bytes(payload)
+    pipe = _RecordingPipe()
+
+    await _client_with_pipe(pipe, streams=True).send_files([str(tmp_path / 'big.json')], 'task-token')
+
+    assert pipe.streamed == [payload] and pipe.writes == []
+
+
+@pytest.mark.asyncio
+async def test_send_files_still_sends_other_files_in_one_mib_writes(tmp_path) -> None:
+    """Only JSON is kept whole: any other file goes in 1 MiB writes."""
+    payload = b'y' * (1024 * 1024 + 10)
+    (tmp_path / 'big.txt').write_bytes(payload)
+    pipe = _RecordingPipe()
+
+    await _client_with_pipe(pipe).send_files([str(tmp_path / 'big.txt')], 'task-token')
+
+    assert [len(w) for w in pipe.writes] == [1024 * 1024, 10]
+
+
+@pytest.mark.asyncio
+async def test_send_files_closes_the_pipe_when_a_json_write_is_refused(tmp_path) -> None:
+    """A JSON write the transport refuses (over its limit) fails that file and leaves no pipe open."""
+    (tmp_path / 'big.json').write_bytes(b'{"a": 1}')
+    pipe = _RecordingPipe(fail_write=True)
+
+    results = await _client_with_pipe(pipe).send_files([str(tmp_path / 'big.json')], 'task-token')
+
+    assert results[0]['action'] == 'error' and 'too large' in results[0]['error']
+    assert pipe.closed == 1 and not pipe.is_opened
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('max_concurrent', [0, 2.5, True])
 async def test_send_files_rejects_invalid_max_concurrent(tmp_path, max_concurrent) -> None:
