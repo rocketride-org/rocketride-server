@@ -24,7 +24,7 @@ import { PANEL_HOVER_BG, panelStyles } from 'shared/tools/core/chrome/panelStyle
 import { AgentTile } from './AgentTile';
 import { addressRow, allRows, highlightAt, moveHighlight, pipeRows, runningRows, storeRows } from '../core/openList';
 import type { HighlightPick, OpenRow, OpenSection, StoreAnswer, TaskLike } from '../core/openList';
-import { failureOf } from 'shared/explorer/errors';
+import { describeError } from 'shared/explorer/errors';
 
 // =============================================================================
 // STYLES
@@ -144,7 +144,7 @@ export const OpenSearch: React.FC<IOpenSearchProps> = ({ simple, alwaysOpen, onO
 		setOwn((cur) => ({ ...cur, loading: true, error: null }));
 		fetchOwnPipes(call)
 			.then((value) => alive && setOwn({ value, loading: false, error: null }))
-			.catch((err: unknown) => alive && setOwn({ value: [], loading: false, error: failureOf(err).message }));
+			.catch((err: unknown) => alive && setOwn({ value: [], loading: false, error: describeError(err).message }));
 		return () => {
 			alive = false;
 		};
@@ -178,7 +178,7 @@ export const OpenSearch: React.FC<IOpenSearchProps> = ({ simple, alwaysOpen, onO
 		const timer = setTimeout(() => {
 			searchStorePipes(call, term)
 				.then(({ entries }) => seq === storeSeq.current && setStore({ value: { term, entries }, loading: false, error: null }))
-				.catch((err: unknown) => seq === storeSeq.current && setStore({ value: { term, entries: [] }, loading: false, error: failureOf(err).message }));
+				.catch((err: unknown) => seq === storeSeq.current && setStore({ value: { term, entries: [] }, loading: false, error: describeError(err).message }));
 		}, STORE_DEBOUNCE_MS);
 		return () => clearTimeout(timer);
 	}, [live, call, term]);

@@ -229,9 +229,8 @@ message verbatim, the server's `code` copied from the thrown value (never
 parsed from its text), and the kind and sentence below. An app that finds a
 failure in an answer throws `ExplorerToolError({ kind, tool, message,
 code? })`, which keeps its kind. `isStaleError` tells a dropped-result
-marker. `failureOf(thrown)` is `describeError` under the name Playground
-(`apps/playground-ui`) calls; it imports it by deep path,
-`shared/explorer/errors`.
+marker. Playground (`apps/playground-ui`) calls `describeError` too, by deep
+path, `shared/explorer/errors`.
 
 | Kind | When | Sentence |
 |---|---|---|

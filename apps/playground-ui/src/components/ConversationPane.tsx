@@ -21,7 +21,7 @@ import { OnItsOwnPage } from './OnItsOwnPage';
 import { loadAgent } from '../core/agentInfo';
 import type { AgentSessionMeta } from '../core/history';
 import type { AgentInfo, AgentSource } from '../core/model';
-import { failureOf } from 'shared/explorer/errors';
+import { describeError } from 'shared/explorer/errors';
 import { useConversation } from '../core/useConversation';
 
 // =============================================================================
@@ -130,7 +130,7 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ connectionI
 				onAgentRead?.(info, first);
 			})
 			.catch((err: unknown) => {
-				if (!cancelled) setAgentError(failureOf(err).message);
+				if (!cancelled) setAgentError(describeError(err).message);
 			});
 		return () => {
 			cancelled = true;
