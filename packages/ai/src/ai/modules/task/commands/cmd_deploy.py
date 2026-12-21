@@ -815,9 +815,7 @@ class DeployCommands(_DeployBase):
 
             data_len = data.nbytes if isinstance(data, memoryview) else len(data)
             if data_len > app_deploy._ZIP_MAX_ZIPPED:
-                raise ValueError(
-                    f'pipeline bundle is over the {app_deploy._ZIP_MAX_ZIPPED // (1024 * 1024)} MB limit'
-                )
+                raise ValueError(f'pipeline bundle is over the {app_deploy._ZIP_MAX_ZIPPED // (1024 * 1024)} MB limit')
             standing_pre = session_standing(getattr(self, '_account_info', None))
             async with app_deploy.deploy_upload_semaphore():
                 require_standing(
@@ -829,9 +827,7 @@ class DeployCommands(_DeployBase):
                 return await self._deploy_add_pipe_body(request, args, payload)
         return await self._deploy_add_pipe_body(request, args, None)
 
-    async def _deploy_add_pipe_body(
-        self, request: Dict[str, Any], args: Dict[str, Any], data: Any
-    ) -> Dict[str, Any]:
+    async def _deploy_add_pipe_body(self, request: Dict[str, Any], args: Dict[str, Any], data: Any) -> Dict[str, Any]:
         bundle = read_pipe_bundle(data) if data is not None else None
         pipeline = args.get('pipeline')
         if bundle is not None:
@@ -938,12 +934,52 @@ class DeployCommands(_DeployBase):
         # Reject oversized uploads BEFORE acquiring the upload semaphore or copying
         # bytes so rejected frames neither spike RAM 2x nor occupy upload slots.
         if data_len > node_deploy._ZIP_MAX_ZIPPED:
-            raise NodePackageInvalid(
-                f'The package is over the {node_deploy._ZIP_MAX_ZIPPED // (1024 * 1024)} MB limit'
-            )
+            raise NodePackageInvalid(f'The package is over the {node_deploy._ZIP_MAX_ZIPPED // (1024 * 1024)} MB limit')
 
         standing_pre = session_standing(getattr(self, '_account_info', None))
-        async with app_deploy.deploy_upload_semaphore():
+        loop = asyncio.get_running_loop()
+        upload_sem = app_deploy.deploy_upload_semaphore()
+        await upload_sem.acquire()
+        sem_released = False
+        handed_to_worker = False
+
+        def _release_upload_sem() -> None:
+            nonlocal sem_released
+            if sem_released:
+                return
+            sem_released = True
+            upload_sem.release()
+
+        async def _to_thread_guarded(fn: Any, *fn_args: Any) -> Any:
+            """Run ``fn`` in the worker thread pool, retaining the upload permit until the worker exits."""
+            nonlocal handed_to_worker
+            worker_done = False
+
+            def _on_worker_exit() -> None:
+                nonlocal worker_done
+                worker_done = True
+                if handed_to_worker:
+                    _release_upload_sem()
+
+            def _wrapped() -> Any:
+                try:
+                    return fn(*fn_args)
+                finally:
+                    if not loop.is_closed():
+                        try:
+                            loop.call_soon_threadsafe(_on_worker_exit)
+                        except RuntimeError:
+                            pass
+
+            fut = loop.run_in_executor(None, _wrapped)
+            try:
+                return await asyncio.shield(fut)
+            except BaseException:
+                if not worker_done:
+                    handed_to_worker = True
+                raise
+
+        try:
             # Re-verify session & permission after potentially waiting on the upload semaphore.
             require_standing(
                 self,
@@ -959,10 +995,10 @@ class DeployCommands(_DeployBase):
             # write_package, and write_requirement_files.
             payload = data if isinstance(data, bytes) else bytes(data)
             # The package checks compile every Python source in it: on a worker thread, so no other connection waits
-            node = await asyncio.to_thread(inspect_package, payload, developer_id)
+            node = await _to_thread_guarded(inspect_package, payload, developer_id)
             # The row also holds the node's summary (the list of nodes reads it) and its credential declaration,
             # from its own definition as the engine expands it: one the engine refuses refuses the upload
-            node.update(await asyncio.to_thread(summary_record, node))
+            node.update(await _to_thread_guarded(summary_record, node))
             artifact = {'kind': 'node', 'nodeId': node['nodeId'], 'module': node['module'], 'sha256': node['sha256']}
 
             # A node the platform seeds keeps its name: an upload under it would stand beside the seeded
@@ -989,6 +1025,9 @@ class DeployCommands(_DeployBase):
             return await self._add_version(
                 request, args, self._registry_id(node['nodeId']), artifact, {'node': node}, write_content
             )
+        finally:
+            if not handed_to_worker:
+                _release_upload_sem()
 
     async def _add_version(
         self,

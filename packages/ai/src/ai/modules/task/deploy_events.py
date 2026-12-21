@@ -534,6 +534,7 @@ async def broadcast_review_state(
             if done is not None:
                 waiters.append(done)
         else:
+
             async def _send_bounded(coro_fn=_deliver_review) -> None:
                 try:
                     await asyncio.wait_for(coro_fn(), CONST_EVENT_SEND_TIMEOUT)

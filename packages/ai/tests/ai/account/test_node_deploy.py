@@ -1327,9 +1327,7 @@ async def test_deploy_upload_concurrency_is_bounded_and_oversized_rejected_witho
 
         conn_app = _conn()
         conn_app.build_error = lambda request, message: {'success': False, 'message': message}
-        res_app = await asyncio.wait_for(
-            app_deploy.handle_app_add(conn_app, {'arguments': {'data': oversized}}), 1
-        )
+        res_app = await asyncio.wait_for(app_deploy.handle_app_add(conn_app, {'arguments': {'data': oversized}}), 1)
         assert res_app['success'] is False and 'upload cap' in res_app['message']
 
         with pytest.raises(ValueError, match='over the'):
@@ -1352,9 +1350,7 @@ async def test_deploy_upload_concurrency_is_bounded_and_oversized_rejected_witho
         big_submit = memoryview(b'S' * 64)
         monkeypatch.setattr('ai.modules.task.commands.cmd_submit.CONST_SUBMIT_INLINE_MAX', 16)
         with pytest.raises(TaskError) as exc_info:
-            await sub_conn.on_rrext_submit(
-                {'seq': 1, 'arguments': {'name': 'acme.p', 'data': big_submit}}
-            )
+            await sub_conn.on_rrext_submit({'seq': 1, 'arguments': {'name': 'acme.p', 'data': big_submit}})
         assert exc_info.value.code == TaskError.PAYLOAD_TOO_LARGE
     finally:
         sem.release()

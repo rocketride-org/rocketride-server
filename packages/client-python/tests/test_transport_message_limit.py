@@ -143,7 +143,11 @@ async def test_deploy_and_submit_binary_frames_arrive_as_zero_copy_memoryview():
     transport._connected = True
 
     for cmd in ('rrext_deploy', 'rrext_submit'):
-        raw = json.dumps({'type': 'request', 'seq': 1, 'command': cmd, 'arguments': {}}).encode('utf-8') + b'\n' + b'ABCD' * 64
+        raw = (
+            json.dumps({'type': 'request', 'seq': 1, 'command': cmd, 'arguments': {}}).encode('utf-8')
+            + b'\n'
+            + b'ABCD' * 64
+        )
         await transport._receive_data(raw)
         data = received[-1]['arguments']['data']
         assert isinstance(data, memoryview)
@@ -251,3 +255,75 @@ async def test_abort_wakes_receive_loop_blocked_on_semaphore(monkeypatch):
     gate.set()
     await asyncio.wait_for(transport._drain_message_tasks(), 2)
     assert transport._msg_sem._value == 1
+
+
+async def test_cancel_frame_dispatches_while_work_permits_are_saturated(monkeypatch):
+    """Cancellation frames use a bounded control lane so DataPipe.cancel() stays reachable when work permits are full."""
+    work_entered = asyncio.Event()
+    work_gate = asyncio.Event()
+    cancel_seen = asyncio.Event()
+    cancel_gate = asyncio.Event()
+    cancel_active = 0
+    cancel_peak = 0
+
+    work_frame = json.dumps(
+        {'type': 'request', 'seq': 1, 'command': 'rrext_process', 'arguments': {'subcommand': 'write'}}
+    )
+    cancel_frame_1 = json.dumps(
+        {'type': 'request', 'seq': 2, 'command': 'rrext_process', 'arguments': {'subcommand': 'cancel'}}
+    )
+    cancel_frame_2 = json.dumps(
+        {'type': 'request', 'seq': 3, 'command': 'rrext_process', 'arguments': {'subcommand': 'cancel'}}
+    )
+    frames = [
+        {'type': 'websocket.receive', 'text': work_frame},
+        {'type': 'websocket.receive', 'text': cancel_frame_1},
+        {'type': 'websocket.receive', 'text': cancel_frame_2},
+        {'type': 'websocket.disconnect'},
+    ]
+
+    class _FakeServerWS:
+        async def receive(self):
+            await asyncio.sleep(0)
+            return frames.pop(0)
+
+    async def on_receive(msg):
+        nonlocal cancel_active, cancel_peak
+        sub = (msg.get('arguments') or {}).get('subcommand')
+        if sub == 'write':
+            work_entered.set()
+            await work_gate.wait()
+        elif sub == 'cancel':
+            cancel_active += 1
+            cancel_peak = max(cancel_peak, cancel_active)
+            cancel_seen.set()
+            try:
+                await cancel_gate.wait()
+            finally:
+                cancel_active -= 1
+
+    transport = transport_module.TransportWebSocket(
+        'ws://localhost:1',
+        max_concurrent_messages=1,
+        max_concurrent_control_messages=1,
+    )
+    transport.bind(on_receive=on_receive)
+    transport._websocket = _FakeServerWS()
+    transport._connected = True
+    monkeypatch.setattr(transport, '_is_fastapi_websocket', lambda: True)
+
+    loop_task = asyncio.create_task(transport._receive_loop())
+    await asyncio.wait_for(work_entered.wait(), 2)
+    # Work permit (1/1) is now saturated, yet cancel_frame_1 must still dispatch immediately via control lane
+    await asyncio.wait_for(cancel_seen.wait(), 2)
+    await asyncio.sleep(0.02)
+    # Control lane itself is bounded to 1, so cancel_frame_2 waits until cancel_frame_1 finishes
+    assert cancel_peak == 1
+
+    cancel_gate.set()
+    work_gate.set()
+    with pytest.raises(Exception):
+        await asyncio.wait_for(loop_task, 2)
+    await asyncio.wait_for(transport._drain_message_tasks(), 2)
+    assert transport._msg_sem._value == 1
+    assert transport._ctrl_sem._value == 1

@@ -364,9 +364,7 @@ def read_pipe_bundle(data: 'bytes | bytearray | memoryview') -> PipeBundle:
 
     data_len = data.nbytes if isinstance(data, memoryview) else len(data)
     if data_len > app_deploy._ZIP_MAX_ZIPPED:
-        raise ValueError(
-            f'pipeline bundle is over the {app_deploy._ZIP_MAX_ZIPPED // (1024 * 1024)} MB limit'
-        )
+        raise ValueError(f'pipeline bundle is over the {app_deploy._ZIP_MAX_ZIPPED // (1024 * 1024)} MB limit')
     _zip_guard = app_deploy._zip_guard
 
     try:

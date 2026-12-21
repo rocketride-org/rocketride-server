@@ -2298,9 +2298,7 @@ class _SegmentReadCache:
                 return
             self._entries[key] = entry
             self._total_bytes += entry.approx_bytes
-            while self._entries and (
-                len(self._entries) > self._max_entries or self._total_bytes > self._max_bytes
-            ):
+            while self._entries and (len(self._entries) > self._max_entries or self._total_bytes > self._max_bytes):
                 _evicted_key, evicted = self._entries.popitem(last=False)
                 self._total_bytes -= evicted.approx_bytes
 
@@ -2990,7 +2988,9 @@ class RunLogReader:
                 idx = bisect.bisect_left(decoded.seqs, from_seq)
             if from_time is not None and decoded.is_sorted_time:
                 time_idx = bisect.bisect_left(decoded.times, from_time)
-                if time_idx > idx and (to_seq is None or (decoded.is_sorted_seq and decoded.seqs[time_idx - 1] <= to_seq)):
+                if time_idx > idx and (
+                    to_seq is None or (decoded.is_sorted_seq and decoded.seqs[time_idx - 1] <= to_seq)
+                ):
                     idx = time_idx
 
             matched_indices: List[int] = []
@@ -3098,68 +3098,118 @@ class RunLogReader:
             loop_locks[cache_key] = entry
         entry[1] += 1
         lock: asyncio.Lock = entry[0]
-        try:
-            async with lock:
-                # Re-check cache after acquiring the per-segment load lock.
-                cached = _READ_CACHE.get(cache_key)
-                if cached is not None and cached.sealed:
-                    return cached
-                if not sealed and cached is not None and cached.source_kind == 'spool':
-                    try:
-                        st = os.stat(local_path)
-                        if (st.st_dev, st.st_ino) == cached.spool_identity and st.st_size == cached.byte_offset:
-                            return cached
-                    except OSError:
-                        pass
+        lock_held = False
+        sem: Optional[asyncio.Semaphore] = None
+        sem_held = False
+        admission_released = False
+        handed_to_worker = False
 
-                gen = _READ_CACHE.generation
-                sem = _read_load_semaphore()
-                async with sem:
-                    decoded, found_on_spool = await loop.run_in_executor(
-                        None, _read_and_parse_spool_sync, local_path, cached, sealed
-                    )
-                    if found_on_spool and decoded is not None:
-                        _READ_CACHE.put(cache_key, decoded, expected_generation=gen)
-                        return decoded
-
-                    # Spool copy absent or unreadable -> read from backing store.
-                    try:
-                        raw = await self._store.read(self._segment_path(seg_id))
-                    except Exception:
-                        return _DecodedSegment(
-                            source_kind='store',
-                            spool_identity=None,
-                            byte_offset=0,
-                            sealed=sealed,
-                            seqs=(),
-                            times=(),
-                            event_names=(),
-                            line_lens=(),
-                            payloads=(),
-                            is_sorted_seq=True,
-                            is_sorted_time=True,
-                            present_types=frozenset(),
-                            approx_bytes=0,
-                            decoder_state=None,
-                        )
-                    raw_bytes = raw if isinstance(raw, (bytes, bytearray)) else str(raw).encode('utf-8')
-                    decoded = await loop.run_in_executor(
-                        None,
-                        lambda: _parse_segment_bytes(
-                            bytes(raw_bytes),
-                            prev=None,
-                            source_kind='store',
-                            spool_identity=None,
-                            byte_offset_base=0,
-                            sealed=True,
-                        ),
-                    )
-                    _READ_CACHE.put(cache_key, decoded, expected_generation=gen)
-                    return decoded
-        finally:
+        def _release_admission() -> None:
+            nonlocal admission_released, sem_held, lock_held
+            if admission_released:
+                return
+            admission_released = True
+            if sem_held and sem is not None:
+                sem_held = False
+                sem.release()
+            if lock_held:
+                lock_held = False
+                lock.release()
             entry[1] -= 1
             if entry[1] <= 0 and loop_locks.get(cache_key) is entry:
                 loop_locks.pop(cache_key, None)
+
+        async def _run_in_executor_guarded(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+            """Run ``fn(*args, **kwargs)`` on the executor, keeping load admission until the worker thread exits."""
+            nonlocal handed_to_worker
+            worker_done = False
+
+            def _on_worker_exit() -> None:
+                nonlocal worker_done
+                worker_done = True
+                if handed_to_worker:
+                    _release_admission()
+
+            def _wrapped() -> Any:
+                try:
+                    return fn(*args, **kwargs)
+                finally:
+                    if not loop.is_closed():
+                        try:
+                            loop.call_soon_threadsafe(_on_worker_exit)
+                        except RuntimeError:
+                            pass
+
+            fut = loop.run_in_executor(None, _wrapped)
+            try:
+                return await asyncio.shield(fut)
+            except BaseException:
+                if not worker_done:
+                    handed_to_worker = True
+                raise
+
+        try:
+            await lock.acquire()
+            lock_held = True
+            # Re-check cache after acquiring the per-segment load lock.
+            cached = _READ_CACHE.get(cache_key)
+            if cached is not None and cached.sealed:
+                return cached
+            if not sealed and cached is not None and cached.source_kind == 'spool':
+                try:
+                    st = os.stat(local_path)
+                    if (st.st_dev, st.st_ino) == cached.spool_identity and st.st_size == cached.byte_offset:
+                        return cached
+                except OSError:
+                    pass
+
+            gen = _READ_CACHE.generation
+            sem = _read_load_semaphore()
+            await sem.acquire()
+            sem_held = True
+
+            decoded, found_on_spool = await _run_in_executor_guarded(
+                _read_and_parse_spool_sync, local_path, cached, sealed
+            )
+            if found_on_spool and decoded is not None:
+                _READ_CACHE.put(cache_key, decoded, expected_generation=gen)
+                return decoded
+
+            # Spool copy absent or unreadable -> read from backing store.
+            try:
+                raw = await self._store.read(self._segment_path(seg_id))
+            except Exception:
+                return _DecodedSegment(
+                    source_kind='store',
+                    spool_identity=None,
+                    byte_offset=0,
+                    sealed=sealed,
+                    seqs=(),
+                    times=(),
+                    event_names=(),
+                    line_lens=(),
+                    payloads=(),
+                    is_sorted_seq=True,
+                    is_sorted_time=True,
+                    present_types=frozenset(),
+                    approx_bytes=0,
+                    decoder_state=None,
+                )
+            raw_bytes = raw if isinstance(raw, (bytes, bytearray)) else str(raw).encode('utf-8')
+            decoded = await _run_in_executor_guarded(
+                _parse_segment_bytes,
+                bytes(raw_bytes),
+                prev=None,
+                source_kind='store',
+                spool_identity=None,
+                byte_offset_base=0,
+                sealed=True,
+            )
+            _READ_CACHE.put(cache_key, decoded, expected_generation=gen)
+            return decoded
+        finally:
+            if not handed_to_worker:
+                _release_admission()
 
     @staticmethod
     def _seg_last_seq(seg: Dict[str, Any], segments: List[Dict[str, Any]]) -> int:

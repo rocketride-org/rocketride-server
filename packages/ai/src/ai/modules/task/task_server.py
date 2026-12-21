@@ -986,6 +986,7 @@ class _QueuedDelivery:
     what: str
     deliver: Callable[[], Awaitable[None]]
     error_prefix: str
+    is_critical: bool = False
     done: Optional[asyncio.Event] = None
 
 
@@ -1031,6 +1032,7 @@ def _conn_has_no_monitors(conn: Any) -> bool:
         return False
     monitors = attrs.get('_monitors')
     return isinstance(monitors, dict) and not monitors
+
 
 # The ``reason`` of the ``apaevt_task`` end a control's listeners get when a
 # restart moves it off its engine: its run ended because it was restarted, and
@@ -3949,6 +3951,7 @@ class TaskServer(DAPBase):
                 what="server event 'apaext_org_changed'",
                 deliver=_deliver_org_changed,
                 is_lifecycle=False,
+                is_critical=True,
                 error_prefix=f'push_org_changed failed for conn {conn.get_connection_id()}',
             )
             if done is not None:
@@ -4068,6 +4071,28 @@ class TaskServer(DAPBase):
         if state.task is not None and not state.task.done():
             state.task.cancel()
 
+    def _disconnect_backlogged_conn(self, conn_id: Any, state: _ConnDeliveryState, reason: str) -> bool:
+        """Close a wedged or critically overfull connection so it reconnects with fresh state."""
+        attrs = getattr(state.conn, '__dict__', None)
+        transport = attrs.get('_transport') if isinstance(attrs, dict) else None
+        if transport is None:
+            return False
+        abort_fn = getattr(transport, 'abort', None)
+        disconnect_fn = getattr(transport, 'disconnect', None)
+        closer = abort_fn if callable(abort_fn) else (disconnect_fn if callable(disconnect_fn) else None)
+        if closer is None:
+            return False
+        dropped = len(state.queue)
+        if dropped:
+            self.debug_message(
+                f'Dropped {dropped} queued event(s) for connection {conn_id} before disconnect ({reason})'
+            )
+        try:
+            closer()
+        except Exception as e:
+            self.debug_message(f'Failed to close connection {conn_id} ({reason}): {e}')
+        return True
+
     def _enqueue_delivery(
         self,
         conn_id: Any,
@@ -4077,6 +4102,8 @@ class TaskServer(DAPBase):
         deliver: Callable[[], Awaitable[None]],
         is_lifecycle: bool = False,
         error_prefix: str = 'Failed to broadcast event to connection',
+        is_critical: bool = False,
+        wait_done: bool = False,
     ) -> Optional[asyncio.Event]:
         """
         Queue one deferred delivery onto ``conn_id``'s bounded FIFO drainer.
@@ -4085,9 +4112,9 @@ class TaskServer(DAPBase):
         drainer re-verifies both (and invokes ``deliver()`` so live visibility and
         permission checks run at dequeue time, upholding B31/R314).
 
-        Returns an ``asyncio.Event`` for an idle connection so callers can wait
-        briefly for healthy sockets to complete inline, or ``None`` when the
-        connection already has an active drainer (zero-wait non-blocking enqueue).
+        Returns an ``asyncio.Event`` for an idle connection (or whenever
+        ``wait_done`` is True) so callers can await completion, or ``None`` when
+        the connection already has an active drainer and ``wait_done`` is False.
         """
         if _conn_in_transition(conn):
             return None
@@ -4098,10 +4125,12 @@ class TaskServer(DAPBase):
             self._cancel_conn_delivery(conn_id)
             state = None
 
+        critical = is_critical or is_lifecycle
         item = _QueuedDelivery(
             epoch=_conn_session_epoch(conn),
             had_account=_conn_has_account(conn),
             is_lifecycle=is_lifecycle,
+            is_critical=critical,
             what=what,
             deliver=deliver,
             error_prefix=error_prefix,
@@ -4109,36 +4138,48 @@ class TaskServer(DAPBase):
 
         if state is not None and state.task is not None and not state.task.done():
             if len(state.queue) >= CONST_EVENT_QUEUE_MAX:
-                if is_lifecycle:
-                    # Preserve lifecycle (EVENT_TYPE.TASK) ordering: evict the oldest
-                    # non-lifecycle item if present, otherwise the oldest entry.
+                if critical:
+                    # Preserve critical events (lifecycle, org-changed, opener direct SSE):
+                    # evict the oldest non-critical telemetry item when one exists.
                     evicted = False
                     for idx, queued in enumerate(state.queue):
-                        if not queued.is_lifecycle:
+                        if not queued.is_critical:
                             if queued.done is not None:
                                 queued.done.set()
                             del state.queue[idx]
                             evicted = True
                             break
                     if not evicted:
-                        oldest = state.queue.popleft()
-                        if oldest.done is not None:
-                            oldest.done.set()
+                        # Every queued item is critical: never silently evict a lifecycle or
+                        # workspace-change event. Disconnect the hopelessly backlogged socket
+                        # so the client reconnects and re-syncs from a fresh snapshot/auth.
+                        self.debug_message(
+                            f'Critical event queue saturated ({CONST_EVENT_QUEUE_MAX}) for connection '
+                            f'{conn_id} on {what}; disconnecting subscriber'
+                        )
+                        self._disconnect_backlogged_conn(conn_id, state, 'critical event queue full')
+                        self._cancel_conn_delivery(conn_id)
+                        return None
                     state.dropped_overflow += 1
                     if state.dropped_overflow == 1 or state.dropped_overflow % 100 == 0:
                         self.debug_message(
                             f'Dropped queued event for connection {conn_id}: event queue full ({CONST_EVENT_QUEUE_MAX})'
                         )
+                    if wait_done:
+                        item.done = asyncio.Event()
                     state.queue.append(item)
+                    return item.done
                 else:
                     state.dropped_overflow += 1
                     if state.dropped_overflow == 1 or state.dropped_overflow % 100 == 0:
                         self.debug_message(
                             f'Dropped {what} for connection {conn_id}: event queue full ({CONST_EVENT_QUEUE_MAX})'
                         )
-                return None
+                    return None
+            if wait_done:
+                item.done = asyncio.Event()
             state.queue.append(item)
-            return None
+            return item.done
 
         item.done = asyncio.Event()
         state = _ConnDeliveryState(conn=conn)
@@ -4170,23 +4211,8 @@ class TaskServer(DAPBase):
                             f'Dropped {item.what} for connection {conn_id}: '
                             f'it did not take it within {CONST_EVENT_SEND_TIMEOUT:g}s'
                         )
-                        attrs = getattr(state.conn, '__dict__', None)
-                        transport = attrs.get('_transport') if isinstance(attrs, dict) else None
-                        if transport is not None:
-                            abort_fn = getattr(transport, 'abort', None)
-                            disconnect_fn = getattr(transport, 'disconnect', None)
-                            closer = abort_fn if callable(abort_fn) else (disconnect_fn if callable(disconnect_fn) else None)
-                            if closer is not None:
-                                dropped = len(state.queue)
-                                if dropped:
-                                    self.debug_message(
-                                        f'Dropped {dropped} queued event(s) for wedged connection {conn_id} before disconnect'
-                                    )
-                                try:
-                                    closer()
-                                except Exception as e:
-                                    self.debug_message(f'Failed to close wedged connection {conn_id}: {e}')
-                                return
+                        if self._disconnect_backlogged_conn(conn_id, state, 'send timeout'):
+                            return
                     except PermissionError:
                         pass
                     except asyncio.CancelledError:
@@ -4243,23 +4269,27 @@ class TaskServer(DAPBase):
         what = f'task event {event.get("event", "?")!r} of {key}'
         control = self._task_control.get(key)
         is_lifecycle = bool(event_type & EVENT_TYPE.TASK)
-        body = event.get('body') if isinstance(event, dict) else None
-        is_end_lifecycle = is_lifecycle and isinstance(body, dict) and body.get('action') == 'end'
 
         def _make_deliver(c: Any, payload: Dict[str, Any], direct: bool) -> Callable[[], Awaitable[None]]:
             # For lifecycle events, pass the captured control directly so removal
             # while awaiting _task_order or queued behind a slow send never drops
-            # the event with NOT_REGISTERED. For lifecycle end, also note if the
-            # connection held a matching monitor before _forget_control strips it
+            # the event with NOT_REGISTERED. Also snapshot exact control monitor
+            # revisions for all lifecycle events (begin, restart, end) so automatic
+            # cleanup in _forget_control never drops a queued begin/end while an
+            # explicit subscription change or unsubscribe still invalidates it
             # (live visibility/permissions/epoch are still re-checked at dequeue).
-            use_control_helper = is_lifecycle and control is not None and inspect.iscoroutinefunction(
-                getattr(type(c), '_send_task_event_for_control', None)
+            use_control_helper = (
+                is_lifecycle
+                and control is not None
+                and inspect.iscoroutinefunction(getattr(type(c), '_send_task_event_for_control', None))
             )
-            allow_forgotten_sub = False
-            if use_control_helper and is_end_lifecycle and not direct:
-                matcher = getattr(type(c), '_matches_control_monitor', None)
-                if callable(matcher):
-                    allow_forgotten_sub = matcher(c, control, event_type, payload)
+            forgotten_sub_revs: Optional[Dict[str, int]] = None
+            if use_control_helper and not direct:
+                capture = getattr(type(c), '_capture_control_monitor_revs', None)
+                if callable(capture):
+                    captured = capture(c, control, event_type, payload)
+                    if captured:
+                        forgotten_sub_revs = captured
 
             async def _deliver() -> None:
                 if use_control_helper:
@@ -4269,7 +4299,7 @@ class TaskServer(DAPBase):
                         control,
                         payload,
                         direct=direct,
-                        allow_forgotten_sub=allow_forgotten_sub,
+                        forgotten_sub_revs=forgotten_sub_revs,
                     )
                 elif self._task_control.get(key) is control:
                     if direct:
@@ -4280,7 +4310,10 @@ class TaskServer(DAPBase):
             return _deliver
 
         # Step 1: the opener, directly (its own permission checks still run
-        # inside send_task_event at dequeue time; a connection that left is simply gone)
+        # inside send_task_event at dequeue time; a connection that left is simply gone).
+        # Mark critical + wait_done and wait up to CONST_EVENT_SEND_TIMEOUT so an
+        # opener's direct SSE copy lands before any terminal DAP response can
+        # unregister the SDK's requestSeq callback, even when the drainer is busy.
         opener_conn = self._connections.get(opener) if opener is not None else None
         if opener_conn is not None:
             opener_done = self._enqueue_delivery(
@@ -4289,10 +4322,15 @@ class TaskServer(DAPBase):
                 what=what,
                 deliver=_make_deliver(opener_conn, self._for_opener(event, opener), True),
                 is_lifecycle=is_lifecycle,
+                is_critical=True,
+                wait_done=True,
                 error_prefix='Failed to deliver event to its opener',
             )
             if opener_done is not None:
-                await self._wait_inline_deliveries([opener_done])
+                try:
+                    await asyncio.wait_for(opener_done.wait(), CONST_EVENT_SEND_TIMEOUT)
+                except asyncio.TimeoutError:
+                    pass
 
         # Step 2: everyone else, by subscription. Snapshot to list() so a
         # connection joining or dropping mid-broadcast does not raise
@@ -8304,15 +8342,18 @@ class TaskServer(DAPBase):
 
         # Create DAP transport layer for WebSocket communication
         from rocketride.core.transport_websocket import (
+            CONST_WS_MAX_CONCURRENT_CONTROL_MESSAGES,
             CONST_WS_MAX_CONCURRENT_LARGE_FRAMES,
             CONST_WS_MAX_CONCURRENT_MESSAGES,
         )
 
         # Bound per-connection concurrent tasks and large binary/text frames on
-        # client-facing TaskServer sockets (DataServer keeps reverse-RPC unbounded).
+        # client-facing TaskServer sockets (DataServer keeps reverse-RPC unbounded),
+        # while keeping a bounded control lane for cancellation/termination frames.
         transport = TransportWebSocket(
             max_concurrent_messages=CONST_WS_MAX_CONCURRENT_MESSAGES,
             max_concurrent_large_frames=CONST_WS_MAX_CONCURRENT_LARGE_FRAMES,
+            max_concurrent_control_messages=CONST_WS_MAX_CONCURRENT_CONTROL_MESSAGES,
         )
 
         # Create unified DAP connection handler; account_info set when client sends auth as first message

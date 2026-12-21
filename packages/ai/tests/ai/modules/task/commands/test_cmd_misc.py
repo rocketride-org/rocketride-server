@@ -3241,7 +3241,7 @@ async def test_on_rrext_validate_refuses_tool_pipe_as_top_level_source(monkeypat
     ), body_arg
 
     # Marked mode: Source (implied source via resolve_implied_source)
-    marked_tool = {'id': 'run', 'provider': 'rocketride.tool_pipe', 'config': {'mode': 'Source'}}
+    marked_tool = {**tool_pipe, 'config': dict(mode='Source')}
     body_mode = await _validate_body(
         monkeypatch,
         {'pipeline': {'schema': 2, 'components': [marked_tool, prompt]}},
@@ -3261,7 +3261,7 @@ async def test_on_rrext_validate_refuses_tool_pipe_as_top_level_source(monkeypat
 
 @pytest.mark.asyncio
 async def test_on_rrext_validate_structure_only_skips_keyring_lookup_and_recording(monkeypatch, connections):
-    """structureOnly skips keyring lookups and requirement recording while preserving V1-V3 static checks."""
+    """Structure-only validation (structureOnly) skips keyring lookups and requirement recording while preserving V1-V3 static checks."""
     from ai.modules.task.types import TaskError
 
     conn = _validate_conn(monkeypatch, schemas=True)

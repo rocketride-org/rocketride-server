@@ -624,9 +624,7 @@ class TestReadCacheAndConcurrency:
         writer.append(stamp(output_event('first-run-data')))
         await writer.end_run('ok')
 
-        reader = run_log.RunLogReader(
-            make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root
-        )
+        reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
         r1 = await reader.read(from_seq=0, types=['output'])
         assert [e['body']['output'] for e in r1['events']] == ['first-run-data']
 
@@ -694,3 +692,58 @@ class TestReadCacheAndConcurrency:
         assert cache.get(k2) is None
         assert cache.get(k3) is not None
         assert cache._total_bytes <= 100
+
+    @pytest.mark.asyncio
+    async def test_cancelled_read_retains_semaphore_and_lock_until_worker_exits(self, istore, spool_root, monkeypatch):
+        """Cancelling a reader during executor parse retains load admission and single-flight lock until worker exits."""
+        import asyncio
+        import threading
+
+        run_log._READ_CACHE.clear()
+        stamp, raise_floor, _ = make_stamp()
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        writer.append(stamp(output_event('cancel-admission-test')))
+        await writer.end_run('ok')
+
+        worker_started = threading.Event()
+        allow_worker_exit = threading.Event()
+        real_parse = run_log._read_and_parse_spool_sync
+        parse_calls = 0
+
+        def slow_parse(local_path, prev, sealed):
+            nonlocal parse_calls
+            parse_calls += 1
+            if parse_calls == 1:
+                worker_started.set()
+                allow_worker_exit.wait(timeout=5.0)
+            return real_parse(local_path, prev, sealed)
+
+        monkeypatch.setattr(run_log, '_read_and_parse_spool_sync', slow_parse)
+
+        reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+        sem = run_log._read_load_semaphore()
+        initial_permits = sem._value
+
+        t1 = asyncio.create_task(reader.read(from_seq=0))
+        while not worker_started.is_set():
+            await asyncio.sleep(0.01)
+
+        # Cancel caller 1 while the worker thread is still running
+        t1.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t1
+
+        # Permit must STILL be held while the worker thread is running
+        assert sem._value == initial_permits - 1
+
+        # A second read of the same segment must wait on the single-flight lock (not start overlapping parse)
+        t2 = asyncio.create_task(reader.read(from_seq=0))
+        await asyncio.sleep(0.03)
+        assert parse_calls == 1
+        assert not t2.done()
+
+        # Release worker 1 -> admission releases cleanly -> t2 completes and permits return to initial
+        allow_worker_exit.set()
+        res2 = await asyncio.wait_for(t2, 5.0)
+        assert any(e['event'] == 'output' for e in res2['events'])
+        assert sem._value == initial_permits

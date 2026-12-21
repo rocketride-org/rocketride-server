@@ -208,6 +208,7 @@ def _run_log_handoff_lock(stream: str) -> asyncio.Lock:
         _RUN_LOG_HANDOFF_LOCKS[k] = lock
     return lock
 
+
 # What a holder of a shared engine reads of the engine's end (TaskEngine.holder_exit_text), by how it ended: the
 # engine's own exit text names whatever it did last, which may be another holder's work or the internals of a pipe
 # the holder does not own, so it goes to the ops stream only
@@ -5337,9 +5338,7 @@ class TaskEngine(DAPBase):
         except (TypeError, ValueError):
             return None
 
-    async def _handoff_draining_writers(
-        self, key: str, stream: str, failed_writers: set
-    ) -> List[RunLogWriter]:
+    async def _handoff_draining_writers(self, key: str, stream: str, failed_writers: set) -> List[RunLogWriter]:
         """
         Close any purely-draining engine's writer on ``stream`` before a new engine opens its chapter.
 
@@ -5384,10 +5383,14 @@ class TaskEngine(DAPBase):
             old_lock = getattr(old_engine, '_run_log_open_lock', None)
             if old_lock is None:
                 continue
-            # Pop and close one writer at a time to keep failure/cancellation atomic.
+            # Close one draining writer at a time while keeping it owned in
+            # old_logs until close finishes (so concurrent teardown or
+            # cancellation while waiting on the writer's lock never orphans a
+            # live writer in run_log.WRITERS).
             while True:
                 target_writer = None
                 target_owners: List[str] = []
+                prev_ending = False
                 async with old_lock:
                     old_logs = getattr(old_engine, '_run_logs', None)
                     if not isinstance(old_logs, dict):
@@ -5414,44 +5417,78 @@ class TaskEngine(DAPBase):
                                 break
                             target_writer = w
                             target_owners = owners
-                            for owner_key in target_owners:
-                                old_logs.pop(owner_key, None)
+                            prev_ending = bool(getattr(w, 'is_ending', False))
+                            mark_ending = getattr(w, 'mark_ending', None)
+                            if callable(mark_ending):
+                                mark_ending()
                             break
                 if target_writer is None:
                     break
 
-                prev_ending = bool(getattr(target_writer, 'is_ending', False))
-                mark_ending = getattr(target_writer, 'mark_ending', None)
-                if callable(mark_ending):
-                    mark_ending()
                 end_run = getattr(target_writer, 'end_run', None)
                 try:
-                    if callable(end_run):
-                        await end_run('cancelled', '', reason='restart')
+                    durable = (
+                        await asyncio.wait_for(
+                            end_run('cancelled', '', reason='restart'),
+                            CONST_CANCEL_WAIT_TIMEOUT_SECONDS,
+                        )
+                        if callable(end_run)
+                        else True
+                    )
                 except BaseException as exc:
                     failed_writers.add(id(target_writer))
-                    # Restore if the writer is still open so teardown owns closing it
-                    # and never leaks an orphaned live writer in run_log.WRITERS.
+                    # Writer stayed in old_logs during close; if it is still live
+                    # (e.g., cancelled or timed out before acquiring the writer lock),
+                    # restore its ending flag unless old_engine teardown now owns it.
                     if getattr(target_writer, 'is_live', False):
-                        if not prev_ending:
+                        if not prev_ending and not (
+                            getattr(old_engine, '_run_logs_ending', False)
+                            or getattr(old_engine, '_is_terminating', False)
+                        ):
                             if hasattr(target_writer, '_ending'):
                                 target_writer._ending = False
                             elif 'is_ending' in getattr(target_writer, '__dict__', {}):
                                 target_writer.is_ending = False
+                    else:
+                        # end_run closed and tore down the writer before failing/timing out;
+                        # drop the retired writer from old_logs so teardown does not retry it.
                         old_logs = getattr(old_engine, '_run_logs', None)
-                        if isinstance(old_logs, dict) and not getattr(old_engine, '_run_logs_ending', False):
+                        if isinstance(old_logs, dict):
                             for owner_key in target_owners:
-                                old_logs.setdefault(owner_key, target_writer)
+                                if old_logs.get(owner_key) is target_writer:
+                                    old_logs.pop(owner_key, None)
                     if not isinstance(exc, Exception):
                         raise
-                    self.debug_message(f'Draining run-log handoff close failed for {key}: {exc}')
+                    if isinstance(exc, asyncio.TimeoutError):
+                        self.debug_message(
+                            f'Draining run-log handoff close timed out after '
+                            f'{CONST_CANCEL_WAIT_TIMEOUT_SECONDS:g}s for {key}'
+                        )
+                    else:
+                        self.debug_message(f'Draining run-log handoff close failed for {key}: {exc}')
                     break
                 else:
-                    handed_off = getattr(old_engine, '_run_log_handed_off', None)
-                    if handed_off is None:
-                        handed_off = set()
-                        old_engine._run_log_handed_off = handed_off
-                    handed_off.update(target_owners)
+                    if durable is False:
+                        self.debug_message(
+                            f'Draining run-log handoff retired writer for {key} without durable '
+                            'tail/catalog upload; successor recovery may record the prior chapter as interrupted'
+                        )
+                    # Only transfer ownership once the writer is actually retired.
+                    if not getattr(target_writer, 'is_live', False):
+                        async with old_lock:
+                            old_logs = getattr(old_engine, '_run_logs', None)
+                            if isinstance(old_logs, dict):
+                                for owner_key in target_owners:
+                                    if old_logs.get(owner_key) is target_writer:
+                                        old_logs.pop(owner_key, None)
+                        handed_off = getattr(old_engine, '_run_log_handed_off', None)
+                        if handed_off is None:
+                            handed_off = set()
+                            old_engine._run_log_handed_off = handed_off
+                        handed_off.update(target_owners)
+                    else:
+                        failed_writers.add(id(target_writer))
+                        break
 
         # Sibling case (e.g., ttl/idle stop overlapping a new engine start): if
         # another engine's writer on this stream is already marked ending and
@@ -6667,7 +6704,11 @@ class TaskEngine(DAPBase):
             # A writer open that failed is suppressed for the rest of ITS run
             # only: storage may have recovered by this launch
             self._run_log_failed.clear()
-            self._run_log_handed_off.clear()
+            handed_off = getattr(self, '_run_log_handed_off', None)
+            if isinstance(handed_off, set):
+                handed_off.clear()
+            else:
+                self._run_log_handed_off = set()
             # The last run's teardown ended its writers; this launch logs and opens its own
             self._run_logs_ending = False
 

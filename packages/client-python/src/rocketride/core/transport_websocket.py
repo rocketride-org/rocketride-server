@@ -197,8 +197,38 @@ def _headers_keyword() -> str:
 # single client cannot pipeline unbounded concurrent tasks or 60–250 MB frames
 # in RAM at once (R09-C07-05-b2).
 CONST_WS_MAX_CONCURRENT_MESSAGES = 64
+CONST_WS_MAX_CONCURRENT_CONTROL_MESSAGES = 16
 CONST_WS_MAX_CONCURRENT_LARGE_FRAMES = 2
 CONST_WS_LARGE_FRAME_BYTES = 4 * 1024 * 1024  # 4 MiB
+_CONTROL_FRAME_MAX_CHARS = 16 * 1024
+
+
+def _is_priority_control_frame(data: Union[str, bytes]) -> bool:
+    """
+    Whether a small text frame is a cancellation or termination control request.
+
+    Priority control frames take their own bounded semaphore so an active
+    ``DataPipe.cancel()`` or ``terminate()`` can still be read and dispatched
+    even when all normal work permits (``max_concurrent_messages``) are occupied.
+    """
+    if not isinstance(data, str) or len(data) > _CONTROL_FRAME_MAX_CHARS:
+        return False
+    if 'rrext_process' not in data and 'rrext_terminate' not in data:
+        return False
+    try:
+        parsed = json.loads(data)
+    except Exception:
+        return False
+    if not isinstance(parsed, dict) or parsed.get('type') != 'request':
+        return False
+    command = parsed.get('command')
+    if command == 'rrext_terminate':
+        return True
+    if command == 'rrext_process':
+        arguments = parsed.get('arguments')
+        return isinstance(arguments, dict) and arguments.get('subcommand') == 'cancel'
+    return False
+
 
 # Binary commands whose handlers accept a zero-copy memoryview slice of the
 # frame payload, eliminating the 2x payload copy before size-cap checks.
@@ -255,6 +285,7 @@ class TransportWebSocket(TransportBase):
         headers: Optional[Dict[str, str]] = None,
         max_concurrent_messages: Optional[int] = None,
         max_concurrent_large_frames: Optional[int] = None,
+        max_concurrent_control_messages: Optional[int] = None,
         **kwargs,
     ) -> None:
         """
@@ -268,6 +299,11 @@ class TransportWebSocket(TransportBase):
                 ``None`` on client sockets and internal reverse-RPC servers like DataServer).
             max_concurrent_large_frames: Optional per-connection limit on concurrent
                 large frames (>= ``CONST_WS_LARGE_FRAME_BYTES``).
+            max_concurrent_control_messages: Optional per-connection limit on concurrent
+                priority control frames (e.g. pipe cancel, task terminate) that remain
+                dispatchable when all work permits are occupied. Defaults to
+                ``CONST_WS_MAX_CONCURRENT_CONTROL_MESSAGES`` when ``max_concurrent_messages``
+                is enabled.
             **kwargs: Additional configuration including authentication
         """
         super().__init__()
@@ -282,7 +318,14 @@ class TransportWebSocket(TransportBase):
         self._abort_event: Optional[asyncio.Event] = None
         self._max_concurrent_messages: Optional[int] = max_concurrent_messages
         self._max_concurrent_large_frames: Optional[int] = max_concurrent_large_frames
+        if max_concurrent_control_messages is not None:
+            self._max_concurrent_control_messages: Optional[int] = max_concurrent_control_messages
+        elif max_concurrent_messages is not None and max_concurrent_messages > 0:
+            self._max_concurrent_control_messages = CONST_WS_MAX_CONCURRENT_CONTROL_MESSAGES
+        else:
+            self._max_concurrent_control_messages = None
         self._msg_sem: Optional[asyncio.Semaphore] = None
+        self._ctrl_sem: Optional[asyncio.Semaphore] = None
         self._large_frame_sem: Optional[asyncio.Semaphore] = None
 
     def get_connection_info(self) -> Optional[str]:
@@ -563,11 +606,16 @@ class TransportWebSocket(TransportBase):
             abort_event.set()
 
         msg_sem: Optional[asyncio.Semaphore] = None
+        ctrl_sem: Optional[asyncio.Semaphore] = None
         large_sem: Optional[asyncio.Semaphore] = None
         if self._max_concurrent_messages is not None and self._max_concurrent_messages > 0:
             if self._msg_sem is None:
                 self._msg_sem = asyncio.Semaphore(self._max_concurrent_messages)
             msg_sem = self._msg_sem
+        if self._max_concurrent_control_messages is not None and self._max_concurrent_control_messages > 0:
+            if self._ctrl_sem is None:
+                self._ctrl_sem = asyncio.Semaphore(self._max_concurrent_control_messages)
+            ctrl_sem = self._ctrl_sem
         if self._max_concurrent_large_frames is not None and self._max_concurrent_large_frames > 0:
             if self._large_frame_sem is None:
                 self._large_frame_sem = asyncio.Semaphore(self._max_concurrent_large_frames)
@@ -575,16 +623,11 @@ class TransportWebSocket(TransportBase):
 
         try:
             while self._connected and not abort_event.is_set():
-                held_msg_sem = False
+                held_work_sem: Optional[asyncio.Semaphore] = None
                 held_large_sem = False
                 data = None
                 message = None
                 try:
-                    if msg_sem is not None:
-                        if not await self._acquire_sem_or_abort(msg_sem, abort_event):
-                            break
-                        held_msg_sem = True
-
                     if is_server:
                         # FastAPI WebSocket receiving
                         message = await self._websocket.receive()
@@ -623,6 +666,18 @@ class TransportWebSocket(TransportBase):
                     if self._draining or abort_event.is_set():
                         continue
 
+                    # Acquire the bounded concurrency permit AFTER reading the frame so
+                    # priority control frames (pipe cancel / task terminate) use their own
+                    # bounded semaphore and stay dispatchable even when all work permits
+                    # are occupied.
+                    target_sem = ctrl_sem if (ctrl_sem is not None and _is_priority_control_frame(data)) else msg_sem
+                    if target_sem is not None:
+                        if not await self._acquire_sem_or_abort(target_sem, abort_event):
+                            break
+                        held_work_sem = target_sem
+                        if self._draining or abort_event.is_set():
+                            continue
+
                     if (
                         large_sem is not None
                         and isinstance(data, (bytes, bytearray, str))
@@ -641,30 +696,30 @@ class TransportWebSocket(TransportBase):
                     data = None
                     self._message_tasks.add(task)
 
-                    release_msg = msg_sem if held_msg_sem else None
+                    release_work = held_work_sem
                     release_large = large_sem if held_large_sem else None
 
                     def _on_done(
                         t: asyncio.Task,
-                        _msg_s: Optional[asyncio.Semaphore] = release_msg,
+                        _work_s: Optional[asyncio.Semaphore] = release_work,
                         _large_s: Optional[asyncio.Semaphore] = release_large,
                     ) -> None:
                         self._on_message_task_done(t)
                         if _large_s is not None:
                             _large_s.release()
-                        if _msg_s is not None:
-                            _msg_s.release()
+                        if _work_s is not None:
+                            _work_s.release()
 
                     task.add_done_callback(_on_done)
-                    held_msg_sem = False
+                    held_work_sem = None
                     held_large_sem = False
                 finally:
                     data = None
                     message = None
                     if held_large_sem and large_sem is not None:
                         large_sem.release()
-                    if held_msg_sem and msg_sem is not None:
-                        msg_sem.release()
+                    if held_work_sem is not None:
+                        held_work_sem.release()
         finally:
             # Before the caller drains in-flight handlers, which can take as long as they run
             await self._transport_closing()
@@ -914,7 +969,9 @@ class TransportWebSocket(TransportBase):
                 loop = asyncio.get_running_loop()
                 task = loop.create_task(self._close_websocket())
                 self._abort_task = task
-                task.add_done_callback(lambda t: setattr(self, '_abort_task', None) if getattr(self, '_abort_task', None) is t else None)
+                task.add_done_callback(
+                    lambda t: setattr(self, '_abort_task', None) if getattr(self, '_abort_task', None) is t else None
+                )
             except RuntimeError:
                 pass
 

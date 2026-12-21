@@ -254,7 +254,7 @@ class DeployPipeCommands(_DeployBase):
         provider's ``sourceKind`` (``interfaces.schedule_refusal``): never a
         request source, and a listener's schedule only with a window.
         """
-        from .. import services_catalog
+        from .. import node_store, services_catalog
         from ..component_checks import source_endpoint_problems
         from ..interfaces import schedule_refusal
 
@@ -281,7 +281,9 @@ class DeployPipeCommands(_DeployBase):
         # Step 4: what fires it must be a runnable source endpoint and something its kind of source takes, its
         # node read as the rail serves it with no caller (clearing a schedule passes fires=None and is always allowed)
         if fires is not None:
-            endpoint_problems = source_endpoint_problems(pipeline, [source_id])
+            nodes = await node_store.resolve(None, pipeline, strict=False)
+            with node_store.using(nodes):
+                endpoint_problems = source_endpoint_problems(pipeline, [source_id])
             if endpoint_problems:
                 raise ValueError(endpoint_problems[0]['message'])
             refusal = await schedule_refusal(
@@ -304,7 +306,7 @@ class DeployPipeCommands(_DeployBase):
         a source the version does not contain, is left to the resume's own
         handling: only the kind of source is checked here.
         """
-        from .. import services_catalog
+        from .. import node_store, services_catalog
         from ..component_checks import source_endpoint_problems
         from ..interfaces import schedule_refusal
 
@@ -317,7 +319,9 @@ class DeployPipeCommands(_DeployBase):
         # Step 2: the version it points at, its source judged by the one rule, its node read with no caller
         # as the firing reads it
         pipeline = await account.deployments_artifact(org_id, project_id, dep['version'])
-        endpoint_problems = source_endpoint_problems(pipeline, [source_id])
+        nodes = await node_store.resolve(None, pipeline, strict=False)
+        with node_store.using(nodes):
+            endpoint_problems = source_endpoint_problems(pipeline, [source_id])
         if endpoint_problems:
             raise ValueError(endpoint_problems[0]['message'])
         refusal = await schedule_refusal(pipeline, source_id, services_catalog.lookup_for(None), window=window)

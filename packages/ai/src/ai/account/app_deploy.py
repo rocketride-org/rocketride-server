@@ -714,7 +714,9 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
 
     async with deploy_upload_semaphore():
         if session.changed():
-            raise SessionChanged('The session changed while waiting to upload the app: nothing was added; deploy it again')
+            raise SessionChanged(
+                'The session changed while waiting to upload the app: nothing was added; deploy it again'
+            )
         # Normalise memoryview/bytearray to bytes ONCE inside the upload semaphore:
         # CPython's io.BytesIO(bytes) shares the buffer zero-copy COW (whereas
         # io.BytesIO(memoryview) copies eagerly) and fs.write reuses the same bytes.

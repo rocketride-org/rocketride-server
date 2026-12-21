@@ -447,9 +447,12 @@ class TaskScheduler:
             # tool_pipe, a request source, or a listener with no run window)
             # is paused, and the publication keeps serving.
             # The source's node as the rail serves it with no caller (the run has none): the public binding
+            from . import node_store
             from .component_checks import source_endpoint_problems
 
-            endpoint_problems = source_endpoint_problems(pipeline, [source_id])
+            nodes = await node_store.resolve(None, pipeline, strict=False)
+            with node_store.using(nodes):
+                endpoint_problems = source_endpoint_problems(pipeline, [source_id])
             refusal = (
                 endpoint_problems[0]['message']
                 if endpoint_problems
