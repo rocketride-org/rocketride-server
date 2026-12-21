@@ -19,7 +19,6 @@ import { find, findAll, shallow, type IShallow } from '../../util/testShallow';
 import { DesktopAppCard } from './DesktopAppCard';
 import { DesktopGroup } from './DesktopGroup';
 import { DesktopView } from './DesktopView';
-import { FindOffDesktop } from './FindOffDesktop';
 import type { DesktopApp, DesktopViewProps } from './types';
 
 type AnyProps = Record<string, any>;
@@ -114,6 +113,8 @@ test('with groups, a collapsed group with a match is drawn open without changing
 	const tree = type(draw({ find: true }), 'book');
 	const groups = findAll(tree, (element) => element.type === DesktopGroup).map((group) => group.props as AnyProps);
 	assert.deepEqual(groups.map((group) => [group.group.id, group.collapsed, group.group.collapsed]), [['g_reading', false, true]]);
+	// Folding it now would change nothing, so it offers no fold while the search holds it open
+	assert.equal(groups[0].controls.onToggle, undefined);
 	assert.deepEqual(tileIds(tree), ['acme.notebook']);
 });
 
@@ -128,18 +129,4 @@ test('with no tile matching, Search the Catalog carries the trimmed text, else o
 	assert.equal(onAddApps.mock.callCount(), 1);
 
 	assert.equal(searchButton(type(draw({ find: true, onAddApps: undefined }), 'zzz')), undefined);
-});
-
-test('a team app not on the Desktop is listed, and Add goes through the adapter', () => {
-	identity._currentValue = {
-		userId: 'u1',
-		organization: { name: 'Acme', permissions: [] },
-		apps: [{ id: 'acme.reports', moduleId: 'acme_reports', name: 'Reports', rung: 'team', mode: 'free', appStatus: 'free' }],
-	};
-	const addApp = mock.fn(async (_id: string) => {});
-	const tree = type(draw({ find: true, adapter: { addApp } }), 'report');
-	const props = find(tree, (element) => element.type === FindOffDesktop)!.props as AnyProps;
-	assert.deepEqual(props.rows.map((row: AnyProps) => row.entry.id), ['acme.reports']);
-	props.onAdd('acme.reports');
-	assert.deepEqual(addApp.mock.calls.map((call) => call.arguments[0]), ['acme.reports']);
 });

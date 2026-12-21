@@ -159,8 +159,8 @@ export interface IDesktopGroupControls {
 	renaming: boolean;
 	/** Whether the group can move up and down among the groups on screen. */
 	moves: { up: boolean; down: boolean };
-	/** Opens or folds the group. */
-	onToggle: () => void;
+	/** Opens or folds the group; absent while a search holds it open (folding it then would change nothing). */
+	onToggle?: () => void;
 	/** The new name, or null when the rename was cancelled. */
 	onRename: (name: string | null) => void;
 	/** An item of the group's menu. */
@@ -271,9 +271,9 @@ export function DesktopGroup({ group, heading, collapsed, gridStyle, style, cont
 	const dotsRef = useRef<HTMLButtonElement>(null);
 
 	const hasApps = group.apps.length > 0;
-	const canCollapse = hasApps || collapsed;
-
 	const { editing, renaming, moves, onToggle, onRename, onMenu, drop } = controls;
+	const canCollapse = !!onToggle && (hasApps || collapsed);
+
 	// During a drag the whole section takes the drop (heading, grid gaps, slim line): the end of this group
 	const dropProps = drop ? { onDragOver: drop.onDragOver, onDrop: drop.onDrop } : null;
 	const groupStyle = drop?.over ? { ...style, ...S.over } : style;

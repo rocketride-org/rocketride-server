@@ -539,12 +539,14 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const findOn = find && showHeader;
 	const [findText, setFindText] = useState('');
 	const query = findOn ? findText : '';
+	// The groups as the person placed them (no edit-only groups), shared by Find, Day 1 and the drawn groups
+	const ownGroups = useMemo(() => (doc ? showGroups(doc, apps) : null), [doc, apps]);
 	const findGroups = useMemo<FindGroup[]>(
 		() =>
-			doc
-				? drawnGroups(showGroups(doc, apps), { editing: false, dragging: null }).map((group) => ({ id: group.id, collapsed: group.collapsed, appIds: group.apps.map((app) => app.id) }))
+			ownGroups
+				? drawnGroups(ownGroups, { editing: false, dragging: null }).map((group) => ({ id: group.id, collapsed: group.collapsed, appIds: group.apps.map((app) => app.id) }))
 				: [{ id: 'all', appIds: apps.map((app) => app.id) }],
-		[doc, apps],
+		[ownGroups, apps],
 	);
 	const nameOf = useMemo(() => {
 		const names = new Map(apps.map((app) => [app.id, app.name] as const));
@@ -586,24 +588,25 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const gridStyle = useMemo(() => tileGridStyle(tileStyle), [tileStyle]);
 
 	// Day 1: one group of up to six apps draws centred, the greeting sized to
-	// the window. Derived, never stored: it holds while the Desktop is edited,
-	// searched or dragged in, and ends for the session once it no longer fits.
-	const ownGroups = useMemo(() => (doc ? showGroups(doc, apps) : null), [doc, apps]);
+	// the window. Derived, never stored: it holds while the Desktop is searched
+	// or dragged in, and ends for the session once it no longer fits (a move to
+	// another group while editing ends it, so the moved tile stays on screen).
 	const day1Groups = useMemo(() => (ownGroups ? ownGroups.map((group) => group.apps.length) : [apps.length]), [ownGroups, apps.length]);
+	// Its tiles: the one group that has apps (the Desktop's own order without groups)
+	const day1Group = ownGroups?.find((group) => group.apps.length > 0);
 	const planOpen = rail && open;
 	const day1 = useComposed({
 		workspaceId: authUser?.defaultOrgId ?? '',
 		live: viewport,
 		groups: day1Groups,
-		n: apps.length,
-		frozen: editing || query.trim() !== '' || drag !== null,
+		// Sized from the tiles drawn, before Find filters them (so typing never reflows)
+		n: day1Group ? day1Group.apps.length : apps.length,
+		frozen: query.trim() !== '' || drag !== null,
 		// Day 1 is sized to the window, so never inside the side column, which takes part of it
 		enabled: composed && showHeader && !sideColumn,
 		planOpen,
 		style: tileStyle,
 	});
-	// Its tiles: the one group that has apps (the Desktop's own order without groups)
-	const day1Group = ownGroups?.find((group) => group.apps.length > 0);
 
 	// Motion: the Day 1 look ending, a tile style swap and the plan box opening or minimising glide; reduced motion is instant
 	useFlip(rootRef, { composed: day1.composed, style: tileStyle, planOpen });
@@ -798,15 +801,19 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	 */
 	const renderGroups = (layoutDoc: LayoutDoc): React.ReactElement => {
 		const dragging = drag?.appId ?? null;
-		const drawn = drawnGroups(showGroups(layoutDoc, apps), { editing, dragging });
+		const drawn = drawnGroups(ownGroups ?? showGroups(layoutDoc, apps), { editing, dragging });
 		const well: DropTarget = { well: true };
 		const heading = drawn.length > 1 || editing;
-		const drawnIds = drawn.map((group) => group.id);
+		// Move up and down step over the groups on screen, so not over one a search hides
+		const shown = drawn.filter((group) => !found.hiddenGroupIds.has(group.id));
+		const drawnIds = shown.map((group) => group.id);
 		let index = 0;
 		return (
 			<div key={reveal.revealKey} style={S.groups}>
-				{drawn.filter((group) => !found.hiddenGroupIds.has(group.id)).map((group, g) => {
-					const collapsed = heading && group.collapsed && !found.openGroupIds.has(group.id);
+				{shown.map((group, g) => {
+					// A search opens a folded group with a match for the search only; it offers no fold meanwhile
+					const heldOpen = heading && group.collapsed && found.openGroupIds.has(group.id);
+					const collapsed = heading && group.collapsed && !heldOpen;
 					const end: DropTarget = { gid: group.id, before: null };
 					/** One item of the group's menu. */
 					const onMenu = (act: GroupAct): void => {
@@ -819,7 +826,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 						editing,
 						renaming: renaming === group.id,
 						moves: canMoveGroup(layoutDoc, group.id, drawnIds),
-						onToggle: () => apply((d) => setCollapsed(d, group.id, !collapsed)),
+						onToggle: heldOpen ? undefined : () => apply((d) => setCollapsed(d, group.id, !collapsed)),
 						onRename: (name: string | null) => finishRename(group.id, name, group.name),
 						onMenu,
 						drop: dragging

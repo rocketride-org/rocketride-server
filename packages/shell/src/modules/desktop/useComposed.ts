@@ -45,7 +45,7 @@ function useSettledSize(live: ViewportSize): ViewportSize {
  * Whether the Desktop shows the Day 1 look, and how.
  *
  * @param i - The workspace, the live window size, the app count per group,
- *   how many apps, whether the Desktop is frozen (being edited, searched or
+ *   how many apps, whether the Desktop is frozen (being searched or
  *   dragged in), whether the host opted in, whether the plan box is open,
  *   and the tile style.
  * @returns `composed` and, while it is on, the layout to draw.

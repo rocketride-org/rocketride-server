@@ -236,7 +236,7 @@ export function composedFits(counts: readonly number[], fit: number, limit?: num
  * The latch after one look at the Desktop. A fresh latch decides at four apps
  * or fewer; an empty Desktop leaves it undecided (its apps may not have
  * arrived yet). Once on, it ends when the Desktop stops fitting, unless the
- * Desktop is frozen (being edited, searched or dragged in); once ended, it
+ * Desktop is frozen (being searched or dragged in); once ended, it
  * stays ended. On a phone nothing changes.
  *
  * @param s - The latch now.

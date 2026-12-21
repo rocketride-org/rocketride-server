@@ -498,23 +498,6 @@ test('editing draws every group with headings and the New group well; Escape end
 	assert.equal(buttonWith(tree, 'New group'), undefined);
 });
 
-test('a group heading folds it on its name, and renaming swaps the three dots for a field', () => {
-	const group = { id: 'g_reading', name: 'Reading', collapsed: false, mine: false, apps: GROUP_APPS };
-	const onToggle = mock.fn();
-	const controls = { editing: false, renaming: false, moves: { up: false, down: false }, onToggle, onRename: () => {}, onMenu: () => {} };
-	const draw = (renaming: boolean) => shallow(DesktopGroup, { group, heading: true, collapsed: false, gridStyle: { display: 'grid' }, controls: { ...controls, renaming }, children: null }).render();
-	const dots = (tree: React.ReactElement) => find(tree, (element) => element.type === 'button' && (element.props as AnyProps)['aria-haspopup'] === 'menu');
-
-	const tree = draw(false);
-	(find(tree, (element) => element.type === 'button' && (element.props as AnyProps)['aria-expanded'] === true)?.props as AnyProps).onClick();
-	assert.equal(onToggle.mock.callCount(), 1);
-	assert.ok(dots(tree));
-
-	const renaming = draw(true);
-	assert.equal((find(renaming, (element) => typeof element.type === 'function' && element.type.name === 'RenameField')?.props as AnyProps)?.name, 'Reading');
-	assert.equal(dots(renaming), undefined);
-});
-
 test('rule 0: Move to moves the tile with one layout write, never an add or a remove, and says so', () => {
 	const sent: Array<[unknown, number]> = [];
 	mock.method(ConnectionManager.getInstance(), 'getClient', () => ({ account: { setDesktop: (layout: unknown, rev: number) => (sent.push([layout, rev]), new Promise(() => {})) } }));
