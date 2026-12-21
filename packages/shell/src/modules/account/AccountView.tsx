@@ -33,11 +33,12 @@ import { ProfilePanel } from './components/ProfilePanel';
 import { BillingPanel } from './components/BillingPanel';
 import type { IBillingReads } from './components/billingReads';
 import { ApiKeysPanel } from './components/ApiKeysPanel';
-import { OrganizationPanel } from './components/OrganizationPanel';
+import { OrganizationPanel, workspacesOf } from './components/OrganizationPanel';
 import { TeamsPanel } from './components/TeamsPanel';
 import { MembersPanel } from './components/MembersPanel';
-import { ProfilePane, WorkspacesPane } from './components/SettingsPanes';
-import { AccountPaneContext } from './accountPane';
+import { TeamOrderCard } from './components/TeamOrderCard';
+import { injectSettingsStyles } from '../../components/settings/settingsStyles';
+import { AccountPaneContext, type AccountPane } from './accountPane';
 
 // =============================================================================
 // LAYOUT STYLES
@@ -69,7 +70,14 @@ const styles = {
 		minWidth: 0,
 		minHeight: 0,
 	} as CSSProperties,
+	/** A section's load error above its panel. */
+	error: { color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 } as CSSProperties,
+	/** The same, in a section whose cards stack. */
+	errorStacked: { color: 'var(--rr-color-error)', fontSize: 13, margin: 0 } as CSSProperties,
 };
+
+/** The account section each Workspace pane draws. */
+const PANE_SECTION: Record<AccountPane, AccountSection> = { workspaces: 'organization', teams: 'teams', people: 'members' };
 
 /** Embedded mode: one pane inside the Settings page. */
 const embeddedStyles = {
@@ -286,7 +294,7 @@ export interface IAccountViewProps {
  * to the host via async callback props defined in IAccountViewProps.
  */
 const AccountView: React.FC<IAccountViewProps> = (props) => {
-	const { isConnected, sectionError, profile, authUser, keys, org, members, teams, teamDetail, subscriptions, billingLoading, billingError, creditBalance, apps, onCancelSubscription, onOpenPortal, onSubscribe, allPlans, onPurchaseTopup, pricesError, onRetryPrices, onUpgradeSubscription, billingReads, section, onSectionChange, onActiveTeamIdChange, embeddedSection, onNavigateSection, onRenameWorkspace, onCreateWorkspace, onLeaveWorkspace, onDeleteWorkspace, onDeleteWorkspacePrecheck, onSaveProfile, onSetTeamOrder, onSetDefaultOrg, onSaveOrgName, onCreateKey, onRevokeKey, onInviteMember, onUpdateMemberRole, onRemoveMember, onResendInvite, onCreateTeam, onDeleteTeam, onAddTeamMember, onEditTeamMemberPerms, onRemoveTeamMember, onLoadTeamDetail } = props;
+	const { isConnected, sectionError, profile, authUser, keys, members, teams, teamDetail, subscriptions, billingLoading, billingError, creditBalance, apps, onCancelSubscription, onOpenPortal, onSubscribe, allPlans, onPurchaseTopup, pricesError, onRetryPrices, onUpgradeSubscription, billingReads, section, onSectionChange, onActiveTeamIdChange, embeddedSection, onNavigateSection, onRenameWorkspace, onCreateWorkspace, onLeaveWorkspace, onDeleteWorkspace, onDeleteWorkspacePrecheck, onSaveProfile, onSetTeamOrder, onSetDefaultOrg, onSaveOrgName, onCreateKey, onRevokeKey, onInviteMember, onUpdateMemberRole, onRemoveMember, onResendInvite, onCreateTeam, onDeleteTeam, onAddTeamMember, onEditTeamMemberPerms, onRemoveTeamMember, onLoadTeamDetail } = props;
 
 	// The Workspace pane to draw in place of Profile (Settings' Workspace group)
 	const pane = useContext(AccountPaneContext);
@@ -366,159 +374,105 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 	// PANELS
 	// =========================================================================
 
+	/** The workspace showing, for the plan's line on Billing. */
+	const workspaceName = profile?.organization?.name ?? authUser?.organization?.name ?? '';
+	// The people and teams panels read the sign-in reply first: it carries the Desktop and its apps
+	const identity = authUser ?? profile;
+
 	/**
-	 * Memoized panel content map keyed by section ID.
-	 * Each value wraps its panel component in the shared tabContent scroll container.
+	 * One section's panel, the same in Settings and in the tabbed view.
+	 *
+	 * @param shown - The section.
+	 * @returns The panel.
 	 */
-	const panels = useMemo<Record<string, ITabPanelPanel>>(
-		() => ({
-			profile: {
-				content: (
-					<>
-						{/* Page heading — below the strip, per the style guide (tabs first, title inside each page). */}
-						<ContentHeader title="Profile" subtitle="Your identity, sign-in, and defaults for this account." />
-						<div style={commonStyles.tabContent}>
-							{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 }}>{sectionError}</p>}
-							<ProfilePanel profile={profile} authUser={authUser} onSave={onSaveProfile} onSetTeamOrder={onSetTeamOrder} onSetDefaultOrg={onSetDefaultOrg} />
-						</div>
-					</>
-				),
-			},
-			billing: {
-				content: (
-					<>
-						<ContentHeader title="Billing" subtitle="Subscriptions, account balance, and payment methods." />
-						<div style={commonStyles.tabContent}>
-							<BillingPanel isConnected={isConnected} subscriptions={subscriptions} loading={billingLoading} error={portalError ?? billingError} creditBalance={creditBalance} apps={apps} onCancelSubscription={onCancelSubscription} onOpenPortal={handlePortal} isOrgAdmin={isOrgAdmin} onSubscribe={onSubscribe} allPlans={allPlans} onPurchaseTopup={onPurchaseTopup} pricesError={pricesError} onRetryPrices={onRetryPrices} onUpgradeSubscription={onUpgradeSubscription} reads={billingReads} isPublisher={isPublisher} />
-						</div>
-					</>
-				),
-			},
-			'api-keys': {
-				content: (
-					<>
-						<ContentHeader title="API Keys" subtitle="Create and revoke keys for programmatic access." />
-						<div style={commonStyles.tabContent}>
-							{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 }}>{sectionError}</p>}
-							<ApiKeysPanel keys={keys} teams={teams} homeTeamId={homeTeamId} onCreateKey={onCreateKey} onRevokeKey={onRevokeKey} />
-						</div>
-					</>
-				),
-			},
-			organization: {
-				content: (
-					<>
-						<ContentHeader title="Organization" subtitle="Your organization's name and settings." />
-						<div style={commonStyles.tabContent}>
-							{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 }}>{sectionError}</p>}
-							<OrganizationPanel org={org} onSave={onSaveOrgName} isOrgAdmin={isOrgAdmin} />
-						</div>
-					</>
-				),
-			},
-			teams: {
-				content: (
-					<>
-						<ContentHeader title="Teams" subtitle="Group members and scope their permissions." />
-						<div style={commonStyles.tabContent}>
-							{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 }}>{sectionError}</p>}
-							<TeamsPanel teams={teams} members={members} teamDetail={teamDetail} profile={authUser ?? profile} isOrgAdmin={isOrgAdmin} onLoadTeamDetail={onLoadTeamDetail} onCreateTeam={onCreateTeam} onDeleteTeam={onDeleteTeam} onAddTeamMember={onAddTeamMember} onEditTeamMemberPerms={onEditTeamMemberPerms} onRemoveTeamMember={onRemoveTeamMember} />
-						</div>
-					</>
-				),
-			},
-			members: {
-				content: (
-					<>
-						<ContentHeader title="Members" subtitle="Everyone in this organization and their roles." />
-						<div style={commonStyles.tabContent}>
-							{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 }}>{sectionError}</p>}
-							<MembersPanel members={members} teams={teams} profile={authUser ?? profile} isOrgAdmin={isOrgAdmin} onInviteMember={onInviteMember} onUpdateMemberRole={onUpdateMemberRole} onRemoveMember={onRemoveMember} onResendInvite={onResendInvite} />
-						</div>
-					</>
-				),
-			},
-		}),
-		[sectionError, profile, authUser, keys, org, teams, teamDetail, members, isConnected, subscriptions, billingLoading, billingError, portalError, creditBalance, apps, allPlans, pricesError, onRetryPrices, onSaveProfile, onSetTeamOrder, onSetDefaultOrg, onSubscribe, onPurchaseTopup, onUpgradeSubscription, billingReads, isPublisher, onSaveOrgName, onResendInvite, onActiveTeamIdChange, onLoadTeamDetail, onCreateKey, onRevokeKey, onInviteMember, onUpdateMemberRole, onRemoveMember, onCancelSubscription, onCreateTeam, onDeleteTeam, onAddTeamMember, onEditTeamMemberPerms, onRemoveTeamMember, handlePortal, isOrgAdmin, homeTeamId]
-	);
+	const paneFor = (shown: AccountSection): React.ReactNode => {
+		switch (shown) {
+			case 'profile':
+				return <ProfilePanel profile={profile} authUser={authUser} onSave={onSaveProfile} onNavigateSection={onNavigateSection} />;
+			case 'billing':
+				return <BillingPanel platformPlan={authUser?.platformPlan ?? profile?.platformPlan ?? null} workspaceName={workspaceName} isConnected={isConnected} subscriptions={subscriptions} loading={billingLoading} error={portalError ?? billingError} creditBalance={creditBalance} apps={apps} onCancelSubscription={onCancelSubscription} onOpenPortal={handlePortal} isOrgAdmin={isOrgAdmin} onSubscribe={onSubscribe} allPlans={allPlans} onPurchaseTopup={onPurchaseTopup} pricesError={pricesError} onRetryPrices={onRetryPrices} onUpgradeSubscription={onUpgradeSubscription} reads={billingReads} isPublisher={isPublisher} />;
+			case 'api-keys':
+				return <ApiKeysPanel keys={keys} teams={teams} homeTeamId={homeTeamId} onCreateKey={onCreateKey} onRevokeKey={onRevokeKey} />;
+			case 'organization':
+				return <OrganizationPanel profile={profile} authUser={authUser} onSwitch={async (id) => onSetDefaultOrg(id)} onRename={onRenameWorkspace ?? (async (_orgId, name) => onSaveOrgName(name))} onCreate={onCreateWorkspace} onLeave={onLeaveWorkspace} onDelete={onDeleteWorkspace} onDeletePrecheck={onDeleteWorkspacePrecheck} />;
+			case 'teams':
+				return <TeamsPanel teams={teams} members={members} teamDetail={teamDetail} profile={identity} isOrgAdmin={isOrgAdmin} onLoadTeamDetail={onLoadTeamDetail} onCreateTeam={onCreateTeam} onDeleteTeam={onDeleteTeam} onAddTeamMember={onAddTeamMember} onEditTeamMemberPerms={onEditTeamMemberPerms} onRemoveTeamMember={onRemoveTeamMember} onNavigateSection={onNavigateSection} />;
+			case 'members':
+				return <MembersPanel members={members} teams={teams} profile={identity} isOrgAdmin={isOrgAdmin} onInviteMember={onInviteMember} onUpdateMemberRole={onUpdateMemberRole} onRemoveMember={onRemoveMember} onResendInvite={onResendInvite} onNavigateSection={onNavigateSection} />;
+		}
+	};
+
+	/**
+	 * A section's panel under the section's load error, if any (Billing shows its own).
+	 *
+	 * @param shown - The section.
+	 * @returns The section.
+	 */
+	const sectionFor = (shown: AccountSection): React.ReactNode => {
+		const stacked = shown === 'teams' || shown === 'members';
+		return (
+			<div className={stacked ? 'rr-set-stack' : undefined}>
+				{sectionError && shown !== 'billing' && <p style={stacked ? styles.errorStacked : styles.error}>{sectionError}</p>}
+				{paneFor(shown)}
+			</div>
+		);
+	};
 
 	// =========================================================================
 	// RENDER — EMBEDDED MODE (one pane, no tab strip)
 	// =========================================================================
 
 	if (embeddedSection) {
-		/** The workspace showing, for the plan's line on Billing. */
-		const workspaceName = profile?.organization?.name ?? authUser?.organization?.name ?? '';
-
-		return (
-			<div style={embeddedStyles.root}>
-				{embeddedSection === 'profile' && !pane && (
-					<div>
-						{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 }}>{sectionError}</p>}
-						<ProfilePane profile={profile} authUser={authUser} onSave={onSaveProfile} onNavigateSection={onNavigateSection} />
-					</div>
-				)}
-				{embeddedSection === 'profile' && pane === 'workspaces' && (
-					<div>
-						{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 }}>{sectionError}</p>}
-						<WorkspacesPane
-							profile={profile}
-							authUser={authUser}
-							onSwitch={async (id) => onSetDefaultOrg(id)}
-							onRename={onRenameWorkspace ?? (async (_orgId, name) => onSaveOrgName(name))}
-							onCreate={onCreateWorkspace}
-							onLeave={onLeaveWorkspace}
-							onDelete={onDeleteWorkspace}
-							onDeletePrecheck={onDeleteWorkspacePrecheck}
-						/>
-					</div>
-				)}
-				{embeddedSection === 'profile' && pane === 'teams' && (
-					<div className="rr-set-stack">
-						{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, margin: 0 }}>{sectionError}</p>}
-						<TeamsPanel teams={teams} members={members} teamDetail={teamDetail} profile={authUser ?? profile} isOrgAdmin={isOrgAdmin} onLoadTeamDetail={onLoadTeamDetail} onCreateTeam={onCreateTeam} onDeleteTeam={onDeleteTeam} onAddTeamMember={onAddTeamMember} onEditTeamMemberPerms={onEditTeamMemberPerms} onRemoveTeamMember={onRemoveTeamMember} onNavigateSection={onNavigateSection} />
-					</div>
-				)}
-				{embeddedSection === 'profile' && pane === 'people' && (
-					<div className="rr-set-stack">
-						{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, margin: 0 }}>{sectionError}</p>}
-						<MembersPanel members={members} teams={teams} profile={authUser ?? profile} isOrgAdmin={isOrgAdmin} onInviteMember={onInviteMember} onUpdateMemberRole={onUpdateMemberRole} onRemoveMember={onRemoveMember} onResendInvite={onResendInvite} onNavigateSection={onNavigateSection} />
-					</div>
-				)}
-				{embeddedSection === 'billing' && (
-					<>
-						<div>
-							<BillingPanel platformPlan={authUser?.platformPlan ?? profile?.platformPlan ?? null} workspaceName={workspaceName} isConnected={isConnected} subscriptions={subscriptions} loading={billingLoading} error={portalError ?? billingError} creditBalance={creditBalance} apps={apps} onCancelSubscription={onCancelSubscription} onOpenPortal={handlePortal} isOrgAdmin={isOrgAdmin} onSubscribe={onSubscribe} allPlans={allPlans} onPurchaseTopup={onPurchaseTopup} pricesError={pricesError} onRetryPrices={onRetryPrices} onUpgradeSubscription={onUpgradeSubscription} reads={billingReads} isPublisher={isPublisher} />
-						</div>
-					</>
-				)}
-				{embeddedSection === 'api-keys' && (
-					<>
-						<div>
-							{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 }}>{sectionError}</p>}
-							<ApiKeysPanel keys={keys} teams={teams} homeTeamId={homeTeamId} onCreateKey={onCreateKey} onRevokeKey={onRevokeKey} />
-						</div>
-					</>
-				)}
-			</div>
-		);
+		return <div style={embeddedStyles.root}>{sectionFor(embeddedSection === 'profile' && pane ? PANE_SECTION[pane] : embeddedSection)}</div>;
 	}
 
 	// =========================================================================
 	// RENDER — CLASSIC TAB VIEW
 	// =========================================================================
 
+	injectSettingsStyles();
+	const { list, currentId } = workspacesOf(profile, authUser);
+	const activeTeams = list.find((w) => w.id === currentId)?.teams ?? [];
+	const panels: Record<AccountSection, ITabPanelPanel> = {
+		profile: { content: tab('Profile', 'Your identity, sign-in, and defaults for this account.', sectionFor('profile'), activeTeams.length > 0 && <TeamOrderCard teams={activeTeams} order={profile?.teamOrder ?? authUser?.teamOrder ?? []} onSetTeamOrder={onSetTeamOrder} />) },
+		billing: { content: tab('Billing', 'Subscriptions, account balance, and payment methods.', sectionFor('billing')) },
+		'api-keys': { content: tab('API Keys', 'Create and revoke keys for programmatic access.', sectionFor('api-keys')) },
+		organization: { content: tab('Organization', "Your organization's name and settings.", sectionFor('organization')) },
+		teams: { content: tab('Teams', 'Group members and scope their permissions.', sectionFor('teams')) },
+		members: { content: tab('Members', 'Everyone in this organization and their roles.', sectionFor('members')) },
+	};
+
 	return (
-		<div style={styles.root}>
+		<div className="rr-set" style={styles.root}>
 			{/* Page strip — the view renders its own tabs at the very top. */}
 			<TabControl menu={viewMenu} activeId={section} onSelect={handleSelectSection} />
 			{/* Page bodies fill the space below the strip. */}
 			<div style={styles.pageBody}>
 				<TabPanel panels={panels} activeId={section} />
 			</div>
-
 		</div>
 	);
 };
+
+/**
+ * One tab's page: its heading below the strip, then its body in the scroll container.
+ *
+ * @param title - The heading.
+ * @param subtitle - The line under it.
+ * @param body - The section.
+ * @param after - What follows the section on this tab, if anything.
+ * @returns The page.
+ */
+function tab(title: string, subtitle: string, body: React.ReactNode, after?: React.ReactNode): React.ReactNode {
+	return (
+		<>
+			<ContentHeader title={title} subtitle={subtitle} />
+			<div style={commonStyles.tabContent}>
+				{body}
+				{after}
+			</div>
+		</>
+	);
+}
 
 export default AccountView;
