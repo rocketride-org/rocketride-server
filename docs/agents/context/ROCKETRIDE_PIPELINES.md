@@ -1432,7 +1432,7 @@ For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` an
 - [ ] `project_id` is a fresh literal short id, one dot-free segment (never a variable, never reused)
 - [ ] Every component `id` unique; every `provider` exists in the catalog (`getServices()`)
 - [ ] Every component has a `config` object (even `{}`)
-- [ ] Source config has all of `hideForm`, `mode: "Source"`, `type` (a source with no `mode` in its schema is named in top-level `source`)
+- [ ] Source config has all of `hideForm`, `mode: "Source"`, `type` (a marked source wins; with none marked, a single source node without `mode` in its schema is implied; two or more need top-level `source`)
 - [ ] More than one start? Top-level `source` names the entry component
 - [ ] Lane types match on every connection (upstream output = downstream input, per catalog)
 - [ ] Non-source, non-invoked components all have `input`; no cycles, no orphans
@@ -1463,7 +1463,7 @@ Validation errors (pipeline rejected before running):
 | `input has unknown lane <lane>` | Use a lane name from the catalog |
 | `input references unknown component id:` / `control references unknown component id:` | `from` must name an existing component |
 | `'pipeline.source' references unknown component id:` | Point `source` at a real component id |
-| `Pipeline has multiple source components, please specify one explicitly` | Two+ `mode: "Source"` components — add top-level `source` (or pass `source` to `client.use()`) |
+| `Pipeline has multiple source components, please specify one explicitly` | Two+ `mode: "Source"` components, or no marked source and two+ source nodes without `mode` — add top-level `source` (or pass `source` to `client.use()`) |
 | `...must not be shared with the main pipeline or another start` | Sub-pipeline node also reachable from a start — make the sub-pipeline self-contained (ownership rule 3) |
 | `...is reachable from two control roots...a node has exactly one lifecycle owner` | Node shared between two invoke nodes' sub-pipelines — one sub-pipeline per invoke node (rule 2) |
 | `...drives a sub-pipeline and is also data-fed...` | Remove the data input from the invoke node (rule 1) |

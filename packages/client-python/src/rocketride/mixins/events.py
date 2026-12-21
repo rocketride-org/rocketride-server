@@ -53,7 +53,7 @@ import asyncio
 import json
 import sys
 import warnings
-from typing import Callable, Dict, Any, Optional, List, Tuple
+from typing import Callable, Dict, Any, Optional, List
 from ..core import DAPClient
 from ..types import EventCallback, ConnectCallback, ConnectErrorCallback, DisconnectCallback
 
@@ -103,28 +103,6 @@ class _MonitorRetry:
         self.generation = generation
         self.stop = asyncio.Event()
         self.task: Optional['asyncio.Task[None]'] = None
-
-
-class _MonitorReplaceSnapshot:
-    """Prior refs and owners captured before set_events replaces a key, updated as pending adds settle."""
-
-    def __init__(
-        self,
-        key_str: str,
-        replace_epoch: int,
-        clear_epoch: int,
-        ref_counts: Dict[str, int],
-        owners: Dict[str, List[int]],
-        landed: set,
-        call_id: Optional[int] = None,
-    ) -> None:
-        self.key_str = key_str
-        self.replace_epoch = replace_epoch
-        self.clear_epoch = clear_epoch
-        self.ref_counts = ref_counts
-        self.owners = owners
-        self.landed = landed
-        self.call_id = call_id
 
 
 class EventMixin(DAPClient):
@@ -210,11 +188,6 @@ class EventMixin(DAPClient):
         self._monitor_resyncs: set = set()
         # The last add_monitor call id (F77)
         self._monitor_add_id = 0
-        # Per-key replace epoch + global clear epoch so a refused set_events
-        # restores prior refs without resurrecting superseded/cleared state
-        self._monitor_replace_epoch: Dict[str, int] = {}
-        self._monitor_clear_epoch = 0
-        self._monitor_replace_snapshots: set = set()
         # The keys whose restore the server refused after a connect, each
         # waiting to be asked for again: key_string → its retry. One
         # entry per key, so a key never has two retries; a retry whose entry
@@ -645,47 +618,6 @@ class EventMixin(DAPClient):
         key: Dict[str, Any] = {'token': token}
         key_str = self._monitor_key_to_string(key)
         types = list(dict.fromkeys(t.lower() if isinstance(t, str) else t for t in event_types))
-        snapshot, call = self._snapshot_and_replace_monitor(key_str, types)
-        session = self._monitor_session
-        try:
-            landed = await self._send_monitor(key_str, key, types)
-            self._monitor_replace_snapshots.discard(snapshot)
-            if call is not None:
-                self._mark_monitor_add_landed(key_str, call)
-            if landed or not types:
-                self._cancel_monitor_retry(key_str)
-        except Exception:
-            self._monitor_replace_snapshots.discard(snapshot)
-            if call is not None:
-                self._take_back_monitor_add(key_str, types, call)
-            self._restore_monitor_snapshot(snapshot)
-            raise
-        finally:
-            self._monitor_replace_snapshots.discard(snapshot)
-            self._monitor_drained(key_str, key, session)
-
-    def _snapshot_and_replace_monitor(
-        self, key_str: str, types: List[str]
-    ) -> Tuple[_MonitorReplaceSnapshot, Optional[int]]:
-        """Capture prior refs/owners for ``key_str`` and replace them synchronously before sending."""
-        existing_refs = self._monitor_keys.get(key_str)
-        ref_counts = dict(existing_refs) if existing_refs else {}
-        existing_owners = self._monitor_adds.get(key_str)
-        owners = {t: list(held) for t, held in existing_owners.items()} if existing_owners else {}
-        landed = {owner_id for held in owners.values() for owner_id in held if owner_id in self._monitor_adds_landed}
-
-        replace_epoch = self._monitor_replace_epoch.get(key_str, 0) + 1
-        self._monitor_replace_epoch[key_str] = replace_epoch
-        snapshot = _MonitorReplaceSnapshot(
-            key_str=key_str,
-            replace_epoch=replace_epoch,
-            clear_epoch=self._monitor_clear_epoch,
-            ref_counts=ref_counts,
-            owners=owners,
-            landed=landed,
-        )
-        self._monitor_replace_snapshots.add(snapshot)
-
         self._drop_monitor_adds(key_str)
         call: Optional[int] = None
         if types:
@@ -695,72 +627,19 @@ class EventMixin(DAPClient):
             self._monitor_adds[key_str] = {t: [call] for t in types}
         else:
             self._monitor_keys.pop(key_str, None)
-        snapshot.call_id = call
-        return snapshot, call
-
-    def _restore_monitor_snapshot(self, snapshot: _MonitorReplaceSnapshot) -> None:
-        """Merge a pre-replacement snapshot back into the registry unless superseded or cleared."""
-        if (
-            not snapshot.ref_counts
-            or self._monitor_replace_epoch.get(snapshot.key_str) != snapshot.replace_epoch
-            or self._monitor_clear_epoch != snapshot.clear_epoch
-        ):
-            return
-        ref_counts = self._monitor_keys.setdefault(snapshot.key_str, {})
-        for t, count in snapshot.ref_counts.items():
-            ref_counts[t] = ref_counts.get(t, 0) + count
-        if snapshot.owners:
-            owners = self._monitor_adds.setdefault(snapshot.key_str, {})
-            for t, held in snapshot.owners.items():
-                cur = owners.get(t)
-                owners[t] = [*held, *cur] if cur else list(held)
-            self._monitor_adds_landed.update(snapshot.landed)
-
-    def _remove_from_replace_snapshots(self, key_str: str, t: str, given: Optional[int]) -> None:
-        """Mirror a remove_monitor into active set_events snapshots when it consumed no non-replacement owner."""
-        for snapshot in self._monitor_replace_snapshots:
-            if snapshot.key_str != key_str:
-                continue
-            if given is not None and given != snapshot.call_id:
-                continue
-            current = snapshot.ref_counts.get(t, 0)
-            if current <= 0:
-                continue
-            if current <= 1:
-                snapshot.ref_counts.pop(t, None)
-            else:
-                snapshot.ref_counts[t] = current - 1
-            held = snapshot.owners.get(t)
-            if held:
-                at = next((i for i, cid in enumerate(held) if cid in snapshot.landed), 0)
-                dropped = held.pop(at)
-                if not held:
-                    snapshot.owners.pop(t, None)
-                if not any(dropped in h for h in snapshot.owners.values()):
-                    snapshot.landed.discard(dropped)
-
-    def _take_back_from_replace_snapshots(self, key_str: str, types: List[str], call: int) -> bool:
-        """Drop a failed add_monitor call's references from any active set_events snapshot for ``key_str``."""
-        took_back = False
-        for snapshot in self._monitor_replace_snapshots:
-            if snapshot.key_str != key_str:
-                continue
-            for raw_t in types:
-                t = raw_t.lower() if isinstance(raw_t, str) else raw_t
-                held = snapshot.owners.get(t)
-                if not held or call not in held:
-                    continue
-                took_back = True
-                held.remove(call)
-                if not held:
-                    snapshot.owners.pop(t, None)
-                current = snapshot.ref_counts.get(t, 0)
-                if current <= 1:
-                    snapshot.ref_counts.pop(t, None)
-                else:
-                    snapshot.ref_counts[t] = current - 1
-            snapshot.landed.discard(call)
-        return took_back
+        session = self._monitor_session
+        try:
+            landed = await self._send_monitor(key_str, key, types)
+            if call is not None:
+                self._mark_monitor_add_landed(key_str, call)
+            if landed or not types:
+                self._cancel_monitor_retry(key_str)
+        except Exception:
+            if call is not None:
+                self._take_back_monitor_add(key_str, types, call)
+            raise
+        finally:
+            self._monitor_drained(key_str, key, session)
 
     # =========================================================================
     # MONITOR SUBSCRIPTION MANAGEMENT
@@ -833,9 +712,6 @@ class EventMixin(DAPClient):
         owners = self._monitor_adds.get(key_str, {})
         if any(call in held for held in owners.values()):
             self._monitor_adds_landed.add(call)
-        for snapshot in self._monitor_replace_snapshots:
-            if snapshot.key_str == key_str and any(call in held for held in snapshot.owners.values()):
-                snapshot.landed.add(call)
 
     def _forget_monitor_add_if_unheld(self, owners: Dict[str, List[int]], call: int) -> None:
         """Forget that an add call landed once the key holds none of its references (F77)."""
@@ -862,9 +738,6 @@ class EventMixin(DAPClient):
         key_str = self._monitor_key_to_string(key)
         ref_counts = self._monitor_keys.get(key_str)
         if ref_counts is None:
-            for raw_t in types:
-                t = raw_t.lower() if isinstance(raw_t, str) else raw_t
-                self._remove_from_replace_snapshots(key_str, t, None)
             return
 
         # Decrement reference counts; each gives up the oldest reference whose
@@ -878,15 +751,12 @@ class EventMixin(DAPClient):
             else:
                 ref_counts[t] = current - 1
             held = owners.get(t)
-            given: Optional[int] = None
             if held:
                 at = next((i for i, call in enumerate(held) if call in self._monitor_adds_landed), 0)
                 given = held.pop(at)
                 self._forget_monitor_add_if_unheld(owners, given)
                 if not held:
                     owners.pop(t, None)
-            if current == 0 or given is not None:
-                self._remove_from_replace_snapshots(key_str, t, given if current > 0 else None)
 
         session = self._monitor_session
         try:
@@ -922,11 +792,11 @@ class EventMixin(DAPClient):
         Returns:
             True when it took back a reference.
         """
-        took_back = self._take_back_from_replace_snapshots(key_str, types, call)
         ref_counts = self._monitor_keys.get(key_str)
         owners = self._monitor_adds.get(key_str)
         if ref_counts is None or owners is None:
-            return took_back
+            return False
+        took_back = False
         for raw_t in types:
             t = raw_t.lower() if isinstance(raw_t, str) else raw_t
             held = owners.get(t)
@@ -963,7 +833,6 @@ class EventMixin(DAPClient):
         """
         self._cancel_monitor_retries()
         keys = list(self._monitor_keys.keys())
-        self._monitor_clear_epoch += 1
         self._monitor_keys.clear()
         self._monitor_adds.clear()
         self._monitor_adds_landed.clear()

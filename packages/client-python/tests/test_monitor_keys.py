@@ -1708,8 +1708,8 @@ async def test_set_events_concurrent_with_add_monitor_clear_and_cancel():
 
 
 @pytest.mark.asyncio
-async def test_set_events_normalizes_case_and_preserves_accepted_refs_on_refusal():
-    """set_events lowercases before dedup and restores prior accepted refs on refusal without clobbering concurrent ops."""
+async def test_set_events_normalizes_case_and_drops_key_on_refusal():
+    """set_events lowercases before dedup, drops the key on refusal and reconciles the server via _monitor_drained."""
     tok = '=control/0123456789abcdef0123456789abcdef'
     key_str = f't:{tok}'
     shell = _ClientShell()
@@ -1724,7 +1724,7 @@ async def test_set_events_normalizes_case_and_preserves_accepted_refs_on_refusal
     assert key_str not in shell._monitor_keys
     assert shell.calls[-1] == {'token': tok, 'types': []}
 
-    # Refused set_events preserves previously accepted subscription without sending unsubscribe
+    # Refused set_events drops the key and _monitor_drained reconciles the server to []
     await shell.add_monitor({'token': tok}, ['summary'])
     shell.calls.clear()
 
@@ -1737,10 +1737,15 @@ async def test_set_events_normalizes_case_and_preserves_accepted_refs_on_refusal
     with pytest.warns(DeprecationWarning):
         with pytest.raises(RuntimeError, match='ops not allowed'):
             await shell.set_events(tok, ['OPS'])
-    assert shell._monitor_keys == {key_str: {'summary': 1}}
-    assert shell.calls == [{'token': tok, 'types': ['ops']}]
+    if shell._monitor_resyncs:
+        await asyncio.gather(*list(shell._monitor_resyncs))
+    assert key_str not in shell._monitor_keys
+    assert shell.calls == [
+        {'token': tok, 'types': ['ops']},
+        {'token': tok, 'types': []},
+    ]
 
-    # Refused set_events overlapping add_monitor(['flow']) preserves both prior and new refs
+    # Refused set_events overlapping add_monitor(['flow']) drops only set_events's types and keeps ['flow']
     gates: list[asyncio.Future] = []
 
     async def gated_call(command, **kwargs):
@@ -1761,7 +1766,6 @@ async def test_set_events_normalizes_case_and_preserves_accepted_refs_on_refusal
         with pytest.raises(RuntimeError, match='ops refused'):
             await t_bad
         await t_add
-    # Drain any reconciliation resync started by _monitor_drained before starting the next sub-case
     await asyncio.sleep(0)
     while len(gates) > 2:
         fut = gates.pop()
@@ -1770,9 +1774,9 @@ async def test_set_events_normalizes_case_and_preserves_accepted_refs_on_refusal
         await asyncio.sleep(0)
     if shell._monitor_resyncs:
         await asyncio.gather(*list(shell._monitor_resyncs))
-    assert sorted(shell._monitor_keys.get(key_str, {}).keys()) == ['flow', 'summary']
+    assert shell._monitor_keys == {key_str: {'flow': 1}}
 
-    # clear_all_monitors while set_events fails must not resurrect prior refs
+    # clear_all_monitors while set_events fails keeps the key cleared
     gates.clear()
     with pytest.warns(DeprecationWarning):
         t_bad2 = asyncio.create_task(shell.set_events(tok, ['ops']))
@@ -1801,118 +1805,3 @@ async def test_set_events_defers_send_when_monitor_requests_cannot_go():
         await shell.set_events(tok, ['SUMMARY'])
     assert shell.calls == []
     assert shell._monitor_keys == {key_str: {'summary': 1}}
-
-
-@pytest.mark.asyncio
-async def test_set_events_rollback_excludes_failed_snapshotted_owners():
-    """Failed pending add_monitor owners hidden by a set_events snapshot are not restored when set_events fails."""
-    tok = '=control/0123456789abcdef0123456789abcdef'
-    key_str = f't:{tok}'
-    shell = _ClientShell()
-    await shell.add_monitor({'token': tok}, ['summary'])
-    shell.calls.clear()
-
-    gates: list[asyncio.Future] = []
-
-    async def gated_call(command, **kwargs):
-        shell.calls.append(kwargs)
-        fut = asyncio.get_running_loop().create_future()
-        gates.append(fut)
-        await fut
-
-    shell.call = gated_call
-
-    with pytest.warns(DeprecationWarning):
-        t_add = asyncio.create_task(shell.add_monitor({'token': tok}, ['flow']))
-        await asyncio.sleep(0)
-        t_set = asyncio.create_task(shell.set_events(tok, ['output']))
-        await asyncio.sleep(0)
-
-        # add_monitor fails FIRST while hidden by set_events's snapshot; set_events fails SECOND
-        gates[0].set_exception(RuntimeError('flow timed out'))
-        with pytest.raises(RuntimeError, match='flow timed out'):
-            await t_add
-        gates[1].set_exception(RuntimeError('output timed out'))
-        with pytest.raises(RuntimeError, match='output timed out'):
-            await t_set
-
-    await asyncio.sleep(0)
-    while len(gates) > 2:
-        fut = gates.pop()
-        if not fut.done():
-            fut.set_result(None)
-        await asyncio.sleep(0)
-    if shell._monitor_resyncs:
-        await asyncio.gather(*list(shell._monitor_resyncs))
-
-    assert shell._monitor_keys == {key_str: {'summary': 1}}
-    for resync_call in shell.calls[2:]:
-        assert resync_call['types'] == ['summary']
-
-    # Complementary case: a snapshotted pending add that succeeds before set_events fails IS preserved
-    gates.clear()
-    shell.calls.clear()
-    with pytest.warns(DeprecationWarning):
-        t_add_ok = asyncio.create_task(shell.add_monitor({'token': tok}, ['detail']))
-        await asyncio.sleep(0)
-        t_set_fail = asyncio.create_task(shell.set_events(tok, ['output']))
-        await asyncio.sleep(0)
-        gates[0].set_result(None)
-        await t_add_ok
-        gates[1].set_exception(RuntimeError('output refused'))
-        with pytest.raises(RuntimeError, match='output refused'):
-            await t_set_fail
-    await asyncio.sleep(0)
-    while len(gates) > 2:
-        fut = gates.pop()
-        if not fut.done():
-            fut.set_result(None)
-        await asyncio.sleep(0)
-    if shell._monitor_resyncs:
-        await asyncio.gather(*list(shell._monitor_resyncs))
-    assert sorted(shell._monitor_keys.get(key_str, {}).keys()) == ['detail', 'summary']
-
-
-async def test_remove_monitor_during_pending_set_events_is_not_undone_by_rollback():
-    """A remove_monitor completing while set_events is pending stays removed if set_events fails."""
-    tok = '=control/0123456789abcdef0123456789abcdef'
-    key_str = f't:{tok}'
-    shell = _ClientShell()
-    await shell.add_monitor({'token': tok}, ['summary'])
-    shell.calls.clear()
-
-    gates: list[asyncio.Future] = []
-
-    async def gated_call(command, **kwargs):
-        shell.calls.append(kwargs)
-        fut = asyncio.get_running_loop().create_future()
-        gates.append(fut)
-        await fut
-
-    shell.call = gated_call
-
-    with pytest.warns(DeprecationWarning):
-        t_set = asyncio.create_task(shell.set_events(tok, ['summary']))
-        await asyncio.sleep(0)
-        t_rm = asyncio.create_task(shell.remove_monitor({'token': tok}, ['summary']))
-        await asyncio.sleep(0)
-
-        # remove_monitor succeeds while set_events is pending; then set_events is refused
-        gates[1].set_result(None)
-        await t_rm
-        gates[0].set_exception(RuntimeError('set_events refused'))
-        with pytest.raises(RuntimeError, match='set_events refused'):
-            await t_set
-
-    await asyncio.sleep(0)
-    while len(gates) > 2:
-        fut = gates.pop()
-        if not fut.done():
-            fut.set_result(None)
-        await asyncio.sleep(0)
-    if shell._monitor_resyncs:
-        await asyncio.gather(*list(shell._monitor_resyncs))
-
-    assert key_str not in shell._monitor_keys
-    for resync_call in shell.calls[2:]:
-        assert resync_call['types'] == []

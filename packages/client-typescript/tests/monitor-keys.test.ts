@@ -325,7 +325,18 @@ describe('monitor key scope', () => {
 		expect((calls[5].args as Record<string, unknown>).types).toEqual([]);
 	});
 
-	it('setEvents normalizes event types case-insensitively and preserves accepted refs on refusal', async () => {
+	it('addMonitor rejects unknown monitor keys with camelCase hints', async () => {
+		const { client, calls } = makeClientShell();
+		await expect(
+			client.addMonitor({ projectId: 'p', source: 's', team_id: 't' } as unknown as MonitorKey, ['summary'])
+		).rejects.toThrow(/team_id.*teamId/);
+		await expect(
+			client.addMonitor({ token: '=control/abc', extra: 'x' } as unknown as MonitorKey, ['summary'])
+		).rejects.toThrow(/Unknown monitor key "extra"/);
+		expect(calls).toEqual([]);
+	});
+
+	it('setEvents normalizes event types case-insensitively and drops key on refusal', async () => {
 		const { client, calls } = makeClientShell();
 		const tok = '=control/0123456789abcdef0123456789abcdef';
 		const internals = client as unknown as {
@@ -342,7 +353,7 @@ describe('monitor key scope', () => {
 		expect(internals._monitorKeys.has(`t:${tok}`)).toBe(false);
 		expect(calls[calls.length - 1]).toEqual({ args: { types: [] }, opts: { token: tok } });
 
-		// Refused setEvents preserves previously accepted subscription without sending unsubscribe
+		// Refused setEvents drops the key and _monitorDrained reconciles the server to []
 		await client.addMonitor({ token: tok }, ['summary']);
 		calls.length = 0;
 		const origCallMonitor = internals._callMonitor;
@@ -353,10 +364,14 @@ describe('monitor key scope', () => {
 			}
 		};
 		await expect(client.setEvents(tok, ['OPS'])).rejects.toThrow('ops not allowed');
-		expect(Array.from(internals._monitorKeys.get(`t:${tok}`)?.entries() ?? [])).toEqual([['summary', 1]]);
-		expect(calls).toEqual([{ args: { types: ['ops'] }, opts: { token: tok } }]);
+		await new Promise((r) => setTimeout(r, 0));
+		expect(internals._monitorKeys.has(`t:${tok}`)).toBe(false);
+		expect(calls).toEqual([
+			{ args: { types: ['ops'] }, opts: { token: tok } },
+			{ args: { types: [] }, opts: { token: tok } },
+		]);
 
-		// Refused setEvents with concurrent addMonitor preserves both prior and new refs
+		// Refused setEvents with concurrent addMonitor drops only setEvents's types and keeps ['flow']
 		const resolvers: Array<() => void> = [];
 		const rejectors: Array<(err: Error) => void> = [];
 		internals._callMonitor = (args, token) =>
@@ -376,9 +391,9 @@ describe('monitor key scope', () => {
 			resolvers.pop()!();
 			await Promise.resolve();
 		}
-		expect(Array.from(internals._monitorKeys.get(`t:${tok}`)?.keys() ?? []).sort()).toEqual(['flow', 'summary']);
+		expect(Array.from(internals._monitorKeys.get(`t:${tok}`)?.keys() ?? [])).toEqual(['flow']);
 
-		// clearAllMonitors while setEvents fails must not resurrect prior refs
+		// clearAllMonitors while setEvents fails keeps the key cleared
 		let rejectBad!: (err: Error) => void;
 		internals._callMonitor = (args, token) => {
 			if (((args as { types?: string[] })?.types ?? []).includes('ops')) {
@@ -408,105 +423,5 @@ describe('monitor key scope', () => {
 		await client.setEvents(tok, ['SUMMARY']);
 		expect(calls).toEqual([]);
 		expect(Array.from(internals._monitorKeys.get(`t:${tok}`)?.entries() ?? [])).toEqual([['summary', 1]]);
-	});
-
-	it('setEvents rollback excludes snapshotted pending addMonitor owners that already failed', async () => {
-		const { client, calls } = makeClientShell();
-		const tok = '=control/0123456789abcdef0123456789abcdef';
-		const internals = client as unknown as {
-			_monitorKeys: Map<string, Map<string, number>>;
-			_callMonitor: (args: unknown, token?: string) => Promise<void>;
-		};
-
-		// Accepted summary subscription
-		await client.addMonitor({ token: tok }, ['summary']);
-		calls.length = 0;
-
-		const resolvers: Array<() => void> = [];
-		const rejectors: Array<(err: Error) => void> = [];
-		internals._callMonitor = (args, token) =>
-			new Promise<void>((resolve, reject) => {
-				calls.push({ args, opts: token === undefined ? undefined : { token } });
-				resolvers.push(resolve);
-				rejectors.push(reject);
-			});
-
-		// Pending addMonitor(['flow']) followed by setEvents(['output'])
-		const pAdd = client.addMonitor({ token: tok }, ['flow']);
-		const pSet = client.setEvents(tok, ['output']);
-
-		// addMonitor fails FIRST while hidden by setEvents's snapshot; setEvents fails SECOND
-		rejectors[0](new Error('flow timed out'));
-		await expect(pAdd).rejects.toThrow('flow timed out');
-		rejectors[1](new Error('output timed out'));
-		await expect(pSet).rejects.toThrow('output timed out');
-
-		// Drain any reconciliation resync
-		while (resolvers.length > 2) {
-			resolvers.pop()!();
-			await Promise.resolve();
-		}
-
-		// Accepted 'summary' survives; failed 'flow' is NOT restored and not requested by resync
-		expect(Array.from(internals._monitorKeys.get(`t:${tok}`)?.entries() ?? [])).toEqual([['summary', 1]]);
-		const resyncCalls = calls.slice(2);
-		for (const call of resyncCalls) {
-			expect((call.args as { types: string[] }).types).toEqual(['summary']);
-		}
-
-		// Now verify the complementary case: a snapshotted pending add that SUCCEEDS before setEvents fails is preserved
-		calls.length = 0;
-		resolvers.length = 0;
-		rejectors.length = 0;
-		const pAddOk = client.addMonitor({ token: tok }, ['detail']);
-		const pSetFail = client.setEvents(tok, ['output']);
-		resolvers[0]();
-		await pAddOk;
-		rejectors[1](new Error('output refused'));
-		await expect(pSetFail).rejects.toThrow('output refused');
-		while (resolvers.length > 2) {
-			resolvers.pop()!();
-			await Promise.resolve();
-		}
-		expect(Array.from(internals._monitorKeys.get(`t:${tok}`)?.keys() ?? []).sort()).toEqual(['detail', 'summary']);
-	});
-
-	it('removeMonitor during pending setEvents is not undone when setEvents fails', async () => {
-		const { client, calls } = makeClientShell();
-		const tok = '=control/0123456789abcdef0123456789abcdef';
-		const internals = client as unknown as {
-			_monitorKeys: Map<string, Map<string, number>>;
-			_callMonitor: (args: unknown, token?: string) => Promise<void>;
-		};
-
-		await client.addMonitor({ token: tok }, ['summary']);
-		calls.length = 0;
-
-		const resolvers: Array<() => void> = [];
-		const rejectors: Array<(err: Error) => void> = [];
-		internals._callMonitor = (args, token) =>
-			new Promise<void>((resolve, reject) => {
-				calls.push({ args, opts: token === undefined ? undefined : { token } });
-				resolvers.push(resolve);
-				rejectors.push(reject);
-			});
-
-		const pSet = client.setEvents(tok, ['summary']);
-		const pRemove = client.removeMonitor({ token: tok }, ['summary']);
-
-		resolvers[1]();
-		await pRemove;
-		rejectors[0](new Error('setEvents refused'));
-		await expect(pSet).rejects.toThrow('setEvents refused');
-
-		while (resolvers.length > 2) {
-			resolvers.pop()!();
-			await Promise.resolve();
-		}
-
-		expect(internals._monitorKeys.has(`t:${tok}`)).toBe(false);
-		for (const call of calls.slice(2)) {
-			expect((call.args as { types: string[] }).types).toEqual([]);
-		}
 	});
 });

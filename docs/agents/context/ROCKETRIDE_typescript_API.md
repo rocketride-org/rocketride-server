@@ -925,6 +925,7 @@ type MonitorKey =
 - `{ teamId, projectId, source }` — the **team's DEPLOYED run** (`teamId` present always addresses the team's deploy continuum; `runKind` is ignored there)
 - `{ runKind: 'deploy', projectId, source }` — your **personal (@me) deploy run**: deploy-kind but user-owned, the one case teamId-presence cannot express
 - `pipeId` scopes the subscription to a single pipe within the task
+- Unknown properties on `key` (such as snake_case `team_id` instead of `teamId`, or extra fields on a `{ token }` key) reject locally with an `Error`, and unknown `rrext_monitor` arguments are refused by the server.
 
 **Event-type vocabulary:** the `types` array takes `EVENT_TYPE` names, matched **case-insensitively** — `'task'`, `'summary'`, `'flow'`, `'output'`, `'sse'`, `'detail'`, `'debugger'`, `'dashboard'`, `'billing'`, `'deploy'`, `'all'` (and `'none'` to clear). These are event *categories*, not raw event names — `'summary'` delivers `apaevt_status_*` summaries, `'flow'` delivers `apaevt_flow`, etc.
 

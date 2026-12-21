@@ -300,6 +300,25 @@ def test_cli_headers_replace_ambient_env_headers_on_http(monkeypatch):
         assert hdrs.get('content-encoding') == 'gzip'
 
 
+def test_replace_http_headers_refuses_unrecognized_layout_when_ambient_env_set(monkeypatch):
+    """Unrecognized HTTP exporter header layout raises when ambient OTLP header env vars are set, else returns."""
+    from rocketride.otelbridge.setup import _replace_http_headers
+
+    class _UnknownExporter:
+        pass
+
+    monkeypatch.delenv('OTEL_EXPORTER_OTLP_HEADERS', raising=False)
+    monkeypatch.delenv('OTEL_EXPORTER_OTLP_TRACES_HEADERS', raising=False)
+    monkeypatch.delenv('OTEL_EXPORTER_OTLP_METRICS_HEADERS', raising=False)
+
+    monkeypatch.setenv('OTEL_EXPORTER_OTLP_HEADERS', 'Authorization=Basic eA==')
+    with pytest.raises(RuntimeError, match='OTEL_EXPORTER_OTLP_HEADERS'):
+        _replace_http_headers(_UnknownExporter(), {'x-explicit': '1'})
+
+    monkeypatch.delenv('OTEL_EXPORTER_OTLP_HEADERS', raising=False)
+    assert _replace_http_headers(_UnknownExporter(), {'x-explicit': '1'}) is None
+
+
 # =========================================================================
 # PROVIDER CONSTRUCTION
 # =========================================================================

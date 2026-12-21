@@ -864,6 +864,9 @@ Add a monitor subscription. If the key already exists, the new types are merged 
   - `'pipe_id'` (int): scope to one data pipe;
   - `'team_id'` (str): address the team's DEPLOYED run (team scope is always the deploy continuum);
   - `'run_kind'` (str): teamless-scope selector — `'dev'` (or omitted) = your own dev run; `'deploy'` = your PERSONAL (@me) deploy run (deploy-kind but user-owned, the one case team-presence cannot express). Any other value raises `ValueError`. Ignored when `'team_id'` is set.
+  - `'version'` (int): pin to a specific published version.
+
+Unknown keys in `key` (such as camelCase `'teamId'` instead of `'team_id'`, or extra fields on a token key) raise `ValueError` locally, and unknown `rrext_monitor` arguments are refused by the server.
 
 `types` are event classes such as `['summary', 'flow']`, `['output']`, or `['all']`.
 
