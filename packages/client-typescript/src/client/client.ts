@@ -101,6 +101,12 @@ interface MonitorRetry {
 /** The refusal of the retired per-call `team` option (plan 11.1 B44); the server words it the same way. */
 const TEAM_OPTION_RETIRED = 'team= is retired: write a rooted address, @<team>/... or =team/<tid>/...';
 
+/** The same refusal for `use()`, which takes no address itself: `submit()` does. */
+const TEAM_OPTION_RETIRED_START = `${TEAM_OPTION_RETIRED}, with submit(); a run started here is your own`;
+
+/** The same refusal for `getTaskToken()`, which takes no address: its `teamId` names the team. */
+const TEAM_OPTION_RETIRED_TOKEN = 'team= is retired: pass teamId (=team/<tid>, as a deployment row carries it)';
+
 /**
  * Refuse the retired per-call `team` option.
  *
@@ -110,14 +116,16 @@ const TEAM_OPTION_RETIRED = 'team= is retired: write a rooted address, @<team>/.
  * is a caller still writing the old form and is told what to write instead.
  * `submit()`, `tool()` and `interfaces()` lost the option from their types,
  * and refuse it too when an untyped caller still sends it, rather than drop
- * it and land on another rung.
+ * it and land on another rung; `use()` and `getTaskToken()` never had it and
+ * refuse it for the same reason.
  *
  * @param team - What the caller passed in the retired slot
+ * @param message - What to write instead, for a call that takes no address itself
  * @throws Error when `team` is anything but `undefined`, `null` or `''`
  */
-function refuseTeamOption(team: unknown): void {
+function refuseTeamOption(team: unknown, message: string = TEAM_OPTION_RETIRED): void {
 	if (team !== undefined && team !== null && team !== '') {
-		throw new Error(TEAM_OPTION_RETIRED);
+		throw new Error(message);
 	}
 }
 
@@ -2224,6 +2232,9 @@ export class RocketRideClient extends DAPClient {
 		const { token, filepath, pipeline, source, threads, useExisting, args, ttl, pipelineTraceLevel, name, env, appId, app } = options;
 		const envIgnored = Object.keys(env ?? {}).length > 0;
 
+		// An untyped caller's team would be dropped and the run started on their own rung
+		refuseTeamOption((options as Record<string, unknown>).team, TEAM_OPTION_RETIRED_START);
+
 		// Validate required parameters
 		if (app !== undefined) {
 			if (pipeline !== undefined || filepath !== undefined) {
@@ -2634,8 +2645,10 @@ export class RocketRideClient extends DAPClient {
 	 * take. Use it to find a control another session started (the id a
 	 * `use()` or `submit()` returned stays valid across a restart).
 	 *
-	 * The scope IS the kind: pass teamId to resolve the team's DEPLOYED run;
-	 * omit it to resolve your own dev run.
+	 * The scope IS the kind: pass teamId to resolve the team's DEPLOYED run.
+	 * Omit it and the first run that answers is resolved: your dev run, your
+	 * own deployment's, your teams' in team order, your organization's, then
+	 * yours on the store, so it may be a deployment's.
 	 *
 	 * THROWS when there is no such run, and when there is one the caller may
 	 * not see: the server resolves the run and checks `task.monitor` through
@@ -2643,13 +2656,20 @@ export class RocketRideClient extends DAPClient {
 	 * rather than as a value. There is no "not found" return to read -- a
 	 * successful answer always carries the control id.
 	 *
-	 * @param options.projectId - The project identifier.
+	 * @param options.projectId - The pipeline's own id, or its full name (`developerId.pipelineId`, as a deployment
+	 *   row has it); your run of another publisher's store pipeline is found by the full name only.
 	 * @param options.source - The source component identifier.
-	 * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
+	 * @param options.teamId - Address the team's DEPLOY run: a deployment row's `teamId` passed back unchanged
+	 *   (a row of your organization's place or of the store (`@public`) finds the run there; on the store's, only your own run, and a
+	 *   schedule's or a run-now's run there only on a local install, where you and the organization have one id), or a team id; omit for
+	 *   the first run that answers (above).
 	 * @returns The control id.
 	 * @throws CommandException - No such run, or one this caller may not monitor.
+	 * @throws Error when an untyped caller passes the retired `team`, before anything is sent
 	 */
 	async getTaskToken(options: { projectId: string; source: string; teamId?: string }): Promise<string> {
+		// An untyped caller's team would be dropped and the id of their own run returned
+		refuseTeamOption((options as Record<string, unknown>).team, TEAM_OPTION_RETIRED_TOKEN);
 		const body = await this.call('rrext_get_token', {
 			projectId: options.projectId,
 			source: options.source,
