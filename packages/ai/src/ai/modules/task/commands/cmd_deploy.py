@@ -918,7 +918,7 @@ class DeployCommands(_DeployBase):
         # from its own definition as the engine expands it: one the engine refuses refuses the upload. So does
         # one that breaks a rule the server holds it to at every validate and start, which no build or node test
         # has checked for an uploaded node
-        node.update(await asyncio.to_thread(summary_record, node, True))
+        node.update(await asyncio.to_thread(summary_record, node, True, self._brings_credential_type(args)))
         artifact = {'kind': 'node', 'nodeId': node['nodeId'], 'module': node['module'], 'sha256': node['sha256']}
 
         # A node the platform seeds keeps its name: an upload under it would stand beside the seeded
@@ -945,6 +945,21 @@ class DeployCommands(_DeployBase):
         return await self._add_version(
             request, args, self._registry_id(node['nodeId']), artifact, {'node': node}, write_content
         )
+
+    def _brings_credential_type(self, args: Dict[str, Any]) -> bool:
+        """Whether this upload publishes its version to @public on the platform's org, with no review step.
+
+        Only such a version makes the credential type it declares one the server serves: the public binding
+        reads the platform's declarations again (``node_store.public_binding_changed``). On a server with a review
+        step the version is stored as a draft and the one-step @public publish is refused after it, so the type
+        would stay unknown to every validate. A target the door then refuses brings nothing either.
+        """
+        if account.review_ladder or not args.get('deployTo'):
+            return False
+        try:
+            return parse_target(str(args['deployTo'])).kind == 'public' and self._org_id() == account.platform_org_id()
+        except Exception:  # noqa: BLE001 - a target no audience reads is refused by _add_version, before any write
+            return False
 
     async def _add_version(
         self,

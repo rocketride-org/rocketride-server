@@ -16,8 +16,9 @@ import json
 
 import pytest
 
-from ai.account import node_deploy
-from ai.credentials.credential_types import forget_credential_types
+from ai.account import account, node_deploy
+from ai.credentials import credential_types as credential_types_module
+from ai.credentials.credential_types import CredentialTypes, forget_credential_types
 from ai.modules.task import node_store
 from tests.ai.account.test_node_deploy import _add, _conn, _package, _versions
 from tests.ai.account import test_node_deploy
@@ -120,14 +121,95 @@ async def test_a_credentials_block_that_keeps_the_rules_is_stored(served):
     await _stored(_with_credentials(_form(when={'auth': ['connection']})))
 
 
+# =============================================================================
+# A CREDENTIAL TYPE ONLY THE NODE ITSELF DECLARES
+# =============================================================================
+
+OWN_TYPE = _form(type='qa_acme_own', label='Own')
+NEW_TYPE_HINT = "comes in only with a version the same upload publishes to `@public` on the platform's organization"
+REVIEWED_HINT = 'A server that reviews `@public` versions takes no new credential type from an upload'
+
+
+@pytest.fixture
+def platform(monkeypatch):
+    """Set where the upload is made: on the platform's org or another, with or without a review step."""
+    moved = []
+
+    async def public_binding_changed(org_id):
+        moved.append(org_id)
+
+    monkeypatch.setattr(node_store, 'public_binding_changed', public_binding_changed)
+
+    def on(platform_org, review_ladder):
+        monkeypatch.setattr(account, 'platform_org_id', lambda: 'org-1' if platform_org else 'org-platform')
+        monkeypatch.setattr(account, 'review_ladder', review_ladder)
+        return moved
+
+    return on
+
+
 @pytest.mark.asyncio
-async def test_a_credential_type_only_the_node_itself_declares_keeps_the_loader_rules(served):
-    """Its own form is the type's form here: what ``when`` names is still checked against it."""
-    await _refused(
-        _with_credentials(_form(type='qa_acme_own', label='Own', when={'nosuchkey': ['connection']})),
-        '"credentials.when" names "nosuchkey", which is no setting',
-    )
-    await _stored(_with_credentials(_form(type='qa_acme_own', label='Own', when={'auth': ['connection']})))
+@pytest.mark.parametrize(
+    'deploy_to, platform_org, review_ladder',
+    [
+        (None, True, False),
+        ('@me', True, False),
+        ('@research', True, False),
+        ('@org', True, False),
+        ('@public', False, False),
+        ('@public', False, True),
+        ('@public', True, True),
+    ],
+    ids=['no-target', 'me', 'team', 'org', 'public-other-org', 'public-other-org-reviewed', 'public-reviewed'],
+)
+async def test_a_credential_type_only_the_node_itself_declares_is_refused_unless_it_comes_in_public(
+    served, platform, deploy_to, platform_org, review_ladder
+):
+    """Validate, start and the connections API serve the types the platform's public nodes declare, for every caller."""
+    moved = platform(platform_org, review_ladder)
+    with pytest.raises(node_deploy.NodePackageInvalid) as refused:
+        await _add(_conn(), _with_credentials(OWN_TYPE), **({'deployTo': deploy_to} if deploy_to else {}))
+    assert "'qa_acme_own', which is no credential type the server" in str(refused.value)
+    assert (REVIEWED_HINT if review_ladder else NEW_TYPE_HINT) in str(refused.value)
+    assert await _versions() == []
+    assert moved == []
+
+
+@pytest.mark.asyncio
+async def test_a_credential_type_published_to_public_on_the_platforms_org_in_the_same_upload_is_stored(
+    served, platform
+):
+    """Its public binding reads the declarations again, so validate then knows the type."""
+    moved = platform(True, False)
+    body = (await _add(_conn(), _with_credentials(OWN_TYPE), deployTo='@public'))['body']
+    assert [(entry['version'], entry['state']) for entry in await _versions()] == [(1, 'ready')]
+    assert body['deployment']
+    assert moved == ['org-1']
+
+
+@pytest.mark.asyncio
+async def test_a_type_that_comes_in_public_still_keeps_the_loader_rules(served, platform):
+    platform(True, False)
+    with pytest.raises(
+        node_deploy.NodePackageInvalid, match='"credentials.when" names "nosuchkey", which is no setting'
+    ):
+        await _add(_conn(), _with_credentials({**OWN_TYPE, 'when': {'nosuchkey': ['connection']}}), deployTo='@public')
+    assert await _versions() == []
+
+
+@pytest.mark.asyncio
+async def test_the_hint_is_given_for_a_new_type_only(served, monkeypatch):
+    """Not for a served type's other refusals, nor for a type the engine left out of the table for a reason."""
+    with pytest.raises(node_deploy.NodePackageInvalid) as refused:
+        await _add(_conn(), _with_credentials(_form(when={'nosuchkey': ['connection']})))
+    assert not any(hint in str(refused.value) for hint in (NEW_TYPE_HINT, REVIEWED_HINT))
+
+    left_out = CredentialTypes(refused={'qa_acme_own': 'declared one way in a and another in b'})
+    monkeypatch.setattr(credential_types_module, 'credential_types', lambda: left_out)
+    with pytest.raises(node_deploy.NodePackageInvalid) as refused:
+        await _add(_conn(), _with_credentials(OWN_TYPE))
+    assert "'qa_acme_own', which is no credential type the server" in str(refused.value)
+    assert not any(hint in str(refused.value) for hint in (NEW_TYPE_HINT, REVIEWED_HINT))
 
 
 @pytest.mark.asyncio
@@ -187,13 +269,40 @@ async def test_the_same_fields_in_another_order_are_refused(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_the_nodes_own_public_version_is_left_out_of_the_form_comparison(served, monkeypatch):
-    """As on develop: whether this version replaces that form depends on where it goes (the own-type rule)."""
-    own = _platform_declaration(label='Old label')
-    own['protocol'] = 'acme.echo://'
+@pytest.mark.parametrize(
+    'deploy_to, label, stored',
+    [
+        (None, 'Own', True),
+        ('@me', 'Own', True),
+        (None, 'Other label', False),
+        ('@me', 'Other label', False),
+        ('@org', 'Other label', False),
+        ('@public', 'Other label', True),
+    ],
+    ids=['same-form', 'same-form-me', 'other-form', 'other-form-me', 'other-form-org', 'other-form-public'],
+)
+async def test_a_new_version_replaces_its_own_public_form_only_when_published_where_that_one_is_read(
+    monkeypatch, platform, deploy_to, label, stored
+):
+    """Validate reads the type from the node's public version: anywhere else a new form would not be the one read."""
+    own = {**_platform_declaration(), 'protocol': 'acme.echo://'}
+    own['credentials'] = {**OWN_TYPE, 'properties': ['qa_platform.apikey']}
     monkeypatch.setattr(node_store, 'declarations', lambda: (True, [own]))
-
-    await _stored(_with_credentials(_form()))
+    forget_credential_types()
+    platform(True, False)
+    arguments = {'deployTo': deploy_to} if deploy_to else {}
+    data = _with_credentials({**OWN_TYPE, 'label': label})
+    if stored:
+        await _add(_conn(), data, **arguments)
+        assert [entry['version'] for entry in await _versions()] == [1]
+    else:
+        with pytest.raises(
+            node_deploy.NodePackageInvalid,
+            match='refuses the credential form of acme.echo: .*declared one way.*acme.echo.public is its version on `@public`',
+        ):
+            await _add(_conn(), data, **arguments)
+        assert await _versions() == []
+    forget_credential_types()
 
 
 # =============================================================================

@@ -314,7 +314,14 @@ own nodes of its type: one whose form differs is refused, and only that node
 is unavailable. A node upload compares the form with those of the platform's
 nodes of its type and refuses one that differs, with the engine's sentence; it
 also refuses a block that breaks a rule a validation reads against the node's
-own settings (what `when` names, a scope's field). A
+own settings (what `when` names, a scope's field). Validate, start and the
+connections API serve the types the platform's public nodes declare, for every
+caller, so the upload refuses a type no node the server serves declares, unless
+the same upload publishes the version to `@public` on the platform's
+organization (`deployTo: '@public'`) on a server with no review step: that
+binding makes the server read the platform's declarations again. A node's own
+version on `@public` is the form every validate reads, so a new version that
+changes it is refused unless it is published there in the same way. A
 field's short name is what the node reads from the fields it is handed. The
 type is pinned in several tests, and a change that misses one fails the gate.
 Change a type, or convert a node onto a new one, in one pass over:
