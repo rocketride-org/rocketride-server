@@ -27,6 +27,17 @@ const SHEET_ID = 'rr-checkout-css';
 /** Type in the Desktop's look: the Settings kit's text styles. */
 const F = 'var(--rr-font-family)';
 
+/** The kit's text styles (settingsStyles T), for the Desktop's look. */
+const T = {
+	title: `800 24px/1.2 ${F}`,
+	heading: `700 18px/1.3 ${F}`,
+	subhead: `700 16px/1.35 ${F}`,
+	body: `400 13px/1.5 ${F}`,
+	small: `400 12px/1.45 ${F}`,
+	label: `600 11px/1.3 ${F}`,
+	button: `600 13px/1 ${F}`,
+};
+
 /** A custom property with the default look's value as its fallback. */
 const v = (name: string, fallback: string): string => `var(--rr-co-${name},${fallback})`;
 
@@ -166,7 +177,51 @@ const CHECKOUT_CSS = [
 	`.rr-co-dlg.is-desk > div:first-child{padding:20px 24px 4px !important;border:0 !important;background:transparent !important;font:700 18px/1.3 ${F} !important}`,
 	`.rr-co-dlg.is-desk > div:last-child{border-top:0 !important;padding:12px 24px 20px !important}`,
 
+	// The Desktop's look over all of it: the kit's type, left-aligned cards, small square
+	// buttons, the big button at the right as in the Desktop's sheets
+	`.rr-co.is-desk .rr-co-x{top:12px;right:12px;display:grid;place-items:center;width:28px;height:28px;padding:0;border-radius:8px;font-size:20px;transition:background .15s,color .15s}`,
+	`.rr-co.is-desk .rr-co-x:hover{background:var(--rr-bg-toolbar-hover);color:var(--rr-text-primary)}`,
+	`.rr-co.is-desk .rr-co-head{padding:24px 56px 0 24px}`,
+	`.rr-co.is-desk .rr-co-desc{margin-top:4px;font:${T.body};color:var(--rr-text-secondary)}`,
+	`.rr-co.is-desk .rr-co-body{padding:20px 24px 24px}`,
+	`.rr-co.is-desk .rr-co-error,.rr-co.is-desk .rr-co-status{font:${T.body}}`,
+	`.rr-co.is-desk .rr-co-back{padding-bottom:12px;font:${T.body}}`,
+	`.rr-co.is-desk .rr-co-seg-row{justify-content:flex-start;margin-bottom:16px}`,
+	`.rr-co.is-desk .rr-co-seg button{font:${T.body}}`,
+	`.rr-co.is-desk .rr-co-seg button.is-on{font-weight:600}`,
+	`.rr-co.is-desk .rr-co-grid{gap:12px;margin-bottom:20px}`,
+	`.rr-co.is-desk .rr-co-card{border:0;box-shadow:0 0 0 1px var(--rr-border)}`,
+	`.rr-co.is-desk .rr-co-card.is-pick:not(.is-on):hover{box-shadow:0 0 0 1px var(--rr-border-hover)}`,
+	`.rr-co.is-desk .rr-co-card.is-on{box-shadow:0 0 0 2px var(--rr-text-primary)}`,
+	`.rr-co.is-desk .rr-co-card-head{display:flex;flex-direction:column;align-items:flex-start;padding:16px 16px 0;text-align:left}`,
+	`.rr-co.is-desk .rr-co-current{align-self:flex-start;margin-bottom:8px;padding:2px 8px;font:${T.label};letter-spacing:0;text-transform:none}`,
+	`.rr-co.is-desk .rr-co-tier{font:${T.subhead};letter-spacing:-.2px;text-transform:none;color:var(--rr-text-primary)}`,
+	`.rr-co.is-desk .rr-co-price{margin-top:8px;font:${T.title};letter-spacing:-.4px}`,
+	`.rr-co.is-desk .rr-co-interval{margin-top:2px;font:${T.small}}`,
+	`.rr-co.is-desk .rr-co-card-trial{align-items:flex-start}`,
+	`.rr-co.is-desk .rr-co-card-trial-terms{font:${T.small}}`,
+	`.rr-co.is-desk .rr-co-feats{padding:12px 16px 16px}`,
+	`.rr-co.is-desk .rr-co-feat-list{gap:6px}`,
+	`.rr-co.is-desk .rr-co-feat{gap:8px;font:${T.small};color:var(--rr-text-secondary)}`,
+	`.rr-co.is-desk .rr-co-feat-check{font-size:11px;font-weight:600;color:var(--rr-text-primary)}`,
+	`.rr-co.is-desk .rr-co-action,.rr-co.is-desk .rr-co-cta{box-sizing:border-box;display:flex;align-items:center;justify-content:center;width:auto;height:32px;margin:0 16px 16px;padding:0 12px;font:${T.button}}`,
+	`.rr-co.is-desk .rr-co-action{border-color:var(--rr-border-hover);background:var(--rr-bg-card,var(--rr-bg-default))}`,
+	`.rr-co.is-desk .rr-co-promo{margin:0 0 16px}`,
+	`.rr-co.is-desk .rr-co-promo-label{font:${T.body};font-weight:600}`,
+	`.rr-co.is-desk .rr-co-promo-input{box-sizing:border-box;height:36px;padding:0 12px;border-color:var(--rr-border-input,var(--rr-border-hover));font:${T.body}}`,
+	`.rr-co.is-desk .rr-co-apply{box-sizing:border-box;height:36px;padding:0 14px;border-color:var(--rr-border-hover);background:var(--rr-bg-card,var(--rr-bg-default));font:${T.button}}`,
+	`.rr-co.is-desk .rr-co-go{width:auto;min-width:120px;height:36px;margin-left:auto;padding:0 20px;font:${T.button}}`,
+	`.rr-co.is-desk .rr-co-done .rr-co-go{margin:20px auto 0}`,
+	`.rr-co.is-desk .rr-co-recap{border:0;border-radius:12px;background:var(--rr-bg-card,var(--rr-bg-default));box-shadow:0 0 0 1px var(--rr-border)}`,
+	`.rr-co.is-desk .rr-co-recap-name{font:${T.body};font-weight:600}`,
+	`.rr-co.is-desk .rr-co-recap-amount{font:${T.body}}`,
+	`.rr-co.is-desk .rr-co-renew{font:${T.small};text-align:right}`,
+	// Room in the scroller for the cards' rings, which are drawn outside their edges
+	`.rr-co-dlg.is-desk .rr-co-tu-body{margin:-2px;padding:2px}`,
+	`.rr-co-dlg.is-desk .rr-co-grid{margin-bottom:0}`,
+
 	// A phone: the window takes the screen and the buttons sit side by side
+	`@media (max-width:600px){.rr-co.is-desk .rr-co-go{width:100%;height:44px;margin-left:0}.rr-co.is-desk .rr-co-card-head{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;align-items:baseline;padding-top:14px}.rr-co.is-desk .rr-co-current,.rr-co.is-desk .rr-co-card-trial{grid-column:1 / -1}.rr-co.is-desk .rr-co-price{grid-column:2;grid-row:span 2;margin:0;font:${T.heading};text-align:right}.rr-co.is-desk .rr-co-interval{grid-column:1;margin:0}.rr-co.is-desk .rr-co-feats{padding:8px 16px 14px}}`,
 	`@media (max-width:600px){.rr-co-scrim.is-desk .rr-co-modal{max-width:none;height:100%;border-radius:0;box-shadow:none;overflow-y:auto}.rr-co-scrim.is-desk .rr-co-body{padding:20px}.rr-co-scrim.is-desk .rr-co-head{padding:24px 20px 8px}.rr-co.is-desk .rr-co-grid{grid-template-columns:1fr !important}.rr-co-dlg.is-desk .rr-co-btn{flex:1 1 0;min-width:0}}`,
 	`@media (prefers-reduced-motion:reduce){.rr-co *{transition:none !important}}`,
 ].join('\n');
