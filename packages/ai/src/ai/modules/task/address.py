@@ -307,6 +307,12 @@ VERSION_PATTERN = re.compile(r'[1-9][0-9]*')
 #: The refusal of the retired per-call ``team`` option (plan 11.1 B44).
 TEAM_OPTION_RETIRED = 'team= is retired: write a rooted address, @<team>/... or =team/<tid>/...'
 
+#: The same refusal for ``execute``, which takes no address itself: ``submit()`` does.
+TEAM_OPTION_RETIRED_START = f'{TEAM_OPTION_RETIRED}, with submit(); a run started here is your own'
+
+#: The same refusal for ``rrext_get_token``, which takes no address: its ``teamId`` names the team.
+TEAM_OPTION_RETIRED_TOKEN = 'team= is retired: pass teamId (=team/<tid>, as a deployment row carries it)'
+
 
 class Target(NamedTuple):
     """
@@ -439,7 +445,7 @@ def format_target(target: Target) -> str:
     return format_root(target.root, target.ref, target.by_id, rest)
 
 
-def refuse_team_option(arguments: Optional[Mapping[str, Any]]) -> None:
+def refuse_team_option(arguments: Optional[Mapping[str, Any]], message: str = TEAM_OPTION_RETIRED) -> None:
     """
     Refuse the retired per-call ``team`` option (plan 11.1 B44).
 
@@ -448,12 +454,13 @@ def refuse_team_option(arguments: Optional[Mapping[str, Any]]) -> None:
 
     Args:
         arguments: The verb's arguments.
+        message: What to write instead, for a verb that takes no address itself.
 
     Raises:
         TaskError: ``TASK_INVALID_ARGUMENT`` (``field='team'``) when ``team`` is present.
     """
     if isinstance(arguments, Mapping) and arguments.get('team') not in (None, ''):
-        raise TaskError(TaskError.INVALID_ARGUMENT, TEAM_OPTION_RETIRED, field='team')
+        raise TaskError(TaskError.INVALID_ARGUMENT, message, field='team')
 
 
 # =============================================================================

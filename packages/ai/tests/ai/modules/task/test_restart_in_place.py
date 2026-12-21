@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import re
 from types import SimpleNamespace
 from typing import Any, Dict, Optional
@@ -112,6 +113,13 @@ def _instruction(tone: str) -> str:
 def _toned(tone: str = 'dry') -> Dict[str, Any]:
     """The pipeline whose prompt instructions are one written instruction for ``tone``."""
     return _pipeline(instructions=[_instruction(tone)])
+
+
+def _numbered(size: Any) -> Dict[str, Any]:
+    """The pipeline with one number in the prompt's config."""
+    pipeline = _pipeline()
+    pipeline['components'][1]['config']['size'] = size
+    return pipeline
 
 
 async def _restart(ts, control, pipeline, *, user='user-a', **arguments) -> Dict[str, Any]:
@@ -2427,6 +2435,74 @@ async def test_another_person_restarting_with_the_same_pipeline_reordered_is_acc
 
     assert result['token'] == control.control_id and ts._task_control[control.key] is control
     assert _by_component_id(control.pipeline) == _by_component_id(stored)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('person', ['user-a', 'user-b'], ids=['own person', 'teammate'])
+async def test_a_restart_with_the_deployed_file_is_no_change_however_it_spells_whole_numbers(catalog, engines, person):
+    """The version holds 1, the file it was deployed from says 1.0: the run keeps its pipeline and its global key."""
+    ts = _server()
+    control = await _team_run(ts, _numbered(1))
+    stored, key = json.dumps(control.pipeline, sort_keys=True), control.global_key
+
+    await _restart_as(ts, control, _numbered(1.0), _person(person))
+
+    assert (json.dumps(control.pipeline, sort_keys=True), control.global_key) == (stored, key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('person', ['user-a', 'user-b'], ids=['own person', 'teammate'])
+@pytest.mark.parametrize('sent', [[1.0, 1e20], [1, 10**20]], ids=['python', 'typescript'])
+async def test_a_number_the_engine_takes_only_as_a_float_is_no_change_either(catalog, engines, person, sent):
+    """The version holds 1e+20; JavaScript sends its 21 digits, which the engine cannot take as an integer."""
+    ts = _server()
+    control = await _team_run(ts, _numbered([1, 1e20]))
+    stored, key = json.dumps(control.pipeline, sort_keys=True), control.global_key
+
+    await _restart_as(ts, control, _numbered(sent), _person(person))
+
+    assert (json.dumps(control.pipeline, sort_keys=True), control.global_key) == (stored, key)
+
+
+@pytest.mark.asyncio
+async def test_a_restart_with_the_deployed_file_and_an_edit_changes_only_the_edit(catalog, engines):
+    """The file says 1.0 and has one thing more than the version (the store block, a moved view): no number changes."""
+    ts = _server()
+    control = await _team_run(ts, _numbered(1))
+    key = control.global_key
+
+    await _restart_as(ts, control, {**_numbered(1.0), 'viewport': {'x': 5.0}}, _person('user-a'))
+
+    assert control.global_key == key and control.pipeline['viewport'] == {'x': 5}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('number', [2.0, True, 1.5])
+async def test_another_person_restarting_with_another_number_is_still_refused(catalog, engines, number):
+    """Only the spelling is forgiven: another number, or true for 1, is a changed pipeline."""
+    ts = _server()
+    control = await _team_run(ts, _numbered(1))
+    with pytest.raises(PermissionError):
+        await _restart_as(ts, control, _numbered(number), _person('user-b'))
+
+
+@pytest.mark.asyncio
+async def test_a_run_of_a_version_stored_with_1_0_is_compared_as_written(catalog, engines):
+    """A version stored before the rule holds 1.0: a teammate still restarts it with its file, 1.0 and all."""
+    ts = _server()
+    control = await _team_run(ts, _numbered(1.0))
+    await _restart_as(ts, control, _numbered(1.0), _person('user-b'))
+    assert json.dumps(control.pipeline['components'][1]['config']['size']) == '1.0'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('started', 'sent'), [(1, 1.0), (1.0, 1)])
+async def test_a_run_of_a_file_takes_the_number_as_its_person_writes_it(catalog, engines, started, sent):
+    """No version stands behind a development run, so what its person sends is what it runs."""
+    ts = _server()
+    control = await _start(ts, _numbered(started))
+    await _restart(ts, control, _numbered(sent))
+    assert json.dumps(control.pipeline['components'][1]['config']['size']) == json.dumps(sent)
 
 
 @pytest.mark.asyncio

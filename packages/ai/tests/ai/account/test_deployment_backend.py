@@ -105,6 +105,78 @@ class TestVersionEntries:
         assert found[('org-1', 'acme.proj-1', 2)]['comment'] == 'second'
 
 
+#: One pipeline file as the server stored it before whole numbers had one spelling: deployed with the Python client
+#: (``x`` is 1.0, ``y`` is -0.0) and with the TypeScript one (1 and 0). Recorded from a running server.
+RECORDED = """{
+ "components": [
+  {
+   "config": {
+    "mode": "Source",
+    "type": "rocketride.webhook"
+   },
+   "id": "w",
+   "provider": "rocketride.webhook"
+  },
+  {
+   "config": {
+    "laneName": "text"
+   },
+   "id": "r",
+   "input": [
+    {
+     "from": "w",
+     "lane": "text"
+    }
+   ],
+   "provider": "rocketride.response_text"
+  }
+ ],
+ "name": "N",
+ "project_id": "n220d893c",
+ "schema": 2,
+ "source": "w",
+ "store": {},
+ "viewport": {
+  "x": %s,
+  "y": %s,
+  "zoom": 1.5
+ },
+ "z": 0
+}"""
+RECORDED_VERSIONS = [
+    (RECORDED % ('1.0', '-0.0'), 489, 'f82bb28aeba2f4acc14ce6b577919dbdbfdc5144ee96e939b02a6fdf770dfaa4'),
+    (RECORDED % ('1', '0'), 484, '8277c8e7775c4b82a45f309fa1311b37b20d02467e801820ade0317f9076feb7'),
+]
+
+
+class TestRecordedVersions:
+    """Versions published before whole numbers had one spelling keep their file, size and fingerprint."""
+
+    @pytest.mark.asyncio
+    async def test_a_recorded_version_loads_as_it_was_stored(self, backend, store):
+        name, folder = 'acme.n220d893c', 'orgs/org-1/files/.deployments/acme.n220d893c'
+        entries = []
+        for number, (text, size, sha) in enumerate(RECORDED_VERSIONS, 1):
+            path = f'{folder}/v{number:06d}-{sha[:8]}.json'
+            await store.write_file(path, text)
+            entries.append({'version': number, 'sha256': sha, 'bytes': size, 'kind': 'pipe', 'artifactPath': path})
+        meta = {'projectId': name, 'orgId': 'org-1', 'versions': entries, 'publishes': {}, 'history': []}
+        await store.write_file(f'{folder}/meta.json', json.dumps(meta))
+
+        for number, (text, _size, _sha) in enumerate(RECORDED_VERSIONS, 1):
+            loaded = await backend.artifact('org-1', name, number)
+            assert json.dumps(loaded, sort_keys=True, indent=1) == text, (
+                'handed out with the numbers it was stored with'
+            )
+            assert await store.read_file(entries[number - 1]['artifactPath']) == text
+
+    @pytest.mark.asyncio
+    async def test_the_fingerprint_rule_gives_the_recorded_fingerprints(self, backend):
+        for text, size, sha in RECORDED_VERSIONS:
+            entry = await backend.publish('org-1', 'acme.n220d893c', json.loads(text), ACTOR)
+            assert (entry['bytes'], entry['sha256']) == (size, sha)
+
+
 class TestPublish:
     @pytest.mark.asyncio
     async def test_versions_are_monotonic_and_immutable(self, backend, store):
