@@ -736,6 +736,41 @@ async def test_a_wider_setting_than_granted_asks_again(catalog, engines, nodes, 
 
 
 @pytest.mark.asyncio
+async def test_a_connection_granted_twice_with_other_settings_covers_both_and_a_third_asks(
+    catalog, engines, nodes, ring, consents, roles, monkeypatch
+):
+    monkeypatch.setitem(ALLOWED, 'collection', ['docs', 'payroll', 'hr'])
+    ring.add('row-1', 'user', USER)
+    _grant(consents, ('user', USER), DOC_BRAIN, _use(collection='docs'))
+    _grant(consents, ('user', USER), DOC_BRAIN, _use(collection='payroll'))
+
+    assert _ran(await _published(_server(), _stored(_node(collection='docs'))))
+    assert _ran(await _published(_server(), _stored(_node(collection='payroll'))))
+    asked = _asked(await _published(_server(), _stored(_node(collection='hr'))))
+    assert _uses(asked) == [('store_1', 'Docs', 'user', 'row-1', True, False)]
+
+
+def test_a_grant_keeps_each_settings_variant_once_and_none_a_wider_one_covers():
+    docs, payroll = _use(collection='docs'), _use(collection='payroll')
+    both = _use(collection=['docs', 'payroll'])
+
+    assert [use['settings'] for use in merged([docs], [payroll])] == [{'collection': 'docs'}, {'collection': 'payroll'}]
+    assert [use['settings'] for use in merged([docs, payroll], [docs])] == [
+        {'collection': 'payroll'},
+        {'collection': 'docs'},
+    ]
+    assert [use['settings'] for use in merged([docs, payroll], [both])] == [{'collection': ['docs', 'payroll']}]
+    assert [use['settings'] for use in merged([both], [docs])] == [{'collection': ['docs', 'payroll']}]
+
+
+def test_an_answer_leaves_waiting_only_the_variants_it_does_not_cover():
+    docs, payroll = _use(collection='docs'), _use(collection='payroll')
+
+    assert [use['settings'] for use in without([docs, payroll], [payroll])] == [{'collection': 'docs'}]
+    assert without([docs, payroll], [_use(collection=['docs', 'payroll'])]) == []
+
+
+@pytest.mark.asyncio
 async def test_a_use_that_now_wants_more_carries_what_was_granted_before(
     catalog, engines, nodes, ring, consents, roles
 ):

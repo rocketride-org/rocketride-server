@@ -194,14 +194,12 @@
 		"chroma.tenant": {
 			"title": "Tenant",
 			"description": "The Chroma tenant the collection is in: your Chroma Cloud tenant's ID, or default_tenant on your own server unless it has others. The node's connection must allow it. Leave it empty to use the one tenant the connection allows.",
-			"type": "string",
-			"minLength": 1
+			"type": "string"
 		},
 		"chroma.database": {
 			"title": "Database",
 			"description": "The Chroma database the collection is in: your Chroma Cloud database's name, or default_database on your own server unless it has others. The node's connection must allow it. Leave it empty to use the one database the connection allows.",
-			"type": "string",
-			"minLength": 1
+			"type": "string"
 		},
 		"chroma.serverName": {
 			"type": "string",
