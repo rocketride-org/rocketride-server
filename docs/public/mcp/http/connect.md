@@ -138,9 +138,12 @@ shell profile (for example `export ROCKETRIDE_APIKEY=rr_...` in `~/.zshrc`).
 it as the `Authorization: Bearer rr_...` header, from `ROCKETRIDE_APIKEY` where
 your client supports reading a variable (Cursor and Grok above). The RocketRide
 SDKs and CLI use `ROCKETRIDE_URI` for the engine address and `ROCKETRIDE_APIKEY`
-for the key. There is no Anthropic or other model-provider variable to set for
-MCP: a pipeline's model key is a connection you choose in Settings > Agent
-Connections.
+for the key. The CLI's deploy commands use `ROCKETRIDE_DEPLOY_URI` and
+`ROCKETRIDE_DEPLOY_APIKEY` instead and do not fall back to the first pair, so set
+both pairs if you deploy from the CLI. There is no Anthropic or other model-provider variable to set for
+MCP: a pipeline's model key is a connection. The model node names it in its
+config (`"connection": "Anthropic"`), and you add one by that name in Settings >
+Agent Connections.
 
 **Cloud agents.** Cursor's hosted cloud agents do not read
 `~/.cursor/mcp.json`. Add the server at

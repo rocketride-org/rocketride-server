@@ -1037,6 +1037,8 @@ module.exports = {
 	nodeDescription,
 	stampLastUpdate,
 	stampSourcePath,
+	pngSize,
+	sizeExampleImages,
 	assertNoUnexpectedPlaceholders,
 	EXPECTED_PLACEHOLDERS,
 };

@@ -16,8 +16,8 @@ const SUPPORT_EMAIL = 'support@rocketride.ai';
  */
 export default function TrustBlock(): ReactNode {
 	const { metadata, frontMatter } = useDoc();
-	if (metadata.permalink === '/') return null;
 	const { siteConfig } = useDocusaurusContext();
+	if (metadata.permalink === '/') return null;
 	const { engineVersion, tsClientVersion, pyClientVersion } = siteConfig.customFields as { engineVersion: string; tsClientVersion: string; pyClientVersion: string };
 	// Guide pages carry source_path; node pages carry source_url, an absolute GitHub link.
 	const fm = frontMatter as { source_path?: string; source_url?: string };
@@ -46,7 +46,7 @@ export default function TrustBlock(): ReactNode {
 					</>
 				)}
 				<strong>Found a mistake?</strong> <a href={`${REPO}/issues/new/choose`}>Open an issue</a> or ask in{' '}
-				<a href="https://discord.gg/PMXrtenMsY">Discord</a>. <strong>Contact:</strong> <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.
+				<a href="https://discord.gg/PMXrtenMsY">Discord</a>. Report a security problem privately, as the <Link to="/support/security-policy">Security Policy</Link> says, not in an issue or Discord. <strong>Contact:</strong> <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.
 			</p>
 		</aside>
 	);
