@@ -106,7 +106,7 @@ Astra has no collection aggregation method in the supported SDK, and a server-si
 
 ### Ingestion, replacement, and deletion
 
-The node stores each chunk with a generated `_id`, the content, metadata, and its vector. It collects up to 500 chunks before inserting. If a chunk with `chunkId` 0 arrives, all existing chunks with the same `objectId` are deleted first, so a complete re-ingest replaces that object instead of duplicating it. A chunk with a near-zero vector is refused with an error before anything is deleted; the special zero-vector schema control document is stored with a small non-zero vector.
+The node stores each chunk with a generated `_id`, the content, metadata, and its vector. It collects up to 500 chunks before inserting. If a chunk with `chunkId` 0 arrives, all existing chunks with the same `objectId` are deleted first, so a complete re-ingest replaces that object instead of duplicating it. A chunk with a near-zero vector is refused with an error before its batch deletes or inserts anything; an earlier batch of the same object has already replaced its old chunks. The special zero-vector schema control document is stored with a small non-zero vector.
 
 `markDeleted` and `markActive` update the `meta.isDeleted` flag for all chunks of the supplied object IDs, while `remove` permanently deletes those chunks. Rendering an object fetches its non-deleted chunks, sorts them by `chunkId` in the node, and joins their content because Astra does not guarantee the returned order.
 
