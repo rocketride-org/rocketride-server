@@ -897,8 +897,7 @@ class DeployCommands(_DeployBase):
         """Check an uploaded ``.rrnode`` and store it as the next version of ``<developerId>.<name>``."""
         from ai.account.node_deploy import (
             inspect_package,
-            read_credential_types,
-            summary_record,
+            upload_record,
             write_package,
             write_requirement_files,
         )
@@ -924,8 +923,7 @@ class DeployCommands(_DeployBase):
         # from its own definition as the engine expands it: one the engine refuses refuses the upload. So does
         # one that breaks a rule the server holds it to at every validate and start, which no build or node test
         # has checked for an uploaded node. Its credential type is read against the rail as a validate reads it
-        await read_credential_types(node)
-        node.update(await asyncio.to_thread(summary_record, node, True, self._brings_credential_type(args)))
+        node.update(await upload_record(node, self._brings_credential_type(args)))
         artifact = {'kind': 'node', 'nodeId': node['nodeId'], 'module': node['module'], 'sha256': node['sha256']}
 
         # A node the platform seeds keeps its name: an upload under it would stand beside the seeded

@@ -92,8 +92,8 @@ _declarations_unreadable = False
 _refreshes_begun = 0
 _refresh_kept = 0
 
-#: The least time between two reads of the declarations that an unknown credential type asks for, in seconds:
-#: a node whose type no row declares asks for one read, not one on each request
+#: The least time between two reads of the declarations that an unknown credential type, or an uploaded form that
+#: differs from the one held, asks for, in seconds (:func:`read_again`): one read, not one on each request
 UNKNOWN_TYPE_READ_SECONDS = 30.0
 
 # The read an unknown credential type asked for, while it is under way, and when the last one began
@@ -789,26 +789,46 @@ async def _learn_types(nodes: Iterable[Dict[str, Any]]) -> None:
     Args:
         nodes: The node versions a request resolved (``resolve_kinds``).
     """
-    global _unknown_type_read, _unknown_type_read_at
     if _declarations is None:
         return
     try:
         unknown = _unknown_types(nodes)
     except Exception:  # noqa: BLE001 - the types cannot be asked for: the request's own check says so
         return
-    if not unknown:
-        return
+    if unknown:
+        await read_again(f'credential type(s) {", ".join(unknown)} are not known')
+
+
+async def read_again(why: str) -> bool:
+    """
+    Read the declarations again for a caller that met a type the declarations held may be behind on.
+
+    The read :func:`_learn_types` makes, with its bound: callers at the same moment share one read, and at most
+    one begins in ``UNKNOWN_TYPE_READ_SECONDS``, whatever asked for it, so no caller can have the rail read on
+    each request. A server that never read the declarations (its start has not) reads none here. Never raises.
+
+    Args:
+        why: What the caller met, for the log.
+
+    Returns:
+        Whether a read was made or joined: False when the server never read the declarations or one began within
+        the interval.
+    """
+    global _unknown_type_read, _unknown_type_read_at
+    if _declarations is None:
+        return False
     if _unknown_type_read is None:
         now = time.monotonic()
         if _unknown_type_read_at is not None and now - _unknown_type_read_at < UNKNOWN_TYPE_READ_SECONDS:
-            return
+            return False
         _unknown_type_read_at = now
-        debug(f'[node_store] credential type(s) {", ".join(unknown)} are not known: reading the declarations again')
+        debug(f'[node_store] {why}: reading the declarations again')
         _unknown_type_read = asyncio.ensure_future(refresh_declarations())
         _unknown_type_read.add_done_callback(_unknown_type_read_ended)
     # Shielded: a request cancelled while it waits takes the read from no other request
     with contextlib.suppress(Exception):
         await asyncio.shield(_unknown_type_read)
+    return True
 
 
 async def public_binding_changed(org_id: str) -> None:

@@ -365,8 +365,44 @@ async def test_a_form_is_checked_again_once_the_rail_answers_after_a_failed_read
 
     await _stored(_with_credentials(_form()))
     assert node_store.unavailable() is None and rail_reads == []
+    # The differing form reads the rail once more (a form that differs from the one held), and is still refused
+    rail_reads.append([_platform_declaration()])
     with pytest.raises(node_deploy.NodePackageInvalid, match='declared one way.*its label differs'):
         await _add(_conn(), _with_credentials(_form(label='Not QA shared')))
+    assert rail_reads == []
+
+
+@pytest.mark.asyncio
+async def test_a_form_that_differs_from_the_held_one_is_compared_again_after_one_read(rail_reads):
+    """Another server changed the platform's form of the type since this one read it: the upload reads it again."""
+    rail_reads.extend([[_platform_declaration(label='Old')], [_platform_declaration(label='New')]])
+    await node_store.refresh_declarations()
+
+    await _stored(_with_credentials(_form(label='New')))
+    assert rail_reads == []
+
+
+@pytest.mark.asyncio
+async def test_a_form_that_differs_reads_the_rail_at_most_once_in_the_shared_interval(rail_reads):
+    """A differing form is refused after one read; another right after it reads nothing (UNKNOWN_TYPE_READ_SECONDS)."""
+    rail_reads.extend([[_platform_declaration()], [_platform_declaration()]])
+    await node_store.refresh_declarations()
+
+    for _ in range(2):
+        await _refused(
+            _with_credentials(_form(label='Not QA shared')),
+            'The engine refuses the credential form of acme.echo: .*declared one way.*its label differs',
+        )
+    assert rail_reads == [] and node_store.unavailable() is None
+
+
+@pytest.mark.asyncio
+async def test_a_form_that_matches_the_held_one_reads_nothing(rail_reads):
+    rail_reads.extend([[_platform_declaration()]])
+    await node_store.refresh_declarations()
+
+    await _stored(_with_credentials(_form()))
+    assert node_store.unavailable() is None
 
 
 @pytest.mark.asyncio
