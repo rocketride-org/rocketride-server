@@ -75,7 +75,7 @@ function draw(innerWidth: number, props: Partial<DesktopViewProps>): React.React
 }
 
 /**
- * Whether a tree has a row of two column divs, one of them holding the plan box (the old layout).
+ * Whether a tree has the wrapping row of two column divs, one of them holding the plan box (the old layout).
  *
  * @param tree - The tree.
  * @returns True when the two-column row is drawn.
@@ -83,7 +83,7 @@ function draw(innerWidth: number, props: Partial<DesktopViewProps>): React.React
 function hasTwoColumnRow(tree: React.ReactElement): boolean {
 	const holdsCard = (node: React.ReactElement): boolean => !!find(node, (element) => element.type === PlanTokensCard);
 	return !!find(tree, (element) => {
-		if (element.type !== 'div') return false;
+		if (element.type !== 'div' || ((element.props as AnyProps).style as CSSProperties | undefined)?.flexWrap !== 'wrap-reverse') return false;
 		const columns = Children.toArray((element.props as AnyProps).children).filter(isValidElement) as React.ReactElement[];
 		return columns.length === 2 && columns.filter(holdsCard).length === 1;
 	});

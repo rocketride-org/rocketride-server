@@ -18,7 +18,6 @@ import type { DesktopApp } from './types';
 const S = {
 	header: { textAlign: 'center', width: '100%' } as CSSProperties,
 	line: { display: 'flex', justifyContent: 'center', alignItems: 'center' } as CSSProperties,
-	after: { marginLeft: 8 } as CSSProperties,
 	end: { display: 'flex', justifyContent: 'center', marginTop: 16 } as CSSProperties,
 };
 
@@ -34,8 +33,10 @@ export function ComposedHeader({
 	afterGreeting,
 	headerEnd,
 	layout,
+	className,
 }: {
-	greeting: string;
+	/** The greeting's words (the name may be its own element, to fade in). */
+	greeting: ReactNode;
 	/** Extra attributes on the greeting heading (the host's masking marker). */
 	greetingAttrs?: Record<string, string>;
 	/** Drawn after the greeting on its line (the edit pencil). */
@@ -43,9 +44,11 @@ export function ComposedHeader({
 	/** Drawn centred under the greeting (the Find field). */
 	headerEnd?: ReactNode;
 	layout: Day1Layout;
+	/** A class on the header (its entrance fade). */
+	className?: string;
 }): React.ReactElement {
 	return (
-		<div style={{ ...S.header, paddingTop: layout.padTop, marginBottom: layout.headGap }} {...{ [HEADER_ATTR]: '' }}>
+		<div className={className} style={{ ...S.header, paddingTop: layout.padTop, marginBottom: layout.headGap }} {...{ [HEADER_ATTR]: '' }}>
 			<div style={S.line}>
 				{/* data-rr-private comes after the host's attributes, so the built-in masking marker cannot be overridden */}
 				<h1
@@ -64,7 +67,7 @@ export function ComposedHeader({
 				>
 					{greeting}
 				</h1>
-				{afterGreeting != null && afterGreeting !== false && <div style={S.after}>{afterGreeting}</div>}
+				{afterGreeting}
 			</div>
 			{headerEnd != null && headerEnd !== false && <div style={S.end}>{headerEnd}</div>}
 		</div>

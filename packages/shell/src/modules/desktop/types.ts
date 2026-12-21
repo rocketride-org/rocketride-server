@@ -7,7 +7,7 @@
 // DESKTOP TYPES — the shared desktop page's public type surface
 // =============================================================================
 //
-// The desktop (greeting + subtitle + rotating quote + app-card grid) is ONE
+// The desktop (greeting + app-card grid) is ONE
 // shared component consumed by every host that shows a launcher: the OSS
 // hello app, the SaaS home app, and rocket-ui's Desktop document page. The
 // component is self-contained for server interactions — version rails,
@@ -62,7 +62,7 @@ export interface DesktopApp {
 // QUOTES
 // =============================================================================
 
-/** One rotating header quote with its attribution. */
+/** A header quote with its attribution. No longer drawn; the type stays for older hosts. */
 export interface DesktopQuote {
 	/** The quote text (rendered inside typographic quotes). */
 	quote: string;
@@ -179,15 +179,21 @@ export interface DesktopViewProps {
 	 * carry the binding.
 	 */
 	onLaunch?: (appId: string) => void;
-	/** First name for the greeting; omitted → the nameless greeting pools. */
+	/** First name for the greeting ("Good morning, Ada"); omitted, the greeting alone ("Good morning"). */
 	greetingName?: string;
 	/** Fixed header text replacing the greeting (e.g. a logged-out welcome). */
 	greetingOverride?: string;
-	/** Show the rotating quote column (default true). */
+	/**
+	 * The host is still asking the person what to call them: the greeting
+	 * leaves the name out and the edit pencil is hidden. When it turns false
+	 * the name and the pencil fade in. Default false.
+	 */
+	nameWaiting?: boolean;
+	/** No longer drawn; accepted so older hosts still compile. */
 	showQuote?: boolean;
 	/**
-	 * Show the header row entirely (greeting + subtitle + quote; default
-	 * true). False renders just the card grid — picker/compact surfaces.
+	 * Show the header row entirely (greeting and pencil; default true).
+	 * False renders just the card grid — picker/compact surfaces.
 	 */
 	showHeader?: boolean;
 	/**
@@ -204,9 +210,9 @@ export interface DesktopViewProps {
 	 * placing the version drop list (absent → the viewport top).
 	 */
 	popoverBoundarySelector?: string;
-	/** The line under the greeting while the desktop has tiles (default: "What do you want to do today?"). */
+	/** No longer drawn; accepted so older hosts still compile. */
 	subtitle?: string;
-	/** Message for the zero-apps state. */
+	/** Message for a Desktop with no apps and no way to add one. */
 	emptyMessage?: string;
 	/**
 	 * Opens the host's Catalog. Given, the grid ends with an "Add apps and

@@ -4,13 +4,13 @@
 // =============================================================================
 
 // =============================================================================
-// DESKTOP VIEW — the shared desktop page (greeting + quote + app-card grid)
+// DESKTOP VIEW — the shared desktop page (greeting + app-card grid)
 // =============================================================================
 //
 // The one desktop implementation consumed by every launcher host: the OSS
 // hello app, the SaaS home app, and rocket-ui's Desktop document page. It
-// renders ONLY the desktop content — greeting + subtitle on the left, the
-// rotating AI-leader quote on the right, and the responsive card grid below.
+// renders ONLY the desktop content — the greeting with its edit pencil, and
+// the person's groups of tiles below.
 // Hosts own all chrome (nav, footer, background, padding) and pass the app
 // list; launch, versions, overrides, remove, unsubscribe, and subscription
 // status are handled internally (see adapter.ts) unless overridden.
@@ -43,18 +43,18 @@ import { ADD_ATTR, HEADER_ATTR, TILE_MENU_STOP, desktopTour, tourMenuApp } from 
 import { startAppName, startChanges } from './firstUseApps';
 import { COPY, canMoveGroup, createGroup, deleteGroup, drawnGroups, dropResult, moveApp, moveGroup, newGroupId, readLayout, renameGroup, setCollapsed, showGroups, type DropTarget, type EditResult, type LayoutDoc } from './groups';
 import { useDesktopLayout } from './useDesktopLayout';
-import { RevealText } from './RevealText';
 import { useStaggerReveal } from './useStaggerReveal';
 import { APP_TRACK_MIN, tileGridStyle } from './tileStyle';
 import { useTileStyle } from './useTileStyle';
 import { createShellDesktopAdapter, defaultLaunch, launchAgent } from './adapter';
 import { isAgent } from './launch';
-import { getGreeting, plainGreeting } from './greeting';
+import { dayPart } from './greeting';
+import { EDIT_BUTTON, EDIT_TIP, EDIT_TIP_SIDE, EDIT_WAITING, EDIT_WRAP, HEAD_ENTER, NAME_IN, injectHeaderStyles } from './headerStyles';
+import { installKeyboardMode } from '../../util/keyboardMode';
 import { ComposedGrid, ComposedHeader } from './ComposedDesktop';
 import { useComposed } from './useComposed';
 import { useFlip } from './useFlip';
 import type { Day1TileSize } from './day1Layout';
-import { DESKTOP_QUOTES, currentQuoteIndex } from './quotes';
 import { PlanTokensCard } from '../billing/components/PlanTokensCard';
 import { usePlanBoxMinimised } from '../billing/usePlanBoxMinimised';
 import { isMinimised, MINIMISED_BELOW, railOn } from '../billing/planBox';
@@ -85,28 +85,77 @@ const S = {
 		fontFamily: 'var(--rr-font-family)',
 	} as CSSProperties,
 
-	/** Header row — 3 columns (greeting 40% / spacer 20% / quote 40%). */
-	headerRow: {
+	/** The header: the greeting and its pencil, then Find when the host has no place of its own for it. */
+	head: {
+		position: 'relative',
 		display: 'flex',
+		alignItems: 'center',
+		minHeight: 40,
 		width: '100%',
 		maxWidth: 1080,
-		alignItems: 'flex-start',
 	} as CSSProperties,
 
-	headerLeft: {
-		flex: '0 0 40%',
+	/** On a phone the header wraps, and sits 24px above the groups (the root's row gap is 32). */
+	headPhone: {
+		flexWrap: 'wrap' as const,
+		marginBottom: -8,
+	} as CSSProperties,
+
+	/** The greeting and the pencil right after it, on one line. */
+	hello: {
+		flex: 1,
 		minWidth: 0,
-		textAlign: 'left' as const,
+		display: 'flex',
+		alignItems: 'center',
 	} as CSSProperties,
 
-	headerSpacer: {
-		flex: '0 0 20%',
-	} as CSSProperties,
-
-	headerRight: {
-		flex: '0 0 40%',
+	/** The greeting: one line, page-title type. */
+	greeting: {
+		flex: '0 1 auto',
 		minWidth: 0,
-		textAlign: 'right' as const,
+		margin: 0,
+		fontSize: 28,
+		fontWeight: 800,
+		lineHeight: 1.15,
+		letterSpacing: -0.5,
+		color: 'var(--rr-text-primary)',
+	} as CSSProperties,
+
+	/** The greeting on a phone. */
+	greetingPhone: {
+		fontSize: 24,
+		lineHeight: 1.2,
+		letterSpacing: -0.4,
+	} as CSSProperties,
+
+	/** Find at the right of the header (margins, not flexbox gap). */
+	tools: {
+		flex: '0 1 320px',
+		minWidth: 0,
+		marginLeft: 16,
+	} as CSSProperties,
+
+	/** Find on a phone: a line of its own under the greeting. */
+	toolsPhone: {
+		flexBasis: '100%',
+		marginLeft: 0,
+		marginTop: 12,
+	} as CSSProperties,
+
+	/** The minimised plan box's ring at the right of the greeting row, where the window has no room for its rail. */
+	ring: {
+		position: 'absolute',
+		top: -2,
+		right: 0,
+		width: 44,
+		zIndex: 3,
+	} as CSSProperties,
+
+	/** The open plan box on its own line under the greeting (16px under it; the root's row gap is 32). */
+	planLine: {
+		width: '100%',
+		maxWidth: 1080,
+		marginTop: -16,
 	} as CSSProperties,
 
 	/**
@@ -145,34 +194,10 @@ const S = {
 		textAlign: 'left' as const,
 	} as CSSProperties,
 
-	greetingTitle: {
-		margin: '0 0 6px',
-		fontSize: 28,
-		fontWeight: 800,
-		color: 'var(--rr-text-primary)',
-		letterSpacing: -0.5,
-	} as CSSProperties,
-
-	greetingSub: {
+	/** The line on a Desktop with nothing on it and nothing to add from. */
+	empty: {
 		margin: 0,
-		fontSize: 14,
-		color: 'var(--rr-text-secondary)',
-	} as CSSProperties,
-
-	/** Quote text — bold, standing out from body text. */
-	quoteText: {
-		margin: 0,
-		fontSize: 14,
-		fontWeight: 700,
-		color: 'var(--rr-text-secondary)',
-		lineHeight: 1.5,
-	} as CSSProperties,
-
-	/** Attribution — small italic, underneath the quote. */
-	quoteAttribution: {
-		margin: '4px 0 0',
-		fontSize: 12,
-		fontStyle: 'italic' as const,
+		fontSize: 13,
 		color: 'var(--rr-text-secondary)',
 	} as CSSProperties,
 
@@ -187,29 +212,6 @@ const S = {
 	/** Each group after the first, spaced from the one above (margins, not flexbox gap). */
 	groupAfter: {
 		marginTop: 32,
-	} as CSSProperties,
-
-	/** The greeting and the pencil, on one line. */
-	greetingLine: {
-		display: 'flex',
-		alignItems: 'center',
-	} as CSSProperties,
-
-	/** The pencil after the greeting: ink, faint until pointed at or focused. */
-	pencil: {
-		display: 'flex',
-		alignItems: 'center',
-		justifyContent: 'center',
-		flexShrink: 0,
-		width: 32,
-		height: 32,
-		margin: '0 0 6px 8px',
-		padding: 0,
-		border: 'none',
-		borderRadius: 8,
-		background: 'none',
-		color: 'var(--rr-text-primary)',
-		cursor: 'pointer',
 	} as CSSProperties,
 
 	/** The "New group" well after the last group while editing. */
@@ -292,24 +294,6 @@ const S = {
 const ADD_TILE_WIDE: CSSProperties = { ...S.addTile, gridColumn: 'span 2' };
 /** Find's own styles: the field in the header row, and the line when no tile matches. */
 const FIND_S = {
-	/** With Find, the header row wraps: on a narrow view the field takes a full-width line under the greeting. */
-	headerRow: {
-		...S.headerRow,
-		flexWrap: 'wrap' as const,
-	} as CSSProperties,
-
-	headerRight: {
-		...S.headerRight,
-		flex: '1 0 40%',
-		minWidth: 220,
-	} as CSSProperties,
-
-	/** The field, at the right of its column. */
-	fieldRow: {
-		display: 'flex',
-		justifyContent: 'flex-end',
-	} as CSSProperties,
-
 	field: {
 		width: '100%',
 		maxWidth: 320,
@@ -471,14 +455,13 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	onLaunch,
 	greetingName,
 	greetingOverride,
-	showQuote = true,
+	nameWaiting = false,
 	showHeader = true,
 	allowRemove = true,
 	resolveIcon,
 	adapter: adapterProp,
 	greetingAttrs,
 	popoverBoundarySelector,
-	subtitle = 'What do you want to do today?',
 	emptyMessage = 'No apps installed. Build and deploy an app to see it here.',
 	onAddApps,
 	firstUse,
@@ -539,7 +522,6 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// Editing (the pencil): every group drawn, headings always, the "New group" well; and the group being renamed
 	const [editing, setEditing] = useState(false);
 	const [renaming, setRenaming] = useState<string | null>(null);
-	const [pencilLit, setPencilLit] = useState(false);
 	// A tile drag between groups: the app, and where a drop would land now
 	const [drag, setDrag] = useState<{ appId: string; over: DropTarget | null } | null>(null);
 	// The line a screen reader hears after a move
@@ -582,22 +564,36 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const found = useMemo(() => findTiles(findGroups, nameOf, query), [findGroups, nameOf, query]);
 	const shownTile = (app: DesktopApp): boolean => found.visibleIds.has(app.id);
 
-	const greeting = useMemo(
-		() => greetingOverride ?? getGreeting(greetingName),
-		[greetingOverride, greetingName],
-	);
+	// The header's rules (the pencil's hover and tip, the fades), and focus rings for keyboard use only
+	injectHeaderStyles();
+	useEffect(() => installKeyboardMode(), []);
 
-	// Rotating quote — index derives from the wall clock so it advances every
-	// quote interval and is identical across clients/tabs.
-	const [quoteIndex, setQuoteIndex] = useState(currentQuoteIndex);
+	// The greeting: the part of the day, then the first name. While the host's name step is open the
+	// name is left out and the pencil hidden; when the person gives it, both fade in.
+	const waiting = nameWaiting && greetingOverride === undefined;
+	const firstName = waiting ? undefined : greetingName || undefined;
+	const wasWaiting = useRef(nameWaiting);
+	const [nameIn, setNameIn] = useState(false);
 	useEffect(() => {
-		if (!showQuote) return;
-		// Re-derive once a second; setState bails out while the bucket is
-		// unchanged, so this re-renders only when the quote advances.
-		const id = setInterval(() => setQuoteIndex(currentQuoteIndex()), 1000);
-		return () => clearInterval(id);
-	}, [showQuote]);
-	const quote = showQuote ? DESKTOP_QUOTES[quoteIndex] : null;
+		if (wasWaiting.current && !nameWaiting) setNameIn(true);
+		wasWaiting.current = nameWaiting;
+	}, [nameWaiting]);
+	const greeting: React.ReactNode =
+		greetingOverride ??
+		(firstName ? (
+			<>
+				{dayPart()}
+				<span className={nameIn ? NAME_IN : undefined}>{`, ${firstName}`}</span>
+			</>
+		) : (
+			dayPart()
+		));
+	// The header fades in as the Desktop enters (not when it changes look later)
+	const [entering, setEntering] = useState(true);
+	useEffect(() => {
+		const timer = setTimeout(() => setEntering(false), 700);
+		return () => clearTimeout(timer);
+	}, []);
 
 	// Staggered entrance cascade. Reset only on the empty→populated
 	// transition so the batch cascades in once on load; later add/remove lets
@@ -918,22 +914,28 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// Find: "Search the Catalog" carries the text when the host can take it; else it just opens the Catalog
 	const searchCatalog = onSearchCatalog ? () => onSearchCatalog(findText.trim()) : onAddApps;
 
-	// The pencil and the Find field: one element each, in the header row or in the Day 1 header
+	// The pencil and the Find field: one element each, in the header row or in the Day 1 header.
+	// The pencil turns into a check while editing (a press ends it); the tip says what a press does.
+	const isPhone = windowWidth <= 600;
+	// Without room for the plan box's rail, its minimised ring sits at the right of the greeting row
+	const ringInHead = inFlow && !open && !day1.layout;
+	const editIconPx = isPhone ? 18 : 16;
+	const editWords = editing ? COPY.doneEditing : COPY.editDesktop;
 	const pencil = doc && (
-		<button
-			type="button"
-			aria-pressed={editing}
-			aria-label={COPY.editDesktop}
-			title={editing ? COPY.doneEditing : COPY.editDesktop}
-			style={{ ...S.pencil, color: pencilLit ? 'var(--rr-text-primary)' : 'var(--rr-text-secondary)' }}
-			onMouseEnter={() => setPencilLit(true)}
-			onMouseLeave={() => setPencilLit(false)}
-			onFocus={() => setPencilLit(true)}
-			onBlur={() => setPencilLit(false)}
-			onClick={() => setEditing((on) => !on)}
-		>
-			{editing ? <Check size={18} aria-hidden="true" /> : <Pencil size={18} aria-hidden="true" />}
-		</button>
+		<span className={nameIn ? `${EDIT_WRAP} ${NAME_IN}` : EDIT_WRAP}>
+			<button
+				type="button"
+				className={waiting ? `${EDIT_BUTTON} ${EDIT_WAITING}` : EDIT_BUTTON}
+				aria-pressed={editing}
+				aria-label={editWords}
+				onClick={() => setEditing((on) => !on)}
+			>
+				{editing ? <Check size={editIconPx} aria-hidden="true" /> : <Pencil size={editIconPx} aria-hidden="true" />}
+			</button>
+			<span className={day1.layout ? `${EDIT_TIP} ${EDIT_TIP_SIDE}` : EDIT_TIP} aria-hidden="true">
+				{editWords}
+			</span>
+		</span>
 	);
 	const findField = findOn && (
 		<InputField
@@ -955,7 +957,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			{/* Day 1: the centred greeting, the pencil after it, Find under it */}
 			{day1.layout && (
 				<ComposedHeader
-					greeting={greetingOverride ?? plainGreeting(greetingName)}
+					className={entering ? HEAD_ENTER : undefined}
+					greeting={greeting}
 					greetingAttrs={greetingAttrs}
 					afterGreeting={pencil}
 					headerEnd={findElsewhere ? undefined : findField}
@@ -963,56 +966,44 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 				/>
 			)}
 
-			{/* Header row — greeting (40%) / spacer (20%) / quote (40%) */}
+			{/* The header: the greeting on one line, the pencil after it, Find at the right */}
 			{showHeader && !day1.layout && (
-			<div style={findInHeader ? FIND_S.headerRow : S.headerRow}>
-				<div style={S.headerLeft} {...{ [HEADER_ATTR]: '' }}>
-					{/* data-rr-private: the greeting carries the user's real first name —
-			    session replay masks it and click capture ignores it (home-ui
-			    telemetry selectors; see replay.ts maskTextSelector). Hosts add
-			    their own masking markers via greetingAttrs; the built-in marker
-			    is spread last so it can never be overridden away. */}
-					<div style={S.greetingLine}>
-						<h1 {...greetingAttrs} data-rr-private="" style={S.greetingTitle}>
-							<RevealText key={greeting} text={greeting} />
+				<div className={entering ? HEAD_ENTER : undefined} style={isPhone ? { ...S.head, ...S.headPhone } : S.head} {...{ [HEADER_ATTR]: '' }}>
+					<div style={{ ...S.hello, ...(isPhone ? { flexBasis: '100%' } : null), ...(ringInHead ? { paddingRight: 56 } : null) }}>
+						{/* data-rr-private: the greeting carries the user's real first name —
+						    session replay masks it and click capture ignores it (home-ui
+						    telemetry selectors; see replay.ts maskTextSelector). Hosts add
+						    their own masking markers via greetingAttrs; the built-in marker
+						    is spread last so it can never be overridden away. */}
+						<h1 {...greetingAttrs} data-rr-private="" style={isPhone ? { ...S.greeting, ...S.greetingPhone } : S.greeting}>
+							{greeting}
 						</h1>
-						{/* The pencil: edit the groups, and Done */}
 						{pencil}
 					</div>
-					<p style={S.greetingSub}>
-						{apps.length > 0 ? subtitle : emptyMessage}
-					</p>
-				</div>
-				<div style={S.headerSpacer} />
-				<div style={findInHeader ? FIND_S.headerRight : S.headerRight}>
-					{/* Find: the search field, above the quote */}
-					{findInHeader && <div style={quote ? { ...FIND_S.fieldRow, marginBottom: 12 } : FIND_S.fieldRow}>{findField}</div>}
-					{quote && (
-						<>
-							{/* Quote slightly bolder; attribution italic underneath */}
-							<p style={S.quoteText}>{'“'}{quote.quote}{'”'}</p>
-							<p style={S.quoteAttribution}>{quote.who} — {quote.audience}, {quote.date}</p>
-						</>
+					{findInHeader && <div style={isPhone ? { ...S.tools, ...S.toolsPhone } : S.tools}>{findField}</div>}
+					{ringInHead && (
+						<div style={S.ring}>
+							<PlanTokensCard minimisable windowWidth={windowWidth} />
+						</div>
 					)}
 				</div>
-			</div>
+			)}
+
+			{/* The open plan box on its own line under the greeting, when the window is too narrow to hang it */}
+			{inFlow && !ringInHead && (
+				<div style={day1.layout ? { display: 'flex', justifyContent: 'flex-end', width: '100%' } : S.planLine}>
+					<PlanTokensCard minimisable windowWidth={windowWidth} />
+				</div>
 			)}
 
 			{/* Starter apps the first-use answer could not add, and where to add them */}
 			<StarterAddsNotice failed={failedAdds} onDismiss={dismissFailedAdds} />
 
-			{/* The plan box on its own line under the greeting, its ring at the right, when the window is too narrow to hang it */}
-			{inFlow && (
-				<div style={{ display: 'flex', justifyContent: 'flex-end', width: '100%' }}>
-					<PlanTokensCard minimisable windowWidth={windowWidth} />
-				</div>
-			)}
-
 			{/* The host's content above the cards (its plan, its balance): shown with or without the header, and on an empty desktop */}
 			{aboveApps != null && aboveApps !== false && <div style={S.aboveApps}>{aboveApps}</div>}
 
-			{/* Empty state without the header row (picker/compact surfaces). */}
-			{!showHeader && apps.length === 0 && <p style={S.greetingSub}>{emptyMessage}</p>}
+			{/* Empty state: without the header row (picker/compact surfaces), or with nothing to draw and no way to add */}
+			{apps.length === 0 && (!showHeader || (!doc && !onAddApps)) && <p style={S.empty}>{emptyMessage}</p>}
 
 			{/* App grid: with a Catalog to open, it is there even when empty; the add tile is the way to fill it.
 			    With the person's groups, one grid per group, My apps first, drawn even on an empty Desktop;

@@ -43,6 +43,10 @@ const entries = (apps: DesktopApp[]) => apps.map((app) => ({ id: app.id, by: ['m
 const tiles = (n: number): DesktopApp[] =>
 	Array.from({ length: n }, (_, i) => ({ id: `test.tile${i + 1}`, moduleId: `test_tile${i + 1}`, name: `Tile ${i + 1}`, description: 'A test tile.' }));
 
+/** The words a node draws, its elements' children joined. */
+const textOf = (node: React.ReactNode): string =>
+	node == null || typeof node === 'boolean' ? '' : typeof node === 'string' || typeof node === 'number' ? String(node) : Array.isArray(node) ? node.map(textOf).join('') : textOf((node as React.ReactElement).props.children);
+
 /** Whether an element is of a component type. */
 const isType = (type: unknown) => (el: React.ReactElement): boolean => el.type === type;
 
@@ -61,7 +65,7 @@ test('without the composed prop the Desktop draws as it always has', () => {
 
 test('with it, a few apps draw the plain greeting and one block of Day 1 tiles', () => {
 	const tree = hold({ composed: true }).render();
-	assert.match(find(tree, isType(ComposedHeader))?.props.greeting, /^Good (morning|afternoon|evening), Ada$/);
+	assert.match(textOf(find(tree, isType(ComposedHeader))?.props.greeting), /^Good (morning|afternoon|evening), Ada$/);
 	assert.equal(find(tree, (el) => el.type === 'h1'), undefined);
 	const grid = find(tree, isType(ComposedGrid));
 	assert.ok(grid);
