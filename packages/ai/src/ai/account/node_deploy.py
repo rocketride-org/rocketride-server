@@ -266,23 +266,28 @@ def own_definition(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
-def summary_record(node: Dict[str, Any]) -> Dict[str, Any]:
+def summary_record(node: Dict[str, Any], upload: bool = False) -> Dict[str, Any]:
     """
     The summary and the credential declaration of an uploaded node, for its rail row.
 
     Computed from the row's own ``services`` and ``icons``, as the engine expands the node's own definition
-    (``ai.common.node_summary``). A blocking engine call.
+    (``ai.common.node_summary``). With ``upload``, that same expansion is also held to the rules every validate and
+    start apply (:func:`_check_upload_rules`): the upload door asks for them, a listing of stored rows does not, so
+    a stored row never drops out of the list. A blocking engine call.
 
     Args:
         node: The version's ``metadata.node`` (``inspect_package``'s result).
+        upload: The version is being uploaded: refuse a definition the server would refuse at every validate
+            and start.
 
     Returns:
         ``{summary}``, with ``declaration`` when the definition's credentials block declares a form.
 
     Raises:
-        NodePackageInvalid: The row holds no definition of the node's own protocol, or the engine refuses it.
+        NodePackageInvalid: The row holds no definition of the node's own protocol, the engine refuses it, or
+            (with ``upload``) it breaks one of the upload rules.
     """
-    from ai.common.node_summary import declaration_of, summary_from_definition
+    from ai.common.node_summary import declaration_of, engine_entry, summary_of
 
     definition = own_definition(node)
     if definition is None:
@@ -291,14 +296,172 @@ def summary_record(node: Dict[str, Any]) -> Dict[str, Any]:
     icon = definition.get('icon')
     icon_svg = icons.get(icon) if isinstance(icon, str) else None
     try:
-        summary = summary_from_definition(definition, icon_svg if isinstance(icon_svg, str) else None)
+        entry = engine_entry({key: value for key, value in definition.items() if key != 'icon'})
+        summary = summary_of(entry, icon_svg if isinstance(icon_svg, str) else None)
     except Exception as e:  # noqa: BLE001 - the engine's sentence is the refusal
         raise NodePackageInvalid(f'The engine refuses the definition of {node.get("nodeId")}: {e}') from None
+    if upload:
+        _check_upload_rules(node, definition, entry)
     record: Dict[str, Any] = {'summary': summary}
     declaration = declaration_of(definition)
     if declaration is not None:
         record['declaration'] = declaration
     return record
+
+
+# The longest pattern a refusal may show in place of a sentence, as the node tests hold every shipped node to it
+# (nodes/test/test_schema_patterns.py): past it, a leaf says its form in words with patternDescription
+PATTERN_READABLE_LENGTH = 80
+
+
+def _check_upload_rules(node: Dict[str, Any], definition: Dict[str, Any], entry: Dict[str, Any]) -> None:
+    """
+    Refuse an uploaded node whose own definition the server would refuse at every validate and start.
+
+    An uploaded node has no build and runs no node test, so the upload holds its definition to what those hold a
+    shipped node to: each field's ``pattern`` compiles, one over ``PATTERN_READABLE_LENGTH`` characters has a
+    ``patternDescription``, and a field's ``reserved`` rule has its values and its sentence; a credentials block
+    keeps the loader's rules that need the node's schema (``task_credentials.credential_decl``: what ``when``
+    names, the scopes, ``needs``, ``matches``), and a form it declares is the one the platform's nodes of its type
+    declare, which the engine compares.
+
+    Args:
+        node: The version's ``metadata.node`` (``inspect_package``'s result).
+        definition: The definition of the node's own protocol in it (``own_definition``).
+        entry: That definition as the engine expanded it, for the rules read against the node's schema.
+
+    Raises:
+        NodePackageInvalid: The definition breaks one of these rules; the message names it.
+    """
+    name = next(key for key, value in node['services'].items() if value is definition)
+    _check_field_rules(name, definition)
+    if 'credentials' in definition:
+        schema = {key: entry[key] for key in ('properties', 'params', 'capabilities') if key in entry}
+        _check_credentials(str(node.get('nodeId') or ''), definition, schema)
+
+
+def _check_field_rules(name: str, definition: Dict[str, Any]) -> None:
+    """Refuse a field rule that would check nothing, or answer with a wall of regex (``_check_upload_rules``)."""
+
+    # A pattern wherever the node tests look for one (every member holding a string ``pattern``)
+    def walk(value: Any, key: Optional[str]) -> None:
+        if isinstance(value, list):
+            for item in value:
+                walk(item, key)
+            return
+        if not isinstance(value, dict):
+            return
+        pattern = value.get('pattern')
+        if isinstance(pattern, str) and key:
+            try:
+                re.compile(pattern)
+            except re.error as e:
+                raise NodePackageInvalid(
+                    f'{name}: the pattern on "{key}" does not compile ({e}), so it would check nothing'
+                ) from None
+            says = value.get('patternDescription')
+            if len(pattern) > PATTERN_READABLE_LENGTH and not (isinstance(says, str) and says):
+                raise NodePackageInvalid(
+                    f'{name}: the pattern on "{key}" is {len(pattern)} characters, which a refusal would quote '
+                    'whole: give the leaf a patternDescription saying its form in words ("must be ...")'
+                )
+        for member, item in value.items():
+            walk(item, member if isinstance(member, str) else key)
+
+    walk(definition, None)
+    # A reserved rule only on a field, where rocketlib reads one (config._reserved_rule): an enum value may be
+    # named "reserved"
+    for key, descriptor in _field_descriptors(definition):
+        if 'reserved' not in descriptor:
+            continue
+        rule = descriptor['reserved']
+        listed = rule.get('values') if isinstance(rule, dict) else None
+        message = rule.get('message') if isinstance(rule, dict) else None
+        if not (isinstance(listed, list) and listed and isinstance(message, str) and message):
+            raise NodePackageInvalid(
+                f'{name}: the reserved rule on "{key}" needs "values" (the values it may not take) and "message" '
+                '(the sentence that says so), or it checks nothing'
+            )
+
+
+def _field_descriptors(definition: Dict[str, Any]) -> List[Tuple[str, Dict[str, Any]]]:
+    """
+    Every field a definition declares, as (key, descriptor): its ``propertyDefinitions``, and in each the fields
+    of its ``item``/``items``, of its ``properties`` and of its enum's branches. A field named by a string is
+    declared elsewhere; an enum's mapping and its branches are values, not fields.
+    """
+    found: List[Tuple[str, Dict[str, Any]]] = []
+
+    def fields(holder: Any, key: str) -> None:
+        if isinstance(holder, dict):
+            for member, descriptor in holder.items():
+                field(str(member), descriptor)
+        elif isinstance(holder, list):
+            for descriptor in holder:
+                field(key, descriptor)
+
+    def field(key: str, descriptor: Any) -> None:
+        if not isinstance(descriptor, dict):
+            return
+        key = str(descriptor.get('name') or key)
+        found.append((key, descriptor))
+        for member in ('item', 'items'):
+            item = descriptor.get(member)
+            if isinstance(item, dict):
+                field(key, item)
+            else:
+                fields(item, key)
+        fields(descriptor.get('properties'), key)
+        enum = descriptor.get('enum')
+        for branch in enum.values() if isinstance(enum, dict) else ():
+            if isinstance(branch, dict):
+                fields(branch.get('properties'), key)
+
+    fields(definition.get('propertyDefinitions'), '')
+    return found
+
+
+def _check_credentials(node_id: str, definition: Dict[str, Any], schema: Dict[str, Any]) -> None:
+    """Refuse a credentials block the server's loader rules or the platform's form of its type refuse."""
+    from rocketlib import IJson, getCredentialTypes
+
+    from ai.common.node_summary import declaration_of, provider_of
+    from ai.credentials.credential_types import CredentialTypes
+    from ai.modules.task import node_store
+    from ai.modules.task.task_credentials import credential_decl, declared_wrongly
+
+    # A form the block declares: the type's form as the platform's nodes of it declare it, with this one among
+    # them, as a run will read it. The server's engine has none of those nodes, so they are passed to it
+    types: Optional[CredentialTypes] = None
+    schemas: Optional[Dict[str, Any]] = None
+    declaration = declaration_of(definition)
+    if declaration is not None:
+        known, served = node_store.declarations()
+        if not known:
+            reason = node_store.unavailable() or 'they have not been read yet'
+            raise NodePackageInvalid(
+                f"The credential form of {node_id} cannot be checked: the server's node credential types are not "
+                f'known ({reason}); upload it again later'
+            )
+        kind = definition['credentials'].get('type')
+        same = [
+            other
+            for other in served
+            # This node's own public version is left out, as develop leaves it: whether this version replaces it
+            # depends on where it is published, which the own-type rule decides
+            if provider_of(other) != node_id.lower()
+            and isinstance(other.get('credentials'), dict)
+            and other['credentials'].get('type') == kind
+        ]
+        try:
+            schemas = IJson.toDict(getCredentialTypes(same + [declaration]))
+        except Exception as e:  # noqa: BLE001 - the engine's sentence names both nodes and how they differ
+            raise NodePackageInvalid(f'The engine refuses the credential form of {node_id}: {e}') from None
+        types = CredentialTypes.from_mapping(schemas)
+    try:
+        credential_decl(definition, schema, types, schemas)
+    except ValueError as e:
+        raise NodePackageInvalid(declared_wrongly(node_id, e)) from None
 
 
 def _text(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, name: str) -> str:

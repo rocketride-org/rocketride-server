@@ -915,8 +915,10 @@ class DeployCommands(_DeployBase):
         # The package checks compile every Python source in it: on a worker thread, so no other connection waits
         node = await asyncio.to_thread(inspect_package, data, developer_id)
         # The row also holds the node's summary (the list of nodes reads it) and its credential declaration,
-        # from its own definition as the engine expands it: one the engine refuses refuses the upload
-        node.update(await asyncio.to_thread(summary_record, node))
+        # from its own definition as the engine expands it: one the engine refuses refuses the upload. So does
+        # one that breaks a rule the server holds it to at every validate and start, which no build or node test
+        # has checked for an uploaded node
+        node.update(await asyncio.to_thread(summary_record, node, True))
         artifact = {'kind': 'node', 'nodeId': node['nodeId'], 'module': node['module'], 'sha256': node['sha256']}
 
         # A node the platform seeds keeps its name: an upload under it would stand beside the seeded

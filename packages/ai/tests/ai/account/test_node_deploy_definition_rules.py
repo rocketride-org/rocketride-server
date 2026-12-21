@@ -1,0 +1,325 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+# =============================================================================
+
+"""
+The node upload refuses a definition the server would refuse at every validate and start.
+
+An uploaded node has no build and runs no node test, so the upload is the one
+place its definition is checked: the credentials block's loader rules, the
+form a credential type has on the platform's nodes, and the field rules
+(``pattern``, ``reserved``) that would otherwise check nothing.
+"""
+
+import json
+
+import pytest
+
+from ai.account import node_deploy
+from ai.credentials.credential_types import forget_credential_types
+from ai.modules.task import node_store
+from tests.ai.account.test_node_deploy import _add, _conn, _package, _versions
+from tests.ai.account import test_node_deploy
+
+# The account's real deployments backend and file store over a temp folder, as the upload tests use
+rail = test_node_deploy.rail
+pytestmark = pytest.mark.usefixtures('rail')
+
+KEY = {'base': 'llm.cloud.apikey', 'title': 'API key', 'description': 'The key.', 'required': True}
+AUTH = {'type': 'string', 'title': 'Auth', 'enum': [['connection', 'C'], ['none', 'N']], 'default': 'none'}
+
+#: A credential type only the rail's platform nodes declare: the server's engine has no node of it
+SHARED_FORM = {'type': 'qa_shared', 'label': 'QA shared', 'description': 'A shared form.'}
+
+
+def _platform_declaration(**form):
+    """The declaration a platform node of the shared type has on its rail row (``node_summary.declaration_of``)."""
+    return {
+        'protocol': 'rocketride.qa_platform://',
+        'title': 'QA platform',
+        'properties': [],
+        'propertyDefinitions': {'qa_platform.apikey': KEY},
+        'credentials': {**SHARED_FORM, 'properties': ['qa_platform.apikey'], **form},
+    }
+
+
+@pytest.fixture
+def served(monkeypatch):
+    """The platform's declarations as the node store last read them: one node of the shared type."""
+    declarations = [_platform_declaration()]
+    monkeypatch.setattr(node_store, 'declarations', lambda: (True, declarations))
+    # The server's types are built from the declarations once and kept: built again from these, and dropped after
+    forget_credential_types()
+    yield declarations
+    forget_credential_types()
+
+
+def _with_credentials(credentials, definitions=None, properties=None):
+    """A package whose definition has a credentials block over the field echo.apikey and a root setting echo.auth."""
+    return _package(
+        services={
+            'title': 'Echo',
+            'propertyDefinitions': {'echo.apikey': KEY, 'echo.auth': AUTH, **(definitions or {})},
+            'properties': properties if properties is not None else ['echo.auth'],
+            'credentials': credentials,
+        }
+    )
+
+
+def _form(**changes):
+    return {**SHARED_FORM, 'properties': ['echo.apikey'], **changes}
+
+
+async def _refused(data, match):
+    with pytest.raises(node_deploy.NodePackageInvalid, match=match):
+        await _add(_conn(), data)
+    assert await _versions() == []
+
+
+async def _stored(data):
+    await _add(_conn(), data)
+    assert [entry['version'] for entry in await _versions()] == [1]
+
+
+# =============================================================================
+# THE CREDENTIALS BLOCK'S LOADER RULES
+# =============================================================================
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'credentials, definitions, refusal',
+    [
+        (_form(when={'nosuchkey': ['connection']}), {}, '"credentials.when" names "nosuchkey", which is no setting'),
+        (_form(when={'auth': ['bogus']}), {}, '"credentials.when" gives "auth" \'bogus\', which is not one of'),
+        (
+            _form(when={'auth': ['connection']}),
+            {'echo.auth': {**AUTH, 'param': True}},
+            '"credentials.when" names "auth", which is a parameter',
+        ),
+        (
+            _form(scopes=[{'field': 'auth'}]),
+            {},
+            'A scope reads the field "auth", but the qa_shared type holds no scopes',
+        ),
+    ],
+    ids=['when-names-no-setting', 'when-value-not-in-enum', 'when-names-a-parameter', 'scope-on-a-type-with-none'],
+)
+async def test_a_credentials_block_every_validate_would_refuse_is_refused_at_upload(
+    served, credentials, definitions, refusal
+):
+    await _refused(
+        _with_credentials(credentials, definitions),
+        f'The services.json of acme.echo declares its credential wrongly: {refusal}',
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_credentials_block_that_keeps_the_rules_is_stored(served):
+    await _stored(_with_credentials(_form(when={'auth': ['connection']})))
+
+
+@pytest.mark.asyncio
+async def test_a_credential_type_only_the_node_itself_declares_keeps_the_loader_rules(served):
+    """Its own form is the type's form here: what ``when`` names is still checked against it."""
+    await _refused(
+        _with_credentials(_form(type='qa_acme_own', label='Own', when={'nosuchkey': ['connection']})),
+        '"credentials.when" names "nosuchkey", which is no setting',
+    )
+    await _stored(_with_credentials(_form(type='qa_acme_own', label='Own', when={'auth': ['connection']})))
+
+
+@pytest.mark.asyncio
+async def test_a_form_is_refused_while_the_servers_credential_types_could_not_be_read(monkeypatch):
+    monkeypatch.setattr(node_store, 'declarations', lambda: (False, []))
+
+    await _refused(_with_credentials(_form()), r"cannot be checked: the server's node credential types are not known")
+
+
+@pytest.mark.asyncio
+async def test_a_node_with_no_credentials_block_needs_no_credential_types(monkeypatch):
+    monkeypatch.setattr(node_store, 'declarations', lambda: (False, []))
+
+    await _stored(_package())
+
+
+# =============================================================================
+# THE FORM OF A SHARED TYPE
+# =============================================================================
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'credentials, definitions, difference',
+    [
+        (_form(properties=['echo.key']), {'echo.key': KEY}, 'the field "key" is only in acme.echo'),
+        (_form(properties=['echo.apikey', 'echo.org']), {'echo.org': {**KEY, 'title': 'Org'}}, 'the field "org"'),
+        (_form(properties=['echo.org', 'echo.apikey']), {'echo.org': {**KEY, 'title': 'Org'}}, 'the field "org"'),
+        (_form(label='Not QA shared'), {}, 'its label differs'),
+    ],
+    ids=['another-field', 'an-extra-field', 'an-extra-field-first', 'another-label'],
+)
+async def test_a_form_that_differs_from_the_platforms_form_of_its_type_is_refused(
+    served, credentials, definitions, difference
+):
+    await _refused(
+        _with_credentials(credentials, definitions),
+        f'The engine refuses the credential form of acme.echo: .*declared one way.*{difference}',
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_platforms_form_of_a_shared_type_is_stored(served):
+    await _stored(_with_credentials(_form()))
+
+
+@pytest.mark.asyncio
+async def test_the_same_fields_in_another_order_are_refused(monkeypatch):
+    two = _platform_declaration(properties=['qa_platform.apikey', 'qa_platform.org'])
+    two['propertyDefinitions']['qa_platform.org'] = {**KEY, 'title': 'Org'}
+    monkeypatch.setattr(node_store, 'declarations', lambda: (True, [two]))
+
+    await _refused(
+        _with_credentials(_form(properties=['echo.org', 'echo.apikey']), {'echo.org': {**KEY, 'title': 'Org'}}),
+        'The engine refuses the credential form of acme.echo: .*declared one way',
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_nodes_own_public_version_is_left_out_of_the_form_comparison(served, monkeypatch):
+    """As on develop: whether this version replaces that form depends on where it goes (the own-type rule)."""
+    own = _platform_declaration(label='Old label')
+    own['protocol'] = 'acme.echo://'
+    monkeypatch.setattr(node_store, 'declarations', lambda: (True, [own]))
+
+    await _stored(_with_credentials(_form()))
+
+
+# =============================================================================
+# FIELD RULES THAT WOULD CHECK NOTHING
+# =============================================================================
+
+
+def _with_leaf(**leaf):
+    return _package(
+        services={
+            'propertyDefinitions': {'echo.leaf': {'type': 'string', 'title': 'Leaf', **leaf}},
+            'properties': ['echo.leaf'],
+        }
+    )
+
+
+LONG_PATTERN = '^(?:' + '|'.join(f'item{index:02d}' for index in range(14)) + ')$'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'leaf, refusal',
+    [
+        ({'reserved': {'values': ['a']}}, 'the reserved rule on "echo.leaf" needs "values"'),
+        ({'reserved': {'values': [], 'message': 'No.'}}, 'the reserved rule on "echo.leaf" needs "values"'),
+        ({'reserved': ['a']}, 'the reserved rule on "echo.leaf" needs "values"'),
+        ({'pattern': '([a-z'}, 'the pattern on "echo.leaf" does not compile'),
+        ({'pattern': LONG_PATTERN}, f'the pattern on "echo.leaf" is {len(LONG_PATTERN)} characters'),
+        ({'pattern': LONG_PATTERN, 'patternDescription': ''}, 'the pattern on "echo.leaf" is 103 characters'),
+    ],
+    ids=[
+        'reserved-without-sentence',
+        'reserved-without-values',
+        'reserved-not-an-object',
+        'pattern-does-not-compile',
+        'long-pattern-without-words',
+        'long-pattern-with-empty-words',
+    ],
+)
+async def test_a_field_rule_that_would_check_nothing_or_quote_a_wall_of_regex_is_refused(leaf, refusal):
+    await _refused(_with_leaf(**leaf), f'services.json: {refusal}')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'leaf',
+    [
+        {'reserved': {'values': ['a'], 'message': 'Key {keys} is reserved'}},
+        {'pattern': '^[a-z]+$'},
+        {'pattern': '^' + 'a' * 78 + '$'},
+        {'pattern': LONG_PATTERN, 'patternDescription': 'must be one of the items'},
+    ],
+    ids=['reserved-with-sentence', 'short-pattern', 'pattern-of-80', 'long-pattern-with-words'],
+)
+async def test_a_field_rule_that_checks_and_says_so_is_stored(leaf):
+    await _stored(_with_leaf(**leaf))
+
+
+@pytest.mark.asyncio
+async def test_an_enum_value_named_reserved_is_no_reserved_rule():
+    """A reserved rule is read on a field only (rocketlib's config): a value of an enum may be named so."""
+    mode = {
+        'type': 'string',
+        'title': 'Mode',
+        'default': 'open',
+        'enum': {'reserved': {'title': 'Kept', 'properties': ['echo.extra']}, 'open': {'title': 'Open'}},
+    }
+    field = {'type': 'string', 'title': 'Extra', 'default': 'x'}
+    await _stored(
+        _package(
+            services={'propertyDefinitions': {'echo.mode': mode, 'echo.extra': field}, 'properties': ['echo.mode']}
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_rule_on_a_field_of_an_enum_branch_is_checked():
+    leaf = {'type': 'string', 'title': 'Leaf', 'reserved': {'values': ['a']}}
+    mode = {'type': 'string', 'title': 'Mode', 'default': 'b', 'enum': {'b': {'title': 'B', 'properties': [leaf]}}}
+    data = _package(services={'propertyDefinitions': {'echo.mode': mode}, 'properties': ['echo.mode']})
+
+    await _refused(data, 'the reserved rule on "echo.mode" needs "values"')
+
+
+@pytest.mark.asyncio
+async def test_a_rule_inside_an_array_item_is_checked_as_a_top_level_one():
+    item = {'type': 'object', 'properties': {'name': {'type': 'string', 'pattern': '(('}}}
+    data = _package(
+        services={
+            'propertyDefinitions': {'echo.list': {'type': 'array', 'title': 'List', 'items': item}},
+            'properties': ['echo.list'],
+        }
+    )
+
+    await _refused(data, 'the pattern on "name" does not compile')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'leaf, refusal',
+    [
+        ({'reserved': {'values': ['a']}}, 'the reserved rule on "echo.pair" needs "values"'),
+        ({'pattern': '(('}, 'the pattern on "items" does not compile'),
+    ],
+    ids=['reserved', 'pattern'],
+)
+async def test_a_rule_inside_a_list_is_checked_as_a_top_level_one(leaf, refusal):
+    leaves = [{'type': 'string', **leaf}]
+    data = _package(
+        services={
+            'propertyDefinitions': {'echo.pair': {'type': 'array', 'title': 'Pair', 'items': leaves}},
+            'properties': ['echo.pair'],
+        }
+    )
+
+    await _refused(data, refusal)
+
+
+def test_the_rules_are_checked_on_an_upload_only_and_on_the_definition_the_row_records():
+    """A listing of stored rows reads the same summary without the upload rules, so no stored row drops out."""
+    node = node_deploy.inspect_package(_with_leaf(pattern='(('), 'acme')
+    other = json.loads(json.dumps(node['services']['services.json']))
+    other['protocol'] = 'acme.other://'
+
+    with pytest.raises(node_deploy.NodePackageInvalid, match='defines no service of protocol acme.echo://'):
+        node_deploy.summary_record({**node, 'services': {'services.json': other}}, upload=True)
+    with pytest.raises(node_deploy.NodePackageInvalid, match='does not compile'):
+        node_deploy.summary_record(node, upload=True)
+    assert node_deploy.summary_record(node)['summary']

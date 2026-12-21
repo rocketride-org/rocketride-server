@@ -131,7 +131,9 @@ Each entry is one of:
   itself. **A pattern longer than 80 characters must have one** — the database
   nodes' scope pattern is 737 characters, and a wall of regex is a worse answer
   than none — and `nodes/test/test_schema_patterns.py` fails a leaf that breaks
-  this rule. Write it to follow the field's name, as the message is built that
+  this rule. An uploaded node runs no node test, so the upload refuses it
+  instead, and also refuses a pattern that does not compile (which would check
+  nothing). Write it to follow the field's name, as the message is built that
   way: `"patternDescription": "must be @org (the default), @team, ..."` is read
   as `"scope" must be @org (the default), @team, ...`.
 
@@ -171,7 +173,8 @@ Each entry is one of:
   its own validator and at each call, all through `rocketlib.reserved_problems`.
   So one list and one sentence serve all three. Whole-pipeline validate with no
   source checks it on no node and says so; publish checks the nodes every
-  source of the pipeline reaches.
+  source of the pipeline reaches. A field's declaration without a non-empty
+  `values` list and a `message` checks nothing; a node upload refuses it.
 - **Enum** — `"enum": [["value", "Label"], ...]`.
 - **Enum with property sets** — when different values expose different
   sub-properties, `"enum"` is an object keyed by value instead of an array:
@@ -308,7 +311,10 @@ start. An operator removes or corrects the folder the message names (an
 unmarked folder an earlier install left in `nodes/` included). A node the server
 does not carry (one it knows from the node rail) is held to the form of the server's
 own nodes of its type: one whose form differs is refused, and only that node
-is unavailable. A
+is unavailable. A node upload compares the form with those of the platform's
+nodes of its type and refuses one that differs, with the engine's sentence; it
+also refuses a block that breaks a rule a validation reads against the node's
+own settings (what `when` names, a scope's field). A
 field's short name is what the node reads from the fields it is handed. The
 type is pinned in several tests, and a change that misses one fails the gate.
 Change a type, or convert a node onto a new one, in one pass over:
