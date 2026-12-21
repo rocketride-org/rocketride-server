@@ -19,6 +19,11 @@
  * it, since that answer can be from before the run's chapter was written).
  * The mount and the slow refresh fetch on their own, as before, so a fetch
  * that is never answered stops nothing.
+ *
+ * The fetches overlap, and an answer may come after a newer one: an answer
+ * is merged only when it was asked for after the newest answer merged. And
+ * an answer can be from before what the section has seen live since it was
+ * asked for (the run's end): the merge keeps what was seen (mergeChapters).
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -36,15 +41,36 @@ export const TIMELINE_REFRESH_MS = 30_000;
  * older one (task-begin event vs run-begin marker): a fetched chapter within
  * 2s of a local begin is the same run, or the bar draws two overlapping blocks.
  *
+ * A fetched chapter never takes back what the section holds for that run: an
+ * end it holds stays, with its outcome, until a fetched chapter brings an end
+ * of its own, and a trace level it holds stays when the fetched chapter names
+ * none (an absent key, not null). The answer may have been asked for before
+ * the run's end was announced, and come after it.
+ *
  * @param prev - The chapters held.
  * @param next - The server's.
  * @returns The chapters to hold.
  */
 export function mergeChapters(prev: TaskTimeline | null, next: TaskTimeline): TaskTimeline {
 	if (!prev) return next;
-	const localNewer = prev.chapters.filter((c) => !next.chapters.some((f) => f.beginSeq === c.beginSeq || Math.abs(f.beginTime - c.beginTime) < 2));
-	if (localNewer.length === 0) return next;
-	return { ...next, completed: false, chapters: [...next.chapters, ...localNewer] };
+	const sameRun = (f: TaskChapter, c: TaskChapter) => f.beginSeq === c.beginSeq || Math.abs(f.beginTime - c.beginTime) < 2;
+	// Only a chapter the server has under no seq can be its run by time (an older server)
+	const seqs = new Set(next.chapters.map((f) => f.beginSeq));
+	let changed = false;
+	let endKept = false;
+	const fetched = next.chapters.map((f) => {
+		const held = prev.chapters.find((c) => c.beginSeq === f.beginSeq) ?? prev.chapters.find((c) => !seqs.has(c.beginSeq) && sameRun(f, c));
+		const keepEnd = held !== undefined && f.endTime == null && held.endTime != null;
+		const keepLevel = held !== undefined && f.traceLevel === undefined && held.traceLevel !== undefined;
+		if (!keepEnd && !keepLevel) return f;
+		changed = true;
+		endKept ||= keepEnd;
+		return { ...f, ...(keepEnd ? { endTime: held.endTime, outcome: held.outcome ?? null } : {}), ...(keepLevel ? { traceLevel: held.traceLevel } : {}) };
+	});
+	const localNewer = prev.chapters.filter((c) => !next.chapters.some((f) => sameRun(f, c)));
+	if (localNewer.length > 0) return { ...next, completed: false, chapters: [...fetched, ...localNewer] };
+	if (!changed) return next;
+	return { ...next, completed: next.completed || (endKept && prev.completed), chapters: fetched };
 }
 
 /**
@@ -63,19 +89,28 @@ export function useChapters(fetchTimeline: (() => Promise<TaskTimeline>) | null,
 
 	// A fetch answered after the stream changed (or the section went) is dropped
 	const generationRef = useRef(0);
+	// Each fetch's number, and the number of the newest answer merged: an older answer is dropped
+	const requestedRef = useRef(0);
+	const mergedRef = useRef(0);
 	const inFlightRef = useRef(false);
 	const againRef = useRef(false);
 	// The begins that fetched already: one fetch per run, also when the feed is replayed
 	const askedRef = useRef(new Set<number>());
 
-	/** One fetch of the chapters, merged into those held; an answer after a change of stream is dropped. */
+	/**
+	 * One fetch of the chapters, merged into those held. An answer after a change of stream is dropped, and so is one
+	 * asked for before the newest answer merged: fetches overlap, and their answers may come in another order.
+	 */
 	const fetchOnce = useCallback(async () => {
 		const fetch = fetchTimelineRef.current;
 		if (!fetch) return;
 		const generation = generationRef.current;
+		const asked = ++requestedRef.current;
 		try {
 			const next = await fetch();
-			if (generation === generationRef.current) setTimeline((prev) => mergeChapters(prev, next));
+			if (generation !== generationRef.current || asked < mergedRef.current) return;
+			mergedRef.current = asked;
+			setTimeline((prev) => mergeChapters(prev, next));
 		} catch {
 			// A never-logged stream (or transient error) keeps the last value.
 		}

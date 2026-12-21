@@ -1601,9 +1601,11 @@ class RunLogWriter:
         # trust the filesystem. 'uploaded' entries are always kept (the
         # ordering invariant guarantees the object landed). 'spooled'
         # entries are kept — and re-queued for upload — when their spool
-        # file still exists (same-process continue); dropped when it died
-        # with a previous container (the accepted loss window). The active
-        # descriptor follows the same rule.
+        # file still exists (same-process continue). One whose spool file
+        # died with a previous container is kept as 'uploaded' when the
+        # store has it, whole (its upload landed, the catalog that would
+        # have said so was never stored); else it is dropped (the accepted
+        # loss window). The active descriptor follows the same rule.
         kept: List[Dict[str, Any]] = []
         lost = 0
         for seg in control.get('segments', []):
@@ -1614,6 +1616,9 @@ class RunLogWriter:
             if os.path.exists(seg_spool):
                 kept.append(seg)
                 self._upload_queue.append(int(seg['id']))
+            elif await self._stored_whole(seg):
+                seg['state'] = 'uploaded'
+                kept.append(seg)
             else:
                 lost += 1
         control['segments'] = kept
@@ -1625,6 +1630,25 @@ class RunLogWriter:
             if not os.path.exists(self._spool_path(int(active.get('id', 0)))):
                 control.pop('active', None)
         return control
+
+    async def _stored_whole(self, seg: Dict[str, Any]) -> bool:
+        """
+        Whether the store holds a segment the catalog lists as spooled, at the size its seal recorded.
+
+        Its upload landed and the catalog that would have listed it as stored did not (``_drain_uploads`` keeps the
+        spool copy then, and the server went before it tried again). The object is under this stream's own name, which
+        the catalog decided (``find_log``), and the size tells it from one an earlier history left under the same
+        number. An entry with no recorded size, or a store that does not answer, counts as not stored.
+        """
+        size = seg.get('bytes')
+        if not isinstance(size, int):
+            return False
+        try:
+            info = await self._store.stat(self._segment_path(int(seg['id'])))
+        except Exception as e:
+            self._debug(f'run-log {self._stream}: segment {seg["id"]} not looked for in the store: {e}')
+            return False
+        return bool(info.get('exists')) and info.get('size') == size
 
     async def _measure_segments(self) -> None:
         """

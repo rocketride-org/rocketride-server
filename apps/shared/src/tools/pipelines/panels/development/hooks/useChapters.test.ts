@@ -224,6 +224,51 @@ test("a new stream drops the old one's answer, fetches its own, and fetches agai
 	}
 });
 
+test("an answer asked for before the run's end does not open the run again; one with an end of its own replaces the end held", async (t) => {
+	const { TIMELINE_REFRESH_MS } = load('./useChapters') as typeof import('./useChapters');
+	const { trackAt } = load('./useTaskEvents') as typeof import('./useTaskEvents');
+	const p = await mount(t);
+	try {
+		await p.answer(0, timelineOf(LAST));
+		// step: the run begins live, and its begin fetches the chapters
+		await p.announce(taskBegin(11, 20));
+		assert.equal(p.asked.length, 2);
+		// step: the run ends live before that fetch is answered; the answer has the run still open
+		await p.announce(taskEnd(30));
+		await p.answer(1, timelineOf(LAST, RUN));
+		assert.deepEqual(p.now().timeline, { ...timelineOf(LAST, { ...RUN, endTime: 30 }), completed: true });
+		assert.equal(trackAt(p.now().timeline!.chapters, [], 30)!.active, false, 'the run is not under way again');
+		// step: the next refresh brings the server's own end and outcome
+		await p.tick(TIMELINE_REFRESH_MS);
+		await p.answer(2, { ...timelineOf(LAST, { ...RUN, endTime: 30.2, outcome: 'ok' }), completed: true });
+		assert.deepEqual(p.now().timeline!.chapters[1], { ...RUN, endTime: 30.2, outcome: 'ok' });
+	} finally {
+		await p.unmount();
+	}
+});
+
+test('an answer asked for before the newest answer merged is dropped, and no fetch waits for another', async (t) => {
+	const { TIMELINE_REFRESH_MS } = load('./useChapters') as typeof import('./useChapters');
+	const p = await mount(t);
+	try {
+		// step: the mount's fetch is slow; the refresh asks again meanwhile and is answered first: the run rose to full and ended
+		await p.tick(TIMELINE_REFRESH_MS);
+		assert.equal(p.asked.length, 2, "the refresh did not wait for the mount's fetch");
+		const ended = { ...RUN, endTime: 30, outcome: 'ok' };
+		await p.answer(1, timelineOf(LAST, ended));
+		// step: the mount's answer comes last, from before: the run open, at summary. It is dropped
+		await p.answer(0, timelineOf(LAST, { ...RUN, traceLevel: 'summary' }));
+		assert.deepEqual(p.now().timeline!.chapters, [LAST, ended]);
+		// step: an answer asked for after it is merged
+		const next = { beginTime: 40, beginSeq: 30, endTime: null, outcome: null, traceLevel: 'metadata' };
+		await p.tick(TIMELINE_REFRESH_MS);
+		await p.answer(2, timelineOf(LAST, ended, next));
+		assert.deepEqual(p.now().timeline!.chapters, [LAST, ended, next]);
+	} finally {
+		await p.unmount();
+	}
+});
+
 test('an end closes the last chapter only, if it is open, and says the stream is complete', async (t) => {
 	const p = await mount(t);
 	try {
@@ -252,4 +297,22 @@ test("the server's chapters replace those held, and keep a local one it has not 
 	const older = { ...RUN, beginSeq: 12, beginTime: 21.9 };
 	assert.deepEqual(mergeChapters(timelineOf(LAST, local), timelineOf(LAST, older)).chapters, [LAST, older]);
 	assert.deepEqual(mergeChapters(timelineOf(LAST, local), timelineOf(LAST, { ...older, beginTime: 22 })).chapters, [LAST, { ...older, beginTime: 22 }, local]);
+});
+
+test('a fetched chapter keeps the end and the trace level held for its run, unless it brings its own', () => {
+	const { mergeChapters } = load('./useChapters') as typeof import('./useChapters');
+	const closed = { beginTime: 20, beginSeq: 11, endTime: 30, outcome: 'ok', traceLevel: 'summary' };
+	const open = { beginTime: 20, beginSeq: 11, endTime: null, outcome: null };
+	// An open chapter that names no level: the end, its outcome and the level held stay, and so does a complete stream
+	assert.deepEqual(mergeChapters({ ...timelineOf(LAST, closed), completed: true }, timelineOf(LAST, open)), { ...timelineOf(LAST, closed), completed: true });
+	// A level of its own, null too (tracing off), and an end of its own are the server's
+	assert.deepEqual(mergeChapters(timelineOf(LAST, closed), timelineOf(LAST, { ...open, traceLevel: null })).chapters[1], { ...closed, traceLevel: null });
+	const later = { ...closed, endTime: 31, outcome: 'failed', traceLevel: 'full' };
+	assert.deepEqual(mergeChapters(timelineOf(LAST, closed), timelineOf(LAST, later)).chapters[1], later);
+	// On an older server the run's chapter has another seq, within 2 seconds of the one held: it keeps the end held too
+	const older = { ...open, beginTime: 21, beginSeq: 12 };
+	assert.deepEqual(mergeChapters(timelineOf(LAST, closed), timelineOf(LAST, older)).chapters[1], { ...older, endTime: 30, outcome: 'ok', traceLevel: 'summary' });
+	// The next run, begun within 2 seconds of a run the server has under its own seq, keeps nothing of that run
+	const next = { ...older, traceLevel: 'none' };
+	assert.deepEqual(mergeChapters(timelineOf(LAST, closed), timelineOf(LAST, closed, next)).chapters, [LAST, closed, next]);
 });

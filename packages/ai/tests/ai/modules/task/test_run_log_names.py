@@ -439,6 +439,40 @@ async def test_a_segment_no_catalog_lists_is_nobodys(ignoring, tmp_path, monkeyp
         await twin.segment_raw(7)
 
 
+@pytest.mark.parametrize('project', [LOWER, 'p' * 215])
+async def test_a_segment_stored_whose_catalog_was_not_stays_in_the_log_after_a_restart(
+    telling, tmp_path, monkeypatch, project
+):
+    """Its upload landed, the catalog that would list it as stored did not, and the server went: the next run keeps it."""
+    monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 600)
+    writer = await start(telling, tmp_path, project)
+    for number in range(8):
+        writer.say(f'low {number}')
+    # The stored catalog lists the sealed segments, all still in the spool; a reader is shown them
+    assert await writer._write_control()
+    sealed = [seg['id'] for seg in writer._control['segments']]
+    assert len(sealed) >= 2 and {seg['state'] for seg in writer._control['segments']} == {'spooled'}
+    reader = reader_of(telling, tmp_path, project)
+    first = (await reader.segment_raw(sealed[0]))['data']
+    # The first upload lands, and from then on no catalog can be stored
+    monkeypatch.setattr(writer, '_write_control', AsyncMock(return_value=False))
+    assert not await writer._drain_uploads()
+    assert reader._segment_path(sealed[0]) in telling.files
+    # Under the next number lies a piece of an earlier history, of another size: it is not this run's
+    telling.files[reader._segment_path(sealed[1])] = b'{"of": "an earlier history"}\n'
+    writer._worker.cancel()
+    writer._close_spool_handle()
+    restart(tmp_path)
+    again = await start(telling, tmp_path, project)
+    assert (await reader.segment_raw(sealed[0]))['data'] == first
+    states = {seg['id']: seg['state'] for seg in again._control['segments']}
+    assert states.get(sealed[0]) == 'uploaded' and sealed[1] not in states
+    with pytest.raises(FileNotFoundError):
+        await reader.segment_raw(sealed[1])
+    await again.end_run('ok')
+    assert (await reader.segment_raw(sealed[0]))['data'] == first
+
+
 @pytest.mark.parametrize('damaged', [False, True])
 async def test_a_segment_the_store_refused_is_served_from_the_spool(ignoring, tmp_path, damaged):
     """The store took nothing of the run, not even a catalog: its file waits in the spool, and is its own log's only."""
