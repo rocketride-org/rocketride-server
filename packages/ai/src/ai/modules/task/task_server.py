@@ -6323,7 +6323,7 @@ class TaskServer(DAPBase):
             self._recheck_versions_after_gap(held, reading), 'Re-checking the held versions after a gap'
         )
 
-    async def wait_version_read(self, control: TaskControl) -> None:
+    async def wait_version_read(self, control: TaskControl, deadline: Optional[float] = None) -> Optional[float]:
         """
         Wait until no re-check is reading the history of the version ``control`` is on.
 
@@ -6332,29 +6332,33 @@ class TaskServer(DAPBase):
         a deleted version is refused at its admission (``refuse_deleted``), never taken before the mark. A history
         that cannot be read, or not within ``CONST_VERSION_READ_TIMEOUT``, refuses nothing: the request is taken.
         The request waits that long in all, however many reads begin meanwhile (a later gap, a start registering on
-        the version, the run moving to a version being read). No await when no read is under way. Asked last
-        before the admission, with no await between the two.
+        the version, the run moving to a version being read), and however often it waits: each wait after its first
+        is given the deadline the one before returned. No await when no read is under way. Asked before the request's
+        engine is looked up (a stopped one is started then), and last before the admission, with no await between.
 
         Args:
             control: The run the request would begin on.
+            deadline: What an earlier wait of the same request returned, or None.
+
+        Returns:
+            The loop time the request's waits end by, once one of them waited; ``deadline`` otherwise.
         """
-        deadline: Optional[float] = None
         while True:
             # The run may move to another version during a wait: the version it is on now
             deployment, number = control.deployment, control.registry_version
             if deployment is None or number is None:
-                return
+                return deadline
             version = (deployment.org_id, deployment.project_id, number)
             reading = self._versions_reading.get(version)
             if reading is None or version in self._versions_deleted:
-                return
+                return deadline
             loop = asyncio.get_running_loop()
             if deadline is None:
                 deadline = loop.time() + CONST_VERSION_READ_TIMEOUT
             try:
                 await asyncio.wait_for(reading.wait(), max(deadline - loop.time(), 0.0))
             except asyncio.TimeoutError:
-                return
+                return deadline
 
     def _version_read(
         self, reading: Mapping[Tuple[str, str, int], asyncio.Event], version: Tuple[str, str, int]
