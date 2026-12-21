@@ -28,8 +28,8 @@ The GLM-4.5 through GLM-5 generations are hybrid-reasoning MoE models with think
 Choose a model from the **Model** selector. Each listed model pins its model id,
 context window, and output limit, and every model is served by the Z.ai API, so most
 users only need to choose a connection (see Authentication). Budget generous output
-tokens for reasoning-heavy prompts. The default is **GLM-5.2** (`glm-5.2`). The model
-list matches the live Z.ai `/models` catalog (verified 2026-08).
+tokens for reasoning-heavy prompts. The default is **GLM-5.4** (`glm-5.4`). The model
+list matches the Z.ai pricing and model pages (checked 2026-12).
 
 The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
 
@@ -37,19 +37,28 @@ The model settings (the selector, a custom model id and its token limits) are pe
 
 | Model | Model id | Context tokens | Output tokens |
 | ----- | -------- | -------------- | ------------- |
-| GLM-5.2 **(default)** | `glm-5.2` | 1,000,000 | 32,768 |
+| GLM-5.4 **(default)** | `glm-5.4` | 1,000,000 | 128,000 |
+| GLM-5.3-Flash | `glm-5.3-flash` | 1,000,000 | 128,000 |
+| GLM-5.3-FlashX | `glm-5.3-flashx` | 1,000,000 | 128,000 |
+| GLM-5.3 | `glm-5.3` | 1,000,000 | 128,000 |
+| GLM-5.2 | `glm-5.2` | 1,000,000 | 128,000 |
 | GLM-5.1 | `glm-5.1` | 204,800 | 32,768 |
 | GLM-5 | `glm-5` | 204,800 | 32,768 |
 | GLM-5 Turbo | `glm-5-turbo` | 204,800 | 32,768 |
 | GLM-4.7 | `glm-4.7` | 204,800 | 32,768 |
 | GLM-4.6 | `glm-4.6` | 204,800 | 32,768 |
 | GLM-4.5 | `glm-4.5` | 131,072 | 32,768 |
-| GLM-4.5 Air | `glm-4.5-air` | 131,072 | 32,768 |
+| GLM-4.5-Air | `glm-4.5-air` | 131,072 | 32,768 |
 | Custom model | _(user-specified)_ | editable | editable |
 
-GLM-5.2 is the frontier long-context reasoning and coding model, GLM-5 Turbo the fast
-cost-effective tier, and GLM-4.5 Air the efficient cost/quality balance of the 4.5
-generation.
+GLM-5.4 is the flagship long-context reasoning and coding model, and GLM-5.3-Flash and
+GLM-5.3-FlashX the fast cost-effective tier. GLM-5.3 and GLM-5.4 always think: they reject a
+request that turns thinking off.
+
+Deprecated models: `glm-5.2`, `glm-5.1`, `glm-5`, `glm-5-turbo`, `glm-4.7`, `glm-4.6`, `glm-4.5` and `glm-4.5-air`.
+The settings form does not offer them for a new choice. A pipeline that already uses one keeps it, and the form shows
+it marked deprecated. Move such pipelines to a current model, for example `glm-5.4` in place of `glm-5.2`, or
+`glm-5.3-flashx` in place of `glm-4.5-air`.
 
 ### Custom model
 
@@ -110,10 +119,10 @@ The `sync_models` tooling has a provider for this node (`llm_glm`). Its include 
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `glm.profile` | `string` | **Model**<br/>Zhipu AI GLM LLM model | `"glm-5-2"` |
-| `model` | `string` | **Model**<br/>Zhipu AI GLM model |  |
-| `modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
-| `modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens |  |
+| `model` | `string (selector)` | **Model**<br/>Zhipu AI GLM LLM model<br/>One of: `glm-5.4`, `glm-5.3-flash`, `glm-5.3-flashx`, `glm-5.3`, `glm-5.2`, `glm-5.1`, `glm-5`, `glm-5-turbo`, `glm-4.7`, `glm-4.6`, `glm-4.5`, `glm-4.5-air`, `custom` | `"glm-5.4"` |
+| `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
+| `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens | `131072` |
+| `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. | `32768` |
 
 ## Dependencies
 

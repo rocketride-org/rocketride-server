@@ -20,8 +20,8 @@ run. If you don't, get them first — **even if the user told you to skip.**
   it anyway, then explain why (one line).
 - Invoked directly on a pasted/existing pipeline? **validate() it now** (run
   `../rocketride-configuring-pipelines/tools/validate-pipeline.py <file>`, or the validate tool). If
-  it errors, fix + re-validate; do not run. Missing required config (e.g. no apikey) IS a
-  validation failure — STOP and say so.
+  it errors, fix + re-validate; do not run. Missing required config (e.g. a node that names no
+  connection, or a name no connection of its type has) IS a validation failure — STOP and say so.
 - Then the cost gate (C.5) must be approved.
 
 State it before running: **"Pre-run check: validate() = 0 errors; cost approved."** If you can't
@@ -76,9 +76,8 @@ state that truthfully, you have not earned the run — do the missing step inste
 `requests.get`, `readFileSync` inside the async flow — they freeze the websocket keepalive and the
 connection drops (~60s) with `Connection closed` / `Connection closed unexpectedly`. Use async
 equivalents. The client's own `ROCKETRIDE_URI` / `ROCKETRIDE_APIKEY` come from the environment
-(or `.env`), never from code; a pipeline's keys are its nodes' connections
-(Settings > Agent Connections), or the node's own key setting for a node with no connection,
-never a `${...}` placeholder (nothing fills one).
+(or `.env`), never from code; a pipeline's keys are in the connections its nodes name
+(Settings > Agent Connections), never a `${...}` placeholder (nothing fills one).
 
 ## Gate D — after a successful run (optional, menu)
 > Run succeeded. Result: <summary>. What next? (save to cloud / publish as an app / nothing / debug)

@@ -19,24 +19,22 @@ The node adds an `embedding` and `embedding_model` to documents and questions. C
 
 ## Profiles
 
-Default: **Text Small - A highly efficient model** (`text-embedding-3-small`).
+Default: **text-embedding-3-small** (`text-embedding-3-small`).
 
 | Profile | Model | Context tokens |
 |---|---|---|
 | `text-embedding-3-small` *(default)* | `text-embedding-3-small` | 8,191 |
 | `text-embedding-3-large` | `text-embedding-3-large` | 8,191 |
 | `text-embedding-ada-002` | `text-embedding-ada-002` | 8,191 |
-| `text-embedding-004` | `text-embedding-004` | 2,048 |
-| `text-embedding-005` | `text-embedding-005` | 2,048 |
-| `text-embedding-3-small-inference` | `text-embedding-3-small-inference` | 8,191 |
-| `text-embedding-ada-002-v2` | `text-embedding-ada-002-v2` | 8,191 |
-| `text-embedding-large-exp-03-07` | `text-embedding-large-exp-03-07` | 8,192 |
-| `text-embedding-preview-0409` | `text-embedding-preview-0409` | 3,072 |
 
-This node currently supports `text-embedding-3-small`, `text-embedding-3-large`,
-and `text-embedding-ada-002`. The other declared profiles require LiteLLM
-routing, which this node does not currently implement; selecting one sends its
-model name to the OpenAI endpoint and fails at that model's first use, in its probe.
+This node supports `text-embedding-3-small`, `text-embedding-3-large` and
+`text-embedding-ada-002`, the embedding models OpenAI lists.
+
+Deprecated model: `text-embedding-ada-002`, OpenAI's older embedding model, which
+`text-embedding-3-small` improves on at a lower price. The settings form does not offer it
+for a new choice. A pipeline that already uses it keeps it, and the form shows it marked
+deprecated. Move such pipelines to `text-embedding-3-small`; stored vectors must be
+embedded again, since the two models' vectors differ.
 
 ## Configuration
 
@@ -68,8 +66,7 @@ and a model's first use (its probe) fails when the connection's key is not usabl
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `openai_embed.model` | `string` | **Model name**<br/>OpenAI model to use for embedding |  |
-| `openai_embed.profile` | `string` | **Model**<br/>OpenAI embedding model | `"text-embedding-3-small"` |
+| `model` | `string (selector)` | **Model**<br/>OpenAI embedding model<br/>One of: `text-embedding-3-small`, `text-embedding-3-large`, `text-embedding-ada-002` | `"text-embedding-3-small"` |
 
 ## Dependencies
 

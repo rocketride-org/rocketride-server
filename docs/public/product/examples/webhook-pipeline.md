@@ -29,7 +29,8 @@ Save this as `chat.pipe`:
       "id": "llm_1",
       "provider": "rocketride.llm_openai",
       "config": {
-        "model": "gpt-4o-mini"
+        "connection": "OpenAI",
+        "model": "gpt-6.1-terra"
       },
       "input": [
         { "lane": "questions", "from": "source_1" }
@@ -47,20 +48,20 @@ Save this as `chat.pipe`:
 }
 ```
 
-Three nodes, one connection each. The `webhook` source receives the request, the
+Three nodes, wired in a line. The `webhook` source receives the request, the
 `llm_openai` node answers it, and the `response_answers` target returns the result.
+The `llm_openai` node names the connection it runs on, `OpenAI`, in its config.
 
-To answer with Claude, use this `llm_1` instead and choose an Anthropic
-connection for it in place of the OpenAI one. Save and validate the edited
-`chat.pipe` before you choose: until then, Agent Connections keeps the OpenAI
-requirement it recorded for `llm_1` and refuses an Anthropic connection.
+To answer with Claude, use this `llm_1` instead. It names an Anthropic connection
+called `Anthropic`. In the pipeline file:
 
 ```json
 {
   "id": "llm_1",
   "provider": "rocketride.llm_anthropic",
   "config": {
-    "model": "claude-sonnet-4-6"
+    "connection": "Anthropic",
+    "model": "claude-sonnet-5-5"
   },
   "input": [
     { "lane": "questions", "from": "source_1" }
@@ -70,9 +71,12 @@ requirement it recorded for `llm_1` and refuses an Anthropic connection.
 
 ## Start the pipeline
 
-The OpenAI key is a connection, not part of the pipeline. Validate the pipeline
-first. Validating records which connection each node needs, so the pipeline then
-appears in Settings > Agent Connections:
+The OpenAI key is not part of the pipeline. `llm_1` names a connection called
+`OpenAI`, and you, your home team or your workspace must have an OpenAI
+connection by that name: add one in Settings > Agent Connections if none is there
+(for the Claude variant, an Anthropic connection called `Anthropic`). The run
+uses yours if you have one, else your home team's, else the workspace's. Validate
+the pipeline first:
 
 ```bash
 # The key the CLI sends. Replace rr_local with the key your engine requires (its
@@ -82,14 +86,10 @@ export ROCKETRIDE_APIKEY=rr_local
 rocketride validate ./chat.pipe
 ```
 
-The first `validate` reports the file as `invalid` and exits with status 1. It
-names `llm_1` with `no OpenAI connection yet: create one` when neither you,
-your home team nor the workspace has an OpenAI connection. That is expected: it
-still records what the pipeline needs.
-
-Add an OpenAI connection in Settings > Agent Connections if none is there (a run
-of `llm_1` uses it with nothing to choose; for the Claude variant, add an Anthropic
-connection instead), validate again (it now reports `valid`), then start it:
+When the name finds no connection you may use, `validate` reports the file as
+`invalid`, exits with status 1, and names the node:
+`connection: llm_1: no OpenAI connection called "OpenAI" is available to you`.
+Add the connection, validate again (it reports `valid`), then start it:
 
 ```bash
 rocketride start --pipeline ./chat.pipe

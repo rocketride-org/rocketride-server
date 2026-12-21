@@ -237,12 +237,23 @@ names no component. Provider availability and lane compatibility are runtime
 concerns and are not reported here.
 
 The server also checks the connections a run would need, for the user signed
-in: a node that needs a connection and has none chosen for it (in Settings >
-Agent Connections, for the pipeline's `project_id` and that node) is an error,
-listed beside the other findings, and the file is `invalid`, as a run would be
-refused. The same validate records what the nodes need, so the pipeline then
-appears in Settings > Agent Connections; choose a connection there and validate
-again.
+in. A node that reaches an outside service names its connection in its config
+(`"connection": "<name>"`); the name is looked up as your own connection of the
+node's type, else your home team's, else the workspace's. A node whose name finds
+no connection you may use (none by that name, one disabled or waiting for a
+sign-in, or one that does not allow what the node asks for), or that names none,
+is an error, and the file is `invalid`, as a run would be refused. Under the
+file's `error:` lines, one `connection:` line per such node gives its sentence,
+such as
+`connection: llm: no Anthropic connection called "Anthropic" is available to you`.
+
+Add or fix the connection in Settings > Agent Connections, or change the name the
+node gives, and validate again.
+
+A command the server refuses for want of connections (`TASK_AUTH_REQUIRED`), such
+as `rocketride start`, prints `Error: ...` on stderr, then one line per node:
+`  <node>: <text>`. The CLI has no commands that manage connections; use Settings >
+Agent Connections or the SDKs' `client.credentials`.
 
 ```bash
 # Validate a single pipeline

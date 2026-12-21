@@ -92,17 +92,17 @@ The `.env` file is parsed separately and does not modify your system environment
 
 Nothing fills a `${...}` placeholder: it is text like any other in its setting (a setting that takes a number refuses it). A value reaches a node one of three ways:
 
-- **A secret is the node's connection.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections; their config has no key field, and a pipeline that writes an `apikey` there is refused at validate, start and publish, naming it as a setting the node does not declare.
-- **Any other value is written in the node's setting.** That includes a node that still declares its own key field (`llm_bedrock`'s AWS `accessKey` and `secretKey`, `tool_masky`), and a field a credential scope reads, such as Azure Blob Storage's `containers`. A scope chosen per call is the exception: Qdrant's `collection` is granted from the connection's whole list, so it may be a per-call parameter, and the node checks each call's collection against that list.
-- **A per-request value is a pipeline parameter**, passed in `params` on `submit()` or `send()`.
+- **A secret is a field of the node's connection.** No node holds a key in its settings. A node that needs one names its connection in its config, `"connection": "OpenAI"`; the run finds that name, for the node's type, as the caller's own connection, else their home team's, else the workspace's (§`client.credentials`). A pipeline that writes an `apikey` in a node is refused at validate, start and publish, naming it as a setting the node does not declare.
+- **Any other value is written in the node's setting.** That includes a setting the connection narrows, such as an LLM's `model` or Azure Blob Storage's `containers`: the value must be one the connection allows.
+- **A per-request value is a pipeline parameter**, passed in `params` on `submit()` or `send()`. A narrowed setting may be one (Qdrant's `collection`): the node refuses a value its connection does not allow. `connection` never is.
 
-A Qdrant node with its collection written in; the service's server and key are the connection's, chosen in Settings > Agent Connections:
+A Qdrant node in a pipeline file, naming its connection and a collection the connection allows; the service's server and key are the connection's, kept in the keyring:
 
 ```json
 {
 	"id": "qdrant_1",
 	"provider": "rocketride.qdrant",
-	"config": { "collection": "my_documents" },
+	"config": { "connection": "Qdrant", "collection": "my_documents" },
 	"input": [{ "lane": "documents", "from": "embedding_transformer_1" }]
 }
 ```
@@ -300,13 +300,13 @@ Start a RocketRide pipeline for processing data.
   - `'full'` adds payloads such as model requests, tool input and output, and answers.
   - A `use()` your running run answers as it is (the same pipeline, or `use_existing=True`) keeps that run's trace level and ignores this one; a `use()` that restarts it in place with another pipeline takes this one.
 - `name` (str, optional): Display name for the task. If omitted and `filepath` is given, the file's base name (minus `.pipe`) is used.
-- `env` (Dict[str, str], optional): Deprecated and ignored, never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection.
+- `env` (Dict[str, str], optional): Deprecated and ignored, never sent: a pipeline reads no environment, so a value is typed into the node or comes from the connection the node names.
 - `app_id` (str, optional): The app this pipeline is run for: its registry name `developerId.slug` (sent as `appId`; see "Running a pipeline for an app" below). Omit it outside an app.
 - `app` (AppPipeRef, optional): An app's OWN pipe, by reference, in place of `pipeline`/`filepath`: `{'appId', 'pipe', 'version'}` (see "Running an app's own pipe by reference" below). No `token` or `app_id` with it.
 
 #### Running an app's own pipe by reference (`app`)
 
-`use(app=...)`, `submit(app=...)` and `validate(app=...)` name one of the app's deployed `.pipe` files instead of sending a pipeline. The server loads it itself, so the run is verifiably the app's: it uses the connections your organization chose for the app (Agent Connections lists it under the agent key `app:<appId>/<project_id>`, the same on every version of the app), and a body-sent run of the same app never shares its control. The Python client fills nothing: pass all three members.
+`use(app=...)`, `submit(app=...)` and `validate(app=...)` name one of the app's deployed `.pipe` files instead of sending a pipeline. The server loads it itself, so the run is verifiably the app's: each node finds the connection the pipe names among the caller's own, their home team's and their workspace's (an app published by another organization asks for consent first), and a body-sent run of the same app never shares its control. The Python client fills nothing: pass all three members.
 
 ```python
 app = {'appId': 'acme.brandy', 'pipe': 'pipelines/summarize.pipe', 'version': 7}
@@ -483,9 +483,9 @@ sources = (await client.interfaces('acme.docBrain')).get('sources', {})
 
 ### `async validate(pipeline: Optional[PipelineConfig] = None, *, source: Optional[str] = None, app: Optional[AppPipeRef] = None, app_id: Optional[str] = None) -> VALIDATION_RESULT`
 
-Pass exactly one of `pipeline` or `app` (an app's own pipe by reference, loaded as `use(app=...)` loads it; its connections are checked, and what its nodes need is recorded, under the app's agent key `app:<appId>/<project_id>`). `app_id` (optional, `developerId.slug`, sent as `appId`) names the app the pipeline is run for, as on `use()`: the connections checked are the ones that app's run would use, in the app's namespace.
+Pass exactly one of `pipeline` or `app` (an app's own pipe by reference, loaded as `use(app=...)` loads it). `app_id` (optional, `developerId.slug`, sent as `appId`) names the app the pipeline is run for, as on `use()`.
 
-Validate a pipeline configuration server-side without starting it. It checks what `use()` checks (structure, required fields, component references), then checks a whole pipeline against the services it names: each provider is a service on the engine, each control entry sits on the node being called, and each input's lane is one its upstream node produces and its node takes. A node with no lanes, such as a tool, is not checked for the lanes it takes, and a `"*"` in a node's lanes matches any lane. `use()` does not make those last checks, so a pipeline with a wiring error can still start, then fail or lose data. Source resolution follows the same logic as `use()`: the explicit `source` parameter, else the `source` field in the config, else the single component whose `config.mode` is `'Source'`. Returns a validation result containing errors and warnings; raises `RuntimeError` on a validation failure.
+Validate a pipeline configuration server-side without starting it. It checks what `use()` checks (structure, required fields, component references), then checks a whole pipeline against the services it names: each provider is a service on the engine, each control entry sits on the node being called, and each input's lane is one its upstream node produces and its node takes. A node with no lanes, such as a tool, is not checked for the lanes it takes, and a `"*"` in a node's lanes matches any lane. `use()` does not make those last checks, so a pipeline with a wiring error can still start, then fail or lose data. Source resolution follows the same logic as `use()`: the explicit `source` parameter, else the `source` field in the config, else the single component whose `config.mode` is `'Source'`. Returns a validation result containing errors and warnings; raises `RuntimeError` on a validation failure. A deprecated setting or choice in use is a warning (`<Title> is deprecated`), never an error. `credentials` holds one entry per node that takes a connection with this config: `{node, type, label, name, status, reason?, message?, level?, connection?, missing?}`, `status` `bound` (found, active, allows the node's values), `unbound`, `insufficient` (`not_allowed`, `connection_mismatch`) or `unchecked` (`no_keyring`), with the `reason` and sentence of a refused start (§Error Handling). Validation writes nothing, needs no project id, checks the single-component form the same way, and never reports consent.
 
 `pipeline` also accepts the single-component form `{'version': ..., 'component': {...}}` — the shape a node editor sends when it validates one component on save. That payload is passed through unwrapped so the engine's single-component validator runs. It checks the component's provider but skips the control and lane checks, which need the whole pipeline.
 
@@ -497,7 +497,7 @@ A whole pipeline without its format marker (`"schema": 2` at its root: a number 
 
 ### `async get_services() -> SERVICES_RESPONSE`
 
-Retrieve all service (component/connector) summaries from the server. Returns a dict with `services` (logical type -> summary), `icons` (icon id -> raw SVG, deduplicated; each summary's `icon` field indexes into it), and `version`. A summary carries no configuration schema; it carries what a node needs to run, where that applies: `credentials` (`{type, label?, scopes?}`: the node runs on a connection of that credential type) or, for a node with no `credentials` block, `secrets` (`[{path, title, required}]`: the settings of its own config that hold a secret). So the list alone answers which nodes need a credential, and of which type. A node's full definition is requested singly with `get_service()`.
+Retrieve all service (component/connector) summaries from the server. Returns a dict with `services` (logical type -> summary), `icons` (icon id -> raw SVG, deduplicated; each summary's `icon` field indexes into it), and `version`. A summary carries no configuration schema. On a node that takes a connection it carries `credentials` (`SERVICE_CREDENTIALS`, `{type, label?, scopes?, when?}`): `scopes` names the node's settings a connection may narrow, and `when` (`{'authType': ['connection']}`) the config under which the node takes one at all. So the list alone answers which nodes need a connection, and of which type. `secrets` (`[{path, title, required}]`) names a setting of a node's own config marked secret, on a node that declares one (a node RocketRide ships declares none: its secrets are its connection's). In a full definition a property may carry `deprecated: True` (`SERVICE_PROPERTY`): it still works where it is used, but is never offered and never a default. A node's full definition is requested singly with `get_service()`.
 
 ### `async get_service(service: str) -> SERVICE_DEFINITION`
 
@@ -949,6 +949,16 @@ await client.deploy.add_pipe(created['pipePath'])
 
 Point an audience at a published version. Promotion (Staging to Production) and rollback (v3 to v2) are both this call — the audience's pointer moves, nothing else changes. The audience is always explicit (no default-team fallback): `'@<team>'` (a team by name) or `'=team/<tid>'` (a row's `teamId` passed back; either requires `task.control` on it; a bare team id is refused), `'@me'` (your own space), or `'@public'` (the store: your organization needs a developer id, and on a server that reviews only an approved `'ready'` version is accepted; a server without a reviewer takes any version that did not fail). A pointer on `'@me'` or `'@public'` is stamped with your development team, which its schedules and run-now bill; every caller of a public pipe pays for their own calls.
 
+#### What a version uses
+
+When a version is added (`deploy.add`, `deploy.add_pipe`, `deploy.add_app`), the server records in its metadata, under `uses`, one `ConnectionUse` per node that takes a connection: `{node, title, provider, type, label, name, settings, platformNode, pipe?}` (`name` is the connection name the node gives; `settings` the node's stored values of the settings a connection narrows; `platformNode` whether the node is one of RocketRide's own; `pipe` the file's path in an app's bundle). The caller cannot set it. A version whose pipeline has a node that takes a connection and names none is refused: `Node "<id>" takes a <Label> connection and names none: set the name of the connection it runs on` (an app's: prefixed with the pipe's path). `Deployment['uses']` (`deploy.list`, `deploy.get`, `deploy.deploy`) and the `deploy.versions` rows carry the record; absent means not recorded, never "uses nothing". Publishing answers `unavailable` (from `deploy.deploy`, and from `deploy.add` with `deploy_to`): the uses whose type and name no active connection provides at the audience's levels (a team: the team and the workspace; the workspace or `@public`: the workspace; `@me`: your own three levels). It warns; it never blocks.
+
+```python
+pointed = await client.deploy.deploy('docBrain', 3, '@Sales')
+for use in pointed.get('unavailable') or []:
+    print(f'{use["node"]} needs a {use["label"]} connection called "{use["name"]}" for this team')
+```
+
 #### Reads
 
 - `async deploy.list(*, team_id=None, page=None, page_size=None, search=None, filters=None, sort=None) -> DeployListResult` — deployments visible to the caller: their teams, their own space and the organization's store rows. Each row's `teamId` (also `audience`) is the audience the server composed (`=user/<uid>`, `=team/<tid>`, `@public`), with the reader's `rung` and the `handle` to show; pass `teamId` back unchanged and never parse it. `team_id` restricts to one audience: a row's `teamId`, `'@me'`, `'@public'` or `'@<team>'` by name. Search covers projectId/pipelineName/teamId; filters e.g. `{'state': 'enabled'}`.
@@ -1066,9 +1076,9 @@ The zip contains the app's SOURCE (the server owns the build and never trusts cl
 
 **Manifest check at deploy and publish.** The `appManifest` fields every caller's app entry carries (`name`, `description`, `icon`, `readme`, `categories`, `shells`, `mode`, `requiredPermissions`, `authenticated`, `public`, and `configuration`, read from `contributes.configuration` when the manifest has a `contributes` block) are held to their declared types, strictly: a list of strings is a JSON list of strings, a flag is `true` or `false`, and `mode` is `free`, `paywall` or `subscription`. A field set to `null` counts as left out. `deploy.add_app` / `deploy.add(kind='app')` is refused with `package.json appManifest cannot be deployed: appManifest.<field>: <why>; ...`, and `publish_app` of a version deployed before the check with `Version <n> of <appId> cannot be published: ...`, each naming every field that does not fit. A malformed entry already stored is left out of the sign-in of the users it reaches, with a server warning naming the app, instead of failing their sign-in: publish a corrected version.
 
-- `async list_deployments(app_id: str) -> List[Dict[str, Any]]` — the app's deployed versions, newest first (the rail). Answered by role: the developer org sees its FULL rail (published or not); other callers see only versions serving on rows visible to them. Each entry carries its deployment `state`, its `buildStatus` (`'ok'` = servable bytes exist), the `buildPhase` the build reached and `buildEndedAt` (always present: epoch seconds, or `None` until the build ends), and a `rungs` list naming the audiences currently serving that version.
+- `async list_deployments(app_id: str) -> List[Dict[str, Any]]` — the app's deployed versions, newest first (the rail). Answered by role: the developer org sees its FULL rail (published or not); other callers see only versions serving on rows visible to them. Each entry carries its deployment `state`, its `buildStatus` (`'ok'` = servable bytes exist), the `buildPhase` the build reached and `buildEndedAt` (always present: epoch seconds, or `None` until the build ends), and a `rungs` list naming the audiences currently serving that version, and `uses` (what the version uses: one `ConnectionUse` per node that takes a connection in each of the app's pipes, with `pipe`).
 - `async build_log(app_id: str, registry_version: int) -> Dict[str, Any]` — one version's durable server build log: the full phase-by-phase output of the build worker (error detail never rides the rail rows). Long logs serve their tail; an empty `log` means no log exists for the version. Developer-org gated. Returns `{'appId', 'version', 'log'}`.
-- `async publish_app(app_id: str, registry_version: int, target: str) -> Dict[str, Any]` — bind a deployment to an audience; one verb covers first publish, promote, and rollback (the binding is a pure pointer). `'@public'` requires the deployment be `'ready'` (approved); `'@me'` and a team accept any non-`'failed'` deployment. Returns the `publish` binding row.
+- `async publish_app(app_id: str, registry_version: int, target: str) -> Dict[str, Any]` — bind a deployment to an audience; one verb covers first publish, promote, and rollback (the binding is a pure pointer). `'@public'` requires the deployment be `'ready'` (approved); `'@me'` and a team accept any non-`'failed'` deployment. Returns `{'publish': <the binding row>, 'uses'?, 'unavailable'?}`: `unavailable` lists the uses no active connection provides at the target's levels (a warning; the publish stands).
 - `async remove_app_publish(app_id: str, target: str) -> Dict[str, Any]` — remove an audience binding; the app stops serving to that audience. SOFT: registry versions and audit history survive; publishing again revives it.
 - `async disable_app_publish(app_id: str, target: str) -> Dict[str, Any]` — disable an audience binding: serving stops, but the row STAYS in the where-live listing marked `'disabled'` (a visible off switch), unlike remove which hides it. Publishing any version to that audience re-enables it. Returns the `publish` binding row.
 - `async where_app(app_id: str) -> List[Dict[str, Any]]` — the reverse index: which audiences serve which version. Returns pin rows (`{'rung', 'handle', 'audience', 'version', 'appVersion', 'state', 'deployedAt'}`): show `handle`, pass `audience` back unchanged as the publish/remove target.
@@ -1190,7 +1200,64 @@ A call that takes an `app_id` takes `'rocketride.platform'` for RocketRide's own
 
 ### `client.credentials` (Agent Connections)
 
-The person's keyring, as Settings > Agent Connections uses it; no call ever returns a secret. `async types() -> list[CredentialTypeInfo]` (each `{type, label, description, fields, sendingFields}`: `sendingFields` names the fields that decide where the type's key goes: every non-secret field but `scopes`, `[]` for a type whose only other fields are secret) · `async list(*, type=None, scope=None, status=None) -> list[CredentialRecord]` (each with `id`, `type`, `fields`, `canEdit`, ...) · `async create(*, type, scope, name, secret_fields, fields=None, team_id=None)` · `async get(credential_id) -> CredentialRecord` (one connection, with `secretFieldsHeld`: the names of the secret fields it holds; or `heldUnknown` and `heldUnknownReason` when not known) · `async update(credential_id, *, name=None, fields=None, secret_fields=None, destination=None, status=None, scopes_loaded=None, clear_secret_fields=None) -> CredentialRecord` · `async delete(credential_id)` · `async allow(credential_id, scopes)` · `async test(credential_id, scopes=None, node=None)` · `async overview() -> CredentialsOverview` (`{ctx, connections, uses}`: each use, one per node of an app or agent that needs a connection, carries `agentKey`, `nodeId`, `type`, `scopes`, `using` (the connection the server resolved for you now, or None: read it as is, never resolve it yourself), `missing`, your own `choice` and its `options`) · `async use(agent_key, node_id, credential_id) -> CredentialUseChoice` (your own runs' choice for one use, one of your own connections; None clears it) · `async set_default(credential_id) -> CredentialRecord` (its level's default for its type) · `async context()`. A use resolves by one ladder: your own choice for it, else your own default for the type, else your home team's default, else the workspace's; a level's default is the one it set, else its oldest usable connection of the type, so your first connection of a type is used with nothing chosen. Every connection answer carries `isDefault`. `create` needs no `destination`. `test` answers "not available" (`available: False`) for every type: a node reaches its provider itself, so a wrong key shows on the node's first call. `*`, `?`, `[` and `]` are pattern characters in a connection's scopes: a scope holding one is always a pattern (`logs-*`), never the name it spells, and a database, bucket, collection or user whose name contains one cannot be reached through a connection (a node naming one is refused at validation and at start).
+The person's connections, as Settings > Agent Connections uses them; no call ever returns a secret. A connection is a keyring entry of one type, owned by the person (`scope='user'`), a team (`'team'`) or the workspace (`'org'`), with a name (1 to 64 letters, digits, spaces, `-`, `_`, `.`; compared without regard to case). A node names it in the pipeline file (`"config": {"connection": "OpenAI", ...}`), and a run finds that name for the node's type as the caller's own, else their home team's, else the workspace's; one found that is disabled, needs signing in again, or does not allow the node's value refuses the run (nothing falls through). ROCKETRIDE_PIPELINES.md "Connections" has the whole rule.
+
+- `async context() -> ConnectionsContext` — who the person is to the screens: `user`, `homeTeam`, `teamsAdministered`, `workspace`, `workspaceAdmin`.
+- `async types() -> list[CredentialTypeInfo]` — each type: `type`, `label`, `standardName` (the label made a name, `SharePoint (app)` → `SharePoint app`; what a node usually names), `description`, `fields`, `scopes` (each setting a connection of the type narrows: `{field, kind: 'choice' | 'number' | 'text', title, choices?, min?, max?}`, a choice `{value, title, service, serviceTitle, serviceKind?, deprecated?}`, `serviceKind` the first word of the service's `classType`; absent on a type that narrows none), `sendingFields` (the fields that decide where the key goes).
+- `async list(*, type=None, scope=None, status=None) -> list[CredentialRecord]` — every connection the person can see: their own, their home team's, those of teams they administer, the workspace's. Each row: `id`, `scope`, `scopeId`, `scopeName`, `type`, `name`, `status`, `canEdit`, `used` (True when it is the row the person's own lookup of that type and name finds; a team's row the person overrides is False), `fields`, `scopes`, `createdAt`, `updatedAt`.
+- `async get(credential_id) -> CredentialRecord` — one connection, with `secretFieldsHeld` (names only), or `heldUnknown` and `heldUnknownReason` when not known.
+- `async create(*, type, scope, name, secret_fields, fields=None, team_id=None, scopes=None) -> CredentialSummary` — anyone creates their own; a team's takes an admin of that team, the workspace's a workspace admin. A connection of the same type and name as a team's or the workspace's is an override: the person's own runs use it. Each setting `scopes` leaves out (every one when it is None) allows everything: every choice, a number setting's whole range, every text value (`['*']`); an empty list allows nothing. `create` needs no `destination`.
+- `async update(credential_id, *, name=None, fields=None, secret_fields=None, destination=None, status=None, scopes=None, clear_secret_fields=None) -> CredentialRecord` — rename (a pipeline naming the old name does not find it after the rename), enable or disable, change fields or the key, or replace what it allows (`scopes` replaces the whole map; the last write wins). `scopes` is never one of the `fields` (refused as `fields.scopes`).
+- `async delete(credential_id)` — deletes it; a person who overrode a team's or the workspace's is back on that one.
+- `async test(credential_id) -> CredentialTestResult` — `{ok, available, message?, results?, untested?}`; `available: False` means the type has no test, and a wrong key shows on the node's first call.
+
+What a connection allows is a map by setting name (`CredentialScopes`): `{'model': ['claude-haiku-5-5']}`, `{'model': '*'}` (every choice, those added later included), `{'database': ['sales', 'logs-*']}`, `{'size': {'min': 1, 'max': 8}}`. A setting absent from the map allows nothing. In a text list, `*`, `?`, `[` and `]` make a value a pattern (`logs-*`), never the name it spells, so a database, bucket, collection or user whose name contains one cannot be reached through a connection.
+
+```python
+import os
+
+openai = next(t for t in await client.credentials.types() if t['type'] == 'openai')
+await client.credentials.create(
+    type='openai',
+    scope='user',
+    name=openai['standardName'] or 'OpenAI',
+    secret_fields={'apikey': os.environ['OPENAI_KEY']},
+    scopes={'model': ['gpt-5.5', 'gpt-6.1-terra']},
+)
+# The pipeline names it: {'id': 'llm_1', 'provider': 'rocketride.llm_openai', 'config': {'connection': 'OpenAI', 'model': 'gpt-5.5'}}
+for row in await client.credentials.list(type='openai'):
+    print(row['name'], row['scope'], row['used'])
+```
+
+A start the server refuses for a node's connection raises `TASK_AUTH_REQUIRED` with `missing` (§Error Handling). Validate first: `client.validate(pipeline)` answers `credentials`, one entry per node that takes a connection (§`validate`). A started run's `credentials` is `{<node id>: NodeConnection}` (`{id, name, level}`): which connection each node got.
+
+### `client.consent` (allowed agents and publishers)
+
+A run of an agent or app published by another organization, or one in which a node that takes a connection is not a platform node (it receives the key itself), needs the consent of each connection's owner before its first start. RocketRide's own and your organization's publications made of platform nodes, a run with no person behind it, and the open-source server never ask. Until it is given, the start is refused with `TASK_AUTH_REQUIRED`: `missing` entries with reason `consent_needed` (the person may answer) or `admin_consent_needed` (only an admin of a team's or the workspace's connection may), and `err.consent`, a `ConsentQuestion`: `{subject: {kind: 'pipeline' | 'app', publisherOrgId, publisher, name, version}, uses: [{node, type, label, name, level, connectionId, settings, platformNode, answerable, granted, ...}]}`. Consent is asked again when a later version uses another connection or a wider setting, or when the name finds another connection.
+
+- `async answer(subject, uses, *, scope='subject') -> ConsentAnswerResult` — allows each use the caller may answer for: `scope='subject'` ("allow this agent") or `'publisher'` ("trust this publisher", never for a node that is not a platform node). Answers `{'grants', 'refused'}`; each refused use has its `text`.
+- `async request(subject, uses) -> ConsentRequestResult` — for a team's or the workspace's connection the caller may not answer for: a request that waits for that level's admins. Answers `{'requests', 'refused'}`.
+- `async list() -> ConsentListing` — `{'grants', 'requests'}`: the grants the caller may revoke and the waiting requests they may answer, each with an `id`.
+- `async revoke(id)` — the next start it covered asks again; a run already going is not stopped. `async refuse(id)` — turns a waiting request down.
+- `ConsentApi.answer_for(question)` (`from rocketride.consent import ConsentApi`) — the `(subject, uses)` to answer for every use in a question the person may answer and has not.
+
+```python
+from rocketride.consent import ConsentApi
+from rocketride.core.exceptions import CommandException
+
+try:
+    await client.use(pipeline=pipeline)
+except CommandException as err:
+    if err.code != 'TASK_AUTH_REQUIRED' or not err.consent:
+        raise
+    # After the person says "allow this agent":
+    subject, uses = ConsentApi.answer_for(err.consent)
+    result = await client.consent.answer(subject, uses)
+    for_admins = [u for u in err.consent['uses'] if not u['answerable'] and not u['granted']]
+    if for_admins:
+        await client.consent.request(subject, for_admins)
+    print([r['text'] for r in result['refused']])
+```
 
 #### Updating a connection's key
 
@@ -1198,7 +1265,7 @@ An `update`'s `secret_fields` sets only the secret fields it names: each replace
 
 An `update` that sends `secret_fields` must also send `destination`: the connection's sending fields as you read them, `{field: value}`. The server refuses the key when the connection will send it anywhere else after this update, so a member who moved the connection after you read it never receives your key. When the same update writes `fields` (they replace the connection's fields whole), `destination` is where the connection will send the key after it: the sending fields among those new `fields`, and for one left blank the field's declared default. `list()` shows a connection's fields as they are stored. A type with no sending fields (`sendingFields == []`) needs none.
 
-An `update` whose `fields` change a sending field of a connection that holds a key, without a new key, is refused. Every non-secret field but `scopes` is a sending field, so this holds for a change of `url`, `region`, `user`, `accessKeyId` or any other such field: only the name and the scopes list change without the key. The refusal names the first such field (`field` `'fields.url'` for a changed URL; `fields` names every one) and `requires` `'secretFields'` (the wire name of `secret_fields`), "Changing url needs the key entered again: a connection's key goes only where it was entered for". Nothing was written. Send the key again in `secret_fields` (with `destination` stating the new place). A connection that holds no key moves without one.
+An `update` whose `fields` change a sending field of a connection that holds a key, without a new key, is refused. Every non-secret field is a sending field, so this holds for a change of `url`, `region`, `user`, `accessKeyId` or any other such field: only the name, the status and what the connection allows (`scopes`) change without the key. The refusal names the first such field (`field` `'fields.url'` for a changed URL; `fields` names every one) and `requires` `'secretFields'` (the wire name of `secret_fields`), "Changing url needs the key entered again: a connection's key goes only where it was entered for". Nothing was written. Send the key again in `secret_fields` (with `destination` stating the new place). A connection that holds no key moves without one.
 
 A script must read the connection, take its sending fields (named by `types()`, valued by `list()`; one the row leaves blank is read as its declared default, the `default` of its entry in the type's `fields`, so take that), check they point where it means the key to go, and send them back as `destination`. Echoing them unchecked states whatever someone else last set: a script that reads the connection and sends its fields back unchecked gets no protection from this rule. Check the address before you send a key, as the example below does.
 
@@ -1444,7 +1511,25 @@ Every `DAPException` also exposes the packet's structured fields, so a caller cl
 
 - `code`: the server's machine-readable code (`TASK_NOT_REGISTERED`, `TASK_COMPLETED`, `TASK_AUTH_REQUIRED`, `NODE_NOT_ENTITLED`, `STORE_VERSION_MISMATCH` for a conditional store write or delete whose file moved on, ...), or `None`.
 - `hint`: troubleshooting text the SDK attached for a developer, or `None`.
-- `missing`: a tuple of `MissingCredential` dicts, the nodes a `TASK_AUTH_REQUIRED` refusal names (empty for any other failure), beside `pipelineKey` (the agent) and `authUrl`. Each has `node`, `type`, `reason`, `scopes`, and, for a connection that does not allow what the node needs, `credentialId` (that connection's id), with `scopes` then what it is missing. `credentialId` is absent when the node's connection is not one the person can view (their credentials `list` does not show it, or the run is another person's); `scopes` is then everything the node needs, read from the pipeline. `text` is the node's sentence, as the refusal's message words it (absent from an older server). A per-call node's `scopes` can hold `/per-call`: a marker for any target its connection lists, never a name to allow (the credentials `allow` command refuses it). For a connection the person can view that lists no target, it is the whole of `scopes`: the connection must list a target, or another be chosen. `authUrl` is `None` on a server with no public web address (`RR_APP_URL` unset), where a client opens its own connection settings instead; `pipelineKey` is `None` when the refusal names no agent, and `authUrl` then opens the Agents page.
+- `missing`: a tuple of `MissingCredential` dicts, the nodes a `TASK_AUTH_REQUIRED` refusal names (empty for any other failure). Each: `{node, type, label, name?, reason, level?, credentialId?, scopes?, pipe?, text}`. `name` is the connection name the node gives (absent for `no_connection_name`); `level` is whose connection the name found (`user`, `team`, `org`); `credentialId` is that connection's id, only when the person can view it; `scopes`, for `not_allowed`, is each `{field, value}` the connection does not allow; `text` is one sentence naming the connection. The table below gives each `reason`.
+- `reason`: set when no node is to blame: `publisher_left` (a personal publication's unattended run whose publisher has left the organization), with an empty `missing`; else `None`.
+- `authUrl`: the Agent Connections page; `None` on a server with no public web address (`RR_APP_URL` unset), where a client opens its own connection settings instead.
+- `consent`: on a refusal that asks for consent, the `ConsentQuestion` (§`client.consent`); else `None`.
+
+| `reason` | `text` | Fix |
+|---|---|---|
+| `no_connection_name` | `has no connection yet: pick one in its settings, or add one` | Add `"connection": "<name>"` to the node's config |
+| `name_not_found` | `no <Label> connection called "<name>" is available to you` | Add a connection of that type and name (yours, or an admin's for the team or workspace), or name one the person has |
+| `connection_disabled` | `<name> (<whose>) is disabled` | Its owner enables it, or the person adds their own of that name |
+| `sign_in_needed` | `<name> (<whose>) needs signing in again` | Its owner signs in again on the connection screen |
+| `not_allowed` | `<name> (<whose>) does not allow <what>` | Use a value the connection allows, or its owner allows it (`credentials.update(id, scopes=...)`) |
+| `connection_mismatch` | `<name> (<whose>) is for the <field> "<wanted>", not "<held>"` | Name a connection for that value, or set the node to the connection's |
+| `no_keyring` | `no keyring on this server` | The server cannot read connections; ask its operator |
+| `unavailable` | `the node has no connection of this type in this run` | The run is another person's; its owner fixes it |
+| `consent_needed` | `<name> (<whose>) has not been allowed for this agent` | Answer the question: `client.consent.answer(...)` |
+| `admin_consent_needed` | `<name> (<whose>) needs an admin's approval for this agent` | `client.consent.request(...)`, or override with your own connection |
+
+`<whose>` is `yours`, `your team's` or `the organization's`. The message reads `The pipeline needs a credential for "<node>" (<type>: <text>)`.
 
 ```python
 from rocketride.core.exceptions import CommandException
@@ -1453,9 +1538,9 @@ try:
     await client.use(pipeline=pipeline)
 except CommandException as e:
     if e.code == 'TASK_AUTH_REQUIRED':
-        for node in e.missing:
-            print(node.get('text') or node['node'])  # an older server sends no text
-        print('Choose connections at:', e.authUrl or 'Settings > Agent Connections')
+        for entry in e.missing:
+            print(f'{entry["node"]}: {entry["text"]} [{entry["reason"]}]')
+        print('Connections:', e.authUrl or 'Settings > Agent Connections')
 ```
 
 ### What Actually Raises What
