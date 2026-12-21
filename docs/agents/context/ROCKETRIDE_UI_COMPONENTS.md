@@ -779,8 +779,10 @@ local grids derive uniques from loaded rows.
 filters AND search (remote grids walk all pages at 100 rows/request, capped
 at 10,000), restricted to visible columns in display order. CSV guards
 spreadsheet formulas: a title or cell whose text starts with `=` `+` `-` `@`,
-a tab or a CR gets a leading `'`; number values and text that reads as a
-plain number (`-5`, `-5.00`, `1e5`) are written unchanged.
+their full-width forms `＝` `＋` `－` `＠`, a tab, a CR or a LF gets a leading
+`'`; number values and text that reads as a plain number (`-5`, `-5.00`,
+`1e5`) are written unchanged. A field containing `;` is quoted, as one with
+`,` `"` or a line break is.
 
 **Persistence** — a stable `tableId` persists layout (columns, sort, page
 size, display settings) per user automatically over the grid config channel

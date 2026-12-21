@@ -512,15 +512,15 @@ function exportCellText(value: unknown): string {
 }
 
 /**
- * RFC-4180 escape one CSV field: a value containing a comma, quote, or line
- * break is wrapped in quotes with embedded quotes doubled; anything else
+ * RFC-4180 escape one CSV field: a value containing a comma, semicolon, quote,
+ * or line break is wrapped in quotes with embedded quotes doubled; anything else
  * passes through untouched.
  *
  * @param text - The serialized field text.
  * @returns The escaped CSV field.
  */
 function csvEscape(text: string): string {
-	return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+	return /[",;\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
 /**
@@ -534,15 +534,16 @@ const PLAIN_NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 
 /**
  * Neutralize spreadsheet formula injection (CSV injection): text starting
- * with = + - @, a tab or a carriage return is prefixed with ' so Excel /
- * Sheets / Calc show it as text instead of evaluating it. Text that is a
+ * with = + - @, their full-width forms (U+FF1D, U+FF0B, U+FF0D, U+FF20), a
+ * tab, a carriage return or a line feed is prefixed with ' so Excel / Sheets /
+ * Calc show it as text instead of evaluating it. Text that is a
  * plain number keeps its sign untouched.
  *
  * @param text - The serialized field text (before CSV quoting).
  * @returns The text, prefixed with ' when a spreadsheet would evaluate it.
  */
 function guardFormula(text: string): string {
-	return /^[=+\-@\t\r]/.test(text) && !PLAIN_NUMBER.test(text) ? `'${text}` : text;
+	return /^[=+\-@\uFF1D\uFF0B\uFF0D\uFF20\t\r\n]/.test(text) && !PLAIN_NUMBER.test(text) ? `'${text}` : text;
 }
 
 /**
