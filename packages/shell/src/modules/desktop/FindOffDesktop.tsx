@@ -10,8 +10,7 @@
 // Under the tiles while a search is on: each app's icon, name and where it
 // reaches the person from, then its one button. "Add to my Desktop" adds it;
 // a paid app that does not reach the person yet gets the host's Request
-// permission instead, and is left out when the host draws none (never an Add
-// the server would refuse). Which button a row gets is worked out in
+// permission instead. Which button a row gets is worked out in
 // findDesktop.ts.
 
 import React, { useState, type CSSProperties } from 'react';
@@ -28,32 +27,32 @@ import type { DesktopApp } from './types';
 /** The icon's side, in pixels. */
 const ICON_SIZE = 40;
 
-const S = {
+const S: Record<string, CSSProperties> = {
 	section: {
 		width: '100%',
 		maxWidth: 1080,
-		textAlign: 'left' as const,
-	} as CSSProperties,
+		textAlign: 'left',
+	},
 
 	heading: {
 		margin: '0 0 8px',
 		fontSize: 16,
 		fontWeight: 700,
 		color: 'var(--rr-text-primary)',
-	} as CSSProperties,
+	},
 
 	list: {
 		listStyle: 'none',
 		margin: 0,
 		padding: 0,
-	} as CSSProperties,
+	},
 
 	row: {
 		display: 'flex',
 		alignItems: 'center',
 		padding: '8px 0',
 		borderTop: '1px solid var(--rr-border)',
-	} as CSSProperties,
+	},
 
 	icon: {
 		flex: `0 0 ${ICON_SIZE}px`,
@@ -69,37 +68,37 @@ const S = {
 		fontSize: 16,
 		fontWeight: 700,
 		marginRight: 12,
-	} as CSSProperties,
+	},
 
 	iconImg: {
 		width: '100%',
 		height: '100%',
-		objectFit: 'cover' as const,
-	} as CSSProperties,
+		objectFit: 'cover',
+	},
 
 	text: {
 		flex: 1,
 		minWidth: 0,
 		marginRight: 12,
-	} as CSSProperties,
+	},
 
 	name: {
 		fontSize: 14,
 		fontWeight: 600,
 		color: 'var(--rr-text-primary)',
-		whiteSpace: 'nowrap' as const,
+		whiteSpace: 'nowrap',
 		overflow: 'hidden',
 		textOverflow: 'ellipsis',
-	} as CSSProperties,
+	},
 
 	source: {
 		fontSize: 12,
 		color: 'var(--rr-text-secondary)',
-	} as CSSProperties,
+	},
 
 	action: {
 		flexShrink: 0,
-	} as CSSProperties,
+	},
 };
 
 // =============================================================================

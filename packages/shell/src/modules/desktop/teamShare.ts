@@ -82,7 +82,6 @@ export function shareTeams(identity: ShareIdentity | null | undefined): ShareTea
  * @returns True when the share item shows.
  */
 export function canShare(app: DesktopApp, status: string | undefined, identity: ShareIdentity | null | undefined): boolean {
-	if (!identity) return false;
 	if (typeof app.registryVersion !== 'number' || app.dev || isAgent(app)) return false;
 	if (status && NOT_HELD.has(status)) return false;
 	return shareTeams(identity).length > 0;

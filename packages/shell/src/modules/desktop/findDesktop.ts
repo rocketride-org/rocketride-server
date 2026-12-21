@@ -19,6 +19,7 @@
 //
 // Pure: no React, no DOM, no client.
 
+import { HOME_APP_ID } from '../../constants';
 import { needsAppRequest } from '../requests/requestRule';
 
 // =============================================================================
@@ -68,9 +69,6 @@ export interface OffDesktopRow {
 	/** Its one button: Add to my Desktop, or Request permission. */
 	action: 'add' | 'request';
 }
-
-/** The Desktop app itself, never listed. */
-const HOME_APP_ID = 'rocketride.home';
 
 // =============================================================================
 // THE RULES
@@ -156,7 +154,7 @@ export function offDesktopRows(entries: readonly FindEntry[], groups: readonly F
 		rows.push({ entry, source: entry.rung, action: needsAppRequest(entry, identity) ? 'request' : 'add' });
 	}
 
-	return rows.sort((a, b) => (a.entry.name ?? '').localeCompare(b.entry.name ?? ''));
+	return rows.sort((a, b) => a.entry.name.localeCompare(b.entry.name));
 }
 
 /**
