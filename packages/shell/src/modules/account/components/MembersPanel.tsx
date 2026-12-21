@@ -120,7 +120,13 @@ export const MembersPanel: React.FC<MembersPanelProps> = ({ members, teams, prof
 					</button>
 				))}
 				{ts.length > 2 && (
-					<span className="rr-set-chip is-more" title={ts.slice(2).map((t) => t.name).join(', ')}>
+					<span
+						className="rr-set-chip is-more"
+						title={ts
+							.slice(2)
+							.map((t) => t.name)
+							.join(', ')}
+					>
 						+{ts.length - 2}
 					</span>
 				)}
@@ -153,15 +159,7 @@ export const MembersPanel: React.FC<MembersPanelProps> = ({ members, teams, prof
 						<React.Fragment key={m.userId}>
 							<PersonRow name={m.displayName} email={isOrgAdmin || isMe ? m.email : ''} you={isMe} role={m.role === 'admin' ? 'Admin' : ''}>
 								{chips(m)}
-								{isOrgAdmin && !isMe && (
-									<RowMenu
-										label={`More for ${m.displayName || m.email}`}
-										items={[
-											m.role === 'admin' ? { label: 'Make member', onPick: () => void changeRole(m, 'member') } : { label: 'Make workspace admin', onPick: () => void changeRole(m, 'admin') },
-											{ label: 'Remove from workspace', onPick: () => setRemoving(m.userId), divider: true },
-										]}
-									/>
-								)}
+								{isOrgAdmin && !isMe && <RowMenu label={`More for ${m.displayName || m.email}`} items={[m.role === 'admin' ? { label: 'Make member', onPick: () => void changeRole(m, 'member') } : { label: 'Make workspace admin', onPick: () => void changeRole(m, 'admin') }, { label: 'Remove from workspace', onPick: () => setRemoving(m.userId), divider: true }]} />}
 							</PersonRow>
 							{removing === m.userId && (
 								<div className="rr-set-person-ask">

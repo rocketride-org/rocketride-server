@@ -58,7 +58,7 @@ const KEY_DAYS = 90;
  * @returns The team's name, or ''.
  */
 function teamScope(k: ApiKeyRecord): string {
-	return k.teamId == null ? '' : k.teamName ?? 'Unknown team';
+	return k.teamId == null ? '' : (k.teamName ?? 'Unknown team');
 }
 
 /**
@@ -89,7 +89,10 @@ const ENDPOINT_PATTERN = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.(?:[A-Za-z0-9_-]+|\*)
  * @returns The accepted patterns and the entries that failed the grammar.
  */
 export function parseEndpointScope(text: string): { endpoints: string[]; invalid: string[] } {
-	const entries = text.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+	const entries = text
+		.split(/[\s,]+/)
+		.map((s) => s.trim())
+		.filter(Boolean);
 	return {
 		endpoints: entries.filter((e) => ENDPOINT_PATTERN.test(e)),
 		invalid: entries.filter((e) => !ENDPOINT_PATTERN.test(e)),

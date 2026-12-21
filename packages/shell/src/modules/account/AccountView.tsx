@@ -37,7 +37,6 @@ import { OrganizationPanel } from './components/OrganizationPanel';
 import { TeamsPanel } from './components/TeamsPanel';
 import { MembersPanel } from './components/MembersPanel';
 import { ProfilePane, WorkspacesPane } from './components/SettingsPanes';
-import { TeamsPane } from './components/TeamsPanes';
 import { AccountPaneContext } from './accountPane';
 
 // =============================================================================
@@ -287,7 +286,7 @@ export interface IAccountViewProps {
  * to the host via async callback props defined in IAccountViewProps.
  */
 const AccountView: React.FC<IAccountViewProps> = (props) => {
-	const { isConnected, sectionError, profile, authUser, keys, org, members, teams, teamDetail, subscriptions, billingLoading, billingError, creditBalance, apps, onCancelSubscription, onOpenPortal, onSubscribe, allPlans, onPurchaseTopup, pricesError, onRetryPrices, onUpgradeSubscription, billingReads, section, onSectionChange, activeTeamId, onActiveTeamIdChange, embeddedSection, onNavigateSection, onRenameWorkspace, onCreateWorkspace, onLeaveWorkspace, onDeleteWorkspace, onDeleteWorkspacePrecheck, onSaveProfile, onSetTeamOrder, onSetDefaultOrg, onSaveOrgName, onCreateKey, onRevokeKey, onInviteMember, onUpdateMemberRole, onRemoveMember, onResendInvite, onCreateTeam, onDeleteTeam, onAddTeamMember, onEditTeamMemberPerms, onRemoveTeamMember, onLoadTeamDetail } = props;
+	const { isConnected, sectionError, profile, authUser, keys, org, members, teams, teamDetail, subscriptions, billingLoading, billingError, creditBalance, apps, onCancelSubscription, onOpenPortal, onSubscribe, allPlans, onPurchaseTopup, pricesError, onRetryPrices, onUpgradeSubscription, billingReads, section, onSectionChange, onActiveTeamIdChange, embeddedSection, onNavigateSection, onRenameWorkspace, onCreateWorkspace, onLeaveWorkspace, onDeleteWorkspace, onDeleteWorkspacePrecheck, onSaveProfile, onSetTeamOrder, onSetDefaultOrg, onSaveOrgName, onCreateKey, onRevokeKey, onInviteMember, onUpdateMemberRole, onRemoveMember, onResendInvite, onCreateTeam, onDeleteTeam, onAddTeamMember, onEditTeamMemberPerms, onRemoveTeamMember, onLoadTeamDetail } = props;
 
 	// The Workspace pane to draw in place of Profile (Settings' Workspace group)
 	const pane = useContext(AccountPaneContext);
@@ -311,25 +310,6 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 		const snapshot = profile ?? authUser;
 		return snapshot?.teamOrder?.[0] ?? snapshot?.devTeam ?? '';
 	}, [profile, authUser]);
-
-	/**
-	 * Returns true when the current user has team.admin on the given team.
-	 * Org admins implicitly have team.admin on all teams.
-	 */
-	const isTeamAdmin = useMemo(() => {
-		return (teamId: string): boolean => {
-			if (isOrgAdmin) return true;
-			const org = profile?.organization;
-			if (!org) return false;
-			for (const t of org.teams ?? []) {
-				if (t.id === teamId && t.permissions?.includes('team.admin')) return true;
-			}
-			return false;
-		};
-	}, [profile, isOrgAdmin]);
-
-	/** True when the user has team.admin on the currently viewed team detail. */
-	const isActiveTeamAdmin = activeTeamId ? isTeamAdmin(activeTeamId) : false;
 
 	// =========================================================================
 	// PORTAL ERROR HANDLING
@@ -442,7 +422,7 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 						<ContentHeader title="Teams" subtitle="Group members and scope their permissions." />
 						<div style={commonStyles.tabContent}>
 							{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 }}>{sectionError}</p>}
-							<TeamsPanel teams={teams} teamDetail={teamDetail} activeTeamId={activeTeamId} onActiveTeamIdChange={onActiveTeamIdChange} onLoadTeamDetail={onLoadTeamDetail} members={members} profile={profile} onCreateTeam={onCreateTeam} onDeleteTeam={onDeleteTeam} onAddTeamMember={onAddTeamMember} onEditTeamMemberPerms={onEditTeamMemberPerms} onRemoveTeamMember={onRemoveTeamMember} isOrgAdmin={isOrgAdmin} isActiveTeamAdmin={isActiveTeamAdmin} />
+							<TeamsPanel teams={teams} members={members} teamDetail={teamDetail} profile={authUser ?? profile} isOrgAdmin={isOrgAdmin} onLoadTeamDetail={onLoadTeamDetail} onCreateTeam={onCreateTeam} onDeleteTeam={onDeleteTeam} onAddTeamMember={onAddTeamMember} onEditTeamMemberPerms={onEditTeamMemberPerms} onRemoveTeamMember={onRemoveTeamMember} />
 						</div>
 					</>
 				),
@@ -459,7 +439,7 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 				),
 			},
 		}),
-		[sectionError, profile, authUser, keys, org, teams, teamDetail, activeTeamId, members, isConnected, subscriptions, billingLoading, billingError, portalError, creditBalance, apps, allPlans, pricesError, onRetryPrices, onSaveProfile, onSetTeamOrder, onSetDefaultOrg, onSubscribe, onPurchaseTopup, onUpgradeSubscription, billingReads, isPublisher, onSaveOrgName, onResendInvite, onActiveTeamIdChange, onLoadTeamDetail, onCreateKey, onRevokeKey, onInviteMember, onUpdateMemberRole, onRemoveMember, onCancelSubscription, onCreateTeam, onDeleteTeam, onAddTeamMember, onEditTeamMemberPerms, onRemoveTeamMember, handlePortal, isOrgAdmin, isActiveTeamAdmin, homeTeamId]
+		[sectionError, profile, authUser, keys, org, teams, teamDetail, members, isConnected, subscriptions, billingLoading, billingError, portalError, creditBalance, apps, allPlans, pricesError, onRetryPrices, onSaveProfile, onSetTeamOrder, onSetDefaultOrg, onSubscribe, onPurchaseTopup, onUpgradeSubscription, billingReads, isPublisher, onSaveOrgName, onResendInvite, onActiveTeamIdChange, onLoadTeamDetail, onCreateKey, onRevokeKey, onInviteMember, onUpdateMemberRole, onRemoveMember, onCancelSubscription, onCreateTeam, onDeleteTeam, onAddTeamMember, onEditTeamMemberPerms, onRemoveTeamMember, handlePortal, isOrgAdmin, homeTeamId]
 	);
 
 	// =========================================================================
@@ -496,7 +476,7 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 				{embeddedSection === 'profile' && pane === 'teams' && (
 					<div className="rr-set-stack">
 						{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, margin: 0 }}>{sectionError}</p>}
-						<TeamsPane teams={teams} members={members} teamDetail={teamDetail} authUser={authUser ?? profile} isOrgAdmin={isOrgAdmin} onLoadTeamDetail={onLoadTeamDetail} onCreateTeam={onCreateTeam} onDeleteTeam={onDeleteTeam} onAddTeamMember={onAddTeamMember} onRemoveTeamMember={onRemoveTeamMember} onEditTeamMemberPerms={onEditTeamMemberPerms} onNavigateSection={onNavigateSection} />
+						<TeamsPanel teams={teams} members={members} teamDetail={teamDetail} profile={authUser ?? profile} isOrgAdmin={isOrgAdmin} onLoadTeamDetail={onLoadTeamDetail} onCreateTeam={onCreateTeam} onDeleteTeam={onDeleteTeam} onAddTeamMember={onAddTeamMember} onEditTeamMemberPerms={onEditTeamMemberPerms} onRemoveTeamMember={onRemoveTeamMember} onNavigateSection={onNavigateSection} />
 					</div>
 				)}
 				{embeddedSection === 'profile' && pane === 'people' && (
