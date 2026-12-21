@@ -41,6 +41,7 @@
 // =============================================================================
 
 import { PLACEHOLDER_ICON_SVG } from '../app-scaffold/index.js';
+import { serverStrip } from './server-strip.js';
 
 // =============================================================================
 // TYPES
@@ -202,8 +203,8 @@ function posixDirname(rel: string): string {
  * @throws Error naming the key when the path is not relative-and-inside.
  */
 function checkRelativePath(key: StoreKey, value: unknown): string {
-	if (typeof value !== 'string' || value.trim() === '') throw new Error(`store.${key} must be a non-empty relative path`);
-	const trimmed = value.trim();
+	const trimmed = typeof value === 'string' ? serverStrip(value) : '';
+	if (trimmed === '') throw new Error(`store.${key} must be a non-empty relative path`);
 	const posix = trimmed.replace(/\\/g, '/');
 	if (posix.startsWith('/') || /^[A-Za-z]:/.test(posix)) throw new Error(`store.${key} must be a path relative to the pipe file, not "${trimmed}"`);
 	if (posix.split('/').includes('..')) throw new Error(`store.${key} must stay inside the pipe file's directory, not "${trimmed}"`);

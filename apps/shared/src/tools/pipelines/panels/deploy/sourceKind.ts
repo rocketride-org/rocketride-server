@@ -7,10 +7,10 @@
  * Which sources take a schedule and a run-now, by how work reaches them.
  *
  * A source's kind is its service's declared `sourceKind` in the services
- * catalog (`ServiceSummary.sourceKind`), the one rule the server applies too:
+ * catalog (`ServiceSummary.sourceKind`), the one rule for a source's kind, which the server applies too:
  *
- * - `request`: its callers start it (webhook, chat, dropper, tools, the
- *   Pipeline Tool). Nothing waits for it at fire time, so it takes no
+ * - `request`: its work arrives as calls (webhook, chat, dropper, tools, and the
+ *   Pipeline Tool, which an agent calls). Nothing waits for it at fire time, so it takes no
  *   schedule and no run-now. A schedule stored on one before the rule (or on
  *   a source whose provider changed since) will not fire; it can only be
  *   cleared.
@@ -18,8 +18,10 @@
  *   never finishes by itself, so its schedule needs a run window; a run-now
  *   runs until it is stopped.
  * - `scan`: it reads a store on its own and finishes; it takes both. A
- *   service that declares no kind, or one the catalog does not know (a custom
- *   node), is a scan, so it stays schedulable.
+ *   source that declares no kind, or one the catalog does not know (a custom
+ *   node), is a scan, so it stays schedulable. A component of a known node
+ *   that is no source takes neither. This file does not tell: such a component is
+ *   met only through a schedule stored before the rule, and the server refuses it.
  *
  * A source the UI knows only from a stored schedule has no kind here (its
  * component is not in the pipeline held): its controls stay as they are and

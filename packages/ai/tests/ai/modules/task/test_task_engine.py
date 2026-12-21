@@ -43,6 +43,7 @@ import pytest
 from rocketride import TASK_STATE
 
 from ai.constants import CONST_STATUS_HISTORY_LIMIT
+from ai.modules.task import credential_scrub
 from ai.modules.task.launcher import SubprocessLauncher
 from ai.modules.task.launcher.docker import DockerLauncher
 from ai.modules.task.launcher.k8s import K8sLauncher
@@ -50,6 +51,7 @@ from ai.modules.task.launcher.subprocess import SubprocessLaunch
 from ai.modules.task.task_engine import (
     CONST_ENGINE_ENV_REFUSALS,
     CONST_HYDRADB_DEFAULT_BASE_URL,
+    CONST_STARTUP_FAILURE_KEPT,
     CONST_TRACE_PAYLOAD_CAP,
     CONST_TRACE_PREVIEW_BYTES,
     SHARED_EXIT_CRASHED,
@@ -6309,6 +6311,88 @@ async def test_every_launch_is_given_a_folder_of_its_own_under_the_engines_as_it
         assert folders == ['/opt/rocketride/envs/41', '/opt/rocketride/envs/42']
     else:
         assert folders == [os.path.join(spawn.envs_root(), '41'), os.path.join(spawn.envs_root(), '42')]
+
+
+async def test_a_runtime_masks_with_the_engine_and_a_failed_start_is_logged_masked(monkeypatch):
+    """
+    The runtime is handed the engine's own mask (LaunchSpec.scrub); the engine's line of a failed start is masked too.
+
+    The runtime's mask also masks a tail that begins a held value: what it read may end inside one. The engine's line
+    is masked before the teardown, which stops masking the values of a control that let go during the start.
+    """
+    held, left = 'placeholder-held-000001', 'placeholder-left-000002'
+    credential_scrub.register_values('ctl-held', [held])
+    credential_scrub.register_values('ctl-left', [left])
+    try:
+        t, _ = _startable_task(monkeypatch)
+        t._holds = {'ctl-held': False}
+        t._lingering = {'ctl-left'}
+        t._terminated = AsyncMock(side_effect=t._lingering.clear)
+        t._launcher = SimpleNamespace(
+            isolated=True,
+            name='docker',
+            task_data_path='/data',
+            start=AsyncMock(side_effect=RuntimeError(f'the task wrote {held} and {left}')),
+        )
+        with pytest.raises(RuntimeError):
+            await TaskEngine.start_task(t)
+        spec = t._launcher.start.call_args.args[0]
+        assert spec.scrub == t.masked_cut_text
+        assert spec.scrub(f'the task wrote {held} and {held[:17]}') == 'the task wrote *** and ***'
+        lines = [call.args[0] for call in t.debug_message.call_args_list]
+        assert "Task startup failed: RuntimeError('the task wrote *** and ***')" in lines
+        assert not [line for line in lines if held in line or left in line]
+    finally:
+        credential_scrub.release_control('ctl-held')
+        credential_scrub.release_control('ctl-left')
+
+
+@pytest.mark.parametrize(
+    ('into', 'masked'),
+    [(8, True), (2, False)],
+    ids=['a-start-long-enough-to-mask', 'a-start-too-short-to-mask'],
+)
+async def test_a_failed_start_masks_only_the_first_characters_of_its_error(monkeypatch, into, masked):
+    """
+    The engine's line of a failed start masks only the error's first ``CONST_STARTUP_FAILURE_KEPT`` characters.
+
+    The mask runs before the teardown, on the loop that serves every other request, so its work stays small however
+    large the error is (a runtime's diagnostic it passes on whole). The line says how much more there was, and a value
+    the cut splits never shows: a start of it of ``MIN_TAIL`` characters or more is masked, a shorter one is left out
+    with the characters before it.
+    """
+    held = 'placeholder-held-000001'
+    credential_scrub.register_values('ctl-held', [held])
+    try:
+        t, _ = _startable_task(monkeypatch)
+        t._holds = {'ctl-held': False}
+        t._terminated = AsyncMock()
+        before = 'x' * (CONST_STARTUP_FAILURE_KEPT - len("RuntimeError('") - into)
+        error = RuntimeError(f'{before}{held}{"y" * 50000}')
+        first = f"RuntimeError('{before}{held[:into]}"
+        if masked:
+            shown, more = f"RuntimeError('{before}{credential_scrub.MASK}", len(repr(error)) - len(first)
+        else:
+            left_out = credential_scrub.MIN_TAIL - 1
+            shown, more = first[:-left_out], len(repr(error)) - len(first) + left_out
+        start = AsyncMock(side_effect=error)
+        t._launcher = SimpleNamespace(isolated=True, name='docker', task_data_path='/data', start=start)
+        read = []
+
+        def spy(real):
+            return lambda text, keys: read.append(len(text)) or real(text, keys)
+
+        monkeypatch.setattr(credential_scrub, 'mask', spy(credential_scrub.mask))
+        monkeypatch.setattr(credential_scrub, 'mask_cut', spy(credential_scrub.mask_cut))
+
+        with pytest.raises(RuntimeError):
+            await TaskEngine.start_task(t)
+
+        lines = [call.args[0] for call in t.debug_message.call_args_list]
+        assert f'Task startup failed: {shown}... ({more} more characters not shown)' in lines
+        assert max(read) <= CONST_STARTUP_FAILURE_KEPT
+    finally:
+        credential_scrub.release_control('ctl-held')
 
 
 async def test_two_engines_that_hold_two_versions_of_one_node_both_start(monkeypatch):

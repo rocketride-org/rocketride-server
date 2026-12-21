@@ -66,7 +66,9 @@ What is NOT masked, by design:
   output sink ended at its longest line or after its partial wait), the value's start left at the text's end is
   masked only when it is that long. A sink's cut is framed (:data:`OUTPUT_CUT`), so the rest of the value, at the
   head of the line's next piece, is masked whatever its length: the server keeps the end of the cut piece in memory,
-  per engine and stream, for that (``TaskEngine._output_cuts``), never logged or sent.
+  per engine and stream, for that (``TaskEngine._output_cuts``), never logged or sent. A text that may also begin
+  inside a value (the last bytes the server keeps of what a starting task's CLI wrote, :func:`mask_cut`) is masked
+  the same way at its start: a head of :data:`MIN_TAIL` characters or more that ends a held form.
 - **Dictionary keys, tuples and bytes.** Only text, and the values of mappings and lists, are walked.
 - **A key file's public members.** Only its secret members are held (:data:`SECRET_MEMBER_MARKS`: its private key, a
   token document's tokens, a client secret, an AWS document's secret key and session token, a passphrase); its
@@ -970,12 +972,50 @@ def _mask_cut_tail(text: str, forms: Sequence[str]) -> str:
     Returns:
         The text, each held form and the tail replaced by :data:`MASK`; the text itself when it holds neither.
     """
-    best = _cut_tail(text, forms)
-    # The whole forms and the tail as spans of the text as it arrived; the tail runs to the text's end, so it takes in
-    # every whole form that reaches it and the spans stay merged for the one cut
+    return _mask_with_ends(text, forms, 0, _cut_tail(text, forms))
+
+
+def _mask_cut_ends(text: str, forms: Sequence[str]) -> str:
+    """
+    As :func:`_mask_cut_tail`, for a text that may also begin inside a held value: the last bytes kept of a longer one.
+
+    A head of :data:`MIN_TAIL` characters or more that ends a held form is masked as well (:func:`_cut_head`). As a
+    multi-line value is held whole with its real line breaks, this masks what of it a text begins with, its short
+    lines included, which line by line are held only from :data:`MIN_LINE_LENGTH` characters.
+
+    Args:
+        text: The text as it was read, nothing in it masked.
+        forms: The held forms.
+
+    Returns:
+        The text, each held form, the head and the tail replaced by :data:`MASK`; the text itself when it holds none.
+    """
+    return _mask_with_ends(text, forms, _cut_head(text, forms), _cut_tail(text, forms))
+
+
+def _mask_with_ends(text: str, forms: Sequence[str], head: int, tail: int) -> str:
+    """
+    ``text`` with every held form masked, and its first ``head`` and last ``tail`` characters, in one pass.
+
+    Args:
+        text: The text as it arrived, nothing in it masked.
+        forms: The held forms.
+        head: How many characters at the text's start end a held form; 0 for none.
+        tail: How many characters at the text's end begin a held form; 0 for none.
+
+    Returns:
+        The text with those spans replaced by :data:`MASK`; the text itself when there is none.
+    """
+    # The whole forms and the ends as spans of the text as it arrived; an end takes in every whole form that reaches
+    # it, so the spans stay merged for the one cut
     spans = held_spans(text, forms)
-    if best:
-        start = len(text) - best
+    if head:
+        end = head
+        while spans and spans[0][0] <= end:
+            end = max(end, spans.pop(0)[1])
+        spans.insert(0, (0, end))
+    if tail:
+        start = len(text) - tail
         while spans and spans[-1][1] >= start:
             start = min(start, spans.pop()[0])
         spans.append((start, len(text)))
@@ -1013,7 +1053,40 @@ def _cut_tail(text: str, forms: Sequence[str]) -> int:
     return best
 
 
-#: The shortest tail of a cut value :func:`_mask_cut_tail` masks: shorter would mask ordinary endings of a cut text
+def _cut_head(text: str, forms: Sequence[str]) -> int:
+    """
+    How long the longest head of ``text`` is that ends a held form, :data:`MIN_TAIL` characters or more; 0 for none.
+
+    The mirror of :func:`_cut_tail`, for a text that begins inside a value.
+
+    Args:
+        text: The text that may begin inside a value.
+        forms: The held forms.
+
+    Returns:
+        The head's length in characters.
+    """
+    best = 0
+    for form in forms:
+        # A head is a proper end of the form, so it is at most one character shorter than the form
+        reach = min(len(form) - 1, len(text))
+        if reach < MIN_TAIL or reach <= best:
+            continue
+        window = text[:reach]
+        tail = form[-MIN_TAIL:]
+        # Each place the form's last characters occur in the window is a candidate, rightmost (longest) first; the
+        # first whose head of the text ends the form is this form's longest head
+        at = window.rfind(tail)
+        while at != -1 and at + MIN_TAIL > best:
+            if form.endswith(window[: at + MIN_TAIL]):
+                best = at + MIN_TAIL
+                break
+            at = window.rfind(tail, 0, at + MIN_TAIL - 1)
+    return best
+
+
+#: The shortest tail (:func:`_cut_tail`) or head (:func:`_cut_head`) of a cut value that is masked: shorter would mask
+#: ordinary ends of a cut text
 MIN_TAIL = 4
 
 #: How many bytes of UTF-8 the engine keeps of a text or table lane's payload in a trace at the FULL level. It cuts
@@ -1084,6 +1157,30 @@ def mask(text: Any, control_keys: Iterable[str]) -> Any:
         return text
     try:
         return _mask_with(text, _snapshot(_keys(control_keys)))
+    except Exception:
+        return WITHHELD
+
+
+def mask_cut(text: Any, control_keys: Iterable[str]) -> Any:
+    """
+    As :func:`mask`, for a text that may begin or end inside a held value: the last bytes kept of a longer output, a read
+    cut short, or a process killed while it wrote.
+
+    A head of :data:`MIN_TAIL` characters or more that ends a held form, and a tail as long that begins one, are masked
+    too (:func:`_mask_cut_ends`).
+
+    Args:
+        text: The text as it was read. Anything that is not text is returned as it is.
+        control_keys: As :func:`mask`.
+
+    Returns:
+        The text, each held form and such a head and tail replaced by :data:`MASK`; :data:`WITHHELD` when it cannot be
+        masked.
+    """
+    if not isinstance(text, str) or not text:
+        return text
+    try:
+        return _mask_cut_ends(text, _snapshot(_keys(control_keys)))
     except Exception:
         return WITHHELD
 
