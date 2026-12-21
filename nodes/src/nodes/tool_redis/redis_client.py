@@ -91,8 +91,11 @@ class Settings:
         if isinstance(host, str) and host.startswith('rediss://'):
             try:
                 parsed = urlsplit(host)
+                # urlsplit also takes a bracketed "future" address ("[v1.name]") and returns the name inside it; the
+                # only bracketed host Redis can use is an IPv6 address, as the Host setting's pattern holds it
                 if (
                     not parsed.hostname
+                    or ('[' in parsed.netloc and not _IPV6.fullmatch(parsed.hostname))
                     or parsed.username is not None
                     or parsed.password is not None
                     or parsed.path
