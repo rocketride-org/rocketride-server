@@ -180,8 +180,11 @@ async def test_a_source_whose_node_is_none_is_refused_at_publish_and_validate():
 async def test_validate_judges_only_the_source_the_request_names():
     said = _not_a_source('response_text_1', 'rocketride.response_text')
 
+    # A source the request names hides a stored one publish refuses: the CLI page and the CHANGELOG say so
     assert (await _validated(_pipe(source='response_text_1'), source='webhook_1'))[0] == []
+    assert publish_problem(_pipe(source='response_text_1')) == said
     assert (await _validated(_pipe(source=['x']), source='webhook_1'))[0] == []
+    assert publish_problem(_pipe(source=['x'])) == SOURCE_NOT_TEXT
     assert (await _validated(_pipe(), source='response_text_1'))[0] == [('response_text_1', said)]
 
 

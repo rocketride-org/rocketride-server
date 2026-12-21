@@ -239,7 +239,11 @@ publish in the pipeline as a whole: a `source` that is not text (an empty list o
 object, like `false`, counts as no `source`, as at a start, so the one component
 marked `mode: Source` is the source) or whose node is not a source, a `roots` that
 is not a list of team or org paths (in its first 1,000 entries), or a chain of lanes
-deeper than the engine calls.
+deeper than the engine calls. These checks are for the run being validated, so
+`validate` can pass a pipeline that publish refuses: with `--source`, the
+stored `source` is not checked, and the depth of the lanes and the nodes' own
+rules are measured from that one source, where publish measures them from every
+component a start can enter by.
 
 The server also checks the connections a run would need, for the user signed
 in: a node that needs a connection and has none chosen for it (in Settings >
