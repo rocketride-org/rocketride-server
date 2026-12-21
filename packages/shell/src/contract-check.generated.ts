@@ -1075,6 +1075,8 @@ import type { DesktopLayout as Frozen_DesktopLayout } from '../contract/versions
 import type { DesktopLayout as Current_DesktopLayout } from './api';
 import type { TileUpdateReady as Frozen_TileUpdateReady } from '../contract/versions/v16';
 import type { TileUpdateReady as Current_TileUpdateReady } from './api';
+import type { SettingsLook as Frozen_SettingsLook } from '../contract/versions/v16';
+import type { SettingsLook as Current_SettingsLook } from './api';
 import type { PlanAllowance as Frozen_PlanAllowance } from '../contract/versions/v16';
 import type { PlanAllowance as Current_PlanAllowance } from './api';
 import type { DesktopTourWho as Frozen_DesktopTourWho } from '../contract/versions/v16';
@@ -2189,6 +2191,8 @@ const _t_DesktopLayout: Frozen_DesktopLayout = {} as Current_DesktopLayout;
 void _t_DesktopLayout;
 const _t_TileUpdateReady: Frozen_TileUpdateReady = {} as Current_TileUpdateReady;
 void _t_TileUpdateReady;
+const _t_SettingsLook: Frozen_SettingsLook = {} as Current_SettingsLook;
+void _t_SettingsLook;
 const _t_PlanAllowance: Frozen_PlanAllowance = {} as Current_PlanAllowance;
 void _t_PlanAllowance;
 const _t_DesktopTourWho: Frozen_DesktopTourWho = {} as Current_DesktopTourWho;

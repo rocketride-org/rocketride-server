@@ -351,6 +351,11 @@ export interface AppManifestEntry {
 // APP DESCRIPTOR — what each app plugin contributes
 // =============================================================================
 
+/** How Settings is drawn: 'vscode', a settings editor with a side menu and
+ *  flat sections, or 'desktop', the Desktop's floating window with its own
+ *  nav, a head band and cards. */
+export type SettingsLook = 'vscode' | 'desktop';
+
 /**
  * Full descriptor contributed by each app plugin bundle.
  *
@@ -400,6 +405,11 @@ export interface AppDescriptor {
 	 * "collapsed" has no meaning.
 	 */
 	sidebar?: 'expanded' | 'collapsed';
+	/**
+	 * How the shell draws Settings while this app is active (default
+	 * 'vscode'). The Desktop asks for 'desktop'.
+	 */
+	settingsLook?: SettingsLook;
 	/**
 	 * Optional cross-app component catalog. Never mounted by the shell —
 	 * entries are loadable by other apps via `useAppComponent()`.

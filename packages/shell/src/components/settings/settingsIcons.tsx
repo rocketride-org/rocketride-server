@@ -8,7 +8,7 @@
 // =============================================================================
 
 import React from 'react';
-import { Building2, Cloud, Contact, CreditCard, Inbox, KeyRound, Palette, Plug, Server, Shield, User, Users, type LucideIcon } from 'lucide-react';
+import { Building, Cloud, CreditCard, Inbox, KeyRound, Palette, Plug, Server, Shield, User, UserRound, Users, type LucideIcon } from 'lucide-react';
 
 /** Icon by section id. A section that brings its own icon keeps it. */
 const BY_ID: Record<string, LucideIcon> = {
@@ -18,9 +18,9 @@ const BY_ID: Record<string, LucideIcon> = {
 	'account:appearance': Palette,
 	'account:requests': Inbox,
 	privacy: Shield,
-	'workspace:workspaces': Building2,
+	'workspace:workspaces': Building,
 	'workspace:teams': Users,
-	'workspace:people': Contact,
+	'workspace:people': UserRound,
 	'agent-connections': Plug,
 	'host:development': Server,
 	'host:deployment': Cloud,

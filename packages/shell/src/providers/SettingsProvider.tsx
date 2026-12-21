@@ -30,15 +30,16 @@
 // in the schemas).
 //
 // Behaviour (per the approved design):
-// - Left nav: Settings' own nav (components/settings/SettingsNav) — one
-//   entry per registry section; sections (and host-injected RICH sections)
-//   that declare a `group` list under that group's label (dev tools under
-//   "Rocket Builder"). Selecting a section shows ONLY that section's
-//   settings, under one head band "<Group> · <Section>".
-// - Look: one stylesheet (components/settings/settingsStyles), coloured only
-//   from the --rr-* theme tokens, so each host's own theme shows through.
-//   Under 600px of its OWN width the page shows the section list first,
-//   then one section with a back arrow (a narrow VS Code editor column too).
+// - Look: the host picks one (SettingsLook), the sections are the same in
+//   both. 'vscode' (the default) is a settings editor: the title, a search
+//   bar, a SidebarMenu whose groups expand (dev tools under "Rocket
+//   Builder"), then the section under its title. 'desktop' is the Desktop's
+//   floating window: Settings' own nav (components/settings/SettingsNav), each
+//   group under its label, and one head band "<Group> · <Section>"; under
+//   600px of its OWN width it shows the section list first, then one section
+//   with a back arrow. One stylesheet (components/settings/settingsStyles),
+//   coloured only from the --rr-* theme tokens, so each host's own theme
+//   shows through. Selecting a section shows ONLY that section's settings.
 // - SettingsPage (exported) is host-feedable: the cloud's SettingsProvider
 //   wraps it over useWorkspace(); VS Code feeds it mirrored stores and
 //   injects its Connections sections. Rich sections are SELF-MANAGED
@@ -70,6 +71,8 @@ import React, { useState, useMemo, useCallback, useContext, useEffect, useLayout
 import type { CSSProperties } from 'react';
 import { CONNECTIONS_LANDING_SECTION, agentConnectionsSection } from 'rocketride';
 import { ArrowLeft, Search, X } from 'lucide-react';
+import { ContentHeader } from '../components/content-header/ContentHeader';
+import { SidebarMenu } from '../components/sidebar-menu/SidebarMenu';
 import { useWorkspace } from '../components/workspace/WorkspaceContext';
 import { getRegisteredSettingsSections, onRegisteredSettingsSectionsChanged } from '../components/workspace/settingsSections';
 import { useShellConnection } from '../connection/ConnectionContext';
@@ -78,7 +81,7 @@ import { PLATFORM_APP_ID, PLATFORM_APP_NAME } from '../modules/billing/platform'
 import { ThemeCard } from '../components/settings/AppearanceCards';
 import { labelFromKey, settingStoreOf } from '../components/workspace/settingsRegistry';
 import type { RegistryEntry, RegistrySection, SettingsRegistry } from '../components/workspace/settingsRegistry';
-import type { SettingValue } from '../components/workspace/types';
+import type { SettingsLook, SettingValue } from '../components/workspace/types';
 import { SettingsNav } from '../components/settings/SettingsNav';
 import { SettingsCloseContext } from '../components/settings/SettingsCloseContext';
 import { injectSettingsStyles } from '../components/settings/settingsStyles';
@@ -90,6 +93,7 @@ import type { ViewMenu } from '../types/viewMenu';
 import { buildSettingsNav } from '../components/workspace/settingsNav';
 import AccountProvider from './AccountProvider';
 import { useAuthUser } from '../hooks/useAuthUser';
+import { lockedAppId } from '../util/devGate';
 import { telemetryEnabled } from '../telemetry/host';
 import { getConsentState } from '../telemetry/consentState';
 import { privacySectionVisible } from '../telemetry/consentUi';
@@ -121,38 +125,11 @@ const NARROW_BELOW = 600;
 // =============================================================================
 
 const styles = {
-	sectionHead: {
-		padding: '18px 0 2px 12px',
-		display: 'flex',
-		alignItems: 'baseline',
-	} as CSSProperties,
-	sectionTitle: {
-		fontSize: 16,
-		fontWeight: 700,
-		lineHeight: 1.35,
-		color: 'var(--rr-text-primary)',
-	} as CSSProperties,
-	sectionAppId: {
-		marginLeft: 8,
-		fontSize: 12,
-		color: 'var(--rr-text-secondary)',
-	} as CSSProperties,
-	row: (modified: boolean): CSSProperties => ({
-		position: 'relative',
-		margin: '6px 0',
-		padding: '10px 12px 12px 12px',
-		borderLeft: `3px solid ${modified ? 'var(--rr-border-focus)' : 'transparent'}`,
-		borderRadius: 3,
-	}),
 	rowLabel: {
 		fontSize: 13,
 		fontWeight: 600,
 		color: 'var(--rr-text-primary)',
 		paddingRight: 34,
-	} as CSSProperties,
-	rowCategory: {
-		color: 'var(--rr-text-secondary)',
-		fontWeight: 400,
 	} as CSSProperties,
 	rowDesc: {
 		margin: '4px 0 8px 0',
@@ -162,7 +139,7 @@ const styles = {
 		maxWidth: 640,
 	} as CSSProperties,
 	rowDefaultHint: {
-		color: 'var(--rr-text-secondary)',
+		color: 'var(--rr-set-faint)',
 	} as CSSProperties,
 	requiredBadge: {
 		marginLeft: 6,
@@ -190,32 +167,9 @@ const styles = {
 		cursor: 'pointer',
 		width: 26,
 		height: 26,
-		borderRadius: 6,
+		borderRadius: 'var(--rr-set-r)',
 		color: 'var(--rr-text-secondary)',
 	} as CSSProperties,
-	menu: {
-		position: 'absolute',
-		right: 0,
-		top: 28,
-		zIndex: 10,
-		background: 'var(--rr-bg-default)',
-		borderRadius: 8,
-		boxShadow: '0 0 0 1px var(--rr-border), 0 8px 24px var(--rr-shadow-widget)',
-		minWidth: 170,
-		padding: '4px 0',
-	} as CSSProperties,
-	menuItem: (disabled: boolean): CSSProperties => ({
-		display: 'block',
-		width: '100%',
-		textAlign: 'left',
-		padding: '6px 12px',
-		border: 'none',
-		background: 'transparent',
-		fontSize: 13,
-		fontFamily: 'var(--rr-font-family)',
-		cursor: disabled ? 'default' : 'pointer',
-		color: disabled ? 'var(--rr-text-disabled)' : 'var(--rr-text-primary)',
-	}),
 	noResults: {
 		padding: '40px 0',
 		textAlign: 'center',
@@ -265,7 +219,7 @@ const SettingRow: React.FC<{
 	// ── Header: "<Section>: <Label>" + required badge ─────────────────────
 	const header = (
 		<div style={styles.rowLabel}>
-			<span style={styles.rowCategory}>{category}: </span>
+			<span className="rr-set-srow-cat">{category}: </span>
 			{label}
 			{schema.required && (value === undefined || value === '') && <span style={styles.requiredBadge}>Required</span>}
 		</div>
@@ -289,9 +243,10 @@ const SettingRow: React.FC<{
 				</button>
 			)}
 			{menuOpen && (
-				<div style={styles.menu}>
+				<div className="rr-set-menu" role="menu">
 					<button
-						style={styles.menuItem(!modified)}
+						type="button"
+						role="menuitem"
 						disabled={!modified}
 						onClick={() => {
 							onChange(key, undefined);
@@ -301,7 +256,8 @@ const SettingRow: React.FC<{
 						Reset to default
 					</button>
 					<button
-						style={styles.menuItem(false)}
+						type="button"
+						role="menuitem"
 						onClick={() => {
 							navigator.clipboard?.writeText(key).catch(() => {});
 							onToggleMenu(null);
@@ -321,7 +277,7 @@ const SettingRow: React.FC<{
 		// Boolean: checkbox with the description inline (VSCode-style)
 		control = (
 			<div style={styles.checkRow}>
-				<input type="checkbox" checked={Boolean(value)} onChange={(e) => onChange(key, e.target.checked)} style={{ margin: '3px 8px 0 0', accentColor: 'var(--rr-text-primary)' }} />
+				<input type="checkbox" checked={Boolean(value)} onChange={(e) => onChange(key, e.target.checked)} style={{ margin: '3px 8px 0 0', accentColor: 'var(--rr-set-ink)' }} />
 				<p style={{ ...styles.rowDesc, margin: 0 }}>
 					{description}
 					{defaultHint}
@@ -384,7 +340,7 @@ const SettingRow: React.FC<{
 	}
 
 	return (
-		<div style={styles.row(modified)} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
+		<div className={`rr-set-srow${modified ? ' is-changed' : ''}`} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
 			{header}
 			{/* Boolean rows carry the description inline next to the checkbox */}
 			{schema.type !== 'boolean' && description && (
@@ -484,6 +440,8 @@ export interface SettingsPageProps {
 	/** Host notice rendered under the page heading (the cloud passes its
 	 *  signed-out warning here; absent = no banner row). */
 	banner?: React.ReactNode;
+	/** How the page is drawn (default 'vscode'). */
+	look?: SettingsLook;
 }
 
 /**
@@ -491,7 +449,7 @@ export interface SettingsPageProps {
  * cloud mounts it via {@link SettingsProvider} (modal overlay), VS Code as an
  * editor tab over its mirrored stores.
  */
-export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides, updateSetting, hostStore, extraSections, initialSectionId, banner }) => {
+export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides, updateSetting, hostStore, extraSections, initialSectionId, banner, look = 'vscode' }) => {
 	// ── Committed values: workspace overrides ⊕ host-store values ──────────
 	// Host keys are disjoint from workspace keys (the registry routes each key
 	// to exactly one store), so the merge cannot collide.
@@ -618,28 +576,30 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 	const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
 
 	// ── Look: the stylesheet, keyboard focus rings, and the dialog's close ──
+	const desk = look === 'desktop';
 	injectSettingsStyles();
 	useEffect(installKeyboardMode, []);
 	const closeDialog = useContext(SettingsCloseContext);
 
-	// ── Narrow layout: keyed off the page's own width, not the window's ─────
+	// ── Narrow layout (the Desktop's look): keyed off the page's own width ──
 	// Under 600px the page shows the section list first, then one section
 	// with a back arrow. Measured on mount and on every window resize (no
-	// ResizeObserver on older browsers); a VS Code editor column that is
-	// narrow flips into it, a wide one does not.
+	// ResizeObserver on older browsers).
 	const rootRef = useRef<HTMLDivElement>(null);
-	const [narrow, setNarrow] = useState(false);
+	const [measuredNarrow, setMeasuredNarrow] = useState(false);
+	const narrow = desk && measuredNarrow;
 	// In the narrow layout: whether the list shows (a deep link opens its section)
 	const [listOpen, setListOpen] = useState(!initialSectionId);
 	useLayoutEffect(() => {
+		if (!desk) return undefined;
 		const measure = (): void => {
 			const width = rootRef.current?.offsetWidth ?? 0;
-			if (width > 0) setNarrow(width < NARROW_BELOW);
+			if (width > 0) setMeasuredNarrow(width < NARROW_BELOW);
 		};
 		measure();
 		window.addEventListener('resize', measure);
 		return () => window.removeEventListener('resize', measure);
-	}, []);
+	}, [desk]);
 
 	// ── Subscription banner (fully data-driven) ─────────────────────────────
 	// A section advertises a subscription when any app it belongs to — its
@@ -768,9 +728,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 		[query, visibleSections, richMatches],
 	);
 
+	// Bumped on every nav pick: the pane remounts at its top, so picking the
+	// open section again leaves a page one level down (a team's page)
+	const [navPick, setNavPick] = useState(0);
+
 	/** Selecting a section exits search mode and shows only that pane. */
 	const handleNavSelect = useCallback((id: string) => {
+		// A SidebarMenu group parent only expands: it is not a page
+		if (id.startsWith('group:')) return;
 		setSettingsDeep(null);
+		setNavPick((n) => n + 1);
 		setSelectedNav(id);
 		setSearch('');
 		setListOpen(false);
@@ -804,23 +771,160 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 		return '';
 	}, [navMenu, effectiveNav, query]);
 
-	// Narrow: the list shows until a section is picked; a search shows its results
-	const showList = narrow && listOpen && !query;
+	// Narrow: the list shows until a section is picked; a search shows its results under the search box
+	const showList = narrow && listOpen;
 	// A section's page one level down (a team's page): the back arrow goes up one level, on a wide window too
 	const deepStep = useSyncExternalStore(onSettingsDeep, getSettingsDeep, getSettingsDeep);
 	// The page one level down may name itself in the head band ("Agent Connections · OpenAI")
 	const groupOfActive = navMenu.entries.find((entry) => entry.children?.some((c) => c.id === effectiveNav));
 	const shownTitle = deepStep?.title && !query ? (groupOfActive ? `${groupOfActive.label} · ${deepStep.title}` : deepStep.title) : headTitle;
-	const rootClass = `rr-set${deepStep && !query ? ' is-deep' : ''}${narrow ? ' is-narrow' : ''}${showList ? ' is-list' : ''}${narrow && query ? ' is-searching' : ''}${closeDialog ? ' has-close' : ''}`;
-	const closeButton = (className: string) =>
+	const rootClass = `rr-set${desk ? ' is-desk' : ''}${deepStep && !query ? ' is-deep' : ''}${narrow ? ' is-narrow' : ''}${showList ? ' is-list' : ''}${narrow && query ? ' is-finding' : ''}${closeDialog ? ' has-close' : ''}`;
+	/** Whether the dialog may close: unsaved edits are discarded only when the person says so. */
+	const mayClose = (): boolean => !dirty || window.confirm('You have unsaved settings changes. Discard them and close Settings?');
+	/** Escape: an open gear menu closes first, then the dialog (the overlay's own listener) once mayClose allows. */
+	const handleKeyDown = (e: React.KeyboardEvent): void => {
+		if (e.key !== 'Escape') return;
+		if (openMenuKey) setOpenMenuKey(null);
+		else if (!closeDialog || mayClose()) return;
+		e.stopPropagation();
+	};
+	const closeButton = (className = '') =>
 		closeDialog ? (
-			<button type="button" className={`rr-set-icon-btn ${className}`} onClick={closeDialog} aria-label="Close settings" title="Close">
+			<button type="button" className={`rr-set-icon-btn ${className}`.trim()} onClick={() => mayClose() && closeDialog()} aria-label="Close settings" title="Close">
 				<X size={18} />
 			</button>
 		) : null;
+	// One level up from a section's own page; in the narrow list, back to the list
+	const backButton = (
+		<button
+			type="button"
+			className="rr-set-icon-btn rr-set-back"
+			onClick={() => {
+				if (deepStep && !query) {
+					deepStep.back();
+					return;
+				}
+				setSearch('');
+				setListOpen(true);
+			}}
+			aria-label={deepStep && !query ? deepStep.label : 'All settings'}
+			title={deepStep && !query ? deepStep.label : 'All settings'}
+		>
+			<ArrowLeft size={18} />
+		</button>
+	);
+
+	// ── The section: the same in both looks ─────────────────────────────────
+	const section = (
+		<div className="rr-set-scroll">
+			<div className="rr-set-body">
+				{/* The settings editor names a rich section above it (the Desktop's head band does there) */}
+				{!desk && activeRich && (
+					<div className="rr-set-title">
+						{backButton}
+						<h3 tabIndex={-1}>{shownTitle}</h3>
+					</div>
+				)}
+
+				{banner}
+
+				{/* Subscribe prompt: data-driven off the section's app rows */}
+				{bannerApp && (
+					<div className="rr-set-card" style={{ marginBottom: 16 }}>
+						<div className="rr-set-row">
+							<div className="rr-set-row-main">{bannerApp.name ?? bannerApp.id} requires a subscription. These settings apply once it is active.</div>
+							<button type="button" className="rr-set-btn is-ink" onClick={() => handleSubscribe(bannerApp)}>
+								Subscribe to {bannerApp.name ?? 'RocketRide'}
+							</button>
+						</div>
+					</div>
+				)}
+
+				{!hasAny && <div style={styles.noResults}>{query ? 'No settings matched your search.' : 'No settings defined.'}</div>}
+
+				{/* A selected RICH section owns the whole pane (its own footer
+				    included); the schema footer below still appears when the
+				    DRAFT is dirty, so pending schema edits are never stranded.
+				    Keyed by section id (and nav pick): several rich sections render the same
+				    provider component at this position, and without a key
+				    React would reuse one instance across navigation, keeping
+				    the previous section's state and effects. */}
+				{activeRich && <React.Fragment key={`${activeRich.id}:${navPick}`}>{activeRich.render(richCtx)}</React.Fragment>}
+
+				{/* Rich sections matching a search: one row each, to open it. */}
+				{richMatches.length > 0 && (
+					<div className="rr-set-card" style={{ marginBottom: 16 }}>
+						{richMatches.map((rich) => (
+							<div key={rich.id} className="rr-set-row">
+								<div className="rr-set-row-main">
+									<b>{rich.title}</b>
+								</div>
+								<button type="button" className="rr-set-btn" onClick={() => handleNavSelect(rich.id)}>
+									Open
+								</button>
+							</div>
+						))}
+					</div>
+				)}
+
+				{visibleSections.map((sec) => (
+					<section key={sec.id}>
+						{/* The section's name and apps; the Desktop's head band names a single section */}
+						{(query || !desk) && (
+							<div className="rr-set-sechead">
+								<b>{sec.title}</b>
+								<span>{sec.appIds.join(', ')}</span>
+							</div>
+						)}
+						<div className={desk ? 'rr-set-card' : undefined}>
+							{sec.entries.map((entry) => (
+								<SettingRow key={entry.key} category={sec.title} entry={entry} value={effectiveValue(entry.key)} modified={entry.key in draft} menuOpen={openMenuKey === entry.key} services={services} onChange={handleDraftChange} onToggleMenu={setOpenMenuKey} />
+							))}
+						</div>
+					</section>
+				))}
+			</div>
+		</div>
+	);
+
+	const footer = dirty && (
+		<div className="rr-set-foot">
+			<button type="button" className={desk ? 'rr-set-btn is-quiet' : 'rr-set-btn'} onClick={handleCancel}>
+				Cancel
+			</button>
+			<button type="button" className="rr-set-btn is-ink" onClick={handleSave}>
+				Save
+			</button>
+		</div>
+	);
+
+	if (!desk) {
+		return (
+			<div className={rootClass} onKeyDown={handleKeyDown}>
+				{/* A deep-app (branded) tab never names the platform: the user is
+				    inside ONE app and must not see RocketRide mentioned. */}
+				<ContentHeader
+					title="Settings"
+					subtitle={lockedAppId() ? "Only the values you change are saved. Everything else uses the app's default." : "Preferences for RocketRide and your installed apps. Only the values you change are saved. Everything else uses each app's default."}
+					actions={closeButton('')}
+				/>
+				<div className="rr-set-bar">
+					<input type="text" className="rr-set-input" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search settings" aria-label="Search settings" />
+					{query && <span className="rr-set-count">{matchCount} Settings Found</span>}
+				</div>
+				<div className="rr-set-split">
+					<nav className="rr-set-side" aria-label="Settings sections">
+						<SidebarMenu menu={navMenu} activeId={query ? '' : (effectiveNav ?? '')} onSelect={handleNavSelect} collapsed={false} />
+					</nav>
+					{section}
+				</div>
+				{footer}
+			</div>
+		);
+	}
 
 	return (
-		<div ref={rootRef} className={rootClass}>
+		<div ref={rootRef} className={rootClass} onKeyDown={handleKeyDown}>
 			{/* ── Nav: the title, search, then each group ─────────────── */}
 			<nav className="rr-set-nav" aria-label="Settings sections">
 				<div className="rr-set-nav-top">
@@ -830,7 +934,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 						<Search size={14} aria-hidden="true" />
 						<input type="text" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search settings" aria-label="Search settings" />
 					</div>
-					{query && <p className="rr-set-count">{matchCount} Settings Found</p>}
+					{query && <p className="rr-set-count">{`${matchCount} ${matchCount === 1 ? 'setting' : 'settings'} found`}</p>}
 				</div>
 				<div className="rr-set-nav-list">
 					<SettingsNav menu={navMenu} activeId={query ? '' : (effectiveNav ?? '')} onSelect={handleNavSelect} />
@@ -840,95 +944,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 			{/* ── The section: one head band, then its body ───────────── */}
 			<div className="rr-set-main">
 				<header className="rr-set-head">
-					<button
-						type="button"
-						className="rr-set-icon-btn rr-set-back"
-						onClick={() => {
-							if (deepStep && !query) {
-								deepStep.back();
-								return;
-							}
-							setSearch('');
-							setListOpen(true);
-						}}
-						aria-label={deepStep && !query ? deepStep.label : 'All settings'}
-						title={deepStep && !query ? deepStep.label : 'All settings'}
-					>
-						<ArrowLeft size={18} />
-					</button>
+					{backButton}
 					<h3 tabIndex={-1}>{shownTitle}</h3>
 					{closeButton('rr-set-x')}
 				</header>
-
-				<div className="rr-set-scroll">
-					<div className="rr-set-body">
-						{banner}
-
-						{/* Subscribe prompt: data-driven off the section's app rows */}
-						{bannerApp && (
-							<div className="rr-set-card" style={{ marginBottom: 16 }}>
-								<div className="rr-set-row">
-									<div className="rr-set-row-main">{bannerApp.name ?? bannerApp.id} requires a subscription. These settings apply once it is active.</div>
-									<button type="button" className="rr-set-btn is-ink" onClick={() => handleSubscribe(bannerApp)}>
-										Subscribe to {bannerApp.name ?? 'RocketRide'}
-									</button>
-								</div>
-							</div>
-						)}
-
-						{!hasAny && <div style={styles.noResults}>{query ? 'No settings matched your search.' : 'No settings defined.'}</div>}
-
-						{/* A selected RICH section owns the whole pane (its own footer
-						    included); the schema footer below still appears when the
-						    DRAFT is dirty, so pending schema edits are never stranded.
-						    Keyed by section id: several rich sections render the same
-						    provider component at this position, and without a key
-						    React would reuse one instance across navigation, keeping
-						    the previous section's state and effects. */}
-						{activeRich && <React.Fragment key={activeRich.id}>{activeRich.render(richCtx)}</React.Fragment>}
-
-						{/* Rich sections matching a search: one row each, to open it. */}
-						{richMatches.length > 0 && (
-							<div className="rr-set-card" style={{ marginBottom: 16 }}>
-								{richMatches.map((rich) => (
-									<div key={rich.id} className="rr-set-row">
-										<div className="rr-set-row-main">
-											<b>{rich.title}</b>
-										</div>
-										<button type="button" className="rr-set-btn" onClick={() => handleNavSelect(rich.id)}>
-											Open
-										</button>
-									</div>
-								))}
-							</div>
-						)}
-
-						{visibleSections.map((sec) => (
-							<section key={sec.id}>
-								{query && (
-									<div style={styles.sectionHead}>
-										<span style={styles.sectionTitle}>{sec.title}</span>
-										<span style={styles.sectionAppId}>{sec.appIds.join(', ')}</span>
-									</div>
-								)}
-								{sec.entries.map((entry) => (
-									<SettingRow key={entry.key} category={sec.title} entry={entry} value={effectiveValue(entry.key)} modified={entry.key in draft} menuOpen={openMenuKey === entry.key} services={services} onChange={handleDraftChange} onToggleMenu={setOpenMenuKey} />
-								))}
-							</section>
-						))}
-					</div>
-				</div>
-
-				{dirty && (
-					<div className="rr-set-foot">
-						<button type="button" className="rr-set-btn is-quiet" onClick={handleCancel}>
-							Cancel
-						</button>
-						<button type="button" className="rr-set-btn is-ink" onClick={handleSave}>
-							Save
-						</button>
-					</div>
-				)}
+				{section}
+				{footer}
 			</div>
 		</div>
 	);
@@ -942,6 +963,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 export interface ISettingsProviderProps {
 	/** The nav section to open at (from shell:openOverlay's `section`). */
 	initialSectionId?: string;
+	/** How the page is drawn (default 'vscode'). */
+	look?: SettingsLook;
 }
 
 /**
@@ -967,7 +990,7 @@ function switchGuardOf(ctx?: ISettingsRichContext): () => boolean {
 	};
 }
 
-const SettingsProvider: React.FC<ISettingsProviderProps> = ({ initialSectionId }) => {
+const SettingsProvider: React.FC<ISettingsProviderProps> = ({ initialSectionId, look }) => {
 	const { settingsRegistry, settingsOverrides, updateSetting } = useWorkspace();
 	const authUser = useAuthUser();
 	const isSaas = (authUser?.capabilities ?? []).includes('saas');
@@ -1033,7 +1056,7 @@ const SettingsProvider: React.FC<ISettingsProviderProps> = ({ initialSectionId }
 		</div>
 	);
 
-	return <SettingsPage registry={settingsRegistry} overrides={settingsOverrides} updateSetting={updateSetting} extraSections={extraSections} {...(initialSectionId !== undefined ? { initialSectionId } : {})} {...(signedOutBanner !== undefined ? { banner: signedOutBanner } : {})} />;
+	return <SettingsPage registry={settingsRegistry} overrides={settingsOverrides} updateSetting={updateSetting} extraSections={extraSections} {...(initialSectionId !== undefined ? { initialSectionId } : {})} {...(signedOutBanner !== undefined ? { banner: signedOutBanner } : {})} {...(look !== undefined ? { look } : {})} />;
 };
 
 export default SettingsProvider;

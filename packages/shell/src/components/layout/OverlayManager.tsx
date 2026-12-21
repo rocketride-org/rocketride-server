@@ -28,6 +28,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ConnectionManager } from '../../connection/connection';
 import SettingsProvider from '../../providers/SettingsProvider';
 import { SettingsCloseContext } from '../settings/SettingsCloseContext';
+import { useWorkspace } from '../workspace/WorkspaceContext';
 import { injectSettingsStyles } from '../settings/settingsStyles';
 import { takeSettingsLink } from '../../util/settingsLink';
 
@@ -163,6 +164,9 @@ export const OverlayManager: React.FC<OverlayManagerProps> = ({ children }) => {
 		return () => window.removeEventListener('keydown', handler);
 	}, [overlay, closeOverlay]);
 
+	// The active app picks how Settings is drawn (the Desktop asks for its own look)
+	const { loadedApps, activeAppId } = useWorkspace();
+	const look = loadedApps[activeAppId]?.settingsLook ?? 'vscode';
 	injectSettingsStyles();
 
 	return (
@@ -172,11 +176,11 @@ export const OverlayManager: React.FC<OverlayManagerProps> = ({ children }) => {
 			{/* Shell-owned overlays render as modal dialogs over client area.
 			    Dismissal is deliberate only (design-owner decision 2026-07-08):
 			    the close button or Escape — clicking the backdrop must NOT
-			    close the dialog. Settings draws its own close in its head band
-			    (SettingsCloseContext); the scrim fades in and the dialog rises
-			    (settingsStyles), full screen on a phone. */}
+			    close the dialog. Settings draws its own close
+			    (SettingsCloseContext). In the Desktop's look the scrim fades
+			    in and the dialog rises, full screen on a phone (settingsStyles). */}
 			{overlay !== null && (
-				<div className="rr-ovl-scrim">
+				<div className={`rr-ovl-scrim${look === 'desktop' ? ' is-desk' : ''}`}>
 					{/* aria-label carries the overlay id (account/settings/…): the
 					    dialog itself has no visible heading to reference.
 					    data-rr-overlay-root: the dialog IS the owning surface for
@@ -184,7 +188,7 @@ export const OverlayManager: React.FC<OverlayManagerProps> = ({ children }) => {
 					    drawers slide over (and dim) the whole dialog, chrome and
 					    nav included. */}
 					<div className="rr-ovl-dialog" role="dialog" aria-modal="true" aria-label={overlay} data-rr-overlay-root="1">
-						<SettingsCloseContext.Provider value={closeOverlay}>{overlay === 'settings' && <SettingsProvider initialSectionId={settingsSection} />}</SettingsCloseContext.Provider>
+						<SettingsCloseContext.Provider value={closeOverlay}>{overlay === 'settings' && <SettingsProvider initialSectionId={settingsSection} look={look} />}</SettingsCloseContext.Provider>
 					</div>
 				</div>
 			)}
