@@ -1662,7 +1662,7 @@ class RunLogWriter:
             self._control['startTime'] = self._control['endTime']
 
     def _append_line(self, message: Dict[str, Any], whole: bool = False) -> None:
-        """Serialize one encoded line, append it (``whole``: by ``_write_whole``), and run the seal check."""
+        """Serialize one encoded line, append it (``whole``: by ``_write_whole``), and run the seal check (not for ``whole``)."""
         # The codec may have rebuilt the record (a status delta): the stamp rides the line as written
         if isinstance(message, dict) and message.get(SEAL_STAMP) != SEAL_VERSION:
             message = {**message, SEAL_STAMP: SEAL_VERSION}
@@ -1680,7 +1680,9 @@ class RunLogWriter:
         # Size seal AFTER the write (write-then-check): checking before would
         # loop forever on any event larger than the segment target — an
         # oversized event yields an oversized single-event segment instead.
-        if self._active_bytes >= CONST_LOG_SEGMENT_BYTES:
+        # A ``whole`` line is not followed by a seal: its caller writes it again
+        # when this raises, and it is in the file already. The next line seals.
+        if not whole and self._active_bytes >= CONST_LOG_SEGMENT_BYTES:
             self._seal_active()
 
     def _write_whole(self, line: str) -> None:
