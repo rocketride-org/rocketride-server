@@ -27,7 +27,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
-import { confirmMessage, readSafetyLevel, useSafetyLevel } from '../src/sql/safety';
+import { confirmMessage, readSafetyLevel, stillHeld, useSafetyLevel } from '../src/sql/safety';
 import type { SafetyLevel } from '../src/sql/safety';
 
 /** Whether the level asks before running `sql`. */
@@ -87,10 +87,11 @@ describe('useSafetyLevel', () => {
 			tabs[id] = useSafetyLevel(prefs, conn);
 			return null;
 		};
-		/** Render the three tabs with a new accessor, as the hosts do on every prefs change. */
+		/** Render the three tabs with a new accessor over the prefs as they are now, as the shell does on every change. */
 		const render = (): void => {
+			const snapshot = bag;
 			const prefs = {
-				getPref: (key: string): unknown => bag[key],
+				getPref: (key: string): unknown => snapshot[key],
 				setPref: (key: string, value: unknown): void => {
 					bag = { ...bag, [key]: value };
 					render();
@@ -105,6 +106,18 @@ describe('useSafetyLevel', () => {
 		assert.equal(tabs.b.level, 'strict');
 		assert.notEqual(confirmMessage(tabs.b.levelRef.current, 'INSERT INTO t VALUES (1)', 'postgres'), null);
 		assert.equal(tabs.other.level, 'default');
+
+		// A setter kept from an earlier render, as a running batch keeps it, leaves the other connections alone.
+		const kept = tabs.b.setLevel;
+		await React.act(async () => tabs.other.setLevel('strict'));
+		await React.act(async () => kept('default'));
+		assert.equal(tabs.other.level, 'strict');
+
+		// "Run and stop asking" holds for its batch only until the stored level moves.
+		const held = { at: tabs.b.levelRef.current, level: 'off' as const };
+		assert.equal(stillHeld(held, tabs.b.levelRef.current), held);
+		await React.act(async () => tabs.a.setLevel('strict'));
+		assert.equal(stillHeld(held, tabs.b.levelRef.current), undefined);
 
 		// A write the prefs drop moves neither the toggle nor what the run loop asks.
 		const dropped = { getPref: (): unknown => undefined, setPref: (): void => undefined };

@@ -63,8 +63,8 @@ import ExplainPanel from '../components/ExplainPanel';
 import { announce } from '../a11y/announce';
 import { splitStatements, splitStatementsIn, statementAtOffset } from '../sql/split';
 import { classifyStatement } from '../sql/classify';
-import { confirmMessage, useSafetyLevel } from '../sql/safety';
-import type { SafetyLevel } from '../sql/safety';
+import { confirmMessage, stillHeld, useSafetyLevel } from '../sql/safety';
+import type { HeldLevel, SafetyLevel } from '../sql/safety';
 import { applyRowLimit, formatBatchOutcome, formatElapsed, formatPriorStatements, formatRunLabel, hasStatementInFlight, leadingVerb } from '../sql/batch';
 import type { StatementRun, RunOutcome } from '../sql/batch';
 import {
@@ -649,15 +649,16 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 		const results = [...list];
 		let failedAt = -1;
 
-		// The level "Run and stop asking" chose, for the rest of THIS batch: the
-		// loop resumes before React re-renders with the stored level.
-		let chosen: SafetyLevel | undefined;
+		// What "Run and stop asking" chose in THIS batch: the loop resumes before
+		// React re-renders with the stored level, and the write may be dropped.
+		let held: HeldLevel | undefined;
 
 		for (let i = 0; i < results.length; i++) {
 			if (runSeqRef.current !== seq) return;
 
 			// One confirmation per statement the level asks about, before it is sent.
-			const level = chosen ?? safetyLevelRef.current;
+			held = stillHeld(held, safetyLevelRef.current);
+			const level = held?.level ?? safetyLevelRef.current;
 			const message = confirmMessage(level, results[i].sql, dialect);
 			if (message) {
 				const answer = await askPatternConfirm(results[i], message);
@@ -669,8 +670,8 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 				}
 				// From strict, stop asking about plain writes but keep the pattern checks.
 				if (answer === 'always') {
-					chosen = level === 'strict' ? 'default' : 'off';
-					setSafetyLevel(chosen);
+					held = { at: safetyLevelRef.current, level: level === 'strict' ? 'default' : 'off' };
+					setSafetyLevel(held.level);
 				}
 			}
 

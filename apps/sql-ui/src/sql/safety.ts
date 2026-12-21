@@ -80,20 +80,44 @@ export function readSafetyLevel(stored: unknown): SafetyLevel {
 export function useSafetyLevel(prefs: IPrefsApi, key: string): { level: SafetyLevel; levelRef: MutableRefObject<SafetyLevel>; setLevel: (level: SafetyLevel) => void } {
 	const level = readSafetyLevel((prefs.getPref(PATTERN_CHECK_PREF) as Record<string, unknown> | undefined)?.[key]);
 	const levelRef = useRef(level);
+	// The accessor of the latest render: a host may hand out one that reads the
+	// prefs as they were when it was built, and a running batch keeps its setter.
+	const prefsRef = useRef(prefs);
 	useEffect(() => {
 		levelRef.current = level;
-	}, [level]);
+		prefsRef.current = prefs;
+	}, [level, prefs]);
 	const setLevel = useCallback(
 		(next: SafetyLevel): void => {
-			const bag = (prefs.getPref(PATTERN_CHECK_PREF) as Record<string, unknown> | undefined) ?? {};
+			const bag = (prefsRef.current.getPref(PATTERN_CHECK_PREF) as Record<string, unknown> | undefined) ?? {};
 			// The ref is NOT written here: it follows the stored level only, so a
 			// write the prefs drop (no provider, a user switch) cannot leave the
 			// run loop on a level the toggle does not show.
-			prefs.setPref(PATTERN_CHECK_PREF, { ...bag, [key]: next });
+			prefsRef.current.setPref(PATTERN_CHECK_PREF, { ...bag, [key]: next });
 		},
-		[prefs, key]
+		[key]
 	);
 	return { level, levelRef, setLevel };
+}
+
+/** What "Run and stop asking" chose for the rest of a batch, and the stored level it was answered at. */
+export interface HeldLevel {
+	at: SafetyLevel;
+	level: SafetyLevel;
+}
+
+/**
+ * Whether a batch still runs at the level "Run and stop asking" chose. It does
+ * until the stored level moves from the one the answer was given at: its own
+ * write landing, or another tab setting the level, puts the batch back on the
+ * stored one.
+ *
+ * @param held - The batch's choice, if it made one.
+ * @param stored - The connection's stored level now.
+ * @returns The choice while it stands, else undefined.
+ */
+export function stillHeld(held: HeldLevel | undefined, stored: SafetyLevel): HeldLevel | undefined {
+	return held && held.at === stored ? held : undefined;
 }
 
 /**
