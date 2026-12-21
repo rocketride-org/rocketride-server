@@ -50,7 +50,7 @@
 // =============================================================================
 
 import type { SqlDialect } from '../connect';
-import { codeOnly, hasTopLevelKeyword, keywordSites, stripSqlComments } from './split';
+import { codeOnly, executableCommentCount, hasTopLevelKeyword, keywordSites, stripSqlComments } from './split';
 import type { KeywordSite } from './split';
 
 // =============================================================================
@@ -107,11 +107,15 @@ const TX_POSTGRES_END = /^end(?:\s+(?:work|transaction))?(?:\s+and\s+(?:no\s+)?c
 /** MySQL's XA statements and `SET @@[scope.]autocommit`. */
 const TX_MYSQL = /^(?:xa\s+(?:start|begin|end|prepare|commit|rollback|recover)\b|set\s+@@(?:(?:session|global|local)\.)?autocommit\b)/i;
 
+/** `EXPLAIN` and MySQL's synonyms for it, `DESCRIBE` and `DESC`. */
+const EXPLAIN_LEADER = /^(?:explain|describe|desc)\b/i;
+
 /**
  * The `EXPLAIN` prefix: the keyword, an optional parenthesised option list, and
- * any bare option words before the statement being explained.
+ * any bare option words before the statement being explained. A `DESCRIBE`
+ * that carries no ANALYZE (a table, or a plan only) stays a read.
  */
-const EXPLAIN_PREFIX = /^explain\s*(?:\([^)]*\)\s*)?(?:(?:analyz[se]|verbose|extended|partitions|costs|buffers|settings|summary|timing|wal|format\s*=?\s*\w+)\s+)*/i;
+const EXPLAIN_PREFIX = /^(?:explain|describe|desc)\s*(?:\([^)]*\)\s*)?(?:(?:analy[sz]e|verbose|extended|partitions|costs|buffers|settings|summary|timing|wal|format\s*=?\s*\w+)\s+)*/i;
 
 /**
  * Data-modifying keywords that can appear inside a CTE chain.
@@ -161,6 +165,9 @@ const CTE_BODY = /^\s*as\s*(?:(?:not\s+)?materialized\s*)?\(/i;
  */
 const CTE_MUTATIONS = ['update', 'delete'];
 
+/** Executable comments judged in every mix of code and comment (2^n readings). */
+const MAX_MIXED_COMMENTS = 4;
+
 // =============================================================================
 // HELPERS
 // =============================================================================
@@ -171,10 +178,11 @@ const CTE_MUTATIONS = ['update', 'delete'];
  *
  * @param sql - The statement text.
  * @param dialect - The engine dialect.
+ * @param asComment - Bit k set drops the k-th `/*! *\/` or `/*M! *\/` comment too; -1 drops all.
  * @returns The comment-free text, trimmed.
  */
-function normalize(sql: string, dialect: SqlDialect): string {
-	return stripSqlComments(sql, dialect).replace(/^[\s(]+/, '').trim();
+function normalize(sql: string, dialect: SqlDialect, asComment = 0): string {
+	return stripSqlComments(sql, dialect, asComment).replace(/^[\s(]+/, '').trim();
 }
 
 /**
@@ -252,11 +260,11 @@ export function classifyStatement(sql: string, dialect: SqlDialect = 'unknown'):
 	if (!head) return 'other';
 
 	// EXPLAIN: read, UNLESS it is an ANALYZE form, which runs the statement.
-	if (/^explain\b/i.test(head)) {
+	if (EXPLAIN_LEADER.test(head)) {
 		const prefix = EXPLAIN_PREFIX.exec(head)?.[0] ?? 'explain';
 		const inner = head.slice(prefix.length).trim();
 		if (!/\banaly[sz]e\b/i.test(prefix)) return 'read';
-		if (!inner || /^explain\b/i.test(inner)) return 'read';
+		if (!inner || EXPLAIN_LEADER.test(inner)) return 'read';
 		return classifyStatement(inner, dialect);
 	}
 
@@ -323,23 +331,47 @@ export function classifyStatement(sql: string, dialect: SqlDialect = 'unknown'):
  *   top-level MERGE is not confirmed either.
  * - Nothing here knows what the database will do with triggers or cascades.
  *
+ * Each `/*! *\/` or `/*M! *\/` comment is judged both ways, as code and as a
+ * comment, in every mix, and the first finding is reported: MySQL skips
+ * `/*M! *\/`, and either server skips a `/*!NNNNN *\/` written for a newer
+ * version, so a WHERE that exists only inside one may not run. Past
+ * {@link MAX_MIXED_COMMENTS} such comments only the two uniform readings, all
+ * code and all comment, are judged.
+ *
  * @param sql - One statement.
  * @param dialect - The engine dialect.
  * @returns The finding, or null when nothing matched.
  */
 export function patternCheck(sql: string, dialect: SqlDialect = 'unknown'): PatternFinding | null {
-	const head = normalize(sql, dialect);
+	const count = executableCommentCount(sql, dialect);
+	// Mask 0 is all code. Too many comments to mix: all code, then all comment (-1).
+	const masks = count > MAX_MIXED_COMMENTS ? [0, -1] : Array.from({ length: 2 ** count }, (_, mask) => mask);
+	for (const mask of masks) {
+		const finding = patternIn(normalize(sql, dialect, mask), dialect);
+		if (finding) return finding;
+	}
+	return null;
+}
+
+/**
+ * The pattern check on one reading of a statement.
+ *
+ * @param head - The statement, comment-free ({@link normalize}).
+ * @param dialect - The engine dialect.
+ * @returns The finding, or null when nothing matched.
+ */
+function patternIn(head: string, dialect: SqlDialect): PatternFinding | null {
 	if (!head) return null;
 
 	// EXPLAIN ANALYZE RUNS the statement it describes, and every call here
 	// commits on its own, so the prefix is peeled exactly as
 	// `classifyStatement` peels it and the check is made on what would really
 	// run. A plain EXPLAIN runs nothing and is never a finding.
-	if (/^explain\b/i.test(head)) {
+	if (EXPLAIN_LEADER.test(head)) {
 		const prefix = EXPLAIN_PREFIX.exec(head)?.[0] ?? 'explain';
 		if (!/\banaly[sz]e\b/i.test(prefix)) return null;
 		const inner = head.slice(prefix.length).trim();
-		if (!inner || /^explain\b/i.test(inner)) return null;
+		if (!inner || EXPLAIN_LEADER.test(inner)) return null;
 		return patternCheck(inner, dialect);
 	}
 

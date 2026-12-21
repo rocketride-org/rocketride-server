@@ -50,10 +50,12 @@
 // against whatever node a workspace happens to run, so the older placeholder
 // and the newer prefixed message both have to read correctly.
 //
-// Matching is on a SUBSTRING of each message (the refusal's clause,
-// `max_execute_rows`), never on the whole sentence, so a reworded backend
-// message keeps working. The refusal is not matched on `allow_execute` alone:
-// a driver error quoting a column of that name is not a refusal.
+// Matching is on a PART of each message, never on the whole sentence, so a
+// reworded tail keeps working. `max_execute_rows` is matched anywhere. The
+// refusal is matched only where the message STARTS: the node raises it bare,
+// before any statement is sent, so the same words further in are the database
+// quoting a name (`Table 'shop.execute tool is disabled' doesn't exist`) and
+// not a refusal. Nor is it matched on `allow_execute` alone.
 // =============================================================================
 
 // =============================================================================
@@ -111,8 +113,8 @@ const GENERIC_FAILURE = /SQL execution failed \(check server logs for details\)/
  */
 const NODE_EXECUTE_PREFIX = /^SQL execution failed:\s*/i;
 
-/** The node's refusal to execute (db_instance_base.py, db_hotdata). */
-const EXECUTE_REFUSAL = /execute tool is disabled|raw SQL execution is disabled/i;
+/** The node's refusal to execute (db_instance_base.py, db_hotdata), at the start only. */
+const EXECUTE_REFUSAL = /^\s*(?:execute tool is disabled|db_hotdata: raw SQL execution is disabled)/i;
 
 /** The node's row-cap overflow, carrying the cap. */
 const MAX_ROWS = /max_execute_rows[=:\s]+(\d+)/i;

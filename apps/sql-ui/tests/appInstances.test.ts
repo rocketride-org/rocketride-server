@@ -137,15 +137,34 @@ describe('the app saved connections', () => {
 			// The owner realm loads the file; a frame's save is committed there once.
 			const owner = ownerClient([PIPE]);
 			await loadSavedConnections(owner.client);
-			const controller = createSidebarToolBridge({ channel });
+			createSidebarToolBridge({ channel });
 			const detachFrame = attachSqlDocumentHost({ channel });
 			await sendConnectionSave({ channel }, DIRECT);
 			detachFrame();
-			controller.dispose();
 			assert.deepEqual(owner.writes, [[PATH, BOTH]]);
 			assert.deepEqual(getSavedConnections(), [PIPE, DIRECT]);
 		} finally {
 			delete (globalThis as { document?: unknown }).document;
 		}
+	});
+
+	it('answers sql.saveConnection only once the store write has finished', async () => {
+		resetSavedConnections();
+		let finishWrite!: () => void;
+		const client = {
+			fsMkdir: async () => undefined,
+			fsReadJson: async () => [PIPE],
+			fsWriteJson: () => new Promise<void>((resolve) => { finishWrite = resolve; }),
+		} as unknown as RocketRideClient;
+		await loadSavedConnections(client);
+		const channel = loopbackChannel();
+		createSidebarToolBridge({ channel });
+		let answered = false;
+		const reply = channel.call('sql.saveConnection', { conn: DIRECT }).then(() => { answered = true; });
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(answered, false);
+		finishWrite();
+		await reply;
+		assert.equal(answered, true);
 	});
 });

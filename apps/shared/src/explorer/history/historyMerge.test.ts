@@ -33,6 +33,9 @@
 
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { PrefsProvider } from 'shell';
 import type { IPrefsApi } from 'shell';
 import { historyEntryReader, type HistoryEntryBase } from './types';
 import { createHistoryStore } from './historyStore';
@@ -145,5 +148,33 @@ describe('history store — two realms, one key', () => {
 		detach.push(b.store.attachPrefs(api));
 		settle();
 		assert.deepEqual(stored('other'), []);
+	});
+
+	it('the bridge writes nothing while the workspace is read again, then hydrates from the new file', async () => {
+		values['sql.history'] = { conn: [run('alice-1', 1)] };
+		const { emitRun, store } = realm();
+		detach.pop()!();
+		// The least of a DOM that react-dom asks of a root whose tree draws nothing.
+		const scope = globalThis as Record<string, unknown>;
+		Object.assign(scope, { IS_REACT_ACT_ENVIRONMENT: true, window: { HTMLIFrameElement: class {} } });
+		const node = { nodeType: 11, addEventListener: () => {}, removeEventListener: () => {} };
+		const root = createRoot({ ...node, ownerDocument: node } as unknown as HTMLElement);
+		/** Renders the bridge under a workspace that is loaded, or being read. */
+		const show = (loaded: boolean): Promise<void> => {
+			scope.__shellTestWorkspace = { loaded };
+			return React.act(async () => root.render(React.createElement(PrefsProvider, { value: { ...api } }, React.createElement(store.HistoryPrefsBridge))));
+		};
+		detach.push(() => delete scope.__shellTestWorkspace);
+		await show(true);
+		// Another user signs in on the same page: the shell reads their workspace.
+		await show(false);
+		emitRun('conn', run('during-read', 3));
+		settle();
+		assert.deepEqual(stored('conn'), ['alice-1'], 'no write while the file is read');
+		values['sql.history'] = { conn: [run('bob-1', 2)] };
+		await show(true);
+		settle();
+		assert.deepEqual(stored('conn'), ['during-read', 'bob-1']);
+		await React.act(async () => root.unmount());
 	});
 });
