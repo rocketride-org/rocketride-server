@@ -442,8 +442,11 @@ async def remove_made_late(what: str, remove: Callable[[float], Awaitable[bool]]
     deadline = loop.time() + CONST_LATE_CREATE_WINDOW
     failed, last = 0, ''
     while True:
+        # No more than the window: with Python 3.12 the Windows clock ticks every 15.6 ms, and when it has not moved
+        # since the deadline was set, deadline - now can round above the window
+        left = max(min(deadline - loop.time(), CONST_LATE_CREATE_WINDOW), CONST_LATE_CREATE_POLL)
         try:
-            if await remove(max(deadline - loop.time(), CONST_LATE_CREATE_POLL)):
+            if await remove(left):
                 return True
         except Exception as e:
             failed, last = failed + 1, str(e)

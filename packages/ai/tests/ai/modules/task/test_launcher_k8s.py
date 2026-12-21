@@ -479,6 +479,7 @@ def test_config_defaults(monkeypatch):
         'instance': 'box-5565',
         'node_selector': '',
         'tolerations': '',
+        'pod_annotations': '',
         'node': '',
         'runtime_class': '',
         'start_timeout': '120',
@@ -513,6 +514,9 @@ def test_config_takes_the_pull_policy_in_any_case(monkeypatch):
         ({'RR_K8S_NODE_SELECTOR': 'pool'}, 'node_selector'),
         ({'RR_K8S_TOLERATIONS': 'dedicated=tasks'}, 'tolerations'),
         ({'RR_K8S_TOLERATIONS': '{"key": "dedicated"}'}, 'tolerations'),
+        ({'RR_K8S_POD_ANNOTATIONS': 'team=ingest'}, 'pod_annotations'),
+        ({'RR_K8S_POD_ANNOTATIONS': '["team"]'}, 'pod_annotations'),
+        ({'RR_K8S_POD_ANNOTATIONS': '{"team": "ingest", "karpenter.sh/do-not-disrupt": true}'}, 'pod_annotations'),
         ({'RR_K8S_NODE': 'same'}, 'NODE_NAME'),
         ({'RR_K8S_INSTANCE': '...'}, 'instance'),
         ({'RR_K8S_UV_OFFLINE': 'yes'}, 'uv_offline'),
@@ -530,6 +534,14 @@ def test_config_refuses_what_it_cannot_use(monkeypatch, environ, named):
     monkeypatch.setattr(k8, 'engine_version', lambda: '3.4.0')
     with pytest.raises(ValueError, match=named):
         k8s_config({}, environ)
+
+
+@pytest.mark.parametrize('setting', ['{"vault.example/role": "s3cr3t", "shard": 3}', '{"vault.example/role": "s3cr3t"'])
+def test_config_keeps_the_pod_annotations_out_of_its_refusal(setting):
+    """Every task's start raises it, to the client that asked for the task."""
+    with pytest.raises(ValueError, match='pod_annotations') as refused:
+        k8s_config({}, {'RR_K8S_IMAGE': 'registry.example/node:3.4.0', 'RR_K8S_POD_ANNOTATIONS': setting})
+    assert 's3cr3t' not in str(refused.value)
 
 
 def test_config_node_same_is_the_engines_own_node(monkeypatch):
@@ -1037,6 +1049,26 @@ async def test_manifest_places_the_pod_only_when_configured():
     assert not {'nodeSelector', 'tolerations', 'nodeName', 'runtimeClassName'} & set(
         plain.manifest()['spec']['template']['spec']
     )
+
+
+async def test_manifest_pod_asks_node_autoscalers_to_leave_it():
+    """An evicted pod is never made again: Karpenter and Cluster Autoscaler read these on the pod, not on the Job."""
+    cli = FakeKubectl()
+    await _launcher(cli).start(_spec())
+    assert cli.manifest()['spec']['template']['metadata']['annotations'] == {
+        'karpenter.sh/do-not-disrupt': 'true',
+        'cluster-autoscaler.kubernetes.io/safe-to-evict': 'false',
+    }
+
+
+async def test_manifest_pod_annotations_add_to_the_defaults_and_replace_them():
+    cli = FakeKubectl()
+    await _launcher(cli, pod_annotations='{"karpenter.sh/do-not-disrupt": "8h", "team": "ingest"}').start(_spec())
+    assert cli.manifest()['spec']['template']['metadata']['annotations'] == {
+        'karpenter.sh/do-not-disrupt': '8h',
+        'cluster-autoscaler.kubernetes.io/safe-to-evict': 'false',
+        'team': 'ingest',
+    }
 
 
 async def test_manifest_holds_no_environment_value_and_no_task_file():
