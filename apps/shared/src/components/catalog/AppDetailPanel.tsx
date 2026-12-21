@@ -13,9 +13,10 @@ import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
 import { ChevronLeft, Check } from 'lucide-react';
-import { Banner, getShellApi, readmeImageAllowed } from 'shell';
-import type { AppManifestEntry } from 'shell';
+import { Banner, ConnectionPane, getShellApi, readmeImageAllowed, useConnections } from 'shell';
+import type { AppManifestEntry, ConnectionPaneRequest } from 'shell';
 import { iconOf, type ICatalogPalette } from './palette';
+import { ConnectionUses } from './ConnectionUses';
 import { canLaunchEntry, entryLabel, isAgentEntry, type LaunchSurface } from './agentEntry';
 import { agentApi, type AgentApi, type ApiRow } from './agentApi';
 import { costStatOf } from './costPer1k';
@@ -158,6 +159,22 @@ const ApiGroup: React.FC<ApiGroupProps> = ({ s, title, hint, rows, idOf, onEndpo
 	</div>
 );
 
+/**
+ * The stats bar's Developer cell: the publishing organization's name when the
+ * catalog gives it (`publisherName`), the developer id small beneath; else
+ * the developer id alone.
+ *
+ * @param app - The entry.
+ * @returns The cell.
+ */
+function developerStatOf(app: AppManifestEntry): { label: string; value: string; caption?: string } {
+	const given = (app as AppManifestEntry & { publisherName?: unknown }).publisherName;
+	const name = typeof given === 'string' && given.trim() ? given.trim() : '';
+	const id = app.publisher || '';
+	if (name) return { label: 'DEVELOPER', value: name, ...(id && id !== name ? { caption: id } : {}) };
+	return { label: 'DEVELOPER', value: id || 'Unknown' };
+}
+
 // =============================================================================
 // COMPONENT
 // =============================================================================
@@ -165,13 +182,19 @@ const ApiGroup: React.FC<ApiGroupProps> = ({ s, title, hint, rows, idOf, onEndpo
 /**
  * Apple App Store-inspired detail panel that slides in from the right.
  * Shows hero header with icon, app name, pricing info, stats bar, and description;
- * an agent's panel ends with its API (its address, its sources, its other nodes).
+ * then what the version uses (its connections, from the server's record); an
+ * agent's panel ends with its API (its address, its sources, its other nodes).
  */
 export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 	app, t, open, onClose, ctaLabel, onCta, notice, isMobile = false, justAdded = false,
 }) => {
 	const apiS = useMemo(() => apiStyles(t), [t]);
 	const [readmeContent, setReadmeContent] = useState('');
+	// The reader's connections, for "you have one" in "What this agent uses";
+	// not known (no words) until the realm's store has read them.
+	const { status: connectionsStatus, connections } = useConnections();
+	// The connection screen opened by Add… beside one the reader lacks; null while closed
+	const [addPane, setAddPane] = useState<ConnectionPaneRequest | null>(null);
 
 	// One-shot "Added" success flash on the CTA: when justAdded flips true, show a
 	// check + "Added" with a pop, then settle back into the resting label ("Open").
@@ -281,7 +304,8 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 	const stats: { label: string; value: string; caption?: string; title?: string }[] = [
 		// An agent (a published pipeline) reads "Agent" whatever its categories say.
 		{ label: 'CATEGORY',  value: entryLabel(app) ?? '—' },
-		{ label: 'DEVELOPER', value: app.publisher || 'Unknown' },
+		// The publishing organization by its name, the developer id small beneath; the id alone without a name
+		developerStatOf(app),
 	];
 	// Cost per 1,000 requests: only when the catalog sent the average (enough
 	// usage from enough customers); the stat is left out otherwise.
@@ -337,6 +361,9 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 
 			{/* Panel */}
 			<div style={panelStyle}>
+				{/* Add… beside a connection the reader lacks: the connection screen, over this panel */}
+				<ConnectionPane request={addPane} onClose={() => setAddPane(null)} />
+
 				{/* Back button */}
 				<button
 					type="button"
@@ -504,11 +531,17 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 					</div>
 				)}
 
-				{/* An agent's API, after the README: its address, then what a run starts at and
+				{/* What this agent uses, after the README: drawn from the record the server keeps
+				    with the version, never from the README, which the publisher wrote. */}
+				<div style={{ padding: readmeContent || app.description ? '0 28px 48px' : '28px 28px 48px' }}>
+					<ConnectionUses uses={app.uses} connections={connectionsStatus === 'ready' ? connections : null} palette={t} onAdd={setAddPane} />
+				</div>
+
+				{/* An agent's API, after what it uses: its address, then what a run starts at and
 				    what a call names. Raw elements: the picker draws with the host's palette, which the
 				    shell's Section, LabelValue and Chip (drawn in the shell theme) do not follow. */}
 				{api && (
-					<div style={{ padding: readmeContent || app.description ? '0 28px 48px' : '28px 28px 48px' }}>
+					<div style={{ padding: '0 28px 48px' }}>
 						<h3 style={apiS.heading}>API</h3>
 						<div style={apiS.addressLine}>
 							<span>Address</span>

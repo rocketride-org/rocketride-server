@@ -24,12 +24,12 @@
  * node:test suite for the shell's built-in settings sources: with only the
  * shell's built-ins loaded (no app module, no connection) the realm lists
  * the one Agent Connections section at order 25, between Account and
- * Integrations, in no group; a Settings link naming no agent (the server's
- * TASK_AUTH_REQUIRED `authUrl`) names that section, whose page is the Agent
- * Connections content with its count; and one naming an agent, a section no
- * longer listed, opens that same page on the settings page. The stylesheets
- * the settings page's imports pull in load as nothing here, as a bundler
- * would load them as CSS. Run via `./builder shell:test`.
+ * Integrations, in no group and with no count; its page is the Agent
+ * Connections list over the realm's connections; and a Settings link to the
+ * landing section (the server's TASK_AUTH_REQUIRED `authUrl`) opens it on the
+ * settings page. The stylesheets the settings page's imports pull in load as
+ * nothing here, as a bundler would load them as CSS. Run via
+ * `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
@@ -37,15 +37,18 @@ import Module from 'node:module';
 import { test } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { CONNECTIONS_LANDING_SECTION, agentConnectionsSection } from 'rocketride';
+import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
+import type { ConsentListing } from 'rocketride';
 
 import { SidebarMenu } from '../components/sidebar-menu/SidebarMenu';
 import { buildSettingsNav } from '../components/workspace/settingsNav';
-import { getRegisteredSettingsSections, onRegisteredSettingsSectionsChanged, registerSettingsSections } from '../components/workspace/settingsSections';
-import { AGENT_CONNECTIONS_SOURCE_ID, AgentConnectionsPage, agentConnectionsSource } from '../modules/agent-connections/AgentConnectionsSettings';
-import { createMemoryAgentConnectionsApi } from '../modules/agent-connections/memoryApi';
-import { sampleFor } from '../modules/agent-connections/sampleWorkspace';
-import { AGENT_CONNECTIONS_ORDER, AGENT_CONNECTIONS_TITLE, createAgentConnectionsStore } from '../modules/agent-connections/store';
+import { getRegisteredSettingsSections } from '../components/workspace/settingsSections';
+import { AgentConnections } from '../modules/agent-connections/AgentConnections';
+import { AGENT_CONNECTIONS_SOURCE_ID, agentConnectionsSource } from '../modules/agent-connections/AgentConnectionsSettings';
+import { AGENT_CONNECTIONS_ORDER, AGENT_CONNECTIONS_TITLE } from '../modules/agent-connections/store';
+import { realmConnectionsStore } from '../modules/agent-connections/useConnections';
+import type { IConsentApi } from '../modules/connection-consent/api';
+import { createConsentStore } from '../modules/connection-consent/store';
 import { splitSettingsLink } from '../util/settingsLink';
 import { find, shallow } from '../util/testShallow';
 import type { SettingsPageProps } from './SettingsProvider';
@@ -55,11 +58,8 @@ import './settingsBuiltins';
 // FIXTURES
 // =============================================================================
 
-/** A server's TASK_AUTH_REQUIRED `authUrl` when the refusal names no agent (types.connections_url). */
+/** A server's TASK_AUTH_REQUIRED `authUrl` (types.connections_url): the landing section. */
 const LANDING_QUERY = '?appid=rocketride.pipeBuilder&settings=agent-connections%3Aagents';
-
-/** The same link when the refusal names the agent `dev:docBrain`. */
-const AGENT_QUERY = '?appid=rocketride.pipeBuilder&settings=agent-connections%3Aagent%3Adev%253AdocBrain';
 
 // A stylesheet a component imports is the bundler's to load: under node it is nothing
 (Module as unknown as { _extensions: Record<string, (module: unknown) => void> })._extensions['.css'] = () => undefined;
@@ -68,15 +68,18 @@ const AGENT_QUERY = '?appid=rocketride.pipeBuilder&settings=agent-connections%3A
 // THE BUILT-IN SECTION
 // =============================================================================
 
-test('with only the shell loaded, Settings lists the one Agent Connections section at order 25, in no group', () => {
-	// The shell registered it as its built-ins loaded: no app module, no connection, so nothing counted yet
+test('with only the shell loaded, Settings lists the one Agent Connections section at order 25, in no group, with no count', () => {
+	// The shell registered it as its built-ins loaded: no app module, no connection
 	const sections = getRegisteredSettingsSections();
 	assert.deepEqual(
-		sections.map((section) => ({ id: section.id, title: section.title, group: section.group, order: section.order, count: section.count })),
-		[{ id: CONNECTIONS_LANDING_SECTION, title: 'Agent Connections', group: undefined, order: 25, count: undefined }],
+		sections.map((section) => ({ id: section.id, title: section.title, group: section.group, order: section.order, count: section.count, severity: section.severity })),
+		[{ id: CONNECTIONS_LANDING_SECTION, title: 'Agent Connections', group: undefined, order: 25, count: undefined, severity: undefined }],
 	);
+	assert.equal(CONNECTIONS_LANDING_SECTION, 'agent-connections:agents');
 	assert.equal(AGENT_CONNECTIONS_TITLE, 'Agent Connections');
 	assert.equal(AGENT_CONNECTIONS_ORDER, 25);
+	// No icon: the entry is its title alone
+	assert.equal(sections[0].icon, undefined);
 
 	// In the page's nav: a top-level entry of its own, after Account (10), before Integrations (30)
 	const nav = buildSettingsNav([{ id: 'account:profile', title: 'Profile', group: { id: 'account', label: 'Account' }, order: 10 }, { id: 'integrations', title: 'Integrations', order: 30 }, ...sections]);
@@ -88,88 +91,67 @@ test('with only the shell loaded, Settings lists the one Agent Connections secti
 			['integrations', 'Integrations', undefined],
 		],
 	);
+});
 
-	// A settings page listening loads it over the realm's own client: none yet, so its page says so
-	const stopListening = onRegisteredSettingsSectionsChanged(() => undefined);
-	try {
-		assert.match(renderToStaticMarkup(<>{getRegisteredSettingsSections()[0].render()}</>), /Not connected/);
-	} finally {
-		stopListening();
-	}
+test('the source is the shell’s one section, the same between reads; its page is the Agent Connections list', async () => {
+	const source = agentConnectionsSource();
+	assert.equal(source.id, AGENT_CONNECTIONS_SOURCE_ID);
+	assert.equal(AGENT_CONNECTIONS_SOURCE_ID, 'agent-connections');
+	const sections = source.getSections();
+	assert.equal(source.getSections(), sections);
+	assert.deepEqual(
+		sections.map((section) => [section.id, section.title, section.order, section.count]),
+		[[CONNECTIONS_LANDING_SECTION, 'Agent Connections', 25, undefined]],
+	);
+
+	// The page is the list
+	const page = sections[0].render();
+	assert.ok(React.isValidElement(page));
+	assert.equal(page.type, AgentConnections);
+
+	// Drawn over the realm's connections with no client connected: the list says so
+	await realmConnectionsStore().reload();
+	assert.equal(realmConnectionsStore().getState().phase, 'offline');
+	assert.match(renderToStaticMarkup(<>{getRegisteredSettingsSections()[0].render()}</>), /Agent Connections.*Not connected/);
+});
+
+test('the section counts the consent requests waiting for the person, and the page hears the count change', async () => {
+	// One member's request waits for this admin
+	const listing = { grants: [], requests: [{ id: 'r-1', state: 'waiting', owner: { kind: 'team', id: 't-1', name: 'Analysts' }, subject: { kind: 'pipeline', publisherOrgId: 'org-b', publisher: 'connlive_b', publisherName: 'Conn Live B', name: 'connlive_b.steak_info', title: 'Steak company info', version: 1 }, uses: [], requestedBy: 'u-mia', requestedByName: 'Mia', answeredBy: null, createdAt: null, updatedAt: null }] } as unknown as ConsentListing;
+	const consent = createConsentStore({ getApi: () => ({ list: async () => listing }) as unknown as IConsentApi });
+	const source = agentConnectionsSource(consent);
+	let heard = 0;
+	const stop = source.subscribe(() => (heard += 1));
+	await consent.reload();
+
+	assert.equal(source.getSections()[0].count, 1);
+	assert.equal(source.getSections(), source.getSections());
+	assert.ok(heard > 0, 'the page was not told');
+	stop();
 });
 
 // =============================================================================
 // THE SETTINGS LINK
 // =============================================================================
 
-test('a Settings link naming no agent opens the Agent Connections section, its count the uses needing the person', async () => {
+test('a Settings link to the landing section opens Agent Connections on the settings page', async () => {
 	// The link names the section the shell always lists
-	assert.equal(splitSettingsLink(LANDING_QUERY).section, CONNECTIONS_LANDING_SECTION);
-	assert.equal(CONNECTIONS_LANDING_SECTION, 'agent-connections:agents');
-	assert.ok(getRegisteredSettingsSections().some((candidate) => candidate.id === CONNECTIONS_LANDING_SECTION));
+	const { section } = splitSettingsLink(LANDING_QUERY);
+	assert.equal(section, CONNECTIONS_LANDING_SECTION);
+	assert.ok(getRegisteredSettingsSections().some((candidate) => candidate.id === section));
 
-	// The group over the sample workspace. One group per realm: its source has the built-in's id, so it replaces
-	// it while the test runs
-	const store = createAgentConnectionsStore({ getApi: () => createMemoryAgentConnectionsApi(sampleFor('workspaceAdmin')) });
-	await store.reload();
-	const source = agentConnectionsSource(store);
-	assert.equal(source.id, AGENT_CONNECTIONS_SOURCE_ID);
-	const unregister = registerSettingsSections(source);
-	try {
-		// The link's section is the group's one section, and the only one listed
-		const sections = getRegisteredSettingsSections();
-		assert.equal(sections.length, 1);
-		const opened = sections.find((candidate) => candidate.id === splitSettingsLink(LANDING_QUERY).section);
-		assert.ok(opened);
-		assert.equal(opened.title, 'Agent Connections');
-		assert.equal(opened.group, undefined);
-		assert.equal(opened.order, 25);
-		// Embed needs Setup and Write sheet needs Allow: two, in the error tone
-		assert.equal(opened.count, 2);
-		assert.equal(opened.severity, 'error');
+	// The settings page opened at the link, with another section before it (a host's General)
+	const { SettingsPage } = await import('./SettingsProvider');
+	const page = shallow(SettingsPage as (props: SettingsPageProps) => React.ReactElement, {
+		registry: { sections: [], schemas: new Map(), defaults: {} },
+		overrides: {},
+		updateSetting: () => undefined,
+		extraSections: [{ id: 'general', title: 'General', order: 5, render: () => React.createElement('span', null, 'General') }],
+		initialSectionId: section!,
+	});
+	const tree = page.render();
 
-		// Opened, it draws the content: what needs the person, then every service
-		const page = renderToStaticMarkup(<>{opened.render()}</>);
-		assert.match(page, /Needs your attention/);
-		assert.match(page, /Write sheet/);
-		assert.match(page, /Embed/);
-		assert.match(page, /Qdrant/);
-	} finally {
-		unregister();
-	}
-});
-
-test('a Settings link naming an agent opens the Agent Connections page, though no section of its own is listed', async () => {
-	// The link names the agent's section, which the shell no longer lists
-	const { section } = splitSettingsLink(AGENT_QUERY);
-	assert.equal(section, agentConnectionsSection('dev:docBrain'));
-	assert.equal(section, 'agent-connections:agent:dev%3AdocBrain');
-
-	// The group over the sample workspace, in place of the built-in while the test runs
-	const store = createAgentConnectionsStore({ getApi: () => createMemoryAgentConnectionsApi(sampleFor('workspaceAdmin')) });
-	await store.reload();
-	const unregister = registerSettingsSections(agentConnectionsSource(store));
-	try {
-		assert.equal(getRegisteredSettingsSections().some((candidate) => candidate.id === section), false);
-
-		// The settings page opened at the link, with another section before it (a host's General)
-		const { SettingsPage } = await import('./SettingsProvider');
-		const page = shallow(SettingsPage as (props: SettingsPageProps) => React.ReactElement, {
-			registry: { sections: [], schemas: new Map(), defaults: {} },
-			overrides: {},
-			updateSetting: () => undefined,
-			extraSections: [{ id: 'general', title: 'General', order: 5, render: () => React.createElement('span', null, 'General') }],
-			initialSectionId: section!,
-		});
-		const tree = page.render();
-
-		// The nav marks Agent Connections, and its page is the one drawn: the content over this store
-		assert.equal((find(tree, (element) => element.type === SidebarMenu)?.props as { activeId: string }).activeId, CONNECTIONS_LANDING_SECTION);
-		const drawn = find(tree, (element) => element.type === AgentConnectionsPage);
-		assert.ok(drawn, 'the Agent Connections page is not drawn');
-		assert.equal((drawn.props as { store: unknown }).store, store);
-		assert.match(renderToStaticMarkup(drawn), /Needs your attention/);
-	} finally {
-		unregister();
-	}
+	// The nav marks Agent Connections, and its page is the one drawn
+	assert.equal((find(tree, (element) => element.type === SidebarMenu)?.props as { activeId: string }).activeId, CONNECTIONS_LANDING_SECTION);
+	assert.ok(find(tree, (element) => element.type === AgentConnections), 'the Agent Connections page is not drawn');
 });

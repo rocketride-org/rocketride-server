@@ -35,6 +35,7 @@
  */
 
 import type { ChatAskCard, ChatAsking, ChatMessage } from 'shell';
+import type { ConsentQuestion } from 'rocketride';
 
 import { findAgentHost, type AgentHost, type UserView } from './host';
 import type { ChatModel, KeyTrouble } from './model';
@@ -111,6 +112,8 @@ export interface AgentRunOptions {
 	takeQueued: () => string[];
 	/** Shows a "Needs your OK" card in the chat and waits for the answer (the turn's ask). Absent: an act that asks is refused in Ask mode. */
 	ask?: (card: ChatAskCard) => ChatAsking;
+	/** Shows the consent dialog over the conversation for a run the agent started that was refused until its uses are allowed; resolves true once the user allowed them. Absent: such a refusal is the call's failure. */
+	allow?: (question: ConsentQuestion) => Promise<boolean>;
 	/** The turn's id (default: a new one). */
 	turnId?: string;
 	/** The conversation the turn belongs to (its session id), for the runs it starts. */
@@ -520,7 +523,7 @@ export async function runAgent(request: string, callback: (type: string, content
 	// step: the run's tool clocks, which a question to the user holds: an unsaved-changes question, and a boot
 	// card a check, a use or a shown builder asks while it builds (Approvals.confirmBoot)
 	const userTime = new UserTime();
-	const { ask } = options;
+	const { ask, allow } = options;
 	const approvals = new Approvals({ client, vfs, ask: ask && ((card) => ask(redactCard(card, shown))), settings: host.approvals?.run, signal: options.signal, runs: ledger, userTime });
 	const afterSave = async (path: string): Promise<string> => {
 		const appFile = APP_TYPESCRIPT_FILE.exec(path);
@@ -564,7 +567,8 @@ export async function runAgent(request: string, callback: (type: string, content
 	const composed = composeToolkits([
 		files,
 		new InventoryToolkit(vfs, (id) => host.devSession(id) !== null),
-		new RocketRideClientToolkit(approvals.client, vfs, hide, ledger),
+		// a refused run's consent question holds the tool clocks while the user answers it
+		new RocketRideClientToolkit(approvals.client, vfs, hide, ledger, allow && ((question) => userTime.during(allow(question))), (method, params) => approvals.renew(method, params)),
 		// a scaffold writes files the Undo record does not hold, so a turn that creates an app cannot be undone
 		new AppToolkit(approvals.client, host, { signal: options.signal, hide, created: (path) => files.tracker.created(path), onScaffold: () => files.undo.unavailable('this turn created an app') }),
 		// a check borrows this turn's use_app page of the app when the user has no preview open, and asks the

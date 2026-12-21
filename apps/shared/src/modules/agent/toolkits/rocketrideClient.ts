@@ -33,12 +33,15 @@
  *   view, unsaved edits included, and passed as `pipeline`.
  * - Results go through `toolText`, except `getService(s)` (static schemas, not redacted) and the run
  *   token of a `use`, `submit` or `deploy.run` result, which stays readable.
+ * - A call the server refuses only because its uses wait for their owners' answers asks the user
+ *   through the conversation's consent dialog (`allow`), and is made once more when they allowed it.
  */
 
-import { Question, type RocketRideClient } from 'rocketride';
+import { Question, type ConsentQuestion, type RocketRideClient } from 'rocketride';
 
 import { isEnvFile } from '../../vfs/envFiles';
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
+import { consentQuestionOf, refusalDialogOf } from '../../../tools/pipelines/authRequired';
 import { DEVELOPER_REQUIRED_GUIDANCE, isDeveloperRequiredRefusal } from '../../../tools/pipelines/developerRequired';
 import { AgentTool, AgentToolkit, RefusedError, type ToolStep } from '../tools';
 import type { RunRecord } from '../turn';
@@ -74,6 +77,9 @@ const APP_REF_METHODS = new Set(['use', 'submit']);
 /** The guide that documents every client method. */
 const GUIDE = '.rocketride/docs/ROCKETRIDE_typescript_API.md';
 
+/** What the model reads when the user closed the consent dialog of a refused run without allowing it. */
+const NOT_ALLOWED = 'the user did not allow the run to use their connections, so nothing ran. Do not start it again unless they ask.';
+
 /** What a cut result tells the model to do. */
 const RESULT_HINT = 'ask for less, such as one item or a smaller page';
 
@@ -89,7 +95,8 @@ const INSTRUCTIONS = `## RocketRide client
 - Call any RocketRide client method with rocketride_client, named as .rocketride/docs/ROCKETRIDE_typescript_API.md names it, with its arguments in order in params, because that guide documents every method.
 - Skip the guide's install, environment and connect steps, because the client is already connected and signed in as the user.
 - Pass a workspace pipeline as {"filepath": "pipelines/<name>.pipe"}, because the tool reads it from the workspace, unsaved edits included.
-- Credentials come from Agent Connections: a node with a credentials block takes no key in the pipeline. When a node has no usable connection, ask the user to choose one with ask_user kind "connection", passing node (its component id, such as llm_openai_1) and, optionally, agent (the pipeline's agent key, agentKey, as credentials.overview() lists it among its uses).
+- A node with a credentials block names its connection in its config as "connection": "<name>" and takes no key in the pipeline. When validate or a refused run says a node's connection is missing or cannot serve it, ask the user with ask_user kind "connection", passing node (its component id, such as llm_openai_1), type (its connection type) and name (the name the node gives).
+- credentials.create, credentials.update and credentials.delete always stop for the user's OK.
 - Make file changes with the file tools, because they keep the editor in step and validate every .pipe save.`;
 
 /** What the model reads about `rocketride_client`: what to pass, what is refused, one example. */
@@ -302,18 +309,26 @@ export class RocketRideClientToolkit extends AgentToolkit {
 	private readonly hide: (text: string) => string;
 	/** Hears each call that worked, to record the runs this conversation starts. */
 	private readonly runs?: Pick<RunLedger, 'afterCall'>;
+	/** Asks the user the consent question a refused run carries; resolves true once they allowed it. */
+	private readonly allow?: (question: ConsentQuestion) => Promise<boolean>;
+	/** Gives the running call one more use of the checked client once the user allowed it (the run's approvals). */
+	private readonly renew?: (method: string, params: readonly unknown[]) => boolean;
 
 	/**
 	 * Builds the toolkit.
 	 *
 	 * @param runs - The run ledger, when the run keeps one.
+	 * @param allow - Asks the user a refused run's consent question, when the conversation can show it; without it the refusal is the call's failure.
+	 * @param renew - The run's approvals' renew, so the retry of an asked call the user allowed passes the checked client.
 	 */
-	constructor(client: ClientGetter, vfs: IWorkspaceFileSystem, hide = (text: string): string => text, runs?: Pick<RunLedger, 'afterCall'>) {
+	constructor(client: ClientGetter, vfs: IWorkspaceFileSystem, hide = (text: string): string => text, runs?: Pick<RunLedger, 'afterCall'>, allow?: (question: ConsentQuestion) => Promise<boolean>, renew?: (method: string, params: readonly unknown[]) => boolean) {
 		super();
 		this.client = client;
 		this.vfs = vfs;
 		this.hide = hide;
 		this.runs = runs;
+		this.allow = allow;
+		this.renew = renew;
 	}
 
 	tools(): AgentTool[] {
@@ -352,21 +367,54 @@ export class RocketRideClientToolkit extends AgentToolkit {
 		return {
 			act: { name: method, params: actParams },
 			run: async () => {
-				let result: unknown;
-				try {
-					result = await fn.apply(owner, clientParams);
-				} catch (err) {
-					const reason = messageOf(err);
-					// An organization with no developer id runs nothing: the model is
-					// told what the user must do, as Play's own offer tells the user
-					if (isDeveloperRequiredRefusal(err)) throw new Error(`${method} failed: ${reason}. ${DEVELOPER_REQUIRED_GUIDANCE}`);
-					throw new Error(`${method} failed: ${reason}.`);
-				}
+				const result = await this.call(method, clientParams, () => fn.apply(owner, clientParams));
 				await this.runs?.afterCall(method, params, result);
 				return resultText(method, result, this.hide);
 			},
 		};
 	}
+
+	/**
+	 * Makes a prepared call. A run the server refused only because its uses wait for their owners'
+	 * answers asks the user the question it carries (the conversation shows the consent dialog), and
+	 * is made once more when they allowed it: the answer renews the call's approval for that one retry.
+	 *
+	 * @param method - The method, for the failure's words.
+	 * @param params - The call's arguments, as the client gets them.
+	 * @param make - Makes the call.
+	 * @returns The call's result.
+	 * @throws When the call fails, is refused again, or the user did not allow the run; the message says which.
+	 */
+	private async call(method: string, params: readonly unknown[], make: () => unknown): Promise<unknown> {
+		try {
+			return await make();
+		} catch (err) {
+			const question = this.allow && refusalDialogOf(err) === 'consent' ? consentQuestionOf(err) : null;
+			if (!question || !this.allow) throw callFailure(method, err);
+			if (!(await this.allow(question))) throw new Error(`${method} failed: ${NOT_ALLOWED}`);
+			this.renew?.(method, params);
+			try {
+				return await make();
+			} catch (again) {
+				throw callFailure(method, again);
+			}
+		}
+	}
+}
+
+/**
+ * What the model reads when a call failed.
+ *
+ * @param method - The method.
+ * @param err - What the call threw.
+ * @returns `<method> failed: <reason>.`, with what the user must do when their organization has no developer id.
+ */
+function callFailure(method: string, err: unknown): Error {
+	const reason = messageOf(err);
+	// An organization with no developer id runs nothing: the model is
+	// told what the user must do, as Play's own offer tells the user
+	if (isDeveloperRequiredRefusal(err)) return new Error(`${method} failed: ${reason}. ${DEVELOPER_REQUIRED_GUIDANCE}`);
+	return new Error(`${method} failed: ${reason}.`);
 }
 
 // =============================================================================

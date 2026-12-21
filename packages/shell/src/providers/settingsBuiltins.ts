@@ -24,17 +24,17 @@
 // SETTINGS BUILT-INS — the section sources the shell itself registers
 // =============================================================================
 //
-// Agent Connections (order 25, between Account and Integrations): the
-// connection each agent node uses, per person, team and workspace, over the
-// realm's connected client. A global group, not any one app's, so the shell
+// Agent Connections (order 25, between Account and Integrations): the list
+// of the connections the person can see, over the realm's connected client.
+// A global group, not any one app's, so the shell
 // registers its source
 // once per realm, through the same registry an app's source would use
 // (registerSettingsSections). SettingsProvider, which every SettingsPage
 // comes from, imports this module, so the cloud's Settings overlay and VS
 // Code's Settings tab list the group with no app having loaded first.
 //
-// The source is quiet until a settings page listens: its store loads on the
-// first listener and stops listening on the last.
+// The section never changes; its page reads the realm's connections itself,
+// loading when it is drawn.
 //
 // Its own module, apart from SettingsProvider, so a test loads exactly what
 // the shell registers without the page's whole import graph.

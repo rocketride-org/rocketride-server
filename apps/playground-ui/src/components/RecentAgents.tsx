@@ -4,7 +4,7 @@
 // =============================================================================
 
 /**
- * ConnectionsTree — the sidebar: the search field that opens an agent
+ * RecentAgents — the sidebar: the search field that opens an agent
  * (OpenSearch), then every agent the caller has opened with its
  * conversations under it, newest first. While the search is active its
  * lists show in the tree's place. The rows follow the Agent and Pipelines
@@ -18,14 +18,14 @@ import { PANEL_HOVER_BG, panelStyles } from 'shared/tools/core/chrome/panelStyle
 import { AgentTile } from './AgentTile';
 import { OpenSearch } from './OpenSearch';
 import { relativeDate } from '../core/friendly';
-import type { ConnectionNode } from '../core/history';
+import type { RecentAgent } from '../core/history';
 
 // =============================================================================
 // STYLES
 // =============================================================================
 
 const styles = {
-	connection: {
+	agent: {
 		...panelStyles.row,
 		gap: 7,
 		padding: '4px 8px 4px 4px',
@@ -39,15 +39,15 @@ const styles = {
 		color: 'var(--rr-text-secondary)',
 		flexShrink: 0,
 	} as CSSProperties,
-	connectionText: {
+	agentText: {
 		flex: 1,
 		minWidth: 0,
 	} as CSSProperties,
-	connectionName: {
+	agentName: {
 		...commonStyles.textEllipsis,
 		fontWeight: 600,
 	} as CSSProperties,
-	connectionNote: {
+	agentNote: {
 		...commonStyles.textEllipsis,
 		fontSize: 11,
 		color: 'var(--rr-text-secondary)',
@@ -94,36 +94,36 @@ const styles = {
 
 /** What is open on the right. */
 export interface TreeSelection {
-	/** The open connection, or null for the picker. */
-	connectionId: string | null;
+	/** The opened agent shown on the right, or null for the picker. */
+	agentId: string | null;
 	/** The open conversation, or null for a new one. */
 	sessionId: string | null;
 }
 
-/** Props for {@link ConnectionsTree}. */
-export interface IConnectionsTreeProps {
-	/** Every connection with its conversations. */
-	tree: ConnectionNode[];
+/** Props for {@link RecentAgents}. */
+export interface IRecentAgentsProps {
+	/** Every opened agent with its conversations. */
+	tree: RecentAgent[];
 	/** What is open. */
 	selected: TreeSelection;
-	/** Connections whose agent works on its own (no conversations, never sent to). */
+	/** Opened agents that work on their own (no conversations, never sent to). */
 	onItsOwn: ReadonlySet<string>;
-	/** Which connections are expanded (the open one always is). */
+	/** Which opened agents are expanded (the one shown always is). */
 	expanded: Readonly<Record<string, boolean>>;
-	/** Flips a connection's expanded state. */
-	onToggle: (connectionId: string) => void;
+	/** Flips an opened agent's expanded state. */
+	onToggle: (agentId: string) => void;
 	/** Simple view (the search says "agent" and lists no Play runs). */
 	simple: boolean;
-	/** Show the search's lists while the field is idle when there are no connections (the dev tool, where no picker fills the page). */
+	/** Show the search's lists while the field is idle when no agent is opened yet (the dev tool, where no picker fills the page). */
 	listsWhenEmpty: boolean;
 	/** Opens what the search found: an address and its name. */
 	onOpenAddress: (address: string, name: string) => void;
-	/** Opens a connection (its newest conversation, or a new one). */
-	onOpenConnection: (connectionId: string) => void;
+	/** Shows an opened agent (its newest conversation, or a new one). */
+	onOpenAgent: (agentId: string) => void;
 	/** Opens one conversation. */
-	onOpenConversation: (connectionId: string, sessionId: string) => void;
-	/** Removes a connection with its conversations (already confirmed). */
-	onRemoveConnection: (connectionId: string) => void;
+	onOpenConversation: (agentId: string, sessionId: string) => void;
+	/** Removes an opened agent from the list with its conversations (already confirmed). */
+	onRemoveAgent: (agentId: string) => void;
 	/** Deletes one conversation. */
 	onDeleteConversation: (sessionId: string) => void;
 	/** Where the tree could not be read, if it could not. */
@@ -135,30 +135,30 @@ export interface IConnectionsTreeProps {
 // =============================================================================
 
 /**
- * Renders the connections tree.
+ * Renders the list of opened agents.
  *
- * @param props - {@link IConnectionsTreeProps}.
+ * @param props - {@link IRecentAgentsProps}.
  * @returns The sidebar body.
  */
-export const ConnectionsTree: React.FC<IConnectionsTreeProps> = ({ tree, selected, onItsOwn, expanded, onToggle, simple, listsWhenEmpty, onOpenAddress, onOpenConnection, onOpenConversation, onRemoveConnection, onDeleteConversation, error }) => {
+export const RecentAgents: React.FC<IRecentAgentsProps> = ({ tree, selected, onItsOwn, expanded, onToggle, simple, listsWhenEmpty, onOpenAddress, onOpenAgent, onOpenConversation, onRemoveAgent, onDeleteConversation, error }) => {
 	const [hovered, setHovered] = useState<string | null>(null);
-	const [confirming, setConfirming] = useState<ConnectionNode | null>(null);
+	const [confirming, setConfirming] = useState<RecentAgent | null>(null);
 
-	// A selected connection with no conversation open has a New conversation row.
-	const openIsNew = selected.connectionId !== null && selected.sessionId === null;
-	const selectedIsListed = tree.some((n) => n.group.id === selected.connectionId);
+	// A selected agent with no conversation open has a New conversation row.
+	const openIsNew = selected.agentId !== null && selected.sessionId === null;
+	const selectedIsListed = tree.some((n) => n.group.id === selected.agentId);
 
 	return (
 		<div style={panelStyles.panelColumn}>
 			<OpenSearch simple={simple} alwaysOpen={listsWhenEmpty && tree.length === 0 && !error} onOpen={onOpenAddress}>
 				<>
-					<div style={panelStyles.sectionLabel}>Connections</div>
+					<div style={panelStyles.sectionLabel}>{simple ? 'Recent agents' : 'Recent pipelines'}</div>
 					<div style={panelStyles.sectionList}>
 						{error && <div style={panelStyles.emptyLine}>{error}</div>}
 						{tree.length === 0 && !selectedIsListed && <div style={panelStyles.emptyLine}>None yet.</div>}
 						{tree.map((node) => {
 							const id = node.group.id;
-							const isOpen = id === selected.connectionId;
+							const isOpen = id === selected.agentId;
 							const itsOwn = onItsOwn.has(id);
 							const showNew = isOpen && openIsNew && !itsOwn;
 							const hasChildren = node.conversations.length > 0 || showNew;
@@ -170,14 +170,14 @@ export const ConnectionsTree: React.FC<IConnectionsTreeProps> = ({ tree, selecte
 										role="button"
 										tabIndex={0}
 										title={id}
-										style={{ ...styles.connection, ...(isOpen && (itsOwn || !hasChildren) ? styles.selected : hovered === rowKey ? styles.hovered : {}) }}
+										style={{ ...styles.agent, ...(isOpen && (itsOwn || !hasChildren) ? styles.selected : hovered === rowKey ? styles.hovered : {}) }}
 										onMouseEnter={() => setHovered(rowKey)}
 										onMouseLeave={() => setHovered(null)}
-										onClick={() => (isOpen ? onToggle(id) : onOpenConnection(id))}
+										onClick={() => (isOpen ? onToggle(id) : onOpenAgent(id))}
 										onKeyDown={(e) => {
 											if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
 											e.preventDefault();
-											onOpenConnection(id);
+											onOpenAgent(id);
 										}}
 									>
 										<span
@@ -190,15 +190,15 @@ export const ConnectionsTree: React.FC<IConnectionsTreeProps> = ({ tree, selecte
 											{hasChildren ? isExpanded ? <BxChevronDown size={14} /> : <BxChevronRight size={14} /> : null}
 										</span>
 										<AgentTile name={node.group.title} icon={node.group.icon} size="s" />
-										<div style={styles.connectionText}>
-											<div style={styles.connectionName}>{node.group.title}</div>
+										<div style={styles.agentText}>
+											<div style={styles.agentName}>{node.group.title}</div>
 											{/* The way in, when the agent has more than one (W6); else whether it runs on its own. */}
-											{node.group.subtitle ? <div style={styles.connectionNote}>{node.group.subtitle}</div> : itsOwn && <div style={styles.connectionNote}>Runs on its own</div>}
+											{node.group.subtitle ? <div style={styles.agentNote}>{node.group.subtitle}</div> : itsOwn && <div style={styles.agentNote}>Runs on its own</div>}
 										</div>
 										{/* The hover action is a bare icon in the sibling panels' anatomy (panelStyles.actionBtn); the shell has no icon-button control. */}
 										<button
 											style={panelStyles.actionBtn('var(--rr-text-secondary)')}
-											title="Remove connection"
+											title="Remove from this list"
 											onClick={(e) => {
 												e.stopPropagation();
 												setConfirming(node);
@@ -263,11 +263,11 @@ export const ConnectionsTree: React.FC<IConnectionsTreeProps> = ({ tree, selecte
 			{confirming && (
 				<ConfirmDialog
 					title={`Remove ${confirming.group.title}?`}
-					message={confirming.conversations.length === 0 ? 'It leaves your connections.' : `Its ${confirming.conversations.length === 1 ? 'conversation is' : `${confirming.conversations.length} conversations are`} deleted too.`}
+					message={confirming.conversations.length === 0 ? 'It leaves this list.' : `Its ${confirming.conversations.length === 1 ? 'conversation is' : `${confirming.conversations.length} conversations are`} deleted too.`}
 					confirmLabel="Remove"
 					destructive
 					onConfirm={() => {
-						onRemoveConnection(confirming.group.id);
+						onRemoveAgent(confirming.group.id);
 						setConfirming(null);
 					}}
 					onCancel={() => setConfirming(null)}
