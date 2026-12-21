@@ -756,12 +756,15 @@ class TaskConn(
             # An account push during the broadcast above installed a newer
             # identity before it was sent, and may reach the client before this
             # answer: the answer carries the same account, so the client ends on
-            # it whatever it does with the push. The token stays this login's
+            # it whatever it does with the push. What only this login knows
+            # stays this login's: its token, and whether it created the user
+            # (a rebuilt account cannot tell; the shell reads it off this answer)
             current = self._account_info
             installed = current if current is not None and current.userId == result.userId else result
             body = installed.to_connect_result()
             if installed is not result:
                 body['userToken'] = result.userToken
+                body['isNewUser'] = result.isNewUser
             # The answer names what this server does beyond the protocol's base:
             # an SDK sends a one-frame request, and drops its per-pipe SSE
             # subscription, only to a server that says it runs them

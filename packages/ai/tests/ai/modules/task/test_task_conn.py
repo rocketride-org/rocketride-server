@@ -310,11 +310,16 @@ def _logged_in_server(account, during_broadcast):
 @pytest.mark.asyncio
 async def test_a_push_installed_during_the_login_broadcast_is_in_the_login_answer():
     """The push may reach the client before the answer: the answer then carries the same account, not the older one."""
+    # This login created the user: only the login knows it, a rebuilt account cannot
     account = _make_account_info()
-    account.to_connect_result = MagicMock(return_value={'userId': 'user-1', 'userToken': account.userToken, 'apps': []})
+    account.isNewUser = True
+    account.to_connect_result = MagicMock(
+        return_value={'userId': 'user-1', 'userToken': account.userToken, 'isNewUser': True, 'apps': []}
+    )
     fresh = _make_account_info()
+    fresh.isNewUser = None
     fresh.to_connect_result = MagicMock(
-        return_value={'userId': 'user-1', 'userToken': 'token-other', 'apps': [{'id': 'acme.clock'}]}
+        return_value={'userId': 'user-1', 'userToken': 'token-other', 'isNewUser': None, 'apps': [{'id': 'acme.clock'}]}
     )
 
     def install_fresh(conn):
@@ -323,10 +328,12 @@ async def test_a_push_installed_during_the_login_broadcast_is_in_the_login_answe
     conn = _logged_in_server(account, install_fresh)
     response = await TaskConn.on_auth(conn, {'command': 'auth', 'arguments': {'auth': 'secret-key'}})
 
-    # The account is the one installed now; the token stays the one this login was given
+    # The account is the one installed now; the token, and whether the login
+    # created the user, stay this login's
     assert response['body'] == {
         'userId': 'user-1',
         'userToken': account.userToken,
+        'isNewUser': True,
         'apps': [{'id': 'acme.clock'}],
         'serverFeatures': ['process', 'stream'],
     }
