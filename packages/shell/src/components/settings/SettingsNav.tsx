@@ -7,11 +7,12 @@
 // SETTINGS NAV: the section list of the Settings page
 // =============================================================================
 //
-// Settings' own nav, drawn from the buildSettingsNav tree: each group is a
-// small uppercase label over its rows (always open), and the plain sections
-// (General and each app's own settings, after the account, workspace and
-// connection groups) sit under one "App settings" label. Agent Connections'
-// rows after Connections fold under "Apps & agents".
+// Settings' own nav, drawn from the buildSettingsNav tree: Settings' own
+// groups (account, workspace, connections) are each a small uppercase label
+// over its rows (always open). Everything else is the apps' own and sits
+// under one "App settings" label: their plain sections (General, ...), then
+// each app's group folded under its name. Agent Connections' rows after
+// Connections fold under "Apps & agents".
 // The shared SidebarMenu is not used here: it draws app sidebars elsewhere.
 // =============================================================================
 
@@ -50,6 +51,9 @@ const NavRow: React.FC<{ entry: ViewMenuEntry; on: boolean; onSelect: (id: strin
 /** The group whose rows after its first fold under "Apps & agents" (Agent Connections: Connections, then one row per app). */
 const FOLD_GROUP = 'group:agent-connections';
 
+/** Settings' own groups; every other entry is an app's, under "App settings". */
+const SETTINGS_GROUPS = new Set(['group:account', 'group:workspace', FOLD_GROUP]);
+
 /** Past this many apps the fold starts closed (open when one of them is showing). */
 const FOLD_AT = 8;
 
@@ -57,26 +61,26 @@ const FOLD_AT = 8;
 const FIND_AT = 10;
 
 /**
- * The folding "Apps & agents" rows: closed past {@link FOLD_AT} unless one is
- * showing; closed, its heading keeps the sum of their counts; past
- * {@link FIND_AT}, a box finds an app by name.
+ * Folding rows under a heading ("Apps & agents", an app's group): closed past
+ * {@link FOLD_AT} unless one is showing; closed, its heading keeps the sum of
+ * their counts; past {@link FIND_AT}, a box finds a row by name.
  *
- * @param props - The rows, the open section and the select handler.
+ * @param props - The fold's id and heading, the rows, the open section and the select handler.
  * @returns The fold.
  */
-const NavFold: React.FC<{ entries: ViewMenuEntry[]; activeId: string; onSelect: (id: string) => void }> = ({ entries, activeId, onSelect }) => {
+const NavFold: React.FC<{ id: string; label: string; entries: ViewMenuEntry[]; activeId: string; onSelect: (id: string) => void }> = ({ id, label, entries, activeId, onSelect }) => {
 	const [chosen, setChosen] = useState<boolean | null>(null);
 	const [find, setFind] = useState('');
 	const open = chosen ?? (entries.length <= FOLD_AT || entries.some((e) => e.id === activeId));
 	const total = entries.reduce((sum, e) => sum + (e.count ?? 0), 0);
 	const q = entries.length > FIND_AT ? find.trim().toLowerCase() : '';
 	const shown = q ? entries.filter((e) => e.label.toLowerCase().includes(q)) : entries;
-	const listId = 'rr-set-fold-apps';
+	const listId = `rr-set-fold-${id}`;
 	return (
 		<>
 			<button type="button" className="rr-set-nav-fold" aria-expanded={open} aria-controls={listId} onClick={() => setChosen(!open)}>
 				<ChevronDown size={14} aria-hidden="true" />
-				<span>Apps &amp; agents</span>
+				<span>{label}</span>
 				{total > 0 && <span className="rr-set-nav-count is-error">{total}</span>}
 			</button>
 			<div id={listId} hidden={!open}>
@@ -97,36 +101,33 @@ const NavFold: React.FC<{ entries: ViewMenuEntry[]; activeId: string; onSelect: 
  * @returns The list.
  */
 export const SettingsNav: React.FC<ISettingsNavProps> = ({ menu, activeId, onSelect }) => {
-	const out: React.ReactNode[] = [];
-	let afterGroup = false;
-	let appLabelShown = false;
+	const own = menu.entries.filter((entry) => SETTINGS_GROUPS.has(entry.id));
+	const apps = menu.entries.filter((entry) => !SETTINGS_GROUPS.has(entry.id));
+	// The apps' plain sections come first, so none reads as part of a fold above it
+	const appRows = apps.filter((entry) => !entry.children);
+	const appGroups = apps.filter((entry) => entry.children);
+	const row = (entry: ViewMenuEntry) => <NavRow key={entry.id} entry={entry} on={entry.id === activeId} onSelect={onSelect} />;
 
-	menu.entries.forEach((entry) => {
-		// A group: its label, then each member
-		if (entry.children) {
-			afterGroup = true;
-			out.push(
-				<React.Fragment key={entry.id}>
-					<p className="rr-set-nav-group">{entry.label}</p>
-					{(entry.id === FOLD_GROUP ? entry.children.slice(0, 1) : entry.children).map((child) => (
-						<NavRow key={child.id} entry={child} on={child.id === activeId} onSelect={onSelect} />
-					))}
-					{entry.id === FOLD_GROUP && entry.children.length > 1 && <NavFold entries={entry.children.slice(1)} activeId={activeId} onSelect={onSelect} />}
-				</React.Fragment>,
-			);
-			return;
-		}
-		// A plain section (the apps' own settings): one label before the first after a group
-		if (afterGroup && !appLabelShown) {
-			appLabelShown = true;
-			out.push(
-				<p key="label:apps" className="rr-set-nav-group">
-					App settings
-				</p>,
-			);
-		}
-		out.push(<NavRow key={entry.id} entry={entry} on={entry.id === activeId} onSelect={onSelect} />);
-	});
-
-	return <>{out}</>;
+	return (
+		<>
+			{/* Settings' own groups: a label, then each member */}
+			{own.map((entry) => {
+				const rows = entry.children ?? [];
+				const folded = entry.id === FOLD_GROUP ? rows.slice(1) : [];
+				return (
+					<React.Fragment key={entry.id}>
+						<p className="rr-set-nav-group">{entry.label}</p>
+						{rows.slice(0, rows.length - folded.length).map(row)}
+						{folded.length > 0 && <NavFold id="apps" label="Apps & agents" entries={folded} activeId={activeId} onSelect={onSelect} />}
+					</React.Fragment>
+				);
+			})}
+			{/* The apps' own settings, under one label */}
+			{apps.length > 0 && <p className="rr-set-nav-group">App settings</p>}
+			{appRows.map(row)}
+			{appGroups.map((entry) => (
+				<NavFold key={entry.id} id={entry.id} label={entry.label} entries={entry.children ?? []} activeId={activeId} onSelect={onSelect} />
+			))}
+		</>
+	);
 };
