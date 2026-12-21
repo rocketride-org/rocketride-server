@@ -387,7 +387,7 @@ class TaskCommands(DAPConn):
         """Release this connection's attachment to a shared ``@spec`` control without stopping other callers."""
         control = self.get_control(request, 'task.control')
         args = request.get('arguments') or {}
-        created = bool(args.get('created', False))
+        created = args.get('created') is True
         terminated = await self._server.release_task_attachment(
             control, self._server._conn_id_of(self), created=created
         )
