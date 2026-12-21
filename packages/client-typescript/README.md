@@ -10,9 +10,9 @@
   RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale. TypeScript SDK and CLI.
 </p>
 
-The RocketRide TypeScript SDK starts and calls AI agents from TypeScript, in Node.js or the browser. Start an agent or pipeline from a `.pipe` file on a RocketRide engine, send it a question with `chat()` or data with `send()`, and read the answer. Self-host the engine with Docker or the VS Code extension, or use RocketRide Cloud; coding agents reach the same engine over MCP. MIT licensed.
+The RocketRide TypeScript SDK starts and calls AI agents from TypeScript, in Node.js or the browser. Start an agent or pipeline from a `.pipe` file (in a browser, load the JSON yourself and pass it as `pipeline`) on a RocketRide engine, send it a question with `chat()` or data with `send()`, and read the answer. Self-host the engine with Docker or the VS Code extension, or use RocketRide Cloud; coding agents reach the same engine over MCP. MIT licensed.
 
-**Build your first agent:** follow [Build your first agent](https://docs.rocketride.ai/quickstart/first-agent/) or start from a ready agent template in [examples/agent-templates](https://github.com/rocketride-org/rocketride-server/tree/develop/examples/agent-templates) (support triage, research assistant, review loop and more), then run it from TypeScript with the Quick Start below.
+**Build your first agent:** follow [Build your first agent](https://docs.rocketride.ai/quickstart/first-agent/) or start from a ready agent template in [examples/agent-templates](https://github.com/rocketride-org/rocketride-server/tree/develop/examples/agent-templates) (support triage, research assistant, review loop and more), then run it from TypeScript. The templates use a `chat` source, so ask them with `client.chat()` as shown in [Chat](https://docs.rocketride.ai/clients/typescript/chat), not with the `send()` call in the Quick Start below.
 
 <p align="center">
   <a href="https://www.npmjs.com/package/rocketride"><img src="https://img.shields.io/npm/v/rocketride?color=222223&label=NPM" alt="npm"></a>
