@@ -501,6 +501,18 @@ class SegmentLeases:
         _try_remove(path)
 
 
+def _file_sha256(path: str) -> Optional[str]:
+    """The SHA-256 of a file's bytes, in hex; None when the file cannot be read."""
+    digest = hashlib.sha256()
+    try:
+        with open(path, 'rb') as f:
+            for block in iter(lambda: f.read(1 << 20), b''):
+                digest.update(block)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
 def _try_remove(path: str) -> None:
     """Remove a file, ignoring races where it is already gone."""
     try:
@@ -1605,7 +1617,9 @@ class RunLogWriter:
         # died with a previous container is kept as 'uploaded' when the
         # store has it, whole (its upload landed, the catalog that would
         # have said so was never stored); else it is dropped (the accepted
-        # loss window). The active descriptor follows the same rule.
+        # loss window). A store that fails to answer stops the open instead:
+        # the catalog it would store without the entry would leave the
+        # stored segment unreadable. The active descriptor follows the same rule.
         kept: List[Dict[str, Any]] = []
         lost = 0
         for seg in control.get('segments', []):
@@ -1633,22 +1647,24 @@ class RunLogWriter:
 
     async def _stored_whole(self, seg: Dict[str, Any]) -> bool:
         """
-        Whether the store holds a segment the catalog lists as spooled, at the size its seal recorded.
+        Whether the store holds a segment the catalog lists as spooled, byte for byte as its seal recorded it.
 
         Its upload landed and the catalog that would have listed it as stored did not (``_drain_uploads`` keeps the
         spool copy then, and the server went before it tried again). The object is under this stream's own name, which
-        the catalog decided (``find_log``), and the size tells it from one an earlier history left under the same
-        number. An entry with no recorded size, or a store that does not answer, counts as not stored.
+        the catalog decided (``find_log``); its size and SHA-256 tell it from one an earlier history left under the
+        same number. An entry without both recorded, or an object that is not there, counts as not stored.
+
+        Raises:
+            StorageError: The store failed to answer: whether it holds the segment is not known.
         """
-        size = seg.get('bytes')
-        if not isinstance(size, int):
+        size, digest = seg.get('bytes'), seg.get('sha256')
+        if not isinstance(size, int) or not isinstance(digest, str):
             return False
         try:
-            info = await self._store.stat(self._segment_path(int(seg['id'])))
-        except Exception as e:
-            self._debug(f'run-log {self._stream}: segment {seg["id"]} not looked for in the store: {e}')
+            raw = await self._store.read(self._segment_path(int(seg['id'])))
+        except StorageNotFoundError:
             return False
-        return bool(info.get('exists')) and info.get('size') == size
+        return len(raw) == size and hashlib.sha256(raw).hexdigest() == digest
 
     async def _measure_segments(self) -> None:
         """
@@ -2082,6 +2098,9 @@ class RunLogWriter:
             size = os.path.getsize(self._active_path)
         except OSError:
             size = self._active_bytes
+        # And what it holds: a later server tells the stored copy from
+        # another object under the same number by it (_stored_whole)
+        digest = _file_sha256(self._active_path)
 
         # Control entry — the agreed shape (+ id/state ledger fields, and the
         # segment's size in bytes).
@@ -2094,6 +2113,7 @@ class RunLogWriter:
                 'id': seg_id,
                 'state': 'spooled',
                 'bytes': size,
+                'sha256': digest,
             }
         )
         self._active_path = None

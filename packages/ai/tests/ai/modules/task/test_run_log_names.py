@@ -473,6 +473,80 @@ async def test_a_segment_stored_whose_catalog_was_not_stays_in_the_log_after_a_r
     assert (await reader.segment_raw(sealed[0]))['data'] == first
 
 
+async def stored_but_not_listed(store, spool, project):
+    """A run whose first upload landed and whose catalog then could not be stored, and the server went."""
+    writer = await start(store, spool, project)
+    for number in range(8):
+        writer.say(f'low {number}')
+    assert await writer._write_control()
+    sealed = [seg['id'] for seg in writer._control['segments']]
+    assert len(sealed) >= 2 and {seg['state'] for seg in writer._control['segments']} == {'spooled'}
+    first = (await reader_of(store, spool, project).segment_raw(sealed[0]))['data']
+    writer._write_control = AsyncMock(return_value=False)
+    assert not await writer._drain_uploads()
+    writer._worker.cancel()
+    writer._close_spool_handle()
+    restart(spool)
+    return sealed, first
+
+
+async def test_a_piece_of_an_earlier_history_of_the_same_size_is_not_taken_for_this_runs(
+    telling, tmp_path, monkeypatch
+):
+    """Under the next number lies an earlier history's piece of the very size the catalog recorded: it is not kept."""
+    monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 600)
+    sealed, first = await stored_but_not_listed(telling, tmp_path, LOWER)
+    reader = reader_of(telling, tmp_path, LOWER)
+    assert reader._segment_path(sealed[1]) not in telling.files
+    entry = next(seg for seg in (await reader._load_control())['segments'] if seg['id'] == sealed[1])
+    telling.files[reader._segment_path(sealed[1])] = b'x' * entry['bytes']
+    again = await start(telling, tmp_path, LOWER)
+    states = {seg['id']: seg['state'] for seg in again._control['segments']}
+    assert states.get(sealed[0]) == 'uploaded' and sealed[1] not in states
+    assert (await reader.segment_raw(sealed[0]))['data'] == first
+    with pytest.raises(FileNotFoundError):
+        await reader.segment_raw(sealed[1])
+    await again.end_run('ok')
+
+
+class Faltering(FilesystemStore):
+    """A store on disk whose pieces cannot be read while it is ``down``; its catalogs can."""
+
+    down = False
+
+    def _check(self, filename):
+        if self.down and filename.endswith('.jsonl'):
+            raise StorageError(f'the store did not answer for {filename}')
+
+    async def get_file_info(self, filename):
+        self._check(filename)
+        return await super().get_file_info(filename)
+
+    async def open_read(self, filename):
+        self._check(filename)
+        return await super().open_read(filename)
+
+    async def read_bytes(self, filename):
+        self._check(filename)
+        return await super().read_bytes(filename)
+
+
+async def test_a_stored_piece_the_store_cannot_be_asked_about_is_not_dropped(tmp_path, monkeypatch):
+    """The store fails to answer for a piece no catalog lists as stored: the run's log does not open, and keeps it."""
+    monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 600)
+    disk = Faltering(f'filesystem://{tmp_path / "store"}')
+    store, spool = make_file_store(disk), tmp_path / 'spool'
+    sealed, first = await stored_but_not_listed(store, spool, LOWER)
+    disk.down = True
+    with pytest.raises(StorageError):
+        await start(store, spool, LOWER)
+    disk.down = False
+    again = await start(store, spool, LOWER)
+    assert {seg['id']: seg['state'] for seg in again._control['segments']}.get(sealed[0]) == 'uploaded'
+    assert (await reader_of(store, spool, LOWER).segment_raw(sealed[0]))['data'] == first
+    await again.end_run('ok')
+
+
 @pytest.mark.parametrize('damaged', [False, True])
 async def test_a_segment_the_store_refused_is_served_from_the_spool(ignoring, tmp_path, damaged):
     """The store took nothing of the run, not even a catalog: its file waits in the spool, and is its own log's only."""
