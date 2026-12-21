@@ -2602,6 +2602,173 @@ def _reads_self_attr(expr: ast.AST, attrs: Set[str], recv: str = 'self') -> bool
     return False
 
 
+class _MemoTables(NamedTuple):
+    """The memoised names of one file (``_memo_tables``)."""
+
+    memo_scopes: Dict[int, Set[str]]
+    class_memo: Dict[str, Set[str]]
+    iglobal_classes: Set[str]
+    scope_parent: Dict[int, Optional[int]]
+    scope_locals: Dict[int, Set[str]]
+    scope_globals: Dict[int, Set[str]]
+
+    def is_memo_name(self, name: str, scope_id: int) -> bool:
+        """Whether ``name``, read in the scope ``scope_id``, is a memoised function."""
+        memo_scopes, scope_parent = self.memo_scopes, self.scope_parent
+        scope_locals, scope_globals = self.scope_locals, self.scope_globals
+        cur: Optional[int] = scope_id
+        while cur is not None:
+            if name in scope_globals.get(cur, ()):
+                return name in memo_scopes.get(0, ())
+            if name in memo_scopes.get(cur, ()):
+                return True
+            if cur != 0 and name in scope_locals.get(cur, ()):
+                return False
+            cur = scope_parent.get(cur)
+        return False
+
+    def iglobal_memo(self) -> Set[str]:
+        """The memoised methods of the file's ``IGlobal`` classes."""
+        return {name for cls in self.iglobal_classes for name in self.class_memo.get(cls, ())}
+
+
+def _memo_tables(tree: ast.Module) -> _MemoTables:
+    """Find the memoised functions and methods of ``tree``: by decorator, by assignment, through aliases."""
+    imports = file_imports(tree)
+    imported_roots = set(imports)
+    for imp in ast.walk(tree):
+        if isinstance(imp, ast.Import):
+            for alias in imp.names:
+                imported_roots.add((alias.asname or alias.name).split('.')[0])
+
+    def _is_memo_callable(expr: ast.AST, *, require_imported: bool = False) -> bool:
+        raw = dotted_name(expr)
+        if not raw:
+            return False
+        if require_imported and raw.partition('.')[0] not in imported_roots:
+            return False
+        resolved = resolve_imported(raw, imports)
+        return bool(resolved and resolved.rpartition('.')[2] in MEMO_DECORATORS)
+
+    memo_decs: Set[str] = set()
+    memo_scopes: Dict[int, Set[str]] = {0: set()}
+    class_memo: Dict[str, Set[str]] = {}
+    class_defs: Dict[str, Set[str]] = {}
+    iglobal_classes: Set[str] = set()
+    scope_parent: Dict[int, Optional[int]] = {0: None}
+    scope_locals: Dict[int, Set[str]] = {0: set()}
+    scope_globals: Dict[int, Set[str]] = {0: set()}
+    scoped_assigns: List[Tuple[ast.AST, int, frozenset, Optional[str], bool]] = []
+    func_by_scope: List[Tuple[ast.AST, int, Optional[str], bool]] = []
+    tables = _MemoTables(memo_scopes, class_memo, iglobal_classes, scope_parent, scope_locals, scope_globals)
+    _is_memo_name = tables.is_memo_name
+
+    def _collect_memo_scopes(
+        node: ast.AST,
+        scope_id: int = 0,
+        bound: frozenset = frozenset(),
+        cls_name: Optional[str] = None,
+        in_class_body: bool = False,
+    ) -> None:
+        for sub in own_nodes(node):
+            if isinstance(sub, ast.ClassDef):
+                if _is_iglobal_class(sub):
+                    iglobal_classes.add(sub.name)
+                _collect_memo_scopes(sub, scope_id, bound, sub.name, True)
+            elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if in_class_body and cls_name is not None:
+                    class_defs.setdefault(cls_name, set()).add(sub.name)
+                func_by_scope.append((sub, scope_id, cls_name, in_class_body))
+                sid = id(sub)
+                scope_parent[sid] = scope_id
+                declared = global_names(sub)
+                scope_globals[sid] = declared
+                scope_locals[sid] = local_names(sub) - declared
+                next_bound = (bound - declared) | local_names(sub)
+                _collect_memo_scopes(sub, sid, next_bound, cls_name, False)
+            elif isinstance(sub, ast.Lambda):
+                sid = id(sub)
+                scope_parent[sid] = scope_id
+                scope_locals[sid] = local_names(sub)
+                next_bound = bound | local_names(sub)
+                _collect_memo_scopes(sub, sid, next_bound, cls_name, False)
+            elif assigned_value(sub) is not None:
+                if in_class_body and cls_name is not None:
+                    for t in write_targets(sub):
+                        class_defs.setdefault(cls_name, set()).update(assigned_names(t))
+                scoped_assigns.append((sub, scope_id, bound, cls_name, in_class_body))
+
+    def _record_memo(names_written: Iterable[str], scope_id: int, cls_name: Optional[str], in_class_body: bool) -> None:
+        if in_class_body and cls_name is not None:
+            class_memo.setdefault(cls_name, set()).update(names_written)
+        else:
+            memo_scopes.setdefault(scope_id, set()).update(names_written)
+
+    _collect_memo_scopes(tree)
+    while True:
+        before = (
+            len(memo_decs),
+            sum(len(s) for s in memo_scopes.values()),
+            sum(len(s) for s in class_memo.values()),
+        )
+        for func, scope_id, cls_name, in_class_body in func_by_scope:
+            for dec in func.decorator_list:
+                target = dec.func if isinstance(dec, ast.Call) else dec
+                if _is_memo_callable(target) or (isinstance(target, ast.Name) and target.id in memo_decs):
+                    _record_memo((func.name,), scope_id, cls_name, in_class_body)
+        for sub, scope_id, bound, cls_name, in_class_body in scoped_assigns:
+            val = assigned_value(sub)
+            if val is None:
+                continue
+            if _is_memo_callable(val, require_imported=True) or (
+                isinstance(val, ast.Name) and val.id in memo_decs and val.id not in bound
+            ):
+                for t in write_targets(sub):
+                    memo_decs.update(assigned_names(t))
+            elif isinstance(val, ast.Name) and (
+                (in_class_body and cls_name is not None and val.id in class_memo.get(cls_name, ()))
+                or (
+                    not (in_class_body and cls_name is not None and val.id in class_defs.get(cls_name, ()))
+                    and _is_memo_name(val.id, scope_id)
+                )
+            ):
+                for t in write_targets(sub):
+                    _record_memo(assigned_names(t), scope_id, cls_name, in_class_body)
+            elif isinstance(val, ast.Call):
+                fn = val.func
+                if isinstance(fn, ast.Call) and (
+                    _is_memo_callable(fn.func, require_imported=True)
+                    or (isinstance(fn.func, ast.Name) and fn.func.id in memo_decs)
+                ):
+                    for t in write_targets(sub):
+                        _record_memo(assigned_names(t), scope_id, cls_name, in_class_body)
+                elif _is_memo_callable(fn, require_imported=True):
+                    # ``lru_cache(fn)`` / ``cache(fn)`` wraps a callable; ``lru_cache(maxsize=None)`` or
+                    # ``lru_cache(128)`` builds a decorator factory.
+                    is_wrapped = val.args and not val.keywords and not isinstance(val.args[0], ast.Constant)
+                    for t in write_targets(sub):
+                        names_written = assigned_names(t)
+                        if is_wrapped:
+                            _record_memo(names_written, scope_id, cls_name, in_class_body)
+                        else:
+                            memo_decs.update(names_written)
+                elif isinstance(fn, ast.Name) and fn.id in memo_decs:
+                    for t in write_targets(sub):
+                        _record_memo(assigned_names(t), scope_id, cls_name, in_class_body)
+        if (
+            len(memo_decs),
+            sum(len(s) for s in memo_scopes.values()),
+            sum(len(s) for s in class_memo.values()),
+        ) == before:
+            break
+    return tables
+
+
+def iglobal_memo_methods(trees: Iterable[ast.Module]) -> Set[str]:
+    """The memoised methods of every ``IGlobal`` class of a node's files, for a call made from another file."""
+    return {name for tree in trees for name in _memo_tables(tree).iglobal_memo()}
+
+
 def _collect_iglobal_methods(
     tree: ast.Module,
 ) -> List[Tuple[str, List[Tuple[Optional[int], List[ast.AST], Set[str], Set[str]]]]]:
@@ -2706,8 +2873,13 @@ class FileLint:
         *,
         iglobal_config_attrs: Optional[Set[str]] = None,
         iglobal_cred_attrs: Optional[Set[str]] = None,
+        iglobal_memo_methods: Optional[AbstractSet[str]] = None,
     ):
-        """Hold the file's tree, its display path, the node's param names and its providers."""
+        """Hold the file's tree, its display path, the node's param names and its providers.
+
+        ``iglobal_memo_methods`` names the memoised methods of the node's ``IGlobal`` classes in its other files
+        (``iglobal_memo_methods()``), so ``self.IGlobal.<method>(...)`` is checked where ``IGlobal`` is not defined.
+        """
         self.path = path
         self.rel = rel
         self.tree = tree
@@ -2720,6 +2892,7 @@ class FileLint:
         else:
             self.iglobal_config_attrs = iglobal_config_attrs
             self.iglobal_cred_attrs = iglobal_cred_attrs
+        self.iglobal_memo_methods: AbstractSet[str] = iglobal_memo_methods or frozenset()
         self.findings: List[Finding] = []
         # Findings of a rule that only warns (WARN_RULES): kept apart, so a caller counting findings sees none
         self.warnings: List[Finding] = []
@@ -3506,144 +3679,11 @@ class FileLint:
         _check_global_rebinds(self.tree, set(), module_env)
 
         # Step 4: a memoised function called with config-derived arguments.
-        imported_roots = set(imports)
-        for imp in ast.walk(self.tree):
-            if isinstance(imp, ast.Import):
-                for alias in imp.names:
-                    imported_roots.add((alias.asname or alias.name).split('.')[0])
-
-        def _is_memo_callable(expr: ast.AST, *, require_imported: bool = False) -> bool:
-            raw = dotted_name(expr)
-            if not raw:
-                return False
-            if require_imported and raw.partition('.')[0] not in imported_roots:
-                return False
-            resolved = resolve_imported(raw, imports)
-            return bool(resolved and resolved.rpartition('.')[2] in MEMO_DECORATORS)
-
-        memo_decs: Set[str] = set()
-        memo_scopes: Dict[int, Set[str]] = {0: set()}
-        class_memo: Dict[str, Set[str]] = {}
-        class_defs: Dict[str, Set[str]] = {}
-        iglobal_classes: Set[str] = set()
-        scope_parent: Dict[int, Optional[int]] = {0: None}
-        scope_locals: Dict[int, Set[str]] = {0: set()}
-        scope_globals: Dict[int, Set[str]] = {0: set()}
-        scoped_assigns: List[Tuple[ast.AST, int, frozenset, Optional[str], bool]] = []
-        func_by_scope: List[Tuple[ast.AST, int, Optional[str], bool]] = []
-
-        def _collect_memo_scopes(
-            node: ast.AST,
-            scope_id: int = 0,
-            bound: frozenset = frozenset(),
-            cls_name: Optional[str] = None,
-            in_class_body: bool = False,
-        ) -> None:
-            for sub in own_nodes(node):
-                if isinstance(sub, ast.ClassDef):
-                    if _is_iglobal_class(sub):
-                        iglobal_classes.add(sub.name)
-                    _collect_memo_scopes(sub, scope_id, bound, sub.name, True)
-                elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    if in_class_body and cls_name is not None:
-                        class_defs.setdefault(cls_name, set()).add(sub.name)
-                    func_by_scope.append((sub, scope_id, cls_name, in_class_body))
-                    sid = id(sub)
-                    scope_parent[sid] = scope_id
-                    declared = global_names(sub)
-                    scope_globals[sid] = declared
-                    scope_locals[sid] = local_names(sub) - declared
-                    next_bound = (bound - declared) | local_names(sub)
-                    _collect_memo_scopes(sub, sid, next_bound, cls_name, False)
-                elif isinstance(sub, ast.Lambda):
-                    sid = id(sub)
-                    scope_parent[sid] = scope_id
-                    scope_locals[sid] = local_names(sub)
-                    next_bound = bound | local_names(sub)
-                    _collect_memo_scopes(sub, sid, next_bound, cls_name, False)
-                elif assigned_value(sub) is not None:
-                    if in_class_body and cls_name is not None:
-                        for t in write_targets(sub):
-                            class_defs.setdefault(cls_name, set()).update(assigned_names(t))
-                    scoped_assigns.append((sub, scope_id, bound, cls_name, in_class_body))
-
-        def _is_memo_name(name: str, scope_id: int) -> bool:
-            cur: Optional[int] = scope_id
-            while cur is not None:
-                if name in scope_globals.get(cur, ()):
-                    return name in memo_scopes.get(0, ())
-                if name in memo_scopes.get(cur, ()):
-                    return True
-                if cur != 0 and name in scope_locals.get(cur, ()):
-                    return False
-                cur = scope_parent.get(cur)
-            return False
-
-        def _record_memo(
-            names_written: Iterable[str], scope_id: int, cls_name: Optional[str], in_class_body: bool
-        ) -> None:
-            if in_class_body and cls_name is not None:
-                class_memo.setdefault(cls_name, set()).update(names_written)
-            else:
-                memo_scopes.setdefault(scope_id, set()).update(names_written)
-
-        _collect_memo_scopes(self.tree)
-        while True:
-            before = (
-                len(memo_decs),
-                sum(len(s) for s in memo_scopes.values()),
-                sum(len(s) for s in class_memo.values()),
-            )
-            for func, scope_id, cls_name, in_class_body in func_by_scope:
-                for dec in func.decorator_list:
-                    target = dec.func if isinstance(dec, ast.Call) else dec
-                    if _is_memo_callable(target) or (isinstance(target, ast.Name) and target.id in memo_decs):
-                        _record_memo((func.name,), scope_id, cls_name, in_class_body)
-            for sub, scope_id, bound, cls_name, in_class_body in scoped_assigns:
-                val = assigned_value(sub)
-                if val is None:
-                    continue
-                if _is_memo_callable(val, require_imported=True) or (
-                    isinstance(val, ast.Name) and val.id in memo_decs and val.id not in bound
-                ):
-                    for t in write_targets(sub):
-                        memo_decs.update(assigned_names(t))
-                elif isinstance(val, ast.Name) and (
-                    (in_class_body and cls_name is not None and val.id in class_memo.get(cls_name, ()))
-                    or (
-                        not (in_class_body and cls_name is not None and val.id in class_defs.get(cls_name, ()))
-                        and _is_memo_name(val.id, scope_id)
-                    )
-                ):
-                    for t in write_targets(sub):
-                        _record_memo(assigned_names(t), scope_id, cls_name, in_class_body)
-                elif isinstance(val, ast.Call):
-                    fn = val.func
-                    if isinstance(fn, ast.Call) and (
-                        _is_memo_callable(fn.func, require_imported=True)
-                        or (isinstance(fn.func, ast.Name) and fn.func.id in memo_decs)
-                    ):
-                        for t in write_targets(sub):
-                            _record_memo(assigned_names(t), scope_id, cls_name, in_class_body)
-                    elif _is_memo_callable(fn, require_imported=True):
-                        # ``lru_cache(fn)`` / ``cache(fn)`` wraps a callable; ``lru_cache(maxsize=None)`` or
-                        # ``lru_cache(128)`` builds a decorator factory.
-                        is_wrapped = val.args and not val.keywords and not isinstance(val.args[0], ast.Constant)
-                        for t in write_targets(sub):
-                            names_written = assigned_names(t)
-                            if is_wrapped:
-                                _record_memo(names_written, scope_id, cls_name, in_class_body)
-                            else:
-                                memo_decs.update(names_written)
-                    elif isinstance(fn, ast.Name) and fn.id in memo_decs:
-                        for t in write_targets(sub):
-                            _record_memo(assigned_names(t), scope_id, cls_name, in_class_body)
-            if (
-                len(memo_decs),
-                sum(len(s) for s in memo_scopes.values()),
-                sum(len(s) for s in class_memo.values()),
-            ) == before:
-                break
+        tables = _memo_tables(self.tree)
+        class_memo = tables.class_memo
+        _is_memo_name = tables.is_memo_name
+        # A cached method of the node's IGlobal, defined in this file or another of the node
+        iglobal_memo = tables.iglobal_memo() | self.iglobal_memo_methods
 
         def _is_memo_call(call: ast.Call, scope_id: int, cls_name: Optional[str], recv: Optional[str]) -> Optional[str]:
             func_expr = call.func
@@ -3657,10 +3697,15 @@ class FileLint:
                         owner = func_expr.value.id
                     if owner and func_expr.attr in class_memo.get(owner, ()):
                         return func_expr.attr
-                elif isinstance(func_expr.value, ast.Attribute) and func_expr.value.attr == 'IGlobal':
-                    for ig_name in iglobal_classes:
-                        if func_expr.attr in class_memo.get(ig_name, ()):
-                            return func_expr.attr
+                elif (
+                    isinstance(func_expr.value, ast.Attribute)
+                    and func_expr.value.attr == 'IGlobal'
+                    # The node's own IGlobal (``self.IGlobal``), not another object's
+                    and isinstance(func_expr.value.value, ast.Name)
+                    and func_expr.value.value.id in (recv, 'self')
+                    and func_expr.attr in iglobal_memo
+                ):
+                    return func_expr.attr
             return None
 
         def _reads_iglobal(expr: ast.AST, attrs: Set[str], in_iglobal: bool, recv: Optional[str]) -> bool:
@@ -3683,7 +3728,7 @@ class FileLint:
                     todo.append((child_node, active_recv))
             return False
 
-        has_memo = any(memo_scopes.values()) or any(class_memo.values())
+        has_memo = any(tables.memo_scopes.values()) or any(class_memo.values()) or bool(iglobal_memo)
         if has_memo:
 
             def _check_memo_calls(
@@ -4953,9 +4998,23 @@ def lint_node(node_dir: Path, warnings: Optional[List[Finding]] = None) -> List[
         except Exception as e:  # noqa: BLE001 - one file must not take every other folder down
             findings.append(Finding('unreadable', rel, 0, f'lint could not read this file: {type(e).__name__}'))
     ig_cfg_attrs, ig_crd_attrs = _solve_iglobal_tainted_attrs(iglobal_methods)
+    ig_memo: Set[str] = set()
+    for _path, rel, tree in parsed:
+        try:
+            ig_memo |= iglobal_memo_methods((tree,))
+        except Exception:  # noqa: BLE001 - one file must not take every other folder down
+            # The same file's own lint (module_cache) meets the same failure and reports it, once
+            continue
     for path, rel, tree in parsed:
         lint = FileLint(
-            path, rel, tree, params, providers, iglobal_config_attrs=ig_cfg_attrs, iglobal_cred_attrs=ig_crd_attrs
+            path,
+            rel,
+            tree,
+            params,
+            providers,
+            iglobal_config_attrs=ig_cfg_attrs,
+            iglobal_cred_attrs=ig_crd_attrs,
+            iglobal_memo_methods=ig_memo,
         )
         try:
             findings.extend(lint.run())

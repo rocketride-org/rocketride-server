@@ -2960,10 +2960,43 @@ def test_class_body_memo_alias_and_iglobal_attr_memo_call_are_detected(tmp_path)
                 '        return other.build(self.config.tag)\n'
                 '    def bad(self):\n'
                 '        return self.IGlobal.build(self.config.tag)\n'
+                '    def other_iglobal(self, other):\n'
+                '        return other.IGlobal.build(self.config.tag)\n'
             )
         },
     )
+    # Only the node's own IGlobal (self.IGlobal) is the cached class: another object's IGlobal is not
     assert findings(iglobal_call) == ['IInstance.py:10 [module-cache]']
+
+
+def test_a_cached_iglobal_method_defined_in_another_file_is_detected(tmp_path):
+    # The usual layout: IGlobal in IGlobal.py, the call in IInstance.py, which has no memo of its own
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': (
+                'from functools import lru_cache\n'
+                'class IGlobal(IGlobalBase):\n'
+                '    @lru_cache(maxsize=None)\n'
+                '    def build(self, key):\n'
+                '        return key\n'
+                '    def plain(self, key):\n'
+                '        return key\n'
+            ),
+            'IInstance.py': (
+                'class IInstance:\n'
+                '    def bad(self):\n'
+                '        return self.IGlobal.build(self.config.tag)\n'
+                '    def not_cached(self):\n'
+                '        return self.IGlobal.plain(self.config.tag)\n'
+                '    def other_iglobal(self, other):\n'
+                '        return other.IGlobal.build(self.config.tag)\n'
+                '    def constant(self):\n'
+                "        return self.IGlobal.build('fixed')\n"
+            ),
+        },
+    )
+    assert findings(node) == ['IInstance.py:3 [module-cache]']
 
 
 def test_non_self_receiver_is_tracked_for_cached_arguments(tmp_path):
