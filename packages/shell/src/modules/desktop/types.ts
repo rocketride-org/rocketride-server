@@ -155,16 +155,19 @@ export interface DesktopAdapter {
 export interface DesktopFirstUse {
 	/**
 	 * Ask "Where do you want to start?" before the tour and start the
-	 * desktop from the answer (firstUseApps.ts). A host whose server already
-	 * fills a new desktop with everything it has leaves this off.
+	 * desktop from the answer (firstUseApps.ts). Off (the default), a person
+	 * in their own workspace on a host with `welcome` starts with
+	 * START_APPS.builder (RocketRide and Playground) right after the name
+	 * step, as if they had answered "Build your own".
 	 */
 	askMode?: boolean;
 	/**
 	 * Open the first visit with "What should we call you?", prefilled with
 	 * the name the sign-in has; Continue saves it to the person's profile.
 	 * Then a person in their own workspace gets the question (with
-	 * `askMode`), and a person invited into someone else's workspace hears
-	 * what was set up for them, with a choice of the tour or the Desktop.
+	 * `askMode`) or starts with the builder's apps (without it), and a person
+	 * invited into someone else's workspace hears what was set up for them,
+	 * with a choice of the tour or the Desktop.
 	 */
 	welcome?: boolean;
 	/**

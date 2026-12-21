@@ -30,7 +30,7 @@ import { Banner } from '../../components/banner/Banner';
 import { Button } from '../../components/button/Button';
 import { GuidedTour } from '../../components/guided-tour/GuidedTour';
 import { ToastHost } from '../../components/toast/Toast';
-import { useAppTour, useFirstUse, type FirstUseMode } from '../../components/workspace/firstUse';
+import { forgetFirstUse, useAppTour, useFirstUse, type FirstUseMode } from '../../components/workspace/firstUse';
 import { useOptionalWorkspace } from '../../components/workspace/WorkspaceContext';
 import { DesktopAppCard } from './DesktopAppCard';
 import { DesktopGroup, type IDesktopGroupControls } from './DesktopGroup';
@@ -43,7 +43,7 @@ import { ADD_ATTR, EDIT_STOP, HEADER_ATTR, TILE_MENU_STOP, desktopTour, tourMenu
 import { confetti } from './confetti';
 import { isOrgAdminOf } from '../requests/requestRule';
 import { ConnectionManager } from '../../connection/connection';
-import { startAppName, startChanges } from './firstUseApps';
+import { START_APPS, startAppName, startChanges } from './firstUseApps';
 import { COPY, canMoveGroup, createGroup, day1Groups, deleteGroup, drawnGroups, dropResult, moveApp, moveGroup, newGroupId, readLayout, renameGroup, setCollapsed, showGroups, type EditResult, type LayoutDoc, type ShownGroup } from './groups';
 import { useDesktopLayout } from './useDesktopLayout';
 import { useDeskDrag } from './useDeskDrag';
@@ -311,6 +311,9 @@ const NONE_REMOVED: ReadonlySet<string> = new Set();
 
 /** How long a removed tile stays away after its removal settles while the server still lists it, in ms. */
 const REMOVE_GRACE_MS = 4000;
+
+/** How long the tour waits at most for the first-use answer's starter tiles to arrive. */
+const START_WAIT_MS = 4000;
 
 /** A host that passes no tour stops of its own (a stable reference, so the tour is not rebuilt each render). */
 const NO_STOPS: readonly never[] = [];
@@ -584,6 +587,9 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		removal.then(back, restore);
 	}, []);
 	const apps = useMemo(() => (deferIds || removed.size > 0 ? allApps.filter((app) => !deferIds?.has(app.id) && !removed.has(app.id)) : allApps), [allApps, deferIds, removed]);
+	// The tiles now, for the console's first-visit reset (rrFirstUse), which reads them when it is called
+	const appsRef = useRef(apps);
+	appsRef.current = apps;
 	// Editing (the pencil): every group drawn, headings always, the "New group" well; and the group being renamed
 	const [editing, setEditing] = useState(false);
 	const [renaming, setRenaming] = useState<string | null>(null);
@@ -841,7 +847,24 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// a remove, a move or a group folding slides what moved; reduced motion is instant
 	const order = useMemo(() => (ownGroups ? ownGroups.map((group) => `${group.id}:${group.apps.map((app) => app.id).join(',')}`).join('|') : apps.map((app) => app.id).join(',')), [ownGroups, apps]);
 	useFlip(rootRef, { composed: day1.composed, style: tileStyle, planOpen, planPref: fold.pref, moves, order });
-	const appTour = useAppTour(firstUse ? hostAppId : '', !!steps);
+	// The starter apps the first-use answer is adding: the tour waits until their writes settle and their
+	// tiles are on the Desktop (they arrive later, with the account's next update), so it can name them all
+	const [startWait, setStartWait] = useState<{ ids: readonly string[]; settled: boolean } | null>(null);
+	const starting = !!startWait && (!startWait.settled || startWait.ids.some((id) => !apps.some((a) => a.id === id)));
+	const waitingStart = startWait !== null;
+	useEffect(() => {
+		if (!waitingStart) return;
+		// A tile that never arrives must not keep the tour away for good
+		const timer = setTimeout(() => setStartWait(null), START_WAIT_MS);
+		return () => clearTimeout(timer);
+	}, [waitingStart]);
+	// The role question is hidden for now: with welcome on and askMode off, a person in their own workspace
+	// starts with START_APPS.builder after the name step, and the tour runs as for "Build your own". Invited
+	// people and hosts without welcome (hello-ui) are untouched.
+	const autoStart = welcome && !askMode && !invited;
+	// The tour waits for the steps (the name step among them), and then for the starter tiles: giveName calls
+	// answer() in the same handler that ends the steps, so `starting` takes the hold over with no gap
+	const appTour = useAppTour(firstUse ? hostAppId : '', !!steps || starting);
 	const touring = appTour.open;
 	// The stop the tour is on: the tile-menu stop shows one tile's dots.
 	const [tourStop, setTourStop] = useState<string | null>(null);
@@ -858,7 +881,11 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			// A first day: the starter apps may start Day 1 with as many as fit
 			markFirstDay(authUser?.defaultOrgId ?? '');
 			setFlow('done');
-			void startDesktop(mode, desktop, adapter, record.setMode).then(setFailedAdds);
+			setStartWait({ ids: startChanges(mode, desktop).add, settled: false });
+			void startDesktop(mode, desktop, adapter, record.setMode).then((failed) => {
+				setFailedAdds(failed);
+				setStartWait((wait) => wait && { ids: wait.ids.filter((id) => !failed.includes(id)), settled: true });
+			});
 		},
 		[apps, adapter, record, authUser?.defaultOrgId],
 	);
@@ -868,11 +895,42 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		(name: string) => {
 			record.markUsed(NAMED_KEY);
 			setConfirmed(name);
-			if (steps && steps[steps.length - 1] === 'name') setFlow('done');
+			if (steps && steps[steps.length - 1] === 'name') {
+				if (autoStart && !record.mode) answer('builder');
+				else setFlow('done');
+			}
 			if (authUser && name !== (authUser.displayName ?? '').trim()) void saveName(name, authUser);
 		},
-		[record, steps, authUser],
+		[record, steps, authUser, autoStart, answer],
 	);
+
+	// Typed in the browser console, rrFirstUse() plays this person's first visit again with no reload: the
+	// tour, and on a host with welcome the name step and then the start (or, when invited, what was set up).
+	// It forgets their own first-use record (the answer, the name step and every app's tour) and nothing else:
+	// no tiles are removed and no other person or server data is touched, so it ships in every build. It does
+	// not recreate the sign-up seed: the start only adds the starter apps that are missing, so to see them
+	// land, remove RocketRide and Playground first (a fresh sign-up tests the seed).
+	useEffect(() => {
+		if (!firstUse || !hostAppId) return;
+		const host = window as unknown as { rrFirstUse?: () => string };
+		const hook = (): string => {
+			forgetFirstUse();
+			setFlow(null);
+			setStepNow(null);
+			setConfirmed(null);
+			setFailedAdds([]);
+			setStartWait(null);
+			const save = 'Wait a second before reloading, so the reset is saved.';
+			if (!autoStart) return `First visit reset: it plays again. ${save}`;
+			const missing = START_APPS.builder.filter((id) => !appsRef.current.some((a) => a.id === id)).map(startAppName);
+			const adds = missing.length === 0 ? 'Every starter app is already on your Desktop, so nothing will be added.' : `${missing.join(', ')} will be added after the name step.`;
+			return `First visit reset: the name step, the starter apps and the tour play again. ${adds} ${save}`;
+		};
+		host.rrFirstUse = hook;
+		return () => {
+			if (host.rrFirstUse === hook) delete host.rrFirstUse;
+		};
+	}, [firstUse, hostAppId, autoStart]);
 
 	// What an invited person's workspace put on their Desktop: the tiles a team or the workspace gave
 	const teamTiles = useMemo(() => {

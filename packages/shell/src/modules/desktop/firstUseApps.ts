@@ -41,20 +41,22 @@ import type { FirstUseMode } from '../../components/workspace/firstUse';
 
 /** The apps each answer starts a desktop with, in tile order. */
 export const START_APPS: Record<FirstUseMode, readonly string[]> = {
-	// The builder, and the monitor as the builder's dashboard.
-	builder: ['rocketride.pipeBuilder', 'rocketride.monitor'],
+	// RocketRide, and Playground, which every plan can open (its manifest's
+	// freeOnEveryPlan tag). File Explorer and SQL Explorer need a platform
+	// plan, so they are not starter apps.
+	builder: ['rocketride.pipeBuilder', 'rocketride.playground'],
 	// Stands in until the sample apps exist.
 	user: ['rocketride.world'],
 };
 
 /**
  * Each start app's name, as its manifest gives it (`appManifest.name` in
- * apps/rocket-ui, apps/monitor-ui and apps/world-ui): what the person is told
- * when one cannot be added, since it is not on the desktop to name itself.
+ * apps/rocket-ui, apps/playground-ui and apps/world-ui): what the person is
+ * told when one cannot be added, since it is not on the desktop to name itself.
  */
 export const START_APP_NAMES: Readonly<Record<string, string>> = {
 	'rocketride.pipeBuilder': 'RocketRide',
-	'rocketride.monitor': 'Server Monitor',
+	'rocketride.playground': 'Playground',
 	'rocketride.world': 'Hello World',
 };
 
