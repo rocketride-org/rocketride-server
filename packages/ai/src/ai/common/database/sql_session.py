@@ -47,13 +47,20 @@ from __future__ import annotations
 import json
 import threading
 from abc import ABC, abstractmethod
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from contextlib import contextmanager
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from rocketlib import debug, error
+from rocketlib.credentials import CredentialRefused
 from sqlalchemy import MetaData, Table as SQLTable, insert
 from sqlalchemy.exc import NoSuchTableError, SQLAlchemyError
 
-from .db_connection import PipeConnection, exec_as_written
+from .db_connection import (
+    GENERATED_QUERY_IN_TRANSACTION,
+    GeneratedQueryInTransactionError,
+    PipeConnection,
+    exec_as_written,
+)
 
 # ============================================================================
 # Errors
@@ -574,7 +581,12 @@ class EngineSqlSession(SqlSession):
         return self._glb.engine.dialect.name
 
     def execute(self, sql: str, params: Optional[list], row_mode: str, max_rows: int) -> dict:
-        """Run one raw statement on the pipe's connection (``PipeConnection.execute``)."""
+        """Run one raw statement on the pipe's connection (``PipeConnection.execute``).
+
+        A statement naming a database the node's connection does not allow is refused before anything is sent
+        (``DatabaseGlobalBase.check_databases``).
+        """
+        self._glb.check_databases(sql)
         return self.pipe_connection.execute(sql, params, row_mode, max_rows)
 
     def read(self, sql: str, max_rows: Optional[int] = None) -> List[dict]:
@@ -593,10 +605,13 @@ class EngineSqlSession(SqlSession):
 
         Raises:
             DatabaseStatementError: The database's own parse refused the query; nothing else was sent.
+            CredentialRefused: The query names a database the node's connection does not allow; nothing is sent.
         """
-        # Step 1: the pipe's connection, refused under its lock while a transaction is open on it, made
+        # Step 0: a query naming a database the connection does not allow is refused before anything is sent
+        self._glb.check_databases(sql)
+        # Step 1: the connection generated queries run on, refused while a transaction is open on the pipe, made
         # read-only and time-limited for this one statement
-        with self.pipe_connection.generated() as conn, self._glb.read_only_connection(conn) as read_only:
+        with self._generated() as conn, self._glb.read_only_connection(conn) as read_only:
             # Step 2: ClickHouse parses the query itself first, and a query its parse refuses is not sent
             refusal = self._glb._generated_sql_refusal(read_only, sql)
             if refusal:
@@ -611,11 +626,47 @@ class EngineSqlSession(SqlSession):
             return [dict(zip(column_names, row)) for row in rows]
 
     def explain(self, sql: str) -> Tuple[bool, str]:
-        """Plan a generated query on the pipe's own connection, the one its query will run on (``_validateQuery``)."""
-        # Refused under the connection's lock when a transaction is open on it, so the plan never runs inside the
-        # caller's transaction
-        with self.pipe_connection.generated() as conn:
+        """Plan a generated query on the pipe's own connection, the one its query will run on (``_validateQuery``).
+
+        A query naming a database the node's connection does not allow is not planned: the refusal is the answer,
+        as a plan's error is, so the model can write it again.
+        """
+        try:
+            self._glb.check_databases(sql)
+        except CredentialRefused as refused:
+            return False, str(refused)
+        # Refused when a transaction is open on the pipe, so the plan never runs inside the caller's transaction
+        with self._generated() as conn:
             return self._glb._validateQuery(conn, sql)
+
+    @contextmanager
+    def _generated(self) -> Iterator[Any]:
+        """Yield the connection a generated query or its plan runs on; refused while a transaction is open.
+
+        A node holding the connection's read-only login beside its write login (``DatabaseGlobalBase.read_engine``)
+        reads on a connection of that login, opened for the query and closed after it. Any other runs on the
+        pipe's own connection, under its lock (``PipeConnection.generated``).
+
+        Yields:
+            The connection.
+
+        Raises:
+            GeneratedQueryInTransactionError: A transaction begin opened is open on this pipe; nothing is sent.
+        """
+        read_engine = self._glb.read_engine
+        if read_engine is None:
+            with self.pipe_connection.generated() as conn:
+                yield conn
+            return
+        # Read off the pipe without making one: SQL a model wrote never runs while the caller holds a transaction
+        if self.in_transaction:
+            raise GeneratedQueryInTransactionError(GENERATED_QUERY_IN_TRANSACTION)
+        with read_engine.connect() as conn:
+            try:
+                yield conn
+            finally:
+                # Whatever the block began implicitly ends with it
+                conn.rollback()
 
     def schema(self, *, refresh: bool = False) -> Dict[str, Dict]:
         """Return the schema the IGlobal holds, or reflect it again and publish it for every caller.

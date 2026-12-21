@@ -39,13 +39,14 @@ And the admission of a caller's control, which those moves rely on:
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from rocketride import EVENT_TYPE
 
-from ai.modules.task import run_log
+import ai.account
+from ai.modules.task import run_log, task_engine
 from ai.modules.task.commands.cmd_monitor import MonitorCommands
 from ai.modules.task.types import TaskError
 
@@ -88,21 +89,44 @@ class _StreamWriter:
         return True
 
 
-def _logged_streams(ts, engine) -> Dict[str, _StreamWriter]:
-    """Open each control's writer on ``engine`` as a stub of its stream, as the real open names it: the streams by key."""
+def _logged_streams(
+    monkeypatch, *, hold: bool = False
+) -> Tuple[Dict[str, _StreamWriter], asyncio.Event, asyncio.Event]:
+    """
+    Every run-log writer an engine opens, a stub built from the inputs the real one is built from: ``(streams, opening, release)``.
+
+    The engine's own open (``TaskEngine._open_run_log``) runs; only the writer is a stub, its stream named from its
+    construction inputs as the real writer names it. With ``hold``, each open waits for ``release`` (``opening`` is
+    set once an open has begun); without, opens finish at once.
+    """
     streams: Dict[str, _StreamWriter] = {}
+    opening, release = asyncio.Event(), asyncio.Event()
+    if not hold:
+        release.set()
 
-    async def open_run_log(key):
-        control = ts.control_by_key(key)
-        stream = run_log.continuum_key(
-            control.owner, control.project_id, control.source, control.run_kind, control.pinned_version
-        )
-        writer = streams.setdefault(stream, _StreamWriter(stream))
-        engine._run_logs[key] = writer
-        return writer
+    class _Built(_StreamWriter):
+        def __init__(self, _store, owner, project_id, source, run_kind, *_args, version=None, **_kwargs) -> None:
+            super().__init__(run_log.continuum_key(owner, project_id, source, run_kind, version))
+            assert self.key not in streams, f'a second writer of {self.key}'
+            streams[self.key] = self
+            self.is_live = False
 
-    engine._open_run_log = open_run_log
-    return streams
+        async def open(self, **_kwargs) -> None:
+            self.is_opening = True
+            opening.set()
+            await release.wait()
+            self.is_opening, self.is_live = False, True
+
+    monkeypatch.setattr(task_engine, 'RunLogWriter', _Built)
+    monkeypatch.setattr(ai.account.Store, 'file_store', MagicMock())
+    return streams, opening, release
+
+
+def _stream(control) -> str:
+    """The run-log stream ``control`` records on as its identity is now."""
+    return run_log.continuum_key(
+        control.owner, control.project_id, control.source, control.run_kind, control.pinned_version
+    )
 
 
 def _sse(trace: int) -> Dict[str, Any]:
@@ -122,17 +146,15 @@ def _traces(writer: _StreamWriter) -> List[str]:
 
 @pytest.mark.asyncio
 async def test_after_the_move_new_output_goes_to_the_personal_stream_and_an_earlier_tree_keeps_its_own(
-    catalog, engines, deployments
+    catalog, engines, deployments, monkeypatch
 ):
     """A tree opened as the team's run records on the team stream; one opened after the move, on the caller's own."""
     ts = _server()
     published = await _published(ts, deployments)
     engine = published.task
-    streams = _logged_streams(ts, engine)
+    streams, _opening, _release = _logged_streams(monkeypatch)
     ts.broadcast_task_event = AsyncMock()
-    team_stream = run_log.continuum_key(
-        published.owner, published.project_id, published.source, published.run_kind, published.pinned_version
-    )
+    team_stream = _stream(published)
 
     # A tree opened while the control is the team publication's run, and its first line
     ts.trace_owners.claim(engine.trace_ref(7), published.key, 11, team=published.audience, version=published.version)
@@ -142,9 +164,7 @@ async def test_after_the_move_new_output_goes_to_the_personal_stream_and_an_earl
     # Another configuration of the same shape: the control stays on the engine and becomes the caller's sent run
     await _send(ts, _pipeline(instructions=BRIEF))
     assert published.deployment is None and published.task is engine
-    personal_stream = run_log.continuum_key(
-        published.owner, published.project_id, published.source, published.run_kind, published.pinned_version
-    )
+    personal_stream = _stream(published)
     assert personal_stream != team_stream
 
     # A tree opened after the move, the earlier tree's next line, and the engine's status
@@ -163,6 +183,97 @@ async def test_after_the_move_new_output_goes_to_the_personal_stream_and_an_earl
     assert not any(
         e.get('event') == 'apaevt_status_update' and e['body'].get('runKind') == 'dev' for e in team.appended
     )
+
+
+async def _after_the_move(ts, engine, control) -> None:
+    """Tree 8 opened after the move and its line, tree 7's next line, then the engine's status."""
+    ts.trace_owners.claim(engine.trace_ref(8), control.key, 11, team=control.audience, version=control.version)
+    await engine._forward_task_event(EVENT_TYPE.SSE, _sse(8))
+    await engine._forward_task_event(EVENT_TYPE.SSE, _sse(7))
+    await engine._forward_task_event(
+        EVENT_TYPE.SUMMARY, {'event': 'apaevt_status_update', 'body': {'completedCount': 1}}
+    )
+
+
+def _statuses(writer: _StreamWriter) -> int:
+    """How many status lines a writer recorded."""
+    return sum(1 for e in writer.appended if e.get('event') == 'apaevt_status_update')
+
+
+@pytest.mark.asyncio
+async def test_a_move_while_the_team_streams_writer_opens_sends_what_follows_to_the_personal_stream(
+    catalog, engines, deployments, monkeypatch
+):
+    """The team stream's writer is opening when the control becomes the caller's sent run: it is still the team
+    stream's, so tree 7 (opened before) keeps it, and tree 8 and the status after the move go to the personal stream.
+    """
+    ts = _server()
+    published = await _published(ts, deployments)
+    engine = published.task
+    streams, opening, release = _logged_streams(monkeypatch, hold=True)
+    ts.broadcast_task_event = AsyncMock()
+    team_stream = _stream(published)
+
+    # Tree 7's first line opens the team stream's writer; the move lands while that open waits
+    ts.trace_owners.claim(engine.trace_ref(7), published.key, 11, team=published.audience, version=published.version)
+    first = asyncio.create_task(engine._forward_task_event(EVENT_TYPE.SSE, _sse(7)))
+    await asyncio.wait_for(opening.wait(), 5)
+    await asyncio.wait_for(_send(ts, _pipeline(instructions=BRIEF)), 5)
+    assert published.deployment is None and published.task is engine
+    personal_stream = _stream(published)
+    assert personal_stream != team_stream
+    release.set()
+    await asyncio.wait_for(first, 5)
+
+    await _after_the_move(ts, engine, published)
+
+    assert set(streams) == {team_stream, personal_stream}
+    team, personal = streams[team_stream], streams[personal_stream]
+    assert _traces(team) == [engine.trace_ref(7), engine.trace_ref(7)]
+    assert _traces(personal) == [engine.trace_ref(8)]
+    assert (_statuses(team), _statuses(personal)) == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_tree_recorded_through_another_engines_writer_keeps_it_after_the_move(
+    catalog, engines, deployments, monkeypatch
+):
+    """The team stream's open writer is another engine's (the one the control left, draining): tree 7 records through
+    it before the move and after it; tree 8 and the status after the move go to the personal stream; that engine's
+    writer stays open, its end being that engine's. Once that engine has ended it and nothing has the team stream
+    open, tree 7's next line is recorded nowhere, never on the personal stream.
+    """
+    ts = _server()
+    published = await _published(ts, deployments)
+    engine = published.task
+    streams, _opening, _release = _logged_streams(monkeypatch)
+    ts.broadcast_task_event = AsyncMock()
+    team_stream = _stream(published)
+    borrowed = _StreamWriter(team_stream)
+    monkeypatch.setitem(run_log.WRITERS, team_stream, borrowed)
+
+    ts.trace_owners.claim(engine.trace_ref(7), published.key, 11, team=published.audience, version=published.version)
+    await engine._forward_task_event(EVENT_TYPE.SSE, _sse(7))
+    assert _traces(borrowed) == [engine.trace_ref(7)] and streams == {}
+
+    await _send(ts, _pipeline(instructions=BRIEF))
+    assert published.deployment is None and published.task is engine
+    personal_stream = _stream(published)
+    await _after_the_move(ts, engine, published)
+
+    assert set(streams) == {personal_stream}
+    personal = streams[personal_stream]
+    assert _traces(borrowed) == [engine.trace_ref(7), engine.trace_ref(7)]
+    assert _traces(personal) == [engine.trace_ref(8)]
+    assert (_statuses(borrowed), _statuses(personal)) == (0, 1)
+    assert borrowed.is_live and not borrowed.is_ending
+
+    # Its engine ends it: tree 7's next line has no team stream writer to go to, and the personal stream never gets it
+    borrowed.is_live = False
+    del run_log.WRITERS[team_stream]
+    await engine._forward_task_event(EVENT_TYPE.SSE, _sse(7))
+    assert _traces(personal) == [engine.trace_ref(8)]
+    assert set(streams) == {personal_stream}
 
 
 # =============================================================================
@@ -199,14 +310,14 @@ def _heard(listener) -> List[tuple]:
 
 @pytest.mark.asyncio
 async def test_a_monitor_by_token_keeps_hearing_the_control_after_the_move_and_a_team_wide_one_does_not(
-    catalog, engines, deployments
+    catalog, engines, deployments, monkeypatch
 ):
     """By token: the move's restart and what follows reach it. By the publication's team scope: nothing after the move."""
     ts = _server()
     ts._connections = {}
     published = await _published(ts, deployments)
     engine = published.task
-    _logged_streams(ts, engine)
+    _logged_streams(monkeypatch)
     ts.broadcast_server_event = AsyncMock()
     by_token = _monitor(ts, 1)
     team_wide = _monitor(ts, 2)

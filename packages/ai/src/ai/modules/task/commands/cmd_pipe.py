@@ -77,6 +77,7 @@ from ai.common.dap import TransportBase
 from ai.common.list_rows import paginate_rows
 
 from .cmd_deploy import _DEPLOY_DONE_SESSION_CHANGED, _RUN_SESSION_CHANGED, _DeployBase
+from .. import connection_uses
 from ..task_control import DeploymentRef, unattended_attribution
 from ..types import session_standing
 
@@ -322,7 +323,13 @@ class DeployPipeCommands(_DeployBase):
     # =========================================================================
 
     async def _deploy_deploy(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
-        """Point an audience (a team, '@me' or '@public') at a published version — promotion and rollback alike."""
+        """
+        Point an audience (a team, '@me' or '@public') at a published version — promotion and rollback alike.
+
+        The reply is the deployment row with what the version uses (``uses``) and the uses no connection at the
+        audience's levels provides (``unavailable``, ``connection_uses.publication_uses``): a warning, never a
+        refusal. Neither is answered for a version that records nothing.
+        """
         project_id = self._registry_id(args.get('projectId'))
         version = args.get('version')
         if not isinstance(version, int):
@@ -353,11 +360,11 @@ class DeployPipeCommands(_DeployBase):
         # not fail, since a failed one's content never fully landed and no
         # rung serves or runs it. A version missing from the rail is left
         # to the pointer write, which refuses it by name
+        entries = await account.deployments_versions(org_id, project_id)
+        entry = next((e for e in entries if int(e.get('version', 0)) == version), None) or {}
         if team_id == PUBLIC_AUDIENCE:
             await self._require_store_publishable(org_id, project_id, version)
         else:
-            entries = await account.deployments_versions(org_id, project_id)
-            entry = next((e for e in entries if int(e.get('version', 0)) == version), None) or {}
             refusal = publish_block_of(
                 project_id,
                 version,
@@ -379,8 +386,35 @@ class DeployPipeCommands(_DeployBase):
             org_id=org_id,
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, 'deploy')
+        # What the version uses, and which of those connections the audience's people have none of: a warning,
+        # never a refusal
+        used = await connection_uses.publication_uses(entry, team_id, org_id=org_id, account_info=self._account_info)
         self._require_same_session(standing, done=_DEPLOY_DONE_SESSION_CHANGED)
-        return self.build_response(request, body=self._describe(dep))
+        return self.build_response(request, body={**self._describe(dep), **used})
+
+    async def _with_uses(self, org_id: str, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """
+        Deployment rows, each with what the version it points at uses (``uses``) when that version records it.
+
+        The registry entries are read in one request (``deployments_version_entries``), each project once.
+
+        Args:
+            org_id: The org whose registry holds the versions.
+            rows: The deployment rows (``projectId``, ``version``).
+
+        Returns:
+            The rows, each a copy with ``uses`` where its version records it.
+        """
+        wanted = [
+            (org_id, str(row.get('projectId') or ''), row.get('version'))
+            for row in rows
+            if row.get('projectId') and isinstance(row.get('version'), int)
+        ]
+        entries = await account.deployments_version_entries(list(dict.fromkeys(wanted))) if wanted else {}
+        return [
+            connection_uses.with_uses(row, entries.get((org_id, str(row.get('projectId') or ''), row.get('version'))))
+            for row in rows
+        ]
 
     # =========================================================================
     # READS
@@ -393,7 +427,8 @@ class DeployPipeCommands(_DeployBase):
         every user's personal space. A regular user sees their own personal
         space, the organization's store publications, its org-rung
         publications (every member's rung, plan 3.2) and the teams they are
-        a member of.
+        a member of. Each row carries what its version uses (``uses``) when
+        that version records it.
         """
         org_id = self._org_id()
         # The org and the visible slice are one session's, read before the
@@ -422,6 +457,7 @@ class DeployPipeCommands(_DeployBase):
             deployments = await account.deployments_list(org_id, None)
             if visible is not None:
                 deployments = [d for d in deployments if d.get('teamId') in visible]
+        deployments = await self._with_uses(org_id, deployments)
         self._require_same_session(standing)
         deployments = [self._describe(d) for d in deployments]
         # Standard list-API envelope ({rows,total,page,pageSize}): rows are
@@ -438,13 +474,15 @@ class DeployPipeCommands(_DeployBase):
         return self.build_response(request, body=body)
 
     async def _deploy_get(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
-        """One team deployment, registry-joined (visibility-gated scope)."""
+        """One team deployment, registry-joined (visibility-gated scope), with what its version uses (``uses``)."""
         project_id = self._registry_id(args.get('projectId'))
         team_id = self._visible_team_ref(args)
 
-        dep = await account.deployments_get(self._org_id(), team_id, project_id)
+        org_id = self._org_id()
+        dep = await account.deployments_get(org_id, team_id, project_id)
         if dep is None:
             raise ValueError(f'No deployment of {project_id} for team {team_id}')
+        (dep,) = await self._with_uses(org_id, [dep])
         return self.build_response(request, body=self._describe(dep))
 
     # =========================================================================

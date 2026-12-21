@@ -51,7 +51,7 @@ The result carries the stamps of plan 3.1: ``token`` (the control id),
 ``address``, ``resolved`` (the rung, ``@me`` for a pipeline the caller sent;
 ``team`` names the answering team), ``version`` (absent for a sent
 pipeline), ``engineKey``, ``credentials`` (the connection each credentialed
-node of the caller's own run resolved, ``{node id: connection id}``; absent
+node of the caller's own run resolved, ``{node id: {id, name, level}}``; absent
 for another caller's run and for a run with no credentialed node), ``converged``
 (``none``/``started``) and ``ignored`` (server-controlled arguments a NAME
 call passed: ``threads`` and ``args`` unless it is isolated and its own
@@ -63,7 +63,8 @@ on a spec run started for an app. A spec call may name the app it runs for
 (``appId``, attribution only): the run is stamped with it and lives in the
 app's namespace (``TaskCommands.on_execute``); a NAME call ignores it and
 lists it in ``ignored``, because a publication is paid for through its
-publisher.
+publisher. A NAME call lists a ``sentFrom`` in ``ignored`` too: it names the
+app a sent pipeline came from, and a name call sends none.
 
 The server adds no deadline of its own (plan 3.1): a request runs until the
 pipeline answers, fails, or the caller cancels its pipe. How long to wait is
@@ -71,7 +72,7 @@ the caller's decision, made on the client.
 """
 
 import uuid
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Tuple
 
 from ai.common.dap import DAPConn, TransportBase
 from .. import caller_stamp
@@ -79,6 +80,7 @@ from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
 from ai.constants import CONST_SUBMIT_INLINE_MAX
 
 from ..address import parse_target, refuse_team_option
+from ..task_credentials import levels_seen
 from ..types import TaskError, require_session
 
 if TYPE_CHECKING:
@@ -89,8 +91,9 @@ if TYPE_CHECKING:
 # ==== Shapes ===================================================================
 
 #: Arguments a NAME call may not set: the artifact and policy decide them (plan 1),
-#: and the publication, not an app, is what its usage is attributed to
-SERVER_CONTROLLED = ('threads', 'args', 'env', 'ttl', 'appId')
+#: the publication, not an app, is what its usage is attributed to, and ``sentFrom``
+#: marks a pipeline the caller sends, which a name call sends none of
+SERVER_CONTROLLED = ('threads', 'args', 'env', 'ttl', 'appId', 'sentFrom')
 
 #: What of ``SERVER_CONTROLLED`` a name call that asks for an isolated run keeps:
 #: its own engine settings, on the engine of its own it gets
@@ -197,7 +200,7 @@ class SubmitCommands(DAPConn):
         body: Dict[str, Any] = {}
         if data is not None:
             seq = request.get('seq')
-            body = await self._deliver(
+            body, connections = await self._deliver(
                 control,
                 args,
                 data,
@@ -205,6 +208,11 @@ class SubmitCommands(DAPConn):
                 session=(info, epoch),
                 request_seq=seq if isinstance(seq, int) else None,
             )
+            # The connections the frame ran on, read with its config: a restart in place while the request waited
+            # for its engine may have put others on the control since it was resolved
+            stamps = {key: value for key, value in stamps.items() if key != 'credentials'}
+            if connections:
+                stamps['credentials'] = connections
         # The control (and the delivery's answer) are the snapshot session's:
         # a session that replaced it during any await above gets neither
         require_session(self, epoch, _SESSION_CHANGED)
@@ -250,8 +258,13 @@ class SubmitCommands(DAPConn):
         applied = launch is not None and control.isolated and control.caller_id == caller
         kept = ISOLATED_KEEPS if applied else ()
         ignored = [key for key in SERVER_CONTROLLED if args.get(key) is not None and key not in kept]
+        seen = await levels_seen(self._account_info) if control.credentials else frozenset()
         return control, self._stamps(
-            control, converged='started' if resolution.started else 'none', ignored=ignored, caller=caller
+            control,
+            converged='started' if resolution.started else 'none',
+            ignored=ignored,
+            caller=caller,
+            seen=seen,
         )
 
     async def _resolve_spec(
@@ -274,15 +287,23 @@ class SubmitCommands(DAPConn):
         # Step 2: the control that answered, by its id, and what of the call
         # it did not apply (an ``env``; a useExisting attach's other spec)
         control = self._server.control_by_key(result['token'])
+        seen = await levels_seen(self._account_info) if control.credentials else frozenset()
         return control, self._stamps(
             control,
             converged=result.get('converged', 'none'),
             ignored=result.get('ignored') or [],
             caller=str(getattr(self._account_info, 'userId', '') or ''),
+            seen=seen,
         )
 
     def _stamps(
-        self, control: 'TaskControl', *, converged: str, ignored: Optional[List[str]] = None, caller: str = ''
+        self,
+        control: 'TaskControl',
+        *,
+        converged: str,
+        ignored: Optional[List[str]] = None,
+        caller: str = '',
+        seen: FrozenSet[Tuple[str, str]] = frozenset(),
     ) -> Dict[str, Any]:
         """
         The ``SUBMIT_RESULT`` stamps of plan 3.1 for ``control``: the control id in the token slot.
@@ -292,6 +313,8 @@ class SubmitCommands(DAPConn):
             converged: ``'started'`` or ``'none'``.
             ignored: What of the call was not applied.
             caller: The requesting user's id: ``credentials`` rides the stamps only for their own control.
+            seen: The levels the caller's credentials ``list`` shows them (``task_credentials.levels_seen``):
+                ``credentials`` names a connection only at one of them.
 
         Returns:
             The stamps.
@@ -313,7 +336,7 @@ class SubmitCommands(DAPConn):
         if control.app_id:
             stamps['appId'] = control.app_id
         # The connection each credentialed node resolved, for the caller's own control alone
-        connections = self._server.caller_connections(control, caller)
+        connections = self._server.caller_connections(control, caller, seen)
         if connections:
             stamps['credentials'] = connections
         return stamps
@@ -329,9 +352,9 @@ class SubmitCommands(DAPConn):
         *,
         session: Optional[Tuple[Any, int]] = None,
         request_seq: Optional[int] = None,
-    ) -> Dict[str, Any]:
+    ) -> Tuple[Dict[str, Any], Dict[str, Dict[str, str]]]:
         """
-        Run ``data`` through the control's engine in one ``process`` frame; the close body.
+        Run ``data`` through the control's engine in one ``process`` frame; the close body and the frame's connections.
 
         The engine opens a pipe, writes ``data`` and closes it for the one
         frame (``DataConn._process``). ``admitted_params`` (already admitted,
@@ -355,8 +378,20 @@ class SubmitCommands(DAPConn):
         and it and every frame's ``_caller`` carry that account, whatever a
         second ``auth`` does to the connection during the round trip. None
         reads the connection's account.
+
+        The connections returned beside the close body are the ones the
+        frame's config carried (``TaskServer.caller_connections``), read in
+        the same step as that config: empty for another caller's run and for
+        a run with no credentialed node, and each one only at a level the
+        caller's own credentials list shows them (read once, before the
+        engine is reached: a run that had no credentialed node then names
+        none).
         """
         caller, epoch = session if session is not None else (self._account_info, 0)
+        caller_id = str(getattr(caller, 'userId', '') or '')
+        connections: Dict[str, Dict[str, str]] = {}
+        # The levels the caller's credentials list shows them: a connection is named only at one of them
+        seen = await levels_seen(caller) if control.credentials else frozenset()
         # Step 0: data for a source that takes none (a listener, a scan) is
         # refused before a dormant engine is started for it
         refuse_data_to_self_driven(control)
@@ -399,6 +434,8 @@ class SubmitCommands(DAPConn):
                 caller=caller,
                 trace_number=trace_number,
             )
+            # The connections the config above carries: read from the control with no await between
+            connections.update(self._server.caller_connections(control, caller_id, seen))
             return self._data_request(prepared)
 
         async def _round_trip() -> Dict[str, Any]:
@@ -500,7 +537,7 @@ class SubmitCommands(DAPConn):
             # meanwhile is billable work (R190), as a streamed pipe's frames
             # are (cmd_data's forward)
             with task.request_in_flight(control.key):
-                return await _round_trip()
+                return await _round_trip(), connections
         finally:
             task.end_binding(correlation_id)
             control.end_request()

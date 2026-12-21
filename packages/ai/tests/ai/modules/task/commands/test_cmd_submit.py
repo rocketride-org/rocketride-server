@@ -179,6 +179,18 @@ async def test_an_isolated_name_call_keeps_its_threads_and_args_and_ignores_the_
 
 
 @pytest.mark.asyncio
+async def test_a_name_call_lists_the_app_it_says_it_was_sent_from_as_ignored(catalog, engines, deployments, data_path):
+    """``sentFrom`` marks a pipeline the caller sends; a name call sends none, so the mark is applied to nothing."""
+    ts = _server()
+    deployments.deploy('=team/team-1')
+
+    body = await _submit(_conn(ts, _caller()), name=ADDRESS, sentFrom='store.viewer')
+
+    assert body['converged'] == 'started' and body['ignored'] == ['sentFrom']
+    assert ts._task_control[body['token']].sent_from is None
+
+
+@pytest.mark.asyncio
 async def test_an_isolated_name_call_that_reaches_another_callers_control_names_its_threads_and_args_ignored(
     catalog, engines, deployments, data_path
 ):

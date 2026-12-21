@@ -593,7 +593,8 @@ def pipe_catalog_row(pipe_name: str, entry: Dict[str, Any]) -> Optional[Dict[str
     stay on ``metadata.manifest.billing`` for the approve path); ``icon``
     and ``readme`` are the version's immutable URLs built by the one builder
     every kind uses (``app_deploy.artifact_file_url``), absent when
-    undeclared.
+    undeclared. ``uses`` is the version's record of what it uses
+    (``connection_uses.recorded_uses``), absent when it records none.
 
     Args:
         pipe_name: The registry name ``developerId.pipeId``.
@@ -604,6 +605,7 @@ def pipe_catalog_row(pipe_name: str, entry: Dict[str, Any]) -> Optional[Dict[str
     """
     from ai.account.app_deploy import artifact_file_url, namespace_of
     from ai.account.pipe_bundle import is_listed
+    from ai.modules.task.connection_uses import recorded_uses
 
     metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
     manifest = metadata.get('manifest')
@@ -631,6 +633,10 @@ def pipe_catalog_row(pipe_name: str, entry: Dict[str, Any]) -> Optional[Dict[str
         url = artifact_file_url('pipe', pipe_name, version, manifest.get(key))
         if url:
             row[key] = url
+    # What the version uses, when it records it: absent for a version that records nothing
+    uses = recorded_uses(entry)
+    if uses is not None:
+        row['uses'] = uses
     return row
 
 
@@ -777,6 +783,8 @@ async def own_pipe_publications(account: Any, account_info: 'AccountInfo') -> Li
         PermissionError: Unauthenticated.
         Exception: A failing store, propagated (never read as "no pipes").
     """
+    from ai.account.app_deploy import stamp_publisher_names
+
     if account_info is None:
         raise PermissionError('Not authenticated')
     org_id, _ = _org_of(account_info)
@@ -816,6 +824,7 @@ async def own_pipe_publications(account: Any, account_info: 'AccountInfo') -> Li
             seen.add(pipe_name)
             group.append(_picker_entry(row, rung, team_names.get(team_id, '')))
         out.extend(sorted(group, key=lambda e: (e['name'].lower(), e['id'])))
+    await stamp_publisher_names(account, [(entry, org_id) for entry in out])
     return await stamp_costs(account, out)
 
 
@@ -843,6 +852,8 @@ async def search_public_pipes(account: Any, account_info: 'AccountInfo', search:
         ValueError: A blank search term.
         Exception: A failing store, propagated.
     """
+    from ai.account.app_deploy import stamp_publisher_names
+
     if account_info is None:
         raise PermissionError('Not authenticated')
     needle = (search or '').strip().lower()
@@ -854,8 +865,8 @@ async def search_public_pipes(account: Any, account_info: 'AccountInfo', search:
     # Step 1: the store's public pipe rows
     rows = await account.publish_list(org_id, 'pipe', [audience_fields(PUBLIC_AUDIENCE)])
 
-    # Step 2: the serving rows that match, once per pipe
-    out: List[Dict[str, Any]] = []
+    # Step 2: the serving rows that match, once per pipe, each with its publishing organization
+    out: List[Tuple[Dict[str, Any], str]] = []
     seen: set = set()
     for row in rows:
         pipe_name = _name_of(row)
@@ -866,8 +877,9 @@ async def search_public_pipes(account: Any, account_info: 'AccountInfo', search:
         if not any(needle in text.lower() for text in haystack) or not _in_scope(endpoints, pipe_name):
             continue
         seen.add(pipe_name)
-        out.append(_picker_entry(row, 'public'))
-    return await stamp_costs(account, sorted(out, key=lambda e: (e['name'].lower(), e['id'])))
+        out.append((_picker_entry(row, 'public'), str(row.get('orgId') or org_id)))
+    await stamp_publisher_names(account, out)
+    return await stamp_costs(account, sorted((entry for entry, _ in out), key=lambda e: (e['name'].lower(), e['id'])))
 
 
 # ==== The Catalog and the desktop (plan 9.1, Step 6b.4) ========================
@@ -969,6 +981,7 @@ async def reachable_pipe_entry(account: Any, account_info: 'AccountInfo', addres
     Returns:
         The entry (:func:`pipe_catalog_entry`), or None.
     """
+    from ai.account.app_deploy import stamp_publisher_names
     from ai.modules.task.address import validate_pipe_name
     from ai.modules.task.types import TaskError
 
@@ -981,9 +994,12 @@ async def reachable_pipe_entry(account: Any, account_info: 'AccountInfo', addres
     if pin is None:
         return None
 
-    # Step 2: the listing of the version that answers
+    # Step 2: the listing of the version that answers, its publisher by name
     entry = await _version_entry(account, pin.deployment.org_id, address, pin.version)
-    return pipe_catalog_entry(address, entry, pin.rung)
+    listed = pipe_catalog_entry(address, entry, pin.rung)
+    if listed is not None:
+        await stamp_publisher_names(account, [(listed, pin.deployment.org_id)])
+    return listed
 
 
 async def catalog_pipe_entries(account: Any, account_info: 'AccountInfo') -> List[Dict[str, Any]]:
@@ -1000,7 +1016,10 @@ async def catalog_pipe_entries(account: Any, account_info: 'AccountInfo') -> Lis
     listed pipe opens in the one host app. The registry is read once for the
     whole listing (``deployments_version_entries``): a version it does
     not hold is left off, and a registry that cannot be read leaves the
-    agents off (logged), as an app whose artifact cannot be read is.
+    agents off (logged), as an app whose artifact cannot be read is. Each
+    entry names its publisher by its organization's name too
+    (``publisherName``, ``app_deploy.stamp_publisher_names``), as every
+    listing of an agent does: the pickers and one agent's entry.
 
     Args:
         account: The account singleton.
@@ -1013,6 +1032,8 @@ async def catalog_pipe_entries(account: Any, account_info: 'AccountInfo') -> Lis
         PermissionError: Unauthenticated.
         Exception: A failing publish table, propagated (never read as "no pipes").
     """
+    from ai.account.app_deploy import stamp_publisher_names
+
     # Step 1: the caller's own rungs, then the store's rows
     own = await own_pipe_publications(account, account_info)
     org_id, _ = _org_of(account_info)
@@ -1041,13 +1062,15 @@ async def catalog_pipe_entries(account: Any, account_info: 'AccountInfo') -> Lis
         entries = {}
 
     # Step 4: each listed version as its entry; one the registry does not hold is unlisted
-    out: List[Dict[str, Any]] = []
+    out: List[Tuple[Dict[str, Any], str]] = []
     for pipe_name, publisher_org, version, rung in picks:
         listed = pipe_catalog_entry(pipe_name, entries.get((publisher_org, pipe_name, version)), rung)
         if listed is not None:
-            out.append(listed)
-    # One call for every agent of the Catalog (the edition keeps the answers for ten minutes)
-    return await stamp_costs(account, out)
+            out.append((listed, publisher_org))
+    # One read of the publishers' names, and one call of the costs, for every agent of the Catalog (the edition keeps
+    # the costs for ten minutes)
+    await stamp_publisher_names(account, out)
+    return await stamp_costs(account, [entry for entry, _ in out])
 
 
 async def desktop_pipe_tiles(

@@ -175,6 +175,7 @@ def parse_ttl(value: Any) -> float:
 if TYPE_CHECKING:
     from ai.account.file_store import DeclaredRoot
 
+    from .task_consent import ConsentBasis
     from .task_credentials import NodeCredential
     from .task_engine import TaskEngine
 
@@ -345,8 +346,8 @@ def control_key(
     (R252), appends :data:`REF_SUFFIX` and the registry version it was
     loaded from (``ref_version``) after the app: a body-sent run of the
     same app and address is another control, so a ``useExisting`` body
-    call never attaches to it and never runs on the app's own connection
-    choices; and a run of another version of the app's pipe is another
+    call never attaches to it and never runs the app's own pipe; and a run
+    of another version of the app's pipe is another
     control too, so a ``useExisting`` call for one version never attaches
     to, and never runs the pipe of, another. The
     registry's primary key is the control id; this is the index a NAME
@@ -512,9 +513,9 @@ class AppPipeRef:
     after it found the version in what the caller is served, the pipe in
     the version's ``metadata.pipes`` and the file's digest unchanged; never
     read from a request's arguments. A control that carries one runs
-    exactly the bytes the app's version shipped, so its connection choices
-    are the app's (``task_credentials.pipeline_key``) and its index key is
-    its own (:data:`REF_SUFFIX`).
+    exactly the bytes the app's version shipped, so the connection names its
+    nodes give are the app's, and its index key is its own
+    (:data:`REF_SUFFIX`).
 
     Attributes:
         app_id: The app's registry name.
@@ -531,6 +532,27 @@ class AppPipeRef:
     path: str
     project_id: str
     org_id: str = ''
+
+
+@dataclass(frozen=True)
+class AppOrigin:
+    """
+    The app a run was sent from, and the organization that publishes it (``task_origin.run_origin``).
+
+    Set at the start of a pipeline the caller sent, from the call's ``sentFrom`` (which the shell sets on every run
+    an app's client sends) or from the app pipe the server loaded for a by-reference run; never from ``appId``. The
+    publisher is the server's own record: the org whose store tree serves a loaded version, else the org that owns
+    the app's namespace. A control never changes its origin.
+
+    Attributes:
+        app_id: The app's registry name.
+        publisher_org_id: The publishing organization's id; '' when no organization claims the app's namespace.
+        version: The registry version a by-reference run loaded its pipe from; None for a pipeline the app sent.
+    """
+
+    app_id: str
+    publisher_org_id: str
+    version: Optional[int] = None
 
 
 # ==== The rung table ===========================================================
@@ -880,16 +902,19 @@ class TaskControl:
             recomputes it.
         credentials: Each node with a credential, by node id, resolved
             with the spec as one ``NodeCredential``: the
-            keyring row it runs on, the choice the ladder gives its caller
-            (``task_credentials.select_account``); its scopes, the catalog
-            names its label carries and the targets read from its config (a
-            collection) kept for the approval; and the value its config
+            keyring row it runs on, the connection the node's name finds on
+            the run's levels (``task_credentials.look_up``); its scopes, the
+            catalog names its label carries and the targets read from its
+            config (a collection); and the value its config
             carries under the reserved key ``credential`` (``{node,
             control, url, host, port, user, verify, scopes}``, ``scopes``
             the catalog names). Not secret; the credential fetch reads the row
             and scopes for each node of this control. The value names
             this control, so the global key hashes a control of its own for
             a pipeline with one.
+        consent_basis: The consent grants the spec's start rested on and
+            when it read them (``task_consent.ConsentBasis``), or None.
+        spec_checked_at: Monotonic time the spec's start began its checks.
         parameters: The pipeline's ``parameters`` admission map (plan 5.2).
         trace_level: The control's trace level (plan 7.4).
         ttl: The control's idle ttl in seconds; 0 means no idle limit.
@@ -935,9 +960,12 @@ class TaskControl:
             server loaded it from a version it serves the caller (R252);
             None for every run whose pipeline the call sent. Set by the
             server's resolver only, never from arguments, and never
-            changed: it puts :data:`REF_SUFFIX` and its version on the index key and keys
-            the run's connection choices by the app
-            (``app:<appId>/<project_id>``).
+            changed: it puts :data:`REF_SUFFIX` and its version on the index key.
+        sent_from: The app this control's run was sent from and its
+            publisher (:class:`AppOrigin`); None for a run sent with no mark
+            (the builder, the CLI, an SDK) and on every published rung.
+            Never changed; a request with another origin never reuses the
+            control. Consent reads it through ``task_origin.sent_from_app``.
         isolated: True when the call asked for an isolated run
             (``--isolated`` in its ``args``): its engine is the caller's own
             (``hash+<properties>:<callerId>``) and the caller's ``threads`` and
@@ -1066,6 +1094,14 @@ class TaskControl:
     # another spec's scopes
     credentials: Dict[str, 'NodeCredential'] = field(default_factory=dict, repr=False, compare=False)
 
+    # The consent grants the spec's start rested on and when it read them (task_consent.require_consent); None when
+    # it rested on none. Read once, when the control is registered or a restart puts the spec in place
+    consent_basis: Optional['ConsentBasis'] = field(default=None, repr=False, compare=False)
+
+    # Monotonic time the spec's start began its checks (TaskServer._build_spec): a release stamped after it (a
+    # personal publication's publisher who left) refuses the control's registration or the restart's put-in-place
+    spec_checked_at: float = field(default=0.0, repr=False, compare=False)
+
     # The pipes this control has open, by slot (plan 3.1 P1/P2), and what its
     # bindings did so far (plan 7.5). An engine numbers its own slots, so one
     # slot can name a pipe open on each engine the control holds (the engine
@@ -1139,6 +1175,9 @@ class TaskControl:
     # The app pipe the server loaded for a by-reference run (R252); None
     # when the call sent the pipeline
     by_reference: Optional[AppPipeRef] = None
+
+    # The app the run was sent from and its publisher; None for a run with no mark
+    sent_from: Optional[AppOrigin] = None
 
     # The run asked for an engine of its caller's own (``--isolated`` in its
     # args): the caller's threads and args apply there. Otherwise the run is
@@ -1481,6 +1520,7 @@ class TaskControl:
             listing=self.listing,
             app_id=self.app_id,
             by_reference=self.by_reference,
+            sent_from=self.sent_from,
             isolated=self.isolated,
             ttl=self.ttl,
             trace_level=self.trace_level,
@@ -1517,6 +1557,7 @@ class TaskControl:
         self.pinned = identity.pinned
         self.listing = identity.listing
         self.app_id = identity.app_id
+        self.sent_from = identity.sent_from
         self.subscription_allowed_at = identity.subscription_allowed_at
 
     def put_spec(self, spec: 'TaskControl') -> None:
@@ -1561,6 +1602,8 @@ class TaskControl:
             node: replace(credential, value={**copy.deepcopy(credential.value), 'control': self.control_id})
             for node, credential in spec.credentials.items()
         }
+        self.consent_basis = spec.consent_basis
+        self.spec_checked_at = spec.spec_checked_at
         if self.credentials and spec.control_id != self.control_id:
             self.global_key = global_key_of(self.resolved_caller_config())
 
@@ -1641,17 +1684,25 @@ class TaskControl:
                 identity['pinned'] = True
         return identity
 
-    def connection_ids(self) -> Dict[str, str]:
+    def connections(self) -> Dict[str, Dict[str, str]]:
         """
-        The connection each credentialed node of the run resolved, by node id: the keyring row's id, never a secret.
+        The connection each credentialed node of the run resolved, by node id: its id, name and level, never a secret.
 
         Read from ``credentials``, the map the spec's checks resolved (a restart in place replaces it with its
         spec), so it names what the run runs on now.
 
         Returns:
-            ``{node id: connection id}``; empty when no node of the run is credentialed.
+            ``{node id: {id, name, level}}``: the keyring row's id, the connection's name as stored and whose it
+            is (``user``, ``team`` or ``org``); empty when no node of the run is credentialed.
         """
-        return {node_id: str(credential.account.row_id) for node_id, credential in self.credentials.items()}
+        return {
+            node_id: {
+                'id': str(credential.account.row_id),
+                'name': str(credential.account.name),
+                'level': str(credential.account.scope),
+            }
+            for node_id, credential in self.credentials.items()
+        }
 
     def publication(self) -> Tuple[str, Optional[int]]:
         """

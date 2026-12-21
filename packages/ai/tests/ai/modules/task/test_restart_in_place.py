@@ -2519,29 +2519,6 @@ async def test_another_person_restarting_unchanged_with_an_env_keeps_the_run_exa
 
 
 @pytest.mark.asyncio
-async def test_another_persons_restart_records_no_requirements_and_the_persons_own_restart_does(
-    catalog, engines, monkeypatch
-):
-    """Another person's restart runs the run's own pipeline: it records none, so a refused one cannot overwrite the person's."""
-    calls = []
-    real = task_server_module.resolve_credentials
-
-    async def resolve(control, told=None, *, record=True):
-        calls.append(record)
-        return await real(control, told, record=record)
-
-    monkeypatch.setattr(task_server_module, 'resolve_credentials', resolve)
-    ts = _server()
-    control = await _team_run(ts, _pipeline())
-    calls.clear()
-
-    await _restart_as(ts, control, _pipeline(), _person('user-b'))
-    await _restart_as(ts, control, _pipeline(), _person('user-a'))
-
-    assert calls == [False, True]
-
-
-@pytest.mark.asyncio
 async def test_another_persons_restart_is_refused_when_the_runs_person_restarted_it_meanwhile(
     catalog, engines, monkeypatch
 ):
@@ -2557,8 +2534,8 @@ async def test_another_persons_restart_is_refused_when_the_runs_person_restarted
     entered, gate = asyncio.Event(), asyncio.Event()
 
     async def held(self, candidate, launch_args, **kwargs):
-        # Only another person's restart records no requirements: that one waits in its build
-        if kwargs.get('record') is False:
+        # The teammate's restart, told to them: that one waits in its build
+        if getattr(kwargs.get('told'), 'userId', '') == 'user-b':
             entered.set()
             await gate.wait()
         return await build(self, candidate, launch_args, **kwargs)
@@ -2643,15 +2620,14 @@ async def test_a_run_with_no_person_is_restarted_with_a_change_by_a_teammate(cat
 
 
 @pytest.mark.asyncio
-async def test_a_refused_restart_writes_no_requirement_and_names_no_connection(catalog, engines, monkeypatch):
-    """Refused before anything resolves: the person's requirements are not written and no connection id goes out."""
-    written = []
+async def test_a_refused_restart_looks_no_connection_up_and_names_none(catalog, engines, monkeypatch):
+    """Refused before anything resolves: no connection is looked up and no connection id goes out."""
+    resolved = []
 
-    async def resolve(control):
-        # What the credential step does for a node of the person's: it writes
-        # the pipeline's nodes as the person's requirements, then refuses
+    async def resolve(control, told=None):
+        # What the credential step does for a node of the person's: it looks the node's name up, then refuses
         # naming the person's connection
-        written.append((control.userId, [component['id'] for component in control.pipeline['components']]))
+        resolved.append((control.userId, [component['id'] for component in control.pipeline['components']]))
         raise TaskError(
             TaskError.AUTH_REQUIRED,
             'The pipeline needs a credential for prompt_2',
@@ -2665,7 +2641,7 @@ async def test_a_refused_restart_writes_no_requirement_and_names_no_connection(c
     with pytest.raises(PermissionError) as err:
         await _restart_as(ts, control, _one_more_node(), _person('user-b'))
 
-    assert written == []
+    assert resolved == []
     assert getattr(err.value, 'missing', None) is None and 'row-of-user-a' not in str(err.value)
 
 

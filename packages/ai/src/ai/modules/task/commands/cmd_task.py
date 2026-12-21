@@ -66,6 +66,7 @@ from ..address import in_endpoint_scope, validate_app_id
 from .. import node_store
 from .cmd_monitor import MonitorCommands
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe, with_loaded_pipeline
+from ..task_origin import require_restart_origin, run_origin
 from ..engine_key import key_owner
 from ..task_control import RESOLVE_ATTACH
 from ..types import require_session
@@ -148,9 +149,11 @@ class TaskCommands(DAPConn):
                   (R252, ``app_pipe.resolve_app_pipe``): the server loads
                   it from that version, which must be one it serves the
                   caller, and the control is marked as the app's
-                  (index key ``...@<appId>#ref.<version>``, connection choices
-                  under ``app:<appId>/<project_id>``). No ``pipeline``,
-                  ``token`` or ``appId`` beside it. An ``env`` an older
+                  (index key ``...@<appId>#ref.<version>``). No ``pipeline``,
+                  ``token`` or ``appId`` beside it. ``sentFrom`` (optional)
+                  names the app whose client sent the run: the control keeps
+                  it with the app's publisher (``task_origin.run_origin``),
+                  for consent. An ``env`` an older
                   client still sends is applied to nothing and refuses
                   nothing: the reply lists it in ``ignored``
                   (``TaskServer.start_task``)
@@ -158,11 +161,12 @@ class TaskCommands(DAPConn):
         Returns:
             Dict[str, Any]: Execute response with the task address and initialization event; for the caller's
             own control, ``credentials`` names the connection each credentialed node of the run resolved
-            (``{node id: connection id}``, ``TaskServer.start_task``)
+            (``{node id: {id, name, level}}``, ``TaskServer.start_task``)
 
         Raises:
-            TaskError: TASK_INVALID_ARGUMENT (``field='appId'``) for an
-                ``appId`` that is not an app's registry name, and for the
+            TaskError: TASK_INVALID_ARGUMENT (``field='appId'`` or
+                ``'sentFrom'``) for an ``appId`` or ``sentFrom`` that is not
+                an app's registry name, and for the
                 by-reference refusals ``resolve_app_pipe`` names
             PermissionError: ``app`` names a version the caller is not served;
                 ``SessionChanged`` when the session was replaced before the
@@ -283,6 +287,12 @@ class TaskCommands(DAPConn):
                 require_session(self, epoch, "The session changed while the app's pipe was loaded: run it again")
                 self.verify_plans(info, pipeline)
 
+            # Where the run was sent from: the app whose client sent it, or the app pipe the server loaded, with its
+            # publisher from the server's own record (task_origin.run_origin). The appId below is never read for it
+            sent_from = await run_origin(
+                args, by_reference=by_reference, own_developer_id=developer_id, own_org_id=org_id
+            )
+
             # The app the spec is run for, when the call names one:
             # attribution only. Nothing is checked but its grammar: the
             # caller (user, team, org) pays exactly as without it, so naming
@@ -322,6 +332,7 @@ class TaskCommands(DAPConn):
                 owner_account=info,
                 app_id=app_id,
                 by_reference=by_reference,
+                sent_from=sent_from,
             )
 
             # The start awaited (the wait for running can take seconds): the
@@ -402,13 +413,17 @@ class TaskCommands(DAPConn):
         Args:
             request (Dict[str, Any]): Restart request whose arguments carry
                 the control id in ``token``, the ``pipeline`` and optionally
-                ``ttl`` and ``pipelineTraceLevel``; an ``env`` is applied to
+                ``ttl``, ``pipelineTraceLevel`` and ``sentFrom`` (the app
+                the new pipeline was sent from); an ``env`` is applied to
                 nothing
 
         Returns:
             Dict[str, Any]: The control's identity stamps
 
         Raises:
+            TaskError: TASK_INVALID_ARGUMENT (``field='sentFrom'``) when the
+                run was sent from another app, or from none
+                (``task_origin.require_restart_origin``)
             Exception: If the restart is refused
         """
         try:
@@ -417,6 +432,9 @@ class TaskCommands(DAPConn):
             # run (sys.admin bypasses). A dev-team check alone let any
             # task.control holder restart other teams' tasks.
             control = self.get_control(request, 'task.control')
+
+            # A run takes a new pipeline only from where it was sent from: an app's from that app
+            require_restart_origin(control, request.get('arguments') or {})
 
             # A restart resolves the run's node connections on the team again,
             # so re-check access to the team as on_execute does: get_control

@@ -1030,6 +1030,68 @@ async def test_a_call_naming_the_published_version_also_means_its_default_source
     assert await _answer(ts, 'acme.docBrain.prompt_1:2', reader, RESOLVE_ATTACH) == TaskError.NOT_REGISTERED
 
 
+async def test_a_named_version_means_its_default_source_beside_another_sources_run_of_it(catalog, engines, deployments):
+    """Version 2's default is webhook_1 and only webhook_2 runs version 2: ``:2`` still means webhook_1 on every
+    verb, and webhook_2's run is reached by naming it.
+    """
+    deployments.deploy('=team/team-1', version=2, pipeline=_two_webhooks('webhook_1', 'v2'))
+    ts = _server()
+    reader = _team_reader(['task.data'])
+    other = await _resolve(ts, 'acme.docBrain.webhook_2:2', reader, 'task.data')
+    assert (other.source, other.version, other.pinned) == ('webhook_2', 2, True)
+
+    # Before the default runs: an attach finds no run of it, and a read describes it without running it
+    assert await _answer(ts, 'acme.docBrain:2', reader, RESOLVE_ATTACH) == TaskError.NOT_REGISTERED
+    resolution = await ts.resolve_target(reader, 'acme.docBrain:2', 'task.data', mode=RESOLVE_READ)
+    assert resolution.control is None and resolution.artifact.get('source') == 'webhook_1'
+
+    # A start runs the default on a control of its own, which every verb then answers with
+    started = await _resolve(ts, 'acme.docBrain:2', reader, 'task.data')
+    assert (started.source, started.version, started.pinned) == ('webhook_1', 2, True)
+    assert started is not other
+    for mode in (RESOLVE_READ, RESOLVE_START, RESOLVE_ATTACH):
+        assert await _answer(ts, 'acme.docBrain:2', reader, mode) is started, mode
+        assert await _answer(ts, 'acme.docBrain.webhook_2:2', reader, mode) is other, mode
+
+
+async def test_a_named_version_with_two_sources_running_answers_with_its_default(catalog, engines, deployments):
+    """Both sources of version 2 run on controls of their own: ``:2`` is the default's, never ambiguous."""
+    deployments.deploy('=team/team-1', version=2, pipeline=_two_webhooks('webhook_1', 'v2'))
+    ts = _server()
+    reader = _team_reader(['task.data'])
+    other = await _resolve(ts, 'acme.docBrain.webhook_2:2', reader, 'task.data')
+    default = await _resolve(ts, 'acme.docBrain.webhook_1:2', reader, 'task.data')
+    assert (default.source, other.source) == ('webhook_1', 'webhook_2')
+
+    for mode in (RESOLVE_READ, RESOLVE_START, RESOLVE_ATTACH):
+        assert await _answer(ts, 'acme.docBrain:2', reader, mode) is default, mode
+        assert await _answer(ts, 'acme.docBrain.webhook_2:2', reader, mode) is other, mode
+
+
+async def test_a_named_version_with_no_default_and_two_sources_running_needs_a_source(catalog, engines, deployments):
+    """Version 2 declares no default and both its sources run: ``:2`` asks for one; one running answers alone."""
+    pipeline = _two_webhooks('webhook_1', 'v2')
+    del pipeline['source']
+    for component in pipeline['components']:
+        if component['provider'] == 'rocketride.webhook':
+            component['config']['mode'] = 'Source'
+    deployments.deploy('=team/team-1', version=2, pipeline=pipeline)
+    ts = _server()
+    reader = _team_reader(['task.data'])
+
+    other = await _resolve(ts, 'acme.docBrain.webhook_2:2', reader, 'task.data')
+    for mode in (RESOLVE_READ, RESOLVE_START, RESOLVE_ATTACH):
+        assert await _answer(ts, 'acme.docBrain:2', reader, mode) is other, mode
+
+    first = await _resolve(ts, 'acme.docBrain.webhook_1:2', reader, 'task.data')
+    for mode in (RESOLVE_READ, RESOLVE_START, RESOLVE_ATTACH):
+        with pytest.raises(TaskError) as excinfo:
+            await ts.resolve_target(reader, 'acme.docBrain:2', 'task.data', mode=mode)
+        assert excinfo.value.code == TaskError.SOURCE_REQUIRED, mode
+        assert excinfo.value.sources == ['webhook_1', 'webhook_2'], mode
+    assert await _answer(ts, 'acme.docBrain.webhook_1:2', reader, RESOLVE_START) is first
+
+
 def _promoted_after_the_version_is_read(monkeypatch, deployments, change='promote'):
     """
     Each call re-arms: version 2 is published, and the rung moves on once a read has seen version 2.

@@ -472,7 +472,7 @@ async def test_on_restart_rechecks_the_callers_access_to_the_team():
     server = MagicMock()
     server.restart_task = AsyncMock()
     conn = _make_conn(account_info=_account_info(), server=server)
-    conn.get_control = MagicMock(return_value=SimpleNamespace(teamId='team-9'))
+    conn.get_control = MagicMock(return_value=SimpleNamespace(teamId='team-9', sent_from=None))
     conn.verify_team_permission = MagicMock(side_effect=PermissionError("Permission 'task.control' denied"))
 
     with pytest.raises(PermissionError, match='denied'):

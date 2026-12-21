@@ -43,6 +43,7 @@ from ai.constants import CONST_BINDING_GRACE_SECONDS
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.commands.cmd_monitor import MonitorCommands
 from ai.modules.task.task_control import ControlStats, TaskControl
+from ai.modules.task.task_credentials import CredentialDecl
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_server import TaskServer
 from ai.modules.task.trace_owner import TraceOwners
@@ -1525,11 +1526,17 @@ async def test_what_a_fetch_hands_out_comes_back_masked_in_that_controls_engine_
         'local_1': SimpleNamespace(account=SimpleNamespace(row_id='row-1', provider='postgres'), scopes=None)
     }
     monkeypatch.setattr(node_credentials, '_control_of', lambda task, arguments: (control, None))
-    monkeypatch.setattr(node_credentials, '_declaration', lambda control, node_id, type_name: (None, {}))
+    monkeypatch.setattr(
+        node_credentials, '_declaration', lambda control, node_id, type_name: (CredentialDecl(type_name), {})
+    )
     monkeypatch.setattr(
         node_credentials,
         '_read_row',
-        lambda row_id, type_name, hosted=False: ({'user': 'svc-writer', 'password': password}, frozenset({'password'})),
+        lambda row_id, type_name, hosted=False: (
+            {'user': 'svc-writer', 'password': password},
+            frozenset({'password'}),
+            {'scopes': {}, 'name': 'Prod', 'level': 'user'},
+        ),
     )
     try:
         reply = await node_credentials._answer(engine, {'node': 'local_1', 'type': 'postgres', 'correlationId': 'c1'})

@@ -98,6 +98,7 @@ from typing import (
     Callable,
     Dict,
     Any,
+    FrozenSet,
     NamedTuple,
     Optional,
     Set,
@@ -139,10 +140,13 @@ from ai.account.roots import KIND_CONTROL, KIND_ME, KIND_NONE, KIND_ORG, KIND_PU
 from ai.account.file_store import declared_roots
 from ai.account.store import StorageError, Store
 from ai.account.server_bus import (
+    TOPIC_CONSENT_ANSWERED,
+    TOPIC_CONSENT_REVOKED,
     TOPIC_CREDENTIALS_CHANGED,
     TOPIC_DOORS_RETIRE_TARGET,
     TOPIC_HOLDS_RELEASE_DEPLOYMENT,
     TOPIC_HOLDS_RELEASE_ORG,
+    TOPIC_HOLDS_RELEASE_PUBLISHER,
     TOPIC_HOLDS_RELEASE_TEAM,
     BusMessage,
     server_bus,
@@ -158,6 +162,7 @@ from .task_control import (
     RESOLVE_START,
     RUNGS,
     SENT_RUNG,
+    AppOrigin,
     AppPipeRef,
     DeploymentRef,
     Drain,
@@ -196,7 +201,15 @@ from .task_engine import (
 )
 from .launcher import Launcher, create_launcher
 from .types import LAUNCH_TYPE, EngineState, TaskError, TaskPermissionDenied
-from .task_credentials import resolve_credentials
+from .task_consent import Revoked, require_consent, rests_on
+from .task_credentials import (
+    PUBLISHER_LEFT,
+    levels_seen,
+    person_levels,
+    require_publisher,
+    resolve_credentials,
+    unattended_personal,
+)
 from .pipeline import MultipleSourcesError, resolve_implied_source
 from .commands.cmd_monitor import control_key as control_subscription_key, owner_key
 from .address import (
@@ -559,7 +572,9 @@ def _revoked_cause(reason: str, address: str) -> str:
     The start of the refusal a revoked control gets, by why it was revoked.
 
     Args:
-        reason: 'unpublished' (its deployment) or ``CONST_DELETED_REASON`` (a team or org of its run).
+        reason: 'unpublished' (its deployment), ``CONST_DELETED_REASON`` (a team or org of its run) or
+            :data:`CONSENT_REVOKED_REASON` (a consent grant its start rested on) or ``PUBLISHER_LEFT`` (its
+            personal publication's publisher left the organization).
         address: The control's address.
 
     Returns:
@@ -567,7 +582,15 @@ def _revoked_cause(reason: str, address: str) -> str:
     """
     if reason == CONST_DELETED_REASON:
         return f'The team or organization the run of {address!r} belongs to was deleted'
+    if reason == CONSENT_REVOKED_REASON:
+        return f'A consent the run of {address!r} rested on was revoked'
+    if reason == PUBLISHER_LEFT:
+        return f'The person who published {address!r} is no longer a member of the organization'
     return f'The deployment serving {address!r} was disabled or removed'
+
+
+#: Why a run ends, or is refused before it runs, when a consent grant it rested on is revoked.
+CONSENT_REVOKED_REASON = 'consent revoked'
 
 
 #: A team or an org a deletion releases: ``(SCOPE_TEAM, <org id>, <team id>)``
@@ -1080,6 +1103,8 @@ class TaskServer(DAPBase):
             (the OSS ``credentials.json``), or None
         _scope_revoked: Teams and orgs whose runs a deletion released, by
             the time of the release (the kill switch of a deletion)
+        _consent_revoked_at: Consent grants revoked, by the time this
+            process heard of each (``consent_revoked``)
         _bus_loop / _bus_unsubscribes: The loop and the subscriptions of
             ``subscribe_server_bus`` (releases other processes publish)
         _connection_id: Monotonic counter for connection identification
@@ -1102,6 +1127,17 @@ class TaskServer(DAPBase):
     # Empty and read-only as a class default, for the same reason as above;
     # _release_scope_holds replaces it with a new mapping, never edits it
     _scope_revoked: Mapping[Scope, float] = MappingProxyType({})
+
+    # Consent grants revoked, by the monotonic time this process heard of each (consent_revoked): a start or a
+    # restart whose consent check read a grant before it was revoked is refused when it would take effect
+    # (_spec_revoked). Empty and read-only as a class default, for the same reason as above;
+    # consent_revoked replaces it with a new mapping, never edits it
+    _consent_revoked_at: Mapping[Revoked, float] = MappingProxyType({})
+
+    # People who left an organization or were disabled, by the monotonic time this process heard of each
+    # (release_publisher_holds): a personal publication's run with no person whose start checked its publisher
+    # before that is refused when it would be registered. Empty and read-only as a class default, as above
+    _publisher_left_at: Mapping[str, float] = MappingProxyType({})
 
     # This process's id on the server bus, carried in each envelope it sends
     # so its own subscription skips it: minted on first use, one
@@ -2137,7 +2173,11 @@ class TaskServer(DAPBase):
         version. So one caller may run several versions of one pipe at once,
         each on its own control (and, by the engine rule, on one engine per
         shape and node versions), and a promotion never moves a named
-        version's control. The rung's published version needs nothing more
+        version's control. An address with no source is the version's default
+        source (its artifact's ``source``, else its one marked source): only
+        that source's control of the version answers, and a version with no
+        default answers with its one live source and asks for a name among
+        several. The rung's published version needs nothing more
         than an ordinary call; any other must be on the publication's
         registry rail and not ``failed``, needs ``task.control`` on a team or
         the org rung, and on ``@public`` must be ``ready``.
@@ -2228,7 +2268,11 @@ class TaskServer(DAPBase):
         if address.source is not None:
             addresses = [build_address(*address)]
         else:
-            sources = self._task_control.sources_of(address.developer_id, address.pipe_id)
+            # A two-segment address is the version's default source, as its start and read decide
+            # (_artifact_source): only that source's control answers. A version with no default keeps
+            # every source, and several live ones need a name
+            default = await self._published_default(pinned_pin, address, attach=mode == RESOLVE_ATTACH)
+            sources = [default] if default else self._task_control.sources_of(address.developer_id, address.pipe_id)
             addresses = [build_address(address.developer_id, address.pipe_id, source) for source in sources if source]
         registered = [
             c
@@ -5104,9 +5148,37 @@ class TaskServer(DAPBase):
                     return CONST_DELETED_REASON
         return None
 
+    def _spec_revoked(self, control: TaskControl) -> Optional[str]:
+        """
+        Why a spec's start checks no longer hold: a consent grant it rested on revoked after its check read it, or a
+        personal publication's publisher who left after its start read them as a member.
+
+        Such an event that lands between the check (``task_consent.require_consent``,
+        ``task_credentials.require_publisher``) and the moment the spec takes effect finds no control to end
+        (:meth:`consent_revoked`, :meth:`release_publisher_holds`): its stamp is read here instead. Read only when a
+        control is registered or a restart puts its spec in place, never per request.
+
+        Args:
+            control: The control (or a restart's checked copy) whose start set ``consent_basis`` and
+                ``spec_checked_at``.
+
+        Returns:
+            :data:`CONSENT_REVOKED_REASON` or ``PUBLISHER_LEFT``; None when the checks still hold.
+        """
+        basis = control.consent_basis
+        if basis is not None and self._consent_revoked_at:
+            if any(self._consent_revoked_at.get(grant, 0.0) >= basis.read_at for grant in basis.grants):
+                return CONSENT_REVOKED_REASON
+        if self._publisher_left_at and unattended_personal(control):
+            left = self._publisher_left_at.get(str(control.userId or ''))
+            if left is not None and left >= control.spec_checked_at:
+                return PUBLISHER_LEFT
+        return None
+
     def _refuse_if_revoked(self, control: TaskControl, state_epoch: float) -> None:
         """
-        Refuse to register a control through a deployment revoked, or of a team or org deleted, since ``state_epoch``.
+        Refuse to register a control through a deployment revoked, or of a team or org deleted, since ``state_epoch``,
+        or whose start's checks no longer hold (:meth:`_spec_revoked`).
 
         Args:
             control: The control about to be registered.
@@ -5114,10 +5186,10 @@ class TaskServer(DAPBase):
                 (when the start began, for a run through no deployment).
 
         Raises:
-            TaskError: TASK_ENGINE_UNAVAILABLE with ``reason`` 'unpublished'
-                or ``CONST_DELETED_REASON``.
+            TaskError: TASK_ENGINE_UNAVAILABLE with ``reason`` 'unpublished',
+                ``CONST_DELETED_REASON``, :data:`CONSENT_REVOKED_REASON` or ``PUBLISHER_LEFT``.
         """
-        revoked = self._revoked_after(control, state_epoch)
+        revoked = self._revoked_after(control, state_epoch) or self._spec_revoked(control)
         if revoked is None:
             return
         raise TaskError(
@@ -5181,23 +5253,28 @@ class TaskServer(DAPBase):
         """
         Make a connection's write reach every live control whose resolved credentials name its row.
 
-        The engine running such a control is told to end every IGlobal of it, every caller's
+        On an edit, the engine running such a control is told to end every IGlobal of it, every caller's
         (:meth:`_release_control_globals`): a slot no binding holds ends now, and the control's next request builds
-        a fresh one, whose credential fetch reads the row as it is now (refused in words once it is disabled or
-        deleted). Nothing is compared: whether the keyring keeps a revision or not, the release goes.
+        a fresh one, whose credential fetch reads the row as it is now. Nothing is compared: whether the keyring
+        keeps a revision or not, the release goes. A slot a binding holds ends at that binding's release, so the
+        control keeps the old secret while that work runs: a request or a streamed pipe until it ends, and a
+        self-driven source (a listener, a scan) for its whole life, since its own work runs on the engine's default
+        slot, which no release ends. Such a control is counted in ``stillHeld``. A control whose engine is not
+        running (starting, stopping, stopped, dormant, moved by a restart, or none yet) holds no IGlobal: its next
+        request fetches the row again. An edit leaves it as it is and does not count it.
 
-        A slot a binding holds ends at that binding's release, so the control keeps the old secret while that work
-        runs: a request or a streamed pipe until it ends, and a self-driven source (a listener, a scan) for its whole
-        life, since its own work runs on the engine's default slot, which no release ends. Such a control is counted
-        in ``stillHeld``. On a disable or a delete, whose point is that the key stops being used, a stop of each one
-        is started (:meth:`stop_task`), in the background so the reply is not held: the control goes, so no later
-        request runs on it, and on an engine other controls share, a request already running finishes first.
+        On a disable, a delete or a sign-out, every live control the row's own start found is ended: one on a
+        running engine, one whose engine is starting, and one waiting for its next request (dormant, or moved by a
+        restart). Kept, each would answer every request with its node's refusal, since a control never looks its
+        names up again. Each is stopped as the server stops a control for any other reason (:meth:`stop_task`,
+        reason ``connection revoked``), in the background so the reply is not held: its listeners hear its run end
+        with that reason, and the caller's next start looks the name up again, finding the next level's connection
+        or refused in words. On an engine other controls share, a request already running finishes first; an
+        engine the control holds alone stops with it. A running engine is also told to end the control's IGlobals
+        at once (counted in ``released``). Every control ended is counted in ``ended``, and one whose work still
+        held the old secret, or a self-driven source still starting, in ``stillHeld`` too.
 
-        A control whose engine is not running (stopping, stopped, failed, or none yet) holds no IGlobal: its engine
-        ended them, and its next start fetches the row again. It is not counted. The one exception is a self-driven
-        source still starting: it may already have fetched the connection for its own work, and no release reaches
-        an engine before it runs, so a revocation stops it (counted in ``stillHeld`` and ``ended``, not
-        ``released``). An engine whose stop began is the other: mid-stop, or left running by a stop that gave up
+        An engine whose stop began is the other case: mid-stop, or left running by a stop that gave up
         (``TaskEngine.left_running``), it takes no release, yet still holds what its nodes were handed
         (``TaskEngine.handed_rows``), its controls gone or not. On a revocation of a row it was handed, a stop is
         started for it again, whether it keeps its key or was left beside a newer engine of it; it is counted once in
@@ -5205,13 +5282,11 @@ class TaskServer(DAPBase):
 
         A control is also reached by a row another caller's fetch chose (their own row, recorded on the control as
         ``caller_rows`` when it was served): its IGlobals are released the same way, but a revocation of such a row
-        stops no control, since the control is not that caller's to end; their next fetch is refused. An engine
-        whose stop began is another matter: its stop was asked for already, so a revocation of any row it was
-        handed, another caller's included, signals it again.
+        ends no control, since the control is not that caller's to end; their next fetch looks their name up again.
+        An engine whose stop began is another matter: its stop was asked for already, so a revocation of any row it
+        was handed, another caller's included, signals it again.
 
-        On a revocation the release is awaited in the background, and an engine that could not be told (its data
-        channel failed) has the control stopped instead: nothing else would retire the revoked secret's slots. An
-        edit's failed release is logged, and the slots go at the engine's idle sweep or the control's end.
+        A failed release is logged, and the slots go at the engine's idle sweep or the control's end.
 
         Only this process's controls are reached here. The process that took the write then tells every other
         server process on the server bus (:meth:`publish_connection_changed`), and each runs this for its own
@@ -5220,13 +5295,13 @@ class TaskServer(DAPBase):
 
         Args:
             row_id: The keyring row that was written.
-            revoked: True for a disable or a delete.
+            revoked: True for a disable, a delete or a sign-out.
             may_see: Whether the caller may see a control (its id is named in the reply only then).
 
         Returns:
             ``released`` (controls whose running engine was told to end their IGlobals), ``stillHeld`` (controls on
             the row with work under way on the old secret, and engines whose stop began that were handed the row),
-            ``ended`` (those of the held ones a revocation started a stop for, such engines included) and
+            ``ended`` (the controls a revocation ended, and the engines whose stop it signalled again) and
             ``controls``: the ids of the controls counted that the caller may see (an engine has none to name).
             Never a value, a field or a secret.
         """
@@ -5236,39 +5311,36 @@ class TaskServer(DAPBase):
             own_row = any(cred.account.row_id == row_id for cred in (control.credentials or {}).values())
             if not own_row and row_id not in control.caller_rows:
                 continue
-            # A row another caller's fetch chose (their own) is released with the rest, never a stop: the control
+            # A row another caller's fetch chose (their own) is released with the rest, never ended: the control
             # is not theirs to end
-            stops = revoked and own_row
+            ends = revoked and own_row
             # Step 1: only a running engine holds IGlobals; a control whose spec moved runs on no engine of it yet.
-            # A self-driven source still starting may already hold what it fetched for its own work: a revocation
-            # reaches it too
+            # A revocation also reaches a control whose engine is starting and one waiting for its next request
             engine = control.task
-            if control.moved or engine is None:
+            if engine is None:
                 continue
-            running = engine.state is EngineState.RUNNING
-            starting_source = engine.state is EngineState.STARTING and bool(getattr(engine, 'self_driven', False))
-            if not running and not (stops and starting_source):
+            running = not control.moved and engine.state is EngineState.RUNNING
+            starting = not control.moved and engine.state is EngineState.STARTING
+            if not running and not (ends and (starting or control.dormant)):
                 continue
 
-            # Step 2: every slot of the control on a running engine, every caller's: nothing to compare. A
-            # revocation's release that cannot be sent stops the control instead
+            # Step 2: every slot of the control on a running engine, every caller's: nothing to compare
             if running:
-                if stops:
-                    self._in_background(self._release_or_stop(engine, control), f'release of {control.key}')
-                else:
-                    self._release_control_globals(engine, control)
+                self._release_control_globals(engine, control)
                 released += 1
 
-            # Step 3: work under way keeps the old global until it ends; a revocation ends it. Each control is
-            # counted on its own: one that cannot be read leaves the others counted, its release already sent
+            # Step 3: a revocation ends the control, whatever its work holds; counted before anything below can fail
+            if ends:
+                ended += 1
+                self._in_background(self.stop_task(control.key, reason='connection revoked'), f'stop of {control.key}')
+
+            # Step 4: work under way keeps the old global until it ends (a self-driven source still starting may
+            # already hold what it fetched). Each control is counted on its own: one that cannot be read leaves
+            # the others counted, its release and its stop already started
             try:
-                if starting_source or self._holds_old_global(control):
+                self_driven = bool(getattr(engine, 'self_driven', False))
+                if (starting and self_driven) or (running and self._holds_old_global(control)):
                     still_held += 1
-                    if stops:
-                        ended += 1
-                        self._in_background(
-                            self.stop_task(control.key, reason='connection revoked'), f'stop of {control.key}'
-                        )
                 if may_see(control):
                     named.append(control.id)
             except Exception as error:  # noqa: BLE001 - the release went; only this control's counts are short
@@ -5301,20 +5373,6 @@ class TaskServer(DAPBase):
         for engine in [engine for engine in self._engines_stopping if engine.state is not EngineState.STOPPING]:
             self._engines_stopping.discard(engine)
         return list(self._engines_stopping)
-
-    async def _release_or_stop(self, engine: TaskEngine, control: TaskControl) -> None:
-        """
-        A revoked connection's release: every slot of the control, and the control stopped when the engine was not told.
-
-        A release that was not sent (the data channel failed, or the engine left the running state meanwhile)
-        leaves nothing else to retire the slots built on the revoked secret, so the control goes instead.
-
-        Args:
-            engine: The running engine the control was on.
-            control: The control on the revoked connection.
-        """
-        if not await engine.release_globals(control.key):
-            await self.stop_task(control.key, reason='connection revoked')
 
     @staticmethod
     def _holds_old_global(control: TaskControl) -> bool:
@@ -5362,6 +5420,87 @@ class TaskServer(DAPBase):
                 control is refused on its next request.
         """
         return await self._release_scope_holds((SCOPE_ORG, org_id, ''))
+
+    async def publisher_left(self, user_id: str) -> None:
+        """
+        A person left an organization or was disabled: end their personal publications' runs with no person, here and
+        in every other server process.
+
+        The account calls it once the change has committed (a member who leaves, one an admin removes, a user
+        disabled); ``deploy_events.release_publisher_holds`` does the work and never raises.
+
+        Args:
+            user_id: The person.
+        """
+        # Deferred: deploy_events imports the task package's control module
+        from .deploy_events import release_publisher_holds
+
+        await release_publisher_holds(self, user_id)
+
+    async def release_publisher_holds(self, user_id: str) -> int:
+        """
+        End this process's runs with no person of a person's personal publications, in each organization they left.
+
+        Each control running a personal publication of the person with no person behind it
+        (``task_credentials.unattended_personal``) is asked about by its organization: the account says whether the
+        person is still an enabled member there (``AccountBase.is_org_member``, read now, once per organization), and
+        each one in an organization they are not is removed, as an unpublish removes its runs. A run in an
+        organization they are still in is kept, so a message heard late or twice ends nothing it should not. A
+        membership that cannot be read ends that organization's runs and says so: a release errs toward ending.
+
+        Args:
+            user_id: The person.
+
+        Returns:
+            The number of runs ended.
+
+        Raises:
+            RuntimeError: Some runs could not be removed (each named).
+        """
+        # Deferred: the account singleton loads after this module
+        from ai.account import account
+
+        # Step 0: stamped first: such a run whose start read the person as a member before now, and is not
+        # registered yet, is refused at its registration (_spec_revoked). That start's next try asks the account again
+        self._publisher_left_at = {**self._publisher_left_at, user_id: time.monotonic()}
+
+        # Step 1: the person's personal publications' runs with no person, by organization
+        by_org: Dict[str, List[TaskControl]] = {}
+        for control in list(self._task_control.values()):
+            if str(control.userId or '') == user_id and unattended_personal(control):
+                by_org.setdefault(str(control.orgId or ''), []).append(control)
+
+        # Step 2: each organization they are no longer a member of: its runs go; one failure never stops the others
+        released = 0
+        failures: List[str] = []
+        for org_id, controls in by_org.items():
+            try:
+                member = await account.is_org_member(org_id, user_id)
+            except Exception as e:  # noqa: BLE001 - an unreadable answer ends the runs, said
+                warning(
+                    f'Whether publisher {user_id} is still a member of {org_id} could not be read '
+                    f'({type(e).__name__}); their runs with no person there are ended'
+                )
+                member = False
+            if member:
+                continue
+            for control in controls:
+                try:
+                    await self.remove_task(control.key, reason=PUBLISHER_LEFT)
+                    released += 1
+                except TaskError as exc:
+                    # Removed meanwhile (a stop, another release): nothing is left to end, which is no failure
+                    if exc.code != TaskError.NOT_REGISTERED:
+                        failures.append(f'{control.key}: {exc!r}')
+                except Exception as exc:  # noqa: BLE001 - every remaining control is still ended
+                    failures.append(f'{control.key}: {exc!r}')
+        if released:
+            self.debug_message(f'Ended {released} run(s) with no person of publisher {user_id} (no longer a member)')
+        if failures:
+            raise RuntimeError(
+                f'{len(failures)} run(s) of publisher {user_id} could not be ended: ' + '; '.join(failures)
+            )
+        return released
 
     async def _release_scope_holds(self, scope: Scope) -> int:
         """
@@ -5437,16 +5576,25 @@ class TaskServer(DAPBase):
         command is served, so the subscriptions are on the bus every process
         shares. On OSS the bus is the in-process one: a single process hears
         only its own messages, and skips them. A second call replaces the
-        first. All five subscriptions or none: when one cannot be taken,
+        first. All eight subscriptions or none: when one cannot be taken,
         those already taken are ended, so the log's "not subscribed" is
         exactly true. A bus that cannot subscribe is a loud error, never a
         stopped boot: this process then keeps a run another process
         unpublishes or deletes as before the bus carried releases
-        (``CONST_KEPT_HOLD``). The fourth subscription carries a database's
+        (``CONST_KEPT_HOLD``). The fourth carries a person who left an
+        organization or was disabled (``TOPIC_HOLDS_RELEASE_PUBLISHER``), whose
+        personal publications' runs with no person end here
+        (:meth:`release_publisher_holds`). The fifth carries a database's
         retirement (``TOPIC_DOORS_RETIRE_TARGET``), whose handles this
-        process's doors end (``_on_bus_retire_target``). The fifth carries a
+        process's doors end (``_on_bus_retire_target``). The sixth carries a
         connection's write (``TOPIC_CREDENTIALS_CHANGED``), which reaches this
-        process's controls on the row (``_on_bus_connection_changed``).
+        process's controls on the row (``_on_bus_connection_changed``). The
+        seventh carries a revoked consent grant (``TOPIC_CONSENT_REVOKED``),
+        which ends this process's runs that rested on it
+        (``_on_bus_consent_revoked``). The eighth carries a member whose
+        waiting consent request an admin answered or refused
+        (``TOPIC_CONSENT_ANSWERED``), whose sessions here are refreshed
+        (``_on_bus_consent_answered``).
 
         Raises:
             RuntimeError: Not called on a running event loop.
@@ -5461,7 +5609,12 @@ class TaskServer(DAPBase):
         bus = server_bus()
         subscribed: List[Callable[[], None]] = []
         try:
-            for topic in (TOPIC_HOLDS_RELEASE_DEPLOYMENT, TOPIC_HOLDS_RELEASE_TEAM, TOPIC_HOLDS_RELEASE_ORG):
+            for topic in (
+                TOPIC_HOLDS_RELEASE_DEPLOYMENT,
+                TOPIC_HOLDS_RELEASE_TEAM,
+                TOPIC_HOLDS_RELEASE_ORG,
+                TOPIC_HOLDS_RELEASE_PUBLISHER,
+            ):
                 subscribed.append(bus.subscribe(topic, self._on_bus_release, on_gap=self._on_bus_gap))
             subscribed.append(
                 bus.subscribe(TOPIC_DOORS_RETIRE_TARGET, self._on_bus_retire_target, on_gap=self._on_bus_retire_gap)
@@ -5473,6 +5626,10 @@ class TaskServer(DAPBase):
                     on_gap=self._on_bus_connection_gap,
                 )
             )
+            subscribed.append(
+                bus.subscribe(TOPIC_CONSENT_REVOKED, self._on_bus_consent_revoked, on_gap=self._on_bus_consent_gap)
+            )
+            subscribed.append(bus.subscribe(TOPIC_CONSENT_ANSWERED, self._on_bus_consent_answered))
         except Exception as e:
             # Step 3: none, then: the ones taken end (a partial set would release some kinds and not others)
             self._bus_unsubscribes = tuple(subscribed)
@@ -5483,7 +5640,7 @@ class TaskServer(DAPBase):
                 f'{type(e).__name__}; a run they unpublish or delete keeps its hold here {CONST_KEPT_HOLD}, '
                 'a door handle open here on a database they retire stays open until it meets the '
                 'retirement at the provisioner; on a connection they write, '
-                f'{CONST_KEPT_CONNECTION}'
+                f'{CONST_KEPT_CONNECTION}; a run here that rested on a consent grant they revoke runs until it ends'
             )
             return
         self._bus_unsubscribes = tuple(subscribed)
@@ -5500,7 +5657,7 @@ class TaskServer(DAPBase):
 
     def _on_bus_release(self, message: BusMessage) -> None:
         """
-        A server process released a deployment's, a team's or an org's holds: this process releases its own.
+        A server process released the holds of a deployment, a team, an org or a departed publisher: this process too.
 
         Runs on the bus's thread, never on the server's loop: the release is
         handed to the loop (``_apply_bus_release``) and not waited for. The
@@ -5546,6 +5703,9 @@ class TaskServer(DAPBase):
         elif topic == TOPIC_HOLDS_RELEASE_ORG:
             what = f'org {payload["org_id"]}'
             work = self.release_org_holds(payload['org_id'])
+        elif topic == TOPIC_HOLDS_RELEASE_PUBLISHER:
+            what = f'publisher {payload["user_id"]}'
+            work = self.release_publisher_holds(payload['user_id'])
         else:
             return
 
@@ -5575,8 +5735,11 @@ class TaskServer(DAPBase):
         For a team or an org, this process asks the account once which of
         the teams and orgs it holds a run of were deleted
         (``account.scopes_gone``) and releases each one named, as a deletion
-        on this process releases it (``_recheck_scopes_after_gap``). The team
-        and the org topics report the same gap; one re-check answers both. A
+        on this process releases it (``_recheck_scopes_after_gap``); in the
+        same pass it asks whether each person it runs a personal publication
+        of with no person behind it is still a member, and ends those runs
+        of one who left. The team, org and publisher topics report the same
+        gap; one re-check answers all three. A
         read that fails releases nothing and says so: those runs keep their
         holds here ``CONST_KEPT_HOLD``. The in-process bus has no gaps, so on
         a single process none of this runs. Runs on the bus's thread; never
@@ -5591,8 +5754,8 @@ class TaskServer(DAPBase):
         # Step 1: which re-check the topic's lost messages call for, on the loop
         if topic == TOPIC_HOLDS_RELEASE_DEPLOYMENT:
             start, what = self._start_gap_recheck, 'no deployment is re-checked'
-        elif topic in (TOPIC_HOLDS_RELEASE_TEAM, TOPIC_HOLDS_RELEASE_ORG):
-            start, what = self._start_scope_recheck, 'no team or org is re-checked'
+        elif topic in (TOPIC_HOLDS_RELEASE_TEAM, TOPIC_HOLDS_RELEASE_ORG, TOPIC_HOLDS_RELEASE_PUBLISHER):
+            start, what = self._start_scope_recheck, 'no team, org or publisher is re-checked'
         else:
             return
         loop = self._bus_loop
@@ -5628,6 +5791,28 @@ class TaskServer(DAPBase):
         self._in_background(recheck(), 'Re-checking the held teams and orgs after a gap')
 
     async def _recheck_scopes_after_gap(self) -> int:
+        """
+        Release the holds of every held team and org deleted, and every publisher who left, while the bus was away.
+
+        The teams and orgs first (:meth:`_recheck_teams_and_orgs_after_gap`); then each person who runs a personal
+        publication here with no person behind it is asked about as a message for them would ask
+        (:meth:`release_publisher_holds`), one failure never stopping the others.
+
+        Returns:
+            The number of holds released.
+        """
+        released = await self._recheck_teams_and_orgs_after_gap()
+        publishers = sorted(
+            {str(control.userId) for control in self._task_control.values() if unattended_personal(control)}
+        )
+        for user_id in publishers:
+            try:
+                released += await self.release_publisher_holds(user_id)
+            except Exception as e:  # noqa: BLE001 - each publisher is re-checked on its own
+                warning(f'After a server bus gap, ending the runs of publisher {user_id} failed: {e}')
+        return released
+
+    async def _recheck_teams_and_orgs_after_gap(self) -> int:
         """
         Release the holds of every held team and org deleted while the bus was away.
 
@@ -5881,6 +6066,187 @@ class TaskServer(DAPBase):
             )
         return released
 
+    async def consent_revoked(self, revoked: Revoked) -> int:
+        """
+        End every live run here that rested on a revoked consent grant (``task_consent.rests_on``).
+
+        A run a person started of the grant's agent (of any agent of the publisher, for a trust), on a connection of
+        the grant's owner, that no grant of that owner covers now: running, starting, or waiting for its next
+        request (dormant, or moved by a restart). Kept, it would go on using the connection, since a control never
+        asks consent again until its next start. Each is stopped as a revoked connection's control is
+        (:meth:`stop_task`, reason ``consent revoked``), in the background: its listeners hear its run end with
+        that reason, and the person's next start asks again. A run another grant still covers is left running. A
+        run whose check cannot be read (the consent store or the registry failing) is ended too: a grant someone
+        revoked must stop being used. Only this process's runs are reached here; the process that took the revoke
+        tells the others (:meth:`publish_consent_revoked`).
+
+        A run whose start checked the grant but is not registered yet, or a restart not yet put in place, is not
+        reached here: the revoke is stamped first, and that registration or restart refuses it
+        (:meth:`_spec_revoked`).
+
+        Args:
+            revoked: The grant revoked.
+
+        Returns:
+            The number of runs ended.
+        """
+        self._consent_revoked_at = {**self._consent_revoked_at, revoked: time.monotonic()}
+        ended = 0
+        for control in list(self._task_control.values()):
+            engine = control.task
+            if engine is None:
+                continue
+            starting_or_running = engine.state in (EngineState.RUNNING, EngineState.STARTING)
+            if not control.dormant and not (starting_or_running and not control.moved):
+                continue
+            try:
+                ends = await rests_on(control, revoked)
+            except Exception as exc:  # noqa: BLE001 - unreadable: the revoke stands
+                warning(f'A run on a revoked consent could not be checked ({type(exc).__name__}); it is ended')
+                ends = True
+            if ends:
+                ended += 1
+                self._in_background(
+                    self.stop_task(control.key, reason=CONSENT_REVOKED_REASON), f'stop of {control.key}'
+                )
+        if ended:
+            self.debug_message(f'A consent grant of {revoked.owner_kind} {revoked.owner_id} was revoked: {ended} ended')
+        return ended
+
+    def publish_consent_revoked(self, revoked: Revoked) -> None:
+        """
+        Tell every other server process that a consent grant was revoked, so each ends its runs that rested on it.
+
+        Called on the server's loop once this process has ended its own (:meth:`consent_revoked`). The send runs in
+        the background on a worker thread, once; one that fails is logged by its error type, and each other
+        process's runs on the grant then run until they end. Never raises.
+
+        Args:
+            revoked: The grant revoked.
+        """
+        payload = {
+            'org_id': revoked.org_id,
+            'owner_kind': revoked.owner_kind,
+            'owner_id': revoked.owner_id,
+            'publisher_org_id': revoked.publisher_org_id,
+            'subject_key': revoked.subject_key,
+        }
+
+        async def send() -> None:
+            """The one send; its failure said by type."""
+            try:
+                await asyncio.to_thread(
+                    server_bus().publish, TOPIC_CONSENT_REVOKED, payload, sender=self.bus_sender_id()
+                )
+            except Exception as e:  # noqa: BLE001 - the revoke stands; its reach elsewhere is said
+                error(
+                    'The server bus did not carry a revoked consent to the other server processes: '
+                    f'{type(e).__name__}; their runs that rested on it run until they end'
+                )
+
+        self._in_background(send(), 'Telling the other server processes of a revoked consent')
+
+    def _on_bus_consent_revoked(self, message: BusMessage) -> None:
+        """
+        A server process took a consent revoke: this process ends its own runs that rested on the grant.
+
+        Runs on the bus's thread: the work is handed to the server's loop and not waited for. The message was
+        validated by the bus (exactly its five bounded fields). One this process sent itself is skipped: its runs
+        were reached before it was published. The bus may deliver late or twice: each run is checked against the
+        grants as they are now (:meth:`consent_revoked`), so a grant given again since ends nothing. Never raises.
+
+        Args:
+            message: The bus's message on ``TOPIC_CONSENT_REVOKED``.
+        """
+        if message.sender == self._bus_sender:
+            return
+        loop = self._bus_loop
+        if loop is None:
+            return
+        revoked = Revoked(**{key: message.payload[key] for key in Revoked.__dataclass_fields__})
+
+        def apply() -> None:
+            """On the loop: the check and the stops, in the background."""
+            self._in_background(self.consent_revoked(revoked), 'Ending the runs on a consent another process revoked')
+
+        try:
+            loop.call_soon_threadsafe(apply)
+        except RuntimeError as e:
+            # The loop closed: the server is stopping, and its runs with it
+            warning(f'A revoked consent from another server process arrived after the stop: {e}')
+
+    def _on_bus_consent_gap(self, topic: str) -> None:
+        """
+        The server bus reconnected after a gap: a consent revoked meanwhile on another process may not be heard here.
+
+        Nothing can be replayed and which grants went is not known: a run here that rested on one runs until it
+        ends, and its next start asks again. Said in the log. Never raises.
+
+        Args:
+            topic: The subscription's topic.
+        """
+        warning(
+            'The server bus reconnected after a gap: a consent grant revoked meanwhile on another server process may '
+            'leave a run here that rested on it running until it ends; its next start asks again'
+        )
+
+    def publish_consent_answered(self, user_id: str) -> None:
+        """
+        Tell every other server process that a member's waiting consent request was answered or refused.
+
+        Called on the server's loop once this process has refreshed the member's own sessions here
+        (:meth:`push_account_update`). The send runs in the background on a worker thread, once; one that fails is
+        logged by its error type, and the member's sessions on the other processes then read the answer at their
+        next start. Never raises.
+
+        Args:
+            user_id: The member who asked.
+        """
+
+        async def send() -> None:
+            """The one send; its failure said by type."""
+            try:
+                await asyncio.to_thread(
+                    server_bus().publish, TOPIC_CONSENT_ANSWERED, {'user_id': user_id}, sender=self.bus_sender_id()
+                )
+            except Exception as e:  # noqa: BLE001 - the answer stands; the member reads it on their next start
+                warning(
+                    f'The server bus did not carry an answered consent request to the other processes: {type(e).__name__}'
+                )
+
+        self._in_background(send(), 'Telling the other server processes of an answered consent request')
+
+    def _on_bus_consent_answered(self, message: BusMessage) -> None:
+        """
+        A server process settled a member's waiting consent request: refresh the sessions this process holds of them.
+
+        Runs on the bus's thread: the refresh is handed to the server's loop and not waited for. One this process sent
+        itself is skipped: its sessions were refreshed before it was published. A message heard late or twice
+        refreshes a session again, which is harmless; one lost in a gap is not replayed, and the member's screen reads
+        the answer at its next start. Never raises.
+
+        Args:
+            message: The bus's message on ``TOPIC_CONSENT_ANSWERED``.
+        """
+        if message.sender == self._bus_sender:
+            return
+        loop = self._bus_loop
+        if loop is None:
+            return
+        user_id = message.payload['user_id']
+
+        def apply() -> None:
+            """On the loop: the refresh, in the background."""
+            self._in_background(
+                self.push_account_update(user_id), 'Refreshing a member whose consent request was answered'
+            )
+
+        try:
+            loop.call_soon_threadsafe(apply)
+        except RuntimeError as e:
+            # The loop closed: the server is stopping, and its sessions with it
+            warning(f'An answered consent request from another server process arrived after the stop: {e}')
+
     def _start_gap_recheck(self) -> None:
         """Start, on the server's loop, the re-check of the held deployments after a bus gap, in the background."""
         self._in_background(self._recheck_deployments_after_gap(), 'Re-checking the held deployments after a gap')
@@ -5988,6 +6354,7 @@ class TaskServer(DAPBase):
         listing: Optional[Listing] = None,
         app_id: str = '',
         by_reference: Optional[AppPipeRef] = None,
+        sent_from: Optional[AppOrigin] = None,
     ) -> Dict[str, Any]:
         """
         Resolve a spec to a control and acquire its hold on an engine, starting one if needed.
@@ -6077,8 +6444,13 @@ class TaskServer(DAPBase):
                 sent. Passed by ``TaskCommands.on_execute`` only, never
                 taken from arguments: the control carries it, its index key
                 ends in ``#ref.<version>`` (each version of the app's pipe a
-                control of its own) and its connection choices are the app's.
+                control of its own) and the connection names its nodes give are the app's.
                 A ``token`` override is refused with it.
+            sent_from: The app a sent pipeline came from and its publisher
+                (``task_origin.run_origin``); None for a run with no mark.
+                The control keeps it for consent; a control of another
+                origin under the same index key never answers the call.
+                Only a sent pipeline takes one.
 
         Returns:
             Dict[str, Any]: The task's identity; ``token`` carries the CONTROL
@@ -6086,7 +6458,7 @@ class TaskServer(DAPBase):
                 ``developerId.pipelineId.source`` beside it, ``credentials``
                 (only when the control is the launching user's own and a node
                 of the run is credentialed) the connection each credentialed
-                node resolved for this run, ``{node id: connection id}``,
+                node resolved for this run, ``{node id: {id, name, level}}``,
                 as the run holds them when the reply is built (a restart in
                 place: its new pipeline's), ``converged``
                 ``'started'`` when this call created the control and
@@ -6142,7 +6514,7 @@ class TaskServer(DAPBase):
         # isolated, added below; and an ``env``, which no call applies
         ignored: List[str] = []
 
-        def _return_results(control: TaskControl, reused: bool = False) -> Dict[str, Any]:
+        async def _return_results(control: TaskControl, reused: bool = False) -> Dict[str, Any]:
             """
             Return the task's identity, the control id in the token slot (plan 3.1 stamps).
 
@@ -6157,8 +6529,10 @@ class TaskServer(DAPBase):
             result = self._identity_stamps(control, reused=reused)
             result['converged'] = 'none' if reused else 'started'
             result['ignored'] = list(ignored)
-            # Step 2: the connection each credentialed node resolved, for the caller's own control alone
-            connections = self.caller_connections(control, user_id)
+            # Step 2: the connection each credentialed node resolved, for the caller's own control alone, at the
+            # levels their own credentials list shows them
+            seen = await levels_seen(owner_account) if control.credentials else frozenset()
+            connections = self.caller_connections(control, user_id, seen)
             if connections:
                 result['credentials'] = connections
             return result
@@ -6262,6 +6636,10 @@ class TaskServer(DAPBase):
                 )
         control.app_id = app_id
         control.by_reference = by_reference
+        # Where a sent pipeline came from (task_origin.run_origin): a published rung's run never has one
+        if sent_from is not None and not sent:
+            raise ValueError('only a pipeline the caller sends is sent from an app')
+        control.sent_from = sent_from
         control.pipeline = args.get('pipeline', None)
         control.source = args.get('source', None)
 
@@ -6368,8 +6746,9 @@ class TaskServer(DAPBase):
             if live and not sent:
                 raise ValueError(f'Pipeline is already running (task {live[0].id}); stop it and run again.')
             # Two files of one app version may name the same address: a run of an
-            # app's own pipe is the caller's control of that very file only
-            live = [c for c in live if c.by_reference == control.by_reference]
+            # app's own pipe is the caller's control of that very file only, and a run sent from an app (or from
+            # none) is a control of that origin only
+            live = [c for c in live if c.by_reference == control.by_reference and c.sent_from == control.sent_from]
             return (live[0] if live else self._serving_published(control, owner_account)) if sent else None
 
         mine = _serving_me()
@@ -6464,7 +6843,7 @@ class TaskServer(DAPBase):
                 await self._bring_up(existing, start=wake, wait=wait_for_running)
                 # Asked again after the waits: a stop that began during them is not answered with
                 self._refuse_stopping(existing)
-                return _return_results(existing, reused=True)
+                return await _return_results(existing, reused=True)
 
             async def _answer(existing: TaskControl, checked: TaskControl, *, move: bool, wake: bool) -> Dict[str, Any]:
                 """
@@ -6542,6 +6921,8 @@ class TaskServer(DAPBase):
                 # spec (or any, for useExisting) reads as already running, as above
                 for twin in self._task_control.lookup(control.index_key):
                     if twin.task is not engine or not twin.live or twin.by_reference != control.by_reference:
+                        continue
+                    if twin.sent_from != control.sent_from:
                         continue
                     # A twin a stop is ending is passed over, as the lookup above passes it over
                     if twin.stopping:
@@ -6627,7 +7008,7 @@ class TaskServer(DAPBase):
                     control.touch()
 
                 # Return formatted results: this call created the control
-                return _return_results(control)
+                return await _return_results(control)
 
             except (Exception, asyncio.CancelledError):
                 # A barrier this call set goes with it: nothing waits on a control that is not kept
@@ -6795,7 +7176,6 @@ class TaskServer(DAPBase):
         told: Optional[AccountInfo] = None,
         roots: Optional[Tuple[Any, ...]] = None,
         nodes: Optional[Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]] = None,
-        record: bool = True,
     ) -> EngineShape:
         """
         Everything a start resolves and checks for an admitted spec, before the control holds an engine.
@@ -6826,10 +7206,6 @@ class TaskServer(DAPBase):
                 kept instead of resolved through ``owner_account``'s rungs: a
                 restart by another person of the same pipeline. None resolves
                 them.
-            record: Whether the credential resolution records the run's
-                requirements (``resolve_credentials``): False for a restart by
-                another person (``restart_task``), which runs the run's own
-                pipeline, whose requirements cannot change.
 
         Returns:
             The engine the spec runs on: its key, sharing, threads, launch
@@ -6839,8 +7215,13 @@ class TaskServer(DAPBase):
             TaskError: TASK_INVALID_ARGUMENT for a malformed parameters map, a
                 root the owner cannot reach, or a pipeline writing the server's
                 ``credential`` key; TASK_ENGINE_START_FAILED for a spec that
-                cannot be keyed; TASK_AUTH_REQUIRED naming every node the ladder
-                gives no keyring row (no usable connection of its type at any rung).
+                cannot be keyed; TASK_AUTH_REQUIRED naming every node whose
+                connection name finds no connection it can run on, or with
+                ``reason`` ``publisher_left`` for a personal publication's run
+                with no person whose publisher is no longer a member of the
+                organization.
+            NoAccountCheck: That run's account cannot say whether its
+                publisher is a member.
             OutOfCreditsError: The control's paying org may not spend.
             ValueError: A pre-launch refusal (a node's variable
                 still set on the engine, the hosted policy, or on a hosted
@@ -6850,6 +7231,13 @@ class TaskServer(DAPBase):
             PermissionError: A spec on ``@public`` declares roots, or names a
                 published node no rung serves its owner.
         """
+        # A personal publication's run with no person runs only while its publisher is a member of the
+        # organization: asked first, whatever the pipeline's nodes, at every start and restart of such a run. The
+        # moment the checks began is kept: a publisher who leaves after it refuses the registration
+        # (_refuse_if_revoked)
+        control.spec_checked_at = time.monotonic()
+        await require_publisher(control)
+
         # The nodes the pipeline names, as the owner's rungs serve them: the published ones (``nodes``,
         # whose versions the server keeps apart on one disk) and the seeded ones (``platform_nodes``), both
         # handed to the run when it asks for its nodes over its data channel (node_fetch). Every lookup of
@@ -6919,14 +7307,15 @@ class TaskServer(DAPBase):
         control.config_hash = config_hash(content)
 
         # Step 4a: each node whose service declares a credential: the keyring
-        # row the ladder gives its caller, and the value its config carries under
-        # ``credential``. Before the global key, which
+        # row its connection name finds on the run's levels, and the value its
+        # config carries under ``credential``. Before the global key, which
         # hashes that value: it names this control, so a pipeline with a
-        # credential never shares an IGlobal with another control. Another
-        # person's restart runs the run's own pipeline, whose requirements
-        # cannot change: it records none, so one refused after its awaits
-        # leaves the person's requirements as they are
-        await resolve_credentials(control, told, record=record)
+        # credential never shares an IGlobal with another control
+        await resolve_credentials(control, told)
+
+        # Step 4b: the connections found, each allowed by its owner for this run where it must be: an agent
+        # from another organization, or a node that is not a platform node (task_consent)
+        await require_consent(control, told)
 
         # Step 5: the hash of the config's RESOLVED view is the control's
         # global key: controls whose nodes resolve to the same values share
@@ -6977,25 +7366,36 @@ class TaskServer(DAPBase):
         )
 
     @staticmethod
-    def caller_connections(control: TaskControl, caller: str) -> Dict[str, str]:
+    def caller_connections(
+        control: TaskControl, caller: str, seen: FrozenSet[Tuple[str, str]]
+    ) -> Dict[str, Dict[str, str]]:
         """
         The connection each credentialed node of ``control`` resolved, by node id, when ``caller`` is its caller.
 
-        What a start reply carries as ``credentials`` (``use``, ``submit``): ids only, never a secret, and only
-        to the person the run resolves its connections for. A run whose caller is someone else, or nobody (a
-        schedule's), names none.
+        What a start reply carries as ``credentials`` (``use``, ``submit``): ids, names and levels only, never a
+        secret, and only to the person the run resolves its connections for, by the rule a refusal names a
+        connection by (``task_credentials.levels_seen``): only one at a level their own credentials ``list`` shows
+        them. A key whose endpoints scope may not send ``rrext_credentials`` sees none, so it is told none. A run
+        whose caller is someone else, or nobody (a schedule's), names none.
 
         Args:
             control: The control that answered.
             caller: The requesting user's id.
+            seen: The levels the caller's credentials ``list`` shows them (``levels_seen`` of their session).
 
         Returns:
-            ``{node id: connection id}`` (``TaskControl.connection_ids``); empty for another caller's run and for
-            a run with no credentialed node.
+            ``{node id: {id, name, level}}`` (``TaskControl.connections``); empty for another caller's run, for
+            a run with no credentialed node and for a caller who sees none of the levels.
         """
-        if not caller or control.caller_id != caller:
+        if not caller or control.caller_id != caller or not seen:
             return {}
-        return control.connection_ids()
+        # The levels the run looked its names up in: the caller's own run, so the person's (task_credentials.run_levels)
+        owners = dict(person_levels(control.userId, control.env_team, control.orgId))
+        return {
+            node_id: entry
+            for node_id, entry in control.connections().items()
+            if (entry['level'], owners.get(entry['level'], '')) in seen
+        }
 
     @staticmethod
     def _identity_stamps(control: TaskControl, *, reused: bool) -> Dict[str, Any]:
@@ -7950,7 +8350,7 @@ class TaskServer(DAPBase):
         Whether a restart may change the pipeline of ``control``: the run has no person, or the caller is that person.
 
         A run's person is ``control.userId`` in ``control.orgId``: the one
-        whose connection choices the run resolves on. The
+        whose connections the run's names are looked up for. The
         caller is that person when the request's account is that user acting
         in that org. A sys.admin or an org admin is no exception: the
         account must be the person's own. A run with no ``userId`` (an
@@ -8003,8 +8403,8 @@ class TaskServer(DAPBase):
         """
         Refuse to give another pipeline to a control that runs an app's own pipe by reference (R252).
 
-        Such a run runs the bytes the server loaded from the app's version, and its connection choices are the
-        app's: another pipeline would put the caller's body on them. A new use of the app's pipe starts it again.
+        Such a run runs the bytes the server loaded from the app's version, and the connection names its nodes give
+        are the app's: another pipeline would put the caller's body in their place. A new use of the app's pipe starts it again.
 
         Args:
             control: The control a restart would change.
@@ -8145,6 +8545,18 @@ class TaskServer(DAPBase):
         if unchanged is not None:
             unchanged()
 
+        # A consent grant the new spec's check rested on was revoked since, or the publisher it read as a member left:
+        # the restart is refused, and the control keeps its spec, which the event's own walk judged
+        withdrawn = self._spec_revoked(candidate)
+        if withdrawn is not None:
+            raise TaskError(
+                TaskError.ENGINE_UNAVAILABLE,
+                f'{_revoked_cause(withdrawn, control.address)} while it restarted',
+                address=control.address,
+                engineKey='',
+                reason=withdrawn,
+            )
+
         # A Play over a listener its stop left running moves nothing off it, whatever the new shape
         self._require_not_left_running(control.task, control.address)
 
@@ -8159,6 +8571,11 @@ class TaskServer(DAPBase):
             if move:
                 self._task_control.move(control, candidate)
             moved = await self._apply_spec(control, candidate, shape)
+            # An event while the spec went on may have judged the spec it replaced: the run on the new one ends as
+            # that event's walk ends one
+            withdrawn = self._spec_revoked(candidate)
+            if withdrawn is not None:
+                self._in_background(self.stop_task(control.key, reason=withdrawn), f'stop of {control.key}')
 
             # Step 4: what belongs to the control and to neither key, refused as
             # above when a terminate landed while the apply settled its drains
@@ -8242,7 +8659,6 @@ class TaskServer(DAPBase):
             told=account_info,
             roots=control.roots,
             nodes=(control.nodes, control.platform_nodes),
-            record=False,
         )
 
         def _unchanged() -> None:
@@ -8448,7 +8864,7 @@ class TaskServer(DAPBase):
                 )
 
             # Step 2a: a run that belongs to a person runs on that person's
-            # connection choices, whoever restarts it, so only that person
+            # connections, whoever restarts it, so only that person
             # restarts it with a changed pipeline. Anyone else (a teammate,
             # an org admin, sys.admin) restarts it with the pipeline it runs:
             # the restart's body, normalised above as the control's own was
@@ -8491,9 +8907,8 @@ class TaskServer(DAPBase):
             # owner's session, as at the control's start: the restarting one
             # (verified above) for a run with a caller, none for an unattended
             # run; another person's restart keeps them as the person resolved
-            # them, and records no requirements of the run's. A ttl sent is
-            # checked now; what is omitted (or ignored, on another person's
-            # restart) is read at step 6
+            # them. A ttl sent is checked now; what is omitted (or ignored, on
+            # another person's restart) is read at step 6
             takes_ttl = 'ttl' in args and ignored is None
             if takes_ttl:
                 candidate.ttl = CONST_DEFAULT_TTL if args['ttl'] is None else parse_ttl(args['ttl'])
@@ -8505,7 +8920,6 @@ class TaskServer(DAPBase):
                 told=account_info,
                 roots=kept_roots,
                 nodes=kept_nodes,
-                record=compared is None,
             )
 
             def _as_compared() -> None:

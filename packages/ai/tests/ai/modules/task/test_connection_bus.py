@@ -253,7 +253,7 @@ async def test_a_write_on_another_row_reaches_nothing_on_the_other_process(catal
 async def test_the_writing_process_reaches_its_own_control_once_and_skips_its_own_message(
     catalog, engines, released, monkeypatch
 ):
-    """The bus delivers to the publisher too: its own message is skipped, so its control is released once."""
+    """The bus delivers to the publisher too: its own message is skipped, so its control is released and ended once."""
     writer = await _process()
     control = await _start(writer, _pipeline())
     _on_row(control)
@@ -263,9 +263,9 @@ async def test_the_writing_process_reaches_its_own_control_once_and_skips_its_ow
     reply = _write(writer, revoked=True)
     await _settle(writer)
 
-    assert reply['released'] == 1
+    assert reply['released'] == 1 and reply['ended'] == 1
     assert released == [(engine, control.key)]
-    assert stopped == []
+    assert stopped == [(control.key, 'connection revoked')]
 
 
 # =============================================================================
