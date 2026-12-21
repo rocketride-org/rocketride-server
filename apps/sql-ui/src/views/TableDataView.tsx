@@ -24,7 +24,7 @@
 // SQL-UI — TABLE DATA VIEW (server-paged data browser for one table)
 // =============================================================================
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { GridCellComponent } from 'shell';
 import { Banner, Button, Card, ContentHeader, DataGrid, EmptyState, monoEl, mutedEl } from 'shell';
@@ -34,7 +34,6 @@ import type { SqlEndpoint } from '../connect';
 import { useSchema } from '../schema/schemaStore';
 import { useSqlEnv } from '../sqlEnv';
 import { fetchPageWithTotal } from '../sql/countCache';
-import { buildEstimateStatement, readEstimate } from '../sql/estimate';
 import { buildRowLookup, holdToFilters } from '../sql/paging';
 import { buildRelationGraph } from '../schema/relations';
 import type { KeyFilter, RelationEdge } from '../schema/relations';
@@ -93,7 +92,7 @@ const styles = {
 		padding: '16px 24px 24px',
 	} as CSSProperties,
 
-	// One-line notes above the grid: no stable page order, the row estimate.
+	// One-line caveat above the grid (no primary key = no stable page order).
 	note: {
 		margin: '0 0 8px',
 		fontSize: 12,
@@ -257,25 +256,6 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table, f
 	const tableDef = snapshot.schema?.tables?.[table] ?? null;
 	const dialect = snapshot.dialect;
 
-	// The table's size from catalog statistics, read once; none on failure
-	// or for a dialect without one.
-	const [estimate, setEstimate] = useState<number | null>(null);
-	useEffect(() => {
-		setEstimate(null);
-		const stmt = env.ready ? buildEstimateStatement(dialect, table) : null;
-		if (!stmt) return;
-		let live = true;
-		env.getSession(endpoint).execute(stmt.sql, { params: stmt.params, idempotent: true }).then(
-			(result) => {
-				if (live) setEstimate(readEstimate(result.rows));
-			},
-			() => undefined,
-		);
-		return () => {
-			live = false;
-		};
-	}, [env, endpoint, table, dialect]);
-
 	// Grid columns straight from the reflected schema.
 	const columns = useMemo<GridColumnDefinition[]>(() => {
 		if (!tableDef) return [];
@@ -416,9 +396,6 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table, f
 				)}
 				{unordered && (
 					<div style={styles.note}>No primary key: page order is not guaranteed by the database</div>
-				)}
-				{estimate !== null && (
-					<div style={styles.note}>About {estimate.toLocaleString()} rows in the table (catalog estimate)</div>
 				)}
 				<Card noBodyPadding fill>
 					<DataGrid<Record<string, unknown>>
