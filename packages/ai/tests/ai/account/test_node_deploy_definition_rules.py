@@ -370,6 +370,20 @@ async def test_a_form_is_checked_again_once_the_rail_answers_after_a_failed_read
 
 
 @pytest.mark.asyncio
+async def test_a_new_type_does_not_come_in_public_while_the_rail_cannot_be_read(rail_reads, platform):
+    """Its form could not be compared with a platform node of the type written since the last read."""
+    rail_reads.extend([[], OSError('rail down'), OSError('rail down')])
+    await node_store.refresh_declarations()
+    await node_store.refresh_declarations()
+    moved = platform(True, False)
+
+    with pytest.raises(node_deploy.NodePackageInvalid, match='cannot be checked: .*; upload it again later'):
+        await _add(_conn(), _with_credentials(OWN_TYPE), deployTo='@public')
+    assert await _versions() == []
+    assert moved == [] and rail_reads == []
+
+
+@pytest.mark.asyncio
 async def test_a_failed_read_holds_back_no_node_that_declares_no_form(rail_reads):
     rail_reads.extend([[], OSError('rail down')])
     await node_store.refresh_declarations()
