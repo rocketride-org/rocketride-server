@@ -28,15 +28,84 @@ namespace engine::store::pipeline {
 ErrorOr<json::Value> validatePipeline(json::Value root) noexcept;
 ErrorOr<json::Value> validateComponent(json::Value root) noexcept;
 
-#define MONITOR_COLLECT_ERRORS(id)                       \
-    do {                                                 \
-        for (auto &error : MONITOR(errors))              \
-            PipelineConfig::addError(root, error, id);   \
-        for (auto &warning : MONITOR(warnings))          \
-            PipelineConfig::addError(root, warning, id); \
-    } while (false)
-
 namespace {
+
+/**
+ * @brief The stub job config validate opens endpoints with, under a new
+ *        random task id (one is required).
+ */
+json::Value validateJobConfig() noexcept {
+    json::Value jobConfig = R"({
+        "type": "pipeline",
+        "nodeId": "d24eca5f-apag-4029-aa90-75fd61fd856e",
+        "config": {
+            "keystore": "kvsfile://data/keystore.json",
+            "service": {}
+        }
+    })"_json;
+    jobConfig["taskId"] = _ts(Uuid::create());
+    return jobConfig;
+}
+
+/**
+ * @brief Clears the monitor's errors and warnings before a node is checked.
+ */
+void resetMonitor() noexcept {
+    if (::engine::config::monitor()) MONITOR(reset);
+}
+
+/**
+ * @brief Hands each error and warning the monitor collected to `add`.
+ */
+template <typename Add>
+void collectMonitor(Add &&add) noexcept {
+    if (!::engine::config::monitor()) return;
+    for (auto &error : MONITOR(errors)) add(error);
+    for (auto &warning : MONITOR(warnings)) add(warning);
+}
+
+/**
+ * @brief Opens the rocketride.null target, in config mode and stackOnly, that
+ *        a node's global is validated against.
+ */
+ErrorOr<ServiceEndpoint> openValidateTarget(
+    const json::Value &jobConfig) noexcept {
+    const json::Value nullConfig = R"({
+        "key": "rocketride.null://Null",
+        "name": "Null endpoint",
+        "type": "rocketride.null",
+        "mode": "target",
+        "parameters": {}
+    })"_json;
+    return IServiceEndpoint::getTargetEndpoint(
+        {.jobConfig = jobConfig,
+         .taskConfig = jobConfig["config"],
+         .serviceConfig = nullConfig,
+         .openMode = OPEN_MODE::CONFIG,
+         .stackOnly = true});
+}
+
+/**
+ * @brief Validates one node as a filter: makes its global on `endpoint` and
+ *        runs its IValidator.validateConfig.
+ *
+ * @details The node's own faults, from validateConfig and from the monitor,
+ * go to `add`. Shared by validateComponent and validatePipeline, so a fix to
+ * one path reaches the other.
+ *
+ * @return The error making the node's global; nothing was validated then.
+ */
+template <typename Add>
+Error validateFilterNode(const IPipeType &pipeType, ServiceEndpoint &endpoint,
+                         Add &&add) noexcept {
+    resetMonitor();
+    auto global =
+        Factory::make<IServiceFilterGlobal>(_location, pipeType, endpoint);
+    if (!global) return global.ccode();
+    if (auto ccode = (*global)->validateConfig()) add(ccode);
+    collectMonitor(add);
+    return {};
+}
 
 /// The strings in a JSON list, in order, each once
 std::vector<Text> wiringNames(const json::Value &list) noexcept {
@@ -237,6 +306,11 @@ void validateWiring(PipelineConfig &pipeline) noexcept {
  *
  * Uses a single rocketride.null target endpoint with stackOnly=true so source
  * endpoints (Python or C++) are never opened live during validation.
+ *
+ * Unlike validateComponent, a source is checked here only as a filter global,
+ * and skipped when its provider has none: opening each source's own endpoint
+ * would open a second endpoint per pipeline, which the run path never does.
+ * Its endpoint config is checked when the component is validated alone.
  */
 void validatePipelineComponents(PipelineConfig &pipeline, bool sourceHadMode,
                                 bool sourceHadType) noexcept {
@@ -254,23 +328,7 @@ void validatePipelineComponents(PipelineConfig &pipeline, bool sourceHadMode,
     const auto components = wiringComponents(pipeline);
     if (components.empty()) return;
 
-    json::Value jobConfig = R"({
-        "type": "pipeline",
-        "nodeId": "d24eca5f-apag-4029-aa90-75fd61fd856e",
-        "config": {
-            "keystore": "kvsfile://data/keystore.json",
-            "service": {}
-        }
-    })"_json;
-    jobConfig["taskId"] = _ts(Uuid::create());
-
-    json::Value nullConfig = R"({
-        "key": "rocketride.null://Null",
-        "name": "Null endpoint",
-        "type": "rocketride.null",
-        "mode": "target",
-        "parameters": {}
-    })"_json;
+    const auto jobConfig = validateJobConfig();
 
     ServiceEndpoint endpoint;
     util::Guard endEp{[] {}, [&] {
@@ -290,12 +348,7 @@ void validatePipelineComponents(PipelineConfig &pipeline, bool sourceHadMode,
             continue;
 
         if (!endpoint) {
-            auto opened = IServiceEndpoint::getTargetEndpoint(
-                {.jobConfig = jobConfig,
-                 .taskConfig = jobConfig["config"],
-                 .serviceConfig = nullConfig,
-                 .openMode = OPEN_MODE::CONFIG,
-                 .stackOnly = true});
+            auto opened = openValidateTarget(jobConfig);
             if (!opened) {
                 pipeline.addError(opened.ccode());
                 return;
@@ -320,21 +373,10 @@ void validatePipelineComponents(PipelineConfig &pipeline, bool sourceHadMode,
         auto pipeType =
             IPipeType{id, (*defVal)->capabilities, provider, provider, config};
 
-        if (::engine::config::monitor()) MONITOR(reset);
-
-        auto global =
-            Factory::make<IServiceFilterGlobal>(_location, pipeType, endpoint);
-        if (!global) {
-            pipeline.addError(global.ccode(), id);
-        } else if (auto ccode = (*global)->validateConfig()) {
+        if (auto ccode = validateFilterNode(
+                pipeType, endpoint,
+                [&](const Error &error) { pipeline.addError(error, id); }))
             pipeline.addError(ccode, id);
-        }
-
-        if (::engine::config::monitor()) {
-            for (auto &error : MONITOR(errors)) pipeline.addError(error, id);
-            for (auto &warning : MONITOR(warnings))
-                pipeline.addError(warning, id);
-        }
     }
 }
 
@@ -540,20 +582,12 @@ ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
 
     // A stub job config, still needed to create the endpoint: validate opens
     // one in config mode to run the node's own validateConfig
-    json::Value jobConfig = R"({
-        "type": "pipeline",
-        "nodeId": "d24eca5f-apag-4029-aa90-75fd61fd856e",
-        "config": {
-            "keystore": "kvsfile://data/keystore.json",
-            "service": {}
-        }
-    })"_json;
+    const auto jobConfig = validateJobConfig();
 
-    // Task id is required, assign a new random one
-    jobConfig["taskId"] = _ts(Uuid::create());
-
-    // Reset errors and warnings from the monitor
-    MONITOR(reset);
+    // The node's faults, from its validateConfig and from the monitor
+    const auto add = [&](const Error &error) {
+        PipelineConfig::addError(root, error, id);
+    };
 
     // Check if the component is a source endpoint
     if (config.lookup<Text>("mode").lowerCase() == "source" ||
@@ -566,6 +600,9 @@ ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
         if (!config.isMember("type") || config["type"].isNull())
             config["type"] = provider;
 
+        // Reset errors and warnings from the monitor
+        resetMonitor();
+
         // Create and open in the config mode the source endpoint
         auto endpoint = IServiceEndpoint::getSourceEndpoint(
             {.jobConfig = jobConfig,
@@ -577,44 +614,26 @@ ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
         if (!endpoint) return endpoint.ccode();
 
         // Validate the source endpoint configuration and collect the error
-        if (auto ccode = endpoint->validateConfig(false))
-            PipelineConfig::addError(root, ccode, id);
+        if (auto ccode = endpoint->validateConfig(false)) add(ccode);
+
+        // Collect errors and warnings sent to the monitor during the check
+        collectMonitor(add);
 
     } else {
         // Gather all the context info to the factory arguments
         auto pipeType =
             IPipeType{id, def.capabilities, provider, provider, config};
 
-        auto nullConfig = R"({
-            "key": "rocketride.null://Null",
-            "name": "Null endpoint",
-            "type": "rocketride.null",
-            "mode": "target",
-            "parameters": {}
-        })"_json;
-
         // Create and open in the config mode the target endpoint
-        auto endpoint = IServiceEndpoint::getTargetEndpoint(
-            {.jobConfig = jobConfig,
-             .taskConfig = jobConfig["config"],
-             .serviceConfig = nullConfig,
-             .openMode = OPEN_MODE::CONFIG,
-             .stackOnly = true});
+        auto endpoint = openValidateTarget(jobConfig);
         // If it fails, we cannot continue
         if (!endpoint) return endpoint.ccode();
 
-        // Create a global filter for the component
-        auto global =
-            Factory::make<IServiceFilterGlobal>(_location, pipeType, *endpoint);
-        if (!global) return global.ccode();
-
-        // Validate the component configuration and collect the error
-        if (auto ccode = (*global)->validateConfig())
-            PipelineConfig::addError(root, ccode, id);
+        // Make the node's global and validate its configuration, the same
+        // check validatePipeline runs on each component
+        if (auto ccode = validateFilterNode(pipeType, *endpoint, add))
+            return ccode;
     }
-
-    // Collect errors and warnings sent to the monitor during the validation
-    MONITOR_COLLECT_ERRORS(id);
 
     return root;
 }
