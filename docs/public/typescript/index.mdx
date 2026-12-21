@@ -58,14 +58,17 @@ import { RocketRideClient, Question } from 'rocketride';
 
 const client = new RocketRideClient(); // reads ROCKETRIDE_URI and ROCKETRIDE_APIKEY
 await client.connect();
-const { token } = await client.use({ filepath: './chat.pipe' });
 try {
-	const question = new Question();
-	question.addQuestion('What is the capital of France?');
-	const result = await client.chat({ token, question });
-	console.log(result.answers?.[0]);
+	const { token } = await client.use({ filepath: './chat.pipe' });
+	try {
+		const question = new Question();
+		question.addQuestion('What is the capital of France?');
+		const result = await client.chat({ token, question });
+		console.log(result.answers?.[0]);
+	} finally {
+		await client.terminate(token);
+	}
 } finally {
-	await client.terminate(token);
 	await client.disconnect();
 }
 ```

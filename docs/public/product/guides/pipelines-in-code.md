@@ -134,8 +134,8 @@ connection that you choose for it once, per pipeline:
    pipeline and `client.credentials.choose()` sets the choice (see
    [Connections](/clients/python/credentials)).
    Before a connection exists, the Python sample above printed this on
-   December 15, 2026 against a local 4.0.0 engine built before the node-namespace
-   rule (#3162) (`check['errors']`, then `check.get('credentials')`), and
+   December 20, 2026 on a local engine built from the develop branch (version
+   `4.0.0.11247`, commit `4787e237d7`) (`check['errors']`, then `check.get('credentials')`), and
    `use()` raised `CommandException` with the same message. Re-run it on your
    engine before relying on the exact text:
 
@@ -154,13 +154,14 @@ The choice belongs to the pipeline's `project_id`, so keep the id stable. A new
 `use()` with the same `project_id` and the same configuration attaches to the
 pipeline that is already running and returns the same control id, with `reused`
 set to `true`. A different configuration under the same `project_id` starts a
-second, separate pipeline beside the first: on a local 4.0.0 engine it came back
+second, separate pipeline beside the first: on a local 4.0 pre-release develop build it came back
 with a new control id, `reused` `false` and the same `address`. Stop each one with `terminate()`, or
 let it end after its idle time-to-live.
 
 For one request without keeping the pipeline yourself, call
-`submit(pipeline=PIPELINE, data='...')` (Python) or
-`submit({ pipeline, data: '...' })` (TypeScript): it starts or reuses the
+`submit(pipeline=PIPELINE, data=question.model_dump_json(), mimetype='application/rocketride-question')` (Python) or
+`submit({ pipeline, data: JSON.stringify(question.toDict()), mimetype: 'application/rocketride-question' })` (TypeScript),
+where `question` is the `Question` from the example: it starts or reuses the
 pipeline and sends one request in a single call.
 
 ## Larger pipelines

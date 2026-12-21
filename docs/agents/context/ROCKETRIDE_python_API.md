@@ -599,7 +599,7 @@ Ask a question to RocketRide's AI and get an intelligent response. All arguments
 
 **Returns:** Response dictionary containing answers (typically `response['answers']`, a list with one entry per answer: a string, or for `expectJson=True` questions a parsed dict/list), plus `result_types`, `objectId` and, when the model reports them, `tokens`. A node failure adds an `error` key.
 
-**Raises:** `RuntimeError` if the question is empty or the chat operation fails; `PipeException` on transfer failure.
+**Raises:** `RuntimeError` if the question is empty or the chat operation fails; `PipeException` when the server refuses or fails the request itself (open, process or close); a node failing the object is the `error` key above, not an exception.
 
 **Important:** Use this method with pipelines that have `chat` as the source component. This is for ALL conversational interfaces (web, console, API, mobile), not just web-based UIs. For document processing/uploads, use `send()` or `send_files()` with a `webhook` source instead.
 

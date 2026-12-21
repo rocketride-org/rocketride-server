@@ -13,7 +13,7 @@ description: "Webhook source node: exposes an HTTP POST endpoint so external too
 
 Source node that exposes an HTTP POST endpoint. External tools, scripts, or services send files or data to the URL, triggering the pipeline to process the uploaded content.
 
-The Endpoint Info panel shows the webhook URL, `/webhook/{developerId.pipelineId.source}` on the engine. Callers send a RocketRide API key in the header only, `Authorization: Bearer rr_...`: an account key, or a key scoped to this endpoint, minted from the panel. A request without a valid key gets 401. A query string that names `auth`, `token`, `teamId` or `runKind` is refused; other query-string names are per-call parameters.
+The Endpoint Info panel shows the webhook URL, `/webhook/{developerId.pipelineId.source}` on the engine. Callers send a key in the header only, `Authorization: Bearer <key>`: an account key or a key scoped to this endpoint, minted from the panel, or on a self-hosted engine the engine's `RR_APIKEY` value. A request without a valid key gets 401. A query string that names `auth`, `token`, `teamId` or `runKind` is refused; other query-string names are per-call parameters.
 
 **Lanes:**
 
@@ -78,4 +78,4 @@ The status codes, the retry rules and the rest of the request are on [Call it ov
 
 ## Configuration
 
-None. The endpoint URL is generated automatically and shown in the Endpoint Info panel. Callers send an `rr_` API key as `Authorization: Bearer rr_...`.
+None. The endpoint URL is generated automatically and shown in the Endpoint Info panel. Callers send the key as `Authorization: Bearer <key>`: on RocketRide Cloud an `rr_` account key or endpoint key, on a self-hosted engine the engine's `RR_APIKEY` value.
