@@ -801,11 +801,14 @@ into the grid continues from the row focused last. Enter calls
 repeat). Keys pressed
 on a control inside a row (an action button) are left alone. When a redraw drops
 the focused row (data replace, sort, filter, page turn, `deleteRow`), focus
-returns to that row if it is still displayed; after a data replace, to the
-row with the same Tabulator index value (`id` unless
-`options.index` names another field) if no other
-displayed row has it; else to the row
-now in its place, else to the row before, without scrolling it into view
+returns to that row if it is still displayed; otherwise to the displayed
+row with the same Tabulator index value (`id` unless `options.index` names
+another field), which after a data replace is the same record. When several
+displayed rows repeat that value, it is the one in the same order among
+them (the second stays the second), so focus can land on another record
+when a row repeating the value is added or removed above it. With no such
+row, focus goes to the row now in its place, else to the row before. A
+refocus never scrolls the row into view
 (a row scrolled too far off to be drawn leaves focus on the row area).
 Scrolling the focused row out of the drawn rows also moves focus to the row
 area, and the keys continue from that row. The same happens when the row

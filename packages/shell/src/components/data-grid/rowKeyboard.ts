@@ -32,12 +32,14 @@ export interface IRowKeyEvent {
 	repeat?: boolean;
 }
 
-/** A focused row as remembered across a re-render: its position and key. */
+/** A focused row as remembered across a re-render: its position, key and rank. */
 export interface IRowFocus {
 	/** Position among the displayed rows. */
 	index: number;
 	/** The row's Tabulator index value (`id` by default); null or undefined when the row has none. */
 	key: unknown;
+	/** How many displayed rows before it had the same key (0 unless rows repeat it). */
+	rank?: number;
 }
 
 /**
@@ -142,8 +144,9 @@ export function focusAfterRemoval(removedIndex: number, newCount: number): numbe
 
 /**
  * The row to refocus after a re-render: the same row when its key is still
- * displayed, otherwise its neighbour by position. A key that more than one
- * displayed row has names no row, so it counts as not displayed.
+ * displayed, otherwise its neighbour by position. When more than one
+ * displayed row has the key, the row is the one at the remembered rank among
+ * them; with no rank, or fewer such rows, the key counts as not displayed.
  *
  * @param prev - The focused row before the re-render.
  * @param keys - The displayed rows' keys after it.
@@ -151,8 +154,9 @@ export function focusAfterRemoval(removedIndex: number, newCount: number): numbe
  */
 export function resolveFocusIndex(prev: IRowFocus, keys: readonly unknown[]): number {
 	if (prev.key != null) {
-		const kept = keys.indexOf(prev.key);
-		if (kept >= 0 && keys.indexOf(prev.key, kept + 1) < 0) return kept;
+		const hits = keys.flatMap((key, index) => (key === prev.key ? [index] : []));
+		const kept = hits.length === 1 ? hits[0] : hits[prev.rank ?? -1];
+		if (kept !== undefined) return kept;
 	}
 	return focusAfterRemoval(prev.index, keys.length);
 }
