@@ -15,7 +15,7 @@
  * rowKeyboard.ts.
  */
 
-import { classifyRowKey, nextRowIndex, resolveFocusIndex, resolveRefocus } from './rowKeyboard';
+import { classifyRowKey, nextRowIndex, resolveFocusIndex } from './rowKeyboard';
 import type { IRowFocus, IRowKeyEvent } from './rowKeyboard';
 
 /** The parts of a Tabulator row component the handlers use. */
@@ -27,7 +27,7 @@ export interface IKeyRow {
 	getData(): unknown;
 }
 
-/** The row that last took focus: its position, key and element. */
+/** The row that last took focus: its position, key, rank and element. */
 export type RememberedRowFocus = IRowFocus & { el: unknown };
 
 /** What a key press on the grid sees. */
@@ -69,12 +69,7 @@ export function decideRowKey<R extends IKeyRow>(event: IRowKeyEvent, ctx: IRowKe
 	if (ctx.isRow) {
 		current = ctx.rows.findIndex((row) => row.getElement() === ctx.target);
 		if (current < 0) return null;
-	} else if (ctx.remembered) {
-		current = resolveFocusIndex(
-			ctx.remembered,
-			ctx.rows.map((row) => row.getIndex())
-		);
-	}
+	} else if (ctx.remembered) current = rememberedRowIndex(ctx.remembered, ctx.rows);
 	if (action.kind === 'move') return { kind: 'focus', index: nextRowIndex(action.key, current, ctx.rows.length, ctx.step) };
 	if (!ctx.isRow) return null;
 	return { kind: action.kind, index: current };
@@ -105,12 +100,32 @@ export function runRowKey<R extends IKeyRow>(event: IRowKeyEvent & { preventDefa
  *
  * @param target - The element that took focus.
  * @param rows - The displayed rows.
- * @param all - All the grid's rows in display order, across pages.
  * @returns The row's focus, or null when the element is not a displayed row.
  */
-export function rowFocusOf<R extends IKeyRow>(target: unknown, rows: readonly R[], all: readonly R[]): RememberedRowFocus | null {
+export function rowFocusOf<R extends IKeyRow>(target: unknown, rows: readonly R[]): RememberedRowFocus | null {
 	const index = rows.findIndex((row) => row.getElement() === target);
-	return index < 0 ? null : { el: target, index, key: rows[index].getIndex(), order: all.indexOf(rows[index]) };
+	if (index < 0) return null;
+	const key = rows[index].getIndex();
+	return { el: target, index, key, rank: rows.slice(0, index).filter((row) => row.getIndex() === key).length };
+}
+
+/**
+ * Where the remembered row is now: the row itself when it is still displayed
+ * (Tabulator keeps a row's element across a sort, a filter and another row's
+ * removal, and only that tells apart rows that repeat an id), else the same
+ * row by key or its neighbour (resolveFocusIndex).
+ *
+ * @param prev - The row that last took focus.
+ * @param rows - The displayed rows.
+ * @returns The index, or -1 when no rows are left.
+ */
+function rememberedRowIndex<R extends IKeyRow>(prev: RememberedRowFocus, rows: readonly R[]): number {
+	const same = rows.findIndex((row) => row.getElement() === prev.el);
+	if (same >= 0) return same;
+	return resolveFocusIndex(
+		prev,
+		rows.map((row) => row.getIndex())
+	);
 }
 
 /** How focusRow focuses a row. */
@@ -150,39 +165,42 @@ export interface IRowFocusHost<R extends IKeyRow> {
 	focusIsFree(): boolean;
 	/** The displayed rows. */
 	rows(): readonly R[];
-	/** All the grid's rows in display order, across pages. */
-	activeRows(): readonly R[];
 	/** Focus a row; the keeper passes `{ scroll: false }`. */
 	focusRow(row: R, options: IFocusRowOptions): void;
 	focusHolder(): void;
+	/** Whether a row element is still among the drawn rows. */
+	isDrawn(el: unknown): boolean;
 }
 
 /**
  * Keep a focused row focused across redraws. A redraw detaches row elements,
  * so the focused row loses DOM focus on every data replace, sort, filter,
  * page turn or deleteRow. The keeper remembers it when processing or a render
- * starts and, once the outermost render completes, refocuses the same row by
- * key or its neighbour (resolveRefocus), or the row holder when no rows are
- * left. When that render shows an empty page while rows remain (deleteRow of
- * the last page's only row, before Tabulator falls back a page), it waits
- * for the next render, once. It leaves focus alone when it has moved
- * elsewhere meanwhile, and it never scrolls: the viewport stays where the
- * user left it.
+ * starts and, once the outermost render completes, refocuses that row when
+ * it is still displayed, else the same row by key or its neighbour
+ * (rememberedRowIndex), or the row holder when no rows are left. It leaves
+ * focus alone when it has moved elsewhere meanwhile, and it never scrolls:
+ * the viewport stays where the user left it. Focused or not, the remembered
+ * row is resolved the same way after every redraw, so the keys resume from
+ * it however many redraws pass while focus is on the holder or elsewhere.
+ *
+ * Scrolling fires no render: the virtual renderer just drops the rows that
+ * left its window, the focused one with them. `scrolled` then gives focus to
+ * the row holder, where the keys resume from that row. The keeper cannot
+ * tell that case from a user who had already left the row for the page
+ * body, so the holder takes focus then too; it never takes it from another
+ * element.
  *
  * @param host - The grid.
- * @returns Handlers for Tabulator's dataProcessing (capture), renderStarted and renderComplete.
+ * @returns Handlers for Tabulator's dataProcessing (capture), renderStarted, renderComplete and scrollVertical (scrolled).
  */
-export function createRowFocusKeeper<R extends IKeyRow>(host: IRowFocusHost<R>): { capture(): void; renderStarted(): void; renderComplete(): void } {
+export function createRowFocusKeeper<R extends IKeyRow>(host: IRowFocusHost<R>): { capture(): void; renderStarted(): void; renderComplete(): void; scrolled(): void } {
 	let depth = 0;
-	let pending: IRowFocus | null = null;
-	let waited = false;
+	let pending: RememberedRowFocus | null = null;
 	const capture = (): void => {
 		const focused = host.remembered();
 		if (pending || !focused || !host.hasFocus(focused.el)) return;
-		// The order now, while the row is still listed; deleteRow unlists it
-		// before its render starts, so the order from its focus stands in.
-		const order = host.activeRows().findIndex((row) => row.getElement() === focused.el);
-		pending = { index: focused.index, key: focused.key, order: order >= 0 ? order : focused.order };
+		pending = focused;
 	};
 	return {
 		capture,
@@ -195,23 +213,16 @@ export function createRowFocusKeeper<R extends IKeyRow>(host: IRowFocusHost<R>):
 			if (depth > 0) return;
 			const prev = pending;
 			pending = null;
-			if (!prev || !host.focusIsFree()) {
-				waited = false;
-				return;
-			}
+			const focused = host.remembered();
+			if (!focused) return;
 			const rows = host.rows();
-			const index = resolveRefocus(
-				prev,
-				rows.map((row) => row.getIndex()),
-				host.activeRows().map((row) => row.getIndex())
-			);
-			if (index === 'wait' && !waited) {
-				waited = true;
-				pending = prev;
-				return;
-			}
-			waited = false;
-			if (index !== 'wait' && index >= 0) {
+			const index = rememberedRowIndex(focused, rows);
+			// Follow the remembered row through every redraw, also while the
+			// holder has focus: its position and rank must be the current ones
+			// when the next redraw replaces its element.
+			if (index >= 0) Object.assign(focused, rowFocusOf(rows[index].getElement(), rows));
+			if (!prev || !host.focusIsFree()) return;
+			if (index >= 0) {
 				// Unscrolled, a row the virtual renderer has not drawn (the user
 				// scrolled far away) cannot take focus; the holder then keeps
 				// the keys, which resume from the remembered row.
@@ -219,6 +230,10 @@ export function createRowFocusKeeper<R extends IKeyRow>(host: IRowFocusHost<R>):
 				host.focusRow(row, { scroll: false });
 				if (!host.hasFocus(row.getElement())) host.focusHolder();
 			} else host.focusHolder();
+		},
+		scrolled: () => {
+			const focused = host.remembered();
+			if (focused && depth === 0 && !pending && host.focusIsFree() && !host.isDrawn(focused.el)) host.focusHolder();
 		},
 	};
 }

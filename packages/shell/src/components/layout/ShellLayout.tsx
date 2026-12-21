@@ -372,9 +372,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 
 	// The ONE workspace-prefs accessor (getPref/setPref) handed to every app and
 	// overlay the shell renders — the same API the canvas uses via ProjectView.
-	// Reads/writes the active app's prefs bag; updatePrefs persists it, and
-	// answers false for a write the store refused (ViewWriters), which the
-	// accessor then does not read back.
+	// Reads/writes the active app's prefs bag; updatePrefs persists it.
 	const prefsApi = useMemo(() => snapshotPrefsApi(prefs, updatePrefs), [prefs, updatePrefs]);
 
 	// Technical-details panel on the app-load error view; collapses whenever

@@ -366,15 +366,18 @@ function skipDollarQuoted(sql: string, open: number, needsClose = false): number
  *
  * @param sql - The buffer.
  * @param traits - The dialect's lexical traits.
+ * @param asComment - Bit k set reads the k-th executable comment as a plain comment.
  * @returns The regions, in order, covering the whole buffer.
  */
-function scanRegions(sql: string, traits: ScanTraits): Region[] {
+function scanRegions(sql: string, traits: ScanTraits, asComment = 0): Region[] {
 	const regions: Region[] = [];
 	const n = sql.length;
 	let codeStart = 0;
 	let i = 0;
 	/** Inside an executable comment, whose closing `*\/` is a marker. */
 	let executable = false;
+	/** Executable comment openers seen so far. */
+	let ordinal = 0;
 
 	while (i < n) {
 		const ch = sql[i];
@@ -405,7 +408,7 @@ function scanRegions(sql: string, traits: ScanTraits): Region[] {
 			executable = false;
 		} else if (ch === '/' && sql[i + 1] === '*') {
 			const marker = traits.executableComments && !executable ? EXECUTABLE_COMMENT_OPEN.exec(sql.slice(i, i + 10)) : null;
-			if (marker) {
+			if (marker && !((asComment >> ordinal++) & 1)) {
 				end = i + marker[0].length;
 				executable = true;
 			} else {
@@ -513,15 +516,29 @@ export function codeWithOperands(sql: string, dialect: SqlDialect = 'unknown'): 
  *
  * @param sql - The buffer.
  * @param dialect - The engine dialect (decides `#` comments and nesting).
+ * @param asComment - Bit k set blanks the k-th `/*! *\/` or `/*M! *\/` too, as a server that skips it does; -1 blanks all.
  * @returns The buffer with comments blanked out.
  */
-export function stripSqlComments(sql: string, dialect: SqlDialect = 'unknown'): string {
-	const regions = scanRegions(sql, traitsFor(dialect));
+export function stripSqlComments(sql: string, dialect: SqlDialect = 'unknown', asComment = 0): string {
+	const regions = scanRegions(sql, traitsFor(dialect), asComment);
 	let out = '';
 	for (const region of regions) {
 		out += region.kind === 'comment' ? ' ' : sql.slice(region.start, region.end);
 	}
 	return out;
+}
+
+/**
+ * How many `/*! *\/` and `/*M! *\/` comments a statement opens.
+ *
+ * @param sql - The statement.
+ * @param dialect - The engine dialect.
+ * @returns The count; 0 where the dialect has no executable comments.
+ */
+export function executableCommentCount(sql: string, dialect: SqlDialect = 'unknown'): number {
+	const traits = traitsFor(dialect);
+	if (!traits.executableComments) return 0;
+	return scanRegions(sql, traits).filter((region) => region.kind === 'comment' && EXECUTABLE_COMMENT_OPEN.test(sql.slice(region.start, region.end))).length;
 }
 
 /** One whole-word keyword occurrence in code. */
