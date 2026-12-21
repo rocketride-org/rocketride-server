@@ -7,13 +7,13 @@
  * Tests for the test-suite selection: the real map (test-scope.json) over a
  * small checkout made for each test.
  *
- * Run:
+ * Run (after `pnpm install`: the builder's registry needs `glob`):
  *     node --test scripts/ci/select-tests.test.mjs
  */
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -583,7 +583,7 @@ describe('select: what the tests read', () => {
 			}
 			assert.equal(pick('packages/ai/tests/tls.py').targets.includes('client-mcp:test'), false);
 			// The same folder in the checkout is read
-			rmSync(folder, { force: true, recursive: false });
+			unlinkSync(folder);
 			mkdirSync(folder, { recursive: true });
 			writeFileSync(path.join(folder, 'test_far.py'), readFileSync(path.join(outside, 'test_far.py')));
 			assert.ok(pick('packages/ai/tests/tls.py').targets.includes('client-mcp:test'));
@@ -704,6 +704,18 @@ describe('output', () => {
 		assert.match(outputs(pick('tests/test_lint_node_code.py')), /\nnodes=none\n/);
 	});
 
+	// The base branch may hold the pull request's changes already: the diff is then empty
+	it('runs no suite for no changed file, and every suite for the label', () => {
+		const none = pick([]);
+		assert.equal(none.full, false);
+		assert.deepEqual([none.test, none.targets, none.container, none.build], [false, [], false, false]);
+		assert.match(renderSummary(none), /\*\*No test suite runs\*\*/);
+		const labelled = pick([], { labels: ['ci:full'] });
+		assert.equal(labelled.full, true);
+		assert.deepEqual(labelled.targets, map.suites);
+		assert.deepEqual([labelled.test, labelled.container, labelled.build], [true, true, true]);
+	});
+
 	it('explains every suite in the summary', () => {
 		const md = renderSummary(pick('nodes/src/nodes/webhook/services.chat.json'));
 		assert.match(md, /\| `ai:test` \| `nodes\/src\/nodes\/webhook\/services\.chat\.json → node webhook, run in/);
@@ -774,6 +786,32 @@ describe('main', () => {
 		}
 	});
 
+	it('writes test=false for an empty list of files, and for a base that holds the changes', async () => {
+		const dir = mkdtempSync(path.join(os.tmpdir(), 'select-tests-empty-'));
+		try {
+			const run = (...args) =>
+				execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: dir });
+			run('init', '-q');
+			run('commit', '-q', '--allow-empty', '-m', 'base');
+			writeFileSync(path.join(dir, 'files'), '');
+			for (const given of [
+				['--files', path.join(dir, 'files')],
+				['--base', 'HEAD'],
+			]) {
+				const env = { GITHUB_OUTPUT: path.join(dir, `out${given[0]}`) };
+				let printed = '';
+				const stdout = { write: (text) => (printed += text) };
+				assert.equal(await main(['--root', dir, ...given], { env, stdout, stderr: stdout }), 0, printed);
+				assert.equal(
+					readFileSync(env.GITHUB_OUTPUT, 'utf8'),
+					'full=false\ntest=false\ntargets=\nnodes=\ncontainer=false\nbuild=false\n'
+				);
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it('exits 2 with no changed files given', async () => {
 		let printed = '';
 		const stream = { write: (text) => (printed += text) };
@@ -794,6 +832,33 @@ describe('the real checkout', () => {
 			return;
 		}
 		assert.deepEqual(unmapped(files, map, new Tree(DEFAULT_ROOT, map)), []);
+	});
+
+	/** Each suite `builder test` runs, on any OS, with the task file that defines it. */
+	const builderSuites = async () => {
+		const { default: registry } = await import('../lib/registry.js');
+		await registry.discover(DEFAULT_ROOT);
+		const suites = new Map();
+		for (const platform of ['linux', 'darwin', 'win32']) {
+			for (const { module, command } of registry.expandGlobalCommands(['test'], {}, platform)) {
+				const file = path.relative(DEFAULT_ROOT, registry.get(module)._file);
+				suites.set(command, file.split(path.sep).join('/'));
+			}
+		}
+		return suites;
+	};
+
+	// The pick runs only suites the map lists: a new `<module>:test` that is not there would never be picked
+	it('lists every suite `builder test` runs, and no other', async () => {
+		assert.deepEqual([...map.suites].sort(), [...(await builderSuites()).keys()].sort());
+	});
+
+	// A module inside the folder of another one is in that one's area until it gets an area of its own
+	it('runs the suite of a module when its task file changes', async () => {
+		const tree = new Tree(DEFAULT_ROOT, map);
+		for (const [suite, file] of await builderSuites()) {
+			assert.ok(select({ files: [file], map, tree }).targets.includes(suite), `${file} does not run ${suite}`);
+		}
 	});
 
 	// ci.yml decides container:test with its `container` filter until the pick does: both must list the same files

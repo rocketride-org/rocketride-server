@@ -111,8 +111,11 @@ node scripts/ci/select-tests.mjs --check-map             # tracked files in no a
 
 `eslint-scripts` runs the script's tests. They fail when a tracked file is in
 no area of the map (a new top-level file or folder, a new package under
-`packages/`, `apps/` or `tools/`), and when a file a suite reads is not in the
-`code` filter.
+`packages/`, `apps/` or `tools/`), when a file a suite reads is not in the
+`code` filter, and when the map's `suites` are not the suites `builder test`
+runs. For a new `<module>:test`, add it to `suites` and to the area of the
+module's folder; a module inside another one's folder needs an area of its own,
+above the other's (the first area that matches a file takes it).
 
 A file in the docs or under `deploy/` builds nothing on a pull request that
 changes nothing else, though some tests read them (the ai tests check the
