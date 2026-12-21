@@ -15,8 +15,10 @@
  * and the server's chapter say, and the marker is written to the log only,
  * never sent live. So a begin for a run with no chapter held fetches the
  * list once, not only with the next slow refresh: one fetch per run, and
- * one at a time (a begin during a fetch asks for one more after it, since
- * that answer can be from before the run's chapter was written).
+ * one begin's fetch at a time (a begin during it asks for one more after
+ * it, since that answer can be from before the run's chapter was written).
+ * The mount and the slow refresh fetch on their own, as before, so a fetch
+ * that is never answered stops nothing.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -66,8 +68,25 @@ export function useChapters(fetchTimeline: (() => Promise<TaskTimeline>) | null,
 	// The begins that fetched already: one fetch per run, also when the feed is replayed
 	const askedRef = useRef(new Set<number>());
 
-	/** Fetch the chapters now, or once more after the fetch in flight. */
-	const refresh = useCallback(() => {
+	/** One fetch of the chapters, merged into those held; an answer after a change of stream is dropped. */
+	const fetchOnce = useCallback(async () => {
+		const fetch = fetchTimelineRef.current;
+		if (!fetch) return;
+		const generation = generationRef.current;
+		try {
+			const next = await fetch();
+			if (generation === generationRef.current) setTimeline((prev) => mergeChapters(prev, next));
+		} catch {
+			// A never-logged stream (or transient error) keeps the last value.
+		}
+	}, []);
+
+	/**
+	 * For a begin: fetch now, or once more after the begin's fetch in flight.
+	 * The mount and the slow refresh do not wait for it: a fetch that is never
+	 * answered (a request has no time limit) stops no refresh.
+	 */
+	const fetchForBegin = useCallback(() => {
 		if (inFlightRef.current) {
 			againRef.current = true;
 			return;
@@ -76,30 +95,24 @@ export function useChapters(fetchTimeline: (() => Promise<TaskTimeline>) | null,
 		void (async () => {
 			do {
 				againRef.current = false;
-				const fetch = fetchTimelineRef.current;
-				if (!fetch) break;
-				const generation = generationRef.current;
-				try {
-					const next = await fetch();
-					if (generation === generationRef.current) setTimeline((prev) => mergeChapters(prev, next));
-				} catch {
-					// A never-logged stream (or transient error) keeps the last value.
-				}
+				await fetchOnce();
 			} while (againRef.current);
 			inFlightRef.current = false;
 		})();
-	}, []);
+	}, [fetchOnce]);
 
 	// Mount + slow reconciliation; a new stream starts again
 	useEffect(() => {
-		refresh();
-		const timer = setInterval(refresh, TIMELINE_REFRESH_MS);
+		void fetchOnce();
+		const timer = setInterval(() => void fetchOnce(), TIMELINE_REFRESH_MS);
 		return () => {
 			generationRef.current++;
+			// A begin of the stream left behind asks for nothing more
+			againRef.current = false;
 			askedRef.current.clear();
 			clearInterval(timer);
 		};
-	}, [streamKey, refresh]);
+	}, [streamKey, fetchOnce]);
 
 	const announce = useCallback(
 		(message: TaskEventMessage) => {
@@ -131,7 +144,7 @@ export function useChapters(fetchTimeline: (() => Promise<TaskTimeline>) | null,
 				// control that keeps no run log names none)
 				if (typeof announced === 'number' && !held && !askedRef.current.has(announced)) {
 					askedRef.current.add(announced);
-					refresh();
+					fetchForBegin();
 				}
 			} else if (body.action === 'end') {
 				const endTime = message.body.eventTime;
@@ -142,7 +155,7 @@ export function useChapters(fetchTimeline: (() => Promise<TaskTimeline>) | null,
 				});
 			}
 		},
-		[refresh]
+		[fetchForBegin]
 	);
 
 	return { timeline, announce };

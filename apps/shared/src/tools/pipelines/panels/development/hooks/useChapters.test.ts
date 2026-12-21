@@ -22,12 +22,14 @@
 
 /**
  * The chapters a source section holds, mounted: a run it sees start live shows
- * its level without waiting for the slow refresh, with one fetch per run.
+ * its level without waiting for the slow refresh, with one fetch per run; the
+ * slow refresh goes on whatever a fetch does; and the merge and the fix-up by
+ * the task's announcements.
  */
 
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import React from 'react';
 
 import type { TaskChapter, TaskEventMessage, TaskTimeline } from './useTaskEvents';
@@ -37,6 +39,11 @@ const load = createRequire(__filename);
 /** The task's begin as the server announces it live: it names its chapter by beginSeq and no level. */
 function taskBegin(beginSeq: number | undefined, eventTime: number): TaskEventMessage {
 	return { event: 'apaevt_task', body: { action: 'begin', eventTime, logSeq: (beginSeq ?? 90) + 1, ...(beginSeq === undefined ? {} : { beginSeq }) } };
+}
+
+/** The task's end as the server announces it live. */
+function taskEnd(eventTime: number): TaskEventMessage {
+	return { event: 'apaevt_task', body: { action: 'end', eventTime, logSeq: 500 } };
 }
 
 /** The server's chapters. */
@@ -65,77 +72,184 @@ function installDom(): { container: unknown; uninstall: () => void } {
 	};
 }
 
-test('a run seen to start live shows its level at once, with one fetch of the chapters per run and one at a time', async () => {
+type Chapters = ReturnType<typeof import('./useChapters').useChapters>;
+
+/**
+ * Mounts the hook. Each fetch waits until the test answers it (by its number, from 0), or for ever.
+ * The slow refresh runs on the test's clock: setInterval is mocked, so a timer left behind cannot hold the run.
+ */
+async function mount(t: TestContext) {
+	t.mock.timers.enable({ apis: ['setInterval'] });
 	const dom = installDom();
 	const { createRoot } = load('react-dom/client') as typeof import('react-dom/client');
 	const { useChapters } = load('./useChapters') as typeof import('./useChapters');
-	const { trackAt } = load('./useTaskEvents') as typeof import('./useTaskEvents');
 	const root = createRoot(dom.container as HTMLElement);
-	// step: each fetch waits until the test answers it with what the server holds then
 	const asked: Array<(timeline: TaskTimeline) => void> = [];
 	const fetchTimeline = () => new Promise<TaskTimeline>((resolve) => asked.push(resolve));
-	const answer = async (timeline: TaskTimeline) => React.act(async () => asked[asked.length - 1](timeline));
-	let hook: ReturnType<typeof useChapters> | null = null;
-	let stream = 'chat_1.dev.proj-1';
+	let hook: Chapters | null = null;
+	const view = { stream: 'chat_1.dev.proj-1' };
 	/** Draws nothing; keeps what the hook returned. */
 	function Probe(): null {
-		hook = useChapters(fetchTimeline, stream);
+		hook = useChapters(fetchTimeline, view.stream);
 		return null;
 	}
-	const now = () => hook as unknown as ReturnType<typeof useChapters>;
-	const announce = async (message: TaskEventMessage) => React.act(async () => now().announce(message));
+	const draw = () => React.act(async () => root.render(React.createElement(Probe)));
+	await draw();
+	return {
+		asked,
+		view,
+		draw,
+		now: () => hook as unknown as Chapters,
+		answer: (i: number, timeline: TaskTimeline) => React.act(async () => asked[i](timeline)),
+		announce: (...messages: TaskEventMessage[]) => React.act(async () => messages.forEach((m) => (hook as unknown as Chapters).announce(m))),
+		tick: (ms: number) => React.act(async () => t.mock.timers.tick(ms)),
+		unmount: async () => {
+			await React.act(async () => root.unmount());
+			dom.uninstall();
+		},
+	};
+}
+
+test('a run seen to start live shows its level at once, with one fetch of the chapters per run and one at a time', async (t) => {
+	const { trackAt } = load('./useTaskEvents') as typeof import('./useTaskEvents');
+	const p = await mount(t);
 	try {
 		// step: mounted, the chapters are fetched once; the server holds the last run
-		await React.act(async () => root.render(React.createElement(Probe)));
-		assert.equal(asked.length, 1);
-		await answer(timelineOf(LAST));
+		assert.equal(p.asked.length, 1);
+		await p.answer(0, timelineOf(LAST));
 
 		// step: the next run's begin, live. The bar shows the run at once, without a level; one fetch brings the
 		// server's chapter with it, long before the 30-second refresh
-		await announce(taskBegin(11, 20));
-		assert.deepEqual(now().timeline?.chapters, [LAST, { beginTime: 20, beginSeq: 11, endTime: null, outcome: null }]);
-		assert.equal(asked.length, 2, 'the begin fetched the chapters');
-		await answer(timelineOf(LAST, RUN));
-		assert.equal(trackAt(now().timeline!.chapters, [], 25)!.chapter.traceLevel, 'full');
+		await p.announce(taskBegin(11, 20));
+		assert.deepEqual(p.now().timeline?.chapters, [LAST, { beginTime: 20, beginSeq: 11, endTime: null, outcome: null }]);
+		assert.equal(p.asked.length, 2, 'the begin fetched the chapters');
+		await p.answer(1, timelineOf(LAST, RUN));
+		assert.equal(trackAt(p.now().timeline!.chapters, [], 25)!.chapter.traceLevel, 'full');
 
 		// step: the same begin again (a replayed feed), and a begin of a run whose chapter is held, fetch nothing
-		await announce(taskBegin(11, 20));
-		await announce(taskBegin(3, 10));
-		// A begin that names no chapter (a control that keeps no run log) has none on the server to fetch
-		await announce(taskBegin(undefined, 21));
-		assert.equal(asked.length, 2);
+		await p.announce(taskBegin(11, 20));
+		await p.announce(taskBegin(3, 10));
+		assert.equal(p.asked.length, 2);
 
-		// step: begins while a fetch is in flight wait for it and then fetch once more, together
-		await announce(taskBegin(30, 40));
-		assert.equal(asked.length, 3);
-		await announce(taskBegin(40, 50));
-		await announce(taskBegin(45, 55));
-		assert.equal(asked.length, 3, 'one fetch at a time');
-		await answer(timelineOf(LAST, RUN));
-		assert.equal(asked.length, 4, 'one more after it, for both begins');
-		await answer(timelineOf(LAST, RUN, { ...RUN, beginTime: 40, beginSeq: 30 }));
-		assert.equal(asked.length, 4);
-
-		// step: an answer that comes after the stream changed is the old stream's: it is dropped, and the new one is fetched
-		await announce(taskBegin(60, 70));
-		assert.equal(asked.length, 5);
-		stream = 'chat_2.dev.proj-1';
-		await React.act(async () => root.render(React.createElement(Probe)));
-		await answer(timelineOf({ ...RUN, beginTime: 70, beginSeq: 60, traceLevel: 'loud' }));
-		assert.equal(asked.length, 6, 'the new stream is fetched after the old answer');
-		assert.ok(!now().timeline!.chapters.some((c) => c.traceLevel === 'loud'), "the old stream's answer was dropped");
-		await answer(timelineOf(LAST));
+		// step: begins while a begin's fetch is in flight wait for it and then fetch once more, together
+		await p.announce(taskBegin(30, 40));
+		assert.equal(p.asked.length, 3);
+		await p.announce(taskBegin(40, 50), taskBegin(45, 55));
+		assert.equal(p.asked.length, 3, "one begin's fetch at a time");
+		await p.answer(2, timelineOf(LAST, RUN));
+		assert.equal(p.asked.length, 4, 'one more after it, for both begins');
+		await p.answer(3, timelineOf(LAST, RUN, { ...RUN, beginTime: 40, beginSeq: 30 }));
+		assert.equal(p.asked.length, 4);
 
 		// step: the same begin twice in one pass of the feed, before the section draws again, fetches once
-		await React.act(async () => {
-			now().announce(taskBegin(80, 90));
-			now().announce(taskBegin(80, 90));
-		});
-		assert.equal(asked.length, 7);
-		await answer(timelineOf(LAST));
-		assert.equal(asked.length, 7, 'one fetch for the run');
+		await p.announce(taskBegin(80, 90), taskBegin(80, 90));
+		assert.equal(p.asked.length, 5);
+		await p.answer(4, timelineOf(LAST));
+		assert.equal(p.asked.length, 5, 'one fetch for the run');
 	} finally {
-		await React.act(async () => root.unmount());
-		dom.uninstall();
+		await p.unmount();
 	}
+});
+
+test('a begin that names no chapter is placed at its own logSeq, and fetches nothing', async (t) => {
+	const p = await mount(t);
+	try {
+		await p.answer(0, timelineOf(LAST));
+		// A control that keeps no run log names no chapter: there is none on the server to fetch
+		await p.announce(taskBegin(undefined, 21));
+		assert.deepEqual(p.now().timeline?.chapters, [LAST, { beginTime: 21, beginSeq: 91, endTime: null, outcome: null }]);
+		assert.equal(p.asked.length, 1);
+	} finally {
+		await p.unmount();
+	}
+});
+
+test('a fetch that is never answered stops neither the slow refresh nor a later run', async (t) => {
+	const { TIMELINE_REFRESH_MS } = load('./useChapters') as typeof import('./useChapters');
+	const p = await mount(t);
+	try {
+		// step: the first fetch is never answered (a request has no time limit), and neither is the begin's
+		await p.announce(taskBegin(11, 20));
+		assert.equal(p.asked.length, 2);
+		// step: the refresh goes on every 30 seconds, and its answer brings the run's level
+		await p.tick(TIMELINE_REFRESH_MS - 1);
+		assert.equal(p.asked.length, 2);
+		await p.tick(1);
+		assert.equal(p.asked.length, 3);
+		await p.tick(TIMELINE_REFRESH_MS);
+		assert.equal(p.asked.length, 4);
+		await p.answer(3, timelineOf(LAST, RUN));
+		assert.deepEqual(p.now().timeline?.chapters, [LAST, RUN]);
+	} finally {
+		await p.unmount();
+	}
+});
+
+test('a section that goes asks for nothing more: no fetch after a begin left waiting, and no refresh', async (t) => {
+	const { TIMELINE_REFRESH_MS } = load('./useChapters') as typeof import('./useChapters');
+	const p = await mount(t);
+	await p.answer(0, timelineOf(LAST));
+	await p.announce(taskBegin(11, 20), taskBegin(30, 40));
+	assert.equal(p.asked.length, 2, "the second begin waits for the first one's fetch");
+	await p.unmount();
+	await React.act(async () => p.asked[1](timelineOf(LAST, RUN)));
+	assert.equal(p.asked.length, 2, 'the begin left waiting fetches nothing');
+	t.mock.timers.tick(3 * TIMELINE_REFRESH_MS);
+	assert.equal(p.asked.length, 2, 'the refresh stopped');
+});
+
+test("a new stream drops the old one's answer, fetches its own, and fetches again for a run the old one fetched for", async (t) => {
+	const p = await mount(t);
+	try {
+		await p.answer(0, timelineOf(LAST));
+		// step: on the old stream a begin fetches for run 11; its chapter on the server is under another seq (an older
+		// server), so the announced one gives way to it
+		await p.announce(taskBegin(11, 20));
+		await p.answer(1, timelineOf(LAST, { ...RUN, beginSeq: 12, beginTime: 20.5 }));
+		assert.ok(!p.now().timeline!.chapters.some((c) => c.beginSeq === 11));
+		// step: a begin of the old stream waits on a fetch when the stream changes
+		await p.announce(taskBegin(60, 70));
+		assert.equal(p.asked.length, 3);
+		p.view.stream = 'chat_2.dev.proj-1';
+		await p.draw();
+		assert.equal(p.asked.length, 4, 'the new stream is fetched at once');
+		await p.answer(2, timelineOf({ ...RUN, beginTime: 70, beginSeq: 60, traceLevel: 'loud' }));
+		assert.ok(!p.now().timeline!.chapters.some((c) => c.traceLevel === 'loud'), "the old stream's answer was dropped");
+		assert.equal(p.asked.length, 4);
+		// step: on the new stream a begin of run 11 is a run of its own: it fetches
+		await p.announce(taskBegin(11, 80));
+		assert.equal(p.asked.length, 5);
+	} finally {
+		await p.unmount();
+	}
+});
+
+test('an end closes the last chapter only, if it is open, and says the stream is complete', async (t) => {
+	const p = await mount(t);
+	try {
+		const dangling = { beginTime: 1, beginSeq: 1, endTime: null, outcome: null };
+		await p.answer(0, timelineOf(dangling, LAST, { ...RUN, traceLevel: 'none' }));
+		await p.announce(taskEnd(30));
+		assert.deepEqual(p.now().timeline, { ...timelineOf(dangling, LAST, { ...RUN, traceLevel: 'none', endTime: 30 }), completed: true });
+		// An end with the last chapter closed changes no chapter
+		await p.announce(taskEnd(40));
+		assert.deepEqual(p.now().timeline!.chapters[2].endTime, 30);
+	} finally {
+		await p.unmount();
+	}
+});
+
+test("the server's chapters replace those held, and keep a local one it has not caught up to", () => {
+	const { mergeChapters } = load('./useChapters') as typeof import('./useChapters');
+	const server = timelineOf(LAST);
+	assert.equal(mergeChapters(null, server), server);
+	assert.equal(mergeChapters(timelineOf(LAST), server), server);
+	// A chapter announced and not on the server yet is kept, and the stream is not complete
+	const local = { beginTime: 20, beginSeq: 11, endTime: null, outcome: null };
+	assert.deepEqual(mergeChapters(timelineOf(LAST, local), { ...server, completed: true }), { ...timelineOf(LAST, local), completed: false });
+	// The server's chapter for the same run replaces it: by its seq, or on an older server within 2 seconds of its begin
+	assert.equal(mergeChapters(timelineOf(LAST, local), timelineOf(LAST, RUN)).chapters[1], RUN);
+	const older = { ...RUN, beginSeq: 12, beginTime: 21.9 };
+	assert.deepEqual(mergeChapters(timelineOf(LAST, local), timelineOf(LAST, older)).chapters, [LAST, older]);
+	assert.deepEqual(mergeChapters(timelineOf(LAST, local), timelineOf(LAST, { ...older, beginTime: 22 })).chapters, [LAST, { ...older, beginTime: 22 }, local]);
 });
