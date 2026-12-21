@@ -219,8 +219,9 @@ export function createRowFocusKeeper<R extends IKeyRow>(host: IRowFocusHost<R>):
 			const index = rememberedRowIndex(focused, rows);
 			// Follow the remembered row through every redraw, also while the
 			// holder has focus: its position and rank must be the current ones
-			// when the next redraw replaces its element.
-			if (index >= 0) Object.assign(focused, rowFocusOf(rows[index].getElement(), rows));
+			// when the next redraw replaces its element. A neighbour standing in
+			// for a row that is gone does not replace what is remembered.
+			if (index >= 0 && rows[index].getIndex() === focused.key) Object.assign(focused, rowFocusOf(rows[index].getElement(), rows));
 			if (!prev || !host.focusIsFree()) return;
 			if (index >= 0) {
 				// Unscrolled, a row the virtual renderer has not drawn (the user
