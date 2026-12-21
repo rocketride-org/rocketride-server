@@ -68,3 +68,20 @@ test("another server or user is read again, even when both servers call their us
 	assert.deepEqual([store.prefsFor(SHELL), store.settingsFor(SHELL), store.prefsFor(TOOL).owner], [{}, {}, undefined], 'another user on the same server');
 	assert.ok(!reads.includes('.workspace/vscode.workspace.json'), 'the headless placeholder is never probed');
 });
+
+test('a shell pref set while global.json is still being read is not saved over it', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	let release = (): void => {};
+	const writes: string[] = [];
+	const client = {
+		fsReadJson: () => new Promise((resolve) => (release = () => resolve({ version: 3, shellPrefs: { kept: 1 }, settings: { kept: 1 } }))),
+		fsWriteJson: async (path: string) => void writes.push(path),
+	} as unknown as RocketRideClient;
+	const store = new WorkspaceStore({ defaultAppId: 'vscode', headless: true });
+	store.setConnection(client, true);
+	store.setPref(SHELL, 'theme', 'dark');
+	t.mock.timers.tick(1000);
+	release();
+	await settle();
+	assert.deepEqual([writes, store.settingsFor(SHELL)], [[], { kept: 1 }]);
+});

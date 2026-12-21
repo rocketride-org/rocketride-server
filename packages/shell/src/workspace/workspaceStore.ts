@@ -490,7 +490,8 @@ export class WorkspaceStore {
 	}
 
 	private scheduleGlobalWrite(): void {
-		if (!this.canSave()) return;
+		// Not before global.json is read: the body would be saved over the file.
+		if (!this.canSave() || !this.loaded) return;
 		clearTimeout(this.globalSaveTimer);
 		this.globalSaveTimer = setTimeout(() => {
 			this.client!.fsWriteJson(partitionPath(this.workspaceDir, SHELL_PARTITION), this.globalFileBody()).catch(() => {});
