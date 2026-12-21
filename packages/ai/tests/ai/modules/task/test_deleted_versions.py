@@ -874,6 +874,39 @@ async def test_a_history_read_that_does_not_answer_in_time_takes_the_request(run
     other.ts._versions_retry.cancel()
 
 
+async def test_a_request_waits_for_history_reads_no_longer_than_the_read_timeout_in_all(
+    rungs, history, bus, monkeypatch
+):
+    """Before, each gap that read the version again began a new wait: gaps that kept coming held the request for ever."""
+    from ai.modules.task import task_server as task_server_module
+
+    monkeypatch.setattr(task_server_module, 'CONST_VERSION_READ_TIMEOUT', 0.1)
+    monkeypatch.setattr(task_server_module, 'warning', lambda *_: None)
+    other = await _other_process(rungs)
+    token = await _run_on_1(other)
+    _, read = _history_held_back(monkeypatch)
+    bus._subscribers.gap()
+    await _turns()
+    request = asyncio.ensure_future(_call(other, name=token))
+
+    async def gaps():
+        """The bus goes away again and again: each gap reads the version again before the last read gives up."""
+        while not request.done():
+            bus._subscribers.gap()
+            await asyncio.sleep(0.04)
+
+    going = asyncio.ensure_future(gaps())
+    try:
+        assert (await asyncio.wait_for(asyncio.shield(request), 5))['version'] == 1
+    finally:
+        request.cancel()
+        await going
+        read(None)
+        await _settle(other.ts)
+        if other.ts._versions_retry is not None:
+            other.ts._versions_retry.cancel()
+
+
 async def test_a_message_the_bus_does_not_carry_is_said_and_the_delete_goes_on(rungs, history, monkeypatch):
     """D10: logged as an unpublish's is; this process refuses all the same."""
 
