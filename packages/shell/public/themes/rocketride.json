@@ -25,7 +25,7 @@
 	"--rr-font-family-widget": "'Figtree Variable', 'Figtree', -apple-system, BlinkMacSystemFont, sans-serif",
 	"--rr-font-size-widget": "13px",
 	"--rr-text-primary": "#ffffff",
-	"--rr-text-secondary": "rgba(255,255,255,0.40)",
+	"--rr-text-secondary": "rgba(255,255,255,0.60)",
 	"--rr-text-disabled": "rgba(255,255,255,0.25)",
 	"--rr-text-link": "#00b9ec",
 	"--rr-text-caption": "rgba(255,255,255,0.55)",
