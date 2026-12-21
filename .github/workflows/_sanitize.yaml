@@ -105,6 +105,27 @@ jobs:
           "$smoke"
           echo "ASAN_SYMBOLIZER_PATH=$symbolizer" >> "$GITHUB_ENV"
 
+      # The apt libc++abi frees with free() what libc++ took from operator new,
+      # so every destroyed std::range_error is an alloc-dealloc-mismatch report.
+      # The LLVM release's libc++, libc++abi and libunwind do not do that: the
+      # build stages those three into dist instead (RR_CXX_RUNTIME_DIR). The
+      # compiler stays the apt clang, so the vcpkg binary cache still matches.
+      - name: Get the LLVM release's C++ runtime
+        run: |
+          set -euo pipefail
+          version=18.1.8
+          sha256=54ec30358afcc9fb8aa74307db3046f5187f9fb89fb37064cdde906e062ebf36
+          archive="$RUNNER_TEMP/llvm.tar.xz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/clang+llvm-$version-x86_64-linux-gnu-ubuntu-18.04.tar.xz"
+          echo "$sha256  $archive" | sha256sum -c -
+          libs=lib/x86_64-unknown-linux-gnu
+          mkdir -p "$RUNNER_TEMP/llvm"
+          tar -xJf "$archive" -C "$RUNNER_TEMP/llvm" --strip-components=1 --wildcards \
+            "*/$libs/libc++.so.1*" "*/$libs/libc++abi.so.1*" "*/$libs/libunwind.so.1*"
+          rm "$archive"
+          echo "RR_CXX_RUNTIME_DIR=$RUNNER_TEMP/llvm/$libs" >> "$GITHUB_ENV"
+
       - name: Build
         run: ./builder server:build nodes:build --cmake-config=Sanitize --nodownload --verbose --autoinstall --system-compiler
 
