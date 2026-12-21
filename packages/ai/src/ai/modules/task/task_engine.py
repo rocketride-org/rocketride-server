@@ -3241,7 +3241,7 @@ class TaskEngine(DAPBase):
         signal slightly before the child process's uvicorn server has finished
         binding to its port. This means the first connection attempt may hit a
         "Connection refused" error. We retry up to 10 times (150ms apart) to
-        give uvicorn time to start accepting connections. A 403 is not retried.
+        give uvicorn time to start accepting connections. A 403 is not retried, nor a cancellation.
 
         Returns:
             TaskEngine.TaskData: The connected client.
@@ -3256,7 +3256,8 @@ class TaskEngine(DAPBase):
             stop=stop_after_attempt(10),
             wait=wait_fixed(0.15),
             reraise=True,
-            retry=retry_if_exception(lambda e: not TaskEngine._dial_refused(e)),
+            # A cancellation (the call's wait is over, or the caller left) ends the dial; only a real error is retried
+            retry=retry_if_exception(lambda e: isinstance(e, Exception) and not TaskEngine._dial_refused(e)),
             before_sleep=lambda retry_state: self.debug_message(
                 f'Data connection attempt {retry_state.attempt_number} failed, retrying in 0.15s: {retry_state.outcome.exception()}'
             ),
