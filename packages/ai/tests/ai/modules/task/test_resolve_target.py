@@ -1781,6 +1781,54 @@ async def test_published_default_caches_only_builtin_artifacts_and_not_rail_serv
     assert sum(1 for _, p in resolve_calls if 'rocketride.discord' in p) == builtin_calls_after_first == 1
 
 
+async def test_published_default_caches_a_marked_source_on_a_rail_served_artifact(engines, deployments, monkeypatch):
+    """A component marked mode 'Source' wins for every caller: the artifact is read once and never sent to the rail."""
+    import rocketlib
+
+    from ai.account.pipe_deploy import resolve_pins
+    from ai.modules.task import task_server as task_server_module
+
+    pipeline = {
+        'schema': 2,
+        'project_id': 'docBrain',
+        'components': [
+            {
+                'id': 'marked_src',
+                'provider': 'acme.caller_source',
+                'config': {'type': 'acme.caller_source', 'mode': 'Source'},
+            },
+            {'id': 'rail_src', 'provider': 'acme.rail_source', 'config': {'type': 'acme.rail_source'}},
+        ],
+    }
+    deployments.deploy('=team/team-1', version=1, pipeline=pipeline)
+    caller_a = _caller('user-a')
+    caller_b = _caller('user-b')
+    [pin] = (await resolve_pins('pipe', caller_a, 'acme.docBrain', rungs=('team',), teams=('team-1',))).pins
+
+    orig_service_def = rocketlib.getServiceDefinition
+    monkeypatch.setattr(
+        rocketlib,
+        'getServiceDefinition',
+        lambda p: None if p in ('acme.caller_source', 'acme.rail_source') else orig_service_def(p),
+    )
+    resolve_calls = []
+
+    async def fake_resolve(account_info, pipe, *, strict=True):
+        resolve_calls.append(account_info.userId)
+        return {'acme.rail_source': _modeless_node('acme.rail_source')}
+
+    monkeypatch.setattr(task_server_module.node_store, 'resolve', fake_resolve)
+    reads = _artifact_reads(monkeypatch, deployments)
+    ts = _server()
+
+    key = (pin.deployment.org_id, pin.deployment.project_id, pin.version)
+    for caller in (caller_a, caller_b):
+        assert await ts._published_default(pin, Address('acme', 'docBrain', None), account_info=caller) == 'marked_src'
+    assert task_server_module._default_sources[key] == 'marked_src'
+    assert len(reads) == 1
+    assert resolve_calls == []
+
+
 async def test_start_from_pin_source_required_lists_modeless_sources(engines, deployments, monkeypatch):
     """When _start_from_pin raises SOURCE_REQUIRED for an ambiguous artifact, sources includes modeless sources."""
     from ai.account.pipe_deploy import resolve_pins

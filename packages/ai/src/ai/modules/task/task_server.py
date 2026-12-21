@@ -2774,12 +2774,16 @@ class TaskServer(DAPBase):
 
         Read from the publication's artifact by the one source decision a publication answers by
         (``_artifact_source``), never from a live run's pipeline, whose ``source`` is the source that
-        run was started on. A version's artifact never changes, so its default is read once per process
-        (``_default_sources``, up to ``DEFAULT_SOURCE_CACHE_SIZE`` versions).
+        run was started on. A version's artifact never changes, so a default that does not depend on the
+        caller is read once per process (``_default_sources``, up to ``DEFAULT_SOURCE_CACHE_SIZE``
+        versions): one named by the artifact's ``source`` or by a component marked ``mode: 'Source'``, or
+        one implied by engine built-in nodes only. An implied default that needs a rail-served node is read
+        on every call, because which nodes are sources can differ by caller.
 
         Args:
             pin: The serving publication.
             parsed: The parsed two-segment address (no source: the default does not depend on it).
+            account_info: The caller, whose rail-served nodes decide an implied default.
             attach: An attach (a stop, a monitor, a status), which reads registered runs only: an
                 artifact that cannot be read yields no default rather than refusing the call.
 
@@ -2811,8 +2815,13 @@ class TaskServer(DAPBase):
         # artifact is read on the next call
         try:
             pipeline = await account.deployments_artifact(deployment.org_id, deployment.project_id, pin.version)
-            # Step 3: the default, by the one source decision a publication answers by
-            if not parsed.source and not pipeline.get('source'):
+            # Step 3: the default, by the one source decision a publication answers by. A component marked
+            # mode 'Source' wins over any implied one, so that answer never depends on the caller's nodes
+            marked = any(
+                isinstance(c, dict) and isinstance(c.get('config'), dict) and c['config'].get('mode') == 'Source'
+                for c in pipeline.get('components') or []
+            )
+            if not parsed.source and not pipeline.get('source') and not marked:
                 artifact_nodes = await node_store.resolve(account_info, pipeline, strict=False)
                 with node_store.using(artifact_nodes):
                     source, _present = self._artifact_source(pipeline, parsed)
