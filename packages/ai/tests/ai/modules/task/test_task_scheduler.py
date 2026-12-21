@@ -480,6 +480,19 @@ class TestUnfitSchedule:
         assert body['action'] == 'schedule_pause'
 
     @pytest.mark.asyncio
+    async def test_a_pointer_moved_to_a_tool_pipe_pauses_the_schedule(self, scheduler, account_stub, dispatch, kinds):
+        # The schedule was set on a source id whose provider is now rocketride.tool_pipe (an inline filter, not an endpoint)
+        entry = _entry(scheduler)
+        account_stub.deployments_artifact.return_value = _artifact('rocketride.tool_pipe')
+        await scheduler._start_run(entry)
+
+        dispatch.assert_not_awaited()
+        paused = account_stub.deployments_schedule_set_paused.await_args.args
+        assert paused[:5] == ('org-1', '=team/team-1', 'proj-1', 'src-1', True)
+        account_stub.deployments_set_state.assert_not_awaited()
+        assert entry.key not in scheduler._entries and entry.key not in scheduler._active_tokens
+
+    @pytest.mark.asyncio
     async def test_a_listener_schedule_fires_only_with_a_window(self, scheduler, account_stub, dispatch, kinds):
         entry = _entry(scheduler)
         account_stub.deployments_artifact.return_value = _artifact('rocketride.telegram')

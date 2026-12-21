@@ -81,26 +81,39 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
         data = validatePipeline({'pipeline': inner}, node_store.custom())
         if isinstance(data, dict) and 'pipeline' in data:
             data = {**data, 'pipeline': {**inner, 'components': written.get('components')}}
-        return response(_with_component_problems(data, pipeline.get('components')))
+        return response(
+            _with_component_problems(data, pipeline.get('components'), pipeline=pipeline, source=resolved_source)
+        )
 
     except Exception as e:
         return exception(e)
 
 
-def _with_component_problems(data: Any, components: Any) -> Any:
+def _with_component_problems(
+    data: Any,
+    components: Any,
+    *,
+    pipeline: Optional[Dict[str, Any]] = None,
+    source: Optional[str] = None,
+) -> Any:
     """
     The validator's reply with what a start refuses in its components added to ``errors``, as the DAP validate adds it.
 
     Args:
         data: The validator's reply (a dict, or anything else as it came).
         components: The components checked.
+        pipeline: Full pipeline dict (omitted for single-component validation).
+        source: Resolved source component id, if any.
 
     Returns:
         The reply, its ``errors`` extended; as given when there is nothing to add.
     """
-    from ai.modules.task.component_checks import component_problems
+    from ai.modules.task.component_checks import component_problems, source_endpoint_problems, start_sources
 
     problems = component_problems(components, structural=False)
+    if pipeline is not None:
+        measured = [source] if source else start_sources(pipeline)
+        problems = problems + source_endpoint_problems(pipeline, measured)
     if not problems or not isinstance(data, dict):
         return data
     return {**data, 'errors': list(data.get('errors') or []) + problems}

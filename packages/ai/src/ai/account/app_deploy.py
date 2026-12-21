@@ -1251,7 +1251,7 @@ def unmarked_pipe(archive: Any, pipes: List[Dict[str, Any]]) -> Optional[str]:
     import json as _json
 
     # Deferred, as the backends import it: the task package's init pulls the task server
-    from ai.modules.task.component_checks import source_type_problem
+    from ai.modules.task.component_checks import source_endpoint_problems, source_type_problem, start_sources
     from ai.modules.task.pipeline import format_marker_problem
 
     listed = {record['path'] for record in pipes}
@@ -1265,10 +1265,15 @@ def unmarked_pipe(archive: Any, pipes: List[Dict[str, Any]]) -> Optional[str]:
         pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
         if not isinstance(pipeline, dict):
             continue
-        # A run of the pipe may start from any of its sources, each refused for a type that is not its node's name.
+        # A run of the pipe may start from any of its sources, each refused for a type that is not its node's name
+        # or for naming a filter-only node (such as tool_pipe) as an entry source.
         # A source node the engine does not hold (one served from the rail) is not known as a source here, so
         # its type is checked only when it is the default or marked; a start from it refuses in the same words
         problem = format_marker_problem(pipeline) or source_type_problem(pipeline)
+        if problem is None:
+            endpoint_problems = source_endpoint_problems(pipeline, start_sources(pipeline))
+            if endpoint_problems:
+                problem = endpoint_problems[0]['message']
         if problem is not None:
             return f'{item.filename}: {problem}'
     return None

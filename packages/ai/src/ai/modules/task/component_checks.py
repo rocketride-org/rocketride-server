@@ -422,6 +422,27 @@ NO_SOURCE_REFUSED = (
 _SOURCE_CLASS_TYPE = 'source'
 
 
+def _service_definition(provider: Any) -> Optional[Dict[str, Any]]:
+    """
+    The service definition for ``provider``: the engine's own definition first, else one served from the rail.
+
+    Args:
+        provider: The component's provider.
+
+    Returns:
+        The service definition dict, or None when unknown.
+    """
+    from rocketlib import IJson, getServiceDefinition
+
+    from . import node_store
+
+    if not isinstance(provider, str) or not provider:
+        return None
+    definition = getServiceDefinition(provider)
+    definition = IJson.toDict(definition) if definition is not None else node_store.served(provider)
+    return definition if isinstance(definition, dict) else None
+
+
 def _is_source_node(provider: Any) -> bool:
     """
     Whether a provider's node is a source by its definition's ``classType``.
@@ -435,18 +456,54 @@ def _is_source_node(provider: Any) -> bool:
     Returns:
         True when its definition carries the ``source`` classType.
     """
-    from rocketlib import IJson, getServiceDefinition
-
-    from . import node_store
-
-    if not isinstance(provider, str) or not provider:
-        return False
-    definition = getServiceDefinition(provider)
-    definition = IJson.toDict(definition) if definition is not None else node_store.served(provider)
+    definition = _service_definition(provider)
     class_types = definition.get('classType') if isinstance(definition, dict) else None
     if isinstance(class_types, str):
         class_types = [class_types]
     return isinstance(class_types, list) and _SOURCE_CLASS_TYPE in class_types
+
+
+def source_endpoint_problems(pipeline: Dict[str, Any], sources: Iterable[str]) -> List[Dict[str, Any]]:
+    """
+    One ``{id, message}`` entry per entry source that names ``tool_pipe`` (an inline tool filter with no endpoint).
+
+    A top-level pipeline source is instantiated by the engine as an endpoint (``IEndpoint``). The Pipeline Tool
+    (``rocketride.tool_pipe``) registers as a ``filter`` with no ``IEndpoint`` and is invoked inline via the tool
+    control seam; naming it as the pipeline's top-level source always fails at startup with a missing
+    ``nodes.tool_pipe.IEndpoint`` import. Refusing it here keeps validate, publish, and start in agreement with a
+    clear explanation.
+
+    Args:
+        pipeline: The whole pipeline (``components``).
+        sources: The entry source component ids to check.
+
+    Returns:
+        The entries, in the pipeline's order, one per ``tool_pipe`` entry source component.
+    """
+    wanted = set(sources)
+    if not wanted:
+        return []
+    problems: List[Dict[str, Any]] = []
+    components = pipeline.get('components')
+    for component in components if isinstance(components, list) else []:
+        if not isinstance(component, dict):
+            continue
+        component_id = component.get('id')
+        if not isinstance(component_id, str) or component_id not in wanted:
+            continue
+        provider = component.get('provider')
+        if not isinstance(provider, str) or provider.lower() != 'rocketride.tool_pipe':
+            continue
+        definition = _service_definition(provider)
+        if not isinstance(definition, dict) or definition.get('register') != 'filter':
+            continue
+        message = (
+            f'Component "{component_id}" ({provider}) is an inline tool filter (Pipeline Tool) and cannot be '
+            "the pipeline's top-level source; use a source node such as rocketride.webhook, rocketride.chat, "
+            'or rocketride.tools instead'
+        )
+        problems.append({'id': component_id, 'message': message})
+    return problems
 
 
 def no_source_problem(pipeline: Dict[str, Any]) -> Optional[str]:
@@ -570,6 +627,7 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
         sources = start_sources(pipeline)
         named = source_type_problem(pipeline)
         refused = [{'message': named}] if named else []
+        refused = refused or source_endpoint_problems(pipeline, sources)
         refused = refused or chain_depth_problems(pipeline, sources)
         refused = refused or node_rule_problems(pipeline.get('components'), reached_ids(pipeline, sources))
     if refused:

@@ -61,6 +61,7 @@ from ..component_checks import (
     component_problems,
     node_rule_problems,
     reached_ids,
+    source_endpoint_problems,
     start_sources,
 )
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe
@@ -496,6 +497,7 @@ class MiscCommands(DAPConn):
                 # and publish refuses it from any of its sources. With no source resolved, an address naming a
                 # source node still starts it, so it is measured from those nodes, as publish measures it
                 measured = [source] if source else start_sources(pipeline)
+                config_errors = config_errors + source_endpoint_problems(pipeline, measured)
                 config_errors = config_errors + chain_depth_problems(pipeline, measured)
             if config_errors:
                 data = dict(data)

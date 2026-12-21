@@ -3,7 +3,6 @@
 	"version": "1.0.0",
 	"protocol": "rocketride.tool_pipe://",
 	"classType": ["tool"],
-	"sourceKind": "request",
 	"capabilities": ["invoke"],
 	"register": "filter",
 	"node": "python",

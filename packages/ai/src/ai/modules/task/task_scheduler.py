@@ -443,11 +443,19 @@ class TaskScheduler:
             pipeline['source'] = source_id
 
             # The version the pointer names now may have changed the source:
-            # a schedule it no longer takes (a request source, a listener's
-            # with no run window) is paused, and the publication keeps serving
+            # a schedule it no longer takes (a non-endpoint filter such as
+            # tool_pipe, a request source, or a listener with no run window)
+            # is paused, and the publication keeps serving.
             # The source's node as the rail serves it with no caller (the run has none): the public binding
-            refusal = await schedule_refusal(
-                pipeline, source_id, services_catalog.lookup_for(None), window=sched.get('ttl')
+            from .component_checks import source_endpoint_problems
+
+            endpoint_problems = source_endpoint_problems(pipeline, [source_id])
+            refusal = (
+                endpoint_problems[0]['message']
+                if endpoint_problems
+                else await schedule_refusal(
+                    pipeline, source_id, services_catalog.lookup_for(None), window=sched.get('ttl')
+                )
             )
             if refusal:
                 await self._record_refusal(entry.key, org_id, dep, refusal)

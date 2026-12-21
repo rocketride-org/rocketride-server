@@ -3209,3 +3209,51 @@ async def test_on_rrext_validate_names_a_number_json_cannot_hold_inside_a_note(m
     body = await _validate_body(monkeypatch, {'pipeline': {'schema': 2, 'components': [hook, note]}})
 
     assert [e for e in body.get('errors') or [] if 'annotation_1: config.width' in str(e.get('message'))], body
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_refuses_tool_pipe_as_top_level_source(monkeypatch):
+    """Validate refuses rocketride.tool_pipe as top-level source while allowing it as an inline tool."""
+    tool_pipe = {'id': 'run', 'provider': 'rocketride.tool_pipe', 'config': {'tool_description': 'qa'}}
+    prompt = {
+        'id': 'prompt_1',
+        'provider': 'rocketride.prompt',
+        'config': {'instructions': ['x']},
+        'input': [{'lane': 'text', 'from': 'run'}],
+    }
+
+    # Named as pipeline.source
+    body = await _validate_body(
+        monkeypatch,
+        {'pipeline': {'schema': 2, 'source': 'run', 'components': [tool_pipe, prompt]}},
+    )
+    assert any(
+        e.get('id') == 'run' and 'inline tool filter' in str(e.get('message')) for e in body.get('errors') or []
+    ), body
+
+    # Passed via explicit source argument
+    body_arg = await _validate_body(
+        monkeypatch,
+        {'pipeline': {'schema': 2, 'components': [tool_pipe, prompt]}, 'source': 'run'},
+    )
+    assert any(
+        e.get('id') == 'run' and 'inline tool filter' in str(e.get('message')) for e in body_arg.get('errors') or []
+    ), body_arg
+
+    # Marked mode: Source (implied source via resolve_implied_source)
+    marked_tool = {'id': 'run', 'provider': 'rocketride.tool_pipe', 'config': {'mode': 'Source'}}
+    body_mode = await _validate_body(
+        monkeypatch,
+        {'pipeline': {'schema': 2, 'components': [marked_tool, prompt]}},
+    )
+    assert any(
+        e.get('id') == 'run' and 'inline tool filter' in str(e.get('message')) for e in body_mode.get('errors') or []
+    ), body_mode
+
+    # Valid inline tool_pipe alongside a real webhook source -> no source error
+    hook = {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source'}}
+    body_ok = await _validate_body(
+        monkeypatch,
+        {'pipeline': {'schema': 2, 'source': 'webhook_1', 'components': [hook, tool_pipe]}},
+    )
+    assert not any('inline tool filter' in str(e.get('message')) for e in body_ok.get('errors') or []), body_ok

@@ -122,6 +122,7 @@ from ai.constants import (
 from ai.common.parameters import validate_parameters
 from ai.common.utils.outbound import Outbound, OutboundSettingError, normalize_environment, read_settings
 from .pipeline import format_marker_problem, without_notes
+from .component_checks import source_endpoint_problems
 from ai.common.dap import TransportWebSocket, DAPBase
 from rocketride import EVENT_TYPE
 from ai.web import WebServer
@@ -6783,6 +6784,11 @@ class TaskServer(DAPBase):
 
         # Step 0b: the parameters map against the nodes it targets, now that their definitions are known
         _require_valid_parameters(control.pipeline)
+
+        # Step 0c: a top-level source must be an endpoint, not a filter-only node (such as tool_pipe)
+        source_problems = source_endpoint_problems(control.pipeline, [control.source])
+        if source_problems:
+            raise TaskError(TaskError.INVALID_ARGUMENT, source_problems[0]['message'], field='source')
 
         # Step 1: the parameters map the pipeline declares (and the caches
         # built for another pipeline go)
