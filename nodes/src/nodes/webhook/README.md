@@ -68,7 +68,7 @@ curl -X POST "http://localhost:5565/webhook/rocketride.webhook-example.source_1"
 | --- | --- |
 | 200 | The request was processed. A node that failed, or a query-string parameter the pipeline does not declare, puts an `error` in that item of the body; the status stays 200. |
 | 400 | The request was refused or failed; the body has `"status": "Error"` and the reason. A reserved query-string name is one cause. |
-| 401 | The key is missing or not valid. The body is the plain text `Access denied`. |
+| 401 | The key is missing or not valid. The body is JSON, `{"status":"Error","error":{"error":"Access denied"}}`, unless the request asks for `text/plain` (plain text `Access denied`) or `text/html` (an HTML page); with no `Accept` header the `Content-Type` decides. |
 
 One request gets one answer. RocketRide does not retry a webhook call or remove duplicates: a caller that retries sends the body again. The [Webhook Pipeline](/examples/webhook-pipeline) example walks through a full call.
 
