@@ -98,18 +98,15 @@ export function openConnection(docs: Documents, conn: SavedConnection) {
 }
 
 // =============================================================================
-// MAIN COMPONENT — waits for the workspace to load
+// MAIN COMPONENT — waits for workspace to be seeded
 // =============================================================================
 
 const TestApp: React.FC<ShellAppProps> = (_props) => {
-	const { loaded, appState, updateAppState, flushWorkspaceNow } = useWorkspace();
+	const { seeded, appState, updateAppState, flushWorkspaceNow } = useWorkspace();
 	const [ready, setReady] = useState(false);
 
-	// Keyed on `loaded`, as the other apps are: a user change unloads the
-	// workspace, so Documents and the connection store are rebuilt from the
-	// new user's appState instead of keeping the previous user's.
 	useEffect(() => {
-		if (!loaded) return;
+		if (!seeded) return;
 
 		createDocs({ appState, updateAppState, flushNow: flushWorkspaceNow });
 		initConnectionStore(appState, updateAppState);
@@ -120,7 +117,7 @@ const TestApp: React.FC<ShellAppProps> = (_props) => {
 			destroyDocs();
 			setReady(false);
 		};
-	}, [loaded]);
+	}, [seeded]);
 
 	// Sidebar node memoized once (created at render time, not module init —
 	// TestSidebar's module imports back from this one, so a module-level
