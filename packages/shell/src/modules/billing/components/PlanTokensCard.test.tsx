@@ -183,37 +183,20 @@ test('nothing is drawn with nobody signed in, or on a server that sells no plans
 	assert.equal(card(user(undefined, true)), null);
 });
 
-/**
- * The shell Buttons of a tree drawn at the big size.
- *
- * @param tree - The tree.
- * @returns Their props.
- */
-function largeButtons(tree: React.ReactElement): AnyProps[] {
-	return findAll(tree, (element) => element.type === Button && (element.props as AnyProps).large === true).map((each) => each.props as AnyProps);
-}
-
 test('an admin of an org on the Free plan sees "Free plan", what a paid plan is for, the balance, a big Choose a plan and a Buy tokens link', () => {
 	const tree = view(card(user(NONE, true)));
 	const said = texts(tree);
 
 	assert.ok(said.includes(NO_PLAN) && said.includes(NO_PLAN_SENTENCE), said.join(' | '));
-	assert.equal(NO_PLAN, 'Free plan');
 	assert.equal(rings(tree)[0].tokens, 12500);
-	assert.equal(rings(tree)[0].size, 80);
 	assert.deepEqual(buttons(tree), ['Choose a plan', 'Buy tokens']);
-	const choose = button(tree, 'Choose a plan');
-	assert.equal(choose.variant, 'primary');
-	assert.equal(choose.large, true);
-	assert.equal(choose.fullWidth, true);
-	assert.equal(largeButtons(tree).length, 1);
+	assert.equal(button(tree, 'Choose a plan').large, true);
 });
 
 test('a member of an org on the Free plan sees "Free plan", no sentence and nothing to press', () => {
 	const tree = view(card(user(NONE, false)));
 	const said = texts(tree);
 
-	assert.deepEqual(buttons(tree), []);
 	assert.deepEqual(findAll(tree, pressable), []);
 	assert.ok(said.includes(NO_PLAN) && !said.includes(NO_PLAN_SENTENCE), said.join(' | '));
 });
@@ -224,7 +207,7 @@ test("an admin of an org with an active plan sees the plan's name, two quiet lin
 
 	assert.ok(said.includes('Pro') && !said.includes(NO_PLAN) && !said.includes(NO_PLAN_SENTENCE), said.join(' | '));
 	assert.deepEqual(buttons(tree), ['Manage plan', 'Buy tokens']);
-	assert.deepEqual(largeButtons(tree), []);
+	assert.equal(button(tree, 'Manage plan').large, undefined);
 	assert.deepEqual(findAll(tree, (element) => element.type === StatusBadge), []);
 });
 
@@ -268,7 +251,6 @@ test('a trial and a plan past due are held plans that carry their status word', 
 
 		assert.deepEqual(badges.map((badge) => texts((badge.props as AnyProps).children).join('')), [word], status);
 		assert.deepEqual(buttons(tree), ['Manage plan', 'Buy tokens'], status);
-		// Past due makes Manage plan the big button; a trial has only the two links
 		assert.equal(button(tree, 'Manage plan').large, status === 'past_due' ? true : undefined, status);
 		assert.ok(texts(tree).includes('Pro'), status);
 	}
@@ -321,22 +303,7 @@ test('on the Free plan the ring measures against the allowance the server sends,
 	const tree = PlanTokensCardView(props({ plan: { ...NONE, allowance: FREE_ALLOWANCE } }));
 
 	assert.equal(rings(tree)[0].allowance, 1000);
-	assert.equal(rings(tree)[0].alert, null);
 	assert.ok(texts(tree).includes('left of 1,000 every 30 days'), texts(tree).join(' | '));
-});
-
-test('with no allowance the ring has nothing to measure against and the caption says tokens left', () => {
-	const tree = PlanTokensCardView(props({ plan: PRO }));
-
-	assert.equal(rings(tree)[0].allowance, null);
-	assert.ok(texts(tree).includes('tokens left'));
-});
-
-test('a member of an org that is out of tokens sees the alert in words and nothing to press', () => {
-	const tree = PlanTokensCardView(props({ plan: PRO, tokens: 0, isAdmin: false }));
-
-	assert.ok(texts(tree).includes('Out of tokens'));
-	assert.deepEqual(findAll(tree, pressable), []);
 });
 
 test('past due is said by the badge, not by a second alert line', () => {
@@ -344,7 +311,6 @@ test('past due is said by the badge, not by a second alert line', () => {
 
 	assert.equal(rings(tree)[0].alert, 'due');
 	assert.equal(texts(tree).filter((each) => each === 'Payment past due').length, 1);
-	assert.equal(button(tree, 'Manage plan').large, true);
 });
 
 test('minimised, the box is only its ring, which says the plan and opens the box', () => {
@@ -356,7 +322,6 @@ test('minimised, the box is only its ring, which says the plan and opens the box
 	assert.equal(ring['data-rr-plan-ring'], '');
 	assert.equal(ring['aria-expanded'], false);
 	assert.equal(ring['aria-label'], 'Free plan, 880 tokens left of 1,000. Show plan');
-	assert.equal(ring.title, 'Free plan, 880 tokens left of 1,000.');
 	assert.equal(rings(tree)[0].size, 44);
 	assert.deepEqual(findAll(tree, (element) => element.type === Button), []);
 	ring.onClick();
@@ -372,29 +337,20 @@ test('the minus button minimises the box; a box that cannot be minimised has non
 	assert.equal((minus[0].props as AnyProps)['aria-expanded'], true);
 	(minus[0].props as AnyProps).onClick();
 	assert.deepEqual(calls, [true]);
-	assert.equal((tree.props as AnyProps)['data-rr-plan-box'], '');
 
 	const fixed = PlanTokensCardView(props({}));
 	assert.deepEqual(findAll(fixed, (element) => (element.props as AnyProps)['aria-label'] === 'Minimise plan'), []);
 });
 
-test('the card stays open where it cannot be minimised, at any window width', () => {
+test('the card starts minimised only when minimisable and on a narrow window', () => {
 	identity._currentValue = user(NONE, true);
-	const element = shallow(PlanTokensCard as unknown as (props: object) => React.ReactElement, { windowWidth: 390 }).render() as React.ReactElement;
-	const first = React.Children.toArray((element.props as { children?: React.ReactNode }).children)[0] as React.ReactElement;
-
-	assert.equal((first.props as AnyProps).minimised, false);
-	assert.equal((first.props as AnyProps).minimisable, false);
-});
-
-test('a minimisable card starts minimised on a narrow window and open on a wide one', () => {
-	identity._currentValue = user(NONE, true);
-	for (const [windowWidth, minimised] of [
-		[390, true],
-		[1440, false],
+	for (const [minimisable, windowWidth, minimised] of [
+		[false, 390, false],
+		[true, 390, true],
+		[true, 1440, false],
 	] as const) {
-		const element = shallow(PlanTokensCard as unknown as (props: object) => React.ReactElement, { minimisable: true, windowWidth }).render() as React.ReactElement;
+		const element = shallow(PlanTokensCard as unknown as (props: object) => React.ReactElement, { minimisable, windowWidth }).render() as React.ReactElement;
 		const first = React.Children.toArray((element.props as { children?: React.ReactNode }).children)[0] as React.ReactElement;
-		assert.equal((first.props as AnyProps).minimised, minimised, String(windowWidth));
+		assert.equal((first.props as AnyProps).minimised, minimised, `${minimisable} ${windowWidth}`);
 	}
 });

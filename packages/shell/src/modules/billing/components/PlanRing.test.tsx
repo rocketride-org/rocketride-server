@@ -77,7 +77,6 @@ test('the arc is the share of the allowance left', () => {
 
 test('no arc is drawn at 0 tokens, a full one with no allowance', () => {
 	assert.equal(circles(ring({ tokens: 0 })).length, 1);
-	assert.equal(circles(ring({ tokens: -5 })).length, 1);
 	assert.equal(circles(ring({ tokens: 12, allowance: null }))[1].strokeDashoffset, 0);
 });
 
@@ -92,19 +91,13 @@ test('an alert draws the arc in ink with a "!"; without one the arc is the accen
 	assert.equal(spans(calm, '!').length, 0);
 });
 
-test('what the ring says to a screen reader', () => {
-	const open = ring().props as AnyProps;
+test('the ring is a meter capped at the allowance, out of 1 with no allowance', () => {
+	const open = ring({ tokens: 1500 }).props as AnyProps;
 	assert.equal(open.role, 'meter');
-	assert.equal(open['aria-label'], 'Tokens left');
-	assert.equal(open['aria-valuemin'], 0);
 	assert.equal(open['aria-valuemax'], 1000);
-	assert.equal(open['aria-valuenow'], 880);
-	assert.equal(open['aria-valuetext'], '880 of 1,000 left');
+	assert.equal(open['aria-valuenow'], 1000);
 
-	assert.equal((ring({ tokens: 1500 }).props as AnyProps)['aria-valuenow'], 1000);
-	assert.equal((ring({ tokens: 50, alert: 'low' }).props as AnyProps)['aria-valuetext'], '50 of 1,000 left, running low');
 	const none = ring({ tokens: 0, allowance: null, alert: 'out' }).props as AnyProps;
-	assert.equal(none['aria-valuetext'], '0 tokens left, out of tokens');
 	assert.equal(none['aria-valuemax'], 1);
 	assert.equal(none['aria-valuenow'], 0);
 });

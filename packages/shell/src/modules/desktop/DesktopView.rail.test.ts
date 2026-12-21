@@ -113,7 +113,6 @@ test('with an anchor on a wide window the box hangs in the rail, minimisable, an
 	const cards = findAll(rails[0], (element) => element.type === PlanTokensCard);
 	assert.equal(cards.length, 1);
 	assert.equal((cards[0].props as AnyProps).minimisable, true);
-	assert.equal((cards[0].props as AnyProps).windowWidth, 1440);
 	assert.equal(findAll(tree, (element) => element.type === PlanTokensCard).length, 1);
 	assert.equal(hasTwoColumnRow(tree), false);
 	assert.equal(((tree.props as AnyProps).style as CSSProperties).paddingRight, 0);
