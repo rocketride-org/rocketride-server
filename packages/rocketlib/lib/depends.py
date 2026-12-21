@@ -1223,11 +1223,15 @@ def _compute_hash(requirement_files: list[str], override_files: list[str]) -> st
 
     A digest of the normalized requirement lines and override lines, so a copy
     of the same files, a fresh checkout, a touched file or a comment-only file
-    joining the set compiles nothing new.
+    joining the set compiles nothing new. Each line is hashed with its
+    ``${VAR}`` references expanded (``_expand_env``), as pip and uv read it, so
+    ``alpha>=${MIN}`` under another value is another key and is compiled again
+    (``_node_scope_current`` skips the compile on a matching key). Hashed only:
+    a value can be a URL carrying credentials, and none is stored.
     """
     hasher = hashlib.md5()
     for kind, files in (('requirement', requirement_files), ('override', override_files)):
-        for line in sorted(_set_lines(files)):
+        for line in sorted({_expand_env(line) for line in _set_lines(files)}):
             hasher.update(f'{kind}\0{line}\n'.encode('utf-8'))
     return hasher.hexdigest()
 

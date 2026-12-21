@@ -142,6 +142,22 @@ class TestFindRequirementFiles:
 class TestComputeHash:
     """The constraints cache key: what the files ask for, never where they are or when they were touched."""
 
+    def test_changes_when_a_variable_in_a_line_changes_value(self, tmp_path, monkeypatch):
+        """``alpha>=${MIN}`` asks for another version under another value, so the key (and the node-scope shortcut) changes."""
+        a = _write(tmp_path / 'a.txt', 'alpha>=${RR_TEST_MIN}\n')
+        monkeypatch.delenv('RR_TEST_MIN', raising=False)
+        unset = depends._compute_hash([str(a)], [])
+
+        monkeypatch.setenv('RR_TEST_MIN', '1')
+        one = depends._compute_hash([str(a)], [])
+        monkeypatch.setenv('RR_TEST_MIN', '2')
+        two = depends._compute_hash([str(a)], [])
+
+        assert len({unset, one, two}) == 3
+        # The expanded line is what is keyed: the same request written out is the same key
+        b = _write(tmp_path / 'b.txt', 'alpha>=2\n')
+        assert depends._compute_hash([str(b)], []) == two
+
     def test_stable_for_same_inputs_and_order_independent(self, tmp_path):
         a = _write(tmp_path / 'a.txt', 'one\n')
         b = _write(tmp_path / 'b.txt', 'two\n')
