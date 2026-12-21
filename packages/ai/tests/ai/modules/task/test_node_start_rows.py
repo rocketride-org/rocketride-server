@@ -12,7 +12,7 @@ from ai.modules.task.task_control import TaskControl
 from ai.modules.task.task_engine import AdmittedBinding, TaskEngine
 
 from .test_engine_stops import DOORS, _started, _until, catalog, deployments, engines, rungs, serving, ticking  # noqa: F401
-from .test_engine_stops import on_the_made_up_clock
+from .test_engine_stops import _quiet, on_the_made_up_clock
 from .test_node_credentials import keyring  # noqa: F401
 from .test_engine_stops import world as world  # noqa: F401
 from .test_resolve_target import TEAM, _call, _caller
@@ -58,7 +58,8 @@ async def test_the_caller_is_told_as_before_and_waits_for_no_record(world, monke
     assert 'could not connect' in str(told) and 'failedStart' not in str((told, answers))
     assert not recorded
     go.set()
-    await asyncio.sleep(0.01)
+    # The record is written in the background, once it may: it is there once nothing else can happen
+    await _quiet()
     ((_, whose, version, connection, own, text),) = recorded
     assert (whose, version, connection, own) == (control, 1, 'team', True)
     assert 'reporting' in text and SECRET not in text

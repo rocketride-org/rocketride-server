@@ -586,34 +586,22 @@ def test_every_source_is_measured_in_one_walk():
     A thousand sources over one wide graph cost one walk, not one per source, and the first component past the limit
     is still named with a real source.
     """
-    import gc
-    import time
-
     from ai.modules.task.component_checks import MAX_BIND_DEPTH, chain_depth_problems
+    from tests.lines_run import lines_run
 
     pipeline = _adversarial(sources=1000, layers=9, width=30, tail=60)
     sources = [f's{index}' for index in range(1000)]
 
-    # A collection of the whole heap the tests before left is the heap's cost, not the walk's: none lands in a timing
-    gc.collect()
-    gc.disable()
-    try:
-        # The cost of measuring from one source, the yardstick for this machine's speed
-        started = time.perf_counter()
-        alone = chain_depth_problems(pipeline, sources[:1])
-        one = time.perf_counter() - started
-        started = time.perf_counter()
-        problems = chain_depth_problems(pipeline, sources)
-        every = time.perf_counter() - started
-    finally:
-        gc.enable()
+    # The work is counted, not timed: the lines of the check that run, from one source and from all of them
+    alone, one = lines_run(chain_depth_problems, lambda: chain_depth_problems(pipeline, sources[:1]))
+    problems, every = lines_run(chain_depth_problems, lambda: chain_depth_problems(pipeline, sources))
 
     # Depth: hub 1, layers 2..10, the tail from 11: the one at depth 65 is t54, whichever source is measured
     assert [entry['id'] for entry in problems] == [entry['id'] for entry in alone] == ['t54']
     assert 'the data of source s' in problems[0]['message']
     assert f'more than {MAX_BIND_DEPTH} nested lane calls' in problems[0]['message']
     # A thousand sources cost about what one does, never a walk each
-    assert every < max(10 * one, 0.05) and every < 1.0, (every, one)
+    assert every < 2 * one, (every, one)
 
 
 def test_a_pipeline_too_large_to_measure_is_refused_without_a_walk():

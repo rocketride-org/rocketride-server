@@ -2,11 +2,12 @@
 
 import sys
 import threading
-import time
 
 import pytest
 from rocketlib import APERR, CredentialRefused, Ec, filters
 from rocketlib.filters import IGlobalBase, take_failed_start
+
+from tests.lines_run import lines_run
 
 
 @pytest.fixture(autouse=True)
@@ -91,11 +92,24 @@ def test_the_answer_is_compared_in_the_words_the_engine_gives_it(failure, answer
     ids=['places', 'one letter', 'a pattern'],
 )
 def test_a_long_error_is_compared_at_once(text, said, told):
-    """It runs on the engine's event loop. The time grows with the text, not with its square."""
+    """
+    It runs on the engine's event loop: one search for the whole text, never a look at each place it begins.
+
+    The work is counted, not timed: the lines of the comparison that run are as many for a text a thousand times
+    shorter. The searches themselves are Python's own, which take time in step with the text.
+    """
+    counts = []
+    for cut in (1000, 100):
+        short, answer = text[: len(text) // cut], said[: len(said) // cut]
+        counts.append(
+            lines_run(filters._is_said, lambda: filters._is_said(short, f'Exception: {answer} at (/n/x.py:4)'))[1]
+        )
+    assert counts[0] == counts[1], counts
     _fail(RuntimeError(text))
-    began = time.monotonic()
-    assert bool(take_failed_start('cid-1', f'Exception: {said} at (/n/x.py:4)')) is told
-    assert time.monotonic() - began < 5
+    told_now, lines = lines_run(
+        filters._is_said, lambda: take_failed_start('cid-1', f'Exception: {said} at (/n/x.py:4)')
+    )
+    assert bool(told_now) is told and lines == counts[0], (lines, counts)
 
 
 def test_the_start_that_failed_the_request_is_found_among_several():
