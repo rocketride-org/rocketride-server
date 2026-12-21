@@ -41,7 +41,7 @@ connection list follows you between them.
   allow execute (allow_execute is off). Schema browsing works; statements
   cannot run.` From then on Run, Run all, Explain and the table designer's
   Apply stay disabled with that sentence as their reason; **Try again** on
-  the banner lets the next statement check once more. For a pipeline-bound
+  the banner, or **Refresh Schema**, lets the next statement check once more. For a pipeline-bound
   connection the setting belongs to that pipeline's node; for a direct
   connection it is part of the configuration you enter yourself.
 
