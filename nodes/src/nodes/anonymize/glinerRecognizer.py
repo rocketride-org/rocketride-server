@@ -38,7 +38,6 @@ from .anonymize import (
 
 # GLiNER's default (whitespace) word splitter: a word, or any other single non-space character.
 _GLINER_WORD = re.compile(r'\w+(?:[-_]\w+)*|\S')
-_NON_SPACE = re.compile(r'\S')
 
 
 def _word_limit(metadata):
@@ -55,8 +54,9 @@ def _word_limit(metadata):
         splitter = WordsSplitter(splitter_type)
         return max_words, lambda text, start, end: [start + e for _, _, e in splitter(text[start:end])]
     except Exception:
-        # No splitter here (e.g. a model server holds the model): each non-space character counts as a word.
-        return max_words, lambda text, start, end: [m.end() for m in _NON_SPACE.finditer(text, start, end)]
+        # No splitter here (e.g. a model server holds the model): every character counts as a word,
+        # since a splitter token (whitespace ones included) spans at least one character.
+        return max_words, lambda text, start, end: list(range(start + 1, end + 1))
 
 
 class GliNERRecognizer:

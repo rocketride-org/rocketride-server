@@ -72,6 +72,7 @@ class _StubGLiNER:
     """Stand-in for ``ai.common.models.GLiNER``; ``on_predict`` runs inside every call."""
 
     on_predict = staticmethod(lambda: None)
+    metadata = {'max_len': 384, 'words_splitter_type': 'whitespace'}
 
     def __init__(self, *_a: object, **_kw: object) -> None:
         pass
