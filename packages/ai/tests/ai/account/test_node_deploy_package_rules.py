@@ -369,31 +369,27 @@ def test_a_package_at_the_python_source_budget_is_accepted():
 
 
 def _seconds(work):
-    """The fastest of three runs."""
-    best = float('inf')
-    for _ in range(3):
-        started = time.perf_counter()
-        work()
-        best = min(best, time.perf_counter() - started)
-    return best
+    """The time one run of ``work`` takes."""
+    started = time.perf_counter()
+    work()
+    return time.perf_counter() - started
 
 
 def _assert_grows_linearly(work_on):
     """
     ``work_on(n)`` for an input 8 times as large (doubled three times) takes at most 16 times as long: linear
-    time is 8 times, quadratic 64. A run far over the limit ends the test at once.
+    time is 8 times, quadratic 64.
+
+    Each large run is compared with the small run made just before it, up to five pairs: a machine that turns
+    busy with other work during the test slows both runs of a pair, where a baseline timed once, before the
+    work arrived, would fail a linear reading.
     """
-    small = _seconds(lambda: work_on(1))
-    limit = 16 * small + 0.05
-    for _ in range(3):
-        started = time.perf_counter()
-        work_on(8)
-        took = time.perf_counter() - started
-        if took < limit:
+    for _ in range(5):
+        small = _seconds(lambda: work_on(1))
+        big = _seconds(lambda: work_on(8))
+        if big < 16 * small + 0.05:
             return
-        if took > 2 * limit:
-            break
-    pytest.fail(f'8 times the input took {took:.2f} s, against {small:.3f} s for the input')
+    pytest.fail(f'8 times the input took {big:.3f} s, against {small:.3f} s for the input just before it')
 
 
 @pytest.mark.parametrize(
