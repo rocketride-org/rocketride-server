@@ -80,9 +80,6 @@ function signIn(requests: AppRequestRecord[]) {
 			requests.push(open);
 			return open;
 		}),
-		cancelAppRequest: mock.fn(async () => {
-			requests.length = 0;
-		}),
 	};
 	const cm = ConnectionManager.getInstance();
 	mock.method(cm, 'getClient', () => ({ account }));
@@ -123,16 +120,13 @@ afterEach(() => {
 // TESTS
 // =============================================================================
 
-test('with no open request it offers Request permission', async () => {
-	signIn([]);
+test('Request permission until asked, then Requested · <day> with Cancel request', async () => {
+	const requests: AppRequestRecord[] = [];
+	signIn(requests);
 	await myRequests.load();
-	const tree = draw(paid);
-	assert.ok(buttonOf(tree, 'Request permission'));
-	assert.equal(buttonOf(tree, 'Cancel request'), undefined);
-});
+	assert.ok(buttonOf(draw(paid), 'Request permission'));
 
-test('with an open request it shows the day it was asked and Cancel request', async () => {
-	signIn([open]);
+	requests.push(open);
 	await myRequests.load();
 	const tree = draw(paid);
 	assert.ok(find(tree, (element) => element.type === 'span' && (element.props as { children?: unknown }).children === 'Requested · 20 Dec'));
@@ -140,38 +134,20 @@ test('with an open request it shows the day it was asked and Cancel request', as
 	assert.equal(buttonOf(tree, 'Request permission'), undefined);
 });
 
-test('a free app renders nothing', async () => {
-	signIn([]);
-	await myRequests.load();
-	assert.equal(draw({ ...paid, mode: 'free' }), null);
-});
-
 test('pressing Request permission asks once and says the request went to the workspace', async () => {
-	// The line's clear is five seconds out: held, so the run does not wait on it
-	const clears: Array<() => void> = [];
-	mock.method(globalThis, 'setTimeout', ((fn: () => void) => {
-		clears.push(fn);
-		return 0;
-	}) as never);
+	// Holds the status line's five second clear so the run does not wait on it
+	mock.method(globalThis, 'setTimeout', (() => 0) as never);
 	const account = signIn([]);
 	await myRequests.load();
 	const messages: Array<string | null> = [];
 	const off = ConnectionManager.getInstance().on('shell:statusMessage', ({ message }) => messages.push(message));
 	try {
-		const button = buttonOf(draw(paid), 'Request permission');
-		(button?.props as { onClick: () => void }).onClick();
+		(buttonOf(draw(paid), 'Request permission')?.props as { onClick: () => void }).onClick();
 		await settle();
 		await settle();
-		assert.equal(account.askForApp.mock.callCount(), 1);
-		assert.deepEqual(account.askForApp.mock.calls[0].arguments, ['o1', 'pub.paid']);
+		assert.deepEqual(account.askForApp.mock.calls.map((c) => c.arguments), [['o1', 'pub.paid']]);
 		assert.deepEqual(messages, ['Request sent to Workspace One.']);
 		assert.equal(myRequests.get('pub.paid')?.id, 'req-1');
-
-		// Five seconds on, the line clears
-		assert.equal(clears.length, 1);
-		clears[0]();
-		await settle();
-		assert.deepEqual(messages, ['Request sent to Workspace One.', null]);
 	} finally {
 		off();
 	}

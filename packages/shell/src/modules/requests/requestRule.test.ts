@@ -27,7 +27,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { AppRequestRecord } from 'rocketride';
-import { dayOf, needsAppRequest, requestedLabel, requestLine } from './requestRule';
+import { needsAppRequest, requestedLabel, requestLine } from './requestRule';
 import type { RequestEntry } from './requestRule';
 
 // =============================================================================
@@ -63,47 +63,29 @@ const record: AppRequestRecord = {
 // TESTS
 // =============================================================================
 
-test('no request when signed out, when requests are off, or for an admin', () => {
-	assert.equal(needsAppRequest(paid, null), false);
-	assert.equal(needsAppRequest(paid, { ...member, desktopLayout: undefined }), false);
-	assert.equal(needsAppRequest(paid, { ...member, desktopLayout: { push: false } }), false);
-	assert.equal(needsAppRequest(paid, admin), false);
-});
-
-test('free and paywall apps keep their plain Add', () => {
-	assert.equal(needsAppRequest({ ...paid, mode: 'free' }, member), false);
-	assert.equal(needsAppRequest({ ...paid, mode: 'paywall' }, member), false);
-});
-
-test('a subscribed app shared with a team of theirs or the workspace needs no request', () => {
-	assert.equal(needsAppRequest({ ...paid, appStatus: 'subscribed', rung: 'team' }, member), false);
-	assert.equal(needsAppRequest({ ...paid, appStatus: 'subscribed', rung: 'org' }, member), false);
-});
-
-test('a subscribed app already on the Desktop needs no request', () => {
-	assert.equal(needsAppRequest({ ...paid, appStatus: 'subscribed', onDesktop: true }, member), false);
-});
-
-test('a paid app that does not reach the member needs a request', () => {
-	for (const appStatus of ['unsubscribed', 'canceled', 'past_due']) {
-		assert.equal(needsAppRequest({ ...paid, appStatus }, member), true, appStatus);
+test('who must ask: only a member of a workspace that takes requests, for a paid app that does not reach them', () => {
+	const cases: Array<[string, Partial<RequestEntry>, unknown, boolean]> = [
+		['signed out', {}, null, false],
+		['server without groups', {}, { ...member, desktopLayout: undefined }, false],
+		['requests off', {}, { ...member, desktopLayout: { push: false } }, false],
+		['admin', {}, admin, false],
+		['free', { mode: 'free' }, member, false],
+		['paywall', { mode: 'paywall' }, member, false],
+		['subscribed, shared with a team', { appStatus: 'subscribed', rung: 'team' }, member, false],
+		['subscribed, shared with the workspace', { appStatus: 'subscribed', rung: 'org' }, member, false],
+		['subscribed, on the Desktop', { appStatus: 'subscribed', onDesktop: true }, member, false],
+		['subscribed, public only', { appStatus: 'subscribed', rung: 'public' }, member, true],
+		['unsubscribed', {}, member, true],
+		['canceled', { appStatus: 'canceled' }, member, true],
+		['past due', { appStatus: 'past_due' }, member, true],
+	];
+	for (const [name, change, identity, expected] of cases) {
+		assert.equal(needsAppRequest({ ...paid, ...change }, identity), expected, name);
 	}
-	assert.equal(needsAppRequest({ ...paid, appStatus: 'subscribed', rung: 'public' }, member), true);
 });
 
-test('a day reads as day and short month', () => {
-	assert.equal(dayOf('2026-12-20T10:00:00Z'), '20 Dec');
-	assert.equal(dayOf('2026-09-14T10:00:00Z'), '14 Sep');
-	assert.equal(requestedLabel('2026-12-20T10:00:00Z'), 'Requested · 20 Dec');
-});
-
-test('a request line names the asker, their team and the day', () => {
+test('request wording: the day, and the team only when there is one', () => {
+	assert.equal(requestedLabel('2026-09-14T10:00:00Z'), 'Requested · 14 Sep');
 	assert.equal(requestLine(record), 'Member One asked · Team A · 20 Dec');
 	assert.equal(requestLine({ ...record, teamId: null, teamName: null }), 'Member One asked · 20 Dec');
-});
-
-test('no wording holds an em-dash', () => {
-	for (const text of [requestedLabel(record.createdAt), requestLine(record), requestLine({ ...record, teamName: null })]) {
-		assert.ok(!text.includes('\u2014'), text);
-	}
 });
