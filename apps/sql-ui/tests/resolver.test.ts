@@ -102,6 +102,7 @@ function replyingClient(replies: Array<Record<string, unknown>> = []): { client:
 	let started = 0;
 	const client = {
 		getAccountInfo: () => ({ organization: { developerId: 'acme' } }),
+		getService: async () => ({ properties: [{ name: 'database', path: 'database' }] }),
 		use: async (spec: unknown) => {
 			calls.push(['use', spec]);
 			const reply = replies[started] ?? { converged: 'started', credentials: { db_postgres_1: MINE } };
@@ -186,6 +187,7 @@ describe('a direct record\'s temp pipeline', () => {
 		// Every start attaches to the one control, ctl-1: first with the record's settings, then (the
 		// record edited meanwhile) with the previous ones, which no restart cures
 		const client = {
+			getService: async () => ({ properties: [{ name: 'database', path: 'database' }] }),
 			use: async (spec: unknown) => {
 				calls.push(['use', spec]);
 				return { token: 'ctl-1', ignored: uses++ === 0 ? [] : ['pipeline'], converged: 'none', credentials: { db_postgres_1: MINE } };

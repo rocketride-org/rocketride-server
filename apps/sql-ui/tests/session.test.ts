@@ -95,6 +95,7 @@ function fakeClient(behave: (call: IToolCall, index: number) => unknown): IFakeC
 	const state = { starts: 0 };
 	const client = {
 		getAccountInfo: ACCOUNT,
+		getService: async () => ({ properties: [{ name: 'database', path: 'database' }] }),
 		use: async () => {
 			state.starts += 1;
 			return { token: 'acme.sqldb-c1.tools_1', ...BOUND };
@@ -228,6 +229,7 @@ describe('retry policy', () => {
 		let toolCalls = 0;
 		const client = {
 			getAccountInfo: ACCOUNT,
+			getService: async () => ({ properties: [{ name: 'database', path: 'database' }] }),
 			use: async (spec: { appId?: string }) => {
 				appIds.push(spec.appId);
 				return { token: 'acme.sqldb-c1.tools_1', ...BOUND };

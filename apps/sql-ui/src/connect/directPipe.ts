@@ -117,31 +117,84 @@ export function directNodeId(provider: string): string {
 // =============================================================================
 
 /**
+ * The resolved leaves of a full service definition, groups opened.
+ *
+ * @param properties - The definition's `properties`.
+ * @returns Each leaf: its path and its short name.
+ */
+function leavesOf(properties: unknown): Array<{ path: string; name: string }> {
+	if (!Array.isArray(properties)) return [];
+	return properties.flatMap((property: Record<string, unknown> | null) => {
+		if (!property || typeof property !== 'object') return [];
+		if (Array.isArray(property.properties)) return leavesOf(property.properties);
+		if (typeof property.path !== 'string' || !property.path) return [];
+		const name = typeof property.name === 'string' && property.name ? property.name : property.path;
+		return [{ path: property.path, name: name.slice(name.lastIndexOf('.') + 1) }];
+	});
+}
+
+/**
+ * The setting a database node holds the database it opens in, read from its
+ * full service definition: the setting its connection narrows (a scope of
+ * its credentials block that the schema declares), else the setting the
+ * schema names for the database (`database`, or `database_id` for a node
+ * whose databases are known by id).
+ *
+ * @param service - The node's full service definition.
+ * @returns The setting's path, or null when the schema gives none: such a
+ *   node is not opened directly.
+ */
+export function databaseSettingOf(service: unknown): string | null {
+	if (!service || typeof service !== 'object') return null;
+	const { credentials, properties } = service as { credentials?: { scopes?: unknown }; properties?: unknown };
+	const leaves = leavesOf(properties);
+	const scopes = Array.isArray(credentials?.scopes) ? credentials.scopes : [];
+	for (const scope of scopes as Array<{ field?: unknown } | null>) {
+		const leaf = typeof scope?.field === 'string' ? leaves.find(({ path, name }) => name === scope.field || path === scope.field) : undefined;
+		if (leaf) return leaf.path;
+	}
+	for (const named of ['database', 'database_id']) {
+		const leaf = leaves.find(({ name }) => name === named);
+		if (leaf) return leaf.path;
+	}
+	return null;
+}
+
+/**
  * The database node's settings in a record's temp pipeline: the connection
- * it logs in with, by name, the database on it, and raw statements allowed.
+ * it logs in with, by name, the database on it under the node's own setting
+ * ({@link databaseSettingOf}), and raw statements allowed.
  *
  * @param record - The direct record.
+ * @param setting - The path of the setting that holds the database.
  * @returns The node config.
  */
-export function directNodeConfig(record: DirectDatabase): Record<string, unknown> {
-	return { connection: record.connection.name, database: record.database, allow_execute: true };
+export function directNodeConfig(record: DirectDatabase, setting: string): Record<string, unknown> {
+	const config: Record<string, unknown> = { connection: record.connection.name };
+	const segments = setting.split('.');
+	let at = config;
+	for (const segment of segments.slice(0, -1)) at = (at[segment] = {}) as Record<string, unknown>;
+	at[segments[segments.length - 1]] = record.database;
+	config.allow_execute = true;
+	return config;
 }
 
 /**
  * A record's temp pipeline: the tools source and the database node it hosts.
  *
  * @param record - The direct record.
+ * @param setting - The path of the setting that holds the database ({@link databaseSettingOf}).
  * @returns The pipeline, for `client.use()`.
  * @throws When the record's id cannot be a project id.
  */
-export function directPipeline(record: DirectDatabase): PipelineConfig {
+export function directPipeline(record: DirectDatabase, setting: string): PipelineConfig {
 	return {
 		schema: PIPELINE_FORMAT_SCHEMA,
 		project_id: directProjectId(record.id),
 		source: TOOLS_SOURCE_ID,
 		components: [
 			{ id: TOOLS_SOURCE_ID, provider: TOOLS_PROVIDER, config: {} },
-			{ id: directNodeId(record.provider), provider: record.provider, config: directNodeConfig(record), control: [{ classType: 'tool', from: TOOLS_SOURCE_ID }] },
+			{ id: directNodeId(record.provider), provider: record.provider, config: directNodeConfig(record, setting), control: [{ classType: 'tool', from: TOOLS_SOURCE_ID }] },
 		],
 	};
 }

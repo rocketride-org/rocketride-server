@@ -57,7 +57,7 @@ import { nodeSaveVerdictOf } from 'shared/tools/pipelines/connectionCheck';
 import type { IConnectionAction } from 'shared/tools/pipelines/connectionCheck';
 import { validatedOrRefusal } from 'shared/tools/pipelines/validationRefusal';
 import {
-	DATABASE_CLASS_TYPE, commitThenFinish, credentialTypeOfService, directNodeConfig, directNodeId, endpointFromChoice, newDatabaseId, runOneSave, sessionRecordId, upsertSavedDatabase,
+	DATABASE_CLASS_TYPE, commitThenFinish, credentialTypeOfService, databaseSettingOf, directNodeConfig, directNodeId, endpointFromChoice, newDatabaseId, runOneSave, sessionRecordId, upsertSavedDatabase,
 } from '../connect';
 import { useSqlEnv } from '../sqlEnv';
 import type { DirectDatabase, OutdatedDatabase, SqlEndpoint, SavedDatabase } from '../connect';
@@ -250,6 +250,8 @@ const DatabaseEditor: React.FC<DatabaseEditorProps> = ({ editing, outdated = nul
 	// The connection type the provider's node takes: undefined while it is read, null when it declares none
 	const [credentialType, setCredentialType] = useState<string | null | undefined>(undefined);
 	const [typeError, setTypeError] = useState('');
+	// The setting the picked node holds its database in, read from its schema; null while unknown or when it has none
+	const [databaseSetting, setDatabaseSetting] = useState<string | null>(null);
 	const [connectionName, setConnectionName] = useState<string | undefined>(direct?.connection.name);
 	const [database, setDatabase] = useState(direct?.database ?? '');
 	// The connection screen open over this editor, or null
@@ -265,18 +267,25 @@ const DatabaseEditor: React.FC<DatabaseEditorProps> = ({ editing, outdated = nul
 		return entry?.title ?? PROVIDER_TITLES[p] ?? p;
 	}, []);
 
-	// The connection type the picked node takes, read from its full service definition.
+	// The connection type the picked node takes and the setting it holds its
+	// database in, read from its full service definition. A node with no such
+	// setting is not offered: its connection is not asked for and Save stays off.
 	useEffect(() => {
-		if (!provider || !env.ready) { setCredentialType(undefined); return; }
+		if (!provider || !env.ready) { setCredentialType(undefined); setDatabaseSetting(null); return; }
 		let alive = true;
 		setCredentialType(undefined);
+		setDatabaseSetting(null);
 		setTypeError('');
 		void (async () => {
 			try {
-				const type = credentialTypeOfService(await env.getService(provider));
+				const service = await env.getService(provider);
+				const type = credentialTypeOfService(service);
+				const setting = databaseSettingOf(service);
 				if (!alive) return;
-				setCredentialType(type ?? null);
+				setDatabaseSetting(setting);
+				setCredentialType(type && setting ? type : null);
 				if (!type) setTypeError(`${providerTitle(provider)} declares no connection type, so it cannot log in.`);
+				else if (!setting) setTypeError(`${providerTitle(provider)} names no setting for the database it opens, so it cannot be opened directly.`);
 			} catch (err) {
 				if (alive) setTypeError(err instanceof Error ? err.message : String(err));
 			}
@@ -331,7 +340,7 @@ const DatabaseEditor: React.FC<DatabaseEditorProps> = ({ editing, outdated = nul
 		try {
 			// Step 1: what the record names
 			if (!provider) throw new Error('Choose the database type.');
-			if (!credentialType) throw new Error(typeError || `${providerTitle(provider)} declares no connection type, so it cannot log in.`);
+			if (!credentialType || !databaseSetting) throw new Error(typeError || `${providerTitle(provider)} declares no connection type, so it cannot log in.`);
 			const found = connectionName ? findConnection(connections, credentialType, connectionName) : undefined;
 			if (!found) throw new Error('Name the connection this database logs in with.');
 			const db = database.trim();
@@ -356,12 +365,12 @@ const DatabaseEditor: React.FC<DatabaseEditorProps> = ({ editing, outdated = nul
 					component: {
 						id: nodeId,
 						provider,
-						config: directNodeConfig(record),
+						config: directNodeConfig(record, databaseSetting),
 						ui: { position: { x: 0, y: 0 }, measured: { width: 0, height: 0 }, nodeType: 'service' },
 					},
 				};
 				const resp = await validatedOrRefusal(() => env.validate(payload as unknown as Record<string, unknown>));
-				const verdict = nodeSaveVerdictOf(resp, nodeId, { credentials: { type: credentialType, label: providerTitle(provider) } }, directNodeConfig(record), connections, provider);
+				const verdict = nodeSaveVerdictOf(resp, nodeId, { credentials: { type: credentialType, label: providerTitle(provider) } }, directNodeConfig(record, databaseSetting), connections, provider);
 				if (verdict.kind === 'connection') {
 					setNotice({ text: verdict.text, action: verdict.action });
 					return;
@@ -374,7 +383,7 @@ const DatabaseEditor: React.FC<DatabaseEditorProps> = ({ editing, outdated = nul
 		} catch (err) {
 			setError(err instanceof Error ? err.message : String(err));
 		}
-	}), [provider, credentialType, typeError, connectionName, connections, database, name, savedId, env, commit, onClose, onSaved, providerTitle]);
+	}), [provider, credentialType, databaseSetting, typeError, connectionName, connections, database, name, savedId, env, commit, onClose, onSaved, providerTitle]);
 
 	/** Footer Save — routes to the active path. */
 	const handleSave = useCallback(() => {
@@ -417,7 +426,7 @@ const DatabaseEditor: React.FC<DatabaseEditorProps> = ({ editing, outdated = nul
 	// list whatever this document's own read state is.
 	const saveReady = path === 'pipeline'
 		? chosen !== null || savedBinding !== null
-		: provider !== null && !!credentialType && !!connectionName && database.trim() !== '';
+		: provider !== null && !!credentialType && !!databaseSetting && !!connectionName && database.trim() !== '';
 
 	// Database providers, stable order. Read now and again whenever the
 	// catalog is (re)delivered: the editor can mount before the first

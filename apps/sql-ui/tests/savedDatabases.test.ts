@@ -113,6 +113,7 @@ function startClient(bound: unknown): { client: RocketRideClient; keyringCalls: 
 	const client = {
 		getAccountInfo: () => ({ organization: { developerId: 'acme' } }),
 		credentials,
+		getService: async () => ({ properties: [{ name: 'database', path: 'database' }] }),
 		use: async (spec: (typeof specs)[number]) => {
 			specs.push(spec);
 			started += 1;

@@ -46,7 +46,7 @@ import { consentQuestionOf, refusalDialogOf, TASK_AUTH_REQUIRED } from 'shared/t
 import type { SqlEndpoint } from './types';
 import type { ConnectionLevel, SavedDatabase } from './savedDatabases';
 import { getSavedDatabase } from './savedDatabases';
-import { DIRECT_PROJECT_PREFIX, directAppId, directNodeId, directPipeline } from './directPipe';
+import { DIRECT_PROJECT_PREFIX, databaseSettingOf, directAppId, directNodeId, directPipeline } from './directPipe';
 
 // =============================================================================
 // CONSTANTS
@@ -429,9 +429,12 @@ export async function resolveEndpoint(client: RocketRideClient, db: SavedDatabas
 		const record = current?.mode === 'direct' ? current : db;
 		const nodeId = directNodeId(record.provider);
 
-		// Step 2: the temp pipeline, its database node naming the record's connection
+		// Step 2: the temp pipeline, its database node naming the record's
+		// connection and holding the database in the setting its schema gives
+		const setting = databaseSettingOf(await client.getService(record.provider));
+		if (!setting) throw new Error(`${record.name}'s database node names no setting for the database it opens, so it cannot be opened directly`);
 		const spec = {
-			pipeline: directPipeline(record),
+			pipeline: directPipeline(record, setting),
 			useExisting: true,
 			ttl: DIRECT_TTL_SECONDS,
 			name: `SQL: ${record.name}`,
