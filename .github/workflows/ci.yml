@@ -537,8 +537,8 @@ jobs:
   #  Engine cache — publish the engine bundles this run compiled and tested.
   #
   #  The build job packs a bundle only for an engine it compiled itself, and
-  #  uploads it only after aptest and engtest passed on it (`builder
-  #  engine:test`). That test runs for every engine the job compiles, with or
+  #  uploads it only after every suite of the engine passed on it: aptest,
+  #  engtest, nodetest and the two Java suites (`builder engine:test`). That test runs for every engine the job compiles, with or
   #  without the rest of the suites (the `test` input, the ci:test label), so a
   #  compiled engine is always either published or the build is red. This job
   #  puts those bundles into the `engine-cache` release

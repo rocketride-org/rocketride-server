@@ -36,7 +36,7 @@ import type { IProject } from 'shell';
 import { createMirroredPrefsStore, ConnectionManager, ConnectionState, PrefsProvider, useAuthUser, useConnectionStatus } from 'shell';
 import ProjectView from './ProjectView';
 import type { IAssetsHost } from '../../components/assets';
-import { parseServerEvent, isDevLiveEvent, isTeamLiveEvent } from './hostEvents';
+import { changesDeploymentRecord, parseServerEvent, isDevLiveEvent, isTeamLiveEvent } from './hostEvents';
 import { foldRunningControls } from './runningControls';
 import type { RunningBySource } from './runningControls';
 import { registerServiceIcons } from './panels/design/canvas';
@@ -461,9 +461,9 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 			// lifecycle events schedule a coalesced record re-fetch, and the
 			// team's stamped events feed the record's live report cards.
 			const open = openDeploymentRef.current;
-			const ev = raw as { event?: string; body?: { projectId?: string; teamId?: string; audience?: string; action?: string; runKind?: string } };
+			const ev = raw as { event?: string; body?: { audience?: string; runKind?: string } };
 			if (open) {
-				if (ev.event === 'apaevt_deploy' && ev.body && ev.body.projectId === registryIdOf(pid, developerId) && (ev.body.teamId === open.teamId || ev.body.action === 'publish')) {
+				if (changesDeploymentRecord(raw, registryIdOf(pid, developerId), open.teamId)) {
 					scheduleDeploymentRefetch();
 				} else if (ev.event === 'apaevt_task' && ev.body?.runKind === 'deploy' && ev.body.audience === open.teamId) {
 					scheduleDeploymentRefetch();
