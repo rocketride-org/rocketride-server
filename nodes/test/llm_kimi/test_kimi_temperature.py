@@ -83,6 +83,30 @@ def test_every_model_with_a_fixed_temperature_is_sent_none(monkeypatch, model):
     assert 'temperature' not in _request(_chat(monkeypatch), model)
 
 
+@pytest.mark.parametrize('model', ['kimi-k2-thinking', 'kimi-k2-0905-preview', 'kimi-k3'])
+def test_a_custom_k2_or_k3_model_is_sent_no_temperature(monkeypatch, model):
+    """A K2 or K3 id typed as a custom model fixes its temperature as its catalog branch does."""
+    chat = _chat(monkeypatch)
+    settings = resolveConfig(
+        rocketlib.getServiceSchema(_LOGICAL_TYPE), {'model': 'custom', 'custom': {'customModel': model}}
+    )
+    with chat.calling(chat.resolve_call(settings)):
+        kwargs = chat.call_kwargs()
+
+    assert kwargs['model'] == model
+    assert 'temperature' not in kwargs
+
+
+def test_a_custom_moonshot_v1_model_keeps_temperature_zero(monkeypatch):
+    """A custom id outside the K2 and K3 families takes any temperature, and keeps 0."""
+    chat = _chat(monkeypatch)
+    settings = resolveConfig(
+        rocketlib.getServiceSchema(_LOGICAL_TYPE), {'model': 'custom', 'custom': {'customModel': 'moonshot-v1-auto'}}
+    )
+    with chat.calling(chat.resolve_call(settings)):
+        assert chat.call_kwargs()['temperature'] == 0
+
+
 def test_a_moonshot_v1_model_keeps_temperature_zero(monkeypatch):
     """A Moonshot v1 model takes any temperature, and keeps 0 for repeatable pipeline output."""
     kwargs = _request(_chat(monkeypatch), 'moonshot-v1-32k')

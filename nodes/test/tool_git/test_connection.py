@@ -340,10 +340,7 @@ def test_an_ssh_remote_on_the_connections_host_under_its_path_gets_its_key(url, 
         repo._callbacks() as callbacks,
     ):
         _guarded(callbacks)
-        try:
-            callbacks.credentials(url, username, _ANY_CREDENTIAL)
-        except git_repo.GitError:
-            pass
+        assert callbacks.credentials(url, username, _ANY_CREDENTIAL) is keypair.return_value
         given = [(call.args, call.kwargs.get('passphrase')) for call in keypair.call_args_list]
         key_file = keypair.call_args.kwargs.get('privkey') if keypair.call_args else None
         written = Path(key_file).read_text(encoding='utf-8') if key_file else ''
