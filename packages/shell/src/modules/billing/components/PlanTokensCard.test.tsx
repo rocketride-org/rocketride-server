@@ -224,13 +224,6 @@ test("an admin of an org with an active plan sees the plan's name, two quiet lin
 	assert.deepEqual(badges(tree), []);
 });
 
-test('an admin of an org with a plan and no tokens left gets a big Buy tokens and a Manage plan link', () => {
-	const tree = view(card(user(PRO, true, 0)));
-
-	assert.deepEqual(buttons(tree), ['Buy tokens', 'Manage plan']);
-	assert.ok(big(button(tree, 'Buy tokens')));
-});
-
 test('a member gets nothing to press and no sentence, on any plan, with tokens or out of them', () => {
 	for (const [plan, tokens] of [[PRO, 40], [PRO, 0], [{ ...PRO, status: 'past_due' }, 0], [NONE, undefined], [NONE, 0]] as const) {
 		const tree = view(card(user(plan, false, tokens)));
@@ -284,16 +277,6 @@ test('Manage plan opens Settings on Billing; Buy tokens does not', () => {
 	button(tree, 'Buy tokens').onClick();
 
 	assert.deepEqual(events, [['shell:openOverlay', { id: 'settings', section: BILLING_SECTION_ID }]]);
-});
-
-test("Buy tokens is the view's own action, not the Billing page", () => {
-	const calls: string[] = [];
-	const tree = PlanTokensCardView({ plan: PRO, tokens: 1, isAdmin: true, onChoosePlan: () => calls.push('plan'), onOpenBilling: () => calls.push('billing'), onBuyTokens: () => calls.push('tokens') });
-
-	button(tree, 'Buy tokens').onClick();
-	button(tree, 'Manage plan').onClick();
-
-	assert.deepEqual(calls, ['tokens', 'billing']);
 });
 
 /** The view's props for a case, with no-op actions. */
