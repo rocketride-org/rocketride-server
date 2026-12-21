@@ -302,7 +302,22 @@ Add to `.cursor/mcp.json` in your workspace:
 claude mcp add rocketride -- rocketride-mcp
 ```
 
-Set `ROCKETRIDE_URI` and `ROCKETRIDE_AUTH` in your environment before running.
+Set `ROCKETRIDE_URI` and `ROCKETRIDE_AUTH` in your environment before running, or pass them to the server with `-e`:
+
+```bash
+claude mcp add rocketride -e ROCKETRIDE_URI=ws://localhost:5565 -e ROCKETRIDE_AUTH=your-api-key -- rocketride-mcp
+```
+
+#### Where each client reads the variables
+
+| Client | Where the variables go |
+| ------ | ---------------------- |
+| Claude Desktop | The `env` block of the server entry in `claude_desktop_config.json` |
+| Cursor | The `env` block of the server entry in `.cursor/mcp.json` |
+| Claude Code | `-e KEY=value` on `claude mcp add`, or the shell that starts Claude Code |
+| Command line | The shell that runs `rocketride-mcp` |
+
+The variables are the ones in the Configuration table above. No client needs a model key for the MCP server itself: a pipeline that calls a model provider takes the provider key from a connection, not from these variables.
 
 #### Command line
 
