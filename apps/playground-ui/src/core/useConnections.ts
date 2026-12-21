@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { commitConversation, deleteConversation as deleteStored, loadTree, removeConnection, removeEmptyConnection, saveConnection } from './history';
 import type { AgentSessionMeta, ConnectionNode } from './history';
-import { failureOf } from 'shared/explorer/errors';
+import { describeError } from 'shared/explorer/errors';
 
 // =============================================================================
 // TYPES
@@ -152,7 +152,7 @@ export function useConnections(connected: boolean): ConnectionsApi {
 			setError(null);
 		} catch (err) {
 			// step: a failed read keeps the tree (and `loaded`) as they were and says why
-			if (mounted.current && seq === readSeq.current) setError(failureOf(err).message);
+			if (mounted.current && seq === readSeq.current) setError(describeError(err).message);
 		} finally {
 			// step: the first read has settled either way
 			if (mounted.current) setLoading(false);
@@ -170,7 +170,7 @@ export function useConnections(connected: boolean): ConnectionsApi {
 			try {
 				await op();
 			} catch (err) {
-				failure = failureOf(err).message;
+				failure = describeError(err).message;
 			}
 			await refresh();
 			if (failure && mounted.current) setError(failure);
