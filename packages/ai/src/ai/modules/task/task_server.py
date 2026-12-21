@@ -6105,7 +6105,8 @@ class TaskServer(DAPBase):
             revoked: The grant revoked.
 
         Returns:
-            The number of runs ended.
+            The number of runs whose end began: their stops run in the background, unwaited, and a restart put in
+            place first replaces a run whose stop then ends nothing.
         """
         self._consent_revoked_at = {**self._consent_revoked_at, revoked: time.monotonic()}
         ended = 0
@@ -6128,7 +6129,9 @@ class TaskServer(DAPBase):
                 ended += 1
                 self._in_background(self._end_judged_run(control, judged), f'stop of {control.key}')
         if ended:
-            self.debug_message(f'A consent grant of {revoked.owner_kind} {revoked.owner_id} was revoked: {ended} ended')
+            self.debug_message(
+                f'A consent grant of {revoked.owner_kind} {revoked.owner_id} was revoked: {ended} run(s) ending'
+            )
         return ended
 
     async def _end_judged_run(self, control: TaskControl, judged: Any) -> None:

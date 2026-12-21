@@ -24,6 +24,7 @@
 import json
 import os
 import re
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -59,10 +60,9 @@ def connection_group(config: NodeTestConfig) -> Optional[str]:
     """
     The xdist group of a node's tests: one per connection type, so no two of them run at once.
 
-    The runner adds a connection under its type's standard name for the
-    test's person, and a person holds one connection of a type under one
-    name: two tests of one type on two workers at once would add the second
-    under a name the first holds.
+    The runner adds a connection of the type for the test's person, under a
+    name of its run's own; the tests of one type still run one at a time, so
+    the person never holds two of their connections at once.
 
     Args:
         config: The node's test configuration.
@@ -154,7 +154,8 @@ class NodeTestRunner:
         Which nodes take one is the server's answer: a validation lists one
         entry per node whose ``credentials`` declaration applies to its
         config. For each type among them the test adds one connection of the
-        person's own, under the type's standard name (``types``), its fields,
+        person's own, under the type's standard name (``types``) and a suffix
+        of this run's own (`` test <6 hex digits>``), its fields,
         secret fields and what it allows (``scopes``, a map by setting) from
         the ``test.connection`` of the first node of that type (a ``${NAME}``
         value read from the environment), and each such node names it. The
@@ -169,8 +170,13 @@ class NodeTestRunner:
         if not needs:
             return
 
-        # Step 2: one connection of each type, under its standard name
-        names = {kind['type']: kind['standardName'] for kind in await self.client.credentials.types()}
+        # Step 2: one connection of each type, under its standard name and this run's own suffix, so a connection
+        # the test account already holds under the standard name is never met (a name is at most 64 characters)
+        suffix = f' test {uuid.uuid4().hex[:6]}'
+        names = {
+            kind['type']: kind['standardName'][: 64 - len(suffix)].rstrip() + suffix
+            for kind in await self.client.credentials.types()
+        }
         added: Dict[str, str] = {}
         for component in pipeline.get('components', []):
             kind = needs.get(component.get('id'))
