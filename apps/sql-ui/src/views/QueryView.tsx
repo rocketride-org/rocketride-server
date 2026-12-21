@@ -63,8 +63,8 @@ import ExplainPanel from '../components/ExplainPanel';
 import { announce } from '../a11y/announce';
 import { splitStatements, splitStatementsIn, statementAtOffset } from '../sql/split';
 import { classifyStatement } from '../sql/classify';
-import { confirmMessage, stillHeld, useSafetyLevel } from '../sql/safety';
-import type { HeldLevel, SafetyLevel } from '../sql/safety';
+import { batchSafety, confirmMessage, useSafetyLevel } from '../sql/safety';
+import type { SafetyLevel } from '../sql/safety';
 import { applyRowLimit, formatBatchOutcome, formatElapsed, formatPriorStatements, formatRunLabel, hasStatementInFlight, leadingVerb } from '../sql/batch';
 import type { StatementRun, RunOutcome } from '../sql/batch';
 import {
@@ -381,7 +381,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 	const [pendingLoad, setPendingLoad] = useState<string | null>(null);
 	const [inspected, setInspected] = useState<{ row: Record<string, unknown>; number: number } | null>(null);
 	const [patternPrompt, setPatternPrompt] = useState<PatternPrompt | null>(null);
-	const { level: safetyLevel, levelRef: safetyLevelRef, setLevel } = useSafetyLevel(prefs, endpoint.key);
+	const { level: safetyLevel, levelRef: safetyLevelRef, changesRef: safetyChangesRef, setLevel } = useSafetyLevel(prefs, endpoint.key);
 
 	// ── Refs ─────────────────────────────────────────────────────────────────
 	const editorRef = useRef<SqlEditorHandle>(null);
@@ -649,17 +649,14 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 		const results = [...list];
 		let failedAt = -1;
 
-		// What "Run and stop asking" chose in THIS batch: the loop resumes before
-		// React re-renders with the stored level, and the write may be dropped.
-		let held: HeldLevel | undefined;
+		// The level of THIS batch: the stored one, or what "Run and stop asking" chose.
+		const safety = batchSafety({ levelRef: safetyLevelRef, changesRef: safetyChangesRef });
 
 		for (let i = 0; i < results.length; i++) {
 			if (runSeqRef.current !== seq) return;
 
 			// One confirmation per statement the level asks about, before it is sent.
-			held = stillHeld(held, safetyLevelRef.current);
-			const level = held?.level ?? safetyLevelRef.current;
-			const message = confirmMessage(level, results[i].sql, dialect);
+			const message = confirmMessage(safety.level(), results[i].sql, dialect);
 			if (message) {
 				const answer = await askPatternConfirm(results[i], message);
 				if (runSeqRef.current !== seq) return;
@@ -668,11 +665,8 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 					publishRuns([...results]);
 					break;
 				}
-				// From strict, stop asking about plain writes but keep the pattern checks.
-				if (answer === 'always') {
-					held = { at: safetyLevelRef.current, level: level === 'strict' ? 'default' : 'off' };
-					setSafetyLevel(held.level);
-				}
+				// Step down from the level in force NOW: another tab may have set it while the dialog was open.
+				if (answer === 'always') setSafetyLevel(safety.stopAsking());
 			}
 
 			const prepared = applyRowLimit(results[i].sql, limit, dialect);

@@ -27,7 +27,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
-import { confirmMessage, readSafetyLevel, stillHeld, useSafetyLevel } from '../src/sql/safety';
+import { batchSafety, confirmMessage, readSafetyLevel, useSafetyLevel } from '../src/sql/safety';
 import type { SafetyLevel } from '../src/sql/safety';
 
 /** Whether the level asks before running `sql`. */
@@ -113,17 +113,25 @@ describe('useSafetyLevel', () => {
 		await React.act(async () => kept('default'));
 		assert.equal(tabs.other.level, 'strict');
 
-		// "Run and stop asking" holds for its batch only until the stored level moves.
-		const held = { at: tabs.b.levelRef.current, level: 'off' as const };
-		assert.equal(stillHeld(held, tabs.b.levelRef.current), held);
+		// "Run and stop asking" steps down from the level in force when it is answered,
+		// here the strict another tab set while the dialog was open.
+		const batch = batchSafety(tabs.b);
+		assert.equal(batch.level(), 'default');
 		await React.act(async () => tabs.a.setLevel('strict'));
-		assert.equal(stillHeld(held, tabs.b.levelRef.current), undefined);
+		assert.equal(batch.stopAsking(), 'default');
+		assert.equal(batch.level(), 'default');
+		// It holds only until the stored level changes, even back to what it was.
+		await React.act(async () => tabs.b.setLevel('default'));
+		await React.act(async () => tabs.a.setLevel('strict'));
+		assert.equal(batch.level(), 'strict');
 
 		// A write the prefs drop moves neither the toggle nor what the run loop asks.
 		const dropped = { getPref: (): unknown => undefined, setPref: (): void => undefined };
 		await React.act(async () => root.render(React.createElement(Tab, { id: 'lone', conn: 'c1', prefs: dropped })));
-		await React.act(async () => tabs.lone.setLevel('off'));
+		const lone = batchSafety(tabs.lone);
+		await React.act(async () => tabs.lone.setLevel(lone.stopAsking()));
 		assert.equal(tabs.lone.levelRef.current, tabs.lone.level);
+		assert.equal(lone.level(), 'off');
 		await React.act(async () => root.unmount());
 	});
 });

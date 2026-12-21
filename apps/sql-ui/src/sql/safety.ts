@@ -75,15 +75,17 @@ export function readSafetyLevel(stored: unknown): SafetyLevel {
  *
  * @param prefs - The workspace prefs accessor.
  * @param key - The endpoint key.
- * @returns The level, a ref to it for code that outlives a render, and its setter.
+ * @returns The level, refs to it and to how often it has changed for code that outlives a render, and its setter.
  */
-export function useSafetyLevel(prefs: IPrefsApi, key: string): { level: SafetyLevel; levelRef: MutableRefObject<SafetyLevel>; setLevel: (level: SafetyLevel) => void } {
+export function useSafetyLevel(prefs: IPrefsApi, key: string): { level: SafetyLevel; levelRef: MutableRefObject<SafetyLevel>; changesRef: MutableRefObject<number>; setLevel: (level: SafetyLevel) => void } {
 	const level = readSafetyLevel((prefs.getPref(PATTERN_CHECK_PREF) as Record<string, unknown> | undefined)?.[key]);
 	const levelRef = useRef(level);
+	const changesRef = useRef(0);
 	// The accessor of the latest render: a host may hand out one that reads the
 	// prefs as they were when it was built, and a running batch keeps its setter.
 	const prefsRef = useRef(prefs);
 	useEffect(() => {
+		if (levelRef.current !== level) changesRef.current += 1;
 		levelRef.current = level;
 		prefsRef.current = prefs;
 	}, [level, prefs]);
@@ -97,27 +99,30 @@ export function useSafetyLevel(prefs: IPrefsApi, key: string): { level: SafetyLe
 		},
 		[key]
 	);
-	return { level, levelRef, setLevel };
-}
-
-/** What "Run and stop asking" chose for the rest of a batch, and the stored level it was answered at. */
-export interface HeldLevel {
-	at: SafetyLevel;
-	level: SafetyLevel;
+	return { level, levelRef, changesRef, setLevel };
 }
 
 /**
- * Whether a batch still runs at the level "Run and stop asking" chose. It does
- * until the stored level moves from the one the answer was given at: its own
- * write landing, or another tab setting the level, puts the batch back on the
- * stored one.
+ * The level one batch runs at. "Run and stop asking" steps it down for the
+ * rest of the batch, because the loop resumes before React re-renders with
+ * the stored level and the write may be dropped. The step stands until the
+ * stored level changes at all, even back to what it was: the batch's own write
+ * landing, or another tab setting the level, puts it back on the stored one.
  *
- * @param held - The batch's choice, if it made one.
- * @param stored - The connection's stored level now.
- * @returns The choice while it stands, else undefined.
+ * @param stored - The refs `useSafetyLevel` returns.
+ * @returns `level`, the level in force now, and `stopAsking`, which steps down from it and returns the level to store.
  */
-export function stillHeld(held: HeldLevel | undefined, stored: SafetyLevel): HeldLevel | undefined {
-	return held && held.at === stored ? held : undefined;
+export function batchSafety(stored: { levelRef: MutableRefObject<SafetyLevel>; changesRef: MutableRefObject<number> }): { level: () => SafetyLevel; stopAsking: () => SafetyLevel } {
+	let held: { at: number; level: SafetyLevel } | undefined;
+	const level = (): SafetyLevel => (held && held.at === stored.changesRef.current ? held.level : stored.levelRef.current);
+	return {
+		level,
+		// From strict, stop asking about plain writes but keep the pattern checks.
+		stopAsking: (): SafetyLevel => {
+			held = { at: stored.changesRef.current, level: level() === 'strict' ? 'default' : 'off' };
+			return held.level;
+		},
+	};
 }
 
 /**
