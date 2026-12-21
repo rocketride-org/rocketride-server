@@ -25,7 +25,6 @@
 import asyncio
 import json
 import ssl
-import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -79,16 +78,29 @@ class _Store:
         self.reads, self.running, self.most = [], 0, 0
         self.cancelled = False
         self._open = asyncio.Event()
+        self._moved = asyncio.Condition()
         if not hangs:
             self._open.set()
 
     def answer(self):
         self._open.set()
 
+    def answer_those_under_way(self):
+        """Answer the reads the store has now; the next ones hang again."""
+        answered, self._open = self._open, asyncio.Event()
+        answered.set()
+
+    async def sent(self, count):
+        """Until the store was sent ``count`` reads in all; the limit only stops a test that would hang."""
+        async with self._moved:
+            await asyncio.wait_for(self._moved.wait_for(lambda: len(self.reads) == count), 5)
+
     async def deployments_artifact(self, org_id, project_id, version):
         self.reads.append((project_id, version))
         self.running += 1
         self.most = max(self.most, self.running)
+        async with self._moved:
+            self._moved.notify_all()
         try:
             await self._open.wait()
             return {**ARTIFACT, 'version': version}
@@ -97,6 +109,53 @@ class _Store:
             raise
         finally:
             self.running -= 1
+
+
+class _AsyncioWith:
+    """asyncio as one module sees it, with some names replaced; everything else is the real one."""
+
+    def __init__(self, **names):
+        self.__dict__.update(names)
+
+    def __getattr__(self, name):
+        return getattr(asyncio, name)
+
+
+class _Limit:
+    """
+    A deploy's limit on its wait for a read, run out by the test instead of by real time.
+
+    It replaces ``asyncio.wait`` for ``artifact_check`` alone: ``asked`` holds the limit each wait was given, and
+    :meth:`passes` makes the waits under way run out, as the clock would once that many seconds went by.
+    """
+
+    def __init__(self, monkeypatch):
+        self.asked, self._waits = [], []
+        self._changed = asyncio.Condition()
+        monkeypatch.setattr(artifact_check, 'asyncio', _AsyncioWith(wait=self._wait))
+
+    async def _wait(self, tasks, timeout=None):
+        out = asyncio.get_running_loop().create_future()
+        self.asked.append(timeout)
+        self._waits.append(out)
+        async with self._changed:
+            self._changed.notify_all()
+        try:
+            await asyncio.wait({*tasks, out}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            self._waits.remove(out)
+        done = {task for task in tasks if task.done()}
+        return done, set(tasks) - done
+
+    async def waiting(self, count):
+        """Until ``count`` deploys wait for a read; the limit only stops a test that would hang."""
+        async with self._changed:
+            await asyncio.wait_for(self._changed.wait_for(lambda: len(self._waits) == count), 5)
+
+    def passes(self):
+        for out in self._waits:
+            if not out.done():
+                out.set_result(None)
 
 
 def _long_ago():
@@ -460,13 +519,15 @@ async def test_a_session_that_ends_during_the_last_look_moves_nothing(command, a
 @pytest.mark.asyncio
 async def test_a_deploy_stops_waiting_and_never_cancels_the_read(monkeypatch):
     """A cancelled read that waits for a file's lock can stop the server's loop."""
-    monkeypatch.setattr(artifact_check, 'ARTIFACT_WAIT_SECONDS', 0.02)
-    store = _Store(hangs=True)
-    began = time.monotonic()
+    limit, store = _Limit(monkeypatch), _Store(hangs=True)
+    deploy = asyncio.create_task(require_whole_artifact(store, 'org-1', 'acme.a', 1))
+    await limit.waiting(1)
+    limit.passes()
 
-    with pytest.raises(ValueError, match='could not be read within 0.02 seconds; nothing was changed, try again'):
-        await require_whole_artifact(store, 'org-1', 'acme.a', 1)
-    assert time.monotonic() - began < 2
+    with pytest.raises(ValueError, match='could not be read within 30 seconds; nothing was changed, try again'):
+        await deploy
+    # It waited no longer than the half minute it promises
+    assert limit.asked == [artifact_check.ARTIFACT_WAIT_SECONDS]
 
     await _settled()
     assert store.running == 1 and not store.cancelled
@@ -481,23 +542,26 @@ async def test_a_deploy_stops_waiting_and_never_cancels_the_read(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_deploy_stops_waiting_for_a_registry_asked_about_a_failed_read(monkeypatch):
     """The question comes after the read failed, and has no more time than the read; one is asked for all who share."""
-    monkeypatch.setattr(artifact_check, 'ARTIFACT_WAIT_SECONDS', 0.05)
-    answer, asked = asyncio.Event(), []
+    limit, answer, asking, asked = _Limit(monkeypatch), asyncio.Event(), asyncio.Event(), []
 
     async def versions(*args):
         asked.append(args)
+        asking.set()
         await answer.wait()
         return []
 
     store = SimpleNamespace(deployments_artifact=AsyncMock(side_effect=DOWN), deployments_versions=versions)
     deploys = [asyncio.create_task(require_whole_artifact(store, 'org-1', 'acme.a', 1)) for _ in range(3)]
+    await limit.waiting(3)
+    await asyncio.wait_for(asking.wait(), 5)
+    limit.passes()
     ended, _waiting = await asyncio.wait(deploys, timeout=5)
     for deploy in deploys:
         deploy.cancel()
 
     assert len(ended) == 3 and asked == [('org-1', 'acme.a')]
     for deploy in ended:
-        with pytest.raises(ValueError, match='could not be read within 0.05 seconds; nothing was changed, try again'):
+        with pytest.raises(ValueError, match='could not be read within 30 seconds; nothing was changed, try again'):
             deploy.result()
     # The question is not cancelled either, and its answer serves the deploys that wait then
     late = asyncio.create_task(require_whole_artifact(store, 'org-1', 'acme.a', 1))
@@ -564,15 +628,15 @@ def test_a_deploy_waits_half_a_minute_at_most():
 
 @pytest.mark.asyncio
 async def test_once_the_store_is_late_a_deploy_of_another_version_is_refused_at_once(monkeypatch):
-    store = _Store(hangs=True)
+    limit, store = _Limit(monkeypatch), _Store(hangs=True)
     waiting = [asyncio.create_task(require_whole_artifact(store, 'org-1', name, 1)) for name in ('acme.a', 'acme.b')]
-    await _settled()
+    await store.sent(2)
     _long_ago()
 
-    began = time.monotonic()
     with pytest.raises(ValueError, match='the store does not answer; nothing was changed, try again'):
-        await require_whole_artifact(store, 'org-1', 'acme.c', 1)
-    assert time.monotonic() - began < 1 and len(store.reads) == 2
+        await asyncio.wait_for(require_whole_artifact(store, 'org-1', 'acme.c', 1), 5)
+    # At once: it neither waited nor asked the store
+    assert len(limit.asked) == 2 and len(store.reads) == 2
 
     store.answer()
     await asyncio.gather(*waiting)
@@ -581,18 +645,19 @@ async def test_once_the_store_is_late_a_deploy_of_another_version_is_refused_at_
 
 
 @pytest.mark.asyncio
-async def test_once_the_store_is_late_no_deploy_joins_a_read_that_waits_its_turn():
+async def test_once_the_store_is_late_no_deploy_joins_a_read_that_waits_its_turn(monkeypatch):
     """It would wait as long as one of any other version, behind the same two; one under way is still shared."""
-    store = _Store(hangs=True)
+    limit, store = _Limit(monkeypatch), _Store(hangs=True)
     names = ('acme.a', 'acme.b', 'acme.queued')
     waiting = [asyncio.create_task(require_whole_artifact(store, 'org-1', name, 1)) for name in names]
-    await _settled()
+    await store.sent(2)
+    await limit.waiting(3)
     _long_ago()
 
-    began = time.monotonic()
     with pytest.raises(ValueError, match='the store does not answer'):
-        await require_whole_artifact(store, 'org-1', 'acme.queued', 1)
-    assert time.monotonic() - began < 1
+        await asyncio.wait_for(require_whole_artifact(store, 'org-1', 'acme.queued', 1), 5)
+    # At once: it did not wait behind the late reads
+    assert len(limit.asked) == 3
     shared = asyncio.create_task(require_whole_artifact(store, 'org-1', 'acme.a', 1))
     await _settled()
     assert not shared.done()
@@ -605,16 +670,22 @@ async def test_once_the_store_is_late_no_deploy_joins_a_read_that_waits_its_turn
 @pytest.mark.asyncio
 @pytest.mark.parametrize('late', [False, True], ids=['no answer in time', 'already late'])
 async def test_a_one_step_add_is_told_its_version_stands_when_the_store_hangs(late, monkeypatch):
-    monkeypatch.setattr(artifact_check, 'ARTIFACT_WAIT_SECONDS', 0.02)
-    store = _Store(hangs=True)
+    limit, store = _Limit(monkeypatch), _Store(hangs=True)
     if late:
         names = ('acme.b', 'acme.c')
-        reads = [require_whole_artifact(store, 'org-1', name, 1) for name in names]
+        reads = [asyncio.create_task(require_whole_artifact(store, 'org-1', name, 1)) for name in names]
+        await store.sent(2)
+        await limit.waiting(2)
+        limit.passes()
         await asyncio.gather(*reads, return_exceptions=True)
         _long_ago()
 
+    added = asyncio.create_task(require_whole_artifact(store, 'org-1', 'acme.a', 3, added=True))
+    if not late:
+        await limit.waiting(1)
+        limit.passes()
     with pytest.raises(ValueError, match='; it was added and not deployed, so deploy version 3'):
-        await require_whole_artifact(store, 'org-1', 'acme.a', 3, added=True)
+        await asyncio.wait_for(added, 5)
     store.answer()
     await _settled()
 
@@ -650,19 +721,25 @@ async def test_one_late_read_does_not_stop_deploys_of_other_versions():
 @pytest.mark.asyncio
 async def test_many_deploys_at_once_are_not_refused_while_the_store_answers(monkeypatch):
     """A read that waits for its turn says nothing of the store, however long it waits."""
-    monkeypatch.setattr(artifact_check, 'LATE_AFTER_SECONDS', 0.2)
-
-    async def answers_in_a_moment(org_id, project_id, version):
-        await asyncio.sleep(0.02)
-        return ARTIFACT
-
-    store = SimpleNamespace(deployments_artifact=answers_in_a_moment)
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(artifact_check, 'time', SimpleNamespace(monotonic=lambda: clock.now))
+    store = _Store(hangs=True)
     deploys = [asyncio.create_task(require_whole_artifact(store, 'org-1', f'acme.p{n}', 1)) for n in range(40)]
-    await asyncio.sleep(0.3)
-    assert not all(deploy.done() for deploy in deploys)
+    for turn in range(1, 11):
+        await store.sent(2 * turn)
+        # The two reads under way answer before they are late
+        clock.now += artifact_check.LATE_AFTER_SECONDS - 1
+        store.answer_those_under_way()
+    await store.sent(22)
+    # Eighteen deploys still wait their turn, for 90 seconds now
+    assert store.running == 2 and not all(deploy.done() for deploy in deploys)
 
-    assert await require_whole_artifact(store, 'org-1', 'acme.last', 1) == ARTIFACT
-    assert await asyncio.gather(*deploys) == [ARTIFACT] * 40
+    last = asyncio.create_task(require_whole_artifact(store, 'org-1', 'acme.last', 1))
+    await _settled()
+    assert not last.done()
+    store.answer()
+    assert await last == {**ARTIFACT, 'version': 1}
+    assert await asyncio.gather(*deploys) == [{**ARTIFACT, 'version': 1}] * 40
 
 
 @pytest.mark.asyncio
