@@ -28,6 +28,7 @@ stores it as the next registry version of ``<developerId>.<name>``. Publishing
 a version to a rung is the rail's pointer move, as for any other kind.
 """
 
+import ast
 import asyncio
 import contextvars
 import io
@@ -164,6 +165,10 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
     names = [entry.filename.rstrip('/') for entry in entries]
     if any(part in ('', '.', '..') for name in names for part in name.split('/')):
         raise NodePackageInvalid('The package holds a path with an empty, "." or ".." segment')
+    # A name or a path no file system takes would fail every run's unpack of the node, naming the server's folders
+    problem = _unwritable_entry(names)
+    if problem:
+        raise NodePackageInvalid(problem)
     # Windows drops a trailing dot or space when it unpacks, so "services.json." lands on "services.json"
     if any(part != part.rstrip('. ') for name in names for part in name.split('/')):
         raise NodePackageInvalid('The package holds a path whose name ends in "." or a space')
@@ -188,8 +193,19 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
         not re.fullmatch(r'[a-z][a-z0-9_]*', module)
         or module_of(node_id) != module
         or not node_id.startswith(f'{developer_id}.')
+        # The name, what follows the developer id: there, and starting with a letter as every shipped node's does
+        or not re.fullmatch(r'[a-z][a-z0-9_]*', node_id[len(developer_id) + 1 :])
     ):
-        raise NodePackageInvalid(f'The node id {node_id!r} must be {developer_id}.<name>, in lowercase')
+        raise NodePackageInvalid(
+            f'The node id {node_id!r} must be {developer_id}.<name>, in lowercase: '
+            'the name a letter, then letters, digits and "_"'
+        )
+    # A node the platform provides keeps its name, also one it never seeds: the rail would serve the upload for it
+    if developer_id == PLATFORM_NAMESPACE and _platform_provides(node_id):
+        raise NodePackageInvalid(
+            f'{node_id} is a node the platform provides: an upload may not take its name. '
+            'Choose another name for the node.'
+        )
 
     files = {entry.filename[len(module) + 1 :]: entry for entry in entries if not entry.is_dir()}
     if '.rrnode' not in files:
@@ -213,6 +229,10 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
     # node's top (a module or a package), no pipeline could ever use the node
     if not any(name in files for name in _INSTANCE_MODULES):
         raise NodePackageInvalid('The package has no IInstance.py (or IInstance/__init__.py) at the top of the node')
+    # A run holds only the nodes its pipeline names: a node that imports another one could never load
+    problem = _foreign_import(archive, files, module)
+    if problem:
+        raise NodePackageInvalid(problem)
 
     icons = {}
     for name, definition in services.items():
@@ -413,6 +433,151 @@ def _check_definition(name: str, definition: Dict[str, Any], node_id: str, modul
     icon = definition.get('icon')
     if icon and (os.path.isabs(icon) or '..' in re.split(r'[\\/]', icon)):
         raise NodePackageInvalid(f'{name}: icon {icon!r} must be a file inside the node')
+
+
+# The longest file or folder name most file systems take (ext4, APFS, NTFS), in UTF-8 bytes
+MAX_ENTRY_NAME_BYTES = 255
+
+# The longest path of an entry of a package, its node folder included, in UTF-8 bytes. A run unpacks the package
+# below a folder of its own (<server>/envs/<pid>/<launch>/nodes/.rrnode-staging-<random>/), and macOS takes a path
+# of at most 1,024 bytes: half of that is left to the run's folder
+MAX_ENTRY_PATH_BYTES = 512
+
+
+def _unwritable_entry(names: Iterable[str]) -> Optional[str]:
+    """
+    The refusal of a package entry whose name or path is too long to unpack, or None.
+
+    Args:
+        names: The package's entry paths, without a trailing "/".
+
+    Returns:
+        The sentence naming the first such entry (cut short), or None when every entry can be written.
+    """
+    for name in names:
+        shown = name if len(name) <= 60 else f'{name[:60]}...'
+        if any(len(part.encode('utf-8', 'surrogatepass')) > MAX_ENTRY_NAME_BYTES for part in name.split('/')):
+            return f'The package holds a name over {MAX_ENTRY_NAME_BYTES} bytes ({shown!r}), which no file system takes'
+        if len(name.encode('utf-8', 'surrogatepass')) > MAX_ENTRY_PATH_BYTES:
+            return (
+                f'The package holds a path over {MAX_ENTRY_PATH_BYTES} bytes ({shown!r}), the most a node may hold, '
+                "leaving room under every file system's path limit for the folder a run unpacks into"
+            )
+    return None
+
+
+# The folders of the shared core: every node may import nodes.core, and no upload may take its name
+_SHARED_FOLDERS = ('core',)
+
+
+def _platform_provides(node_id: str) -> bool:
+    """
+    Whether a node id of the platform's namespace names a node the platform provides, seeded or not.
+
+    The platform provides every service the engine defines itself (the shared core's filesys, null and zip, and
+    a node of the folder a server is started ``--nodes`` with), every node of the build's seed manifest (also
+    one not seeded yet), and the shared core's own name.
+
+    Args:
+        node_id: The node's id, ``rocketride.<name>``.
+
+    Returns:
+        True when an upload may not take the name.
+    """
+    from rocketlib import getServiceDefinition
+
+    from .seed_nodes import load_manifest_entries
+
+    if getServiceDefinition(node_id) is not None or node_id.partition('.')[2] in _SHARED_FOLDERS:
+        return True
+    try:
+        entries = load_manifest_entries()
+    except (OSError, ValueError):
+        # A server with no seed manifest seeds nothing: the seeded versions' own check covers the rest
+        entries = []
+    return any(isinstance(entry, dict) and str(entry.get('id') or '').lower() == node_id for entry in entries)
+
+
+# A file that cannot be parsed is read as the build reads every file (nodes/scripts/tasks.js): a line that imports
+# nodes.<folder>
+_BUILD_NODES_IMPORT = re.compile(rb'^\s*(?:from|import)\s+nodes\.(\w+)', re.MULTILINE)
+
+
+def _imports_of(source: bytes, depth: int) -> Tuple[List[str], bool]:
+    """
+    The folders of nodes/ a Python source imports, and whether a relative import climbs above nodes/.
+
+    The source is parsed, never compiled or run: every name of every import statement counts, a string does
+    not. A file over ``MAX_PYTHON_SOURCE_BYTES``, or one that does not parse (which Python could not import
+    either), is read as the build reads it.
+
+    Args:
+        source: The file's bytes.
+        depth: The number of folders between the node's folder and the file.
+
+    Returns:
+        The folder names (``*`` for a star import from nodes/), and True when an import climbs above nodes/.
+    """
+    if len(source) > MAX_PYTHON_SOURCE_BYTES:
+        tree = None
+    else:
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            tree = None
+    if tree is None:
+        return [found.decode('ascii') for found in _BUILD_NODES_IMPORT.findall(source)], False
+    found: List[str] = []
+    above = False
+    for statement in ast.walk(tree):
+        if isinstance(statement, ast.Import):
+            for alias in statement.names:
+                parts = alias.name.split('.')
+                if parts[0] == 'nodes' and len(parts) > 1:
+                    found.append(parts[1])
+        elif isinstance(statement, ast.ImportFrom):
+            # A file's package is its folder inside the node: one dot more than its depth reaches nodes/ itself
+            if statement.level > depth + 2:
+                above = True
+                continue
+            parts = (statement.module or '').split('.')
+            if statement.level == depth + 2 or (statement.level == 0 and parts[0] == 'nodes'):
+                rest = parts[1:] if statement.level == 0 else parts
+                found.extend(rest[:1] if rest and rest[0] else [alias.name for alias in statement.names])
+    return found, above
+
+
+def _foreign_import(archive: zipfile.ZipFile, files: Dict[str, zipfile.ZipInfo], module: str) -> Optional[str]:
+    """
+    The refusal of a Python file of the package that imports another node, or None.
+
+    A run unpacks only the nodes its pipeline names, so a node may import its own folder and the shared core
+    alone, as the build requires of the nodes it ships (``nodes/scripts/tasks.js``). Every ``.py`` file is read
+    for its import statements (``_imports_of``), ``nodes.<other>`` and a relative import that climbs out of the
+    node's folder; nothing is compiled or run. An import made at run time (``importlib``) is not seen.
+
+    Args:
+        archive: The package.
+        files: Path inside the node -> its entry.
+        module: The node's folder name.
+
+    Returns:
+        The sentence naming the first such file and what it imports, or None.
+    """
+    allowed = (module, *_SHARED_FOLDERS)
+    for name in sorted(files):
+        if not name.endswith('.py'):
+            continue
+        found, above = _imports_of(archive.read(files[name]), name.count('/'))
+        if above:
+            return f'{name} imports from above the nodes folder: a node may import only its own folder and nodes.core'
+        for other in found:
+            if other not in allowed:
+                return (
+                    f'{name} imports another node (nodes.{other}): a run holds only the nodes its pipeline names. '
+                    'A node may import only its own folder and nodes.core'
+                )
+    return None
 
 
 def package_path(org_id: str, entry: Dict[str, Any]) -> str:

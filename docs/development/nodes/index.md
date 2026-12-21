@@ -959,7 +959,18 @@ the first has stopped.
   `IInstance.py` or `IInstance/__init__.py`, `IEndpoint.py` and
   `IValidator.py` (the server compiles each one and runs none). One of these
   over 1 MiB is refused without being compiled. Any other `.py` file (a
-  helper, a fixture, a template) is not compiled or size-limited.
+  helper, a fixture, a template) is not compiled or size-limited. The upload
+  is also refused when the node's name (after `<developerId>.`) is empty or
+  does not start with a lowercase letter; when it takes the name of a node the
+  platform provides, seeded or not (a node of the build, a type the engine
+  defines itself such as `rocketride.null`, `rocketride.filesys` or
+  `rocketride.zip`, and `rocketride.core`); when a file or folder name in it
+  is over 255 bytes, which no file system takes, or a path over 512 bytes, which
+  leaves room under the path limits (1,024 bytes on macOS) for the folder a run
+  unpacks into;
+  and when a `.py` file imports another node (`nodes.<other>`, or a relative
+  import that climbs out of the node's folder): a run holds only the nodes its
+  pipeline names, so a node imports only its own folder and `nodes.core`.
 - **Publish.** `--deploy-to @me` or a team on the upload, or
   `rocketride deploy` later, points a rung at a version, as for a pipe.
   `@public` takes a version only once its review is approved (on a server
