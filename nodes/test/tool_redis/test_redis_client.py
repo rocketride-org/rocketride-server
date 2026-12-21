@@ -572,3 +572,64 @@ def test_the_host_pattern_grows_at_most_linearly_with_the_host(make):
         if all(ratio < 3 for ratio in ratios[-3:]):
             return
     raise AssertionError(f'a doubled host took up to {max(ratios):.1f}x as long: {ratios}')
+
+
+#: Every printable ASCII character, space, the whitespace controls, NUL and DEL, and non-ASCII characters (a letter, a
+#: Unicode space, an ideographic space, a full-width sign, one beyond the BMP)
+_ALPHABET = [chr(code) for code in range(0x20, 0x7F)] + ['\t', '\n', '\r', '\x0b', '\x0c', '\x00', '\x7f']
+_ALPHABET += ['\u00e9', '\u00a0', '\u3000', '\uff03', '\U0001f600']
+
+#: Each place a character can stand in a Host: a plain name, an IPv6 address, a zone, each part of a rediss:// URL
+_PLACES = [
+    '{}',
+    'a{}b',
+    '{}ab',
+    'ab{}',
+    '::{}1',
+    '1{}::1',
+    '::1{}',
+    'fe80::1%{}',
+    'fe80::1%a{}b',
+    'fe80::1%a{}',
+    '::ffff:1.2.3.4%{}x',
+    '{}rediss://h',
+    'redis{}s://h',
+    'rediss{}://h',
+    'rediss:{}//h',
+    'rediss:/{}/h',
+    'rediss://{}',
+    'rediss://{}h',
+    'rediss://h{}',
+    'rediss://a{}b',
+    'rediss://a{}b:6380',
+    'rediss://h:{}6380',
+    'rediss://h:63{}80',
+    'rediss://h:6380{}',
+    'rediss://h:6380/{}',
+    'rediss://[{}::1]',
+    'rediss://[::{}1]',
+    'rediss://[::1{}]',
+    'rediss://[::1]{}',
+    'rediss://[::1]:{}6380',
+    'rediss://[fe80::1%{}]',
+    'rediss://[fe80::1%a{}b]:6380',
+    'rediss://[fe80::1%a{}]',
+    'rediss://[v1.{}]',
+]
+
+
+@pytest.mark.parametrize('place', _PLACES)
+def test_the_node_and_the_pattern_agree_on_every_character_in_every_place(place):
+    """
+    Exhaustive over the alphabet, one character at a time in each place: the node and the pattern give one answer.
+
+    Sampling missed a zone character before (`<` and `=` fell out of a character class by a range that swallowed
+    its neighbour); a character class is a set, so every member of the alphabet is tried in every place it can sit.
+    """
+    pattern = re.compile(_host_pattern())
+    differ = [
+        host
+        for host in (place.format(character) for character in _ALPHABET)
+        if (pattern.search(host) is not None) is not _taken(host)
+    ]
+    assert differ == [], differ
