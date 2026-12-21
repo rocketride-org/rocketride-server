@@ -66,7 +66,7 @@ export interface FlipState {
 	composed: boolean;
 	style: TileStyle;
 	planOpen: boolean;
-	/** The plan box's saved minimise choice (absent: none). Only a press saves one, so the box glides open or shut only when this changed with it: a change the window's width made is drawn at once. */
+	/** The plan box's minimise choice this session (absent: none). Only a press records one, so the box glides open or shut only when this changed with it: a change the window's width made is drawn at once. */
 	planPref?: boolean;
 	/** Counts changes of place (absent: none); a new count slides what moved, translate only. */
 	moves?: number;

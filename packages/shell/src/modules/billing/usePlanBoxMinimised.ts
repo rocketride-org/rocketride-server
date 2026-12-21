@@ -22,27 +22,68 @@
 
 /**
  * usePlanBoxMinimised: whether the person minimised the Desktop's plan box
- * to its ring, kept in the shell's workspace prefs so the choice follows
- * them. Undefined until a choice is saved: the box then takes the default
- * for the window's width (`isMinimised` in planBox.ts).
+ * to its ring. The choice lasts for this browser session only (sessionStorage),
+ * never in the workspace's saved prefs. Undefined until a press this session:
+ * the box then takes the default for the window's width (`isMinimised` in
+ * planBox.ts).
  */
 
-import { useCallback, useMemo } from 'react';
-import { ConnectionManager } from '../../connection/connection';
-import { SHELL_PARTITION } from '../../workspace/workspaceStore';
-import { realmPrefsHub, typedPrefs } from '../../components/workspace/prefsStore';
-import type { ShellPrefsMap } from '../../components/workspace/prefsStore';
-import { usePref } from '../../components/workspace/usePref';
+import { useSyncExternalStore } from 'react';
+
+/** The session key that holds the choice ('true' or 'false'). */
+export const PLAN_BOX_SESSION_KEY = 'rr:shell:planBoxMinimised';
+
+// The last press, for storage that throws (the choice then lasts for this page)
+let pressed: boolean | undefined;
+const listeners = new Set<() => void>();
 
 /**
- * The saved minimise choice, live, and its writer.
+ * The choice made this session.
  *
- * @returns The choice (undefined when none is saved) and a setter.
+ * @returns True or false after a press, else undefined.
+ */
+function readChoice(): boolean | undefined {
+	try {
+		const raw = sessionStorage.getItem(PLAN_BOX_SESSION_KEY);
+		if (raw === 'true') return true;
+		if (raw === 'false') return false;
+	} catch {
+		// No storage here, or it refused: the last press stands
+	}
+	return pressed;
+}
+
+/**
+ * Record a press, and tell every reader.
+ *
+ * @param next - True to minimise, false to open.
+ */
+function setChoice(next: boolean): void {
+	pressed = next;
+	try {
+		sessionStorage.setItem(PLAN_BOX_SESSION_KEY, String(next));
+	} catch {
+		// Kept for this page only
+	}
+	for (const listener of listeners) listener();
+}
+
+/**
+ * Follow the choice.
+ *
+ * @param listener - Called when a press changes it.
+ * @returns The unsubscribe.
+ */
+function subscribe(listener: () => void): () => void {
+	listeners.add(listener);
+	return () => listeners.delete(listener);
+}
+
+/**
+ * This session's minimise choice, live, and its writer.
+ *
+ * @returns The choice (undefined before a press this session) and a setter.
  */
 export function usePlanBoxMinimised(): readonly [boolean | undefined, (next: boolean) => void] {
-	// The shell partition's store, through the realm's one prefs hub (as useFirstUse)
-	const prefs = useMemo(() => typedPrefs<ShellPrefsMap>(realmPrefsHub(ConnectionManager.getInstance()).partition(SHELL_PARTITION)), []);
-	const pref = usePref(prefs, 'planBoxMinimised');
-	const set = useCallback((next: boolean) => prefs.set('planBoxMinimised', next), [prefs]);
-	return [pref, set] as const;
+	return [useSyncExternalStore(subscribe, readChoice, readChoice), setChoice] as const;
 }

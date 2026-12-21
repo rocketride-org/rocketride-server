@@ -47,6 +47,7 @@ import { NO_PLAN } from '../planBox';
 import { BILLING_SECTION_ID, NO_PLAN_SENTENCE, PlanTokensCard, PlanTokensCardView, tokenBalance } from './PlanTokensCard';
 import { PlanRing } from './PlanRing';
 import { PB } from './planBoxStyles';
+import { PLAN_BOX_SESSION_KEY } from '../usePlanBoxMinimised';
 import type { PlanTokensCardViewProps } from './PlanTokensCard';
 
 /** The identity context's value slot, which the shallow render's useContext reads. */
@@ -353,6 +354,19 @@ test('the card starts minimised only when minimisable and on a narrow window', (
 		const element = shallow(PlanTokensCard as unknown as (props: object) => React.ReactElement, { minimisable, windowWidth }).render() as React.ReactElement;
 		const first = React.Children.toArray((element.props as { children?: React.ReactNode }).children)[0] as React.ReactElement;
 		assert.equal((first.props as AnyProps).minimised, minimised, `${minimisable} ${windowWidth}`);
+	}
+});
+
+test("this session's choice wins over the width's default", () => {
+	identity._currentValue = user(NONE, true);
+	const g = globalThis as { sessionStorage?: Pick<Storage, 'getItem'> };
+	g.sessionStorage = { getItem: (key) => (key === PLAN_BOX_SESSION_KEY ? 'false' : null) };
+	try {
+		const element = shallow(PlanTokensCard as unknown as (props: object) => React.ReactElement, { minimisable: true, windowWidth: 390 }).render() as React.ReactElement;
+		const first = React.Children.toArray((element.props as { children?: React.ReactNode }).children)[0] as React.ReactElement;
+		assert.equal((first.props as AnyProps).minimised, false);
+	} finally {
+		delete g.sessionStorage;
 	}
 });
 

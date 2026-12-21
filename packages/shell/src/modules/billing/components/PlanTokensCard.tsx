@@ -29,10 +29,11 @@
  * buttons: one big button for the choice to make, the other action as a
  * quiet link (`planActions`). A member gets nothing to press. The tokens
  * left show as a ring (`PlanRing`). Where the host lets it, anyone can
- * minimise the box to its ring and open it again; the choice is saved
- * (`usePlanBoxMinimised`). A server that sells no plans (open source) sends
- * no platformPlan with its sign-in reply, and the card draws nothing there;
- * nor while the server could not read the org's plan (`shownPlan`).
+ * minimise the box to its ring and open it again; the choice lasts for
+ * the browser session (`usePlanBoxMinimised`). A server that sells no plans
+ * (open source) sends no platformPlan with its sign-in reply, and the card
+ * draws nothing there; nor while the server could not read the org's plan
+ * (`shownPlan`).
  *
  * Two parts: `PlanTokensCardView` is props in, callbacks out (what the tests
  * draw), and `PlanTokensCard` reads the signed-in user and wires the shell's
@@ -360,9 +361,9 @@ export function PlanTokensCard({ minimisable = false, windowWidth = MINIMISED_BE
 	// The fold and open morph is the stylesheet's; the ring's arrival is drawn here
 	const boxRef = useRef<HTMLElement>(null);
 	const poppedNow = useRef('');
-	// A fold or open the window's width made (no choice saved, the window crossed the default's edge) happens
-	// at once; the next one the person makes moves again. Only a press saves a choice, so a change with the
-	// same saved choice is the width's. The flag holds until a frame has drawn the new state, then goes.
+	// A fold or open the window's width made (no choice this session, the window crossed the default's edge)
+	// happens at once; the next one the person makes moves again. Only a press records a choice, so a change
+	// with the same choice is the width's. The flag holds until a frame has drawn the new state, then goes.
 	const shown = useRef({ minimised, pref: minimisedPref, instant: false });
 	if (shown.current.minimised !== minimised) shown.current = { minimised, pref: minimisedPref, instant: shown.current.pref === minimisedPref };
 	else shown.current.pref = minimisedPref;
