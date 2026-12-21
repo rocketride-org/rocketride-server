@@ -219,8 +219,8 @@ CONST_ENGINE_PREFIXES = ('cpu_', 'gpu_', 'llm_', 'llm.', 'egress.')
 CONST_DELIVERED_TRACES = 65536
 
 #: The only timers ``_add_time_to`` books onto a named request tree: the CPU of
-#: a request's child processes and of its threads' stopwatches, which
-#: ``rocketlib.process`` measures outside the request's own context. Any other
+#: a request's child processes and of its threads' frames, which
+#: ``rocketlib.process`` settles from outside the request's own context. Any other
 #: key named onto a tree goes to the engine totals alone, attributed to nobody,
 #: so no node can book work onto another caller's request through it
 CONST_TRACE_TIMERS = frozenset({'cpu_child', 'cpu_thread'})
@@ -522,7 +522,6 @@ class MetricsManager:
         '_delivered',
         '_delivered_order',
         '_engine_reader',
-        '_excluded',
         '_unattributed',
         '_warned',
     )
@@ -576,9 +575,6 @@ class MetricsManager:
         self._delivered_order: deque = deque()
         # Reads the engine's own figures for each snapshot (the task hooks set it)
         self._engine_reader: Optional[Callable[[], Dict[str, float]]] = None
-        # Per thread: CPU (ms) a request step spent on engine work (a node
-        # global's begin or end), which that step's stopwatch leaves out
-        self._excluded = threading.local()
 
     # ========================================================================
     # RESET
@@ -752,34 +748,6 @@ class MetricsManager:
             return step
         return self._live(self._request.get())
 
-    def _exclude_thread_cpu(self, ms: float) -> None:
-        """
-        Keep CPU this thread spent on engine work off the current request step's stopwatch.
-
-        The engine's alone: ``rocketlib.process`` calls it for engine
-        work and for the coroutine steps it books itself. A request's thread
-        CPU is its weight in a shared engine's CPU split, so node code that
-        kept its own CPU off would move its share onto the other callers.
-
-        Args:
-            ms: Milliseconds of this thread's CPU.
-        """
-        self._excluded.ms = getattr(self._excluded, 'ms', 0.0) + ms
-
-    def _take_excluded_thread_cpu(self) -> float:
-        """
-        The CPU this thread spent on engine work since the last call, in ms (then zero).
-
-        The engine's alone, with ``_exclude_thread_cpu``: taken by
-        anyone else, engine work would land on a request's stopwatch.
-
-        Returns:
-            Milliseconds the request step's stopwatch leaves out.
-        """
-        ms = getattr(self._excluded, 'ms', 0.0)
-        self._excluded.ms = 0.0
-        return ms
-
     def current_trace(self) -> Optional[int]:
         """
         The request tree the current work belongs to.
@@ -880,8 +848,8 @@ class MetricsManager:
         Add milliseconds to one or more timers of a named request tree, from any thread.
 
         Booked to the engine's totals as well, like ``add_time``. Used where
-        the work being charged runs outside the request's own context (a
-        child process the request started, a thread's stopwatch). Only the
+        the work being charged is settled outside the request's own context
+        (a child process the request started, a thread's frame). Only the
         keys ``rocketlib.process`` books there (``CONST_TRACE_TIMERS``) reach
         the named tree; any other key reaches the totals alone. A tree's
         GPU figures are billed to its caller, and a trace id is a plain
@@ -1111,8 +1079,8 @@ class MetricsManager:
         Add milliseconds the engine measured to one or more timers, its own names included.
 
         The engine's alone: ``ai.common.models`` (local timing, and the
-        model server's perf via ``ModelClient``) and data_conn (the hold, a
-        step's thread CPU). An entry the engine could not write (a bad name,
+        model server's perf via ``ModelClient``) and data_conn (the hold). An
+        entry the engine could not write (a bad name,
         a negative or non-finite figure) is dropped, never raised into the
         request; a figure above ``CONST_TIMER_MAX`` is held there. GPU or CPU
         booked with no request current while a request tree is open also
