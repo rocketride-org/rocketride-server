@@ -427,16 +427,16 @@ export function enumChoices(property: ServiceProperty | Record<string, unknown>)
 }
 
 /**
- * Whether a selector branch takes a value typed by hand: it holds a text
- * field of its own (a string with no list of choices) that is not hidden.
- * Such a branch (an id the list does not hold, typed in) reaches values the
- * selector's own choices do not name.
+ * Whether a selector branch takes a value typed by hand, as the server reads
+ * it: it holds a required text field with no list of choices. Such a branch
+ * (an id the list does not hold, typed in) reaches values the selector's own
+ * choices do not name.
  *
  * @param branch - The branch.
  * @returns True when it does.
  */
 function takesTypedValue(branch: ISelectorBranch | undefined): boolean {
-	return flattenLeaves(branch?.properties).some(({ property }) => leafKind(property) === 'string' && !isFlagged(property, 'hidden'));
+	return flattenLeaves(branch?.properties).some(({ property }) => property.type === 'string' && property.required === true && !property.enum);
 }
 
 /**

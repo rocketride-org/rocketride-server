@@ -136,6 +136,16 @@ def test_a_connection_allowing_no_model_still_refuses_a_node_storing_none_at_sta
     assert not_allowed({'model': []}, scopes) == [{'field': 'model', 'value': None}]
 
 
+def test_an_empty_declared_default_is_no_choice_and_validation_still_asks_for_one():
+    """A text setting declaring ``default: ''`` gives the node nothing to use: a connection allowing several warns."""
+    schema = {'properties': [{'name': 'collection', 'path': 'collection', 'type': 'string', 'default': ''}]}
+    decl = CredentialDecl('qdrant', (ScopeField('collection', 'text'),))
+
+    scopes = node_scopes(decl, {}, 'store_1', schema)
+
+    assert unchosen({'collection': ['docs', 'payroll']}, scopes) == ['collection']
+
+
 def test_a_stored_model_is_still_judged_at_start():
     scopes = node_scopes(DEEPSEEK, {'model': 'deepseek-v4-flash'}, 'llm_1', DEEPSEEK_SCHEMA)
 

@@ -375,7 +375,7 @@ it is shown. There is no way to read it again afterwards.
 
 The node has no token field and holds no token. Its service declares a `gohighlevel`
 credential, so the token is the one held by an **Agent Connections** connection of the
-GoHighLevel type: add one in Settings → Agent Connections with the token, then name it in the node's settings (yours, your team's or the workspace's; when only one connection of the type is available, a new node names it without asking), and set the node's **Location ID**
+GoHighLevel type: add one in Settings → Agent Connections with the token, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas, or one whose settings are opened while it names none, takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you), and set the node's **Location ID**
 to the sub-account that token belongs to. The node fetches its token when the pipeline
 starts; `ROCKETRIDE_GOHIGHLEVEL_TOKEN` is not read. A pipeline started while the node names no connection is refused with
 `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").

@@ -89,7 +89,7 @@ the system message. Use **Prompt** to describe the task for each image; it defau
 
 The node's configuration has no `apikey` field. Its service declares an `openai`
 credential, so the key is the one held by an **Agent Connections** connection of the
-OpenAI type: add one in Settings → Agent Connections with your OpenAI API key, then name it in the node's settings (yours, your team's or the workspace's; when only one connection of the type is available, a new node names it without asking). The node fetches the
+OpenAI type: add one in Settings → Agent Connections with your OpenAI API key, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas, or one whose settings are opened while it names none, takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you). The node fetches the
 key from its connection when the pipeline starts and keeps it in memory for the run.
 A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 

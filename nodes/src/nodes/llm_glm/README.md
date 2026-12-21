@@ -76,7 +76,7 @@ SGLang or any other OpenAI-compatible server), use the OpenAI-compatible node
 The node has no `apikey` or server URL field and holds no key. Its service declares a
 `zai` credential, so the key is the one held by an **Agent Connections** connection of
 the Z.ai type: add one in Settings > Agent Connections with your Z.ai API key and the
-region that issued it, then name it in the node's settings (yours, your team's or the workspace's; when only one connection of the type is available, a new node names it without asking). The regions, each with its API path in its origin:
+region that issued it, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas, or one whose settings are opened while it names none, takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you). The regions, each with its API path in its origin:
 
 | Region | Endpoint |
 | ------ | -------- |

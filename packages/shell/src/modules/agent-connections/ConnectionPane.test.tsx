@@ -1035,6 +1035,17 @@ test('while the allowed editor says a range cannot be saved, Save is held; once 
 	assert.equal(button(tree(), 'Save')!.disabled, false);
 });
 
+test('opened from a need, closing More options drops the editor and its draft: Add follows what the connection keeps', async () => {
+	const { store } = await loadedOver(needOptions('teamAdmin'));
+	const { tree } = pane(store, { mode: 'add', type: 'mysql' });
+	moreOf(tree())!.onToggle(true);
+	allowedOf(tree())!.onValidChange?.(false);
+	assert.equal(button(tree(), 'Add connection')!.disabled, true);
+	// Closed: no draft is left, and what the connection keeps can be saved
+	moreOf(tree())!.onToggle(false);
+	assert.equal(button(tree(), 'Add connection')!.disabled, false);
+});
+
 test('the allowed part is handed what the connection allows as saved, so a deprecated choice unticked goes once saved', async () => {
 	const seeded = sampleFor('member');
 	const { store } = await loadedOver({ ...seeded, connections: seeded.connections!.map((row) => (row.id === 'c1' ? { ...row, scopes: { model: ['claude-sonnet-4-6', 'claude-3-opus'] } } : row)) });

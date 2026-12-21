@@ -105,7 +105,7 @@ The node has no `apikey` or `base_url` field and holds no key. Its service decla
 **Agent Connections** connection of the OpenAI-compatible server type: add one in
 Settings → Agent Connections with the server's OpenAI API base as its URL (for example
 `https://api.featherless.ai/v1`, or `http://localhost:11434/v1` for a local Ollama) and
-the key the server expects, then name it in the node's settings (yours, your team's or the workspace's; when only one connection of the type is available, a new node names it without asking). The node fetches its key when the pipeline starts. A server that takes no key
+the key the server expects, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas, or one whose settings are opened while it names none, takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you). The node fetches its key when the pipeline starts. A server that takes no key
 needs none in the connection. A server behind a private CA, or with a self-signed
 certificate, takes that CA's PEM certificate in the connection's **CA certificate**: it is
 trusted beside the usual roots and the server's outbound CA, never instead of them.

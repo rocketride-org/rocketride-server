@@ -214,22 +214,26 @@ export function SelectMenu({ id, value, placeholder, options, onSelect, footer =
 	};
 
 	/**
-	 * Chooses a row: the list closes and the id goes to onSelect.
+	 * Chooses a row: the list closes, focus goes back to the trigger (the
+	 * row it was on is gone), and the id goes to onSelect.
 	 *
 	 * @param option - The row.
 	 */
 	const handleChoose = (option: ISelectMenuOption): void => {
 		setOpen(false);
+		anchorRef.current?.focus();
 		onSelect(option.id);
 	};
 
 	/**
-	 * Runs a row's action or a footer row: the list closes first.
+	 * Runs a row's action or a footer row: the list closes and focus goes
+	 * back to the trigger first.
 	 *
 	 * @param action - The action.
 	 */
 	const handleAction = (action: ISelectMenuAction): void => {
 		setOpen(false);
+		anchorRef.current?.focus();
 		action.onClick();
 	};
 

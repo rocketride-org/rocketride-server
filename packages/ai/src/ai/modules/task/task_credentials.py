@@ -936,7 +936,8 @@ def node_scopes(
         typed = typed_field(scope.field, schema, value if default is None else default)
         if typed is not None:
             value = values.get(typed)
-        elif default is not None:
+        elif not _empty_value(default):
+            # An empty default gives the node nothing to use: still a choice the person must make
             defaulted.add(scope.field)
         # A login type's database is stripped as its node strips it before login
         if decl.login and isinstance(value, str):

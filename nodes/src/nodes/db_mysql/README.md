@@ -229,7 +229,7 @@ The node has no host, user or password field. Its service declares a `mysql`
 credential (`db_mariadb` a `mariadb` one), so the password lives in an
 **Agent Connections** connection of that type, kept encrypted in the server's
 keyring: add one in Settings → Agent Connections with the server's host, port,
-user and password and the databases it may open, then name it in the node's settings (yours, your team's or the workspace's; when only one connection of the type is available, a new node names it without asking). The node fetches the connection when
+user and password and the databases it may open, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas, or one whose settings are opened while it names none, takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you). The node fetches the connection when
 the pipeline starts and logs in to the server with its user and password, and
 its TLS settings and certificates.
 

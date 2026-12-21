@@ -58,7 +58,7 @@ Choose the profile that matches the target index and name the collection; the AP
 
 ### Connection
 
-The node reaches Pinecone through an Agent Connections connection of the `pinecone` type, which the node names in its settings (yours, your team's or the workspace's, added in Settings > Agent Connections; when only one connection of the type is available, a new node names it without asking). The node's config holds no key; a run whose node names no Pinecone connection is refused at start. The connection holds:
+The node reaches Pinecone through an Agent Connections connection of the `pinecone` type, which the node names in its settings (yours, your team's or the workspace's, added in Settings > Agent Connections; a node added on the canvas, or one whose settings are opened while it names none, takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you). The node's config holds no key; a run whose node names no Pinecone connection is refused at start. The connection holds:
 
 - **API key**: the Pinecone project's API key. Pinecone's client finds each index's host from the key, so the connection names no URL.
 - **Collections**: the collections (indexes) the connection may reach. With none listed it reaches none.

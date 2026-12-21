@@ -506,7 +506,7 @@ const CLIENT_POLICY: ClientPolicy = {
 
 	// Consent: reading the answers is free; giving, asking for, revoking or refusing one is the user's every time
 	'consent.list': FREE,
-	'consent.answer': ask(async ([o]) => ({ title: `Allow ${consentWho(o)} to use ${consentUses(o)}`, detail: 'It is not asked again for these uses until the answer is revoked.' }), { always: true }),
+	'consent.answer': ask(async ([o]) => ({ title: `Allow ${consentWho(o)} to use ${consentUses(o)}`, detail: `${consentKeysHanded(o)}It is not asked again for these uses until the answer is revoked.` }), { always: true }),
 	'consent.request': ask(async ([o]) => ({ title: `Ask an admin to allow ${consentWho(o)} to use ${consentUses(o)}`, detail: 'Nothing runs until an admin answers.' }), { always: true }),
 	'consent.revoke': ask(async ([id]) => ({ title: `Revoke the consent answer ${text(id)}`, detail: 'What it allowed is asked again before its next run.' }), { always: true }),
 	'consent.refuse': ask(async ([id]) => ({ title: `Refuse the consent request ${text(id)}`, detail: 'Nothing it asked for is allowed.' }), { always: true }),
@@ -879,6 +879,21 @@ function consentUses(o: unknown): string {
 	const names = uses.map((use) => field(use, 'name'));
 	if (names.length < 2) return names[0] ?? 'no connection';
 	return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/**
+ * What a consent answer hands over beyond the use itself: each use by a node
+ * that is not a platform node gives that node the connection's key.
+ *
+ * @param o - The call's parameters object.
+ * @returns One sentence per such use, each ending in a space; empty when there is none.
+ */
+function consentKeysHanded(o: unknown): string {
+	const uses = isJsonObject(o) && Array.isArray(o.uses) ? o.uses : [];
+	return uses
+		.filter((use) => isJsonObject(use) && use.platformNode === false)
+		.map((use) => `${field(use, 'provider')} is not a platform node: it receives the key of ${field(use, 'name')} itself. `)
+		.join('');
 }
 
 function quoted(message: unknown): string {

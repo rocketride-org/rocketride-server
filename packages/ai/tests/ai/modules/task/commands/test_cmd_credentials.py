@@ -53,6 +53,7 @@ from ai.credentials.credentials_file import CredentialsFileError, FileKeyringBac
 from ai.credentials.keyring import (
     AccountRef,
     KeyringAdmin,
+    RevisionStale,
     clean_name,
     keyring_backend,
     name_key,
@@ -353,6 +354,7 @@ class _AdminKeyring(_Keyring):
         key_guard=None,
         row_check=None,
         secret_edit=None,
+        revision=None,
     ):
         given = {
             'name': name,
@@ -368,6 +370,9 @@ class _AdminKeyring(_Keyring):
         row = self.rows.get(row_id)
         if row is None or row.org_id != org_id:
             raise KeyError(row_id)
+        if revision is not None and revision != row.revision:
+            # As the protocol has it: a row written since the revision given is left as it is
+            raise RevisionStale('written since')
         if key_guard is not None:
             # As the protocol has it: against the row and key held now, before anything is written
             key_guard.check(row, bool(secret_fields(self.secrets.get(row_id) or json.dumps({'apikey': APIKEY}))))
@@ -2864,6 +2869,50 @@ async def test_a_sign_in_connection_enabled_again_keeps_needing_a_sign_in(keyrin
     body = await _call(_conn(), 'update', credentialId='own-google', status='active')
 
     assert keyring.updated[-1].get('status') == after and body['status'] == after
+
+
+@pytest.mark.asyncio
+async def test_a_disable_written_while_an_enable_reads_the_grant_stands(keyring, monkeypatch):
+    """Enable, the enable reads the grant, a disable is written, then the mark: the row stays disabled."""
+    _serve_sign_in(keyring, monkeypatch, 'own-google', 'google', 'disabled')
+    keyring.secrets['own-google'] = json.dumps({'grant': json.dumps({**json.loads(_GRANT), 'signedOut': True})})
+    opened = keyring.secret
+
+    def disabled_after_the_read(row_id):
+        held = opened(row_id)
+        # Another request's disable commits between the enable's grant read and its mark
+        keyring.rows[row_id] = dataclasses.replace(keyring.rows[row_id], status='disabled', revision='1')
+        return held
+
+    monkeypatch.setattr(keyring, 'secret', disabled_after_the_read)
+
+    await _answer(_conn(), 'update', credentialId='own-google', status='active')
+
+    assert keyring.rows['own-google'].status == 'disabled'
+
+
+@pytest.mark.asyncio
+async def test_an_enable_whose_grant_does_not_open_is_still_told_audited_and_reaches_its_runs(keyring, monkeypatch):
+    """The enable has committed when the grant read fails: the caller gets the row, the receipt is kept, runs end."""
+    _serve_sign_in(keyring, monkeypatch, 'own-google', 'google', 'disabled')
+    audited: List[tuple] = []
+    reached: List[tuple] = []
+    monkeypatch.setattr(cmd_credentials, '_audit', _record_audit(audited))
+
+    def does_not_open(row_id):
+        raise RuntimeError('the seal does not open')
+
+    monkeypatch.setattr(keyring, 'secret', does_not_open)
+    conn = _conn()
+    monkeypatch.setattr(conn, '_reach_live_controls', lambda row_id, revoked: reached.append((row_id, revoked)))
+
+    body = await _answer(conn, 'update', credentialId='own-google', status='active')
+
+    assert (body.get('status'), [kind for kind, _receipt in audited], reached) == (
+        'active',
+        ['update'],
+        [('own-google', False)],
+    )
 
 
 @pytest.mark.asyncio

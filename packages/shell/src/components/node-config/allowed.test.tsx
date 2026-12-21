@@ -150,7 +150,7 @@ const MODEL: ServiceProperty = {
 		'opus-4-6': { title: 'Opus 4.6', properties: [] },
 		'haiku-4-5': { title: 'Haiku 4.5', properties: [] },
 		'opus-4-1': { title: 'Opus 4.1', deprecated: true, properties: [] },
-		custom: { title: 'Custom', properties: [{ name: 'customModel', type: 'string', title: 'Model id', path: 'customModel' }] },
+		custom: { title: 'Custom', properties: [{ name: 'customModel', type: 'string', title: 'Model id', path: 'custom.customModel', required: true }] },
 	},
 } as ServiceProperty;
 
@@ -175,6 +175,12 @@ const BUCKETS: ServiceProperty = { name: 'buckets', type: 'array', title: 'Bucke
 // =============================================================================
 // A CHOICE
 // =============================================================================
+
+test('a branch whose text field is not required takes no typed value: it is a choice like the others', () => {
+	const loose = { ...MODEL, enum: { ...(MODEL.enum as object), custom: { title: 'Custom', properties: [{ name: 'customModel', type: 'string', title: 'Model id', path: 'customModel' }] } } } as ServiceProperty;
+	const tree = draw([loose], {}, { model: allowing(['haiku-4-5', 'opus-4-6']) });
+	assert.deepEqual(valuesAt(tree, 'model'), ['opus-4-6', 'haiku-4-5']);
+});
 
 test('a choice offers only what the connection allows and is not deprecated', () => {
 	const tree = draw([MODEL], {}, { model: allowing(['haiku-4-5', 'opus-4-6', 'opus-4-1']) });

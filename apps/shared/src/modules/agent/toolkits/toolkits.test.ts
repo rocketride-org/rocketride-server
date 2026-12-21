@@ -2919,6 +2919,8 @@ test('consent: list runs free; answer, request, revoke and refuse always ask the
 	const changes: Array<[method: string, params: unknown[], card: { title: string; detail?: string }]> = [
 		['consent.answer', [{ subject, uses }], { title: 'Allow acme.steak to use Sales DB and Claude', detail: 'It is not asked again for these uses until the answer is revoked.' }],
 		['consent.answer', [{ subject, uses, scope: 'publisher' }], { title: 'Allow every agent of acme to use Sales DB and Claude', detail: 'It is not asked again for these uses until the answer is revoked.' }],
+		// A node that is not a platform node is handed the connection's key: the card says so before the user answers
+		['consent.answer', [{ subject, uses: [uses[0], { ...uses[1], provider: 'acme_chat', platformNode: false }] }], { title: 'Allow acme.steak to use Sales DB and Claude', detail: 'acme_chat is not a platform node: it receives the key of Claude itself. It is not asked again for these uses until the answer is revoked.' }],
 		['consent.request', [{ subject, uses }], { title: 'Ask an admin to allow acme.steak to use Sales DB and Claude', detail: 'Nothing runs until an admin answers.' }],
 		['consent.revoke', ['g-1'], { title: 'Revoke the consent answer g-1', detail: 'What it allowed is asked again before its next run.' }],
 		['consent.refuse', ['r-1'], { title: 'Refuse the consent request r-1', detail: 'Nothing it asked for is allowed.' }],
