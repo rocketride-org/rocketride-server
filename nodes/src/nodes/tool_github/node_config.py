@@ -132,12 +132,17 @@ def _read_node_credential(cfg, auth_type: str) -> dict:
         token = _text(cfg.get('token'))
         if not token:
             raise ValueError('tool_github: token is required')
+        _check_filled('token', token, 'Personal Access Token (with a credential map)')
         # A line break inside a token would be refused by requests with the header value in
         # its error text; refuse it here, without the value.
         if any(char.isspace() for char in token):
             raise ValueError('tool_github: token must not contain spaces or line breaks')
         return {'authType': 'pat', 'token': token}
 
+    _check_filled('App ID', _text(cfg.get('appId')), 'App ID')
+    # As stored, then decoded: an uploaded key file is stored encoded
+    _check_filled('private key', _text(cfg.get('privateKey')), 'App Private Key (.pem)')
+    _check_filled('private key', _decode_pem_blob(cfg.get('privateKey')), 'App Private Key (.pem)')
     return {'authType': 'app', **read_app(cfg.get('appId'), cfg.get('privateKey'), cfg.get('installationId'))}
 
 
@@ -180,17 +185,31 @@ def _entry_name(pattern: str) -> str:
     return f'the credentialMap entry for {pattern}'
 
 
-def _check_filled(where: str, value: str) -> None:
-    """Refuse a credentialMap value that holds ``<REDACTED>``, never printing the value.
+def _check_filled(where: str, value: str, setting: str = 'Credential map') -> None:
+    """Refuse a credential of the node that holds ``<REDACTED>``, never printing the value.
 
     ``<REDACTED>`` stands where a credential was taken out, so it is not a credential to send.
-    The message names the entry and the node's Credential map setting, never the value.
+    The message names what holds it and the node's setting it is written in, never the value.
     """
     if '<REDACTED>' in value:
         raise ValueError(
             f'tool_github: {where} holds <REDACTED> in place of a credential; write the credential itself in the '
-            "node's Credential map setting"
+            f"node's {setting} setting"
         )
+
+
+def check_connection_token(token: str) -> str:
+    """The GitHub connection's token, refused when it holds ``<REDACTED>``.
+
+    The word is written without its angle brackets: the server masks a connection's value
+    wherever it shows, and the mask would hide what is wrong.
+    """
+    if '<REDACTED>' in (token or ''):
+        raise ValueError(
+            "tool_github: the GitHub connection's token holds REDACTED in place of a credential; write the "
+            'credential itself in the GitHub connection'
+        )
+    return token
 
 
 def read_credential_map(raw):
@@ -332,6 +351,8 @@ def _map_credential(where: str, value):
         if isinstance(field, str):
             _check_filled(f'{where}: {name}', field)
     try:
+        # As text it was checked above; an uploaded key file is stored encoded
+        _check_filled('privateKey', _decode_pem_blob(value.get('privateKey')))
         app = read_app(value.get('appId'), value.get('privateKey'), value.get('installationId'))
     except ValueError as exc:
         raise ValueError(f'tool_github: {where}: {str(exc).removeprefix("tool_github: ")}') from None
