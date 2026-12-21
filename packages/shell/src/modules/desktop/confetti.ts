@@ -18,8 +18,6 @@ const SAND = '#e4e2da';
 const SAND2 = '#f0efe9';
 const WHITE = '#ffffff';
 const CYAN = '#00a3d9';
-/** The flame of the RocketRide mark. */
-const FLAME = '#F93822';
 
 /** One piece of paper in flight. */
 interface Piece {
@@ -55,7 +53,7 @@ let running = false;
 
 const rnd = (a: number, b: number): number => a + Math.random() * (b - a);
 
-/** Weighted colours: mostly ink and sand, a touch of cyan and flame. */
+/** Weighted colours: mostly ink and sand, a touch of cyan. */
 function palette(dark: boolean): Array<[Tone, number]> {
 	const edge = 'rgba(10,10,10,0.5)';
 	return [
@@ -65,7 +63,6 @@ function palette(dark: boolean): Array<[Tone, number]> {
 		[{ c: WHITE, edge }, dark ? 8 : 16],
 		[{ c: dark ? '#8f8d86' : '#3a3a38', edge: null }, dark ? 12 : 6],
 		[{ c: CYAN, edge: null }, 7],
-		[{ c: FLAME, edge: null }, 5],
 	];
 }
 

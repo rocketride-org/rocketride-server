@@ -151,8 +151,6 @@ const C = {
 } as const;
 
 const GRAIN = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 1.1 -0.2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E\")";
-const ERR = '#a63d1f';
-const ERR_DARK = '#ef7a55';
 const CSS = [
 	`.${C.wrap}{position:fixed;top:0;right:0;bottom:0;left:0;z-index:2000;font-family:var(--rr-font-family);font-size:13px;line-height:1.5;color:var(--rr-text-primary);transition:opacity .2s cubic-bezier(.4,0,1,1)}`,
 	`.${C.wrap}.is-leaving{opacity:0;pointer-events:none}`,
@@ -200,8 +198,7 @@ const CSS = [
 	`[data-rr-mode='dark'] .${C.field} input{border-color:rgba(240,239,233,.48)}`,
 	`.${C.field} input:focus{border-color:var(--rr-text-primary);box-shadow:0 0 0 3px rgba(10,10,10,.1)}`,
 	`[data-rr-mode='dark'] .${C.field} input:focus{box-shadow:0 0 0 3px rgba(240,239,233,.1)}`,
-	`.${C.field} input[aria-invalid='true'],.${C.field} input[aria-invalid='true']:focus{border-color:${ERR};box-shadow:0 0 0 3px rgba(166,61,31,.14)}`,
-	`[data-rr-mode='dark'] .${C.field} input[aria-invalid='true'],[data-rr-mode='dark'] .${C.field} input[aria-invalid='true']:focus{border-color:${ERR_DARK};box-shadow:0 0 0 3px rgba(239,122,85,.14)}`,
+	`.${C.field} input[aria-invalid='true'],.${C.field} input[aria-invalid='true']:focus{border-color:var(--rr-color-error)}`,
 	`.${C.field}.is-shaking input{-webkit-animation:rr-dk-fu-no 420ms cubic-bezier(.36,.07,.19,.97) both;animation:rr-dk-fu-no 420ms cubic-bezier(.36,.07,.19,.97) both}`,
 	`.${C.field}.is-shaking-soft input{-webkit-animation:rr-dk-fu-no-soft 420ms cubic-bezier(.36,.07,.19,.97) both;animation:rr-dk-fu-no-soft 420ms cubic-bezier(.36,.07,.19,.97) both}`,
 	'@keyframes rr-dk-fu-no{0%,100%{-webkit-transform:translateX(0);transform:translateX(0)}15%{-webkit-transform:translateX(-6px);transform:translateX(-6px)}30%{-webkit-transform:translateX(5px);transform:translateX(5px)}45%{-webkit-transform:translateX(-3px);transform:translateX(-3px)}60%{-webkit-transform:translateX(2px);transform:translateX(2px)}75%{-webkit-transform:translateX(-1px);transform:translateX(-1px)}}',
@@ -209,14 +206,13 @@ const CSS = [
 	// The line under the field: the note, or what to do; both share one place so nothing jumps
 	`.${C.body} p.${C.note}{display:grid;max-width:340px;margin:6px auto 0;font-size:12px;line-height:1.45;text-align:left}`,
 	`.${C.note}>span{grid-area:1/1;transition:opacity 160ms ease-out,-webkit-transform 160ms ease-out;transition:opacity 160ms ease-out,transform 160ms ease-out}`,
-	`.${C.note}>.is-err{opacity:0;visibility:hidden;-webkit-transform:translateY(-2px);transform:translateY(-2px);color:${ERR};font-weight:600;transition:opacity 160ms ease-out,-webkit-transform 160ms ease-out,visibility 0s linear 160ms;transition:opacity 160ms ease-out,transform 160ms ease-out,visibility 0s linear 160ms}`,
-	`[data-rr-mode='dark'] .${C.note}>.is-err{color:${ERR_DARK}}`,
+	`.${C.note}>.is-err{opacity:0;visibility:hidden;-webkit-transform:translateY(-2px);transform:translateY(-2px);color:var(--rr-text-primary);font-weight:600;transition:opacity 160ms ease-out,-webkit-transform 160ms ease-out,visibility 0s linear 160ms;transition:opacity 160ms ease-out,transform 160ms ease-out,visibility 0s linear 160ms}`,
 	`.${C.note}.is-error>.is-calm{opacity:0;transition-duration:90ms}`,
 	`.${C.note}.is-error>.is-err{opacity:1;visibility:visible;-webkit-transform:none;transform:none;transition:opacity 160ms ease-out 60ms,-webkit-transform 160ms ease-out 60ms,visibility 0s;transition:opacity 160ms ease-out 60ms,transform 160ms ease-out 60ms,visibility 0s}`,
 	// The foot: the main button never moves; the quiet one's slot opens under it
 	`.${C.foot}{-webkit-flex:none;flex:none;display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-orient:vertical;-webkit-flex-direction:column;flex-direction:column;-webkit-box-align:center;-webkit-align-items:center;align-items:center;margin-top:24px}`,
 	`.${C.btn}{display:-webkit-inline-box;display:-webkit-inline-flex;display:inline-flex;-webkit-box-align:center;-webkit-align-items:center;align-items:center;-webkit-box-pack:center;-webkit-justify-content:center;justify-content:center;height:36px;margin:0;padding:0 16px;border:1px solid transparent;border-radius:8px;font-family:inherit;font-size:13px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;outline:none;transition:background-color .15s ease,color .15s ease,opacity .2s ease-out,-webkit-transform .2s ease-out;transition:background-color .15s ease,color .15s ease,opacity .2s ease-out,transform .2s ease-out}`,
-	`[data-rr-kbd] .${C.btn}:focus{outline:2px solid var(--rr-brand,#00a3d9);outline-offset:2px}`,
+	`[data-rr-kbd] .${C.btn}:focus{outline:2px solid var(--rr-border-focus,#0089b8);outline-offset:2px}`,
 	`.${C.btn}.${C.main}{height:40px;min-width:184px;padding:0 24px;background:var(--rr-text-primary);color:var(--rr-bg-paper)}`,
 	`.${C.btn}.${C.main}:hover{opacity:.88}`,
 	`.${C.btn}.${C.quiet}{background:transparent;color:var(--rr-text-secondary)}`,
@@ -232,8 +228,8 @@ const CSS = [
 	`.${C.ask} .${C.h2}{margin-top:8px}`,
 	`.${C.lead}{margin:0;font-size:12px;font-weight:400;line-height:1.45;color:var(--rr-text-secondary)}`,
 	`.${C.roles}{display:grid;grid-template-columns:1fr 1fr;grid-gap:12px;gap:12px;margin-top:20px;text-align:left}`,
-	`.${C.role}{position:relative;display:block;min-width:0;margin:0;padding:0;border:0;border-radius:16px;overflow:hidden;background:#f6f5f0;color:#0a0a0a;font:inherit;text-align:left;cursor:pointer;outline:2px solid transparent;outline-offset:1px;transition:outline-color .16s ease,outline-offset .2s ease-out}`,
-	`[data-rr-mode='dark'] .${C.role}{background:#242320;color:#f0efe9}`,
+	`.${C.role}{position:relative;display:block;min-width:0;margin:0;padding:0;border:0;border-radius:16px;overflow:hidden;background:var(--k-panel);color:var(--k-ink);font:inherit;text-align:left;cursor:pointer;outline:2px solid transparent;outline-offset:1px;transition:outline-color .16s ease,outline-offset .2s ease-out}`,
+	`[data-rr-mode='dark'] .${C.role}{background:#242320}`,
 	`.${C.role}::after{content:'';position:absolute;top:0;right:0;bottom:0;left:0;z-index:2;border:1px solid rgba(10,10,10,.12);border-radius:inherit;pointer-events:none}`,
 	`[data-rr-mode='dark'] .${C.role}::after{border-color:rgba(240,239,233,.14)}`,
 	`.${C.role}.${C.lit}{outline-color:var(--rr-text-primary);outline-offset:-2px;transition:outline-color .18s ease,outline-offset .38s cubic-bezier(.34,1.45,.5,1)}`,

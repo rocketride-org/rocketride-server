@@ -44,10 +44,8 @@ const CSS = [
 	`.rr-dk-nav-fill{background:var(--rr-bg-surface-alt);-webkit-transform:none;transform:none;transition:-webkit-transform 440ms cubic-bezier(.32,.72,.3,1) 40ms;transition:transform 440ms cubic-bezier(.32,.72,.3,1) 40ms}`,
 	`.rr-dk-nav.is-empty .rr-dk-nav-fill{-webkit-transform:scale(0);transform:scale(0);transition:-webkit-transform 320ms cubic-bezier(.5,0,.3,1) 60ms;transition:transform 320ms cubic-bezier(.5,0,.3,1) 60ms}`,
 	// The dashed ring only shows to say "no" with reduced motion
-	`.rr-dk-nav-ring{border:1.5px dashed rgba(166,61,31,.7);opacity:0}`,
-	`[data-rr-mode='dark'] .rr-dk-nav-ring{border-color:rgba(239,122,85,.7)}`,
-	`.rr-dk-nav.is-no-still .rr-dk-nav-ring{opacity:1;border-color:#a63d1f}`,
-	`[data-rr-mode='dark'] .rr-dk-nav.is-no-still .rr-dk-nav-ring{border-color:#ef7a55}`,
+	`.rr-dk-nav-ring{border:1.5px dashed var(--rr-color-error);opacity:0}`,
+	`.rr-dk-nav.is-no-still .rr-dk-nav-ring{opacity:1}`,
 	// Two eyes that blink
 	`.rr-dk-nav-eyes{z-index:1;display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-align:center;-webkit-align-items:center;align-items:center;-webkit-box-pack:center;-webkit-justify-content:center;justify-content:center;opacity:0;-webkit-transform:scaleY(.1);transform:scaleY(.1);transition:opacity 80ms linear 80ms,-webkit-transform 100ms cubic-bezier(.4,0,1,1);transition:opacity 80ms linear 80ms,transform 100ms cubic-bezier(.4,0,1,1)}`,
 	`.rr-dk-nav-eyes>i{display:block;width:5px;height:6px;border-radius:3px;background:var(--rr-text-primary);-webkit-animation:rr-dk-nav-blink 4.6s ease-in-out infinite;animation:rr-dk-nav-blink 4.6s ease-in-out infinite}`,
