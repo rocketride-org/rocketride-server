@@ -33,6 +33,7 @@ import { ProfilePanel } from './components/ProfilePanel';
 import { BillingPanel } from './components/BillingPanel';
 import type { IBillingReads } from './components/billingReads';
 import { ApiKeysPanel } from './components/ApiKeysPanel';
+import { ApiKeysPane } from './components/ApiKeysPane';
 import { OrganizationPanel } from './components/OrganizationPanel';
 import { TeamsPanel } from './components/TeamsPanel';
 import { MembersPanel } from './components/MembersPanel';
@@ -72,7 +73,7 @@ const styles = {
 	} as CSSProperties,
 };
 
-/** Embedded-mode extras: the live workspace chip row on Billing / API Keys. */
+/** Embedded mode: one pane inside the Settings page. */
 const embeddedStyles = {
 	/** Embedded pane root: UNLIKE styles.root this must NOT clamp height or
 	 *  clip — the Settings page's content pane owns the scroll, so this
@@ -86,32 +87,6 @@ const embeddedStyles = {
 		fontFamily: 'var(--rr-font-family, Roboto, sans-serif)',
 		fontSize: 13,
 		color: 'var(--rr-text-primary)',
-	} as CSSProperties,
-	chipRow: {
-		display: 'inline-flex',
-		alignItems: 'center',
-		gap: 6,
-		fontSize: 12,
-		color: 'var(--rr-text-secondary)',
-		marginBottom: 12,
-	} as CSSProperties,
-	chip: {
-		display: 'inline-block',
-		padding: '1px 8px',
-		borderRadius: 10,
-		background: 'var(--rr-bg-surface-alt)',
-		border: '1px solid var(--rr-border)',
-		fontWeight: 600,
-		color: 'var(--rr-text-primary)',
-	} as CSSProperties,
-	chipLink: {
-		background: 'none',
-		border: 'none',
-		padding: 0,
-		cursor: 'pointer',
-		color: 'var(--rr-text-link)',
-		fontSize: 12,
-		fontFamily: 'inherit',
 	} as CSSProperties,
 };
 
@@ -498,19 +473,8 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 		const activeTeams = activeOrg?.teams ?? [];
 		const teamOrder = profile?.teamOrder ?? authUser?.teamOrder ?? [];
 
-		/** The live workspace chip + "change…" link shown on the Billing and
-		 *  API Keys panes — the one committed switcher lives on Workspaces. */
+		/** The workspace showing, for the plan's line on Billing. */
 		const workspaceName = profile?.organization?.name ?? authUser?.organization?.name ?? '';
-		const chip = workspaceName ? (
-			<span style={embeddedStyles.chipRow}>
-				for <span style={embeddedStyles.chip}>{workspaceName}</span>
-				{onNavigateSection && (
-					<button style={embeddedStyles.chipLink} onClick={() => onNavigateSection('workspace:workspaces')}>
-						change…
-					</button>
-				)}
-			</span>
-		) : null;
 
 		return (
 			<div style={embeddedStyles.root}>
@@ -552,17 +516,15 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 				{embeddedSection === 'billing' && (
 					<>
 						<div>
-							{chip}
-							<BillingPanel isConnected={isConnected} subscriptions={subscriptions} loading={billingLoading} error={portalError ?? billingError} creditBalance={creditBalance} apps={apps} onCancelSubscription={onCancelSubscription} onOpenPortal={handlePortal} isOrgAdmin={isOrgAdmin} onSubscribe={onSubscribe} transactions={transactions} usageByUser={usageByUser} usageByTeam={usageByTeam} usageByPublication={usageByPublication} publicationPeriod={publicationPeriod} publicationError={publicationError} activeTasks={activeTasks} dashboardLoading={dashboardLoading} onTransactionPage={onTransactionPage} fetchTransactions={fetchTransactions} fetchTransactionDistinct={fetchTransactionDistinct} topupPlans={topupPlans} onBuyTopup={onBuyTopup} allPlans={allPlans} onPurchaseTopup={onPurchaseTopup} pricesError={pricesError} onRetryPrices={onRetryPrices} onUpgradeSubscription={onUpgradeSubscription} reads={billingReads} isPublisher={isPublisher} />
+							<BillingPanel platformPlan={authUser?.platformPlan ?? profile?.platformPlan ?? null} workspaceName={workspaceName} isConnected={isConnected} subscriptions={subscriptions} loading={billingLoading} error={portalError ?? billingError} creditBalance={creditBalance} apps={apps} onCancelSubscription={onCancelSubscription} onOpenPortal={handlePortal} isOrgAdmin={isOrgAdmin} onSubscribe={onSubscribe} transactions={transactions} usageByUser={usageByUser} usageByTeam={usageByTeam} usageByPublication={usageByPublication} publicationPeriod={publicationPeriod} publicationError={publicationError} activeTasks={activeTasks} dashboardLoading={dashboardLoading} onTransactionPage={onTransactionPage} fetchTransactions={fetchTransactions} fetchTransactionDistinct={fetchTransactionDistinct} topupPlans={topupPlans} onBuyTopup={onBuyTopup} allPlans={allPlans} onPurchaseTopup={onPurchaseTopup} pricesError={pricesError} onRetryPrices={onRetryPrices} onUpgradeSubscription={onUpgradeSubscription} reads={billingReads} isPublisher={isPublisher} />
 						</div>
 					</>
 				)}
 				{embeddedSection === 'api-keys' && (
 					<>
 						<div>
-							{chip}
 							{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 }}>{sectionError}</p>}
-							<ApiKeysPanel keys={keys} teams={teams} homeTeamId={homeTeamId} onCreateKey={onCreateKey} onRevokeKey={onRevokeKey} />
+							<ApiKeysPane keys={keys} onCreateKey={onCreateKey} onRevokeKey={onRevokeKey} />
 						</div>
 					</>
 				)}

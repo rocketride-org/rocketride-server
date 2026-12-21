@@ -40,6 +40,7 @@ import { Section, LabelValue } from '../../../components/section/Section';
 import type { GridColumnDefinition } from '../../../components/data-grid/defaults';
 import type { IDataGridPageRequest } from '../../../components/data-grid/DataGrid';
 import type { BillingDetail, CreditBalance, PublicationUsage, TransactionsResult, UsageRollup } from '../../billing/types';
+import { RedeemCodeCard } from '../../billing/components/RedeemCodeCard';
 import { CreditsPanel } from '../../billing/components/CreditsPanel';
 import { BillingDashboard } from '../../billing/components/BillingDashboard';
 import { TopUpModal } from '../../billing/components/TopUpModal';
@@ -54,6 +55,10 @@ import { formatCount, owedTokens } from './billingReads';
 import type { IBillingReads } from './billingReads';
 import { TokenLotsCard } from './TokenLotsCard';
 import { EarningsPanel } from './EarningsPanel';
+import { injectSettingsStyles } from '../../../components/settings/settingsStyles';
+import { InvoicesCard, PlanCard, TokensCard } from './BillingCards';
+import { choosePlatformPlan } from '../../billing/components/PlanTokensCard';
+import { holdsPlatformPlan, isPlatformAppId, type PlatformPlan } from '../../billing/platform';
 
 // =============================================================================
 // STYLES
@@ -62,9 +67,7 @@ import { EarningsPanel } from './EarningsPanel';
 const styles = {
 	/** Vertical stack of the panel's cards (standard 16px rhythm). */
 	stack: {
-		display: 'flex',
-		flexDirection: 'column',
-		gap: 16,
+		display: 'block',
 	} as CSSProperties,
 
 	/** Error banner text above the cards. */
@@ -474,6 +477,10 @@ export interface BillingPanelProps {
 	 * such an org gets the Earnings tab beside Billing.
 	 */
 	isPublisher?: boolean;
+	/** The workspace's platform plan from the sign-in reply; absent where no plans are sold (then the balance card shows). */
+	platformPlan?: PlatformPlan | null;
+	/** The workspace's name, for the plan's line. */
+	workspaceName?: string;
 }
 
 // =============================================================================
@@ -502,7 +509,8 @@ const BILLING_TABS: ViewMenu = {
  * panel (view / change plan / cancel), and the admin dashboard. The cancel
  * confirmation and its error handling live HERE, not in AccountView.
  */
-export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscriptions, loading, error, creditBalance, onCancelSubscription, onOpenPortal, isOrgAdmin, onSubscribe, transactions, usageByUser, usageByTeam, usageByPublication, publicationPeriod, publicationError, activeTasks, dashboardLoading, onTransactionPage, fetchTransactions, fetchTransactionDistinct, topupPlans, onBuyTopup, allPlans, onPurchaseTopup, pricesError, onRetryPrices, onUpgradeSubscription, reads, isPublisher }) => {
+export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscriptions, loading, error, creditBalance, onCancelSubscription, onOpenPortal, isOrgAdmin, onSubscribe, transactions, usageByUser, usageByTeam, usageByPublication, publicationPeriod, publicationError, activeTasks, dashboardLoading, onTransactionPage, fetchTransactions, fetchTransactionDistinct, topupPlans, onBuyTopup, allPlans, onPurchaseTopup, pricesError, onRetryPrices, onUpgradeSubscription, reads, isPublisher, platformPlan, workspaceName }) => {
+	injectSettingsStyles();
 	// ── Billing | Earnings ──────────────────────────────────────────────────
 	// Earnings is the publisher's side: an org admin of an org with a developer id.
 	const [tab, setTab] = useState<BillingTab>('billing');
@@ -527,6 +535,10 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 	const tokenPurchase = tokenPurchaseState({ isOrgAdmin, canPurchase: !!onPurchaseTopup, allPlans, pricesError });
 	const canBuyTokens = tokenPurchase === 'available';
 	const handleAddCapacity = useCallback(() => setShowTopUpModal(true), []);
+	const held = holdsPlatformPlan(platformPlan);
+	// Change plan: the plan's own change dialog where it can run, else the payment portal; with none held, the checkout
+	const platformSub = subscriptions.find((sub) => isPlatformAppId(sub.appId) && ['active', 'trialing', 'past_due'].includes(sub.status));
+	const onPlan = held ? (platformSub && allPlans && onUpgradeSubscription ? () => setUpgradeTarget(platformSub) : onOpenPortal) : (onSubscribe ?? choosePlatformPlan);
 
 	// The viewed record resolves LIVE from the subscriptions prop by appId.
 	const viewedSub = viewedAppId != null ? subscriptions.find((s) => s.appId === viewedAppId) ?? null : null;
@@ -650,7 +662,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 	// The Earnings tab replaces the pane's body; the strip stays above it.
 	if (showEarnings && reads && tab === 'earnings') {
 		return (
-			<section style={styles.stack}>
+			<section style={styles.stack} className="rr-set-stack">
 				<TabControl menu={BILLING_TABS} activeId={tab} onSelect={(id) => setTab(id as BillingTab)} />
 				<EarningsPanel reads={reads} refreshKey={creditBalance} />
 			</section>
@@ -658,15 +670,20 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 	}
 
 	return (
-		<section style={styles.stack}>
+		<section style={styles.stack} className="rr-set-stack">
 			{/* Billing | Earnings strip (a publisher's org admin only) */}
 			{showEarnings && <TabControl menu={BILLING_TABS} activeId={tab} onSelect={(id) => setTab(id as BillingTab)} />}
 
 			{/* Error banner */}
 			{error && <p style={styles.error}>{error}</p>}
 
-			{/* Credits panel (shown when connected) */}
-			{isConnected && <CreditsPanel balance={creditBalance} packs={[]} onBuy={async () => {}} onAddCapacity={canBuyTokens ? handleAddCapacity : undefined} />}
+			{/* The plan and its tokens; a server that sells no plans shows the balance card instead */}
+			{isConnected && platformPlan && <PlanCard plan={platformPlan} admin={isOrgAdmin} workspace={workspaceName ?? ''} onPlan={onPlan} />}
+			{isConnected && platformPlan && <TokensCard plan={platformPlan} tokens={creditBalance?.balances?.tokens ?? 0} onBuy={canBuyTokens ? handleAddCapacity : undefined} />}
+			{isConnected && !platformPlan && <CreditsPanel balance={creditBalance} packs={[]} onBuy={async () => {}} onAddCapacity={canBuyTokens ? handleAddCapacity : undefined} />}
+
+			{/* A code that adds tokens to the workspace (anyone who sees Billing) */}
+			{isConnected && <RedeemCodeCard />}
 
 			{/* The token packs did not load: whether any are sold is unknown, so say so and offer a retry */}
 			{isConnected && tokenPurchase === 'failed' && pricesError && <TokenPacksFailedNotice error={pricesError} onRetry={onRetryPrices} />}
@@ -687,12 +704,16 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 				</Banner>
 			)}
 
-			{/* Your tokens: one row per grant, with what was paid and the order used */}
-			{isConnected && reads && <TokenLotsCard reads={reads} refreshKey={creditBalance} />}
+			{/* Invoices of a held plan, for those who manage billing */}
+			{isConnected && isOrgAdmin && held && reads && <InvoicesCard reads={reads} onOpenPortal={onOpenPortal} />}
+
+			{/* Your tokens: one row per grant, with what was paid and the order used (the Tokens card stands for it under a plan) */}
+			{isConnected && reads && !platformPlan && <TokenLotsCard reads={reads} refreshKey={creditBalance} />}
 
 			{/* Subscriptions grid — pure data; row click opens the record panel.
-			    The grid IS the card (headerless Card shell); the loading row and
-			    the EmptyState branches keep their existing presentation. */}
+			    The grid IS the card (headerless Card shell). With a plan card
+			    above, it shows only once there is a subscription to list. */}
+			{(!platformPlan || loading || subscriptions.length > 0) && (
 			<Card noBodyPadding>
 				{loading ? (
 					<div style={styles.loadingRow}>Loading subscriptions…</div>
@@ -729,6 +750,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 					/>
 				)}
 			</Card>
+			)}
 
 			{/* ── Record panel: VIEW mode (resolved LIVE from props). Footer
 			    contract: [Cancel Subscription] left-anchored danger, [Change
