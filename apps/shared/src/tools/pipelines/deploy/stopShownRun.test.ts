@@ -17,7 +17,7 @@ import { afterEach, test } from 'node:test';
 import { ConnectionManager } from 'shell';
 
 import { STOP_OTHERS_RUN, STOP_REFUSED, deploymentActions, fetchDeployment, stopTargetOf } from './deployOps';
-import { liveRunsOf } from './deployMapping';
+import { liveControlsOf, liveRunsOf } from './deployMapping';
 import { drawerLoader } from './drawerState';
 
 /** The stub's connection, restored after each test. */
@@ -100,18 +100,33 @@ test("a source whose only live run is another member's call offers no Stop and s
 	assert.match(STOP_OTHERS_RUN, /another member's call/);
 });
 
-test("a run that ended between the scan and the lookup is not put down to another member's call alone", async () => {
-	// The scan listed c-mine; it ended before the lookup, which then finds no run: the same refusal as another member's call
+test("a run of yours that has just ended offers no Stop while another member's call is live", async () => {
+	// Your call c-mine ended a minute ago and stays registered for a few more; member X's call c-x is live.
+	// The lookup answers the ended c-mine, as the server's lookup does until it forgets it
+	const lookups: unknown[] = [];
 	connect({
 		deploy,
-		call: async () => ({ tasks: [{ source: 'web', audience: ORG, runKind: 'deploy', controlId: 'c-mine', token: 'c-mine', pipeline: PROJECT }] }),
-		getTaskToken: async () => {
-			throw refusal('TASK_NOT_REGISTERED', "Your pipeline is not running ('docs.web'; tried org)");
-		},
+		call: async () => ({ tasks: [{ source: 'web', audience: ORG, runKind: 'deploy', controlId: 'c-x', token: 'c-x', pipeline: PROJECT }] }),
+		getTaskToken: async (options: unknown) => (lookups.push(options), 'c-mine'),
 	});
 	const loaded = await fetchDeployment('docs', ORG, 'web');
+	assert.equal(lookups.length, 1);
+	assert.deepEqual(loaded.runningSources, { web: true });
 	assert.deepEqual(loaded.runningControls, {});
-	assert.match(loaded.stopNote ?? '', /or it has just ended/);
+	assert.equal(loaded.stopNote, STOP_OTHERS_RUN);
+	assert.match(STOP_OTHERS_RUN, /or it has just ended/);
+});
+
+test('the lookup is taken only when it names one of the live runs the task list showed for that source', async () => {
+	// c-mail is live on another source of the same row; c-dev is a dev run on web; c-mine has ended
+	const rows = [
+		{ source: 'mail', audience: ORG, runKind: 'deploy', controlId: 'c-mail', pipeline: PROJECT },
+		{ source: 'web', audience: ORG, runKind: 'dev', controlId: 'c-dev', pipeline: PROJECT },
+		{ source: 'web', audience: ORG, runKind: 'deploy', controlId: 'c-sched', pipeline: PROJECT },
+	];
+	const lookup = (controlId: string) => stopTargetOf({ getTaskToken: async () => controlId } as never, 'docs', ORG, 'web', liveControlsOf(rows, 'docs', ORG, 'web'));
+	assert.deepEqual(await lookup('c-sched'), { controlId: 'c-sched' });
+	for (const ended of ['c-mine', 'c-mail', 'c-dev']) assert.deepEqual(await lookup(ended), { note: STOP_OTHERS_RUN });
 });
 
 test('the lookup failing for another reason offers no Stop and names the reason', async () => {
@@ -123,7 +138,8 @@ test('the lookup failing for another reason offers no Stop and names the reason'
 		} as never,
 		'docs',
 		ORG,
-		'web'
+		'web',
+		['c-sched']
 	);
 	assert.deepEqual(target, { note: 'Stop is not offered: Not connected to server' });
 });
@@ -161,7 +177,7 @@ test("on a team's row the lookup asks for that row's run, by the row's teamId", 
 	const lookups: unknown[] = [];
 	connect({
 		deploy: { ...deploy, get: async () => ({ teamId: TEAM, rung: 'team', state: 'enabled', schedules: {} }) },
-		call: async () => ({ tasks: [{ source: 'web', audience: TEAM, runKind: 'deploy', pipeline: PROJECT }] }),
+		call: async () => ({ tasks: [{ source: 'web', audience: TEAM, runKind: 'deploy', controlId: 'c-team', pipeline: PROJECT }] }),
 		getTaskToken: async (options: unknown) => (lookups.push(options), 'c-team'),
 	});
 	const loaded = await fetchDeployment('docs', TEAM, 'web');

@@ -30,7 +30,7 @@
 import { ConnectionManager } from 'shell';
 import type { DeployArtifact, DeployHistoryEntry, RocketRideClient } from 'rocketride';
 import { registryIdOf, resolveDeployTeams } from 'rocketride';
-import { mapVersionCards, mapHistoryRows, mapTeamDeploymentRows, mapScheduleRows, mapDeploymentInfo, withReviewStates, liveRunsOf } from './deployMapping';
+import { mapVersionCards, mapHistoryRows, mapTeamDeploymentRows, mapScheduleRows, mapDeploymentInfo, withReviewStates, liveRunsOf, liveControlsOf } from './deployMapping';
 import type { LiveTaskRow } from './deployMapping';
 import { currentAccountOf } from '../developerRequired';
 import { validatedOrRefusal } from '../validationRefusal';
@@ -196,7 +196,7 @@ export async function fetchDeployment(projectId: string, teamId: string, sourceI
 	// and, for the focused source, the run Stop acts on (stopTargetOf).
 	const tasks = await client.call<{ tasks?: LiveTaskRow[] }>('rrext_get_tasks');
 	const runningSources = liveRunsOf(tasks.tasks ?? [], projectId, teamId);
-	const stopTarget = sourceId && runningSources[sourceId] ? await stopTargetOf(client, projectId, teamId, sourceId) : undefined;
+	const stopTarget = sourceId && runningSources[sourceId] ? await stopTargetOf(client, projectId, teamId, sourceId, liveControlsOf(tasks.tasks ?? [], projectId, teamId, sourceId)) : undefined;
 	const runningControls: Record<string, string> = sourceId && stopTarget && 'controlId' in stopTarget ? { [sourceId]: stopTarget.controlId } : {};
 
 	// Step 6: resolve teams (names + control) and map into view models.
@@ -250,24 +250,31 @@ export const STOP_REFUSED = 'That run has already ended, or you may no longer st
  * asked when the drawer loads. It answers with your own run on that place
  * first, then the one a schedule or a Run now started, for who may stop it,
  * and never with another member's call. Nothing on this side picks a run:
- * the task rows say nothing of who started one.
+ * the task rows say nothing of who started one. When none of those is live,
+ * the lookup can still answer one that ended a few minutes ago (the server
+ * keeps a finished run until its cleanup), so its answer counts only when it
+ * is one of the source's live runs in the task list; Stop on an ended run
+ * would succeed and stop nothing.
  *
  * @param client - The connected client.
  * @param projectId - The pipe's short id.
  * @param teamId - The deployment row's audience.
  * @param sourceId - The focused source, live per liveRunsOf.
+ * @param live - The control ids of the source's live runs (liveControlsOf).
  * @returns The control id Stop takes, or the sentence the drawer shows instead of Stop.
  */
-export async function stopTargetOf(client: Pick<RocketRideClient, 'getTaskToken'>, projectId: string, teamId: string, sourceId: string): Promise<{ controlId: string } | { note: string }> {
+export async function stopTargetOf(client: Pick<RocketRideClient, 'getTaskToken'>, projectId: string, teamId: string, sourceId: string, live: ReadonlyArray<string>): Promise<{ controlId: string } | { note: string }> {
+	let controlId: string;
 	try {
-		return { controlId: await client.getTaskToken({ projectId, source: sourceId, teamId }) };
+		controlId = await client.getTaskToken({ projectId, source: sourceId, teamId });
 	} catch (err) {
-		// No run of yours and none unattended that you may stop: the live one is another member's call, or the
-		// run the scan listed ended before this lookup (the server refuses both alike)
+		// No run of yours and none unattended that you may stop, live or still kept after its end: the live one is another member's call
 		const code = (err as { code?: unknown }).code;
 		if (code === 'TASK_NOT_REGISTERED' || code === 'TASK_PERMISSION_DENIED') return { note: STOP_OTHERS_RUN };
 		return { note: `Stop is not offered: ${err instanceof Error ? err.message : String(err)}` };
 	}
+	// An answer the task list did not show live has ended (or is ending): the live run is another member's call
+	return live.includes(controlId) ? { controlId } : { note: STOP_OTHERS_RUN };
 }
 
 // =============================================================================

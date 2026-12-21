@@ -180,7 +180,13 @@ export interface LiveTaskRow {
 	source?: string;
 	audience?: string;
 	runKind?: string;
+	controlId?: string;
 	pipeline?: { project_id?: string } | null;
+}
+
+/** Whether a task row is a deploy run of this deployment (liveRunsOf). */
+function isDeployRunOf(t: LiveTaskRow, projectId: string, teamId: string): boolean {
+	return t.pipeline?.project_id === projectId && !!t.source && t.audience === teamId && t.runKind === 'deploy';
 }
 
 /**
@@ -201,9 +207,22 @@ export interface LiveTaskRow {
 export function liveRunsOf(tasks: ReadonlyArray<LiveTaskRow>, projectId: string, teamId: string): Record<string, boolean> {
 	const runningSources: Record<string, boolean> = {};
 	for (const t of tasks) {
-		if (t.pipeline?.project_id !== projectId || !t.source) continue;
-		if (t.audience !== teamId || t.runKind !== 'deploy') continue;
-		runningSources[t.source] = true;
+		if (isDeployRunOf(t, projectId, teamId)) runningSources[t.source as string] = true;
 	}
 	return runningSources;
+}
+
+/**
+ * The control ids of one source's live deploy runs, from the same rows and
+ * by the same rule as liveRunsOf. The task list shows only runs that are
+ * running, starting or dormant, never one that has ended.
+ *
+ * @param tasks - The rows of `rrext_get_tasks`.
+ * @param projectId - The pipe's short id.
+ * @param teamId - The deployment row's audience.
+ * @param sourceId - The source.
+ * @returns The control ids of its live runs.
+ */
+export function liveControlsOf(tasks: ReadonlyArray<LiveTaskRow>, projectId: string, teamId: string, sourceId: string): string[] {
+	return tasks.filter((t) => isDeployRunOf(t, projectId, teamId) && t.source === sourceId && typeof t.controlId === 'string').map((t) => t.controlId as string);
 }
