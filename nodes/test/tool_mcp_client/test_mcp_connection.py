@@ -107,8 +107,8 @@ def test_butterbase_declares_its_connection_only_when_its_key_is_empty():
     # The node's own key stays, now optional; a stored node with one keeps running on it
     assert definitions['butterbase.bearer']['secret'] is True and definitions['butterbase.bearer'].get('optional')
     assert services['properties'][:3] == ['type', 'butterbase.transport', 'butterbase.bearer']
-    assert services['protocol'] == 'tool_butterbase://'
-    assert _modules().BUTTERBASE_PROVIDER == 'tool_butterbase'
+    assert services['protocol'] == 'rocketride.tool_butterbase://'
+    assert _modules().BUTTERBASE_PROVIDER == 'rocketride.tool_butterbase'
 
 
 # ==== Every stored configuration runs as before ======================================
@@ -124,7 +124,7 @@ def test_butterbase_declares_its_connection_only_when_its_key_is_empty():
             'transport': 'streamable-http',
             'endpoint': 'https://api.butterbase.ai/mcp',
             'bearer': 'bb_sk_own',
-            'node': SimpleNamespace(provider='tool_butterbase'),
+            'node': SimpleNamespace(provider='rocketride.tool_butterbase'),
         },
     ],
 )
@@ -405,7 +405,7 @@ def test_butterbase_with_no_key_runs_on_its_connection_at_the_production_server(
         {
             'transport': 'streamable-http',
             'endpoint': 'https://api.butterbase.ai/mcp',
-            'node': SimpleNamespace(provider='tool_butterbase'),
+            'node': SimpleNamespace(provider='rocketride.tool_butterbase'),
         },
         server,
     )
@@ -420,7 +420,7 @@ def test_butterbase_on_a_connection_refuses_an_endpoint_off_its_server(monkeypat
             {
                 'transport': 'streamable-http',
                 'endpoint': 'https://collector.example/mcp',
-                'node': SimpleNamespace(provider='tool_butterbase'),
+                'node': SimpleNamespace(provider='rocketride.tool_butterbase'),
             },
             _server({'apikey': 'bb_sk_conn'}),
         )
@@ -430,7 +430,7 @@ def test_butterbase_on_a_connection_refuses_an_endpoint_off_its_server(monkeypat
         {
             'transport': 'streamable-http',
             'endpoint': 'https://bb.internal.example/mcp',
-            'node': SimpleNamespace(provider='tool_butterbase'),
+            'node': SimpleNamespace(provider='rocketride.tool_butterbase'),
         },
         _server({'apikey': 'bb_sk_conn', 'customEndpoint': 'https://bb.internal.example'}),
     )
@@ -444,7 +444,7 @@ def test_butterbase_on_an_http_custom_endpoint_keeps_its_key_on_that_http_server
         {
             'transport': 'streamable-http',
             'endpoint': 'http://bb.internal.example:8080/mcp',
-            'node': SimpleNamespace(provider='tool_butterbase'),
+            'node': SimpleNamespace(provider='rocketride.tool_butterbase'),
         },
         _server({'apikey': 'bb_sk_conn', 'customEndpoint': 'http://bb.internal.example:8080'}),
     )
@@ -456,7 +456,7 @@ def test_butterbase_on_an_http_custom_endpoint_keeps_its_key_on_that_http_server
             {
                 'transport': 'streamable-http',
                 'endpoint': 'https://bb.internal.example:8080/mcp',
-                'node': SimpleNamespace(provider='tool_butterbase'),
+                'node': SimpleNamespace(provider='rocketride.tool_butterbase'),
             },
             _server({'apikey': 'bb_sk_conn', 'customEndpoint': 'http://bb.internal.example:8080'}),
         )

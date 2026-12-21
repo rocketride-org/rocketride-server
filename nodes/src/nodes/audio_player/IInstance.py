@@ -47,8 +47,10 @@ class IInstance(IInstanceBase):
         # Player can only play one lane at a time, and a second concurrent
         # BEGIN would deadlock its non-reentrant lock instead of erroring.
         # Change the policy or LaneConflictError here only. Precondition check
-        # only - state is committed in _commit_lane, only after writeAVI
-        # actually succeeds, so a raised BEGIN/END never wedges the state.
+        # only - state is committed in _commit_lane: a BEGIN only after
+        # writeAVI actually succeeds, an END whether or not it raised (the
+        # device is released either way), so a raised BEGIN/END never wedges
+        # the state.
         # A repeated BEGIN on the SAME lane re-enters the Player's lock exactly
         # like a different lane would, so any active lane blocks every BEGIN,
         # not just a mismatched one.
@@ -64,14 +66,24 @@ class IInstance(IInstanceBase):
         elif action == AVI_ACTION.END and self._active_lane == lane:
             self._active_lane = None
 
+    def _write_lane(self, lane: str, action: int, mimeType: str, buffer: bytes):
+        """Guard the lane, write, and commit: an END commits even when the write raised."""
+        self._guard_lane(lane, action)
+        if action == AVI_ACTION.END:
+            # A failed stop has still released the device: the lane must not stay taken,
+            # or every later BEGIN on this binding is refused as a conflict
+            try:
+                self._audio.writeAVI(action, mimeType, buffer)
+            finally:
+                self._commit_lane(lane, action)
+            return
+        self._audio.writeAVI(action, mimeType, buffer)
+        self._commit_lane(lane, action)
+
     def writeAudio(self, action: int, mimeType: str, buffer: bytes):
         # Use the standard AVI write method for audio
-        self._guard_lane('audio', action)
-        self._audio.writeAVI(action, mimeType, buffer)
-        self._commit_lane('audio', action)
+        self._write_lane('audio', action, mimeType, buffer)
 
     def writeVideo(self, action: int, mimeType: str, buffer: bytes):
         # Use the standard AVI write method for video
-        self._guard_lane('video', action)
-        self._audio.writeAVI(action, mimeType, buffer)
-        self._commit_lane('video', action)
+        self._write_lane('video', action, mimeType, buffer)

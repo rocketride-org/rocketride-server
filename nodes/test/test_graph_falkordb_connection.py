@@ -65,7 +65,7 @@ NO_AUTH = {'profile': 'default', 'mode': 'manual', 'host': 'localhost', 'port': 
 class _Config(dict):
     """The control's resolved config as the node reads it: ``get``, and the ``node`` record the base logs with."""
 
-    node = types.SimpleNamespace(provider='graph_falkordb')
+    node = types.SimpleNamespace(provider='rocketride.graph_falkordb')
 
 
 def _services() -> dict:

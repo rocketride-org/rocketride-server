@@ -62,7 +62,23 @@ class IInstance(MediaInstance):
         return operation(ctx, source, local, media)
 
     def _stills(self, ctx: dict, source: str, local: Path, media: dict) -> dict:
-        """Stream selected JPEGs; report each invalid request without losing valid images."""
+        """
+        Stream selected JPEGs; report each invalid request without losing valid images.
+
+        Args:
+            ctx: The request's values as text; ``stills`` is the JSON array of entries.
+            source: The name of the input stream the stills are cut from.
+            local: The input's scratch file.
+            media: The input's probe.
+
+        Returns:
+            dict: The stills manifest: ``files``, ``failed`` and ``streamed`` by label.
+
+        Raises:
+            ValueError: No entries were asked for, or no image sink is connected.
+            RuntimeError: Not one still could be cut; the message names each
+                entry and its reason.
+        """
         entries = media_lib.parse_stills(ctx.get('stills'))
         if not entries:
             raise ValueError(f'{NODE}: stills needs a non-empty stills array')
@@ -71,6 +87,8 @@ class IInstance(MediaInstance):
         quality = common_media.parse_count(ctx.get('quality'), media_lib.STILL_QUALITY) or media_lib.STILL_QUALITY
         quality = max(2, min(31, quality))
         files, failed, streamed = {}, [], []
+        # Each failed entry's reason, for the error when none succeeds
+        reasons = []
         self._status('stills', source=source, stills=len(entries))
         for index, row in enumerate(entries):
             name = row.get('id') if isinstance(row, dict) else None
@@ -85,10 +103,17 @@ class IInstance(MediaInstance):
             except Exception as exc:  # noqa: BLE001 — one invalid still does not discard others
                 warning(f'{NODE}: no still for {label}: {exc}')
                 failed.append(label)
+                reasons.append(f'{label}: {exc}')
                 continue
             self._stream_picture(f'{label}.jpg', data)
             files[label] = f'{label}.jpg'
             streamed.append(label)
+
+        # Every entry failed: the object produced nothing it was asked for, so it
+        # fails with each reason (ffmpeg missing, an unreadable file) instead of
+        # completing with an empty picture lane
+        if not streamed:
+            raise RuntimeError(f'{NODE}: no still could be cut: ' + '; '.join(reasons))
         result = {
             'schema_version': SCHEMA_VERSION,
             'kind': media_lib.STILLS_KIND,

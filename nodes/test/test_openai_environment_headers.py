@@ -102,12 +102,26 @@ class _Case(NamedTuple):
 
 
 CASES = [
-    _Case('llm_openai', 'llm_openai', {'openai': {'apikey': _KEY}}, {'model': 'gpt-4o'}, _KEY, _openai),
-    _Case('llm_deepseek', 'llm_deepseek', {'deepseek': {'apikey': _KEY}}, {'model': 'deepseek-chat'}, _KEY, _langchain),
-    _Case('llm_glm', 'llm_glm', {'zai': {'apikey': _KEY, 'region': 'china'}}, {'model': 'glm-5.2'}, _KEY, _langchain),
+    _Case('llm_openai', 'rocketride.llm_openai', {'openai': {'apikey': _KEY}}, {'model': 'gpt-4o'}, _KEY, _openai),
+    _Case(
+        'llm_deepseek',
+        'rocketride.llm_deepseek',
+        {'deepseek': {'apikey': _KEY}},
+        {'model': 'deepseek-chat'},
+        _KEY,
+        _langchain,
+    ),
+    _Case(
+        'llm_glm',
+        'rocketride.llm_glm',
+        {'zai': {'apikey': _KEY, 'region': 'china'}},
+        {'model': 'glm-5.2'},
+        _KEY,
+        _langchain,
+    ),
     _Case(
         'llm_kimi',
-        'llm_kimi',
+        'rocketride.llm_kimi',
         {'moonshot': {'apikey': _KEY, 'region': 'china'}},
         {'model': 'kimi-k2.6'},
         _KEY,
@@ -115,7 +129,7 @@ CASES = [
     ),
     _Case(
         'llm_minimax',
-        'llm_minimax',
+        'rocketride.llm_minimax',
         {'minimax': {'apikey': _KEY, 'region': 'china'}},
         {'model': 'MiniMax-M2'},
         _KEY,
@@ -123,7 +137,7 @@ CASES = [
     ),
     _Case(
         'llm_baidu_qianfan',
-        'llm_baidu_qianfan',
+        'rocketride.llm_baidu_qianfan',
         {'qianfan': {'apikey': _KEY, 'region': 'global'}},
         {'model': 'ernie-4.5-turbo-128k'},
         _KEY,
@@ -131,7 +145,7 @@ CASES = [
     ),
     _Case(
         'llm_gmi_cloud',
-        'llm_gmi_cloud',
+        'rocketride.llm_gmi_cloud',
         {'gmi': {'apikey': _KEY, 'deployment': 'my-deployment'}},
         {'model': 'deepseek-ai/DeepSeek-V3-0324'},
         _KEY,
@@ -139,26 +153,40 @@ CASES = [
     ),
     _Case(
         'llm_openai_api',
-        'llm_openai_api',
+        'rocketride.llm_openai_api',
         {'openai_compatible': {'apikey': _KEY, 'url': 'http://127.0.0.1:11434/v1'}},
         {'model': 'any-model', 'modelTotalTokens': 200000, 'modelOutputTokens': 4096},
         _KEY,
         _langchain,
     ),
-    _Case('llm_perplexity', 'llm_perplexity', {'perplexity': {'apikey': _KEY}}, {'model': 'sonar'}, _KEY, _langchain),
+    _Case(
+        'llm_perplexity',
+        'rocketride.llm_perplexity',
+        {'perplexity': {'apikey': _KEY}},
+        {'model': 'sonar'},
+        _KEY,
+        _langchain,
+    ),
     _Case(
         'llm_qwen',
-        'llm_qwen',
+        'rocketride.llm_qwen',
         {'dashscope': {'apikey': _KEY, 'url': 'https://dashscope-intl.aliyuncs.com/'}},
         {'model': 'qwen-flash'},
         _KEY,
         _langchain,
     ),
-    _Case('llm_xai', 'llm_xai', {'xai': {'apikey': _KEY}}, {'model': 'grok-4-1-fast-reasoning'}, _KEY, _xai),
+    _Case('llm_xai', 'rocketride.llm_xai', {'xai': {'apikey': _KEY}}, {'model': 'grok-4-1-fast-reasoning'}, _KEY, _xai),
     # Ollama takes no key: an unset one is sent as the fixed local key
-    _Case('llm_ollama', 'llm_ollama', {}, {'serverbase': 'http://127.0.0.1:11434'}, KEYLESS_API_KEY, _langchain),
     _Case(
-        'llm_vision_ollama', 'image_vision_ollama', {}, {'serverbase': 'http://127.0.0.1:11434'}, 'ollama', _langchain
+        'llm_ollama', 'rocketride.llm_ollama', {}, {'serverbase': 'http://127.0.0.1:11434'}, KEYLESS_API_KEY, _langchain
+    ),
+    _Case(
+        'llm_vision_ollama',
+        'rocketride.image_vision_ollama',
+        {},
+        {'serverbase': 'http://127.0.0.1:11434'},
+        'ollama',
+        _langchain,
     ),
 ]
 
@@ -243,7 +271,9 @@ def test_the_embedder_sends_only_what_the_connection_names(monkeypatch):
     """embedding_openai builds each model's OpenAIEmbeddings on first use: its probe is the one request."""
     for name, value in _ENVIRONMENT.items():
         monkeypatch.setenv(name, value)
-    glb = _iglobal(monkeypatch, 'embedding_openai', 'embedding_openai', StandInServer({'openai': {'apikey': _KEY}}), {})
+    glb = _iglobal(
+        monkeypatch, 'embedding_openai', 'rocketride.embedding_openai', StandInServer({'openai': {'apikey': _KEY}}), {}
+    )
     wrapper_module = importlib.import_module(type(glb).__module__.rsplit('.', 1)[0] + '.OpenAIEmbeddingWrapper')
     sent = []
 

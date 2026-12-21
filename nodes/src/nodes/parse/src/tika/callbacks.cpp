@@ -69,16 +69,18 @@ bool TikaGlobal::onTextOrTableExtracted(JNIEnv *env, jclass clazz,
     // Convert the user data to our parse context
     auto ctx = _reCast<TikaContext *>(userData);
 
-    // Access Java character array
-    jchar *javaChars = env->GetCharArrayElements(text, nullptr);
-    ASSERT_MSG(javaChars, "Failed to extract Java character array");
+    // Copy out only the characters being signalled. The array is the Java
+    // writer's whole buffer (a million characters) whatever the text's
+    // length, and GetCharArrayElements copies all of it on every call; the
+    // region is copied into this thread's own buffer, which is kept between
+    // calls
+    static thread_local std::vector<jchar> chars;
+    chars.resize(_cast<size_t>(length));
+    env->GetCharArrayRegion(text, offset, length, chars.data());
+    if (env->ExceptionCheck()) return false;
 
-    // Clean up the Java character array without copying any changes back
-    auto javaCharsCleanup = util::Guard(
-        [&] { env->ReleaseCharArrayElements(text, javaChars, JNI_ABORT); });
-
-    // Convert Java character array to our UTF-16 view and log it
-    const Utf16View utf16(javaChars + offset, _cast<size_t>(length));
+    // Convert the characters to our UTF-16 view and log it
+    const Utf16View utf16(chars.data(), _cast<size_t>(length));
 
     // Dump it out if needed
     if (::ap::log::isLevelEnabled<false>(Lvl::ExtractedText)) {
@@ -352,12 +354,27 @@ jint TikaGlobal::onReadFromInputStream(JNIEnv *env, jclass clazz,
     // // Access Java array directly (may cause a global lock within Java-- work
     // fast) void *javaBytes = env->GetPrimitiveArrayCritical(buffer, nullptr);
 
-    // Get the native copy of Java array
-    auto javaBytes = env->GetByteArrayElements(buffer, nullptr);
-    ASSERTD_MSG(javaBytes, "GetByteArrayElements failed");
+    // The read goes into native memory of this thread, kept between calls,
+    // and only the bytes that were read are copied to the Java array.
+    // GetByteArrayElements/ReleaseByteArrayElements copied the WHOLE Java
+    // array out and back on every call: the array is the Java stream's 8 MB
+    // buffer, so a 48 KB document cost 16 MB of copying per read, and two
+    // 8 MB native allocations. The read may wait for the pipe to deliver
+    // data, so the array is still never held critical (APPLAT-4309)
+    static thread_local std::unique_ptr<jbyte[]> scratch;
+    static thread_local jint scratchSize = 0;
+    if (scratchSize < length) {
+        scratch.reset(new (std::nothrow) jbyte[_cast<size_t>(length)]);
+        scratchSize = scratch ? length : 0;
+        if (!scratch) {
+            LOG(Parse, "Out of memory reading tika stream", length);
+            return 0;
+        }
+    }
 
-    // Setup a data view of the java stream buffer
-    auto dataView = OutputData(_cast<void *>(javaBytes), length);
+    // Setup a data view of the read buffer: its size is the size Java asked
+    // for, which the stream's buffer waits to fill (MemoryBuffer::readData)
+    auto dataView = OutputData(_cast<void *>(scratch.get()), length);
 
     // Read the data into it
     auto res = pStream->read(offset, dataView);
@@ -371,8 +388,9 @@ jint TikaGlobal::onReadFromInputStream(JNIEnv *env, jclass clazz,
         sizeRead = *res;
     }
 
-    // Commit the native data to the Java array and release the native buffer
-    env->ReleaseByteArrayElements(buffer, javaBytes, 0);
+    // Copy what was read, and only that, into the Java array
+    if (sizeRead)
+        env->SetByteArrayRegion(buffer, 0, _nc<jsize>(sizeRead), scratch.get());
     return _nc<jint>(sizeRead);
 }
 

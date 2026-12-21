@@ -67,7 +67,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ai.common.dap import DAPConn, TransportBase
 from .. import caller_stamp
-from .engine_access import engine_for, wait_running
+from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
 from ai.constants import CONST_SUBMIT_INLINE_MAX
 
 from ..address import parse_target, refuse_team_option
@@ -176,16 +176,22 @@ class SubmitCommands(DAPConn):
         # Step 3b: per-call params, admitted by public name against the
         # control's parameters map and by value against the node descriptors
         # (plan 5.4 item 5; a name the pipeline does not expose is refused,
-        # never dropped). They ride the inline open's _caller; the streaming
+        # never dropped). They ride the inline open's _caller, resolved per
+        # node by the stamp against the control as it is then; the streaming
         # fallback carries them on the SDK's own open.
-        params = control.resolve_params(control.check_params(args.get('params')))
+        admitted = caller_stamp.admit_params(control, args.get('params'))
 
         # Step 4: deliver inline, or hand the control id back for streaming
         body: Dict[str, Any] = {}
         if data is not None:
             seq = request.get('seq')
             body = await self._deliver(
-                control, args, data, params, session=(info, epoch), request_seq=seq if isinstance(seq, int) else None
+                control,
+                args,
+                data,
+                admitted,
+                session=(info, epoch),
+                request_seq=seq if isinstance(seq, int) else None,
             )
         # The control (and the delivery's answer) are the snapshot session's:
         # a session that replaced it during any await above gets neither
@@ -266,7 +272,7 @@ class SubmitCommands(DAPConn):
         control: 'TaskControl',
         args: Dict[str, Any],
         data: bytes,
-        params: Optional[Dict[str, Any]] = None,
+        admitted_params: Optional[Dict[str, Any]] = None,
         *,
         session: Optional[Tuple[Any, int]] = None,
         request_seq: Optional[int] = None,
@@ -275,12 +281,16 @@ class SubmitCommands(DAPConn):
         Run ``data`` through the control's engine in one ``process`` frame; the close body.
 
         The engine opens a pipe, writes ``data`` and closes it for the one
-        frame (``DataConn._process``). ``params`` (already admitted by the
-        control) ride it, the one door every per-call value enters by (plan
-        3.1), as does a server-minted ``correlationId`` (the engine runs a
-        request once, ALB seam 7) and the request tree's number, so the tree
-        is this control's before the frame goes out. Nothing here bounds the
-        request: the server adds no deadline.
+        frame (``DataConn._process``). ``admitted_params`` (already admitted,
+        ``caller_stamp.admit_params``, by the PUBLIC name the pipeline
+        exposes) ride it, the one door every per-call value enters by (plan
+        3.1): the stamp resolves their per-node form against the control as
+        it is when the frame goes out, so a restart during the awaits below
+        cannot pair this request's old targets with the control's new config.
+        A server-minted ``correlationId`` rides it too (the engine runs a
+        request once, ALB seam 7), and so does the request tree's number, so
+        the tree is this control's before the frame goes out. Nothing here
+        bounds the request: the server adds no deadline.
 
         ``request_seq`` is the caller's own number of the submit request: the
         tree's events reach the caller stamped with it
@@ -294,13 +304,22 @@ class SubmitCommands(DAPConn):
         reads the connection's account.
         """
         caller, epoch = session if session is not None else (self._account_info, 0)
+        # Step 0: data for a source that takes none (a listener, a scan) is
+        # refused before a dormant engine is started for it
+        refuse_data_to_self_driven(control)
+
         # Step 1: the engine (started again if it stopped, after the team
         # re-check), ready; the request is in flight through this control
         # until it returns, so its ttl cannot expire it mid-flight, the wait
         # for running included. A wait that fails ends the request here: the
         # round trip below, whose cleanup ends it otherwise, never starts
         task = await engine_for(
-            self, control, 'task.data', epoch=epoch if session is not None else None, refusal=_SESSION_CHANGED
+            self,
+            control,
+            'task.data',
+            epoch=epoch if session is not None else None,
+            refusal=_SESSION_CHANGED,
+            data=True,
         )
         control.begin_request()
         try:
@@ -323,7 +342,7 @@ class SubmitCommands(DAPConn):
                 control,
                 arguments,
                 correlation_id=correlation_id,
-                params=params,
+                admitted_params=admitted_params,
                 caller=caller,
                 trace_number=trace_number,
             )
@@ -338,6 +357,14 @@ class SubmitCommands(DAPConn):
                 'correlationId': correlation_id,
                 'data': data,
             }
+            # The call's trace level binds this request's pipe, as a pipe
+            # open's does (caller_stamp moves it into _caller.traceLevel and
+            # refuses a level the engine has not); none named keeps the
+            # control's own. A name call's control is the publication's, so
+            # the request is the only place the caller's level can ride
+            level = args.get(caller_stamp.TRACE_LEVEL_ARGUMENT)
+            if level is not None:
+                process_arguments[caller_stamp.TRACE_LEVEL_ARGUMENT] = level
             # The request tree is this control's from BEFORE the frame goes
             # out (plan 7.5), as a streamed open's is: its flow and SSE route
             # to this control, this connection first, and its lines land in

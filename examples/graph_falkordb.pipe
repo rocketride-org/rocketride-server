@@ -2,12 +2,12 @@
   "components": [
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "name": "Ask a question",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "type": "chat"
+        "type": "rocketride.chat"
       },
       "ui": {
         "position": {
@@ -20,7 +20,7 @@
     },
     {
       "id": "graph_falkordb_1",
-      "provider": "graph_falkordb",
+      "provider": "rocketride.graph_falkordb",
       "name": "FalkorDB",
       "config": {
         "graph": "smoke",
@@ -50,7 +50,7 @@
     },
     {
       "id": "llm_anthropic_1",
-      "provider": "llm_anthropic",
+      "provider": "rocketride.llm_anthropic",
       "name": "Anthropic",
       "config": {"model": "claude-sonnet-4-6"},
       "control": [
@@ -70,7 +70,7 @@
     },
     {
       "id": "response_answers_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "name": "Return Answers",
       "config": {
         "laneName": "answers"
@@ -92,7 +92,7 @@
     },
     {
       "id": "response_table_1",
-      "provider": "response_table",
+      "provider": "rocketride.response_table",
       "name": "Return Table",
       "config": {
         "laneName": "table"

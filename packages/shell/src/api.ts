@@ -114,7 +114,7 @@ import { createToolOpClient, createToolOpServer, asToolCallMessage, asToolReplyM
 import { typedToolChannel, useToolState, useConnectionReady, publishHostConnectionState, HOST_CONNECTION_TOPIC } from './components/workspace/toolProtocol';
 import { typedPrefs, scopedPrefs, createMirroredPrefsStore, createPrefsHub, realmPrefsHub } from './components/workspace/prefsStore';
 import { usePref } from './components/workspace/usePref';
-import { applyContainerOrder, containerIdOf, readDevToolPins, readDevToolPinsOrDefault, storeToolIds, DEV_TOOL_PINS_KEY } from './workspace/devToolPins';
+import { containerIdOf, readModuleList, writeModuleList, storeToolIds, DEV_TOOL_PINS_KEY } from './workspace/devToolPins';
 import { appPartition } from './workspace/workspaceStore';
 import { ToolHostProvider, useToolHost, createLoopbackPeer } from './components/workspace/toolHost';
 import { createOpBus, typedBusOps, registerOpHandlers, BusNoHandlerError, DEFAULT_BUS_REQUEST_TIMEOUT_MS } from './ops/busOps';
@@ -271,9 +271,11 @@ export { useFirstUse, useAppTour, useTourMenu, GuidedTour };
 export type { IFirstUse, IAppTour, ITourMenu, FirstUseMode } from './components/workspace/firstUse';
 export type { FirstUseRecord } from './components/workspace/prefsStore';
 export type { IGuidedTourProps, IGuidedTourStop, IGuidedTourCard } from './components/guided-tour/GuidedTour';
-// The dev-tool strip's one list (workspace/devToolPins) and an app's prefs
-// partition name: what a host's strip reads and writes through the prefs store
-export { applyContainerOrder, containerIdOf, readDevToolPins, readDevToolPinsOrDefault, storeToolIds, DEV_TOOL_PINS_KEY, BUILTIN_PIN_PREFIX, hasDevToolPins } from './workspace/devToolPins';
+// The sidebar's one module list (workspace/devToolPins): its one reader, its
+// one writer and the edits it applies, and an app's prefs partition name
+export { containerIdOf, readModuleList, writeModuleList, storeToolIds, DEV_TOOL_PINS_KEY, BUILTIN_PIN_PREFIX } from './workspace/devToolPins';
+export { saveModuleList, offerModule, addModule, removeModule, moveModule, DEFAULT_MODULE_LIST, FILES_MODULE, MODULES_MODULE } from './workspace/devToolPins';
+export type { ModuleListStore, ModuleListEdit } from './workspace/devToolPins';
 export { appPartition } from './workspace/workspaceStore';
 // A strip entry's pin id from its container id, and whether a pin names a store tool
 export { pinIdOf, isStoreToolPin } from './workspace/devToolPins';
@@ -465,8 +467,10 @@ export type { LaunchableEntry } from './modules/desktop/launch';
 import { formatCategory } from './modules/desktop/formatCategory';
 // Whether the server withholds a subscription app's bundle from this account
 // (never subscribed, past due, canceled, first payment not made): the one
-// test the shell's load, its checkout gate and the catalog's action share.
-import { awaitsSubscription } from './util/appServing';
+// test the shell's load, its checkout gate and the catalog's action share;
+// and the app whose checkout serves a withheld entry: the platform plan's for
+// a dev tool (it is sold by the plan, not by itself), the entry's own otherwise.
+import { awaitsSubscription, checkoutAppOf } from './util/appServing';
 // The node-config form: the one form handler over a service's resolved
 // property model (plan §5.6.5) — a recursive render over get/set/delete(path),
 // ghost defaults, selector recursion, descriptor validation, secret masking,
@@ -549,7 +553,6 @@ export type { IEmptyStateProps } from './components/empty-state/EmptyState';
 export type { IBannerProps, BannerVariant } from './components/banner/Banner';
 export type { IConnectionTestViewProps } from './modules/agent-connections/ConnectionTestView';
 export type { IConnectionTestResult, IConnectionTestRow } from './modules/agent-connections/api';
-export type { IServiceProbe } from './types/project';
 export type { IInputFieldProps } from './components/input-field/InputField';
 export type { IToggleGroupProps, IToggleGroupOption } from './components/toggle-group/ToggleGroup';
 export type { IChipProps, IChipAddProps } from './components/chip/Chip';
@@ -603,13 +606,17 @@ import AccountView from './modules/account';
 import { DesktopView } from './modules/desktop';
 import { EnvironmentView } from './modules/environment';
 import { CheckoutModal, PlanPicker } from './modules/checkout';
-import { UpgradeModal } from './modules/billing';
+import { UpgradeModal, PlanTokensCard, PLATFORM_APP_ID, PLATFORM_APP_NAME, holdsPlatformPlan, isPlatformAppId } from './modules/billing';
 
 export {
 	formatNumber, formatTime, formatUptime, formatTimeAgo, formatDayTime,
 	AccountView, DesktopView, EnvironmentView,
 	CheckoutModal, PlanPicker, UpgradeModal,
+	PlanTokensCard, PLATFORM_APP_ID, PLATFORM_APP_NAME, holdsPlatformPlan, isPlatformAppId,
 };
+
+// The org's platform plan as the sign-in reply carries it (what holdsPlatformPlan takes).
+export type { PlatformPlan } from './modules/billing';
 
 // The shared desktop page's type surface (the component itself is exported
 // above and on shellApi; its default server adapter stays internal).
@@ -617,8 +624,8 @@ export type { DesktopApp, DesktopViewProps, DesktopAdapter, DesktopFirstUse, Des
 
 export type { CheckoutPlan, PlanAction, PromoRedemption, PromoValidation } from './modules/checkout/types';
 export type { EnvironmentSlotConfig, EnvironmentScope } from './modules/environment';
-// The names an env scope holds once the server confirmed a save (each mapped to the mask)
-export { savedEnv } from './modules/account/components/envChanges';
+// Stored environment variables are removed: EnvironmentView renders nothing and savedEnv throws
+export { savedEnv } from './modules/environment';
 
 // The FULL pipeline-schema type family — shared's project module and the
 // vscode Project webview consume all of it, so the whole set is surface.
@@ -756,10 +763,9 @@ export const shellApi = {
 	get useAppTour() { return useAppTour; },
 	get useTourMenu() { return useTourMenu; },
 	get GuidedTour() { return GuidedTour; },
-	get applyContainerOrder() { return applyContainerOrder; },
 	get containerIdOf() { return containerIdOf; },
-	get readDevToolPins() { return readDevToolPins; },
-	get readDevToolPinsOrDefault() { return readDevToolPinsOrDefault; },
+	get readModuleList() { return readModuleList; },
+	get writeModuleList() { return writeModuleList; },
 	get storeToolIds() { return storeToolIds; },
 	get DEV_TOOL_PINS_KEY() { return DEV_TOOL_PINS_KEY; },
 	get appPartition() { return appPartition; },
@@ -846,6 +852,14 @@ export const shellApi = {
 	// The shared desktop page (greeting + quote + app-card grid) — consumed
 	// by every launcher host (hello, home, rocket-ui's Desktop page).
 	get DesktopView() { return DesktopView; },
+	// The org's plan and tokens, which a cloud desktop host places above its
+	// apps (DesktopView's aboveApps), and the platform app's id, name and
+	// "holds a plan" test for a host that gates on the plan.
+	get PlanTokensCard() { return PlanTokensCard; },
+	get PLATFORM_APP_ID() { return PLATFORM_APP_ID; },
+	get PLATFORM_APP_NAME() { return PLATFORM_APP_NAME; },
+	get holdsPlatformPlan() { return holdsPlatformPlan; },
+	get isPlatformAppId() { return isPlatformAppId; },
 	// The catalog picker (Open / Add / Adding tiles over rrext_public_catalog
 	// + rrext_app desktop_add) — the one picker both launcher hosts mount.
 	// Desktop version selector — session override read + apply/clear
@@ -895,6 +909,8 @@ export const shellApi = {
 	get readmeImageAllowed() { return readmeImageAllowed; },
 	// A Test's result: a connection's Test (Agent Connections) and a door's probe (the canvas)
 	get ConnectionTestView() { return ConnectionTestView; },
+	// The app whose checkout serves a withheld entry (the platform plan's for a dev tool)
+	get checkoutAppOf() { return checkoutAppOf; },
 } as const;
 
 // =============================================================================
@@ -951,6 +967,8 @@ export {
 	awaitsSubscription,
 	// Whether a published document's image may load (our artifact store or an inline data:image)
 	readmeImageAllowed,
+	// The app whose checkout serves a withheld entry (the platform plan's for a dev tool)
+	checkoutAppOf,
 };
 
 /**

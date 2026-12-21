@@ -174,7 +174,8 @@ def looks_like_jwt(credential: str) -> bool:
     try:
         padded = parts[0] + '=' * (-len(parts[0]) % 4)
         header = json.loads(base64.urlsafe_b64decode(padded))
-    except (ValueError, binascii.Error, UnicodeDecodeError):
+    except (ValueError, RecursionError, binascii.Error, UnicodeDecodeError):
+        # RecursionError, not a ValueError, is what json.loads raises for a header nested past its depth limit
         return False
     return isinstance(header, dict) and 'alg' in header
 

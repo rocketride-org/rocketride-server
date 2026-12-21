@@ -42,6 +42,8 @@ from media_inspect._support.workspace import Workspace
 from media_inspect._support.media import run_ffmpeg, probe
 
 NODE = 'media_inspect'
+#: The node's name, as the engine registers it
+SERVICE = 'rocketride.media_inspect'
 
 # What a node's self.process is, for the helpers the tests call directly
 PROCESS = ProcessApi()
@@ -98,8 +100,8 @@ class Output:
 
 def _schema():
     """The engine-resolved schema of the node."""
-    schema = rocketlib.getServiceSchema(NODE)
-    assert schema is not None, f'{NODE} is not registered with the engine'
+    schema = rocketlib.getServiceSchema(SERVICE)
+    assert schema is not None, f'{SERVICE} is not registered with the engine'
     return schema
 
 
@@ -340,7 +342,7 @@ def test_editor_validation_has_no_dependency_side_effects(monkeypatch):
 
     monkeypatch.setattr(depends, 'load_depends', lambda *_: pytest.fail('Dependencies loaded in CONFIG mode'))
     validator = IValidatorBase()
-    validator.glb = SimpleNamespace(logicalType=NODE, connConfig={'silence_db': -35})
+    validator.glb = SimpleNamespace(logicalType=SERVICE, connConfig={'silence_db': -35})
     validator.validateConfig()
     # A param's stored value is the default every call starts from; the control's view refuses it
     assert validator._resolved()['silence_db'] == -35

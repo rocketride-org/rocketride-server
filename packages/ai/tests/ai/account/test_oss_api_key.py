@@ -82,6 +82,21 @@ def test_no_key_at_all_is_an_open_local_server(account):
     assert _login(account, 'anything').userId == 'local'
 
 
+@pytest.mark.parametrize('configured', ['server-key\n', 'server-key\r\n', '  server-key\t', '\tserver-key '])
+def test_whitespace_around_the_server_key_is_not_part_of_it(account, monkeypatch, configured):
+    # A .env saved on Windows or a mounted secret ends the value with a line
+    # break; the key is what lies between the whitespace
+    monkeypatch.setenv('RR_APIKEY', configured)
+    assert getattr(_login(account, 'server-key'), 'userId', None) == 'local'
+    assert _login(account, configured) == (401, 'Invalid API key')
+
+
+def test_whitespace_inside_the_server_key_is_part_of_it(account, monkeypatch):
+    monkeypatch.setenv('RR_APIKEY', ' server key ')
+    assert getattr(_login(account, 'server key'), 'userId', None) == 'local'
+    assert _login(account, 'serverkey') == (401, 'Invalid API key')
+
+
 def test_a_server_with_only_the_clients_key_name_refuses_to_start(account, monkeypatch):
     monkeypatch.setenv('ROCKETRIDE_APIKEY', 'client-key')
     with pytest.raises(SystemExit, match='RR_APIKEY'):

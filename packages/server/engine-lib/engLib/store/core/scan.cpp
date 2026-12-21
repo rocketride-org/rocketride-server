@@ -282,6 +282,11 @@ Error Scanner::scanContainer(ScanContext &context, Path &path) noexcept {
 Error Scanner::scanProcess() noexcept {
     Error ccode;
 
+    // The first container this thread failed to scan. Kept apart from
+    // ccode so that neither a later container that scans cleanly nor the
+    // final flush can erase it
+    Error scanError;
+
     // Allocate a new context
     std::unique_ptr<ScanContext> pContext{ScanContext::createInstance()};
 
@@ -298,9 +303,26 @@ Error Scanner::scanProcess() noexcept {
 
         // Output the log message
         LOGTO(ScanContainers, "Begin processing", path);
-        if ((ccode = scanContainer(*pContext, *path))) {
+
+        // A FAILED CONTAINER IS REPORTED AND THE WALK GOES ON: the other
+        // containers queued (the other include paths, the other folders)
+        // are still scanned. The first failure is remembered, so the run
+        // ends failed rather than completed once the walk is done
+        if (auto pathError = scanContainer(*pContext, *path)) {
+            // Keep the first failure of the whole scan, across every scan
+            // thread, as soon as it is seen: it is the run's error whichever
+            // thread ends last, and no flush failure takes its place
+            _block() {
+                auto guard = m_lock.acquire();
+                if (!m_scanError) m_scanError = pathError;
+            }
+
             // Send the error to the monitor
-            MONERR(error, ccode, "Scanning path failed", *path, ":", ccode);
+            MONERR(error, pathError, "Scanning path failed", *path, ":",
+                   pathError);
+
+            // Keep the first failure of this thread, for its own result
+            if (!scanError) scanError = pathError;
         }
 
         // Output the log message
@@ -310,10 +332,25 @@ Error Scanner::scanProcess() noexcept {
     // Output the log message
     LOGT("Flushing final context");
 
-    // Write out the remaining entries contained in our context
+    // Write out the remaining entries contained in our context. The flush
+    // runs whether or not a container failed: the objects the context holds
+    // were found and still go out
     _block() {
         auto guard = m_lock.acquire();
-        if (ccode = flushContext(*pContext)) m_fatalError = ccode;
+        const auto flushError = flushContext(*pContext);
+
+        // This thread's return value goes nowhere - the queue runs it as a
+        // callback returning void - so scan() learns of a failure only from
+        // the members. A failed container is in m_scanError already, and
+        // scan() prefers it; a failed flush is recorded in m_fatalError
+        if (flushError) m_fatalError = flushError;
+
+        // This thread's result says the same: the scan failure first, then
+        // the flush failure, then whatever the queue ended with
+        if (scanError)
+            ccode = scanError;
+        else if (flushError)
+            ccode = flushError;
     }
 
     // Output the log message
@@ -509,8 +546,11 @@ Error Scanner::scan(ServiceEndpoint endpoint) noexcept {
         return ccode;
     }
 
-    // Scan the endpoint
-    if (auto ccode = scanService())
+    // Scan the endpoint. Into the function's own ccode, not a new one
+    // declared in the condition: the scan's result is what this function
+    // returns, and a ccode declared in the if would end with the if, taking
+    // the failure with it and leaving the run to end completed
+    if ((ccode = scanService()))
         MONERR(error, ccode, "Failed to scan the service");
 
     // Now we're done submitting things, flush to complete them all
@@ -520,9 +560,12 @@ Error Scanner::scan(ServiceEndpoint endpoint) noexcept {
     // service
     m_queue.stop();
 
-    // If the scan didn't report any error, see if we got a fatal
-    // error somewhere along the way
-    if (!ccode) ccode = m_fatalError;
+    // If the scan didn't report any error, see if we got one somewhere
+    // along the way. The first container any scan thread failed to scan
+    // comes ahead of a failed flush: every thread flushes after its last
+    // container, and the scan's final batch after that, so a flush can fail
+    // after a container already did and must not take its place
+    if (!ccode) ccode = m_scanError ? m_scanError : m_fatalError;
 
     if (!m_accumCounts.count) {
         MONERR(warning, Ec::Warning,

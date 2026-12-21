@@ -51,7 +51,7 @@ def test_a_method_switch_reads_through_the_resolved_view(node_modules, method, s
     flag = f'allow{method}'
     config = {} if stored == 'absent' else {flag: stored}
 
-    enabled = iglobal.IGlobal._build_methods(control_config('tool_http_request', config))
+    enabled = iglobal.IGlobal._build_methods(control_config('rocketride.tool_http_request', config))
 
     expected = SCHEMA_DEFAULTS[method] if stored in ('absent', None) else stored
     assert (method in enabled) is expected
@@ -61,6 +61,6 @@ def test_a_stored_config_with_no_switch_enables_exactly_the_schemas_default_meth
     """A pipeline that never touched a switch (the editor writes none) starts with every default-on method."""
     _http_client, iglobal, _iinstance = node_modules
 
-    enabled = iglobal.IGlobal._build_methods(control_config('tool_http_request', {}))
+    enabled = iglobal.IGlobal._build_methods(control_config('rocketride.tool_http_request', {}))
 
     assert enabled == {method for method, on in SCHEMA_DEFAULTS.items() if on}

@@ -56,6 +56,22 @@ from .IGlobal import IGlobal
 _MAX_BINARY_BYTES = 16 * 1024 * 1024
 
 
+def _over_limit(subject: str) -> str:
+    """
+    Say that ``subject`` is over n8n's payload limit, and what to do about it.
+
+    The cap is this node's own constant, so raising n8n's setting would not
+    clear it: the only remedy named is smaller files.
+
+    Args:
+        subject: What is too large, e.g. ``'image input'``.
+
+    Returns:
+        The sentence, naming the limit in MB and the remedy.
+    """
+    return f'{subject} exceeds {_MAX_BINARY_BYTES // (1024 * 1024)} MB (n8n default payload limit). Send smaller files.'
+
+
 def _doc_metadata(doc) -> Dict[str, Any]:
     """Best-effort, JSON-safe metadata dict from a Doc (drops private attrs)."""
     meta = getattr(doc, 'metadata', None)
@@ -87,6 +103,10 @@ class IInstance(IInstanceBase):
     # node always did
     _unflushed: bool = True
 
+    # Why input since the last flush was refused, or '' when none was. A refused file leaves the
+    # workflow's input incomplete, so the next flush runs no workflow on what remains of it
+    _refusal: str = ''
+
     def beginInstance(self) -> None:
         """Reset the preflight flag and create the lane input buffers."""
         self._preflight_done = False
@@ -94,6 +114,7 @@ class IInstance(IInstanceBase):
         self._documents: list = []
         self._binary: list = []
         self._avi_buffers: dict = {}
+        self._refusal = ''
 
     # =======================================================================
     # Shared helpers
@@ -485,6 +506,7 @@ class IInstance(IInstanceBase):
         self._documents = []
         self._binary = []
         self._avi_buffers = {}
+        self._refusal = ''
 
         # The object's first flush is owed, even if no input arrives
         self._unflushed = True
@@ -563,28 +585,63 @@ class IInstance(IInstanceBase):
         return self.preventDefault()
 
     def _avi(self, kind: str, action, mimeType: str, buffer: bytes) -> None:
-        """Reassemble a chunked binary lane into one complete (mime, bytes) item."""
+        """
+        Reassemble a chunked binary lane into one complete (mime, bytes) item.
+
+        A stream that grows past n8n's payload limit is refused at the chunk
+        that crosses it: its bytes are dropped and the slot keeps only the
+        refusal's message (so the stream's later chunks gather nothing). Its
+        END queues nothing and records the refusal for the batch the stream
+        ends in, so the flush after that END runs no workflow (see ``flush``);
+        a flush while the stream is still arriving is not affected by it.
+
+        Args:
+            kind: The media lane, ``'image'``, ``'audio'`` or ``'video'``.
+            action: AVI_ACTION.BEGIN, WRITE or END.
+            mimeType: MIME type of the stream.
+            buffer: The chunk's bytes (WRITE only).
+
+        Raises:
+            ValueError: The chunk takes the stream past ``_MAX_BINARY_BYTES``.
+        """
         if action == AVI_ACTION.BEGIN:
             # A new stream on the lane starts an empty buffer
             self._avi_buffers[kind] = {'mime': mimeType or 'application/octet-stream', 'buf': bytearray()}
         elif action == AVI_ACTION.WRITE:
-            # Append the chunk, refusing a stream n8n would refuse for its size
             slot = self._avi_buffers.setdefault(
                 kind, {'mime': mimeType or 'application/octet-stream', 'buf': bytearray()}
             )
-            if buffer:
-                slot['buf'] += buffer
-                if len(slot['buf']) > _MAX_BINARY_BYTES:
-                    raise ValueError(
-                        f'tool_n8n: {kind} input exceeds {_MAX_BINARY_BYTES // (1024 * 1024)} MB (n8n default '
-                        'payload limit). Raise N8N_PAYLOAD_SIZE_MAX on n8n, or send smaller files.'
-                    )
+
+            # A refused stream was answered at the chunk that crossed the limit: the rest of it is not kept
+            if slot.get('refused') or not buffer:
+                return
+
+            # A chunk that takes the stream past what n8n accepts refuses the stream: its bytes are dropped
+            # (memory never holds more than the limit) and the slot keeps the message. The batch is not
+            # touched here: a stream still arriving belongs to the batch it ends in, which END marks
+            if len(slot['buf']) + len(buffer) > _MAX_BINARY_BYTES:
+                message = _over_limit(f'{kind} input')
+                slot['buf'] = bytearray()
+                slot['refused'] = message
+                raise ValueError(f'tool_n8n: {message}')
+
+            # Otherwise the chunk joins the stream
+            slot['buf'] += buffer
         elif action == AVI_ACTION.END:
             slot = self._avi_buffers.pop(kind, None)
-            if slot is not None:
-                # A completed stream is input, and owes a flush
-                self._binary.append({'kind': kind, 'mime': slot['mime'], 'data': bytes(slot['buf'])})
+            if slot is None:
+                return
+
+            # A refused stream ends in this batch: the batch lacks a file it was sent, so its flush is owed
+            # and refuses rather than running the workflow on what is left
+            if slot.get('refused'):
+                self._refusal = self._refusal or slot['refused']
                 self._unflushed = True
+                return
+
+            # A completed stream is input, and owes a flush
+            self._binary.append({'kind': kind, 'mime': slot['mime'], 'data': bytes(slot['buf'])})
+            self._unflushed = True
 
     def _build_payload(self) -> Dict[str, Any]:
         """Assemble the n8n request body from accumulated lane input.
@@ -658,17 +715,36 @@ class IInstance(IInstanceBase):
         arrived after the previous one, and one with nothing new triggers
         nothing and emits nothing. A binary stream still arriving is not part of
         a flush: it completes into the next one.
+
+        A batch that lost a file to the size limit, or whose files together
+        exceed it, runs no workflow: the workflow would otherwise run on input
+        missing a file it was sent, or n8n would refuse the request. The batch
+        is dropped and the flush raises.
+
+        Raises:
+            ValueError: The batch had a refused file or its files exceed
+                ``_MAX_BINARY_BYTES`` together; or no workflow is configured.
         """
         # Nothing arrived since the last flush: the workflow already ran on it
         if not self._unflushed:
             return
 
+        # A refused file, or files over n8n's limit together, leave nothing this batch can send
+        refusal = self._refusal
+        if not refusal and sum(len(item['data']) for item in self._binary) > _MAX_BINARY_BYTES:
+            refusal = _over_limit("one request's binary input")
+
         # Build the request from what was gathered, then start the next batch
         # empty, so the same input never triggers the workflow twice
         binary = bool(self._binary)
-        request = self._build_multipart() if binary else self._build_payload()
+        request = None if refusal else (self._build_multipart() if binary else self._build_payload())
         self._text_parts, self._documents, self._binary = [], [], []
+        self._refusal = ''
         self._unflushed = False
+
+        # The dropped batch is reported, not sent in part
+        if refusal:
+            raise ValueError(f'tool_n8n: the workflow was not triggered: {refusal}')
 
         # A pipeline step without a workflow is misconfigured, input or not
         workflow = self._run_options().default_workflow
