@@ -2023,10 +2023,17 @@ class FileStore:
             await self._store.delete_file(full_path)
             return
         need_lock = not self._store.atomic_conditional_delete
+        # A backend whose delete is atomic against conditional writes only (the filesystem: the compare and the
+        # unlink hold the file lock the unconditional writers skip) counts the delete as a conditional write
+        # while it runs, as put_json_with_version does, so an unconditional writer cannot replace the file
+        # between the compare and the unlink
+        track_conditional = not need_lock and not self._store.atomic_conditional_writes
         if need_lock:
             if full_path in self._conditional_writes:
                 raise StorageError(f'Cannot delete file while it is open for writing: {path}')
             self._write_locks.add(full_path)
+        elif track_conditional:
+            self._conditional_writes[full_path] = self._conditional_writes.get(full_path, 0) + 1
         try:
             await self._store.delete_file(full_path, expected_version=if_version)
         except (VersionMismatchError, StorageNotFoundError):
@@ -2037,6 +2044,12 @@ class FileStore:
         finally:
             if need_lock:
                 self._write_locks.discard(full_path)
+            elif track_conditional:
+                remaining = self._conditional_writes.get(full_path, 0) - 1
+                if remaining > 0:
+                    self._conditional_writes[full_path] = remaining
+                else:
+                    self._conditional_writes.pop(full_path, None)
 
     async def list_dir(self, path: str = '', *, with_info: bool = True) -> dict:
         """

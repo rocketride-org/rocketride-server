@@ -306,6 +306,55 @@ async def test_concurrent_conditional_delete_racing_versioned_write(fs):
 
 
 @pytest.mark.asyncio
+async def test_filesystem_unconditional_writers_cannot_race_conditional_delete(monkeypatch):
+    """A filesystem conditional delete paused between its version compare and unlink excludes every unconditional writer."""
+    root = tempfile.mkdtemp()
+    try:
+        istore = FilesystemStore(f'filesystem://{root}')
+        fs = FileStore(Store(istore), 'user-1', RequestContext.internal('test'))
+        await fs.put_json(PATH, {'v': 1})
+        await fs.put_json('.staging/app/other.json', {'v': 'other'})
+        _, v1 = await fs.get_json_with_version(PATH)
+
+        # Pause the delete once it holds the backend's file lock, before it compares the version and unlinks
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        real_acquire = istore._acquire_lock
+
+        async def paused_acquire(lock_fd, shared=False):
+            await real_acquire(lock_fd, shared=shared)
+            if not shared:
+                entered.set()
+                await release.wait()
+
+        monkeypatch.setattr(istore, '_acquire_lock', paused_acquire)
+        delete_task = asyncio.create_task(fs.delete(PATH, if_version=v1))
+        await asyncio.wait_for(entered.wait(), 5)
+        try:
+            with pytest.raises(StorageError, match='open for writing'):
+                await fs.put_json(PATH, {'v': 'uncond-json'})
+            with pytest.raises(StorageError, match='open for writing'):
+                await fs.put_bytes(PATH, b'{"v": "uncond-bytes"}')
+            with pytest.raises(StorageError, match='open for writing'):
+                await fs.open_write(PATH)
+            with pytest.raises(StorageError, match='open for writing'):
+                await fs.rename('.staging/app/other.json', PATH, overwrite=True)
+        finally:
+            release.set()
+        await delete_task
+        with pytest.raises(StorageNotFoundError):
+            await fs.get_json(PATH)
+
+        # The delete counts itself only while it runs: the path takes an unconditional write again
+        monkeypatch.setattr(istore, '_acquire_lock', real_acquire)
+        await fs.put_json(PATH, {'v': 'after'})
+        assert await fs.get_json(PATH) == {'v': 'after'}
+    finally:
+        monkeypatch.undo()
+        shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.mark.asyncio
 async def test_filesystem_unconditional_writers_cannot_race_conditional_write(monkeypatch):
     """Filesystem non-conditional writers stay ordered against conditional writes in both directions."""
     root = tempfile.mkdtemp()
