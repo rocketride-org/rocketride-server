@@ -151,6 +151,7 @@ _OWN_MODULE_PREFIXES = (
     # Loaded by _install_stubs against the stubs: put back like the rest, never left over a real copy
     'ai.common.config_utils',
     'ai.common.tool_args',
+    'ai.common.utils.open_tool',
 )
 
 
