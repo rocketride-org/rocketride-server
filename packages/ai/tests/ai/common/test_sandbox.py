@@ -2678,6 +2678,7 @@ def test_sandbox_worker_exits_after_parent_is_killed(script):
         '    print(f"WORKER_PID={proc.pid}", flush=True)\n'
         '    return proc\n'
         'sandbox.MeteredPopen = _tracking_popen\n'
+        'sandbox.os.cpu_count = lambda: 1\n'
         f'sandbox.execute_sandboxed({script!r}, timeout=1)\n'
     )
 
@@ -2738,3 +2739,33 @@ def test_sandbox_worker_exits_after_parent_is_killed(script):
                     worker.kill()
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 pass
+
+
+def test_multithreaded_script_exceeding_wall_cpu_completes_inside_timeout():
+    """A multi-threaded script burning > timeout+3 CPU seconds across cores completes when within wall timeout."""
+    cores = os.cpu_count() or 1
+    if cores < 2:
+        pytest.skip('requires at least 2 CPU cores')
+
+    timeout = 5 if cores >= 4 else (9 if cores == 3 else 16)
+    target_cpu = float(timeout + 4.5)
+    workers = min(cores, 8)
+    script = (
+        'import hashlib, threading, time\n'
+        f'target_cpu = {target_cpu!r}\n'
+        'buf = b"x" * (1024 * 1024)\n'
+        't0 = time.process_time()\n'
+        'def burn():\n'
+        '    while time.process_time() - t0 < target_cpu:\n'
+        '        hashlib.sha256(buf).digest()\n'
+        f'threads = [threading.Thread(target=burn) for i in range({workers})]\n'
+        'for t in threads:\n'
+        '    t.start()\n'
+        'for t in threads:\n'
+        '    t.join()\n'
+        'result = {"cpu": time.process_time() - t0}\n'
+    )
+    res = execute_sandboxed(script, allowed_modules={'threading', 'hashlib', 'time'}, timeout=timeout)
+    assert res['timed_out'] is False, res
+    assert res['exit_code'] == 0, res
+    assert res['result']['cpu'] > timeout + 3

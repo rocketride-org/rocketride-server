@@ -1849,11 +1849,20 @@ def _worker_main(payload: Dict[str, Any]) -> None:
         deadline_timer = threading.Timer(timeout + 2, os._exit, (1,))
         deadline_timer.daemon = True
         deadline_timer.start()
+        raw_cpus = payload.get('cpu_count')
+        cpus = (
+            raw_cpus
+            if isinstance(raw_cpus, int) and not isinstance(raw_cpus, bool) and raw_cpus >= 1
+            else (os.cpu_count() or 1)
+        )
+        # Total process CPU across all threads scales with available cores so a
+        # multi-threaded native script is not killed before its wall timeout.
+        cap = max(1, int(timeout) + 3) * cpus
         if os.name == 'nt':
             # Kernel CPU cap: works while the script holds the GIL in one C call.
             # Best effort; the timer above still covers a script that sleeps.
             try:
-                _limit_cpu_time_windows(max(1, int(timeout) + 3))
+                _limit_cpu_time_windows(cap)
             except (OSError, AttributeError, ValueError):
                 pass
         else:
@@ -1861,7 +1870,6 @@ def _worker_main(payload: Dict[str, Any]) -> None:
 
             # SIGXCPU from the kernel: works while the script holds the GIL in one C call.
             # Clamp against any tighter inherited hard limit so setrlimit never fails with ValueError.
-            cap = max(1, int(timeout) + 3)
             cur_soft, cur_hard = resource.getrlimit(resource.RLIMIT_CPU)
             new_hard = cap + 1 if cur_hard == resource.RLIM_INFINITY else min(cap + 1, cur_hard)
             new_soft = min(cap, new_hard)
@@ -1954,6 +1962,7 @@ def execute_sandboxed(
             'int_max_str_digits': sys.get_int_max_str_digits(),
             'sentinel': sentinel,
             'timeout': effective_timeout,
+            'cpu_count': os.cpu_count() or 1,
         }
     ).encode('utf-8')
 
