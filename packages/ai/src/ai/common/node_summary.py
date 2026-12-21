@@ -220,6 +220,71 @@ def engine_entry(definition: Dict[str, Any]) -> Dict[str, Any]:
     raise NotOffered(f'the engine lists no service {provider!r} for the definition')
 
 
+def entry_of(definition: Dict[str, Any]) -> Dict[str, Any]:
+    """The entry the engine lists for an authored definition, its icon left out (:func:`engine_entry`)."""
+    return engine_entry({key: value for key, value in definition.items() if key != 'icon'})
+
+
+def _scope_fields(declared: Any) -> List[Dict[str, Any]]:
+    """
+    The fields a credentials block's scopes read, as ``task_credentials._check_field`` takes them.
+
+    Only well-formed field scopes: a fixed name, and any entry of the wrong shape, are left to the full check
+    a run makes, which needs the credential type.
+    """
+    fields: List[Dict[str, Any]] = []
+    for scope in declared if isinstance(declared, list) else []:
+        if not isinstance(scope, dict) or not isinstance(scope.get('field'), str) or not scope['field']:
+            continue
+        per_call = scope.get('perCall', False)
+        if not isinstance(per_call, bool):
+            continue
+        if 'map' not in scope:
+            fields.append({'field': scope['field'], 'per_call': per_call})
+        elif isinstance(scope['map'], dict) and scope['map']:
+            fields.append({'field': scope['field'], 'needs_enum': [str(value) for value in scope['map']]})
+    return fields
+
+
+def refuse_bad_credentials(definition: Dict[str, Any], entry: Dict[str, Any]) -> None:
+    """
+    Refuse a credentials block the engine takes but that breaks a rule needing only the node's schema.
+
+    The engine checks the block's shape. The rules below are the server's (``task_credentials``), which every
+    validate and start of a pipeline naming the node applies:
+
+    - the ``when``: each key a root setting that is no parameter, each text one its setting's enum lists
+      (``read_when``);
+    - each scope's field: a field of the node that is no parameter, nor under a parameter selector, unless
+      the scope is per call; a scope map's field an enum whose values the map covers (``_check_field``).
+
+    The type and the fixed scope names are not checked here: they need the server's credential type table,
+    and a node may declare a type of its own that the server learns only once the node is stored.
+
+    Args:
+        definition: The definition as authored.
+        entry: The entry the engine lists for it (:func:`entry_of`).
+
+    Raises:
+        ValueError: A rule is broken, in the words of the server's check (``task_credentials.declared_wrongly``).
+    """
+    block = definition.get('credentials')
+    if not isinstance(block, dict):
+        return
+    # Imported here: the credentials module imports the egress types, which this module's importers need not load
+    from ai.modules.task.task_credentials import _check_field, declared_wrongly, read_when
+
+    # The schema a run checks the block against (node_store._expand reads the same members of the entry)
+    schema = {name: entry[name] for name in ('properties', 'params', 'capabilities') if name in entry}
+    try:
+        if 'when' in block:
+            read_when(block['when'], schema)
+        for field in _scope_fields(block.get('scopes')):
+            _check_field(schema=schema, **field)
+    except ValueError as exc:
+        raise ValueError(declared_wrongly(provider_of(definition), exc)) from None
+
+
 class NotOffered(ValueError):
     """The engine accepted a definition and lists no service for it: this engine does not offer the node."""
 
@@ -238,5 +303,4 @@ def summary_from_definition(definition: Dict[str, Any], icon_svg: Optional[str])
     Raises:
         Exception: The engine refuses the definition; the message is the engine's.
     """
-    bare = {key: value for key, value in definition.items() if key != 'icon'}
-    return summary_of(engine_entry(bare), icon_svg)
+    return summary_of(entry_of(definition), icon_svg)
