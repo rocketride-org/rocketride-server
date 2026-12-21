@@ -1800,6 +1800,17 @@ def _worker_main(payload: Dict[str, Any]) -> None:
         deadline_timer = threading.Timer(timeout + 2, os._exit, (1,))
         deadline_timer.daemon = True
         deadline_timer.start()
+        if os.name != 'nt':
+            import resource
+
+            # SIGXCPU from the kernel: works while the script holds the GIL in one C call.
+            # Clamp against any tighter inherited hard limit so setrlimit never fails with ValueError.
+            cap = max(1, int(timeout) + 3)
+            cur_soft, cur_hard = resource.getrlimit(resource.RLIMIT_CPU)
+            new_hard = cap + 1 if cur_hard == resource.RLIM_INFINITY else min(cap + 1, cur_hard)
+            new_soft = min(cap, new_hard)
+            if cur_soft == resource.RLIM_INFINITY or new_soft < cur_soft:
+                resource.setrlimit(resource.RLIMIT_CPU, (new_soft, new_hard))
     res_fd = os.dup(1)
     warn_fd = os.dup(2)
     devnull = os.open(os.devnull, os.O_RDWR)

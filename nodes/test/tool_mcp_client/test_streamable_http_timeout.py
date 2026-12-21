@@ -263,3 +263,32 @@ def test_total_deadline_covers_slow_headers_and_redirects(mcp_server, mode):
         # Pool recovers cleanly after aborting the timed-out connection.
         mode_ref['mode'] = 'ok'
         assert client.list_tools() == []
+
+
+def test_missing_httpcore_internals_logs_warning_and_request_still_completes(mcp_server, monkeypatch):
+    """When httpcore._backends.sync cannot be imported, a warning is logged once and requests still succeed."""
+    import builtins
+
+    import mcp_streamable_http_client as mod
+
+    url, _, _ = mcp_server
+    warned: list[str] = []
+    real_import = builtins.__import__
+
+    def fail_httpcore_sync(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == 'httpcore._backends.sync':
+            raise ImportError('simulated httpcore private module move')
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(mod, '_HTTPCORE_DEADLINE_HOOKED', False)
+    monkeypatch.setattr(mod, '_HTTPCORE_SYNC_STREAM_TYPE', None)
+    monkeypatch.setattr(mod, 'warning', warned.append)
+    monkeypatch.setattr(builtins, '__import__', fail_httpcore_sync)
+
+    with httpx.Client() as http:
+        client = McpStreamableHttpClient(endpoint=url, http_client=http, timeout_s=2.0)
+        assert client.list_tools() == []
+        assert client.list_tools() == []
+
+    assert warned == ['MCP streamable HTTP: httpcore internals not found; the total deadline covers the body only']
+    assert mod._HTTPCORE_DEADLINE_HOOKED is True

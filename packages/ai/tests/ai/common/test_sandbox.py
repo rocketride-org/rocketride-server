@@ -2632,7 +2632,18 @@ def test_sandbox_worker_cpu_is_charged_to_calling_request():
         process._set_meter(previous)
 
 
-def test_sandbox_worker_exits_after_parent_is_killed():
+@pytest.mark.parametrize(
+    'script',
+    [
+        pytest.param('while True:\n    pass\n', id='bytecode-loop'),
+        pytest.param(
+            'x = 7 ** (10 ** 9)\n',
+            id='c-call-holds-gil',
+            marks=pytest.mark.skipif(os.name == 'nt', reason='POSIX RLIMIT_CPU only'),
+        ),
+    ],
+)
+def test_sandbox_worker_exits_after_parent_is_killed(script):
     """An orphaned sandbox worker terminates on its own self-deadline when its parent dies."""
     import json
     import subprocess
@@ -2650,7 +2661,7 @@ def test_sandbox_worker_exits_after_parent_is_killed():
         '    print(f"WORKER_PID={proc.pid}", flush=True)\n'
         '    return proc\n'
         'sandbox.MeteredPopen = _tracking_popen\n'
-        'sandbox.execute_sandboxed("while True:\\n    pass\\n", timeout=1)\n'
+        f'sandbox.execute_sandboxed({script!r}, timeout=1)\n'
     )
 
     parent = subprocess.Popen(
@@ -2691,7 +2702,7 @@ def test_sandbox_worker_exits_after_parent_is_killed():
         exited = False
         while time.monotonic() < exit_deadline:
             try:
-                if not worker.is_running() or worker.status() == psutil.STATUS_ZOMBIE:
+                if not worker.is_running() or worker.status() in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
                     exited = True
                     break
             except psutil.NoSuchProcess:

@@ -57,6 +57,17 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Optional
 
+try:
+    from rocketlib import warning
+except ImportError:
+    import logging
+
+    _log = logging.getLogger(__name__)
+
+    def warning(message: str) -> None:  # type: ignore[misc]
+        _log.warning('%s', message)
+
+
 if TYPE_CHECKING:
     import httpx
 
@@ -469,6 +480,7 @@ def _install_httpcore_deadline_hooks() -> None:
             import httpcore
             from httpcore._backends.sync import SyncBackend, SyncStream
         except ImportError:
+            warning('MCP streamable HTTP: httpcore internals not found; the total deadline covers the body only')
             _HTTPCORE_DEADLINE_HOOKED = True
             return
 
@@ -486,34 +498,23 @@ def _install_httpcore_deadline_hooks() -> None:
                 raise exc_cls(f'MCP request {req_id} timed out waiting for response')
             return remaining if timeout is None else min(timeout, remaining)
 
-        def deadline_read(self: Any, max_bytes: int, timeout: float | None = None) -> bytes:
-            return orig_read(self, max_bytes, timeout=_clamped_timeout(timeout, httpcore.ReadTimeout))
+        def deadline_read(self: Any, *args: Any, timeout: float | None = None, **kwargs: Any) -> bytes:
+            return orig_read(self, *args, timeout=_clamped_timeout(timeout, httpcore.ReadTimeout), **kwargs)
 
-        def deadline_start_tls(
-            self: Any, ssl_context: Any, server_hostname: str | None = None, timeout: float | None = None
-        ) -> Any:
+        def deadline_start_tls(self: Any, *args: Any, timeout: float | None = None, **kwargs: Any) -> Any:
             return orig_start_tls(
                 self,
-                ssl_context,
-                server_hostname=server_hostname,
+                *args,
                 timeout=_clamped_timeout(timeout, httpcore.ConnectTimeout),
+                **kwargs,
             )
 
-        def deadline_connect_tcp(
-            self: Any,
-            host: str,
-            port: int,
-            timeout: float | None = None,
-            local_address: str | None = None,
-            socket_options: Any = None,
-        ) -> Any:
+        def deadline_connect_tcp(self: Any, *args: Any, timeout: float | None = None, **kwargs: Any) -> Any:
             return orig_connect_tcp(
                 self,
-                host,
-                port,
+                *args,
                 timeout=_clamped_timeout(timeout, httpcore.ConnectTimeout),
-                local_address=local_address,
-                socket_options=socket_options,
+                **kwargs,
             )
 
         SyncStream.read = deadline_read  # type: ignore[method-assign]
