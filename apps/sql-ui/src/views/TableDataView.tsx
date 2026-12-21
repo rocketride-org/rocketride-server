@@ -404,7 +404,10 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table, f
 						fetchPage={env.ready ? fetchPage : undefined}
 						remoteSort
 						onLoadError={handleLoadError}
-						onRowClick={rowDrawers.openRow}
+						onRowClick={(row: Record<string, unknown>) => {
+							// A click that ends a drag over cell text is a selection, not a row pick.
+							if (!window.getSelection()?.toString()) rowDrawers.openRow(row);
+						}}
 						onRowActivate={rowDrawers.openRow}
 						tableId={`sql-data-${endpoint.provider ?? 'database'}`}
 						height="100%"
