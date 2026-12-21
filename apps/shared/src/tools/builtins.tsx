@@ -69,7 +69,7 @@ export function registerBuiltinTools(): void {
 		manifest: {
 			name: 'Agent',
 			publisher: PUBLISHER,
-			// All builtin tools are Rocket Builder's tools — their prefs and
+			// All builtin tools are the RocketRide app's tools — their prefs and
 			// setting deltas store under the product's app partition so they
 			// follow the person across the tool and app surfaces.
 			storageAppId: TOOL_SETTINGS_OWNER,
@@ -93,7 +93,7 @@ export function registerBuiltinTools(): void {
 		manifest: {
 			name: 'Apps',
 			publisher: PUBLISHER,
-			// All builtin tools are Rocket Builder's tools — their prefs and
+			// All builtin tools are the RocketRide app's tools — their prefs and
 			// setting deltas store under the product's app partition so they
 			// follow the person across the tool and app surfaces.
 			storageAppId: TOOL_SETTINGS_OWNER,
@@ -114,7 +114,7 @@ export function registerBuiltinTools(): void {
 		manifest: {
 			name: 'Nodes',
 			publisher: PUBLISHER,
-			// All builtin tools are Rocket Builder's tools — their prefs and
+			// All builtin tools are the RocketRide app's tools — their prefs and
 			// setting deltas store under the product's app partition so they
 			// follow the person across the tool and app surfaces.
 			storageAppId: TOOL_SETTINGS_OWNER,
@@ -133,7 +133,7 @@ export function registerBuiltinTools(): void {
 		manifest: {
 			name: 'Pipelines',
 			publisher: PUBLISHER,
-			// All builtin tools are Rocket Builder's tools — their prefs and
+			// All builtin tools are the RocketRide app's tools — their prefs and
 			// setting deltas store under the product's app partition so they
 			// follow the person across the tool and app surfaces.
 			storageAppId: TOOL_SETTINGS_OWNER,
