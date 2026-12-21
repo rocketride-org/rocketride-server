@@ -295,6 +295,8 @@ describe('patternCheck', () => {
 		assert.equal(patternCheck('DELETE FROM w /*M!100100 IGNORE */ WHERE n = 1', 'mysql'), null);
 		// one comment runs and the other is skipped
 		assert.deepEqual(patternCheck('/*!50000 DELETE FROM w */ /*!99999 WHERE n = 1 */', 'mysql'), { kind: 'DELETE without WHERE' });
+		// too many comments to mix: the all-comment reading is still judged
+		assert.deepEqual(patternCheck(`DELETE FROM w /*M!100100 WHERE n = 1 */${' /*!40000 */'.repeat(8)}`, 'mysql'), { kind: 'DELETE without WHERE' });
 	});
 });
 
