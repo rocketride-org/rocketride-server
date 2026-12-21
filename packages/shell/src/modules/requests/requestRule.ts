@@ -46,8 +46,6 @@ import { awaitsSubscription } from '../../util/appServing';
 export interface RequestEntry {
 	/** The app's id. */
 	id: string;
-	/** The app's name. */
-	name: string;
 	/** The app's monetization model: 'free' | 'paywall' | 'subscription'. */
 	mode?: string;
 	/** This account's relationship to the app, as the server stated it. */

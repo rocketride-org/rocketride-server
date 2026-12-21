@@ -34,7 +34,7 @@ import { Banner } from '../../components/banner/Banner';
 import { Button } from '../../components/button/Button';
 import { ConnectionManager } from '../../connection/connection';
 import { find, findAll, shallow } from '../../util/testShallow';
-import { RequestsPanel, resetPendingApprove } from './RequestsPanel';
+import { RequestsPanel } from './RequestsPanel';
 import { REQUESTS_SECTION_ID, requestsSource } from './RequestsSettings';
 
 // =============================================================================
@@ -150,7 +150,6 @@ async function mount() {
 
 afterEach(() => {
 	mock.restoreAll();
-	resetPendingApprove();
 });
 
 // =============================================================================

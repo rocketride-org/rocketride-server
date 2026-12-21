@@ -46,7 +46,7 @@ import type { RequestEntry } from './requestRule';
 const member = { userId: 'u1', organization: { id: 'o1', name: 'Workspace One', permissions: [] as string[] }, desktopLayout: { push: true } };
 
 /** A paid app the workspace has not subscribed to. */
-const paid: RequestEntry = { id: 'pub.paid', name: 'Paid App', mode: 'subscription', appStatus: 'unsubscribed', rung: 'public' };
+const paid: RequestEntry = { id: 'pub.paid', mode: 'subscription', appStatus: 'unsubscribed', rung: 'public' };
 
 /** The member's open request for it. */
 const open: AppRequestRecord = {

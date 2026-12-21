@@ -64,16 +64,7 @@ const styles = {
 let statusClearTimer: ReturnType<typeof setTimeout> | null = null;
 
 /**
- * Says the request went, and clears the line after five seconds.
- *
- * @param workspace - The workspace's name.
- */
-function sayRequestSent(workspace: string): void {
-	say(`Request sent to ${workspace}.`);
-}
-
-/**
- * Puts a line in the status bar for a few seconds.
+ * Puts a line in the status bar and clears it after five seconds.
  *
  * @param message - The line.
  */
@@ -112,7 +103,7 @@ export function RequestButton({ entry }: IRequestButtonProps): ReactElement | nu
 		setBusy(true);
 		const workspace = identity?.organization?.name ?? 'your workspace';
 		myRequests.ask(entry.id).then(
-			() => sayRequestSent(workspace),
+			() => say(`Request sent to ${workspace}.`),
 			(err) => {
 				console.log('[requests] request failed:', err);
 				say("Couldn't send the request. Try again.");

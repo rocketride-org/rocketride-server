@@ -35,8 +35,8 @@
  * ask again.
  */
 
-import { CSSProperties, ReactElement, useCallback, useEffect, useRef, useState } from 'react';
-import type { AppRequestRecord } from 'rocketride';
+import { CSSProperties, ReactElement, useCallback, useEffect, useState } from 'react';
+import type { AppRequestRecord, RocketRideClient } from 'rocketride';
 import { Banner } from '../../components/banner/Banner';
 import { Button } from '../../components/button/Button';
 import { Card } from '../../components/card/Card';
@@ -51,14 +51,6 @@ import { requestLine } from './requestRule';
 // =============================================================================
 
 const styles = {
-	content: {
-		...commonStyles.tabContent,
-	} as CSSProperties,
-
-	muted: {
-		...commonStyles.textMuted,
-	} as CSSProperties,
-
 	error: {
 		marginBottom: 16,
 	} as CSSProperties,
@@ -80,7 +72,7 @@ let pendingApprove: { id: string; appId: string } | null = null;
  *
  * @returns The connected client and the org id, or null.
  */
-function seam(): { client: NonNullable<ReturnType<ConnectionManager['getClient']>>; orgId: string } | null {
+function seam(): { client: RocketRideClient; orgId: string } | null {
 	const cm = ConnectionManager.getInstance();
 	const client = cm.getClient();
 	const orgId = cm.getAccountInfo()?.organization?.id;
@@ -94,7 +86,7 @@ function seam(): { client: NonNullable<ReturnType<ConnectionManager['getClient']
  * @param r - The request.
  * @returns Null when shared, else the error to show.
  */
-async function shareWithTeam(client: NonNullable<ReturnType<ConnectionManager['getClient']>>, r: AppRequestRecord): Promise<string | null> {
+async function shareWithTeam(client: RocketRideClient, r: AppRequestRecord): Promise<string | null> {
 	const team = r.teamName ?? 'their team';
 	if (!r.teamId) return `Couldn't share ${r.appName} with ${team}.`;
 	let live;
@@ -128,7 +120,6 @@ export function RequestsPanel(): ReactElement {
 	const [requests, setRequests] = useState<AppRequestRecord[] | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [busyId, setBusyId] = useState<string | null>(null);
-	const mounted = useRef(true);
 
 	// Loads the list; then carries on an Approve that was waiting on the checkout
 	const reload = useCallback(async (): Promise<void> => {
@@ -138,27 +129,24 @@ export function RequestsPanel(): ReactElement {
 		try {
 			list = await s.client.account.listAppRequests(s.orgId);
 		} catch (err) {
-			if (mounted.current) setError(err instanceof Error ? err.message : "Couldn't load the requests. Try again.");
+			setError(err instanceof Error ? err.message : "Couldn't load the requests. Try again.");
 			return;
 		}
-		if (mounted.current) setRequests(list);
+		setRequests(list);
 
 		const waiting = pendingApprove && list.find((r) => r.id === pendingApprove?.id);
 		if (pendingApprove && !waiting) pendingApprove = null;
 		if (!waiting || !waiting.subscribed) return;
 		pendingApprove = null;
-		if (mounted.current) setBusyId(waiting.id);
+		setBusyId(waiting.id);
 		const failed = await shareWithTeam(s.client, waiting);
-		if (mounted.current) {
-			setBusyId(null);
-			setError(failed);
-		}
+		setBusyId(null);
+		setError(failed);
 		if (!failed) await reload();
 	}, []);
 
 	// Load on mount and after every account update (a subscription lands as one)
 	useEffect(() => {
-		mounted.current = true;
 		const cm = ConnectionManager.getInstance();
 		const offAccount = cm.on('shell:accountUpdate', () => void reload());
 		const offDismissed = cm.on('shell:checkoutDismissed', ({ appId }) => {
@@ -166,7 +154,6 @@ export function RequestsPanel(): ReactElement {
 		});
 		void reload();
 		return () => {
-			mounted.current = false;
 			offAccount();
 			offDismissed();
 		};
@@ -187,7 +174,6 @@ export function RequestsPanel(): ReactElement {
 
 			setBusyId(r.id);
 			const failed = await shareWithTeam(s.client, r);
-			if (!mounted.current) return;
 			setBusyId(null);
 			setError(failed);
 			if (!failed) await reload();
@@ -204,9 +190,9 @@ export function RequestsPanel(): ReactElement {
 			try {
 				await s.client.account.declineAppRequest(s.orgId, r.id);
 			} catch (err) {
-				if (mounted.current) setError(err instanceof Error ? err.message : `Couldn't decline the request for ${r.appName}.`);
+				setError(err instanceof Error ? err.message : `Couldn't decline the request for ${r.appName}.`);
 			}
-			if (mounted.current) setBusyId(null);
+			setBusyId(null);
 			await reload();
 		},
 		[reload],
@@ -215,13 +201,13 @@ export function RequestsPanel(): ReactElement {
 	return (
 		<div>
 			<ContentHeader title="Requests" subtitle="People in this workspace asking for an app." />
-			<div style={styles.content}>
+			<div style={commonStyles.tabContent}>
 				{error && (
 					<div style={styles.error}>
 						<Banner variant="error">{error}</Banner>
 					</div>
 				)}
-				{requests && requests.length === 0 && <div style={styles.muted}>No requests right now.</div>}
+				{requests && requests.length === 0 && <div style={commonStyles.textMuted}>No requests right now.</div>}
 				{requests && requests.length > 0 && (
 					<Card noBodyPadding>
 						<div style={S.rowList}>
@@ -230,7 +216,7 @@ export function RequestsPanel(): ReactElement {
 									<Avatar name={r.appName} square />
 									<div style={S.rowInfo}>
 										<div style={S.rowName}>{r.appName}</div>
-										<div style={styles.muted}>{requestLine(r)}</div>
+										<div style={commonStyles.textMuted}>{requestLine(r)}</div>
 									</div>
 									<div style={S.rowActions}>
 										<Button small disabled={busyId === r.id} ariaLabel={`Approve ${r.appName}`} onClick={() => void approve(r)}>
@@ -248,11 +234,4 @@ export function RequestsPanel(): ReactElement {
 			</div>
 		</div>
 	);
-}
-
-/**
- * Forgets an Approve waiting on the checkout. For tests.
- */
-export function resetPendingApprove(): void {
-	pendingApprove = null;
 }

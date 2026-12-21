@@ -43,9 +43,6 @@ import { isOrgAdminOf, requestsOn } from './requestRule';
 // CONSTANTS
 // =============================================================================
 
-/** The section source's id (one per realm). */
-export const REQUESTS_SOURCE_ID = 'requests';
-
 /** The section's id. Fixed: other screens link to it. */
 export const REQUESTS_SECTION_ID = 'account:requests';
 
@@ -73,7 +70,7 @@ const NONE: readonly SettingsRichSection[] = [];
  * @param identity - The sign-in reply, if any.
  * @returns True for a cloud account's workspace admin on a server that takes requests.
  */
-export function showsRequests(identity: unknown): boolean {
+function showsRequests(identity: unknown): boolean {
 	const capabilities = (identity as { capabilities?: readonly string[] } | null | undefined)?.capabilities ?? [];
 	return capabilities.includes('saas') && isOrgAdminOf(identity) && requestsOn(identity);
 }
@@ -87,7 +84,7 @@ export function showsRequests(identity: unknown): boolean {
  */
 export function requestsSource(getIdentity: () => unknown, onChange: (listener: () => void) => () => void): SettingsSectionSource {
 	return {
-		id: REQUESTS_SOURCE_ID,
+		id: 'requests',
 		getSections: () => (showsRequests(getIdentity()) ? SECTION : NONE),
 		subscribe: onChange,
 	};

@@ -115,15 +115,14 @@ export function clear(): void {
  * Asks the workspace for an app, then loads again.
  *
  * @param appId - The app.
- * @returns The open request.
+ * @returns Settles once loaded.
  */
-export async function ask(appId: string): Promise<AppRequestRecord> {
+export async function ask(appId: string): Promise<void> {
 	const s = seam();
 	if (!s) throw new Error('Requests are not available.');
 	const request = await s.account.askForApp(s.orgId, appId);
 	set(new Map(byApp).set(request.appId, request));
 	await load();
-	return request;
 }
 
 /**
