@@ -801,13 +801,17 @@ into the grid continues from the row focused last. Enter calls
 repeat). Keys pressed
 on a control inside a row (an action button) are left alone. When a redraw drops
 the focused row (data replace, sort, filter, page turn, `deleteRow`), focus
-returns to the same row if its Tabulator index value (`id` unless
-`options.index` names another field) is still displayed and no other
-displayed row has it, else to the row
+returns to that row if it is still displayed; after a data replace, to the
+row with the same Tabulator index value (`id` unless
+`options.index` names another field) if no other
+displayed row has it; else to the row
 now in its place, else to the row before, without scrolling it into view
 (a row scrolled too far off to be drawn leaves focus on the row area).
 Scrolling the focused row out of the drawn rows also moves focus to the row
-area, and the keys continue from that row.
+area, and the keys continue from that row. The same happens when the row
+focused last is scrolled out while nothing on the page has focus (the user
+clicked blank page space after the row); focus is never taken from another
+element.
 Grids without this prop are unchanged.
 
 | Prop | Type | Dir | Note |

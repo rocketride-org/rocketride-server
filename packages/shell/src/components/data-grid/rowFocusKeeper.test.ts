@@ -62,6 +62,16 @@ test('the keeper refocuses the neighbour of a removed row, unscrolled, or the ho
 	assert.deepEqual(only.state.calls, ['holder']);
 });
 
+test('a row that survives the redraw keeps focus itself, even when another row repeats its id', () => {
+	const rows = fakeRows(1, 7, 7, 3);
+	const removed = keeperHost(rows, 2);
+	redraw(removed, rows.slice(1));
+	assert.equal(removed.state.active, rows[2].el);
+	const sorted = keeperHost(rows, 1);
+	redraw(sorted, [rows[3], rows[2], rows[1]]);
+	assert.equal(sorted.state.active, rows[1].el);
+});
+
 test('nested renders refocus once, when the outermost completes', () => {
 	const rows = fakeRows(1, 2, 3);
 	const h = keeperHost(rows, 1);
@@ -89,7 +99,7 @@ test('the keeper leaves focus alone when no row had it or it moved elsewhere dur
 	assert.deepEqual(left.state.calls, []);
 });
 
-test('scrolling the focused row out of the drawn rows moves focus to the holder, and only then', () => {
+test('scrolling the focused row out of the drawn rows moves focus to the holder, and only then, never during a redraw', () => {
 	const rows = fakeRows(1, 2, 3);
 	const h = keeperHost(rows, 1);
 	h.state.active = null;
@@ -101,4 +111,10 @@ test('scrolling the focused row out of the drawn rows moves focus to the holder,
 	h.state.active = null;
 	h.keeper.scrolled();
 	assert.deepEqual(h.state.calls, ['holder']);
+	const redrawing = keeperHost(rows, 1);
+	redrawing.keeper.capture();
+	redrawing.state.undrawn = [rows[1]];
+	redrawing.state.active = null;
+	redrawing.keeper.scrolled();
+	assert.deepEqual(redrawing.state.calls, []);
 });

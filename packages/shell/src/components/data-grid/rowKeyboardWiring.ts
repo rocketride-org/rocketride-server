@@ -160,10 +160,11 @@ export interface IRowFocusHost<R extends IKeyRow> {
  * Keep a focused row focused across redraws. A redraw detaches row elements,
  * so the focused row loses DOM focus on every data replace, sort, filter,
  * page turn or deleteRow. The keeper remembers it when processing or a render
- * starts and, once the outermost render completes, refocuses the same row by
- * key or its neighbour (resolveFocusIndex), or the row holder when no rows
- * are left. It leaves focus alone when it has moved elsewhere meanwhile, and
- * it never scrolls: the viewport stays where the user left it.
+ * starts and, once the outermost render completes, refocuses that row when
+ * it is still displayed, else the same row by key or its neighbour
+ * (resolveFocusIndex), or the row holder when no rows are left. It leaves
+ * focus alone when it has moved elsewhere meanwhile, and it never scrolls:
+ * the viewport stays where the user left it.
  *
  * Scrolling fires no render: the virtual renderer just drops the rows that
  * left its window, the focused one with them. `scrolled` then gives focus to
@@ -177,11 +178,11 @@ export interface IRowFocusHost<R extends IKeyRow> {
  */
 export function createRowFocusKeeper<R extends IKeyRow>(host: IRowFocusHost<R>): { capture(): void; renderStarted(): void; renderComplete(): void; scrolled(): void } {
 	let depth = 0;
-	let pending: IRowFocus | null = null;
+	let pending: RememberedRowFocus | null = null;
 	const capture = (): void => {
 		const focused = host.remembered();
 		if (pending || !focused || !host.hasFocus(focused.el)) return;
-		pending = { index: focused.index, key: focused.key };
+		pending = focused;
 	};
 	return {
 		capture,
@@ -196,10 +197,17 @@ export function createRowFocusKeeper<R extends IKeyRow>(host: IRowFocusHost<R>):
 			pending = null;
 			if (!prev || !host.focusIsFree()) return;
 			const rows = host.rows();
-			const index = resolveFocusIndex(
-				prev,
-				rows.map((row) => row.getIndex())
-			);
+			// The row itself when it is still displayed: Tabulator keeps a row's
+			// element across a sort, a filter and another row's removal, and
+			// only that tells apart rows that repeat an id.
+			const same = rows.findIndex((row) => row.getElement() === prev.el);
+			const index =
+				same >= 0
+					? same
+					: resolveFocusIndex(
+							prev,
+							rows.map((row) => row.getIndex())
+						);
 			if (index >= 0) {
 				// Unscrolled, a row the virtual renderer has not drawn (the user
 				// scrolled far away) cannot take focus; the holder then keeps
