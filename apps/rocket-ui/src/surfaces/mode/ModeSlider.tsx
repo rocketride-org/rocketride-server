@@ -24,6 +24,17 @@ import type { RocketMode } from './rocketMode';
 const SEGMENT_HEIGHT = 20;
 const ICON = 13;
 
+/**
+ * Below this viewport width the switch shows its icons only: beside an app's
+ * actions, a labelled switch does not fit a 300px status bar. The labels are
+ * clipped to 0 width, not removed, so each radio keeps its accessible name,
+ * and its title still names the mode. The shell's status bar tightens at the
+ * same width.
+ */
+const LABELS_MIN_VIEWPORT = 520;
+/** 0 below LABELS_MIN_VIEWPORT, no limit from it up (max() is Chrome 79, Safari 11.1, Firefox 75; the factor stays small enough for any screen). */
+const LABEL_ROOM = `max(0px, calc((100vw - ${LABELS_MIN_VIEWPORT - 0.2}px) * 1000))`;
+
 const styles = {
 	group: {
 		display: 'inline-flex',
@@ -58,7 +69,9 @@ const styles = {
 		background: on ? 'var(--rr-text-link)' : 'transparent',
 		color: on ? 'var(--rr-bg-paper)' : 'var(--rr-text-primary)',
 	}),
-	icon: { marginRight: 5, flexShrink: 0 } as CSSProperties,
+	// the icon's margin goes with its label on a narrow window
+	icon: { marginRight: `min(5px, ${LABEL_ROOM})`, flexShrink: 0 } as CSSProperties,
+	label: { overflow: 'hidden', maxWidth: LABEL_ROOM } as CSSProperties,
 };
 
 // =============================================================================
@@ -105,7 +118,7 @@ export const ModeSlider: React.FC = () => {
 				return (
 					<button key={value} type="button" role="radio" aria-checked={on} data-mode={value} tabIndex={on ? 0 : -1} title={title} style={styles.segment(on, i === 0)} onClick={() => setMode(value)}>
 						<Icon size={ICON} aria-hidden style={styles.icon} />
-						{label}
+						<span style={styles.label}>{label}</span>
 					</button>
 				);
 			})}

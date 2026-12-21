@@ -117,26 +117,41 @@ const styles = {
 		minWidth: 0,
 		overflow: 'hidden',
 	} as CSSProperties,
+	// fills the status bar's app slot: the buttons keep their width at any window width; the notice and the
+	// error take only what is left (a 0 width that grows), so they never widen the bar's left column or
+	// move the centre switch; each one's title carries its whole text
 	statusPending: {
 		display: 'flex',
 		alignItems: 'center',
-		// shrinks inside the status bar's app slot when the window is narrow: the notice and the error give way, the buttons stay
+		flex: 1,
 		minWidth: 0,
-		gap: 10,
 		fontSize: 12,
 		color: 'var(--rr-text-secondary)',
 		fontFamily: 'var(--rr-font-family)',
 	} as CSSProperties,
 	statusPendingText: {
+		width: 0,
+		flexGrow: 1,
 		minWidth: 0,
 		overflow: 'hidden',
 		textOverflow: 'ellipsis',
 		whiteSpace: 'nowrap',
 	} as CSSProperties,
+	// Commit all / Discard all: never shrink; a grid, since flexbox gap needs Chrome 84 / Safari 14.1
+	statusPendingActions: {
+		display: 'grid',
+		gridAutoFlow: 'column',
+		columnGap: 10,
+		flexShrink: 0,
+		marginLeft: 10,
+	} as CSSProperties,
 	// the conflict error in the status bar: one line that gives way like the notice (full text in its title)
 	statusPendingError: {
-		color: 'var(--rr-error-color, #d9534f)',
+		color: 'var(--rr-color-error)',
+		width: 0,
+		flexGrow: 1,
 		minWidth: 0,
+		marginLeft: 10,
 		overflow: 'hidden',
 		textOverflow: 'ellipsis',
 		whiteSpace: 'nowrap',
@@ -299,10 +314,10 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 
 	// The status-bar app slot: once something is pending, what that state
 	// means and the two ways out. The Coder / Builder switch is NOT here: it
-	// sits in the bar's centre column (MODE_SWITCH below). The bar gives this
-	// slot the width it needs (moving the switch right if it must), and only
-	// on a narrow window cuts the notice and the error with an ellipsis, so
-	// each one's title carries the whole text.
+	// sits in the bar's centre column (MODE_SWITCH below). The buttons keep
+	// their width at any window width; the notice and the error take only the
+	// room left beside them (so the switch stays centred while the identity and
+	// the buttons fit in half the bar), each with its whole text in its title.
 	const pendingNotice = `${pendingCount} uncommitted change${pendingCount === 1 ? '' : 's'} — saved to your workspace, not yet committed to the server.`;
 	const statusNode = useMemo(() => (
 		<div style={styles.statusPending}>
@@ -311,8 +326,10 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 					<span style={styles.statusPendingText} title={pendingNotice}>
 						{pendingNotice}
 					</span>
-					<Button variant="ghost" small onClick={() => { void commitAllPending(); }}>Commit all</Button>
-					<Button variant="ghost" small onClick={() => setDiscardConfirm(true)}>Discard all</Button>
+					<span style={styles.statusPendingActions}>
+						<Button variant="ghost" small onClick={() => { void commitAllPending(); }}>Commit all</Button>
+						<Button variant="ghost" small onClick={() => setDiscardConfirm(true)}>Discard all</Button>
+					</span>
 					{pendingError && <span style={styles.statusPendingError} title={pendingError}>{pendingError}</span>}
 				</>
 			)}

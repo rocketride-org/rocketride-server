@@ -7,9 +7,11 @@
  * node:test suite for the status bar's two layouts. With no centre content the
  * bar is the one-row layout (identity, app slot, status) unchanged. With an
  * app's centre content (e.g. an app's mode switch) it becomes three grid
- * columns: the centre content centred on the bar; the identity + app slot
- * (left) and the shell status (right) each clipping, text with an ellipsis,
- * so neither can run under the centre. Run via `./builder shell:test`.
+ * columns: the centre content centred on the bar; the identity + app slot on
+ * the left, never squeezed below the app's own content (its buttons), with
+ * plain app text giving way first; the shell status on the right, clipping
+ * with an ellipsis. On a narrow window the identity gives way by viewport
+ * width. Run via `./builder shell:test`.
  */
 
 /// <reference types="node" />
@@ -27,6 +29,11 @@ import StatusBar from './StatusBar';
 const BASE = { appName: 'RocketRide', isConnected: true, isAuthenticated: true, statusMessage: 'Saved', onToggleBottomPanel: () => undefined };
 
 const CENTER = <i data-center-marker="1">switch</i>;
+
+/** The length StatusBar uses to drop a part below a viewport width (its fromViewport()). */
+const below = (px: number): string => `max(0px, calc((100vw - ${px - 0.2}px) * 1000))`;
+/** Escapes a string for a RegExp. */
+const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const APP = <b data-app-marker="1">2 pending</b>;
 
 /**
@@ -100,6 +107,9 @@ describe('StatusBar with centre content', () => {
 		// equal 1fr sides centre the middle column; the left one's minimum is its content (auto), the right one's is 0
 		assert.match(open, /grid-template-columns:minmax\(auto, 1fr\) auto minmax\(0, 1fr\)/);
 		assert.match(open, /overflow:hidden/, 'nothing spills past the bar on a very narrow window');
+		const tight = esc(`max(8px, min(12px, ${below(520)}))`);
+		assert.match(open, new RegExp(`padding:0 ${tight}`), 'the side padding tightens to 8px below 520px');
+		assert.match(open, new RegExp(`column-gap:${tight}`));
 	});
 
 	it('never squeezes the left column below its content: it does not clip, so the app content keeps its width (and its buttons)', () => {
@@ -109,15 +119,25 @@ describe('StatusBar with centre content', () => {
 		assert.doesNotMatch(left, /min-width:0/, 'a 0 minimum would let the grid squeeze it to half the bar');
 		assert.doesNotMatch(left, /overflow:hidden/, 'a clipping column has a 0 automatic minimum');
 		assert.match(left, /white-space:nowrap/);
-		// the identity labels are never cut
-		assert.match(children[0], /<span style="cursor:pointer">RocketRide<\/span>/);
-		assert.match(children[0], /<span>Connected<\/span>/);
+		assert.doesNotMatch(left, /gap:/, 'margins space the identity (flex gap is Chrome 84 / Safari 14.1)');
+		assert.match(children[0], />RocketRide<\/span>/);
+		assert.match(children[0], />Connected<\/span>/);
 	});
 
-	it('caps the app slot by the viewport, so on a narrow window its content gives way and the centre stays on the bar', () => {
+	it("does not cap the app slot: its content keeps its minimum (an app's buttons), and plain text from the app gives way instead", () => {
 		const html = renderToStaticMarkup(<StatusBar {...BASE} appContent={APP} centerContent={CENTER} />);
-		const { children } = columns(html);
-		assert.match(children[0], /<div style="[^"]*min-width:0;[^"]*overflow:hidden;[^"]*max-width:calc\(100vw - \d+px\)"><b data-app-marker/);
+		assert.doesNotMatch(html, /max-width:calc/, 'no viewport cap on the slot');
+		assert.match(columns(html).children[0], new RegExp(`<div style="[^"]*flex:1;min-width:0;overflow:hidden;padding:0 0 0 ${esc(`max(8px, min(20px, ${below(520)}))`)}"><b data-app-marker`));
+		const text = renderToStaticMarkup(<StatusBar {...BASE} appContent="3 pending" centerContent={CENTER} />);
+		assert.match(columns(text).children[0], /<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;width:0;flex-grow:1">3 pending<\/span>/, 'a 0 width that grows: it adds nothing to the left column');
+	});
+
+	it('on a narrow window the identity gives way by viewport width: its name below 600px, its state label below 520px; the dot stays, titled with the state', () => {
+		const left = columns(renderToStaticMarkup(<StatusBar {...BASE} appContent={APP} centerContent={CENTER} />)).children[0];
+		assert.match(left, new RegExp(`<span style="cursor:pointer;overflow:hidden;max-width:${esc(below(600))}">RocketRide</span>`));
+		assert.match(left, new RegExp(`flex-shrink:0;margin-left:${esc(`min(8px, ${below(600)})`)}" title="Connected"></span>`));
+		assert.match(left, new RegExp(`<span style="overflow:hidden;max-width:${esc(below(520))};margin-left:${esc(`min(8px, ${below(520)})`)}">Connected</span>`));
+		assert.doesNotMatch(left, /display:none/, 'clipped, not removed: the labels stay in the accessibility tree');
 	});
 
 	it('lets the right column shrink to nothing and clip its text', () => {
@@ -134,8 +154,9 @@ describe('StatusBar with centre content', () => {
 		const { children } = columns(text);
 		assert.match(children[0], new RegExp(ellipsis.source + '3 pending'));
 		assert.match(children[2], new RegExp(ellipsis.source + 'Saved'));
+		assert.match(children[2], new RegExp(ellipsis.source + 'Ready'), '"Ready" ends in an ellipsis instead of being cut at its start');
 		const element = renderToStaticMarkup(<StatusBar {...BASE} appContent={APP} centerContent={CENTER} />);
-		assert.match(element, /max-width:calc\(100vw - \d+px\)"><b data-app-marker/, 'an element is mounted directly in the app slot');
+		assert.match(element, /overflow:hidden;padding:[^"]*"><b data-app-marker/, 'an element is mounted directly in the app slot');
 	});
 
 	it('without app content the left column holds only the identity', () => {

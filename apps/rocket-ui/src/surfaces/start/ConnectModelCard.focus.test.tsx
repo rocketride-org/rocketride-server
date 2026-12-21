@@ -57,7 +57,7 @@ const shell = load('shell') as { ConnectionManager: { getInstance(): { getClient
 shell.ConnectionManager.getInstance().getClient = () => ({});
 
 const { ConnectTray, mayMoveFocus, openConnect, trayFocusTarget } = load('./ConnectModelCard') as typeof import('./ConnectModelCard');
-const { focusBoxAfterConnect } = load('./BuilderStart') as typeof import('./BuilderStart');
+const { focusBoxAfterConnect, readyHandOff, modelReadyText, MODEL_READY } = load('./BuilderStart') as typeof import('./BuilderStart');
 
 // =============================================================================
 // THE STAND-IN DOCUMENT
@@ -543,6 +543,31 @@ test('once connected, the box takes the focus only if it is nowhere (it went wit
 	elsewhere.blur();
 	handOff(false);
 	focusIsOn(doc, box);
+});
+
+test('a model that turns ready by a read of its own, the chip showing, hands the focus to the box and is announced; a tray connect was announced already', () => {
+	const said = 'Connected to Anthropic.';
+	assert.deepEqual(readyHandOff(true, true, said, true), { focus: true, announce: null });
+	assert.deepEqual(readyHandOff(false, true, said, true), { focus: true, announce: said });
+	assert.deepEqual(readyHandOff(false, true, said, false), { focus: false, announce: said }, 'the box is not on view (another screen shows): announced, the focus stays');
+	assert.deepEqual(readyHandOff(false, false, said, true), { focus: false, announce: null }, 'ready all along (a first read, a reconnect): nothing');
+});
+
+test('what is announced names the provider the turn will ask, else says a model is connected', () => {
+	const anthropic = { id: 'anthropic', title: 'Anthropic' } as unknown as Provider;
+	const read = { setup: { providers: [anthropic], ready: [anthropic] } as unknown as ModelSetup, keyFields: undefined };
+	assert.equal(
+		modelReadyText(read, () => ({ provider: 'anthropic', model: 'x' }) as never),
+		'Connected to Anthropic.'
+	);
+	assert.equal(
+		modelReadyText(read, () => undefined),
+		MODEL_READY
+	);
+	assert.equal(
+		modelReadyText('failed', () => undefined),
+		MODEL_READY
+	);
 });
 
 test('the start screen hands the focus to the box through that rule, not unguarded', () => {

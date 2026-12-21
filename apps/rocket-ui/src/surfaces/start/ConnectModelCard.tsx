@@ -568,7 +568,8 @@ export const ConnectTray = forwardRef<HTMLElement, ConnectTrayProps>(({ id, setu
 					<p style={styles.text}>{rowText(row)}</p>
 					{row.button ? (
 						<span {...(i === firstRowWithButton ? { [FIRST]: '' } : {})}>
-							<Button variant={i === firstRowWithButton ? 'primary' : 'secondary'} wrap disabled={disabled || !!busy} onClick={() => take(row)}>
+							{/* step: later rows are ghost, not secondary: the brand colour is too faint as text on the box in some themes */}
+							<Button variant={i === firstRowWithButton ? 'primary' : 'ghost'} wrap disabled={disabled || !!busy} onClick={() => take(row)}>
 								{busy === row.provider.id ? CONNECTING : row.button}
 							</Button>
 						</span>
@@ -635,7 +636,7 @@ export const ConnectTray = forwardRef<HTMLElement, ConnectTrayProps>(({ id, setu
 					{provider && !pickedIsReady && !pickedUnchosen && !keyField && (
 						<div style={styles.stack}>
 							<p style={styles.text}>{setupElsewhereText(provider)}</p>
-							<Button variant="secondary" disabled={disabled} onClick={toConnections}>
+							<Button variant="ghost" disabled={disabled} onClick={toConnections}>
 								Set up in Agent Connections
 							</Button>
 						</div>

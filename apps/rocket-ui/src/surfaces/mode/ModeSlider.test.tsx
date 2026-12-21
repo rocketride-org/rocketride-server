@@ -95,6 +95,16 @@ test('the switch is a radiogroup of two radios, and aria-checked follows the mod
 	}
 });
 
+test('on a window narrower than 520px the switch shows its icons only: the labels are clipped, not removed, and each segment keeps its title', () => {
+	reset('coder');
+	const html = renderToStaticMarkup(<ModeSlider />);
+	const room = 'max(0px, calc((100vw - 519.8px) * 1000))';
+	for (const label of ['Coder', 'Builder']) assert.ok(html.includes(`<span style="overflow:hidden;max-width:${room}">${label}</span>`), `${label} is clipped by width`);
+	assert.equal(html.split(`margin-right:min(5px, ${room})`).length - 1, 2, 'each icon\u2019s margin goes with its label');
+	assert.doesNotMatch(html, /display:none/);
+	assert.equal((html.match(/<button[^>]*title="/g) ?? []).length, 2);
+});
+
 // =============================================================================
 // CONTRAST, IN EVERY THEME
 // =============================================================================
