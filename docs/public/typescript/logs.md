@@ -93,7 +93,7 @@ resolves a trace by its begin event's continuum seq (pass the trace's own
 monotonic and unique across normal runs, segment seals, and engine restarts
 (unlike pipe slot IDs, which recycle within a run), **unless** the stream is
 wiped with `delete(stream, { all: true })` while no live writer is active, which
-removes the control file and resets `logSeq` from `1`. Hosts that own a live subscription feed
+removes the control file, after which `logSeq` may restart from `1`. Hosts that own a live subscription feed
 arriving events to the session via `ingestLive(event)`; while pinned, arrival
 paces delivery.
 
@@ -207,8 +207,9 @@ use `read()` for filtered or narrow ranged queries.
 Destructive. `beforeTime` drops segments wholly older than the cutoff (chapters
 trimmed, horizon advanced). `all: true` deletes all sealed historical segments,
 clears the chapter list, and removes the control file — when no live writer is
-active, the next fresh run restarts `logSeq` from `1` (previously held `logSeq`
-/ `beginSeq` values may be reissued).
+active, the next fresh run may restart `logSeq` from `1`: a new engine does (and
+previously held `logSeq` / `beginSeq` values may be reissued), while an engine
+kept idle from before the delete and restarted goes on above the old numbers.
 
 Calling `delete(stream, { all: true })` **during a live run** deletes historical
 sealed segments and clears the chapter list, while the active writer retains its
@@ -216,7 +217,7 @@ sealed segments and clears the chapter list, while the active writer retains its
 `read()` and `segment()`, though `chapters()` will not list that run's cleared
 chapter), and recreates the control file so subsequent runs continue above that
 sequence rather than resetting to `1`. Terminate the live run **before
-deletion** if you want to clear the stream completely and reset `logSeq` to `1`.
+deletion** if you want to clear the stream completely and let `logSeq` restart from `1`.
 
 ```typescript
 await client.log.delete(stream, { beforeTime: Date.now() / 1000 - 86400 });

@@ -915,7 +915,7 @@ class LogEventStream:
 
         IDENTITY CONTRACT: a trace is identified by its BEGIN event's
         continuum seq — monotonic and unique across normal runs, segment seals,
-        and engine restarts (resetting to 1 only if the stream is wiped with
+        and engine restarts (it may restart from 1 only after the stream is wiped with
         ``delete(..., all=True)``). The flow
         events' ``body.id`` is a pipe SLOT, reused across requests, and
         cannot name a trace. Resolution is deterministic and

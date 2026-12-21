@@ -721,8 +721,8 @@ dvr.closeEventStream();
 Run boundaries appear in the recorded stream as `apaevt_log_lifecycle`
 events (§5.8). Every recorded event body carries `eventTime` plus `logSeq`,
 the per-stream continuum sequence: strictly monotonic across runs, seals, and
-engine restarts (resetting to `1` only if the stream is wiped with
-`delete(all=True)`), so it is the global ordering key the live socket lacks —
+engine restarts (it may restart from `1` only after the stream is wiped
+with `delete(all=True)`), so it is the global ordering key the live socket lacks —
 use it to de-duplicate a backfill against events you already captured live.
 
 ### 8.3 Saved log documents (retired)

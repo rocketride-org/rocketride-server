@@ -286,6 +286,63 @@ class TestTeamGate:
 
 
 # ============================================================================
+# Delete all: the server's logSeq watermark for the stream
+# ============================================================================
+
+
+class TestDeleteAllWatermark:
+    """``all: true`` drops the server's delivered-``logSeq`` watermark of the stream unless a writer is live on it."""
+
+    SCOPE = 'team-x'
+    STREAM = 'proj-1.chat_1.deploy'
+
+    @pytest.fixture
+    def conn(self, reader_stub, monkeypatch):
+        """A controller's connection whose reader names one stream, with that stream's watermark seeded."""
+        scope, stream = self.SCOPE, self.STREAM
+
+        class ScopedReader:
+            def __init__(self, *args, **kwargs):
+                self._scope_id = scope
+                self._stream = stream
+                self.delete = AsyncMock(return_value={'deletedSegments': 3})
+
+        monkeypatch.setattr(cmd_mod, 'RunLogReader', ScopedReader)
+        monkeypatch.setattr(cmd_mod, 'WRITERS', {})
+        conn = _make_conn(_account_info())
+        self.key = cmd_mod.writer_key(scope, stream)
+        conn._server = SimpleNamespace(_continuum_seq_watermarks={self.key: 42, 'team-x/other.stream.deploy': 7})
+        return conn
+
+    @pytest.mark.asyncio
+    async def test_delete_all_with_no_writer_drops_the_streams_watermark(self, conn):
+        """No writer: the stream's watermark is gone, another stream's is kept."""
+        result = await conn._log_delete({}, _args(all=True))
+        assert result['body'] == {'deletedSegments': 3}
+        assert conn._server._continuum_seq_watermarks == {'team-x/other.stream.deploy': 7}
+
+    @pytest.mark.asyncio
+    async def test_delete_all_with_a_writer_that_is_no_longer_live_drops_the_watermark(self, conn, monkeypatch):
+        """A registered writer that has ended does not hold the watermark."""
+        monkeypatch.setattr(cmd_mod, 'WRITERS', {self.key: SimpleNamespace(is_live=False)})
+        await conn._log_delete({}, _args(all=True))
+        assert self.key not in conn._server._continuum_seq_watermarks
+
+    @pytest.mark.asyncio
+    async def test_delete_all_while_a_writer_is_live_keeps_the_watermark(self, conn, monkeypatch):
+        """A live writer goes on above its sequence, so the watermark that guards it stays."""
+        monkeypatch.setattr(cmd_mod, 'WRITERS', {self.key: SimpleNamespace(is_live=True)})
+        await conn._log_delete({}, _args(all=True))
+        assert conn._server._continuum_seq_watermarks[self.key] == 42
+
+    @pytest.mark.asyncio
+    async def test_delete_before_a_time_keeps_the_watermark(self, conn):
+        """Only ``all: true`` drops the watermark; a cutoff delete leaves it."""
+        await conn._log_delete({}, _args(beforeTime=100.0))
+        assert conn._server._continuum_seq_watermarks[self.key] == 42
+
+
+# ============================================================================
 # Delete arguments
 # ============================================================================
 
