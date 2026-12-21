@@ -50,7 +50,8 @@
 			"connectionOwned": {
 				"message": "tool_tenki runs on a Luxor Sandbox connection, so its API URL and sandbox gateway are the connection's; clear the node's API URL (or set it back to https://api.luxor.ai) and its Sandbox gateway URL, and set them on the connection instead",
 				"defaults": ["https://api.luxor.ai", "https://api.tenki.cloud"],
-				"defaultScheme": "https"
+				"defaultScheme": "https",
+				"defaultHosts": ["api.tenki.cloud"]
 			}
 		},
 		"tenki.gateway_url": {
