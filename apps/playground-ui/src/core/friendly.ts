@@ -154,3 +154,35 @@ export function titleFromFiles(names: string[]): string {
 export function fileCount(count: number): string {
 	return count === 1 ? '1 file' : `${count} files`;
 }
+
+// =============================================================================
+// FAILURES
+// =============================================================================
+
+/** Who reads a failure: an org admin or not, and whether the workspace holds a plan. */
+export interface FailureViewer {
+	admin: boolean;
+	held: boolean;
+}
+
+/**
+ * The plain-words sentence for a failed request (Simple shows only this).
+ * Out of tokens, only an admin is told where to buy; anyone else gets the
+ * fact and nothing to press. An unknown viewer reads as a member.
+ *
+ * @param code - The failure's code, if any.
+ * @param agentName - The agent's name.
+ * @param error - The failure's own message, if any.
+ * @param who - Who is reading (default: a member).
+ * @returns The sentence.
+ */
+export function failureSentence(code: string | undefined, agentName: string, error: string | undefined, who: FailureViewer = { admin: false, held: false }): string {
+	if (code === 'SUBSCRIPTION_REQUIRED') return `${agentName} needs a subscription. Subscribe in the store, then send again.`;
+	if (code === 'OUT_OF_CREDITS') {
+		const fact = `Your workspace is out of tokens, so ${agentName} couldn't run.`;
+		if (!who.admin) return fact;
+		return who.held ? `${fact} Buy tokens in Settings, Billing.` : `${fact} Buy tokens or choose a plan in Settings, Billing.`;
+	}
+	if (code === 'TASK_NOT_REGISTERED' || code === 'permission_denied') return "This agent isn't available to you. It may have been removed, or it isn't shared with you.";
+	return `${agentName} couldn't answer: ${error ?? 'the request failed'}`;
+}
