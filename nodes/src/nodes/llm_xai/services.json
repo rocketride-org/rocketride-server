@@ -115,10 +115,61 @@
 			"type": "string",
 			"title": "Model",
 			"description": "LLM model",
-			"default": "grok-3",
+			"default": "grok-4.3",
 			"enum": {
+				"grok-4.6": {
+					"title": "Grok 4.6",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 500000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"grok-4.5": {
+					"title": "Grok 4.5",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 500000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"grok-4.3": {
+					"title": "Grok 4.3",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"grok-4.20-multi-agent": {
+					"title": "Grok 4.20 Multi-Agent Beta",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"grok-build-0.1": {
+					"title": "Grok Build 0.1",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 256000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 230400 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"grok-4.20": {
+					"title": "Grok 4.20",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 1000000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
 				"grok-4-1-fast-reasoning": {
 					"title": "Grok 4.1 Fast",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 2000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
@@ -126,20 +177,15 @@
 				},
 				"grok-4-1-fast-non-reasoning": {
 					"title": "Grok 4.1 Fast Non-Reasoning",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 2000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
 					]
 				},
-				"grok-code-fast-1": {
-					"title": "Grok Code Fast 1",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 256000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 10000 }
-					]
-				},
 				"grok-4-fast-reasoning": {
 					"title": "Grok 4 Fast",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 2000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
@@ -147,13 +193,23 @@
 				},
 				"grok-4-fast-non-reasoning": {
 					"title": "Grok 4 Fast Non-Reasoning",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 2000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
 					]
 				},
+				"grok-code-fast-1": {
+					"title": "Grok Code Fast 1",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 256000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 10000 }
+					]
+				},
 				"grok-4-0709": {
 					"title": "Grok 4",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 256000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 256000 }
@@ -161,6 +217,7 @@
 				},
 				"grok-3-mini": {
 					"title": "Grok 3 Mini",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 131072 }
@@ -168,65 +225,10 @@
 				},
 				"grok-3": {
 					"title": "Grok 3",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 131072 }
-					]
-				},
-				"grok-4.20": {
-					"title": "xAI: Grok 4.20",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 2000000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 1800000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"grok-4.20-multi-agent": {
-					"title": "xAI: Grok 4.20 Multi-Agent",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 2000000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 1800000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"grok-4.3": {
-					"title": "xAI: Grok 4.3",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 900000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"grok-4.5": {
-					"title": "xAI: Grok 4.5",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 500000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 450000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"grok-build-0.1": {
-					"title": "xAI: Grok Build 0.1",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 256000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 230400 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"grok-latest": {
-					"title": "xAI: Grok Latest",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 500000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 450000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"grok-4.6": {
-					"title": "SpaceXAI: Grok 4.6",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 500000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 450000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
 				"custom": {
@@ -247,7 +249,8 @@
 		"type": "xai",
 		"label": "xAI",
 		"description": "The xAI API, with an API key.",
-		"properties": ["llm_xai.apikey"]
+		"properties": ["llm_xai.apikey"],
+		"scopes": [{ "field": "model" }]
 	},
 	//
 	// Optional:
@@ -258,9 +261,9 @@
 	//		rrext_credentials create takes them (${NAME} reads the environment).
 	//
 	"test": {
-		"profiles": ["grok-4-1-fast-reasoning"],
+		"profiles": ["grok-4.3"],
 		// A dummy key: the mocked SDK sends nothing
-		"connection": { "secretFields": { "apikey": "xai-mock-placeholder-for-tests" } }, // gitleaks:allow
+		"connection": { "secretFields": { "apikey": "xai-mock-placeholder-for-tests" }, "scopes": { "model": "*" } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{

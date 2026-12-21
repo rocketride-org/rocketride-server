@@ -3341,6 +3341,42 @@ async def test_add_refuses_a_pipe_whose_node_names_no_connection_naming_the_file
     assert registry.publish_calls == [] and _written(content_store) == {}
 
 
+@pytest.fixture
+def rail_connected(monkeypatch):
+    """_LLM is a node the rail alone serves: its declaration is known only once the request resolved it."""
+    from ai.modules.task import node_store, task_credentials
+    from ai.modules.task.task_credentials import CredentialDecl, ScopeField
+
+    decl = CredentialDecl('anthropic', (ScopeField('model'),))
+
+    async def resolve(account_info, pipeline, *, strict=True):
+        named = {component.get('provider') for component in pipeline.get('components') or []}
+        return {_LLM: {'definition': {}, 'entry': {}}} if _LLM in named else {}
+
+    monkeypatch.setattr(node_store, 'resolve', resolve)
+    monkeypatch.setattr(
+        task_credentials,
+        'service_credential',
+        lambda provider: decl if provider == _LLM and _LLM in node_store._resolved.get() else None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_add_reads_a_rail_nodes_connection_before_it_checks_and_records_the_pipes(
+    registry, content_store, rail_connected
+):
+    """A node the rail serves is resolved for the bundle's pipes: one naming no connection is refused, one is recorded."""
+    unnamed = _app_zip(files={'pipelines/a.pipe': _connected_pipe('a', '')})
+    named = _app_zip(files={'pipelines/a.pipe': _connected_pipe('a')})
+
+    refused = await handle_app_add(_FakeConn(), _add_request(data=unnamed))
+    added = await handle_app_add(_FakeConn(), _add_request(data=named))
+
+    recorded = [(use['node'], use['name']) for use in registry.publish_calls[0]['metadata']['uses']]
+    assert (refused['success'], len(registry.publish_calls), recorded) == (False, 1, [('llm_1', 'Anthropic')])
+    assert added['success'] is True
+
+
 def test_a_rail_row_carries_the_versions_record_and_none_when_it_has_none():
     use = {'node': 'llm_1', 'type': 'anthropic', 'name': 'Anthropic', 'pipe': 'pipelines/a.pipe'}
 

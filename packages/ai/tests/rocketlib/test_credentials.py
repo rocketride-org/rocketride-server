@@ -457,6 +457,20 @@ def test_a_field_holding_a_container_is_read_only_too():
     assert served.fields['port'] == 5432
 
 
+def test_the_segment_settings_cannot_be_edited_to_widen_what_is_allowed():
+    served = Credential(
+        {'type': 'fxdb', 'fields': {}, 'scopes': {'collection': ['logs-*']}, 'segments': ['collection']}
+    )
+
+    try:
+        served['segments'].clear()
+    except AttributeError:
+        pass
+
+    assert served['segments'] == ('collection',)
+    assert not served.allows('collection', 'logs-2026/private')
+
+
 def test_editing_the_answered_body_afterwards_does_not_reach_the_credential():
     """The caller keeps no handle on what it passed in."""
     body = {'type': 'fxdb', 'fields': {'login': {'password': 'not-real'}}}

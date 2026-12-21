@@ -6099,19 +6099,34 @@ class TaskServer(DAPBase):
             starting_or_running = engine.state in (EngineState.RUNNING, EngineState.STARTING)
             if not control.dormant and not (starting_or_running and not control.moved):
                 continue
+            judged = control.pipeline
             try:
                 ends = await rests_on(control, revoked)
             except Exception as exc:  # noqa: BLE001 - unreadable: the revoke stands
                 warning(f'A run on a revoked consent could not be checked ({type(exc).__name__}); it is ended')
                 ends = True
-            if ends:
+            # A restart put in place while the old spec was read was held to this revoke as it took effect
+            # (_spec_revoked): the verdict on the old spec ends nothing
+            if ends and control.pipeline is judged:
                 ended += 1
-                self._in_background(
-                    self.stop_task(control.key, reason=CONSENT_REVOKED_REASON), f'stop of {control.key}'
-                )
+                self._in_background(self._end_judged_run(control, judged), f'stop of {control.key}')
         if ended:
             self.debug_message(f'A consent grant of {revoked.owner_kind} {revoked.owner_id} was revoked: {ended} ended')
         return ended
+
+    async def _end_judged_run(self, control: TaskControl, judged: Any) -> None:
+        """
+        Stop a run a revoke judged to rest on its grant, while the control still runs the spec that was judged.
+
+        A restart that replaced the spec before the stop ran was held to the revoke as it took effect
+        (:meth:`_spec_revoked`), so the stop is not made for it.
+
+        Args:
+            control: The control judged.
+            judged: The pipeline the verdict read (``control.pipeline`` then).
+        """
+        if control.pipeline is judged:
+            await self.stop_task(control.key, reason=CONSENT_REVOKED_REASON)
 
     def publish_consent_revoked(self, revoked: Revoked) -> None:
         """

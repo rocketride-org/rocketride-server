@@ -48,7 +48,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": ["A component that connects to OpenAI's latest GPT models for advanced natural language ", "processing. It supports tasks such as text generation, summarization, question ", "answering, and chat-based interactions. With access to state-of-the-art language ", "models like GPT-5.4, GPT-5, GPT-4o, and GPT-4o-mini, this component enables ", "high-quality, context-aware responses and creative text generation. Configurable with ", "API keys and deployment options, it allows seamless integration into AI-driven ", "workflows with scalable performance and enhanced multimodal capabilities."],
+	"description": ["A component that connects to OpenAI's latest GPT models for advanced natural language ", "processing. It supports tasks such as text generation, summarization, question ", "answering, and chat-based interactions. With access to state-of-the-art language ", "models like GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.1 Terra and GPT-6 Luna, this component enables ","high-quality, context-aware responses and creative text generation. Configurable with ", "API keys and deployment options, it allows seamless integration into AI-driven ", "workflows with scalable performance and enhanced multimodal capabilities."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -124,342 +124,45 @@
 			"type": "string",
 			"title": "Model",
 			"description": "LLM model",
-			"default": "gpt-5.2",
+			"default": "gpt-6.2-sol",
 			"enum": {
-				"gpt-5.4": {
-					"title": "GPT-5.4",
+				"gpt-6.3-astra": {
+					"title": "GPT-6.3 Astra",
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
-				"gpt-5.4-pro": {
-					"title": "GPT-5.4 Pro",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"gpt-5.4-mini": {
-					"title": "GPT-5.4-mini",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"gpt-5.4-nano": {
-					"title": "GPT-5.4-nano",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"gpt-4o": {
-					"title": "GPT-4o",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 }
-					]
-				},
-				"gpt-4o-mini": {
-					"title": "GPT-4o-mini",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 }
-					]
-				},
-				"gpt-5": {
-					"title": "GPT-5",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"gpt-5.1": {
-					"title": "GPT-5.1",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"gpt-5.2": {
-					"title": "GPT-5.2",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"gpt-5-mini": {
-					"title": "GPT-5-mini",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"gpt-5-nano": {
-					"title": "GPT-5-nano",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"gpt-3.5-turbo": {
-					"title": "OpenAI: GPT-3.5 Turbo",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 16385 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
-					]
-				},
-				"gpt-3.5-turbo-16k": {
-					"title": "OpenAI: GPT-3.5 Turbo 16k",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 16385 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
-					]
-				},
-				"gpt-4": {
-					"title": "OpenAI: GPT-4",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 8191 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
-					]
-				},
-				"gpt-4.1": {
-					"title": "OpenAI: GPT-4.1",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 }
-					]
-				},
-				"gpt-4.1-mini": {
-					"title": "OpenAI: GPT-4.1 Mini",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 }
-					]
-				},
-				"gpt-4.1-nano": {
-					"title": "OpenAI: GPT-4.1 Nano",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 }
-					]
-				},
-				"gpt-4-turbo": {
-					"title": "OpenAI: GPT-4 Turbo",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
-					]
-				},
-				"gpt-5.1-chat-latest": {
-					"title": "GPT-5.1 Chat Latest",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 }
-					]
-				},
-				"gpt-5.2-chat-latest": {
-					"title": "GPT-5.2 Chat Latest",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 }
-					]
-				},
-				"gpt-5.3-chat-latest": {
-					"title": "GPT-5.3 Chat Latest",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 }
-					]
-				},
-				"gpt-5-chat-latest": {
-					"title": "GPT-5 Chat Latest",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 }
-					]
-				},
-				"o1": {
-					"title": "OpenAI: o1",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 100000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"o3": {
-					"title": "OpenAI: o3",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 100000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"o3-mini": {
-					"title": "OpenAI: o3 Mini",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 100000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"o4-mini": {
-					"title": "OpenAI: o4 Mini",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 100000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"gpt-5.5": {
-					"title": "OpenAI: GPT-5.5",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"gpt-4-turbo-preview": {
-					"title": "OpenAI: GPT-4 Turbo Preview",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
-					]
-				},
-				"gpt-5.6-luna": {
-					"title": "OpenAI: GPT-5.6 Luna",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"gpt-5.6-luna-pro": {
-					"title": "OpenAI: GPT-5.6 Luna Pro",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"gpt-5.6-sol": {
-					"title": "OpenAI: GPT-5.6 Sol",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"gpt-5.6-sol-pro": {
-					"title": "OpenAI: GPT-5.6 Sol Pro",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"gpt-5.6-terra": {
-					"title": "OpenAI: GPT-5.6 Terra",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"gpt-5.6-terra-pro": {
-					"title": "OpenAI: GPT-5.6 Terra Pro",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"gpt-chat-latest": {
-					"title": "OpenAI: GPT Chat Latest",
+				"chat-latest": {
+					"title": "Chat Latest",
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 }
 					]
 				},
-				"gpt-latest": {
-					"title": "OpenAI GPT Latest",
+				"gpt-6.2-astra": {
+					"title": "GPT-6.2 Astra",
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
-				"gpt-mini-latest": {
-					"title": "OpenAI GPT Mini Latest",
+				"gpt-6.2-sol": {
+					"title": "GPT-6.2 Sol",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
-				"gpt-oss-120b": {
-					"title": "OpenAI: gpt-oss-120b",
+				"gpt-6.1-terra": {
+					"title": "GPT-6.1 Terra",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 117964 },
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
 						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"gpt-oss-20b": {
-					"title": "OpenAI: gpt-oss-20b",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 117964 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"gpt-oss-safeguard-20b": {
-					"title": "OpenAI: gpt-oss-safeguard-20b",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"o3-mini-high": {
-					"title": "OpenAI: o3 Mini High",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 100000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"o3-pro": {
-					"title": "OpenAI: o3 Pro",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 100000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"o4-mini-high": {
-					"title": "OpenAI: o4 Mini High",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 100000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"gpt-5.2-chat": {
-					"title": "OpenAI: GPT-5.2 Chat",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 32000 }
 					]
 				},
 				"gpt-6.1-sol": {
@@ -487,19 +190,298 @@
 					]
 				},
 				"gpt-6-astra": {
-					"title": "OpenAI: GPT-6 Astra",
+					"title": "GPT-6 Astra",
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
-				"gpt-6-astra-pro": {
-					"title": "OpenAI: GPT-6 Astra Pro",
+				"gpt-5.6-sol": {
+					"title": "GPT-5.6 Sol",
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
 						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gpt-5.6-terra": {
+					"title": "GPT-5.6 Terra",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gpt-5.6-luna": {
+					"title": "GPT-5.6 Luna",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gpt-5.5": {
+					"title": "GPT-5.5",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gpt-5.5-pro": {
+					"title": "GPT-5.5 Pro",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gpt-5.4-mini": {
+					"title": "GPT-5.4 mini",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gpt-5.4-nano": {
+					"title": "GPT-5.4 nano",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gpt-5.4": {
+					"title": "GPT-5.4",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gpt-5.4-pro": {
+					"title": "GPT-5.4 Pro",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gpt-5.3-chat-latest": {
+					"title": "GPT-5.3 Chat",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 }
+					]
+				},
+				"gpt-5.2": {
+					"title": "GPT-5.2",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gpt-5.2-chat-latest": {
+					"title": "GPT-5.2 Chat",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 }
+					]
+				},
+				"gpt-5.1": {
+					"title": "GPT-5.1",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gpt-5.1-chat-latest": {
+					"title": "GPT-5.1 Chat",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 }
+					]
+				},
+				"gpt-5": {
+					"title": "GPT-5",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gpt-5-mini": {
+					"title": "GPT-5 mini",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gpt-5-nano": {
+					"title": "GPT-5 nano",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gpt-5-chat-latest": {
+					"title": "GPT-5 Chat",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 }
+					]
+				},
+				"gpt-oss-120b": {
+					"title": "gpt-oss-120b",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 117964 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gpt-oss-20b": {
+					"title": "gpt-oss-20b",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 117964 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"o3-pro": {
+					"title": "o3-pro",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 100000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"o3": {
+					"title": "o3",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 100000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"o4-mini": {
+					"title": "o4-mini",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 100000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gpt-4.1": {
+					"title": "GPT-4.1",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 }
+					]
+				},
+				"gpt-4.1-mini": {
+					"title": "GPT-4.1 mini",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 }
+					]
+				},
+				"gpt-4.1-nano": {
+					"title": "GPT-4.1 nano",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 }
+					]
+				},
+				"o3-mini": {
+					"title": "o3-mini",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 100000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"o1": {
+					"title": "o1",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 100000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gpt-4o-mini": {
+					"title": "GPT-4o mini",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 }
+					]
+				},
+				"gpt-4o": {
+					"title": "GPT-4o",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 }
+					]
+				},
+				"gpt-4-turbo": {
+					"title": "GPT-4 Turbo",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"gpt-4-turbo-preview": {
+					"title": "GPT-4 Turbo preview",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"gpt-3.5-turbo": {
+					"title": "GPT-3.5 Turbo",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 16385 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"gpt-4": {
+					"title": "GPT-4",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 8192 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 8192 }
 					]
 				},
 				"custom": {
@@ -521,7 +503,8 @@
 		"type": "openai",
 		"label": "OpenAI",
 		"description": "The OpenAI API, with an API key.",
-		"properties": ["llm_openai.apikey"]
+		"properties": ["llm_openai.apikey"],
+		"scopes": [{ "field": "model" }]
 	},
 	//
 	// Optional:
@@ -533,9 +516,9 @@
 	//
 	"test": [
 		{
-			"profiles": ["gpt-5.2", "gpt-5.4", "gpt-5.4-pro", "gpt-5.4-mini", "gpt-5.4-nano"],
+			"profiles": ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.5"],
 			// A dummy key: the mocked SDK sends nothing
-			"connection": { "secretFields": { "apikey": "sk-mock-placeholder-for-tests" } }, // gitleaks:allow
+			"connection": { "secretFields": { "apikey": "sk-mock-placeholder-for-tests" }, "scopes": { "model": "*" } }, // gitleaks:allow
 			"outputs": ["answers"],
 			"cases": [
 				{
@@ -550,8 +533,8 @@
 		{
 			"requires": ["ROCKETRIDE_OPENAI_KEY"],
 			"avoidMocks": true,
-			"connection": { "secretFields": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" } },
-			"profiles": ["gpt-4o-mini"],
+			"connection": { "secretFields": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" }, "scopes": { "model": "*" } },
+			"profiles": ["gpt-6-luna"],
 			"outputs": ["answers"],
 			"cases": [
 				{

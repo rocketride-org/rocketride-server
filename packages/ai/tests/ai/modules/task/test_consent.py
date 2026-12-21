@@ -1200,6 +1200,33 @@ async def test_a_revoke_ends_a_run_it_cannot_decide_for(
 
 
 @pytest.mark.asyncio
+async def test_a_revoke_judges_the_spec_a_restart_put_in_place_while_it_judged_the_old_one(
+    catalog, engines, nodes, rail, ring, consents, roles, monkeypatch
+):
+    """A restart replaced the spec while the walk read the old one: the old spec's verdict ends nothing.
+
+    The restart was held to the revoke as it took effect (``TaskServer._spec_revoked``).
+    """
+    from ai.modules.task import task_server
+
+    ring.add('row-1', 'user', USER)
+    granted = _grant(consents, ('user', USER), DOC_BRAIN, _use())
+    ts = _server()
+    control = await _published(ts, AGENT)
+    assert _ran(control)
+
+    async def judged(judged_control, revoked):
+        # The old spec rested on the grant; a restart lands while it was read
+        judged_control.pipeline = copy.deepcopy(judged_control.pipeline)
+        return True
+
+    monkeypatch.setattr(task_server, 'rests_on', judged)
+    ended = await _revoke(ts, consents, granted)
+
+    assert (_stops(engines), ended) == ([], 0)
+
+
+@pytest.mark.asyncio
 async def test_a_revoke_ends_a_run_with_no_person_that_rested_on_it(
     catalog, engines, nodes, rail, ring, consents, roles
 ):
