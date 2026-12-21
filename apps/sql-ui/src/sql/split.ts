@@ -513,10 +513,12 @@ export function codeWithOperands(sql: string, dialect: SqlDialect = 'unknown'): 
  *
  * @param sql - The buffer.
  * @param dialect - The engine dialect (decides `#` comments and nesting).
+ * @param executableAsComment - Blank `/*! *\/` and `/*M! *\/` too, as a server that skips them does.
  * @returns The buffer with comments blanked out.
  */
-export function stripSqlComments(sql: string, dialect: SqlDialect = 'unknown'): string {
-	const regions = scanRegions(sql, traitsFor(dialect));
+export function stripSqlComments(sql: string, dialect: SqlDialect = 'unknown', executableAsComment = false): string {
+	const traits = traitsFor(dialect);
+	const regions = scanRegions(sql, executableAsComment ? { ...traits, executableComments: false } : traits);
 	let out = '';
 	for (const region of regions) {
 		out += region.kind === 'comment' ? ' ' : sql.slice(region.start, region.end);

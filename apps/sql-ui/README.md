@@ -329,6 +329,14 @@ it, so it is checked as that statement: `EXPLAIN ANALYZE DELETE FROM orders`
 is asked about like the `DELETE` it would run. A plain `EXPLAIN` runs
 nothing and is never asked about.
 
+A MySQL `/*! … */` or MariaDB `/*M! … */` executable comment is read both
+ways here, as code and as a comment, because which one runs depends on the
+server and its version, and the app asks if either reading calls for it:
+`DELETE FROM orders /*M!100100 WHERE id = 1 */` is asked about, since MySQL
+skips that comment and deletes every row. The price is one extra
+confirmation for a bounded statement such as `DELETE FROM t /*!50000 WHERE
+id = 1 */`.
+
 Read that sentence literally. The check reads the statement text; it never
 consults the database, does not know what a `WHERE` clause actually matches,
 and prevents nothing. It is not called a safe mode anywhere, and when it is

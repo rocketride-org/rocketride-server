@@ -171,10 +171,11 @@ const CTE_MUTATIONS = ['update', 'delete'];
  *
  * @param sql - The statement text.
  * @param dialect - The engine dialect.
+ * @param executableAsComment - Drop `/*! *\/` and `/*M! *\/` comments too.
  * @returns The comment-free text, trimmed.
  */
-function normalize(sql: string, dialect: SqlDialect): string {
-	return stripSqlComments(sql, dialect).replace(/^[\s(]+/, '').trim();
+function normalize(sql: string, dialect: SqlDialect, executableAsComment = false): string {
+	return stripSqlComments(sql, dialect, executableAsComment).replace(/^[\s(]+/, '').trim();
 }
 
 /**
@@ -323,12 +324,29 @@ export function classifyStatement(sql: string, dialect: SqlDialect = 'unknown'):
  *   top-level MERGE is not confirmed either.
  * - Nothing here knows what the database will do with triggers or cascades.
  *
+ * A `/*! *\/` or `/*M! *\/` comment is judged both ways, as code and as a
+ * comment, and either finding is reported: MySQL skips `/*M! *\/`, and either
+ * server skips a `/*!NNNNN *\/` written for a newer version, so a WHERE that
+ * exists only inside one may not run.
+ *
  * @param sql - One statement.
  * @param dialect - The engine dialect.
  * @returns The finding, or null when nothing matched.
  */
 export function patternCheck(sql: string, dialect: SqlDialect = 'unknown'): PatternFinding | null {
 	const head = normalize(sql, dialect);
+	const asComment = normalize(sql, dialect, true);
+	return patternIn(head, dialect) ?? (asComment === head ? null : patternIn(asComment, dialect));
+}
+
+/**
+ * The pattern check on one reading of a statement.
+ *
+ * @param head - The statement, comment-free ({@link normalize}).
+ * @param dialect - The engine dialect.
+ * @returns The finding, or null when nothing matched.
+ */
+function patternIn(head: string, dialect: SqlDialect): PatternFinding | null {
 	if (!head) return null;
 
 	// EXPLAIN ANALYZE RUNS the statement it describes, and every call here

@@ -286,6 +286,14 @@ describe('patternCheck', () => {
 		assert.deepEqual(patternCheck('DELETE FROM t whereX'), { kind: 'DELETE without WHERE' });
 		assert.equal(patternCheck('DELETE FROM t WHERE id = 1'), null);
 	});
+
+	it('asks when either reading of a /*! */ or /*M! */ comment, code or comment, needs it', () => {
+		// MySQL skips /*M! */, and either server skips a newer version's /*! */
+		assert.deepEqual(patternCheck('DELETE FROM w /*M!100100 WHERE n = 1 */', 'mysql'), { kind: 'DELETE without WHERE' });
+		assert.deepEqual(patternCheck('UPDATE w SET n = 0 /*!99999 WHERE n = 1 */', 'unknown'), { kind: 'UPDATE without WHERE' });
+		assert.deepEqual(patternCheck('/*!50000 DROP TABLE w */', 'mysql'), { kind: 'DROP' });
+		assert.equal(patternCheck('DELETE FROM w /*M!100100 IGNORE */ WHERE n = 1', 'mysql'), null);
+	});
 });
 
 // =============================================================================
