@@ -618,7 +618,7 @@ export {
 };
 
 // The org's platform plan as the sign-in reply carries it (what holdsPlatformPlan takes).
-export type { PlatformPlan } from './modules/billing';
+export type { PlanAllowance, PlanTokensCardProps, PlatformPlan } from './modules/billing';
 
 // The shared desktop page's type surface (the component itself is exported
 // above and on shellApi; its default server adapter stays internal).

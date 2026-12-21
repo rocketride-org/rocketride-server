@@ -1073,6 +1073,10 @@ import type { DesktopGroup as Frozen_DesktopGroup } from '../contract/versions/v
 import type { DesktopGroup as Current_DesktopGroup } from './api';
 import type { DesktopLayout as Frozen_DesktopLayout } from '../contract/versions/v16';
 import type { DesktopLayout as Current_DesktopLayout } from './api';
+import type { PlanAllowance as Frozen_PlanAllowance } from '../contract/versions/v16';
+import type { PlanAllowance as Current_PlanAllowance } from './api';
+import type { PlanTokensCardProps as Frozen_PlanTokensCardProps } from '../contract/versions/v16';
+import type { PlanTokensCardProps as Current_PlanTokensCardProps } from './api';
 
 // VALUE floors — the live surface must still satisfy every frozen version.
 const _floor_v0: ShellApiV0 = {} as ShellApiShape;
@@ -2155,3 +2159,7 @@ const _t_DesktopGroup: Frozen_DesktopGroup = {} as Current_DesktopGroup;
 void _t_DesktopGroup;
 const _t_DesktopLayout: Frozen_DesktopLayout = {} as Current_DesktopLayout;
 void _t_DesktopLayout;
+const _t_PlanAllowance: Frozen_PlanAllowance = {} as Current_PlanAllowance;
+void _t_PlanAllowance;
+const _t_PlanTokensCardProps: Frozen_PlanTokensCardProps = {} as Current_PlanTokensCardProps;
+void _t_PlanTokensCardProps;

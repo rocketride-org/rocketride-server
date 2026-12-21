@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T02:33:29.199Z
-// Source commit: 2410129223901c7119ce69c44aaf28fe568964f2
+// Generated:     2026-12-21T02:40:11.494Z
+// Source commit: 2d211244ade226483d8de9f6d7af8c53e562fa96
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -3227,14 +3227,6 @@ export interface OrgInfo {
      */
     isLastAdmin?: boolean;
 }
-/**
- * Full identity and authorisation payload returned by the server after a
- * successful authentication handshake (`auth` command).
- *
- * The client caches this object and re-emits it whenever the server pushes
- * an `apaext_account` event (e.g. after a plan change). The `userToken`
- * field is used for subsequent reconnects in persist mode.
- */
 /** One app in a Desktop group. `by`: who put it there ('me', 'team:<id>', 'org'); an app can carry several. */
 export interface DesktopGroupApp {
     id: string;
@@ -3255,6 +3247,14 @@ export interface DesktopLayout {
     /** Set when team and workspace apps arrive by push; a Remove on their tiles then sticks. */
     push?: boolean;
 }
+/**
+ * Full identity and authorisation payload returned by the server after a
+ * successful authentication handshake (`auth` command).
+ *
+ * The client caches this object and re-emits it whenever the server pushes
+ * an `apaext_account` event (e.g. after a plan change). The `userToken`
+ * field is used for subsequent reconnects in persist mode.
+ */
 export interface ConnectResult {
     /**
      * Short-lived RocketRide session token (`rr_…`) that can be replayed on
@@ -3348,6 +3348,12 @@ export interface ConnectResult {
         appId: string;
         status: string;
         plan: string | null;
+        /** The plan's token allowance for the current period, when the plan has one. */
+        allowance?: {
+            tokens: number;
+            periodStart: string | null;
+            periodDays: number;
+        } | null;
     };
     /**
      * The person's Desktop groups. Absent from a server that does not store
@@ -20192,7 +20198,8 @@ export declare const PLATFORM_APP_NAME = "RocketRide";
  * @returns True when the id is under RocketRide's developer id.
  */
 export declare function isPlatformAppId(appId: string | undefined | null): boolean;
-interface PlanAllowance {
+/** What the ring measures against; absent where the server does not send it. */
+export interface PlanAllowance {
     /** The tokens the plan gives each period. */
     tokens: number;
     /** When the current period started (ISO), or null when no grant is on record. */
@@ -20218,7 +20225,8 @@ export interface PlatformPlan {
  * @returns True when the plan's subscription is active, trialing or past due.
  */
 export declare function holdsPlatformPlan(plan: PlatformPlan | undefined | null): boolean;
-interface PlanTokensCardProps {
+/** Props for {@link PlanTokensCard}. */
+export interface PlanTokensCardProps {
     /** True to let the person minimise the box to its ring (default false: always open). */
     minimisable?: boolean;
     /** The window's width in px, for the default when no minimise choice is saved (default 1280: open). */

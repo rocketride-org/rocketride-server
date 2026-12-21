@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: fc611ae547cdacafe2855e95a76d6931ec4a4537
+// Source commit: 2d211244ade226483d8de9f6d7af8c53e562fa96
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -3196,14 +3196,6 @@ export interface OrgInfo {
      */
     isLastAdmin?: boolean;
 }
-/**
- * Full identity and authorisation payload returned by the server after a
- * successful authentication handshake (`auth` command).
- *
- * The client caches this object and re-emits it whenever the server pushes
- * an `apaext_account` event (e.g. after a plan change). The `userToken`
- * field is used for subsequent reconnects in persist mode.
- */
 /** One app in a Desktop group. `by`: who put it there ('me', 'team:<id>', 'org'); an app can carry several. */
 export interface DesktopGroupApp {
     id: string;
@@ -3224,6 +3216,14 @@ export interface DesktopLayout {
     /** Set when team and workspace apps arrive by push; a Remove on their tiles then sticks. */
     push?: boolean;
 }
+/**
+ * Full identity and authorisation payload returned by the server after a
+ * successful authentication handshake (`auth` command).
+ *
+ * The client caches this object and re-emits it whenever the server pushes
+ * an `apaext_account` event (e.g. after a plan change). The `userToken`
+ * field is used for subsequent reconnects in persist mode.
+ */
 export interface ConnectResult {
     /**
      * Short-lived RocketRide session token (`rr_…`) that can be replayed on
@@ -3317,6 +3317,12 @@ export interface ConnectResult {
         appId: string;
         status: string;
         plan: string | null;
+        /** The plan's token allowance for the current period, when the plan has one. */
+        allowance?: {
+            tokens: number;
+            periodStart: string | null;
+            periodDays: number;
+        } | null;
     };
     /**
      * The person's Desktop groups. Absent from a server that does not store
