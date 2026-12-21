@@ -586,6 +586,7 @@ def test_every_source_is_measured_in_one_walk():
     A thousand sources over one wide graph cost one walk, not one per source, and the first component past the limit
     is still named with a real source.
     """
+    import gc
     import time
 
     from ai.modules.task.component_checks import MAX_BIND_DEPTH, chain_depth_problems
@@ -593,13 +594,19 @@ def test_every_source_is_measured_in_one_walk():
     pipeline = _adversarial(sources=1000, layers=9, width=30, tail=60)
     sources = [f's{index}' for index in range(1000)]
 
-    # The cost of measuring from one source, the yardstick for this machine's speed
-    started = time.perf_counter()
-    alone = chain_depth_problems(pipeline, sources[:1])
-    one = time.perf_counter() - started
-    started = time.perf_counter()
-    problems = chain_depth_problems(pipeline, sources)
-    every = time.perf_counter() - started
+    # A collection of the whole heap the tests before left is the heap's cost, not the walk's: none lands in a timing
+    gc.collect()
+    gc.disable()
+    try:
+        # The cost of measuring from one source, the yardstick for this machine's speed
+        started = time.perf_counter()
+        alone = chain_depth_problems(pipeline, sources[:1])
+        one = time.perf_counter() - started
+        started = time.perf_counter()
+        problems = chain_depth_problems(pipeline, sources)
+        every = time.perf_counter() - started
+    finally:
+        gc.enable()
 
     # Depth: hub 1, layers 2..10, the tail from 11: the one at depth 65 is t54, whichever source is measured
     assert [entry['id'] for entry in problems] == [entry['id'] for entry in alone] == ['t54']
