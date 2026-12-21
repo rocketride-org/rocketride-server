@@ -1496,10 +1496,14 @@ def test_a_run_given_no_folder_of_its_own_prepares_nothing(monkeypatch, tmp_path
 )
 def test_a_run_refuses_a_requirement_file_carried_outside_its_node(monkeypatch, tmp_path, carried):
     env, calls = _environment(monkeypatch, tmp_path, lambda env: env / 'nodes', carried)
+    warned = []
+    monkeypatch.setattr(node, 'warning', warned.append)
 
-    with pytest.raises(node.TaskRequirementsError, match='^Refusing to run: the task file '):
+    with pytest.raises(node.TaskRequirementsError, match='^Refusing to run: the task file ') as refused:
         node._prepare_environment()
 
+    # Warned as well: the server reads why a run refused itself from its warnings
+    assert warned == [str(refused.value)]
     assert calls == []
     assert not any(path.is_file() for path in tmp_path.rglob('requirements.txt'))
 
