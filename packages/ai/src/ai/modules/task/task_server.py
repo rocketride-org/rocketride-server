@@ -1070,6 +1070,10 @@ CONST_MOVED_END_REASON = 'restart'
 # Until it is read, the runs of that version here take new requests, as they did before the gap.
 CONST_VERSION_RECHECK_RETRY = 30.0
 
+# How long a re-check waits for one version's history (seconds). A request on that version waits for the read
+# (``wait_version_read``); a read that has not answered by then counts as one that could not be read.
+CONST_VERSION_READ_TIMEOUT = 10.0
+
 
 class TaskServer(DAPBase):
     """
@@ -1157,6 +1161,9 @@ class TaskServer(DAPBase):
     # them again (CONST_VERSION_RECHECK_RETRY): until then their runs here take new requests, as before the gap
     _versions_unread: FrozenSet[Tuple[str, str, int]] = frozenset()
     _versions_retry: Optional[asyncio.TimerHandle] = None
+    # Versions whose history a re-check is reading now, each with the event set once it is read (or could not be):
+    # a new request on one of them waits for it (wait_version_read). Replaced, never edited, as above
+    _versions_reading: Mapping[Tuple[str, str, int], asyncio.Event] = MappingProxyType({})
 
     # This process's id on the server bus, carried in each envelope it sends
     # so its own subscription skips it: minted on first use, one
@@ -6398,37 +6405,104 @@ class TaskServer(DAPBase):
         self._start_version_recheck(list(self._task_control.values()))
 
     def _start_version_recheck(self, controls: List[TaskControl]) -> None:
-        """Start, on the server's loop, the re-check of the versions ``controls`` are on, in the background."""
+        """
+        Start, on the server's loop, the re-check of the versions ``controls`` are on, in the background.
+
+        Each version is noted as being read in the same step: a new request on it from now on waits for the answer
+        before its admission (``wait_version_read``).
+        """
         held = {
             (c.deployment.org_id, c.deployment.project_id, c.version)
             for c in controls
             if c.deployment is not None and c.version is not None
         }
-        self._in_background(self._recheck_versions_after_gap(held), 'Re-checking the held versions after a gap')
+        reading = {version: asyncio.Event() for version in held - self._versions_deleted}
+        self._versions_reading = MappingProxyType({**self._versions_reading, **reading})
+        self._in_background(
+            self._recheck_versions_after_gap(held, reading), 'Re-checking the held versions after a gap'
+        )
 
-    async def _recheck_versions_after_gap(self, held: Set[Tuple[str, str, int]]) -> None:
+    async def wait_version_read(self, control: TaskControl) -> None:
+        """
+        Wait until no re-check is reading the history of the version ``control`` is on.
+
+        A re-check after a bus gap, or of a start that registered after one, reads in the background whether a
+        version was deleted while the bus was away. A new request on that version waits for the answer, so one on
+        a deleted version is refused at its admission (``refuse_deleted``), never taken before the mark. A history
+        that cannot be read, or not within ``CONST_VERSION_READ_TIMEOUT``, refuses nothing: the request is taken.
+        No await when no read is under way. Asked last before the admission, with no await between the two.
+
+        Args:
+            control: The run the request would begin on.
+        """
+        while True:
+            # The run may move to another version during a wait: the version it is on now
+            deployment, number = control.deployment, control.version
+            if deployment is None or number is None:
+                return
+            version = (deployment.org_id, deployment.project_id, number)
+            reading = self._versions_reading.get(version)
+            if reading is None or version in self._versions_deleted:
+                return
+            await reading.wait()
+
+    def _version_read(
+        self, reading: Mapping[Tuple[str, str, int], asyncio.Event], version: Tuple[str, str, int]
+    ) -> None:
+        """The re-check has its answer for ``version``, or has none: the requests waiting on it go on."""
+        event = reading.get(version)
+        if event is None or event.is_set():
+            return
+        event.set()
+        if self._versions_reading.get(version) is event:
+            self._versions_reading = MappingProxyType(
+                {key: other for key, other in self._versions_reading.items() if key != version}
+            )
+
+    async def _recheck_versions_after_gap(
+        self,
+        held: Set[Tuple[str, str, int]],
+        reading: Optional[Mapping[Tuple[str, str, int], asyncio.Event]] = None,
+    ) -> None:
         """
         Mark each of ``held`` that was deleted while the bus was away, as its message would have.
 
         A history that cannot be read is no evidence of a delete: that version's runs go on taking requests, and
         its history is read again ``CONST_VERSION_RECHECK_RETRY`` later, for as long as a run here is on it, until
-        it is read (or the bus tells of the delete).
+        it is read (or the bus tells of the delete). No request waits for a read again.
+
+        Args:
+            held: The versions to read.
+            reading: The event of each version requests wait on (``wait_version_read``), set once it is read.
         """
         from .deploy_events import read_version_deleted
 
-        unread = set()
-        for version in held - self._versions_deleted:
-            deleted = await read_version_deleted(*version)
+        reading = reading or {}
+
+        async def read(version: Tuple[str, str, int]) -> None:
+            """Read one version's history; then the requests waiting on it go on, with what it said recorded."""
+            try:
+                deleted = await asyncio.wait_for(read_version_deleted(*version), CONST_VERSION_READ_TIMEOUT)
+            except asyncio.TimeoutError:
+                warning(f'[DEPLOY] {version[1]} v{version[2]}: whether it was deleted was not read in time')
+                deleted = None
             if deleted is None:
-                unread.add(version)
+                self._versions_unread = self._versions_unread | {version}
+                if self._versions_retry is None:
+                    self._versions_retry = asyncio.get_running_loop().call_later(
+                        CONST_VERSION_RECHECK_RETRY, self._recheck_unread_versions
+                    )
             elif deleted:
                 self.mark_version_deleted(*version)
-        if unread:
-            self._versions_unread = self._versions_unread | unread
-            if self._versions_retry is None:
-                self._versions_retry = asyncio.get_running_loop().call_later(
-                    CONST_VERSION_RECHECK_RETRY, self._recheck_unread_versions
-                )
+            self._version_read(reading, version)
+
+        # Read side by side: no request waits longer than one read
+        try:
+            await asyncio.gather(*(read(version) for version in held - self._versions_deleted))
+        finally:
+            # Every request still waiting goes on, whatever ended the re-check
+            for version in reading:
+                self._version_read(reading, version)
 
     def _recheck_unread_versions(self) -> None:
         """On the server's loop, when the retry is due: read again the histories a re-check could not read."""
