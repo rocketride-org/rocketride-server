@@ -398,12 +398,11 @@ async def _fenced_put_bytes(stream_key: str, store: Any, path: str, data: bytes)
                 _STREAM_STORAGE_WRITES.pop(slot, None)
 
     task.add_done_callback(_on_done)
-    try:
-        await task
-    except BaseException:
-        if not task.done():
-            task.cancel()
-        raise
+    # Shielded: a cancelled caller must not end the tracked task while a thread-backed
+    # store (S3, Azure) is still writing, since a cancel does not stop that thread. The
+    # task, and so the fence, lasts until the backend call returns; a successor open
+    # meanwhile raises StreamStorageFencedError and is deferred
+    await asyncio.shield(task)
 
 
 def stream_lock(key: str) -> asyncio.Lock:
