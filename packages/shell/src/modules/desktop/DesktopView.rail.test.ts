@@ -25,7 +25,8 @@
  * that says where its account button is gets the box in the fixed column
  * under it (from 760px wide), minimisable, and no two-column row; on a
  * narrower window the box takes its own line above the apps; a host that
- * passes no anchor keeps the column beside the desktop (DesktopView.test.ts).
+ * passes no anchor keeps the column beside the desktop on a wide window
+ * (DesktopView.test.ts) and the box's own line under 1280px.
  * Run via `./builder shell:test`.
  *
  * The runner has no DOM: the view is drawn by the shallow render with a
@@ -137,12 +138,24 @@ test('with an anchor on a window under 760px the box takes its own line above th
 	assert.equal((find(tree, (element) => element.type === PlanTokensCard)!.props as AnyProps).minimisable, true);
 });
 
-test('without an anchor the box keeps its column beside the desktop, at any width', () => {
-	for (const width of [600, 1440]) {
+test('without an anchor the box keeps its column beside the desktop on a wide window', () => {
+	for (const width of [1280, 1440]) {
 		const tree = draw(width, {});
 		assert.equal(findAll(tree, (element) => element.type === PlanRail).length, 0, String(width));
 		assert.equal(hasTwoColumnRow(tree), true, String(width));
 		assert.equal(((tree.props as AnyProps).style as CSSProperties).paddingRight, undefined, String(width));
+	}
+});
+
+test('without an anchor on a window under 1280px the box takes its own line, minimisable', () => {
+	for (const width of [390, 768, 1000]) {
+		const tree = draw(width, {});
+		assert.equal(findAll(tree, (element) => element.type === PlanRail).length, 0, String(width));
+		assert.equal(hasTwoColumnRow(tree), false, String(width));
+		const card = find(tree, (element) => element.type === PlanTokensCard);
+		assert.ok(card, String(width));
+		assert.equal((card.props as AnyProps).minimisable, true, String(width));
+		assert.ok(orderOf(tree, (element) => element.type === PlanTokensCard) < orderOf(tree, isGrid), String(width));
 	}
 });
 

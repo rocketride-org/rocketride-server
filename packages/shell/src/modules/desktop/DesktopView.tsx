@@ -56,7 +56,7 @@ import type { ComposedGroup, Day1TileSize } from './day1Layout';
 import { DESKTOP_QUOTES, currentQuoteIndex } from './quotes';
 import { PlanTokensCard } from '../billing/components/PlanTokensCard';
 import { usePlanBoxMinimised } from '../billing/usePlanBoxMinimised';
-import { isMinimised, railOn } from '../billing/planBox';
+import { isMinimised, MINIMISED_BELOW, railOn } from '../billing/planBox';
 import { PlanRail, useRailReserve, useWindowWidth } from './PlanRail';
 import { useAuthUser } from '../../hooks/useAuthUser';
 import { RequestButton } from '../requests/RequestButton';
@@ -520,10 +520,12 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const hasPlanBox = showHeader && !!authUser?.platformPlan;
 	// With the host's anchor and room for it, the box hangs at the window's right edge under the account
 	// button and the content keeps clear of the open card; with the anchor but too narrow a window, it takes
-	// its own line under the greeting. Without an anchor (older hosts) it keeps its column beside the desktop.
+	// its own line under the greeting. Without an anchor (older hosts, or a host whose account button is hidden
+	// on a narrow window) it keeps its column beside the desktop on a wide window, else its own line too.
 	const windowWidth = useWindowWidth();
 	const rail = hasPlanBox && railOn(planRail, windowWidth);
-	const inFlow = hasPlanBox && !!planRail && !rail;
+	const inFlow = hasPlanBox && !rail && (!!planRail || windowWidth < MINIMISED_BELOW);
+	const sideColumn = hasPlanBox && !rail && !inFlow;
 	const [minPref] = usePlanBoxMinimised();
 	const open = !isMinimised(minPref, windowWidth);
 	const rootRef = useRef<HTMLDivElement>(null);
@@ -611,7 +613,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		groups: day1Groups,
 		n: apps.length,
 		frozen: editing || query.trim() !== '' || drag !== null,
-		enabled: composed && showHeader,
+		// Day 1 is sized to the window, so never inside the side column, which takes part of it
+		enabled: composed && showHeader && !sideColumn,
 		planOpen,
 		style: tileStyle,
 	});
@@ -1065,7 +1068,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 				</>
 			) : inFlow ? (
 				content
-			) : hasPlanBox ? (
+			) : sideColumn ? (
 				<div style={S.withSide}>
 					<div style={S.main}>{content}</div>
 					<div style={S.side}>
