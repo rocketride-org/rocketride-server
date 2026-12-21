@@ -608,7 +608,7 @@ class ConsentCommands(DAPConn):
             record: The grant, as it was before the revoke.
 
         Returns:
-            How many of this process's runs were ended, or None when no task server is attached (the reply then
+            How many of this process's runs are ending, or None when no task server is attached (the reply then
             carries no count). Never raises: the revoke stands either way, and a failure here is logged.
         """
         # Imported here: task_consent imports the task package's modules this one does
@@ -647,8 +647,8 @@ class ConsentCommands(DAPConn):
             args: ``id``.
 
         Returns:
-            ``{id, revoked: true, ended}``: ``ended`` the number of this process's runs ended (absent when no task
-            server is attached).
+            ``{id, revoked: true, ended}``: ``ended`` the number of this process's runs ending, their stops begun
+            and not waited for (absent when no task server is attached).
         """
         record = await self._consent_drop(args, GRANTED)
         body: Dict[str, Any] = {'id': record.id, 'revoked': True}

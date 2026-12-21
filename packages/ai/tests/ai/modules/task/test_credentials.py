@@ -564,8 +564,8 @@ def test_off_a_path_segment_a_text_value_holding_a_slash_is_read_and_matched_by_
         node_scopes(decl, {'model': 'a%2Fb'}, 'llm_1')
 
 
-def test_a_setting_with_no_value_stored_is_judged_by_its_declared_default():
-    """The node uses its default: a connection allowing several values passes it, and the one-value rule waits."""
+def test_a_setting_with_no_value_stored_is_not_judged_by_its_declared_default():
+    """The node checks its default at use: the start refuses an unstored setting only where nothing is allowed."""
     schema = {
         'properties': [
             {'name': 'model', 'path': 'model', 'type': 'string', 'enum': ['m1', 'm2', 'm3'], 'default': 'm2'},
@@ -576,9 +576,11 @@ def test_a_setting_with_no_value_stored_is_judged_by_its_declared_default():
 
     scopes = node_scopes(decl, {}, 'node_1', schema)
 
-    assert scopes.values == (('model', 'm2'), ('database', None))
+    assert scopes.values == (('model', None), ('database', None))
+    assert scopes.defaulted == frozenset({'model'})
     assert not_allowed({'model': ['m1', 'm2'], 'database': ['sales']}, scopes) == []
-    assert not_allowed({'model': ['m1', 'm3'], 'database': ['sales']}, scopes) == [{'field': 'model', 'value': 'm2'}]
+    assert not_allowed({'model': ['m1', 'm3'], 'database': ['sales']}, scopes) == []
+    assert not_allowed({'model': [], 'database': ['sales']}, scopes) == [{'field': 'model', 'value': None}]
 
 
 def test_a_choice_value_holding_a_slash_is_read_and_a_text_value_holding_one_is_refused():
@@ -1574,14 +1576,14 @@ def no_default(stores, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_node_storing_no_collection_is_judged_by_its_default(stores, keyring):
-    """The node uses its declared default (docs): a connection allowing several collections passes it."""
-    allowed = {'collection': ['docs', 'hr'], 'access': '*'}
+async def test_a_node_storing_no_collection_is_not_judged_by_its_default(stores, keyring):
+    """The node checks its declared default at use: a connection that does not list it binds, with no warning."""
+    allowed = {'collection': ['hr', 'payroll'], 'access': '*'}
     keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', WORK, '', {}, allowed)
 
     check = await _bindings([_node('store_1', collection='')])
 
-    assert check.errors == []
+    assert check.errors == [] and check.warnings == []
     assert [entry['status'] for entry in check.bindings] == ['bound']
 
 

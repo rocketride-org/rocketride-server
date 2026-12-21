@@ -42,11 +42,9 @@ in the individual `scrape_url` call.
 
 The node's configuration has no `apikey` field. Its service declares a `firecrawl`
 credential, so the key is the one held by an **Agent Connections** connection of the
-Firecrawl type: add one in Settings → Agent Connections with your Firecrawl API key, then
-choose it for the node (for yourself, your team or the workspace). The node fetches the
+Firecrawl type: add one in Settings → Agent Connections with your Firecrawl API key, then name it in the node's settings (yours, your team's or the workspace's; when only one connection of the type is available, a new node names it without asking). The node fetches the
 key from its connection when the pipeline starts and keeps it in memory for the run.
-A pipeline started with no connection chosen for the
-node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
+A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
 ## Notes
 

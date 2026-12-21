@@ -138,6 +138,30 @@ def test_a_scoped_setting_carries_the_value_the_pipeline_stores(services):
     assert [use['settings'] for use in uses_of(pipeline)] == [{'model': 'claude-haiku-4-5'}, {}]
 
 
+def test_a_model_typed_for_the_custom_choice_is_carried_as_typed(services, monkeypatch):
+    """What consent shows and keeps is the id the node uses, never the word naming the choice."""
+    typed = {
+        'name': 'model',
+        'path': 'model',
+        'type': 'string',
+        'enum': {
+            'claude-haiku-4-5': {'title': 'Claude Haiku 4.5'},
+            'custom': {
+                'title': 'Custom model',
+                'properties': [
+                    {'name': 'customModel', 'path': 'custom.customModel', 'type': 'string', 'required': True}
+                ],
+            },
+        },
+    }
+    monkeypatch.setattr(node_config, 'node_schema', lambda provider: {'properties': [typed], 'params': []})
+    config = {'connection': 'Anthropic', 'model': 'custom', 'customModel': 'my-own-model'}
+
+    [use] = uses_of(_pipe({'id': 'llm_1', 'provider': MODEL, 'config': config}))
+
+    assert use['settings'] == {'model': 'my-own-model'}
+
+
 def test_a_node_that_names_no_connection_is_listed_with_no_name_and_refused(services):
     pipeline = _pipe(
         {'id': 'llm_1', 'provider': MODEL, 'config': {}},

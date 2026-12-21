@@ -49,16 +49,14 @@ The node has no API key, org id or base URL field and holds none of them. Its se
 declares an `xtrace` credential, so they are held by an **Agent Connections** connection
 of the xTrace type: add one in Settings → Agent Connections with your xTrace API key
 (`xtk_...`) and the org id it belongs to (`org_...`), both from the Developer Portal at
-[app.xtrace.ai](https://app.xtrace.ai) → Settings → API Keys, then choose it for the node
-(for yourself, your team or the workspace). The connection's **Region** picks the API:
+[app.xtrace.ai](https://app.xtrace.ai) → Settings → API Keys, then name it in the node's settings (yours, your team's or the workspace's; when only one connection of the type is available, a new node names it without asking). The connection's **Region** picks the API:
 **Production** (`https://api.production.xtrace.ai`, the default) or **Staging**
 (`https://api.staging.xtrace.ai`); its **Custom endpoint**, when filled, names another
 deployment and is used in place of the region. A deployment behind a private CA, or with a
 self-signed certificate, takes that CA's PEM certificate in the connection's **CA
 certificate**, trusted beside the usual roots and the server's outbound CA, never instead
 of them, and used only with a Custom endpoint. The node fetches its key when the
-pipeline starts; `ROCKETRIDE_XTRACE_APIKEY` is not read. A pipeline started with no connection chosen for
-the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
+pipeline starts; `ROCKETRIDE_XTRACE_APIKEY` is not read. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
 ### Errors
 

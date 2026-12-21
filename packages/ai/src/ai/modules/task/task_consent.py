@@ -46,7 +46,7 @@ The subject asked about (:func:`subject_of`) is a pipeline publication (its regi
 id; every use its version records, every pipeline of it), or, for a pipeline the person sent, its project id. A
 use is covered (:func:`covered`) by a granted record of the connection's owner (``user``: the person;
 ``team``: their home team; ``org``: their organization) that lists the same connection type and id, either for
-this subject with settings equal or narrower (:func:`_within` says what wider is), or for the whole publisher; a
+this subject with settings equal or narrower (``consent.within`` says what wider is), or for the whole publisher; a
 trust of the publisher never covers a node that is not a platform node, and a grant for such a node covers that node
 alone, as the node store knows it (:func:`node_level`): a new upload by the level that owns it keeps the grant, and
 the same name served from another level asks again. The connection judged is the one the start found for the node
@@ -89,6 +89,7 @@ from ai.credentials.consent import (
     iso_time,
     subject_key,
     use_key,
+    within,
 )
 from ai.credentials.keyring import AccountRef, keyring_backend
 
@@ -425,37 +426,6 @@ async def _found(
 # ==== What covers a use =========================================================
 
 
-def _within(asked: Mapping[str, Any], granted: Mapping[str, Any]) -> bool:
-    """
-    Whether a use's settings are equal to or narrower than a grant's: every value it stores, the grant held.
-
-    A value is compared as it is stored: one value (a choice, a text, a number) must be among the granted values,
-    and each member of a list must be. So a different value, a value added to a list, and a number other than the
-    granted one (no range is compared) are wider. A setting the node stores that the grant was not given for is
-    wider, and so is a granted setting the node now leaves to its default: the default is not known to be among the
-    granted values.
-
-    Args:
-        asked: The settings the node stores, by setting.
-        granted: The settings the grant was given for.
-
-    Returns:
-        True when the node stores exactly the settings that were granted, and each of its values is among the
-        granted ones.
-    """
-    if any(setting not in asked for setting in granted):
-        return False
-    for setting, value in asked.items():
-        if setting not in granted:
-            return False
-        held = granted[setting]
-        allowed = list(held) if isinstance(held, (list, tuple)) else [held]
-        values = list(value) if isinstance(value, (list, tuple)) else [value]
-        if any(member not in allowed for member in values):
-            return False
-    return True
-
-
 def _same_node(use: Mapping[str, Any], granted: Mapping[str, Any]) -> bool:
     """Whether a grant names the node of a use that is not a platform node: its provider and level (:func:`node_level`)."""
     return not granted.get('platformNode') and use_key(granted)[2:] == use_key(use)[2:]
@@ -492,7 +462,7 @@ def covered(
                 continue
             if not platform and not _same_node(use, granted):
                 continue
-            if own and not _within(use.get('settings') or {}, granted.get('settings') or {}):
+            if own and not within(use.get('settings') or {}, granted.get('settings') or {}):
                 continue
             return True
     return False
@@ -562,7 +532,7 @@ def requested_before(
         if (record.subject_kind, record.subject_name) != (subject.kind, subject.name):
             continue
         for asked in record.grants:
-            if use_key(asked) == use_key(use) and _within(use.get('settings') or {}, asked.get('settings') or {}):
+            if use_key(asked) == use_key(use) and within(use.get('settings') or {}, asked.get('settings') or {}):
                 return {'at': iso_time(record.updated_at), 'of': record.owner_kind}
     return None
 

@@ -330,6 +330,17 @@ async def test_a_grant_the_provider_refuses_marks_the_connection_auth_required(b
 
 
 @pytest.mark.asyncio
+async def test_a_refused_grant_is_kept_marked_as_needing_a_sign_in(broker, ended):
+    """The mark rides in the sealed grant, so it outlives a status an admin changes (disable, then enable)."""
+    broker.answer = {'error': 'invalid_grant'}
+    with _backend(_Keyring(_grant(expires_in=-60))) as keyring:
+        await _fetch()
+
+    [update] = keyring.updates
+    assert json.loads(update['secret']['grant']).get('signedOut') is True
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'answer',
     [

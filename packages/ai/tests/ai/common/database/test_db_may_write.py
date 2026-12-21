@@ -212,3 +212,122 @@ def test_a_raw_statement_runs_on_the_write_login():
         pass
 
     assert (glb.engine.connects, glb.read_engine.connects) == (1, 0)
+
+
+# ---- Raw statements on a connection that may not write run read only, or are refused in a transaction ----
+
+
+class _DriverConn:
+    """A connection of a stand-in driver: every statement it is sent is recorded, and none returns rows."""
+
+    def __init__(self, dialect: str, sent: list):
+        self.dialect = SimpleNamespace(name=dialect, driver='')
+        self.connection = SimpleNamespace(dbapi_connection=None)
+        self.sent = sent
+        self.invalidated = False
+        self.closed = False
+
+    def exec_driver_sql(self, text, *args, **kwargs):
+        self.sent.append(text)
+        return SimpleNamespace(returns_rows=False, rowcount=0)
+
+    def begin(self):
+        return SimpleNamespace(commit=lambda: None, rollback=lambda: None)
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        pass
+
+    def in_transaction(self):
+        return False
+
+    def close(self):
+        self.closed = True
+
+
+class _DriverEngine:
+    """An engine handing out recording connections of one dialect."""
+
+    def __init__(self, dialect: str):
+        self.dialect = SimpleNamespace(name=dialect)
+        self.sent: list = []
+
+    def connect(self):
+        return _DriverConn(self.dialect.name, self.sent)
+
+
+def _raw_session(dialect: str, may_write: bool = False):
+    """A database node's pipe session on a stand-in driver, its connection named Sales DB."""
+    glb = SimpleNamespace(
+        engine=_DriverEngine(dialect),
+        may_write=may_write,
+        connection=SimpleNamespace(name='Sales DB'),
+        check_databases=lambda sql: None,
+    )
+    return EngineSqlSession(glb, transactional=dialect != 'clickhouse'), glb.engine.sent
+
+
+@pytest.mark.parametrize(
+    'dialect, opening',
+    [
+        ('postgresql', 'SET TRANSACTION READ ONLY'),
+        ('mysql', 'START TRANSACTION READ ONLY'),
+        ('mariadb', 'START TRANSACTION READ ONLY'),
+    ],
+)
+def test_a_raw_statement_outside_a_transaction_runs_in_a_read_only_one_where_the_database_has_it(dialect, opening):
+    session, sent = _raw_session(dialect)
+
+    session.execute('SELECT 1', None, 'object', 10)
+
+    assert sent == [opening, 'SELECT 1']
+
+
+def test_a_raw_statement_in_an_open_postgresql_transaction_makes_it_read_only_first():
+    session, sent = _raw_session('postgresql')
+    session.begin()
+
+    session.execute('SELECT 1', None, 'object', 10)
+    session.execute('SELECT 2', None, 'object', 10)
+
+    assert sent == ['SET TRANSACTION READ ONLY', 'SELECT 1', 'SET TRANSACTION READ ONLY', 'SELECT 2']
+
+
+@pytest.mark.parametrize('dialect', ['mysql', 'mariadb'])
+def test_a_mysql_transaction_on_a_connection_that_may_not_write_opens_read_only(dialect):
+    session, sent = _raw_session(dialect)
+    session.begin()
+
+    session.execute('SELECT 1', None, 'object', 10)
+
+    assert sent == ['START TRANSACTION READ ONLY', 'SELECT 1']
+
+
+@pytest.mark.parametrize('dialect', ['clickhouse', 'sqlite', 'mssql'])
+def test_on_any_other_database_a_raw_statement_in_a_transaction_is_refused_and_outside_one_is_sent(dialect):
+    session, sent = _raw_session(dialect)
+    session.begin()
+
+    with pytest.raises(CredentialRefused) as refused:
+        session.execute('SELECT 1', None, 'object', 10)
+
+    assert refused.value.code == 'not_allowed'
+    assert str(refused.value) == 'Sales DB does not allow writing: turn on May write on the connection'
+    assert sent == []
+    session.finish(commit=False)
+    if dialect != 'clickhouse':
+        session.execute('SELECT 1', None, 'object', 10)
+        assert sent == ['SELECT 1']
+
+
+@pytest.mark.parametrize('dialect', ['postgresql', 'mysql'])
+def test_a_connection_that_may_write_sends_its_raw_statements_as_they_are(dialect):
+    session, sent = _raw_session(dialect, may_write=True)
+
+    session.execute('SELECT 1', None, 'object', 10)
+    session.begin()
+    session.execute('SELECT 2', None, 'object', 10)
+
+    assert sent == ['SELECT 1', 'SELECT 2']

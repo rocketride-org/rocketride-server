@@ -43,11 +43,8 @@ When highlights are enabled, the node sends a `contents.highlights` request with
 
 The node has no `apikey` field. Its service declares an `exa` credential, so the key
 is the one an **Agent Connections** connection of the Exa type holds: add one in
-Settings → Agent Connections with your Exa API key, then choose it for the node (for
-yourself, your team or the workspace). The node fetches the key when the pipeline
-starts and holds it, in its Exa client, while the pipeline runs. A pipeline started with no connection chosen
-for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection
-chosen").
+Settings → Agent Connections with your Exa API key, then name it in the node's settings (yours, your team's or the workspace's; when only one connection of the type is available, a new node names it without asking). The node fetches the key when the pipeline
+starts and holds it, in its Exa client, while the pipeline runs. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
 ---
 

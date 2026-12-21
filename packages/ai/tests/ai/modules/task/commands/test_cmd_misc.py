@@ -2419,8 +2419,8 @@ async def test_on_rrext_validate_checks_each_credentialed_node_for_the_person_va
 
     errors = {entry['id']: entry['message'] for entry in reply['body']['errors']}
     every = [(entry['id'], entry['message']) for entry in reply['body']['errors']]
-    # No collection stored: the node uses its declared default (ROCKETRIDE), which the connection does not list
-    assert errors['empty_1'] == 'work (yours) does not allow collection ROCKETRIDE'
+    # No collection stored: its declared default (ROCKETRIDE) is not judged here; the node checks it at use
+    assert 'empty_1' not in errors
     # A plain name the connection does not list, said to the person who sees the connection
     assert errors['named_1'] == 'work (yours) does not allow collection My Collection'
     # A target no connection could name: the run's own texts

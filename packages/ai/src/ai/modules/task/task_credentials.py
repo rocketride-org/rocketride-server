@@ -106,6 +106,7 @@ from typing import (
     Mapping,
     Optional,
     Sequence,
+    Set,
     Tuple,
 )
 
@@ -858,13 +859,16 @@ class NodeScopes:
 
     Attributes:
         values: ``(setting, value)`` pairs in declaration order; the value is
-            None for a setting the node has no value for, stored or declared.
+            None for a setting the node stores no value for.
         segments: The settings whose value is one URL path segment
             (``ScopeField.segment``).
+        defaulted: The settings the node stores no value for that take a
+            declared default at use, where the node checks it.
     """
 
     values: Tuple[Tuple[str, Any], ...] = ()
     segments: FrozenSet[str] = frozenset()
+    defaulted: FrozenSet[str] = frozenset()
 
 
 def _empty_value(value: Any) -> bool:
@@ -891,12 +895,14 @@ def node_scopes(
     The values a node uses for its scoped settings, in declaration order.
 
     Read from the node's config as the ``.pipe`` stores it, so they are the
-    same for every caller. A setting with no value stored takes its declared
-    default (``rocketlib.config.default_of``, never a deprecated choice), as
-    the node does; one with neither is kept as None, and its connection
-    decides (:func:`not_allowed`). A selector's branch that takes a typed
-    value (``connection_scopes.typed_field``) is read as the value typed in
-    its field, as the node reads it.
+    same for every caller. A setting with no value stored is kept as None,
+    whatever its declared default: the node checks the value it uses on each
+    use (``Credential.require``), and only a connection that allows nothing
+    there refuses it now (:func:`not_allowed`). Its declared default
+    (``rocketlib.config.default_of``, never a deprecated choice) still picks
+    a selector's branch: a branch that takes a typed value
+    (``connection_scopes.typed_field``) is read as the value typed in its
+    field, as the node reads it.
 
     Args:
         decl: The node's declaration.
@@ -921,15 +927,17 @@ def node_scopes(
         return TaskError(TaskError.INVALID_ARGUMENT, f'Node "{node_id}": {message}', field=node_id)
 
     found: List[Tuple[str, Any]] = []
+    defaulted: Set[str] = set()
     for scope in decl.scopes:
         value = values.get(scope.field)
-        # Nothing stored: the node takes the setting's declared default
-        if _empty_value(value):
-            value = _declared_default(scope.field, schema)
+        # Nothing stored: the declared default picks the branch, and the node checks the value at use
+        default = _declared_default(scope.field, schema) if _empty_value(value) else None
         # A selector's branch that takes a typed value: the node uses what is typed there, and so does the check
-        typed = typed_field(scope.field, schema, value)
+        typed = typed_field(scope.field, schema, value if default is None else default)
         if typed is not None:
             value = values.get(typed)
+        elif default is not None:
+            defaulted.add(scope.field)
         # A login type's database is stripped as its node strips it before login
         if decl.login and isinstance(value, str):
             value = value.strip()
@@ -949,7 +957,8 @@ def node_scopes(
             if not all(isinstance(member, (int, float)) and not isinstance(member, bool) for member in members):
                 raise refuse(f'{scope.field} holds a value that is not a number')
         found.append((scope.field, tuple(value) if isinstance(value, list) else value))
-    return NodeScopes(tuple(found), frozenset(scope.field for scope in decl.scopes if scope.segment))
+    segments = frozenset(scope.field for scope in decl.scopes if scope.segment)
+    return NodeScopes(tuple(found), segments, frozenset(defaulted))
 
 
 # ==== The refusal ===============================================================
@@ -983,10 +992,12 @@ def not_allowed(allowed: Mapping[str, Any], scopes: NodeScopes) -> List[Dict[str
     A value is allowed when the connection's entry for its setting admits it
     (``ai.common.scopes.allows``, the comparison the node makes too). A
     setting the node stores no value for is refused only when the connection
-    allows nothing there (``ai.common.scopes.allows_some``): the value may
-    arrive with each call (a chat node's model), and the node checks every
-    value it uses (``Credential.require``), taking the one exact value when
-    the connection allows exactly one (``Credential.only``).
+    allows nothing there (``ai.common.scopes.allows_some``), whatever its
+    declared default: the value may arrive with each call (a chat node's
+    model), and the node checks every value it uses (``Credential.require``),
+    its declared default included, taking the one exact value when the
+    connection allows exactly one and it declares no default
+    (``Credential.only``).
 
     Args:
         allowed: The connection's map (``AccountRef.scopes``).
@@ -1023,6 +1034,9 @@ def unchosen(allowed: Mapping[str, Any], scopes: NodeScopes) -> List[str]:
     """
     The scoped settings a node stores no value for where its connection allows more than one: a validation's warning.
 
+    A setting with a declared default is not listed: the node uses that default
+    where a call names no value, and checks it there.
+
     Args:
         allowed: The connection's map (``AccountRef.scopes``).
         scopes: The node's values.
@@ -1033,7 +1047,10 @@ def unchosen(allowed: Mapping[str, Any], scopes: NodeScopes) -> List[str]:
     return [
         setting
         for setting, value in scopes.values
-        if value is None and allows_some((allowed or {}).get(setting)) and only((allowed or {}).get(setting)) is None
+        if value is None
+        and setting not in scopes.defaulted
+        and allows_some((allowed or {}).get(setting))
+        and only((allowed or {}).get(setting)) is None
     ]
 
 

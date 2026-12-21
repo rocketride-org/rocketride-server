@@ -48,10 +48,12 @@ from rocketlib import warning
 
 from ai.account.audience import parse_audience
 from ai.account.roots import KIND_ORG, KIND_PUBLIC, KIND_TEAM, KIND_USER
+from ai.common import node_config
 from ai.credentials.consent import ConsentSubject, consent_backend
 from ai.credentials.keyring import clean_name, is_internal_type, keyring_backend, name_key
 
 from . import task_credentials
+from .connection_scopes import typed_field
 from .pipeline import without_notes
 from .types import ADMIN_CONSENT_NEEDED
 
@@ -142,6 +144,31 @@ def _connected(pipeline: Any) -> Iterable[Tuple[Mapping[str, Any], str, str, Map
             yield component, node_id, provider, stored, decl
 
 
+def _stored_settings(decl: Any, provider: str, stored: Mapping[str, Any]) -> Dict[str, Any]:
+    """
+    Each setting a node's connection may narrow that its config holds, with the value the node uses.
+
+    A choice whose branch takes a typed value (the Custom model) is the id typed there, as the start checks it
+    (``connection_scopes.typed_field``), never the choice's own word.
+
+    Args:
+        decl: The node's declaration.
+        provider: The node's provider, for its schema.
+        stored: The node's config as the pipeline stores it.
+
+    Returns:
+        The settings, by name.
+    """
+    schema = node_config.node_schema(provider)
+    settings: Dict[str, Any] = {}
+    for field in _scoped_settings(decl):
+        if field not in stored:
+            continue
+        typed = typed_field(field, schema, stored[field])
+        settings[field] = stored.get(typed) if typed is not None else stored[field]
+    return settings
+
+
 def uses_of(pipeline: Any) -> List[Dict[str, Any]]:
     """
     What one pipeline uses: an entry per node that takes a connection, in the pipeline's order.
@@ -149,7 +176,8 @@ def uses_of(pipeline: Any) -> List[Dict[str, Any]]:
     Each entry is ``{node, title, provider, type, label, name, settings, platformNode}``: the node's id, its title
     (the component's name, else its service's title), its provider, the connection type it declares and that type's
     label, the connection name its config gives (None when it gives none), each setting its connection may narrow
-    that its config holds, with the value stored, and whether the node is one the platform ships
+    that its config holds, with the value the node uses (:func:`_stored_settings`), and whether the node is one the
+    platform ships
     (:func:`is_platform_node`).
 
     Args:
@@ -168,7 +196,7 @@ def uses_of(pipeline: Any) -> List[Dict[str, Any]]:
                 'type': decl.type,
                 'label': task_credentials._type_label(decl.type),
                 'name': _name_of(node_id, stored),
-                'settings': {field: stored[field] for field in _scoped_settings(decl) if field in stored},
+                'settings': _stored_settings(decl, provider, stored),
                 'platformNode': is_platform_node(provider),
             }
         )
