@@ -27,9 +27,9 @@ export const INTRO = {
 	link: 'How the Catalog works',
 	hidden: 'Line hidden. How the Catalog works is by the title.',
 	points: [
-		'Everything here is made with RocketRide: by RocketRide, by your workspace, or by other people who build with it.',
-		'Add puts a shortcut in the first group on your Desktop, for you only. Some need a connection first, such as Slack or a model key; the listing says so.',
-		'Nothing is ranked by downloads or ratings. What runs with nothing to connect comes first, then the rest from A to Z. Each one names its publisher.',
+		'A curated list of apps and agents from RocketRide and our partners, plus the ones your workspace shares with you.',
+		'Add puts it on your Desktop, just for you. Some need a connection first, such as Slack or a model key; the listing says so.',
+		'Built something other people could use? Publish it here. By default you keep 100% of its subscription revenue and 30% of its usage, after payment fees.',
 	],
 	showAgain: 'Show the line again',
 	done: 'Done',
