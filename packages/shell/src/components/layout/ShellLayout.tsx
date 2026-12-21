@@ -1100,9 +1100,10 @@ const SidebarWithOverlay: React.FC<{
  * accessibility tree.
  */
 const FullScreenWatermark: React.FC = () => {
-	const { sidebarContent, statusBarContent } = useHostChromeState();
+	const { sidebarContent, statusBarContent, hideWatermark } = useHostChromeState();
 	// Any registered chrome zone means shell branding is on screen — no mark.
-	if (sidebarContent != null || statusBarContent != null) return null;
+	// A host that draws its own frame asks for none either (useHideWatermark).
+	if (hideWatermark || sidebarContent != null || statusBarContent != null) return null;
 	return (
 		<div style={styles.fullScreenWatermark} aria-hidden="true">
 			{/* currentColor fills from the wrapper's --rr-text-primary */}

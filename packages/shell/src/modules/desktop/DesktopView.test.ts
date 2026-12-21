@@ -333,7 +333,8 @@ function basis(column: CSSProperties): number {
 
 /**
  * Whether the row puts the box on a line of its own at a content width: a
- * wrapping flex row breaks when its items' bases and the gap overflow it.
+ * wrapping flex row breaks when its items' bases and margins overflow it (the
+ * row's own negative margin widens it by as much).
  *
  * @param layout - The row's parts.
  * @param width - The view's content width.
@@ -341,7 +342,8 @@ function basis(column: CSSProperties): number {
  */
 function stacksAt(layout: IPlanRow, width: number): boolean {
 	const wraps = layout.row.flexWrap === 'wrap' || layout.row.flexWrap === 'wrap-reverse';
-	return wraps && basis(layout.main) + Number(layout.row.gap ?? 0) + basis(layout.side) > width;
+	const outer = (column: CSSProperties): number => basis(column) + 2 * Number(column.margin ?? 0);
+	return wraps && outer(layout.main) + outer(layout.side) > width - 2 * Number(layout.row.margin ?? 0);
 }
 
 /**
@@ -372,7 +374,7 @@ test('at a wide desktop the box keeps its column, 260px, level with the greeting
 
 	for (const width of [592, 900, 1372]) assert.equal(stacksAt(layout, width), false, `the box stacks at ${width}px`);
 	assert.equal(basis(layout.side), 260);
-	assert.equal(layout.row.gap, 32);
+	assert.equal(Number(layout.main.margin) + Number(layout.side.margin), 32);
 	// The columns' tops line up: the cross axis's start is the top for 'wrap', its end for 'wrap-reverse'
 	assert.equal(layout.row.alignItems, layout.row.flexWrap === 'wrap-reverse' ? 'flex-end' : 'flex-start');
 });

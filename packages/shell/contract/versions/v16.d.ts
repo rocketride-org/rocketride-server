@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T07:40:23.269Z
-// Source commit: 8fbbc22f0a6d91f30a1cbd93d6e5ed389693a3ec
+// Generated:     2026-12-21T09:00:56.377Z
+// Source commit: 282396e93454634db392b4cf8722a8b1dccc5cb3
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -18593,6 +18593,23 @@ export type ThemeTokens = {
  */
 export declare function applyTheme(tokens: ThemeTokens): void;
 /**
+ * The theme id for a plain light or dark choice: the Desktop's own Light and
+ * Dark controls pick between the two RocketRide themes.
+ *
+ * @param mode - 'light' or 'dark'.
+ * @returns The theme id to pass to the shell's theme switch.
+ */
+export declare function themeIdForMode(mode: "dark" | "light"): string;
+/**
+ * Hide the shell's corner watermark while the calling component is mounted.
+ *
+ * For a host that draws its own full frame over the client area: the mark
+ * is the shell's identity for chrome-less apps, and a frame of the host's
+ * own already carries it. Unmounting brings the mark back (unless another
+ * mounted view still asks).
+ */
+export declare function useHideWatermark(): void;
+/**
  * VSCode integration utilities
  */
 /**
@@ -20001,6 +20018,10 @@ export interface DesktopViewProps {
     find?: boolean;
     /** Find's "Search the Catalog": open the Catalog with this text in its search field. Absent: the button falls back to onAddApps. */
     onSearchCatalog?: (text: string) => void;
+    /** Where the host wants the Find field drawn (for example its own top bar). Absent: the field stays in the header row. */
+    findTarget?: HTMLElement | null;
+    /** Told when the Desktop goes into edit mode and when it leaves it (also when it unmounts mid-edit). */
+    onEditingChange?: (editing: boolean) => void;
 }
 /**
  * The shared desktop page content: greeting, rotating quote, app-card grid.

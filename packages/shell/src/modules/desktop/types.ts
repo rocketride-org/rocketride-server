@@ -236,4 +236,8 @@ export interface DesktopViewProps {
 	find?: boolean;
 	/** Find's "Search the Catalog": open the Catalog with this text in its search field. Absent: the button falls back to onAddApps. */
 	onSearchCatalog?: (text: string) => void;
+	/** Where the host wants the Find field drawn (for example its own top bar). Absent: the field stays in the header row. */
+	findTarget?: HTMLElement | null;
+	/** Told when the Desktop goes into edit mode and when it leaves it (also when it unmounts mid-edit). */
+	onEditingChange?: (editing: boolean) => void;
 }

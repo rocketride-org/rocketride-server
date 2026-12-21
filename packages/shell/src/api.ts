@@ -449,7 +449,9 @@ import { formatBytes, formatDate, formatDuration } from './util/format';
 // closed those paths: theme application (vscode webviews apply tokens at
 // mount), the vscode-host probe, the OAuth root, and the pipeline-schema
 // runtime values shared's project module re-exports.
-import { applyTheme } from './themes';
+import { applyTheme, themeIdForMode } from './themes';
+// A host that draws its own full frame hides the shell's corner watermark
+import { useHideWatermark } from './components/layout/HostChromeContext';
 import { isInVSCode } from './themes/vscode';
 import { OAUTH_ROOT_URL } from './auth/oauth';
 import { ITaskState, IServiceCapabilities, DEFAULT_TOOLCHAIN_STATE } from './types/project';
@@ -520,7 +522,7 @@ export {
 	TurnController,
 	ConnectionCard, ConnectionCardAdd, ConnectionManagerView,
 	commonStyles,
-	applyTheme, isInVSCode, OAUTH_ROOT_URL,
+	applyTheme, themeIdForMode, useHideWatermark, isInVSCode, OAUTH_ROOT_URL,
 	ITaskState, IServiceCapabilities, DEFAULT_TOOLCHAIN_STATE,
 	// The node-config form, its OAuth environment, the field frame and select
 	// widget, the form model, the validator, the credentials block, the

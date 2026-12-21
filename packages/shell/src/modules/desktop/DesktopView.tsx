@@ -23,6 +23,7 @@
 // the way to add it; the question itself does not come back.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, Pencil, Plus } from 'lucide-react';
 import { useSubscriptions } from '../../hooks/useSubscriptions';
 import { Banner } from '../../components/banner/Banner';
@@ -73,12 +74,12 @@ const PLAN_COLUMN_WIDTH = 260;
 const DESKTOP_GAP = 32;
 
 const S = {
-	/** Root column — centred content; the HOST supplies padding/background. */
+	/** Root column — centred content; the HOST supplies padding/background. A one-column grid, so the row gap works in every browser. */
 	root: {
-		display: 'flex',
-		flexDirection: 'column' as const,
-		alignItems: 'center',
-		gap: 32,
+		display: 'grid',
+		gridAutoColumns: 'minmax(0, 1fr)',
+		justifyItems: 'center',
+		rowGap: 32,
 		width: '100%',
 		boxSizing: 'border-box' as const,
 		fontFamily: 'var(--rr-font-family)',
@@ -120,24 +121,27 @@ const S = {
 		display: 'flex',
 		flexWrap: 'wrap-reverse' as const,
 		alignItems: 'flex-end',
-		gap: DESKTOP_GAP,
-		width: '100%',
-		maxWidth: 1080 + DESKTOP_GAP + PLAN_COLUMN_WIDTH,
+		// The space between the two columns, and between them stacked: half on each column, taken back at the edges
+		margin: -DESKTOP_GAP / 2,
+		width: `calc(100% + ${DESKTOP_GAP}px)`,
+		maxWidth: 1080 + 2 * DESKTOP_GAP + PLAN_COLUMN_WIDTH,
 	} as CSSProperties,
 
 	/** The desktop's own column beside the plan box: the greeting, then the cards. Its basis is the grid's least track, so the row wraps before the grid would spill into the box. */
 	main: {
-		display: 'flex',
-		flexDirection: 'column' as const,
-		alignItems: 'center',
-		gap: 32,
+		display: 'grid',
+		gridAutoColumns: 'minmax(0, 1fr)',
+		justifyItems: 'center',
+		rowGap: 32,
 		flex: `1 1 ${APP_TRACK_MIN}px`,
 		minWidth: 0,
+		margin: DESKTOP_GAP / 2,
 	} as CSSProperties,
 
 	/** The plan box's column: its top is level with the greeting; stacked, it keeps its width, at the left as the greeting is. */
 	side: {
 		flex: `0 0 ${PLAN_COLUMN_WIDTH}px`,
+		margin: DESKTOP_GAP / 2,
 		textAlign: 'left' as const,
 	} as CSSProperties,
 
@@ -233,12 +237,17 @@ const S = {
 		marginRight: 8,
 	} as CSSProperties,
 
+	/** The add tile's icon, spaced from its words (margins, not flexbox gap). */
+	addTileIcon: {
+		marginRight: 8,
+		flex: 'none',
+	} as CSSProperties,
+
 	/** The "Add apps and agents" tile — a dashed outline the size of its neighbours. */
 	addTile: {
 		display: 'flex',
 		alignItems: 'center',
 		justifyContent: 'center',
-		gap: 8,
 		minHeight: 96,
 		padding: 20,
 		borderRadius: 12,
@@ -263,12 +272,13 @@ const S = {
 		display: 'flex',
 		alignItems: 'center',
 		justifyContent: 'space-between',
-		gap: 12,
 	} as CSSProperties,
 
+	/** The message, spaced from Dismiss (margins, not flexbox gap). */
 	noticeText: {
 		flex: 1,
 		minWidth: 0,
+		marginRight: 12,
 	} as CSSProperties,
 
 	/** The host's content above the cards — the grid's width, so a card passed in lines up with the cards below. */
@@ -477,6 +487,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	planRail,
 	find = false,
 	onSearchCatalog,
+	findTarget,
+	onEditingChange,
 	composed = false,
 }) => {
 	// The adapter is built once — all server affordances flow through it.
@@ -532,11 +544,26 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const [drag, setDrag] = useState<{ appId: string; over: DropTarget | null } | null>(null);
 	// The line a screen reader hears after a move
 	const [moved, setMoved] = useState('');
+	// Tell the host when edit mode starts and ends, and that it ended if the Desktop goes mid-edit
+	const editingRef = useRef(false);
+	const onEditingChangeRef = useRef(onEditingChange);
+	onEditingChangeRef.current = onEditingChange;
+	useEffect(() => {
+		if (editingRef.current === editing) return;
+		editingRef.current = editing;
+		onEditingChangeRef.current?.(editing);
+	}, [editing]);
+	useEffect(() => () => {
+		if (editingRef.current) onEditingChangeRef.current?.(false);
+	}, []);
 
 	// Find: names only, over every group (a collapsed one opens for the search
 	// only; nothing is saved). On only with the header row; off, the text is
 	// never read, so the Desktop draws as it always has.
 	const findOn = find && showHeader;
+	// The host has a place of its own for the field (given, even while still null): then it is not drawn in the header
+	const findElsewhere = findTarget !== undefined;
+	const findInHeader = findOn && !findElsewhere;
 	const [findText, setFindText] = useState('');
 	const query = findOn ? findText : '';
 	// The groups as the person placed them (no edit-only groups), shared by Find, Day 1 and the drawn groups
@@ -679,7 +706,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		// Raw button: the shell has no tile control (a dashed, tile-sized
 		// drop-in for the grid); Button is a text button.
 		<button type="button" style={tileStyle === 'icons' ? ADD_TILE_WIDE : S.addTile} onClick={onAddApps} title="Browse the Catalog and add apps and agents to your desktop" {...{ [ADD_ATTR]: '' }}>
-			<Plus size={18} />
+			<Plus size={18} style={S.addTileIcon} />
 			Add apps and agents
 		</button>
 	);
@@ -931,14 +958,14 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 					greeting={greetingOverride ?? plainGreeting(greetingName)}
 					greetingAttrs={greetingAttrs}
 					afterGreeting={pencil}
-					headerEnd={findField}
+					headerEnd={findElsewhere ? undefined : findField}
 					layout={day1.layout}
 				/>
 			)}
 
 			{/* Header row — greeting (40%) / spacer (20%) / quote (40%) */}
 			{showHeader && !day1.layout && (
-			<div style={findOn ? FIND_S.headerRow : S.headerRow}>
+			<div style={findInHeader ? FIND_S.headerRow : S.headerRow}>
 				<div style={S.headerLeft} {...{ [HEADER_ATTR]: '' }}>
 					{/* data-rr-private: the greeting carries the user's real first name —
 			    session replay masks it and click capture ignores it (home-ui
@@ -957,9 +984,9 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 					</p>
 				</div>
 				<div style={S.headerSpacer} />
-				<div style={findOn ? FIND_S.headerRight : S.headerRight}>
+				<div style={findInHeader ? FIND_S.headerRight : S.headerRight}>
 					{/* Find: the search field, above the quote */}
-					{findOn && <div style={quote ? { ...FIND_S.fieldRow, marginBottom: 12 } : FIND_S.fieldRow}>{findField}</div>}
+					{findInHeader && <div style={quote ? { ...FIND_S.fieldRow, marginBottom: 12 } : FIND_S.fieldRow}>{findField}</div>}
 					{quote && (
 						<>
 							{/* Quote slightly bolder; attribution italic underneath */}
@@ -988,7 +1015,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			{!showHeader && apps.length === 0 && <p style={S.greetingSub}>{emptyMessage}</p>}
 
 			{/* App grid: with a Catalog to open, it is there even when empty; the add tile is the way to fill it.
-			    With the person's groups, one grid per group, My apps first; the add tile is the last cell of My apps. */}
+			    With the person's groups, one grid per group, My apps first, drawn even on an empty Desktop;
+			    the add tile is the last cell of My apps. */}
 			{day1.layout ? (
 				// Day 1: the one group's tiles as one centred block, no add tile
 				<ComposedGrid
@@ -996,7 +1024,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 					apps={(day1Group ? day1Group.apps : apps).filter(shownTile)}
 					renderTile={(app, size) => renderCard(app, 0, day1Group?.id, size)}
 				/>
-			) : (apps.length > 0 || onAddApps) && (
+			) : (apps.length > 0 || onAddApps || doc) && (
 				doc ? (
 					renderGroups(doc)
 				) : (
@@ -1026,6 +1054,9 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 					onAdd={(id) => adapter.addApp?.(id)}
 				/>
 			)}
+
+			{/* Find in the host's own place for it */}
+			{findOn && findTarget && createPortal(findField, findTarget)}
 
 			{/* The Desktop's one toast host: drawn into the page body, so where it sits here does not matter */}
 			<ToastHost />

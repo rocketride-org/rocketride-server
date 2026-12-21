@@ -3,6 +3,7 @@
 // =============================================================================
 
 import type { ThemeTokens } from './tokens';
+import { injectDeskTokens } from './deskTokens';
 
 /** Last-applied tokens — used by readTheme() instead of fragile DOM iteration. */
 // Starts empty and is populated on the first applyTheme() call; cast because
@@ -19,6 +20,11 @@ export function applyTheme(tokens: ThemeTokens): void {
 	for (const [key, value] of Object.entries(tokens)) {
 		root.style.setProperty(key, value);
 	}
+	// The palette's light or dark mode as an attribute, for the --k-* set
+	const mode = String(tokens['--rr-palette-mode'] ?? '').trim();
+	if (mode === 'dark' || mode === 'light') root.setAttribute('data-rr-mode', mode);
+	else root.removeAttribute('data-rr-mode');
+	injectDeskTokens();
 }
 
 /**
