@@ -346,6 +346,12 @@ export type { RocketRideClient } from 'rocketride';
 // excluded — the runtime client only ever arrives via useShellConnection().
 export type * from 'rocketride';
 
+// The SDK's wire AppManifestEntry (element type of ConnectResult.apps,
+// ServerInfoResult.apps, and useSubscriptions().desktopApps), exposed under an
+// explicit alias because 'shell's AppManifestEntry has been frozen since v0 as
+// the workspace manifest entry (which extends this wire shape with `load`).
+export type { AppManifestEntry as ClientAppManifestEntry } from 'rocketride';
+
 // Connection manager standalone types
 export type { InitOptions, DebugLogEntry } from './connection/connection';
 export type { ShellApiKeyState } from './ops/hostOps';
@@ -622,7 +628,9 @@ export type { PlatformPlan } from './modules/billing';
 // above and on shellApi; its default server adapter stays internal).
 export type { DesktopApp, DesktopViewProps, DesktopAdapter, DesktopFirstUse, DesktopQuote, DesktopVersionRow, DesktopVersionOverride } from './modules/desktop';
 
-export type { CheckoutPlan, PlanAction, PromoRedemption, PromoValidation } from './modules/checkout/types';
+// PlanAction, PromoRedemption, and PromoValidation flow directly from
+// `export type * from 'rocketride'` above (no shadowed local copies).
+export type { CheckoutPlan } from './modules/checkout/types';
 export type { EnvironmentSlotConfig, EnvironmentScope } from './modules/environment';
 // Stored environment variables are removed: EnvironmentView renders nothing and savedEnv throws
 export { savedEnv } from './modules/environment';
