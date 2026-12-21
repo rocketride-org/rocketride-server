@@ -23,8 +23,8 @@
 /**
  * The shell's own one-colour marks, by credential type, for services whose
  * node icon is in colour, a picture or not the service's own mark. Each is
- * SVG text drawn in `currentColor` on a 24 by 24 box, and is read by the same
- * safe builder as node icons (serviceLogos.ts).
+ * SVG text on a 24 by 24 box, and passes the same one-colour check as node
+ * icons (serviceLogos.ts).
  *
  * The Simple Icons marks are CC0; the rest are one-colour versions of each service's own icon.
  */

@@ -51,14 +51,21 @@ const styles = {
 		background: 'var(--rr-text-primary)',
 		color: 'var(--rr-bg-card, var(--rr-bg-default))',
 	}),
-	// A logo: no tile behind it, the drawing in the text's ink, filling the square
-	logo: (size: number): CSSProperties => ({
+	// A logo: no tile behind it, the drawing as a mask over the text's ink, filling the square (the sidebar's tool-icon mask)
+	logo: (size: number, mask: string): CSSProperties => ({
 		width: size,
 		height: size,
 		display: 'inline-flex',
 		flex: 'none',
-		overflow: 'hidden',
-		color: 'var(--rr-text-primary)',
+		backgroundColor: 'var(--rr-text-primary)',
+		WebkitMaskImage: mask,
+		maskImage: mask,
+		WebkitMaskSize: 'contain',
+		maskSize: 'contain',
+		WebkitMaskRepeat: 'no-repeat',
+		maskRepeat: 'no-repeat',
+		WebkitMaskPosition: 'center',
+		maskPosition: 'center',
 	}),
 };
 
@@ -102,13 +109,7 @@ export interface ITypeTileProps {
  */
 export function TypeTile({ label, type, size = 16 }: ITypeTileProps): ReactElement {
 	const logo = useTypeLogo(type);
-	// The logo is a React element built from an allow-listed copy of the icon (serviceLogos.ts)
-	if (logo)
-		return (
-			<span style={styles.logo(size)} aria-hidden="true">
-				{logo}
-			</span>
-		);
+	if (logo) return <span style={styles.logo(size, logo)} aria-hidden="true" />;
 	return (
 		<span style={styles.tile(size)} aria-hidden="true">
 			{tileInitials(label)}
