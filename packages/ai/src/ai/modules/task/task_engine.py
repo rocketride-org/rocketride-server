@@ -3337,7 +3337,14 @@ class TaskEngine(DAPBase):
                 # starting it, or it was torn down while we waited for the lock
                 if not self._data_token or self._launch is None:
                     raise RuntimeError('Task is not running, cannot open the data channel')
-                dialled = await self._dial()
+                try:
+                    dialled = await self._dial()
+                except Exception as e:
+                    # A stop that began during the dial ended the subprocess
+                    # under it: the dial's text, with the code
+                    if self._is_terminating:
+                        raise TaskError(TaskError.STOPPED, str(e)) from e
+                    raise
                 # A stop that began during the dial: its teardown saw no
                 # client to close, so close this one and send nothing
                 if self._is_terminating:
@@ -3413,6 +3420,10 @@ class TaskEngine(DAPBase):
             # across the hop, so the client can classify on it
             if isinstance(code, str) and code:
                 raise TaskError(code, message)
+            # An uncoded failure the stopping task answered a request that
+            # was out when the stop began: its text, with the code
+            if self._is_terminating:
+                raise TaskError(TaskError.STOPPED, message)
             raise RuntimeError(message)
 
         # A successful answer can carry a failure's text too: a close's ``error`` (the object failed) and a tool
