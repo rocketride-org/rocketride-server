@@ -394,7 +394,8 @@ to the admins, where it waits, or override with their own connection. The
 question is asked again when a later version uses another connection or asks for
 more, or when the name finds a different connection than the one allowed. Every
 grant and waiting request is listed in Settings, under "Allowed agents and
-publishers", where a grant can be revoked; revoking stops the next start.
+publishers", where a grant can be revoked; revoking ends the runs that rest on it,
+and their next start asks again.
 
 No question is asked for a pipeline you build and Play with your own key, one
 published inside your organization, or one published by RocketRide, when every

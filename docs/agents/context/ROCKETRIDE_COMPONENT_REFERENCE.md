@@ -385,7 +385,7 @@ Replace `"rocketride.chat"` with the source's full name, the same value as its `
 
 ### LLM Nodes
 
-The `model` field selects the model. Every LLM node takes a connection and holds no key: its config names the connection (over MCP, `list_integrations` gives the setup steps), and a run whose name finds no connection of the node's type is refused. Validate refuses an `apikey` written for such a node. `model` must be one the connection allows. Read the schema file for available models. Pipeline file:
+The `model` field selects the model. Every LLM node for a hosted provider takes a connection and holds no key: its config names the connection (over MCP, `list_integrations` gives the setup steps), and a run whose name finds no connection of the node's type is refused. Validate refuses an `apikey` written for such a node. `model` must be one the connection allows. A local model node (`llm_ollama`, `llm_vision_ollama`) declares no connection: its config holds the server address (`serverbase`) and takes no `connection`. Read the schema file for available models. Pipeline file:
 
 ```json
 "config": { "connection": "OpenAI", "model": "gpt-6.2-sol" }

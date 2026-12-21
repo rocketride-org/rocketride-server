@@ -414,6 +414,10 @@ in plain text. It holds no key: a node names its connection
 pipeline is filled in from an environment at run time: a `${...}` placeholder
 stays as written.
 
+A key someone typed into a node's setting by hand is still in the file: the
+server refuses such a pipeline at validate and start, but the file already holds
+the key. Check a pipeline file for keys before you commit or share it.
+
 In CI/CD, keep keys in connections on the server the pipeline runs on; the
 pipeline file names the connection and holds no key.
 

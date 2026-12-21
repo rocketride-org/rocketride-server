@@ -560,18 +560,25 @@ creds.require('model', model)  # raises CredentialRefused, code 'not_allowed'
 `require` refuses with `<connection name> (<whose>) does not allow <value>`;
 `allows(setting, value)` answers without raising; a list value (an array
 setting) is allowed when every member is. A node that stores no value for a
-narrowed setting uses `creds.only(setting)`: the one value the connection
-allows when it allows exactly one exact value, else `None` (and the start
-refuses it `not_allowed`). The model nodes check in their shared base class,
+narrowed setting, and has no declared default for it, uses
+`creds.only(setting)`: the one value the connection allows when it allows
+exactly one exact value, else `None`. The start refuses such a node
+`not_allowed` only when the connection allows nothing for the setting; when it
+allows several, the start passes and validation warns that each call must name
+a value, so the node must check the value a call names (`require`) and refuse a
+call that names none before it uses the setting. A setting with a declared
+default is checked at start as that default. The model nodes check in their shared base class,
 `ai.common.chat.ChatBase`. The node test framework starts every node that
 declares a scoped setting on a connection that allows one value, asks for
 another, and fails the node if it is not refused.
 
 **May write.** Whether a database connection may be used to write is no
 scope. The PostgreSQL, MySQL and MariaDB forms carry a plain boolean field
-`mayWrite` ("May write", false unless set). The fetch hands the write login
-(`user`, `password`) only when it is true, and the read login (`readUser`,
-`readPassword`) always.
+`mayWrite` ("May write", false unless set). A connection that holds a
+read-only login (`readUser`, `readPassword`) hands it always, and its main
+login (`user`, `password`) only when `mayWrite` is true. A connection with no
+read-only login hands its main login whatever `mayWrite` says, to read with:
+the node checks `mayWrite` before every write.
 
 ## Full example
 

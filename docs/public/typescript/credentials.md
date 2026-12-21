@@ -263,9 +263,10 @@ await client.credentials.update(connectionId, { scopes: { model: '*' } });
   or `'disabled'`.
 - `delete(id)`: deletes the connection. A node that names it then finds the next
   one of that name: your home team's after your own, then the workspace's.
-- `test(id)`: asks for one cheap request against the provider. It answers
-  `{ ok, available, message?, results?, untested? }`; when `available` is
-  `false`, `ok` says nothing about the connection.
+- `test(id)`: no connection type has a test today. The call checks that the
+  connection is an active one you can see and answers
+  `{ ok: false, available: false, message }`, which says nothing about the key
+  or the address: a wrong key shows on the node's first call.
 
 Adding or changing a team's or the workspace's connection takes the roles in
 [Sharing and overriding](#sharing-and-overriding).
@@ -387,7 +388,8 @@ an admin can send the request to the admins, where it waits, or override with
 their own connection. Consent is asked again when a later version uses another
 connection or asks for more (a wider setting), or when the name finds a different
 connection than the one allowed. Every grant and waiting request is listed in
-Settings ("Allowed agents and publishers"); revoking a grant stops the next start.
+Settings ("Allowed agents and publishers"); revoking a grant ends the runs that
+rest on it, and their next start asks again.
 
 A run refused for consent is `TASK_AUTH_REQUIRED` with a `consent` object beside
 `missing`:
@@ -413,8 +415,9 @@ the question as `err.consent` (`ConsentQuestion`).
   that level's admins.
 - `list(): Promise<{ grants, requests }>`: the grants you may revoke and the
   waiting requests you may answer, each a `ConsentRecord` with an `id`.
-- `revoke(id)`: the next start it covered asks again; a run already going is
-  not stopped. `refuse(id)`: turns a waiting request down.
+- `revoke(id)`: ends the live runs that rest on the grant, each stopped with
+  reason `consent revoked` (a run another grant still covers goes on), and the
+  next start it covered asks again. `refuse(id)`: turns a waiting request down.
 - `ConsentApi.answerFor(question)` (exported from `rocketride`): the `answer`
   arguments for every use of a question you may answer and have not.
 
@@ -459,7 +462,10 @@ carry `pipe`, the file's path in the app's bundle. The author cannot set or chan
 Publishing to a level answers `unavailable`: the uses whose type and name no
 active connection provides at that level or above (a team publication: the team,
 then the workspace; a workspace or public publication: the workspace; a personal
-publication: the publisher's own three levels). It warns; it never blocks.
+publication: the publisher's own three levels). Each entry carries `reason`. On a
+server that keeps consents, a use that is provided but whose node is not a platform
+node is listed too, with `reason` `admin_consent_needed`, until the connection's
+owner allows that node for the pipeline. It warns; it never blocks.
 
 ```typescript
 const deployment = await client.deploy.deploy(projectId, version, teamId);

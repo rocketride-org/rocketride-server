@@ -51,7 +51,7 @@ Open Settings > Agent Connections in the RocketRide VS Code extension or the
 RocketRide web app (the engine serves it at its own address,
 http://localhost:5565 for the engine above) and add an Anthropic connection. The
 screen offers the name `Anthropic`; keep it. From code, the Python SDK does the
-same with `client.credentials.create(type='anthropic', scope='user', name='Anthropic', secret_fields={'apikey': key})`.
+same, inside an async function, with `await client.credentials.create(type='anthropic', scope='user', name='Anthropic', secret_fields={'apikey': key})`.
 Then validate again; it prints `support-triage.pipe: valid`:
 
 ```bash

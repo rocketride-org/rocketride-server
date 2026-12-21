@@ -220,7 +220,7 @@ not in the catalog does not exist — never guess provider names.
 **Every component must have a `config` object**, even `{}` — a missing `config` is rejected
 with `missing 'config' object`. Common shapes:
 
-- LLMs: `{ "connection": "<name>", "model": "<id>" }`; the node holds no key (see Connections)
+- LLMs: `{ "connection": "<name>", "model": "<id>" }`; the node holds no key (see Connections). A local model (`llm_ollama`) declares no connection: `{ "serverbase": "<url>", "model": "<id>" }`
 - Profile-based (`embedding_transformer`, some vector/graph stores): `{ "profile": "<name>", "<name>": { ...overrides } }`
 - Source nodes: `{ "hideForm": true, "mode": "Source", "type": "<provider>" }`
 - Tool nodes: `{ "type": "<provider>" }`; `memory_internal`: `{}`
@@ -532,7 +532,9 @@ Standard names you will write often: `OpenAI`, `Anthropic`, `Google Gemini`, `Mi
   again, or does not allow what the node asks for, the run is refused, even when a level further
   up holds a usable one.
 - A connection added or overridden is found at the next start. An edit to a connection a run is
-  using reaches that run, and disabling or deleting it ends its use.
+  using reaches that run's next request; work already running keeps the old secret until it ends,
+  and a source that drives itself (a listener, a scan) keeps it for its whole run, so restart such
+  a run to use the edit. Disabling or deleting the connection ends the runs using it.
 
 ### What a connection allows
 
@@ -569,11 +571,14 @@ what the connection stores for it:
 - The server checks the stored value at start and in validation. The node checks every use, so a
   narrowed setting may be a pipeline parameter: a caller can pass a model with a request, and the
   node refuses one its connection does not allow (`<name> (<whose>) does not allow <value>`).
-- A node that stores no value for a narrowed setting passes when its connection allows exactly one
-  value, and is refused `not_allowed` otherwise.
+- A node that stores no value for a narrowed setting is checked at start with the setting's
+  declared default. With no default, it uses the one value when its connection allows exactly
+  one; when the connection allows several, the start passes and validation warns that each call
+  must name one the connection allows; when it allows none, the start is refused `not_allowed`.
 - **May write.** PostgreSQL, MySQL and MariaDB connections have a plain field `mayWrite` ("May
-  write", off unless set). The node gets the connection's write login only when it is on; it
-  always gets the read login.
+  write", off unless set). A connection with a read-only login hands the node that login always
+  and its main login only when May write is on. A connection with no read-only login hands its
+  main login to read with, and the node writes only when May write is on.
 
 ### Sharing and overriding
 
@@ -600,7 +605,9 @@ Some runs ask the connection's owner before a node is handed the connection:
 
 Nothing is asked for a pipeline you build and run with your own key, one published inside your
 organization, or one published by RocketRide, while every node that takes a connection is a
-platform node. A run with no person behind it and the open-source server never ask.
+platform node. The open-source server never asks. A run with no person behind it (a schedule, a
+webhook, run-now) is not asked either: it needs the same consents, already given by each
+connection's owner for the pipeline, and is refused with `admin_consent_needed` until then.
 
 The question lists each connection the run will use and what for. The answers are **allow this
 agent**, **trust this publisher** (never covers a node that is not a platform node), or cancel.
@@ -608,8 +615,8 @@ You answer for your own connections; only an admin of a team or the workspace an
 level's. A member who is not an admin can send the request to the admins, where it waits, or
 override with a connection of their own. Consent is asked again when a later version uses another
 connection or asks for more, or when the name finds a different connection than the one allowed.
-Grants and waiting requests are listed in Settings, where a grant can be revoked; revoking stops
-the next start. Until consent is given the start is refused with `TASK_AUTH_REQUIRED`, reasons
+Grants and waiting requests are listed in Settings, where a grant can be revoked; revoking ends
+the runs that rest on it, and their next start asks again. Until consent is given the start is refused with `TASK_AUTH_REQUIRED`, reasons
 `consent_needed` or `admin_consent_needed`.
 
 ### What an agent uses
@@ -1747,7 +1754,7 @@ Runtime errors:
 | `KeyError: 'answers'` | Custom `laneName` changed the response key — read keys via `result_types` |
 | `Pipeline is already running` | `use()` while running — `use_existing=True`, `terminate()` first, or a distinct `token=` segment per instance |
 | `Component not found` / `Lane not supported` | Provider or lane not in the catalog — check spelling and `lanes` |
-| `Connection refused` / `Invalid API key` | External service down, or wrong values — check the values written in the node's settings, and the fields of the connection its config names (Agent Connections; `client.credentials.test(id)` sends one cheap request) |
+| `Connection refused` / `Invalid API key` | External service down, or wrong values — check the values written in the node's settings, and the fields of the connection its config names (Agent Connections); a wrong key shows on the node's first call |
 | `TASK_AUTH_REQUIRED` / `The pipeline needs a credential for "<node>" (<type>: <sentence>)` | A node's connection cannot serve it — read each `missing` entry's `reason` and `text`, and fix it as the table in "Connections > When a run is refused" says |
 
 ---

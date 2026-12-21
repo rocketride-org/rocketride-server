@@ -205,7 +205,7 @@ a secret.
 | `credentials.create(params: CreateCredentialParams): Promise<CredentialSummary>` | Add a connection for you, a team you administer, or the workspace: `{ type, scope, teamId?, name, fields?, secretFields, scopes? }`. |
 | `credentials.update(credentialId, changes: UpdateCredentialParams): Promise<CredentialRecord>` | Rename, enable or disable, change fields, send a new key (with `destination`), or change what it allows (`scopes`, the map); `sendingTo` when it carried a key. |
 | `credentials.delete(credentialId): Promise<void>` | Delete a connection; a node that names it then finds the next level's of that name. |
-| `credentials.test(credentialId): Promise<CredentialTestResult>` | One cheap request against the provider: `{ ok, available, message?, results?, untested? }`; `ok` says nothing when `available` is false. |
+| `credentials.test(credentialId): Promise<CredentialTestResult>` | `{ ok, available, message?, results?, untested? }`; no type has a test today, so it answers `available: false` and sends nothing to the provider. |
 
 ### Consent (`client.consent`)
 

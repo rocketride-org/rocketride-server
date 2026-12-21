@@ -184,7 +184,7 @@ a secret.
 | `credentials.create` | `async def create(self, *, type, scope, name, secret_fields, fields=None, team_id=None, scopes=None) -> CredentialSummary` | The new connection's summary |
 | `credentials.update` | `async def update(self, credential_id, *, name=None, fields=None, secret_fields=None, clear_secret_fields=None, destination=None, status=None, scopes=None) -> CredentialRecord` | The connection now; renames, enables or disables, changes fields, sends a new key (with `destination`), or changes what it allows (`scopes`, the map); `sendingTo` when it carried a key |
 | `credentials.delete` | `async def delete(self, credential_id) -> None` | `None`; a node that names it then finds the next level's of that name |
-| `credentials.test` | `async def test(self, credential_id) -> CredentialTestResult` | One cheap request against the provider: `{ok, available, message?, results?, untested?}`; `ok` says nothing when `available` is `False` |
+| `credentials.test` | `async def test(self, credential_id) -> CredentialTestResult` | `{ok, available, message?, results?, untested?}`; no type has a test today, so it answers `available: False` and sends nothing to the provider |
 
 ### Consent (`client.consent`)
 
