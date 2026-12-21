@@ -14,7 +14,7 @@
 // picker's palette, as the detail panel does. The search runs in the browser
 // over the entries held: the query is never sent.
 
-import React, { useCallback, useId, useMemo, useRef, useState } from 'react';
+import React, { useId, useMemo, useRef, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import { checkoutAppOf } from 'shell';
 import type { AppManifestEntry } from 'shell';
@@ -138,11 +138,16 @@ export function resultsLine(count: number): string {
 // PIECES
 // =============================================================================
 
-/** A part's heading and the line under it. */
-const PartHeading: React.FC<{ t: ICatalogPalette; title: string; line?: string }> = ({ t, title, line }) => (
-	<div style={{ margin: '0 0 12px' }}>
-		<h2 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: t.textPri }}>{title}</h2>
-		{line && <p style={{ margin: '2px 0 0', fontSize: 13, color: t.textSec }}>{line}</p>}
+/** A part: its heading and the line under it, if any, then its entries. */
+const Part: React.FC<{ t: ICatalogPalette; title?: string; line?: string; children: React.ReactNode }> = ({ t, title, line, children }) => (
+	<div style={{ margin: '0 0 32px' }}>
+		{title && (
+			<div style={{ margin: '0 0 12px' }}>
+				<h2 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: t.textPri }}>{title}</h2>
+				{line && <p style={{ margin: '2px 0 0', fontSize: 13, color: t.textSec }}>{line}</p>}
+			</div>
+		)}
+		{children}
 	</div>
 );
 
@@ -276,11 +281,8 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = ({ t, entries, identit
 	};
 
 	// A paid row's button is its price and opens the listing; any other is the picker's action
-	const labelOf = useCallback(
-		(app: AppManifestEntry) => (showsPrice(app, identity) ? (priceWords(app) ?? 'Paid') : partsLabel(getCtaLabel(app))),
-		[getCtaLabel, identity],
-	);
-	const ctaOf = useCallback((app: AppManifestEntry) => (showsPrice(app, identity) ? onOpen(app) : onCta(app)), [identity, onOpen, onCta]);
+	const labelOf = (app: AppManifestEntry) => (showsPrice(app, identity) ? (priceWords(app) ?? 'Paid') : partsLabel(getCtaLabel(app)));
+	const ctaOf = (app: AppManifestEntry) => (showsPrice(app, identity) ? onOpen(app) : onCta(app));
 
 	// Left and Right move along the switch, as a tab list does
 	const onSwitchKey = (e: React.KeyboardEvent) => {
@@ -380,16 +382,14 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = ({ t, entries, identit
 					resultCount > 0 ? (
 						<>
 							{results.desk.length > 0 && (
-								<div style={{ margin: '0 0 32px' }}>
-									<PartHeading t={t} title="On your Desktop" />
+								<Part t={t} title="On your Desktop">
 									<RowBox t={t} entries={results.desk} onOpen={onOpen} labelOf={labelOf} onCta={ctaOf} />
-								</div>
+								</Part>
 							)}
 							{results.cat.length > 0 && (
-								<div style={{ margin: '0 0 32px' }}>
-									<PartHeading t={t} title="In the Catalog" />
+								<Part t={t} title="In the Catalog">
 									<RowBox t={t} entries={results.cat} onOpen={onOpen} labelOf={labelOf} onCta={ctaOf} />
-								</div>
+								</Part>
 							)}
 						</>
 					) : (
@@ -418,25 +418,23 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = ({ t, entries, identit
 					<>
 					{/* Made here: what the workspace (for an admin) or the viewer published */}
 					{parts.made.length > 0 && (
-						<div style={{ margin: '0 0 32px' }}>
-							<PartHeading t={t} title="Made here" line={workspaceName} />
+						<Part t={t} title="Made here" line={workspaceName}>
 							<RowBox t={t} entries={parts.made} onOpen={onOpen} labelOf={labelOf} onCta={ctaOf} />
-						</div>
+						</Part>
 					)}
 
 					{/* Start here: a few free apps, ready to use */}
 					{parts.start.length > 0 && (
-						<div style={{ margin: '0 0 32px' }}>
-							<PartHeading t={t} title="Start here" line="Ready to use. Nothing to connect." />
+						<Part t={t} title="Start here" line="Ready to use. Nothing to connect.">
 							<TileGrid t={t} isMobile={isMobile} entries={parts.start} labelOf={labelOf} onOpen={onOpen} onCta={ctaOf} />
-						</div>
+						</Part>
 					)}
 
 					{/* The plain list, A to Z as the catalog sends it */}
 					{parts.rest.length > 0 && (
-						<div style={{ margin: '0 0 32px' }}>
+						<Part t={t}>
 							<RowBox t={t} entries={parts.rest} onOpen={onOpen} labelOf={labelOf} onCta={ctaOf} />
-						</div>
+						</Part>
 					)}
 
 					{nothingToAdd && (

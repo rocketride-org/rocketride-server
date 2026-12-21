@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { catalogMatches, catalogParts, isWorkspaceAdmin, searchResults, shelfOf, type PartsEntry, type Shelf } from './catalogParts';
+import { catalogMatches, catalogParts, searchResults, shelfOf, type PartsEntry, type Shelf } from './catalogParts';
 
 /**
  * A catalog entry: a free app off the Desktop, published by the id's namespace.
@@ -49,13 +49,6 @@ function ids(entries: PartsEntry[], shelf: Shelf = 'all', more: { identity?: unk
 test('shelfOf: an agent is on Agents, anything else on Apps', () => {
 	assert.equal(shelfOf({ kind: 'pipe' }), 'agents');
 	assert.equal(shelfOf({}), 'apps');
-});
-
-test('isWorkspaceAdmin reads org.admin on the workspace', () => {
-	assert.equal(isWorkspaceAdmin(admin), true);
-	assert.equal(isWorkspaceAdmin(member), false);
-	assert.equal(isWorkspaceAdmin(null), false);
-	assert.equal(isWorkspaceAdmin({ organization: {} }), false);
 });
 
 test('the switch keeps agents off Apps and apps off Agents', () => {

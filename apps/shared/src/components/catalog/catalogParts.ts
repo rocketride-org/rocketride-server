@@ -12,8 +12,8 @@
  */
 
 import { isAgentEntry } from './agentEntry';
-import { catalogActionRoute } from './catalogAction';
-import { publisherOf, type ListingEntry } from './listingPublisher';
+import { catalogActionRoute, isOrgAdminOf } from './catalogAction';
+import { publisherOf, ROCKETRIDE_DEVELOPER_ID, type ListingEntry } from './listingPublisher';
 
 // =============================================================================
 // TYPES
@@ -22,14 +22,7 @@ import { publisherOf, type ListingEntry } from './listingPublisher';
 /** What the switch shows: everything, apps only or agents only. */
 export type Shelf = 'all' | 'apps' | 'agents';
 
-/**
- * A catalog entry as the parts read it: the listing entry plus the rung of
- * the walk that reached the viewer (`personal`, `team`, `org`, `public`).
- */
-export type PartsEntry = ListingEntry & {
-	/** The rung that reached the viewer; `personal` is the viewer's own publication. */
-	rung?: string;
-};
+export type PartsEntry = ListingEntry;
 
 /** What {@link catalogParts} sorts by. */
 export interface ICatalogPartsOptions {
@@ -65,9 +58,6 @@ export const START_HERE_MAX = 4;
 /** Fewer qualifying apps than this and Start here is not shown. */
 export const START_HERE_MIN = 2;
 
-/** The developer id of RocketRide's own entries, which lead Start here. */
-const ROCKETRIDE_DEVELOPER_ID = 'rocketride';
-
 // =============================================================================
 // HELPERS
 // =============================================================================
@@ -81,17 +71,6 @@ const ROCKETRIDE_DEVELOPER_ID = 'rocketride';
  */
 export function shelfOf(e: Pick<PartsEntry, 'kind'>): Exclude<Shelf, 'all'> {
 	return isAgentEntry(e) ? 'agents' : 'apps';
-}
-
-/**
- * Whether the viewer is an admin of their workspace.
- *
- * @param identity - The sign-in reply; null or undefined while signed out.
- * @returns True when the workspace grants the viewer `org.admin`.
- */
-export function isWorkspaceAdmin(identity: unknown): boolean {
-	const permissions = (identity as { organization?: { permissions?: unknown } } | null | undefined)?.organization?.permissions;
-	return Array.isArray(permissions) && permissions.includes('org.admin');
 }
 
 /**
@@ -123,7 +102,7 @@ function isMadeHere(e: PartsEntry, admin: boolean, ownDeveloperId: string | unde
  * @returns The parts; each entry is in exactly one.
  */
 export function catalogParts<T extends PartsEntry>(entries: readonly T[], opts: ICatalogPartsOptions): ICatalogParts<T> {
-	const admin = isWorkspaceAdmin(opts.identity);
+	const admin = isOrgAdminOf(opts.identity);
 	const made: T[] = [];
 	const owned: T[] = [];
 	const others: T[] = [];
@@ -156,16 +135,6 @@ export function catalogParts<T extends PartsEntry>(entries: readonly T[], opts: 
 // =============================================================================
 
 /**
- * The words of a query: lowercased, trimmed, split on spaces.
- *
- * @param q - The query as typed.
- * @returns The words; none for an empty query.
- */
-function queryWords(q: string): string[] {
-	return q.toLowerCase().trim().split(/\s+/).filter(Boolean);
-}
-
-/**
  * Whether an entry matches a search: every word of the query appears in its
  * name, description, publisher name, developer id or kind ("app apps",
  * "agent agents"). Nothing about a person is searched. An empty query
@@ -176,7 +145,7 @@ function queryWords(q: string): string[] {
  * @returns True when every word appears.
  */
 export function catalogMatches(e: PartsEntry, q: string): boolean {
-	const words = queryWords(q);
+	const words = q.toLowerCase().trim().split(/\s+/).filter(Boolean);
 	if (words.length === 0) return false;
 	const publisher = publisherOf(e);
 	const text = [

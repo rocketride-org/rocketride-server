@@ -11,14 +11,7 @@
  * Pure: no React, no DOM.
  */
 
-import { publisherOf, type ListingEntry } from './listingPublisher';
-
-// =============================================================================
-// CONSTANTS
-// =============================================================================
-
-/** The developer id of RocketRide's own entries, which it sells itself. */
-const ROCKETRIDE_DEVELOPER_ID = 'rocketride';
+import { publisherOf, ROCKETRIDE_DEVELOPER_ID, type ListingEntry } from './listingPublisher';
 
 // =============================================================================
 // PRICE

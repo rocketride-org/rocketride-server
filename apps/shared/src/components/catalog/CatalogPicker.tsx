@@ -142,7 +142,6 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 	const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set());
 	// The 'parts' layout's search, filtered in the browser (never sent to the server)
 	const [searchText, setSearchText] = useState(() => initialQuery ?? '');
-	const keep = useCallback((id: string) => setKept((prev) => (prev.has(id) ? prev : new Set(prev).add(id))), []);
 
 	// The width, only to tell the detail panel when it is the whole screen
 	// (the body itself is one responsive grid at every width).
@@ -258,11 +257,8 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 	// The listing page starts at the top: the Catalog's scroll is kept when a
 	// listing is opened and put back when the address leaves it
 	const listScroll = useRef<number | null>(null);
-	const hadListing = useRef(Boolean(listing));
 	useEffect(() => {
-		const had = hadListing.current;
-		hadListing.current = Boolean(listing);
-		if (!had || listing || listScroll.current === null) return;
+		if (listing || listScroll.current === null) return;
 		window.scrollTo(0, listScroll.current);
 		listScroll.current = null;
 	}, [listing]);
@@ -294,6 +290,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 	const getCtaLabel = useCallback((app: AppManifestEntry): string => catalogActionLabel(app, identity, requests.get(app.id)?.createdAt), [identity, requests]);
 	// An open request: the action is done and waits on the workspace, so its button is drawn quiet
 	const isWaiting = useCallback((app: AppManifestEntry): boolean => !!requests.get(app.id)?.createdAt && catalogActionRoute(app, identity, requests.get(app.id)?.createdAt) === 'none', [identity, requests]);
+	const cancelOf = (app: AppManifestEntry) => (requests.has(app.id) ? () => void cancel(app.id).catch((err: unknown) => console.log('[CatalogPicker] cancel failed:', err)) : undefined);
 
 	/**
 	 * Opens an entry. An agent this host cannot open is not sent: its detail
@@ -339,6 +336,8 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 			openEntry(app);
 			return;
 		}
+		// The 'parts' layout keeps an added entry where it was pressed (the row, the tile or its open panel)
+		if (parts) setKept((prev) => (prev.has(app.id) ? prev : new Set(prev).add(app.id)));
 		// free, subscribed, trialing: onto the desktop. The flip is shown at once
 		// (the entry drives the badge, the panel's snapshot its action) and
 		// taken back when the server refuses. An agent also opens in the same
@@ -360,14 +359,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		// written: it opens at once, as Open would, and a refused add takes
 		// back only the desktop tile (above)
 		if (isAgentEntry(app)) openEntry(app);
-	}, [cm, patchApp, identity, requests, ask, onSignIn, onEvent, openEntry]);
-
-	// The 'parts' layout records an add before it is sent, so the entry stays
-	// where it was pressed (the row, the tile or its open panel)
-	const partsCta = useCallback((app: AppManifestEntry) => {
-		if (catalogActionRoute(app, identity) === 'add') keep(app.id);
-		handleCta(app);
-	}, [identity, keep, handleCta]);
+	}, [cm, patchApp, identity, requests, ask, onSignIn, onEvent, openEntry, parts]);
 
 	// The listing page: the entry, placeholder rows while the catalog is read,
 	// the failure and Retry, or "Not in the Catalog"
@@ -384,9 +376,9 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 						onClose={closeListing}
 						ctaLabel={parts ? partsLabel(getCtaLabel(listingShown.entry)) : getCtaLabel(listingShown.entry)}
 						justAdded={justAddedId === listingShown.entry.id}
-						onCta={parts ? partsCta : handleCta}
+						onCta={handleCta}
 						ctaQuiet={isWaiting(listingShown.entry)}
-						onCancelRequest={requests.has(listingShown.entry.id) ? () => void cancel(listingShown.entry.id).catch((err: unknown) => console.log('[CatalogPicker] cancel failed:', err)) : undefined}
+						onCancelRequest={cancelOf(listingShown.entry)}
 						notice={!canLaunchEntry(shellApi, listingShown.entry) ? AGENT_HOST_NOTICE : undefined}
 						isMobile={isMobile}
 						workspaceName={viewerWorkspace?.name}
@@ -458,7 +450,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 					workspaceName={viewerWorkspace?.name}
 					onOpen={handleAppClick}
 					getCtaLabel={getCtaLabel}
-					onCta={partsCta}
+					onCta={handleCta}
 					query={searchText}
 					onQueryChange={setSearchText}
 				/>
@@ -496,9 +488,9 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 				onClose={handleDetailClose}
 				ctaLabel={detailApp ? (parts ? partsLabel(getCtaLabel(detailApp)) : getCtaLabel(detailApp)) : ''}
 				justAdded={detailApp ? justAddedId === detailApp.id : false}
-				onCta={parts ? partsCta : handleCta}
+				onCta={handleCta}
 				ctaQuiet={detailApp ? isWaiting(detailApp) : false}
-				onCancelRequest={detailApp && requests.has(detailApp.id) ? () => void cancel(detailApp.id).catch((err: unknown) => console.log('[CatalogPicker] cancel failed:', err)) : undefined}
+				onCancelRequest={detailApp ? cancelOf(detailApp) : undefined}
 				notice={detailApp && !canLaunchEntry(shellApi, detailApp) ? AGENT_HOST_NOTICE : undefined}
 				isMobile={isMobile}
 				workspaceName={viewerWorkspace?.name}

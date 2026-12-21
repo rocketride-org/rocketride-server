@@ -8,14 +8,11 @@
  * help, and how to report it. Pure: no React, no DOM.
  */
 
-import { publisherOf, type ListingEntry } from './listingPublisher';
+import { publisherOf, ROCKETRIDE_DEVELOPER_ID, type ListingEntry } from './listingPublisher';
 
 // =============================================================================
 // CONSTANTS
 // =============================================================================
-
-/** The developer id of RocketRide's own entries. */
-const ROCKETRIDE_DEVELOPER_ID = 'rocketride';
 
 /** Where RocketRide's own entries get help. */
 const ROCKETRIDE_SUPPORT = 'https://rocketride.ai/support';
