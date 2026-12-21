@@ -1292,8 +1292,10 @@ def _save_hash(hash_file: str, hash_value: str):
         raise
 
 
-#: A requirements line that includes another file: ``-r``/``-c`` or their long forms, then a path, quoted or bare
-_INCLUDE_LINE = re.compile(r'^(\s*)(-r|-c|--requirement|--constraint)(\s*=\s*|\s+)("[^"]*"|\'[^\']*\'|\S+)(.*)$')
+#: A requirements line that includes another file: ``-r``/``-c`` (with space, ``=``, or attached) or their long forms, then a path, quoted or bare
+_INCLUDE_LINE = re.compile(
+    r'^(\s*)(-r|-c|--requirement|--constraint)(\s*=\s*|\s+|(?<=-[rc])(?=\S))("[^"]*"|\'[^\']*\'|\S+)(.*)$'
+)
 
 
 def _absolute_include(line: str, base_dir: str) -> str:
@@ -2207,8 +2209,10 @@ def _file_digest(path: str) -> str:
 
 
 # A requirements line that pulls in another file: ``-r``/``--requirement`` and
-# ``-c``/``--constraint``, with the path after whitespace or ``=``.
-_INCLUDE_DIRECTIVE = re.compile(r'^\s*(?:-r|--requirement|-c|--constraint)(?:\s+|=)(?:"([^"]+)"|\'([^\']+)\'|(\S+))')
+# ``-c``/``--constraint``, with the path after whitespace, ``=``, or attached to ``-r``/``-c``.
+_INCLUDE_DIRECTIVE = re.compile(
+    r'^\s*(?:-r|-c|--requirement|--constraint)(?:\s*=\s*|\s+|(?<=-[rc])(?=\S))(?:"([^"]+)"|\'([^\']+)\'|(\S+))'
+)
 
 # ``${VAR}`` in a requirements file, which pip and uv expand from the
 # environment - an include's path included. THEIR RULE EXACTLY, which is

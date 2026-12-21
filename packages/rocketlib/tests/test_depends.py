@@ -3595,6 +3595,32 @@ class TestRunEnvironment:
         depends._install_file_closure(str(node_a), str(depends._get_constraints_path()), depends.target_dir())
         assert [install.lines for install in run.installs] == [['demo==1.0']]
 
+    def test_file_closure_tracks_attached_short_includes_and_rewrites_relative_ones(self, run, exe_dir):
+        """Attached -r/-c includes are tracked by _node_scope_current and rewritten by _absolute_include."""
+        depends.use_environment(str(run.env))
+        pins = _write(exe_dir / 'shared' / 'pins.txt', 'alpha>=1.0\n')
+        pins_posix = str(pins).replace('\\', '/')
+        node_a = self._node(run, 'node_a', f'-r{pins_posix}\n')
+        run.nodes_pins = 'alpha==1.0\n'
+        self._installed(run.site, 'alpha', '1.0')
+
+        depends.install_nodes()
+        assert depends._node_scope_current(str(node_a))
+
+        # Updating the attached include invalidates _node_scope_current so the closure recompiles.
+        pins.write_text('alpha>=1.0\ndemo>=1.0\n', encoding='utf-8')
+        assert not depends._node_scope_current(str(node_a))
+
+        run.file_pins = 'alpha==1.0\ndemo==1.0\n'
+        depends._install_file_closure(str(node_a), str(depends._get_constraints_path()), depends.target_dir())
+        assert [install.lines for install in run.installs] == [['demo==1.0']]
+
+        # Relative attached short forms rewrite cleanly; long-form prefixes without '=' or space are untouched.
+        rewritten = depends._absolute_include('-rpins.txt', str(exe_dir / 'shared'))
+        assert rewritten == f'-r{pins_posix}'
+        assert depends._INCLUDE_DIRECTIVE.match('--requirement-extra pins.txt') is None
+        assert depends._INCLUDE_LINE.match('--requirement-extra pins.txt') is None
+
     def test_file_closure_does_not_skip_compile_when_nodes_hash_is_missing_or_stale(self, run, exe_dir):
         """_install_file_closure requires a matching nodes.hash before skipping the file compile."""
         depends.use_environment(str(run.env))
