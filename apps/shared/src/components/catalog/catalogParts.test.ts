@@ -97,4 +97,7 @@ test('search results ignore the switch, split by the Desktop, names that start w
 	const found = searchResults(entries, 'notes');
 	assert.deepEqual(found.desk.map((e) => e.id), ['zeta.bot', 'zeta.memo']);
 	assert.deepEqual(found.cat.map((e) => e.id), ['zeta.notes', 'zeta.planner']);
+	// One added from the results stays where it was pressed
+	const added = entries.map((e) => (e.id === 'zeta.notes' ? { ...e, onDesktop: true } : e));
+	assert.deepEqual(searchResults(added, 'notes', new Set(['zeta.notes'])).cat.map((e) => e.id), ['zeta.notes', 'zeta.planner']);
 });

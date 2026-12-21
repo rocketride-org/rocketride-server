@@ -58,13 +58,16 @@ export function useMyAppRequests(identity: unknown): IMyAppRequests {
 	const [byApp, setByApp] = useState<ReadonlyMap<string, AppRequestRecord>>(NONE);
 	// Bumped by every load, so a slow answer never lands over a newer one
 	const generation = useRef(0);
+	// The workspace the requests are for: another one starts empty, never with these
+	const loadedOrg = useRef(orgId);
 
 	const load = useCallback(async (): Promise<void> => {
 		const mine = ++generation.current;
 		const account = ConnectionManager.getInstance().getClient()?.account;
-		if (!orgId || !account) {
+		if (!orgId || !account || orgId !== loadedOrg.current) {
+			loadedOrg.current = orgId;
 			setByApp(NONE);
-			return;
+			if (!orgId || !account) return;
 		}
 		try {
 			const requests = await account.listMyAppRequests(orgId);

@@ -92,10 +92,10 @@ function isMadeHere(e: PartsEntry, admin: boolean, ownDeveloperId: string | unde
 // =============================================================================
 
 /**
- * Sorts the entries on the chosen shelf into the Catalog's parts, in this
- * order: Made here, then what is already on the Desktop, then Start here
- * (free apps whose action is a plain add, RocketRide's first, at most four,
- * none when fewer than two qualify), then the rest in catalog order.
+ * Sorts the entries on the chosen shelf into the Catalog's parts: Made here,
+ * Start here (free apps whose action is a plain add, RocketRide's first, at
+ * most four, none when fewer than two qualify), the rest in catalog order,
+ * and what is already on the Desktop (drawn last, folded).
  *
  * @param entries - The catalog entries, in catalog order.
  * @param opts - The shelf, the viewer and the entries added on this visit.
@@ -175,12 +175,14 @@ export interface ISearchResults<T> {
  *
  * @param entries - The catalog entries, in catalog order.
  * @param q - The query as typed.
+ * @param kept - Entries added from this page: they stay where they were pressed, as in {@link catalogParts}.
  * @returns The matches, split by whether they are on the Desktop.
  */
-export function searchResults<T extends PartsEntry>(entries: readonly T[], q: string): ISearchResults<T> {
+export function searchResults<T extends PartsEntry>(entries: readonly T[], q: string, kept: ReadonlySet<string> = new Set()): ISearchResults<T> {
 	const lead = q.toLowerCase().trim();
 	const matches = entries.filter((e) => catalogMatches(e, q));
 	const startsWith = (e: T): boolean => (e.name ?? '').toLowerCase().startsWith(lead);
 	const ordered = [...matches.filter(startsWith), ...matches.filter((e) => !startsWith(e))];
-	return { desk: ordered.filter((e) => e.onDesktop), cat: ordered.filter((e) => !e.onDesktop) };
+	const onDesk = (e: T): boolean => !!e.onDesktop && !kept.has(e.id);
+	return { desk: ordered.filter(onDesk), cat: ordered.filter((e) => !onDesk(e)) };
 }

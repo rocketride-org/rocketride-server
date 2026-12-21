@@ -154,13 +154,12 @@ const Part: React.FC<{ t: ICatalogPalette; title?: string; line?: string; childr
 /** The list rows (AppListRow) in the bordered box the store's list draws. */
 const RowBox: React.FC<{
 	t: ICatalogPalette;
-	id?: string;
 	entries: readonly AppManifestEntry[];
 	onOpen: (app: AppManifestEntry) => void;
 	labelOf: (app: AppManifestEntry) => string;
 	onCta: (app: AppManifestEntry) => void;
-}> = ({ t, id, entries, onOpen, labelOf, onCta }) => (
-	<div id={id} style={{ border: `1px solid ${t.border}`, borderRadius: 12, overflow: 'hidden', backgroundColor: t.bgSurface }}>
+}> = ({ t, entries, onOpen, labelOf, onCta }) => (
+	<div style={{ border: `1px solid ${t.border}`, borderRadius: 12, overflow: 'hidden', backgroundColor: t.bgSurface }}>
 		{entries.map((app) => (
 			<AppListRow key={app.id} app={app} t={t} onClick={onOpen} ctaLabel={labelOf(app)} onCta={onCta} />
 		))}
@@ -271,7 +270,7 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = ({ t, entries, identit
 	);
 
 	const searching = query.trim() !== '';
-	const results = useMemo(() => (searching ? searchResults(entries as readonly PartsEntry[], query) : null), [entries, query, searching]);
+	const results = useMemo(() => (searching ? searchResults(entries as readonly PartsEntry[], query, kept) : null), [entries, query, searching, kept]);
 	const resultCount = results ? results.desk.length + results.cat.length : 0;
 
 	// Clear search keeps the focus in the field
@@ -377,7 +376,8 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = ({ t, entries, identit
 			{/* What the results are, for a screen reader */}
 			<p aria-live="polite" style={SR_ONLY}>{searching ? resultsLine(resultCount) : ''}</p>
 
-			<div role="tabpanel" id={panelId} aria-labelledby={tabId(shelf)}>
+			{/* A search covers every shelf, so its results are not named by the selected tab */}
+			<div role="tabpanel" id={panelId} {...(searching ? { 'aria-label': 'Search results' } : { 'aria-labelledby': tabId(shelf) })}>
 				{results ? (
 					resultCount > 0 ? (
 						<>
@@ -458,11 +458,10 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = ({ t, entries, identit
 									{ownedOpen ? 'Hide' : 'Show'}
 								</button>
 							</p>
-							{ownedOpen && (
-								<div style={{ margin: '12px 0 0' }}>
-									<RowBox t={t} id={ownedId} entries={parts.owned} onOpen={onOpen} labelOf={labelOf} onCta={ctaOf} />
-								</div>
-							)}
+							{/* Always there, so the Show button's aria-controls names an element */}
+							<div id={ownedId} hidden={!ownedOpen} style={{ margin: '12px 0 0' }}>
+								{ownedOpen && <RowBox t={t} entries={parts.owned} onOpen={onOpen} labelOf={labelOf} onCta={ctaOf} />}
+							</div>
 						</div>
 					)}
 					</>

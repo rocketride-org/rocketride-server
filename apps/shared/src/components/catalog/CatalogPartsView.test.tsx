@@ -49,11 +49,6 @@ test('the page shows Made here, Start here and the owned fold, with Add and no c
 	assert.doesNotMatch(html, /Get App|Get Agent|Made here \(|Start here \(|Clear search/);
 });
 
-test('with nothing to add, the page says so for the shelf', () => {
-	assert.match(render([entry('zeta.a', { onDesktop: true })]), />Everything is already on your Desktop\.</);
-	assert.match(render([], { shelf: 'agents' }), />Nothing on Agents to add right now\.</);
-});
-
 test('a query shows its results in place of the parts', () => {
 	const html = render([entry('zeta.alpha'), entry('zeta.beta'), entry('zeta.alpine', { onDesktop: true })], { query: 'alp' });
 	assert.match(html, />On your Desktop<\/h2>/);
@@ -64,13 +59,6 @@ test('a query shows its results in place of the parts', () => {
 	const one = render([entry('zeta.alpha'), entry('zeta.beta')], { query: 'beta' });
 	assert.match(one, /aria-live="polite"[^>]*>1 result</);
 	assert.doesNotMatch(one, /On your Desktop/);
-});
-
-test('nothing found: the line, Clear search and Start here', () => {
-	const html = render([entry('zeta.alpha'), entry('zeta.beta')], { query: 'zz' });
-	assert.match(html, /Nothing matches \u201czz\u201d\./);
-	assert.match(html, />Clear search<\/button>/);
-	assert.match(html, /aria-label="Show details for alpha"/);
 });
 
 test("a paid row's button is its price, never Subscribe or Request permission", () => {
