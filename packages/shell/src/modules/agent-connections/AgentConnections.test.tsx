@@ -27,8 +27,8 @@
  * list of the connections the person can see, grouped by type, each row with
  * who provides it, what it allows, "you use this" or "overridden by yours",
  * and View or Edit;
- * its own "Add connection…" type picker; and what it says while nothing is
- * loaded. Drawn by a static render (the words a person reads) and a shallow
+ * its own "Add connection…" type picker; what it says while nothing is
+ * loaded; and each type's tile and the logo lookup behind it. Drawn by a static render (the words a person reads) and a shallow
  * render (util/testShallow, the verbs). Run via `./builder shell:test`.
  */
 
@@ -39,7 +39,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { Button } from '../../components/button/Button';
 import { PopupRow } from '../../components/PopupRow';
 import { TabControl } from '../../components/tab-control/TabControl';
-import { find, shallow } from '../../util/testShallow';
+import { find, findAll, shallow } from '../../util/testShallow';
 
 import type { AgentConnectionsApi, IConnection, IConnectionType } from './api';
 import { OAUTH_ROOT_URL } from '../../auth/oauth';
@@ -48,8 +48,10 @@ import { AgentConnectionsOver, OVERRIDDEN_BY_TEAM, OVERRIDDEN_BY_YOURS, groupsOf
 import { ConnectionPaneOver } from './ConnectionPane';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
 import { CONNECTIONS, TYPES, sampleFor } from './sampleWorkspace';
+import { logosByType } from './serviceLogos';
 import { createAgentConnectionsStore } from './store';
 import type { AgentConnectionsStore } from './store';
+import { TypeTile } from './TypeTile';
 
 // =============================================================================
 // HELPERS
@@ -295,4 +297,24 @@ test('on the open-source server the page has no tabs, says nothing of who provid
 	assert.doesNotMatch(page, /Allowed agents and publishers/);
 	assert.doesNotMatch(page, /who provides each/);
 	assert.match(page, /Anthropic Claude All you use this Edit/);
+});
+
+// =============================================================================
+// THE TYPE'S LOGO
+// =============================================================================
+
+test('each type heading draws its tile with the type id, so the tile can find the type’s logo', async () => {
+	const store = await storeOver(createMemoryAgentConnectionsApi(sampleFor('member')));
+	const tree = shallow(AgentConnectionsOver, { store, ...NO_CONSENT }).render();
+	const tiles = findAll(tree, (element) => element.type === TypeTile).map((element) => [(element.props as AnyProps).type, (element.props as AnyProps).label]);
+	const data = store.getState().data!;
+	assert.ok(tiles.length > 0);
+	assert.deepEqual(tiles, groupsOf(data.connections, data.types).map((group) => [group.type, group.label]));
+});
+
+test('a type takes the shell mark, else the icon most of its services carry, and none when that icon is not one colour', () => {
+	// anthropic: two services carry i2, one i1; postgres's own icon is multi-colour, so no other service's icon stands in; slack's mark wins over its icon
+	const services = { llm_c: { icon: 'i2', credentials: { type: 'anthropic' } }, llm_b: { icon: 'i1', credentials: { type: 'anthropic' } }, llm_d: { icon: 'i2', credentials: { type: 'anthropic' } }, db_a: { icon: 'i3', credentials: { type: 'postgres' } }, db_a_hosted: { icon: 'i1', credentials: { type: 'postgres' } }, db_b: { icon: 'i3', credentials: { type: 'postgres' } }, tool_x: { icon: 'i1' }, tool_slack: { icon: 'i1', credentials: { type: 'slack' } } };
+	const logos = logosByType(services, { i1: 'one', i2: 'two', i3: 'multi' }, (svg) => (svg === 'multi' ? null : `<${svg}>`), { slack: 'mark' });
+	assert.deepEqual(logos, { slack: '<mark>', anthropic: '<two>' });
 });

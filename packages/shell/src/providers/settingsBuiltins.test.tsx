@@ -24,7 +24,9 @@
  * node:test suite for the shell's built-in settings sources: with only the
  * shell's built-ins loaded (no app module, no connection) the realm lists
  * the one Agent Connections section at order 25, between Account and
- * Integrations, in no group and with no count; its page is the Agent
+ * Integrations, in no group and with no count (the Workspace and Requests
+ * sources the shell registers beside it list nothing with no cloud account
+ * signed in); its page is the Agent
  * Connections list over the realm's connections; and a Settings link to the
  * landing section (the server's TASK_AUTH_REQUIRED `authUrl`) opens it on the
  * settings page. The stylesheets the settings page's imports pull in load as
@@ -69,7 +71,8 @@ const LANDING_QUERY = '?appid=rocketride.pipeBuilder&settings=agent-connections%
 // =============================================================================
 
 test('with only the shell loaded, Settings lists the one Agent Connections section at order 25, in no group, with no count', () => {
-	// The shell registered it as its built-ins loaded: no app module, no connection
+	// The shell registered it as its built-ins loaded: no app module, no connection.
+	// Workspace and Requests are registered too, and list nothing with no cloud account signed in
 	const sections = getRegisteredSettingsSections();
 	assert.deepEqual(
 		sections.map((section) => ({ id: section.id, title: section.title, group: section.group, order: section.order, count: section.count, severity: section.severity })),

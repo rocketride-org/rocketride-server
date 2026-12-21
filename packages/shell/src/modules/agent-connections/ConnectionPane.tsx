@@ -937,7 +937,7 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 				open
 				contained
 				onClose={added ? handleDone : onClose}
-				avatar={<TypeTile label={type.label} size={28} />}
+				avatar={<TypeTile label={type.label} type={type.type} size={28} />}
 				title={connectionPaneTitle(mode, type.label, source)}
 				subtitle={openSource ? type.label : `${type.label} · for ${levelHeading(level, ctx)}`}
 				width={RECORD_PANEL_WIDTH}
