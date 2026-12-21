@@ -86,7 +86,7 @@ import threading
 import uuid
 from collections import OrderedDict, deque
 from collections.abc import Mapping, MutableMapping
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Deque, List
 from fastapi import WebSocket
 from dataclasses import dataclass, field, replace
@@ -195,7 +195,7 @@ from .task_engine import (
     pipeline_args_macro_refusal,
 )
 from .launcher import Launcher, create_launcher
-from .types import LAUNCH_TYPE, EngineEnding, EngineState, TaskError, TaskPermissionDenied
+from .types import LAUNCH_TYPE, EngineEnding, EngineState, SessionChanged, TaskError, TaskPermissionDenied
 from .task_credentials import resolve_credentials
 from .pipeline import MultipleSourcesError, resolve_implied_source
 from .commands.cmd_monitor import owner_key
@@ -1066,6 +1066,10 @@ CONST_EVENT_SEND_TIMEOUT = 5.0
 # engine stops with when a restart lets it go.
 CONST_MOVED_END_REASON = 'restart'
 
+# How long after a re-check after a bus gap could not read a held version's history it is read again (seconds).
+# Until it is read, the runs of that version here take new requests, as they did before the gap.
+CONST_VERSION_RECHECK_RETRY = 30.0
+
 
 class TaskServer(DAPBase):
     """
@@ -1149,6 +1153,10 @@ class TaskServer(DAPBase):
     # When the bus last came back from a gap (monotonic): a start that began before it may be of a version whose
     # delete this process never heard of
     _versions_gap_at: float = 0.0
+    # Versions held here whose history could not be read by a re-check after a gap, and the timer that reads
+    # them again (CONST_VERSION_RECHECK_RETRY): until then their runs here take new requests, as before the gap
+    _versions_unread: FrozenSet[Tuple[str, str, int]] = frozenset()
+    _versions_retry: Optional[asyncio.TimerHandle] = None
 
     # This process's id on the server bus, carried in each envelope it sends
     # so its own subscription skips it: minted on first use, one
@@ -1695,6 +1703,10 @@ class TaskServer(DAPBase):
         for task in bg_tasks:
             if not task.done():
                 task.cancel()
+        # Nor does a later read of a history a re-check after a gap could not read
+        if self._versions_retry is not None:
+            self._versions_retry.cancel()
+            self._versions_retry = None
         await asyncio.gather(*bg_tasks, return_exceptions=True)
         await self._stop_doors()
 
@@ -2439,10 +2451,17 @@ class TaskServer(DAPBase):
                 else:
                     try:
                         resolution = await self._start_candidate(target, chosen, account_info, require, state_epoch)
-                    except RuntimeError as e:
+                    except SessionChanged:
+                        raise
+                    except (RuntimeError, PermissionError) as e:
                         # The copy was withdrawn while it was being used: said on the error, for the call that
                         # looks again (engine_access.call_by_name)
                         left = self.copy_withdrawn(e, chosen, state_epoch)
+                        if left is None and promoted is not None and getattr(e, 'reason', None) != 'superseded':
+                            # A refusal by the version the caller's run was to move to (its listing, its subscription,
+                            # its roots, its sources): the rung may have been rolled back since the ladder read it, and
+                            # the version it publishes now answers. A superseded run's refusal read the rung itself
+                            left = await self._left_since_read(promoted, target.address, account_info)
                         if left is not None:
                             e.left_copy = left
                         if passed is not None:
@@ -2544,10 +2563,13 @@ class TaskServer(DAPBase):
 
         The withdrawal tells each run it ends as it reaches it (``remove_task``);
         one a call drops before that has left the registry by then, and its
-        listeners would never hear its end.
+        listeners would never hear its end. The end goes out whole even when
+        the call is cancelled meanwhile: it counts as told
+        (``TaskControl.run_ended``) as soon as it starts going out, and the
+        withdrawal sends no second one.
         """
         if self._is_withdrawn(control):
-            await self._announce_ended(control, 'unpublished')
+            await asyncio.shield(self._announce_ended(control, 'unpublished'))
         return self._check_engine_available(control)
 
     def copy_withdrawn(
@@ -2709,10 +2731,10 @@ class TaskServer(DAPBase):
                 passes over controls of every other version before it
                 chooses a source (``_walk_rungs``), and a bare name means
                 that version's default (``_walk_by_default``).
-            reading: A ``read``: the walk passes over a run whose publication was
-                withdrawn (``_walk_rungs``), and what serves the name then answers.
-                A ``start`` keeps it as its candidate, is refused and drops it
-                (``_check_engine_available``).
+            reading: A ``read``: a run whose publication was withdrawn is passed
+                over by the walk, as if it were not registered: the caller's run
+                on a later rung, or the publications, answer. A ``start`` keeps it
+                as its candidate, is refused and drops it (``_check_engine_available``).
 
         Returns:
             The candidates in answer order, each a ``TaskControl``, a ``Pin``
@@ -2731,9 +2753,12 @@ class TaskServer(DAPBase):
         # so a held rung reuses the publications it read
         held: Optional[TaskError] = None
         reads = _BareNameReads()
+        # A read passes over a withdrawn run inside the walk, before a rung's run is chosen: the walk then goes on to
+        # the caller's run on a later rung, and a withdrawn source never makes a rung ambiguous
+        passed = self._is_withdrawn if reading else None
         try:
             live, _pins = await self._walk_by_default(
-                parsed, account_info, require, True, rungs, plan, expect_pin=expect_pin, reads=reads, reading=reading
+                parsed, account_info, require, True, rungs, plan, expect_pin=expect_pin, reads=reads, passes_over=passed
             )
         except TaskError as e:
             if e.code != TaskError.SOURCE_REQUIRED or getattr(e, 'rung', '') == 'spec':
@@ -2783,7 +2808,7 @@ class TaskServer(DAPBase):
         # because its control walk was already held to that version and a second walk would find the same runs
         if held is not None and expect_pin is None:
             live, held = self._published_among(
-                parsed, account_info, require, plan, tuple(pins) + reads.later_teams, held, reading=reading
+                parsed, account_info, require, plan, tuple(pins) + reads.later_teams, held, passes_over=passed
             )
             if live is not None and live.rung == 'me':
                 return [live]
@@ -2823,7 +2848,7 @@ class TaskServer(DAPBase):
         *,
         live_only: bool = True,
         unattended: bool = False,
-        reading: bool = False,
+        passes_over: Optional[Callable[[TaskControl], bool]] = None,
     ) -> Tuple[Optional[TaskControl], Optional[TaskError]]:
         """
         The answer of a rung whose live sources are ambiguous, read among the runs of the version it publishes.
@@ -2848,7 +2873,7 @@ class TaskServer(DAPBase):
             held: The ``TASK_SOURCE_REQUIRED`` the control walk raised, naming its rung and team.
             live_only: Consider only live (or dormant) controls, as the control walk did.
             unattended: An attach: the walk again falls back to the run with no caller (``_walk_rungs``).
-            reading: A ``read``: the walk again passes over withdrawn runs (``_walk_rungs``).
+            passes_over: The runs the walk again takes as not registered (``_walk_rungs``).
 
         Returns:
             ``(control, None)`` when one live run of the published version answers; ``(None, None)`` when
@@ -2880,7 +2905,7 @@ class TaskServer(DAPBase):
                 one_rung,
                 unattended,
                 expect_version=pin.version,
-                reading=reading,
+                passes_over=passes_over,
             )
             return control, None
         except TaskPermissionDenied as e:
@@ -2909,7 +2934,7 @@ class TaskServer(DAPBase):
         unattended: bool = False,
         expect_pin: Optional[Pin] = None,
         reads: Optional[_BareNameReads] = None,
-        reading: bool = False,
+        passes_over: Optional[Callable[[TaskControl], bool]] = None,
     ) -> Tuple[Optional[TaskControl], Optional[Tuple[Pin, ...]]]:
         """
         ``_walk_rungs`` with a two-segment address read as each publishing rung's default source.
@@ -2944,7 +2969,7 @@ class TaskServer(DAPBase):
                 (``_walk_rungs``), and on its rung its version's default is the bare name's meaning.
             reads: What the request has read so far, shared by its walks and filled by this one; None
                 reads afresh.
-            reading: A ``read``: the walk passes over withdrawn runs (``_walk_rungs``).
+            passes_over: The runs every walk takes as not registered (``_walk_rungs``).
 
         Returns:
             The control the walk resolved (or None), and the plan's publications when the request has
@@ -2963,7 +2988,15 @@ class TaskServer(DAPBase):
         # An address that names its source has no default to read
         if parsed.source is not None:
             control = self._walk_rungs(
-                parsed, account_info, require, live_only, rungs, plan, unattended, expect_version, reading=reading
+                parsed,
+                account_info,
+                require,
+                live_only,
+                rungs,
+                plan,
+                unattended,
+                expect_version,
+                passes_over=passes_over,
             )
             return control, None
 
@@ -3012,7 +3045,7 @@ class TaskServer(DAPBase):
                     unattended,
                     expect_version,
                     defaults=reads.defaults,
-                    reading=reading,
+                    passes_over=passes_over,
                 )
                 return control, reads.pins
             except _DefaultUnread as unread:
@@ -3121,7 +3154,7 @@ class TaskServer(DAPBase):
         unattended: bool = False,
         expect_version: Optional[int] = None,
         defaults: Optional[Dict[Tuple[str, str], Optional[str]]] = None,
-        reading: bool = False,
+        passes_over: Optional[Callable[[TaskControl], bool]] = None,
     ) -> Optional[TaskControl]:
         """
         One walk of the plan's rungs over the registry indexes: the first hit, verified, or None.
@@ -3170,9 +3203,9 @@ class TaskServer(DAPBase):
                 default) where the rung publishes nothing or its publication
                 names no default. None walks every source, as an address with
                 its source and ``@spec`` always do.
-            reading: A ``read``, which drops no run: one whose publication was
-                withdrawn, and that has not left the registry yet, is passed
-                over, as if it had.
+            passes_over: Runs taken as not registered, before any rung's run
+                is chosen (a read's withdrawn runs, ``_candidates``): the walk
+                goes on past them, and they count among no rung's sources.
 
         Returns:
             The control the first answering rung resolved, or None.
@@ -3201,7 +3234,7 @@ class TaskServer(DAPBase):
                 control is not None
                 and (control.live or not live_only)
                 and (expect_version is None or control.version == expect_version)
-                and not (reading and self._is_withdrawn(control))
+                and (passes_over is None or not passes_over(control))
             )
 
         def _pick(candidates: List[TaskControl], rung: str, team_id: str = '') -> Optional[TaskControl]:
@@ -3380,13 +3413,14 @@ class TaskServer(DAPBase):
         engine_key_value, reason = told
 
         # The control goes now; its holds by the one hold rule, which may
-        # stop an engine and so cannot run on this synchronous path. One
+        # stop an engine and so cannot run on this synchronous path, and then
+        # the dashboard hears it removed, as from ``remove_task``. One
         # already gone is left alone: a subscription made since waits for the
-        # address's next run (``remove_task``)
+        # address's next run (``remove_task``), and its removal was told
         if self._task_control.get(control.key) is control:
             self.note_cut(control, reason)
             self._forget_control(control, keep_hold=True)
-            self._release_holds_soon(control, reason)
+            self._in_background(self._removed(control, reason), f'Removing task "{control.id}"')
         raise TaskError(
             TaskError.ENGINE_UNAVAILABLE,
             f'The engine serving {control.address!r} was stopped ({reason}); call again to re-resolve',
@@ -3599,7 +3633,11 @@ class TaskServer(DAPBase):
             # Deleted since the call read the publication, by this process or another; what was heard here comes
             # first, as the history may not be readable now
             version = (deployment.org_id, deployment.project_id, pin.version)
-            if version in self._versions_deleted or await version_was_deleted(*version):
+            if version in self._versions_deleted:
+                raise self._deleted_refusal(pin) from e
+            if await version_was_deleted(*version):
+                # Known here now, as the bus would have told it: the runs this process holds of it are refused too
+                self.mark_version_deleted(*version)
                 raise self._deleted_refusal(pin) from e
             raise
         # The store serves callers of every org, so a pipeline that declares
@@ -3671,7 +3709,8 @@ class TaskServer(DAPBase):
         # _repoint_superseded), and its requests still open finish on what they
         # opened on. A source that drives itself (a listener, a poller, a scan)
         # is not repointed: a call to it is refused until it is stopped
-        async with self._engines.control_start_lock(key, pin.version) as (gate, failed_meanwhile):
+        async with AsyncExitStack() as held:
+            gate, failed_meanwhile = await held.enter_async_context(self._engines.control_start_lock(key, pin.version))
             running = [c for c in self._task_control.lookup(key) if c.live]
             existing = next((c for c in running if c.version == pin.version), None)
             if existing is not None:
@@ -3697,6 +3736,10 @@ class TaskServer(DAPBase):
                         return await self._available(self._verify_control(repointed, account_info, require)), False
                     until = 'once that run stops or idles out'
                 else:
+                    if was_self_driven:
+                        # A run that drives itself on a deleted version is refused by name as by its id: with the
+                        # deleted version's code, and the advice to stop it first
+                        self.refuse_deleted(superseded)
                     until = (
                         'once that run is stopped: it drives itself (a listener, a poller or a scan), so a call '
                         'does not move it; stop it and call it again to run the new version'
@@ -3712,7 +3755,9 @@ class TaskServer(DAPBase):
                 )
                 # The rung may have stopped serving the source since the call read it, before the withdrawal is
                 # stamped: the call may then look for another copy. Or it published another version while the run was
-                # being moved (``left``): the call then looks at the same rung again, if it named it
+                # being moved (``left``): the call then looks at the same rung again, if it named it. Read once the
+                # start gate is left, so the calls queued behind it wait for no store read
+                await held.aclose()
                 why = await self._no_longer_serves(pin, parsed, source, account_info) or left
                 if why:
                     refused.left_copy = (
@@ -3817,6 +3862,9 @@ class TaskServer(DAPBase):
         checks and once more after them, with no await before the move: a call whose rung published another
         version meanwhile (a rollback) repoints nothing, and looks at the rung again. A failure of the new
         version's checks raises and leaves the control on its version, unless the rung has left that version.
+        A store that cannot be read before the checks, or once more after them, fails the call (``StorageError``)
+        and moves nothing: a run is never put on a version its rung was not read to publish after the checks. Only
+        the read made after FAILED checks goes on without it, since the checks' own refusal is the answer then.
         Each move is recorded in the run's log, with who, the control, and both versions (``_record_move``).
 
         Args:
@@ -3835,6 +3883,7 @@ class TaskServer(DAPBase):
 
         Raises:
             TaskError, PermissionError, ValueError: The new version's spec is refused, or the control is ending.
+            StorageError: The rung could not be read again; the control stays on its version.
         """
         # Step 1: the rung still publishes this version (the pointer may have moved again since the call read it)
         left = await self._left_version(pin, parsed, account_info)
@@ -3877,7 +3926,9 @@ class TaskServer(DAPBase):
 
         # Step 3: whatever holds the control's barrier finishes first (a restart, a submit's values, a request
         # telling its run began), then the rung is read once more: the checks above may have taken long enough for
-        # its publisher to roll back. Then the control as it is after the awaits; none follows before the move
+        # its publisher to roll back. A read that fails raises: the call fails and the run stays where it is, rather
+        # than move on a read made before the checks. Then the control as it is after the awaits; none follows before
+        # the move
         while True:
             while control.restarting is not None:
                 await control.restarting.wait()
@@ -3925,6 +3976,21 @@ class TaskServer(DAPBase):
             f'by {getattr(account_info, "userId", "") or "?"} ({moved})'
         )
         return control, ''
+
+    async def _left_since_read(self, pin: Pin, parsed: Address, account_info: AccountInfo) -> Optional[LeftCopy]:
+        """
+        ``pin`` as a copy the call left, when its rung publishes another version or nothing now; else None.
+
+        For a refusal by a promoted version, raised before the run is moved (``resolve_target``): the call then
+        looks again, on the same rung when its name gives one. A store that cannot be read says nothing: the
+        refusal stands.
+        """
+        try:
+            why = await self._left_version(pin, parsed, account_info)
+        except StorageError as e:
+            self.debug_message(f'Whether the rung of {self.copy_label(pin)} still publishes it could not be read: {e}')
+            return None
+        return self._left_on_its_rung(pin, why) if why else None
 
     async def _left_version(self, pin: Pin, parsed: Address, account_info: AccountInfo) -> str:
         """Why a call leaves ``pin``'s version, its rung read now; '' while the rung still publishes it."""
@@ -4488,7 +4554,7 @@ class TaskServer(DAPBase):
             self._engine_unavailable.pop(control.key, None)
             # A version move its run log never opened to take is said in the server log
             for move in control.unlogged_moves:
-                unrecorded_move(move, 'the run ended before its log opened again')
+                unrecorded_move(move, 'the run ended before its log took the record')
             # Its request trees go with it (their records did)
             self.trace_owners.forget_control(control.key)
             # So do the credentials its fetches handed out: their masking ends now, or once no engine it held
@@ -4817,6 +4883,29 @@ class TaskServer(DAPBase):
         # Step 1: the one hold rule, in the background
         self._in_background(self.release_holds(control, reason), f'Releasing the holds of task "{control.id}"')
 
+    async def _removed(self, control: TaskControl, reason: str) -> None:
+        """
+        The end of ``remove_task`` for a control a synchronous path dropped (``_check_engine_available``).
+
+        Args:
+            control: The control, out of the registry, its holds still on its engines.
+            reason: Why an engine stops, when this was its last hold.
+        """
+        # Step 1: every hold by the one hold rule; then the dashboard hears the removal
+        await self.release_holds(control, reason)
+        await self._tell_removed(control)
+
+    async def _tell_removed(self, control: TaskControl) -> None:
+        """Tell the dashboard subscribers of ``control``'s user that it was removed."""
+        await self.broadcast_server_event(
+            EVENT_TYPE.DASHBOARD,
+            {
+                'event': 'apaevt_dashboard',
+                'body': {'action': 'task_removed', 'timestamp': time.time(), 'taskId': control.id},
+            },
+            user_id=control.userId,
+        )
+
     async def settle_drains(self, control: TaskControl) -> None:
         """
         Let go of every engine ``control`` drains once its requests there have ended.
@@ -4994,14 +5083,7 @@ class TaskServer(DAPBase):
         await self.release_holds(control, reason)
 
         # Notify dashboard subscribers
-        await self.broadcast_server_event(
-            EVENT_TYPE.DASHBOARD,
-            {
-                'event': 'apaevt_dashboard',
-                'body': {'action': 'task_removed', 'timestamp': time.time(), 'taskId': control.id},
-            },
-            user_id=control.userId,
-        )
+        await self._tell_removed(control)
 
         # Log task removal for audit trail and debugging
         self.debug_message(f'Task status for "{control.id}" removed')
@@ -5534,7 +5616,7 @@ class TaskServer(DAPBase):
             raise self._deleted_refusal(control)
 
     def _deleted_refusal(self, copy: Union[TaskControl, Pin]) -> TaskError:
-        """The refusal of a request on a deleted version; a call by name that gets it looks again (``call_by_name``)."""
+        """The refusal of a request on a deleted version; a call by name looks again (``call_by_name``) past a run not in its way."""
         # A run's address names its source too; neither names a version
         running = isinstance(copy, TaskControl)
         name = copy.address if running else copy.deployment.project_id
@@ -5544,15 +5626,19 @@ class TaskServer(DAPBase):
         # (or on a one-user server's @public, where the next call by name is refused with the advice to stop it)
         drives_itself = running and copy.task is not None and copy.task.self_driven is True
         in_the_way = drives_itself and not copy.pinned and bool(copy.caller_id or copy.rung == 'me')
+        # The call to make names the run's place: a bare name may be answered by another place, and never move it
+        root = f'=team/{copy.deployment.team}' if copy.rung == 'team' else f'@{copy.rung}'
         refused = TaskError(
             TaskError.NOT_REGISTERED,
             f'Version {version} of {copy.deployment.project_id} was deleted and takes no new requests; '
             + ('stop this run, then ' if in_the_way else '')
-            + f'call {name!r} by name, without a version',
+            + f'call {root + "/" + name!r} by name, without a version',
             address=name,
             version=version,
         )
-        refused.left_copy = self._left_on_its_rung(copy, 'its version was deleted')
+        # A call by name looks again, unless the run is in its way: it would find the same run each time
+        if not in_the_way:
+            refused.left_copy = self._left_on_its_rung(copy, 'its version was deleted')
         return refused
 
     async def release_deployment_holds(self, deployment: DeploymentRef) -> int:
@@ -6345,12 +6431,40 @@ class TaskServer(DAPBase):
         self._in_background(self._recheck_versions_after_gap(held), 'Re-checking the held versions after a gap')
 
     async def _recheck_versions_after_gap(self, held: Set[Tuple[str, str, int]]) -> None:
-        """Mark each of ``held`` that was deleted while the bus was away, as its message would have."""
-        from .deploy_events import version_was_deleted
+        """
+        Mark each of ``held`` that was deleted while the bus was away, as its message would have.
 
+        A history that cannot be read is no evidence of a delete: that version's runs go on taking requests, and
+        its history is read again ``CONST_VERSION_RECHECK_RETRY`` later, for as long as a run here is on it, until
+        it is read (or the bus tells of the delete).
+        """
+        from .deploy_events import read_version_deleted
+
+        unread = set()
         for version in held - self._versions_deleted:
-            if await version_was_deleted(*version):
+            deleted = await read_version_deleted(*version)
+            if deleted is None:
+                unread.add(version)
+            elif deleted:
                 self.mark_version_deleted(*version)
+        if unread:
+            self._versions_unread = self._versions_unread | unread
+            if self._versions_retry is None:
+                self._versions_retry = asyncio.get_running_loop().call_later(
+                    CONST_VERSION_RECHECK_RETRY, self._recheck_unread_versions
+                )
+
+    def _recheck_unread_versions(self) -> None:
+        """On the server's loop, when the retry is due: read again the histories a re-check could not read."""
+        self._versions_retry = None
+        held = {
+            (c.deployment.org_id, c.deployment.project_id, c.version)
+            for c in self._task_control.values()
+            if c.deployment is not None and c.version is not None
+        }
+        unread, self._versions_unread = self._versions_unread & held, frozenset()
+        if unread:
+            self._in_background(self._recheck_versions_after_gap(unread), 'Re-reading the held versions after a gap')
 
     async def _recheck_deployments_after_gap(self) -> int:
         """
@@ -8015,6 +8129,8 @@ class TaskServer(DAPBase):
                 raise EngineEnding(shape.key, control)
             # Step 1: the pair captured before the gate must still be the control's
             _require_captured()
+            # Step 1a: a version deleted while this request waited in the gate starts no engine
+            self.refuse_deleted(control)
             # Step 2: the engine of that shape, for this control
             built = True
             return self._new_engine(control, shape)

@@ -107,12 +107,16 @@ async def _run_on_1(rungs, audience=ME, **arguments):
     return token
 
 
-def _refused_as_deleted(error, version=1):
-    """The refusal of a deleted version: its code, and a sentence that says what to do."""
+#: How the refusal names each place to call by name
+ROOT = {ME: '@me', TEAM: '=team/team-1', PUBLIC: '@public'}
+
+
+def _refused_as_deleted(error, version=1, audience=ME):
+    """The refusal of a deleted version: its code, and a sentence that says what to do, on the run's own place."""
     assert error.code == TaskError.NOT_REGISTERED
     assert str(error) == (
         f'Version {version} of {NAME} was deleted and takes no new requests; '
-        f"call '{ADDRESS}' by name, without a version"
+        f"call '{ROOT[audience]}/{ADDRESS}' by name, without a version"
     )
 
 
@@ -139,7 +143,7 @@ async def test_a_run_of_a_deleted_version_takes_no_new_request_by_its_id(rungs, 
     with pytest.raises(TaskError) as refused:
         await _call(rungs, door, token)
 
-    _refused_as_deleted(refused.value)
+    _refused_as_deleted(refused.value, audience=audience)
     assert rungs.sent == []
 
 
@@ -225,6 +229,35 @@ async def test_a_refused_request_does_not_keep_the_run_in_use(rungs, history, do
     assert control.last_activity == last and not control.inflight
 
 
+@pytest.mark.parametrize('by', ['submit-by-id', 'tool-by-name'])
+async def test_a_request_refused_after_its_wait_for_the_engine_does_not_keep_the_run_in_use(
+    rungs, history, monkeypatch, by
+):
+    """D9: the delete comes while the request waits for the run's engine; its refusal moves neither idle clock."""
+    from ai.modules.task.task_engine import TaskEngine
+
+    if by == 'submit-by-id':
+        target = await _run_on_1(rungs)
+        control, door = rungs.ts._task_control[target], 'submit'
+    else:
+        # The caller's listener of the published version, which a call by name joins before its admission (and so
+        # waits for its engine); version 2 is published and version 1 deleted during that wait
+        rungs.publish(ME, 1)
+        control, target, door = await _fire(rungs), LISTENER, 'tool'
+    engine, clocks = control.task, []
+
+    async def deleted():
+        rungs.publish(ME, 2)
+        await _delete(rungs, history)
+        clocks.append((control.last_activity, engine._last_activity))
+
+    _once(monkeypatch, TaskEngine, 'wait_for_running', deleted)
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, door, target)
+    assert refused.value.code == TaskError.NOT_REGISTERED
+    assert clocks == [(control.last_activity, engine._last_activity)] and not control.inflight
+
+
 @pytest.mark.parametrize('door', ['submit', 'tool'])
 async def test_a_stopped_engine_is_not_started_again_for_a_deleted_version(rungs, history, monkeypatch, door):
     """D7: refused before the engine, not after it."""
@@ -258,6 +291,31 @@ async def test_a_delete_while_a_stopped_engine_is_about_to_start_starts_none(run
     assert not control.inflight
 
 
+@pytest.mark.parametrize('door', ['submit', 'tool'])
+async def test_a_delete_while_waiting_in_the_engine_start_gate_starts_none(rungs, history, monkeypatch, door):
+    """D7: the version is deleted after the last check before the start gate, while the request waits in it."""
+    from ai.modules.task.types import EngineState
+
+    token = await _run_on_1(rungs)
+    control = rungs.ts._task_control[token]
+    control.task.state, control.task.dormant_reason = EngineState.STOPPED, 'ttl'
+    rungs.ts._drop_engine(control.task)
+    build = MagicMock()
+    monkeypatch.setattr(rungs.ts, '_new_engine', build)
+    gate = rungs.ts._acquire_engine
+
+    async def deleted_in_the_gate(*args, **kwargs):
+        await _delete(rungs, history)
+        return await gate(*args, **kwargs)
+
+    monkeypatch.setattr(rungs.ts, '_acquire_engine', deleted_in_the_gate)
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, door, token)
+    _refused_as_deleted(refused.value)
+    build.assert_not_called()
+    assert not control.inflight
+
+
 # ---- A run that deploy.run or a schedule fired --------------------------------
 
 LISTENER = 'acme.docBrain.prompt_1'
@@ -281,12 +339,12 @@ async def _fire(world, *, read=1, meanwhile=None, audience=ME):
     return world.ts.control_by_key(key)
 
 
-def _says_to_stop_it_first(error):
+def _says_to_stop_it_first(error, audience=ME):
     """The refusal of a run that no call moves: it must stop before a call by name is served."""
     assert error.code == TaskError.NOT_REGISTERED
     assert str(error) == (
         f'Version 1 of {NAME} was deleted and takes no new requests; '
-        f"stop this run, then call '{LISTENER}' by name, without a version"
+        f"stop this run, then call '{ROOT[audience]}/{LISTENER}' by name, without a version"
     )
 
 
@@ -295,7 +353,8 @@ async def test_a_fired_run_of_a_deleted_version_takes_no_new_request(rungs, hist
     """
     D7: a tool call is the one request such a run takes.
 
-    By name the newer version published answers first: the old run is in its way, deleted or not.
+    By name the newer version published answers first: the old run is in its way, and once its version is deleted
+    the call is refused as by its id.
     """
     rungs.publish(ME, 1)
     control = await _fire(rungs)
@@ -308,12 +367,11 @@ async def test_a_fired_run_of_a_deleted_version_takes_no_new_request(rungs, hist
 
     with pytest.raises(TaskError) as refused:
         await _call(rungs, 'tool', target)
-    if by == 'id':
-        _says_to_stop_it_first(refused.value)
-    else:
-        _says_the_old_version_runs(refused.value)
+    _says_to_stop_it_first(refused.value)
     assert len(rungs.sent) == 1
     assert control.live and control.task.is_live
+    # A call by name is answered at once: it would find the same run on every look, and no move is logged
+    assert rungs.moves() == []
 
 
 @pytest.mark.parametrize('kind', ['fired-for-the-team', 'fired-for-the-store', 'pinned'])
@@ -351,9 +409,12 @@ async def test_a_listener_the_caller_started_by_name_is_to_be_stopped_first(rung
 
     with pytest.raises(TaskError) as refused:
         await _call(rungs, 'tool', control.control_id)
-    _says_to_stop_it_first(refused.value)
-    with pytest.raises(TaskError, match='still runs'):
+    _says_to_stop_it_first(refused.value, audience)
+    # By name as by id: the deleted version's code, not the superseded one (before: TASK_ENGINE_UNAVAILABLE)
+    with pytest.raises(TaskError) as refused:
         await _call(rungs, 'tool', LISTENER)
+    _says_to_stop_it_first(refused.value, audience)
+    assert rungs.moves() == []
 
 
 async def test_a_fired_start_overtaken_by_the_delete_registers_nothing(rungs, history):
@@ -407,11 +468,11 @@ async def test_only_a_fire_that_read_before_the_gap_asks_and_for_its_own_version
         await _settle(other.ts)
         asked.clear()  # what the gap itself asked, for the runs held
 
-    async def version_was_deleted(*version):
+    async def read_version_deleted(*version):
         asked.append(version)
         return False
 
-    monkeypatch.setattr(deploy_events, 'version_was_deleted', version_was_deleted)
+    monkeypatch.setattr(deploy_events, 'read_version_deleted', read_version_deleted)
     if read == 'after':
         await gap()
     await _fire(other, read=2, meanwhile=gap if read == 'before' else None)
@@ -528,6 +589,27 @@ async def test_a_callers_own_team_run_is_apart_from_the_fired_one(rungs, fires):
     assert (fired.version, fired.live, mine.version) == (1, True, 2)
 
 
+async def test_on_a_server_with_one_user_a_fired_store_run_is_in_the_way_too(rungs):
+    """
+    The one user's id is the org's too (on such a server all are 'local'): their own @public run and the fired one
+    are the same run, so a newer version is refused by name, as on @me. Another caller is served beside it
+    (``test_a_run_that_is_in_no_calls_way_is_not_to_be_stopped``).
+    """
+    one_user = _caller('org-1', org='org-1')
+    one_user.organization['permissions'] = ['org.admin']  # the one user administers the one org
+    rungs.publish(PUBLIC, 1)
+    control = await _fire(rungs, audience=PUBLIC)
+    rungs.publish(PUBLIC, 2)
+
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, 'tool', LISTENER, account=one_user)
+    error = refused.value
+    assert (error.code, error.reason, error.version) == (TaskError.ENGINE_UNAVAILABLE, 'superseded', 1)
+    assert str(error).startswith(f"Version 1 of '{LISTENER}' still runs on the public rung; version 2 answers once")
+    assert rungs.sent == [] and list(rungs.ts._task_control.values()) == [control]
+    assert (control.version, control.live) == (1, True)
+
+
 async def test_a_publication_switched_off_while_a_fired_run_starts_refuses_it(rungs):
     """The fire read the publication before the switch: no run is left behind it."""
     rungs.publish(ME, 1)
@@ -627,6 +709,31 @@ async def test_a_delete_heard_here_is_known_when_the_history_cannot_be_read(rung
     _once(monkeypatch, task_server_module, 'resolve_pins', delete)
     await _call(rungs)
     assert rungs.control('me').version == 2
+
+
+async def test_a_delete_a_call_learns_from_the_history_refuses_the_runs_held_here(rungs, history, monkeypatch):
+    """D7, D10: another process deleted version 1 and this one never heard; a call reads its history meanwhile."""
+    from ai.modules.task import task_server as task_server_module
+
+    # A run of ``:1`` beside the published version 2; then the place rolls back to 1
+    rungs.publish(ME, 1)
+    rungs.publish(ME, 2)
+    token = (await _call(rungs, name=f'{ADDRESS}:1'))['token']
+    rungs.publish(ME, 1)
+
+    async def deleted_elsewhere():
+        rungs.publish(ME, 2)
+        _forget(rungs, history)
+
+    # A call by name reads version 1, which is gone when its artifact is read: the history says it was deleted
+    _once(monkeypatch, task_server_module, 'resolve_pins', deleted_elsewhere)
+    assert (await _call(rungs))['version'] == 2
+
+    # Known here now: the run of ``:1`` takes no new request by its id (before: version 1 answered)
+    assert rungs.ts._versions_deleted == {('org-1', NAME, 1)}
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, name=token)
+    _refused_as_deleted(refused.value)
 
 
 # ---- The other server processes ----------------------------------------------
@@ -732,6 +839,62 @@ async def test_a_history_that_cannot_be_read_after_a_gap_refuses_nothing_and_say
     await _settle(other.ts)
     assert (await _call(other, name=token))['version'] == 1
     assert said == [f'[DEPLOY] {NAME} v1: whether it was deleted could not be read: StorageError']
+
+
+async def test_a_history_that_could_not_be_read_after_a_gap_is_read_again(rungs, history, bus, monkeypatch):
+    """D10: the history comes back after the gap's re-check failed to read it; the deleted version is refused then."""
+    from ai.modules.task import task_server as task_server_module
+
+    monkeypatch.setattr(task_server_module, 'CONST_VERSION_RECHECK_RETRY', 0)
+    other = await _other_process(rungs)
+    token = await _run_on_1(other)
+    _forget(rungs, history)
+    readable = rungs.deployments.deployments_history
+    reads = []
+
+    async def down_once(*args, **kwargs):
+        reads.append(1)
+        if len(reads) == 1:
+            raise StorageError('disk')
+        return await readable(*args, **kwargs)
+
+    monkeypatch.setattr(rungs.deployments, 'deployments_history', down_once)
+    bus._subscribers.gap()
+    await _settle(other.ts)
+    # Before: one read, which failed; the deleted version kept answering by id for as long as the run lived
+    for _ in range(5):
+        await asyncio.sleep(0)
+        await _settle(other.ts)
+
+    assert len(reads) == 2 and other.ts._versions_deleted == {('org-1', NAME, 1)}
+    with pytest.raises(TaskError) as refused:
+        await _call(other, name=token)
+    _refused_as_deleted(refused.value)
+    assert other.ts._versions_retry is None
+
+
+async def test_a_history_read_again_is_given_up_once_no_run_is_on_the_version(rungs, history, bus, monkeypatch):
+    """D10: the re-read is for the runs held here; once none is on the version, nothing is read again."""
+    other = await _other_process(rungs)
+    token = await _run_on_1(other)
+    reads = []
+
+    async def down(*args, **kwargs):
+        reads.append(1)
+        raise StorageError('disk')
+
+    monkeypatch.setattr(rungs.deployments, 'deployments_history', down)
+    bus._subscribers.gap()
+    await _settle(other.ts)
+    retry = other.ts._versions_retry
+    assert len(reads) == 1 and retry is not None and other.ts._versions_unread == {('org-1', NAME, 1)}
+
+    # The run is removed before the re-read is due; when it is due, nothing is read
+    await other.ts.remove_task(token)
+    retry.cancel()
+    other.ts._recheck_unread_versions()
+    await _settle(other.ts)
+    assert len(reads) == 1 and other.ts._versions_retry is None and other.ts._versions_unread == frozenset()
 
 
 async def test_a_message_the_bus_does_not_carry_is_said_and_the_delete_goes_on(rungs, history, monkeypatch):
