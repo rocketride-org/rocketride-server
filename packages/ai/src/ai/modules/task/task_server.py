@@ -3602,7 +3602,8 @@ class TaskServer(DAPBase):
         Raises:
             TaskError, PermissionError, ValueError: The new version's spec is refused, or the control is ending;
                 TASK_ENGINE_UNAVAILABLE (``reason='restarted'``) when the control became its caller's sent run
-                meanwhile.
+                meanwhile, or with the reason of :meth:`_spec_revoked` when a check the new version's spec rested on
+                no longer holds.
         """
         # Step 1: the rung still publishes this version (the pointer may have moved again since the call read it)
         pins = await resolve_pins(
@@ -3665,6 +3666,17 @@ class TaskServer(DAPBase):
         # Another call moved it to yet another version meanwhile: this call's version is stale
         if control.version != old_version:
             return None
+        # A consent grant the new version's check rested on was revoked since, or the publisher it read as a member
+        # left: the control keeps its version, which the event's own walk judged
+        withdrawn = self._spec_revoked(candidate)
+        if withdrawn is not None:
+            raise TaskError(
+                TaskError.ENGINE_UNAVAILABLE,
+                f'{_revoked_cause(withdrawn, control.address)} while it moved to version {pin.version}',
+                address=control.address,
+                engineKey='',
+                reason=withdrawn,
+            )
 
         # Step 4: the spec goes on the control in place, and with it the version and its listing, set first so no
         # await in the swap's teardown shows the new spec under the old version; the listeners hear of a move as
@@ -3676,6 +3688,11 @@ class TaskServer(DAPBase):
             control.listing = listing or Listing()
             control.subscription_allowed_at = confirmed_at
             moved = await self._apply_spec(control, candidate, shape)
+            # An event while the spec went on may have judged the spec it replaced: the run on the new one ends as
+            # that event's walk ends one
+            withdrawn = self._spec_revoked(candidate)
+            if withdrawn is not None:
+                self._in_background(self.stop_task(control.key, reason=withdrawn), f'stop of {control.key}')
             if moved == 'engine':
                 await self._announce_moved(control)
             elif not control.moved and control.task is not None and control.task.is_live:
@@ -5156,7 +5173,7 @@ class TaskServer(DAPBase):
         Such an event that lands between the check (``task_consent.require_consent``,
         ``task_credentials.require_publisher``) and the moment the spec takes effect finds no control to end
         (:meth:`consent_revoked`, :meth:`release_publisher_holds`): its stamp is read here instead. Read only when a
-        control is registered or a restart puts its spec in place, never per request.
+        control is registered or a restart or a repoint puts its spec in place, never per request.
 
         Args:
             control: The control (or a restart's checked copy) whose start set ``consent_basis`` and
@@ -6080,8 +6097,8 @@ class TaskServer(DAPBase):
         revoked must stop being used. Only this process's runs are reached here; the process that took the revoke
         tells the others (:meth:`publish_consent_revoked`).
 
-        A run whose start checked the grant but is not registered yet, or a restart not yet put in place, is not
-        reached here: the revoke is stamped first, and that registration or restart refuses it
+        A run whose start checked the grant but is not registered yet, or a restart or a version's repoint not yet put
+        in place, is not reached here: the revoke is stamped first, and that registration, restart or repoint refuses it
         (:meth:`_spec_revoked`).
 
         Args:

@@ -45,6 +45,9 @@ KIMI_URLS = {
     'kimi_code': 'https://api.kimi.com/coding/v1',
 }
 
+#: The model families whose temperature Moonshot fixes: a custom model id in one is sent none, as a catalog one is
+FIXED_TEMPERATURE_FAMILIES = ('kimi-k2', 'kimi-k3')
+
 
 class Chat(ChatBase):
     """
@@ -154,10 +157,14 @@ class Chat(ChatBase):
 
         Moonshot fixes the temperature of the K3 and K2 reasoning models and
         refuses any other value; their branches pin ``fixedTemperature``, so
-        their requests carry none. Every other model gets 0 for repeatable
-        pipeline output.
+        their requests carry none. A custom model id in one of those families
+        (``FIXED_TEMPERATURE_FAMILIES``) carries none either. Every other model
+        gets 0 for repeatable pipeline output.
 
         Returns:
             dict: ``model`` and ``max_tokens`` of the call, and its ``temperature`` unless the model fixes it.
         """
-        return {**super().call_kwargs(), **self.temperature_kwargs(0)}
+        kwargs = super().call_kwargs()
+        if str(kwargs['model']).startswith(FIXED_TEMPERATURE_FAMILIES):
+            return kwargs
+        return {**kwargs, **self.temperature_kwargs(0)}

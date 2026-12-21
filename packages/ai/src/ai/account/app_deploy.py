@@ -1559,9 +1559,17 @@ async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str,
         audience, entry, refusal = await _publish_audience(conn, account, org_id, home, developer, app_id, args)
         if refusal:
             return conn.build_error(request, refusal)
+        from ai.credentials.consent import APP
         from ai.modules.task.connection_uses import publication_uses
+        from ai.modules.task.task_consent import publication_subject
 
-        used = await publication_uses(entry, audience_of_fields(audience), org_id=org_id, account_info=info)
+        used = await publication_uses(
+            entry,
+            audience_of_fields(audience),
+            org_id=org_id,
+            account_info=info,
+            subject=publication_subject(home, app_id, args.get('version'), kind=APP),
+        )
         return conn.build_response(request, body=used)
 
     # ── publish — bind a deployment to an audience (repoint = promote/rollback)
@@ -1637,9 +1645,17 @@ async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str,
 
         # What the version uses, and which of those connections the audience's people have none of: a warning,
         # never a refusal. The people are the caller's organization's, who run on their own connections
+        from ai.credentials.consent import APP
         from ai.modules.task.connection_uses import publication_uses
+        from ai.modules.task.task_consent import publication_subject
 
-        used = await publication_uses(entry, audience_of_fields(audience), org_id=org_id, account_info=info)
+        used = await publication_uses(
+            entry,
+            audience_of_fields(audience),
+            org_id=org_id,
+            account_info=info,
+            subject=publication_subject(home, app_id, version, kind=APP),
+        )
         return conn.build_response(request, body={'publish': row, **used})
 
     # ── submit — flip THIS deployment into public review (private -> submit) ─

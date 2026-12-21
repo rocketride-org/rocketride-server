@@ -164,8 +164,9 @@ class IGlobal(DatabaseGlobalBase):
     endGlobal; the database and the table are the node's.
     """
 
-    #: The connection's login (host, user, password, tls), held from the start to endGlobal; None before the fetch
-    connection: Optional[Dict[str, str]] = None
+    #: The connection's login (host, user, password, tls), held from the start to endGlobal; None before the fetch.
+    #: The base's ``connection`` is a Credential's place, which ``check_databases`` reads, and stays None here
+    login: Optional[Dict[str, str]] = None
 
     def beginGlobal(self) -> None:
         """Fetch the node's ClickHouse connection, then start as the base does.
@@ -176,7 +177,7 @@ class IGlobal(DatabaseGlobalBase):
         """
         # The node's config is resolved first: one its schema refuses stops the start before anything is fetched
         _ = self.config
-        self.connection = self._fetch_connection()
+        self.login = self._fetch_connection()
         try:
             super().beginGlobal()
         except BaseException:
@@ -190,7 +191,7 @@ class IGlobal(DatabaseGlobalBase):
         try:
             super().endGlobal()
         finally:
-            self.connection = None
+            self.login = None
             for path in self.__dict__.pop('_pem_files', []):
                 try:
                     os.remove(path)
@@ -281,13 +282,13 @@ class IGlobal(DatabaseGlobalBase):
         Raises:
             ValueError: No connection was fetched.
         """
-        if self.connection is None:
+        if self.login is None:
             raise ValueError(
                 'ClickHouse signs in with its ClickHouse connection, but none was fetched; the node fetches it when '
                 'it starts'
             )
         return {
-            **self.connection,
+            **self.login,
             'database': config['database'].strip(),
             'table': config['table'].strip(),
         }
