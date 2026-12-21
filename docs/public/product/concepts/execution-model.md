@@ -105,11 +105,12 @@ embedding, and an LLM call) does not block a fast one (a short question answered
 directly by the LLM).
 
 Every active data pipe holds one of those `threadCount` slots on the engine's
-data connection from `pipe.open()` until `pipe.close()` succeeds (or until the
-idle reaper reclaims an inactive pipe after 60 seconds of inactivity; if a
-client request timeout makes `pipe.close()` fail while a pipe-bound call is
-still active, the slot stays held until that work finishes or is reaped). If
-open pipes occupy every slot on an engine — including pipes opened through
+data connection from `pipe.open()` until `pipe.close()` succeeds or a close that
+reports `TASK_CANCELLED` finishes cleanup (or until the idle reaper reclaims an
+inactive pipe after 60 seconds of inactivity before close starts; once close
+reaches the server, the pipe leaves the reaper's map, so if a pipe-bound call
+stays blocked — including when a client request timeout makes `pipe.close()`
+fail — the slot stays held until that work finishes). If open pipes occupy every slot on an engine — including pipes opened through
 another control sharing the same engine — subsequent `send()`, `chat()`,
 standalone `client.tool()`, and `pipe.open()` calls on that engine wait silently
 (with no busy status or warning) until a pipe closes, is reaped, or a

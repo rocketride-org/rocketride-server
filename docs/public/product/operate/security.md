@@ -40,7 +40,9 @@ Credential values (at least **8 characters** long) handed to nodes on a control
 are registered in a per-control scrub registry and masked as `***` in pipeline
 answers, streamed node-to-UI messages, live events, status snapshots, and
 run-log reads (in stored run-log segments, registered values are sealed in place
-rather than written in clear). Credentials shorter than 8 characters are not
+rather than written in clear; if the run-log key cannot be read, the writer
+stores a masked copy instead of sealing the value, and replay cannot recover
+it). Credentials shorter than 8 characters are not
 registered for masking and may appear in clear text if output by a node.
 Run-log sealing applies only to new records written from this version on and
 does not retroactively mask older records: records written before sealing carry

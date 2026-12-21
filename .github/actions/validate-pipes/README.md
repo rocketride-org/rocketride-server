@@ -74,7 +74,10 @@ docker run -d --name rocketride-engine -p 127.0.0.1:5565:5565 \
 curl -fsS --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:5565/version
 
 pip install rocketride
-ROCKETRIDE_URI=http://127.0.0.1:5565 ROCKETRIDE_APIKEY=rr_local rocketride validate --structure-only examples/*.pipe
+ROCKETRIDE_URI=http://127.0.0.1:5565 ROCKETRIDE_APIKEY=rr_local rocketride validate examples/*.pipe
+
+# With a CLI release that supports --structure-only (to skip credential resolution):
+# ROCKETRIDE_URI=http://127.0.0.1:5565 ROCKETRIDE_APIKEY=rr_local rocketride validate --structure-only examples/*.pipe
 
 docker rm -f rocketride-engine
 ```
