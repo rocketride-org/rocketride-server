@@ -76,7 +76,7 @@ from ai.account.audience import (
     team_audience,
     user_audience,
 )
-from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, audience_handle
+from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, VersionDeletedFilesLeft, audience_handle
 from ai.account.store import StorageError
 from ai.account.models import PUBLISH_PERMISSIONS, resolve_team_permissions, team_id_of_name
 from ai.account.pipe_bundle import (
@@ -1153,10 +1153,11 @@ class DeployCommands(_DeployBase):
 
         try:
             body = await account.deployments_delete_version(org_id, project_id, version, actor)
-        except StorageError:
+        except StorageError as failed:
             # The registry may have let the version go before its files could not be removed (a retry removes
-            # them): its runs are refused all the same. A version that never was is not: its number is yet to come
-            if await version_was_deleted(org_id, project_id, version):
+            # them): its runs are refused all the same, also when its history cannot be read now. A version that
+            # never was is not: its number is yet to come
+            if isinstance(failed, VersionDeletedFilesLeft) or await version_was_deleted(org_id, project_id, version):
                 await refuse_deleted_version(self._server, org_id, project_id, version)
             raise
         await refuse_deleted_version(self._server, org_id, project_id, version)

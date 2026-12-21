@@ -402,6 +402,65 @@ async def test_connection_refused_is_retried(monkeypatch):
     assert len(set(attempts)) == 1, 'one channel id per dial'
 
 
+def _slow_dial(monkeypatch, seconds):
+    """Make every connect attempt take ``seconds`` (a healthy but slow handshake); return the attempts and what was sent."""
+    attempts, sent = [], []
+
+    class Client:
+        def __init__(self, **kwargs):
+            self.channel_id = kwargs['channel_id']
+
+        async def connect(self):
+            attempts.append(self.channel_id)
+            await asyncio.sleep(seconds)
+
+        def build_event(self, name, body=None):
+            return body
+
+        async def _send(self, body):
+            sent.append(body)
+
+    monkeypatch.setattr(task_engine, 'TransportWebSocket', MagicMock())
+    monkeypatch.setattr(TaskEngine, 'TaskData', Client)
+    return attempts, sent
+
+
+async def _write(t, waited):
+    """A streamed write through ``_exchange_data``, by a call that has waited ``waited`` seconds of its one wait."""
+    task_engine.END_WAITED.set(waited)
+    try:
+        await TaskEngine._exchange_data(t, {'arguments': {'subcommand': 'write'}}, [], stream=True)
+        return 'sent'
+    except ConnectionError as error:
+        return str(error)
+
+
+async def test_a_dial_the_calls_wait_cuts_is_not_tried_again(monkeypatch):
+    """E5. The call's own dial is cut where its wait ends: a connection error, nothing sent, one attempt.
+
+    Before: the retry rule took the cancellation for a failed connect and dialled again, and the call sent its request
+    after its wait was over.
+    """
+    monkeypatch.setattr(task_engine, 'CONST_ENGINE_END_WAIT', 2.0)
+    attempts, sent = _slow_dial(monkeypatch, 1.0)
+    t = _engine()
+    assert await _write(t, 1.8) == 'The engine took no connection in time'
+    await asyncio.sleep(1.2)
+    assert not sent and len(attempts) == 1 and t._data_client is None
+
+
+async def test_a_dial_one_call_gives_up_does_not_hold_back_another(monkeypatch):
+    """E5. A's wait ends while it dials; B, with time left, then dials itself and sends. Before: A's dial went on and A sent late."""
+    monkeypatch.setattr(task_engine, 'CONST_ENGINE_END_WAIT', 2.0)
+    attempts, sent = _slow_dial(monkeypatch, 0.6)
+    t = _engine()
+    first = asyncio.ensure_future(_write(t, 1.7))
+    await asyncio.sleep(0.01)
+    second = asyncio.ensure_future(_write(t, 0.0))
+    assert (await first, await second) == ('The engine took no connection in time', 'sent')
+    assert len(sent) == 1 and len(attempts) == 2
+
+
 # ---------------------------------------------------------------------------
 # _send_data in the signalled mode
 # ---------------------------------------------------------------------------

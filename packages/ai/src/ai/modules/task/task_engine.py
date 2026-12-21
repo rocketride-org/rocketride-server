@@ -3252,7 +3252,7 @@ class TaskEngine(DAPBase):
         signal slightly before the child process's uvicorn server has finished
         binding to its port. This means the first connection attempt may hit a
         "Connection refused" error. We retry up to 10 times (150ms apart) to
-        give uvicorn time to start accepting connections. A 403 is not retried.
+        give uvicorn time to start accepting connections. A 403 is not retried, nor a cancellation.
 
         Returns:
             TaskEngine.TaskData: The connected client.
@@ -3267,7 +3267,8 @@ class TaskEngine(DAPBase):
             stop=stop_after_attempt(10),
             wait=wait_fixed(0.15),
             reraise=True,
-            retry=retry_if_exception(lambda e: not TaskEngine._dial_refused(e)),
+            # A cancellation (the call's wait is over, or the caller left) ends the dial; only a real error is retried
+            retry=retry_if_exception(lambda e: isinstance(e, Exception) and not TaskEngine._dial_refused(e)),
             before_sleep=lambda retry_state: self.debug_message(
                 f'Data connection attempt {retry_state.attempt_number} failed, retrying in 0.15s: {retry_state.outcome.exception()}'
             ),
@@ -3333,8 +3334,8 @@ class TaskEngine(DAPBase):
 
         Raises:
             EngineEnding: The engine ended before it took the request, which may be sent to a fresh one.
-            TaskError: TASK_STOPPED with ``mayHaveRun``: the engine ended and may have had it, or the engine says that a
-                stop somebody asked for cut it. It is never sent again.
+            TaskError: TASK_STOPPED with ``mayHaveRun``: the engine ended and may have had it, or a stop somebody asked
+                for cut it (the engine says so, or the connection closes first). It is never sent again.
             Exception: As :meth:`_exchange_data`, for an engine that lives on or was asked to stop.
         """
         progress: List[Any] = []
@@ -3384,10 +3385,11 @@ class TaskEngine(DAPBase):
         ended = await self.settled(gone=None if says_so else (None, lost))
         there = self.is_live and self._launch is not None and self._launch.returncode is None
         if not self.ends_unasked or (not ended and there and not says_so):
-            if code == CONST_ENGINE_CUT_CODE:
-                # Cut by a stop somebody asked for, which the engine says: it may have run (TaskServer.told_cut gives an
-                # unpublish's reason instead)
-                told = TaskError(TaskError.STOPPED, str(error) or 'The engine stopped', mayHaveRun=True)
+            if code == CONST_ENGINE_CUT_CODE or (not self.ends_unasked and lost is not None):
+                # Cut by a stop somebody asked for, which the engine says, or whose connection closed under the request
+                # first: it may have run, whichever came first (TaskServer.told_cut gives an unpublish's reason instead)
+                text = str(error) if code == CONST_ENGINE_CUT_CODE else ''
+                told = TaskError(TaskError.STOPPED, text or 'The engine stopped', mayHaveRun=True)
                 told.asked_stop = True
                 return told
             return error if not isinstance(error, TaskError) else RuntimeError(str(error))
@@ -3456,6 +3458,40 @@ class TaskEngine(DAPBase):
     #: Whether this run ever confirmed running: an end before that is a failed start
     _ran = False
 
+    async def _connection(self) -> Tuple['TaskEngine.TaskData', str]:
+        """
+        The data connection a request goes on, and the wire traceId's prefix of its launch.
+
+        The caller cuts the whole of this to what is left of the call's one wait (:meth:`_exchange_data`).
+
+        Returns:
+            The client, and the prefix.
+
+        Raises:
+            RuntimeError: The task is terminating, or not running.
+        """
+        if self._channel_signalled:
+            # Outside the lock: the dial the signal started runs under the lock
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._data_connected.wait(), CONST_CHANNEL_DATA_WAIT)
+            if self._is_terminating:
+                raise RuntimeError('Task is terminating, cannot process data requests')
+
+        # No connection yet, or the signalled dial failed: dial here
+        async with self._data_lock:
+            if not self._data_client:
+                # No token or no launch: the run never started, the runtime is still
+                # starting it, or it was torn down while we waited for the lock
+                if not self._data_token or self._launch is None:
+                    raise RuntimeError('Task is not running, cannot open the data channel')
+                self._data_client = await self._dial()
+                self._data_connected.set()
+            # The wire traceId's prefix of the launch this client belongs to,
+            # read with it: a relaunch while the request is out must not give
+            # its answer the new launch's prefix (bind_tree would then take
+            # the old launch's counter for the new one's)
+            return self._data_client, self.trace_ref(0)[:-1]
+
     async def _exchange_data(
         self, data: Dict[str, Any], progress: List[Any], *, stream: bool = False
     ) -> Dict[str, Any]:
@@ -3479,39 +3515,24 @@ class TaskEngine(DAPBase):
 
         Raises:
             RuntimeError: If task is terminating or connection fails
+            ConnectionError: No connection within what is left of the call's one wait
         """
         # Prevent operations during termination (activity is recorded on the
         # control the request came through, by the caller)
         if self._is_terminating:
             raise RuntimeError('Task is terminating, cannot process data requests')
 
-        # The wait for the connection and its dial are part of the call's one wait (settled): charged once, whether a
-        # connection comes or not. The request's own time is not
+        # The wait for the connection, the lock and the dial are part of the call's one wait (settled): charged once,
+        # whether a connection comes or not, and never longer than what is left of it. The request's own time is not
         acquiring = time.monotonic()
         try:
-            if self._channel_signalled:
-                # Outside the lock: the dial the signal started runs under the lock
-                with contextlib.suppress(asyncio.TimeoutError):
-                    left = CONST_ENGINE_END_WAIT - END_WAITED.get()
-                    await asyncio.wait_for(self._data_connected.wait(), min(CONST_CHANNEL_DATA_WAIT, left))
-                if self._is_terminating:
-                    raise RuntimeError('Task is terminating, cannot process data requests')
-
-            # No connection yet, or the signalled dial failed: dial here
-            async with self._data_lock:
-                if not self._data_client:
-                    # No token or no launch: the run never started, the runtime is still
-                    # starting it, or it was torn down while we waited for the lock
-                    if not self._data_token or self._launch is None:
-                        raise RuntimeError('Task is not running, cannot open the data channel')
-                    self._data_client = await self._dial()
-                    self._data_connected.set()
-                client = self._data_client
-                # The wire traceId's prefix of the launch this client belongs to,
-                # read with it: a relaunch while the request is out must not give
-                # its answer the new launch's prefix (bind_tree would then take
-                # the old launch's counter for the new one's)
-                launch_prefix = self.trace_ref(0)[:-1]
+            try:
+                client, launch_prefix = await asyncio.wait_for(
+                    self._connection(), max(0.0, CONST_ENGINE_END_WAIT - END_WAITED.get())
+                )
+            except asyncio.TimeoutError:
+                # What that is to the caller is _end_told's: an engine that is ending is still stopping
+                raise ConnectionError('The engine took no connection in time') from None
         finally:
             END_WAITED.set(END_WAITED.get() + time.monotonic() - acquiring)
 

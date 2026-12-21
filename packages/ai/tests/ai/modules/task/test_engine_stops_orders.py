@@ -496,3 +496,39 @@ def test_a_connection_that_came_late_is_part_of_the_calls_one_wait(play, door, h
     game = play(door, how, [(end, -1)])
     assert game.told == (['cut'] if end.endswith('cut') else ['refused'])
     assert CONST_ENGINE_END_WAIT <= game.took < CONST_ENGINE_END_WAIT + 1
+
+
+@pytest.mark.parametrize('how', ['name', 'run id'])
+@pytest.mark.parametrize('door', DOORS)
+def test_a_dial_that_holds_the_connection_is_part_of_the_calls_one_wait(play, monkeypatch, door, how):
+    """E5. The first engine takes 19 of the 20 s to end; the dial of the next one holds its connection for a minute.
+
+    Before, the call had one second for the connection and then waited for that dial without a limit, and sent: 79 s.
+    Now it is let go at 20 s with a connection error (the engine lives), and nothing ran.
+    """
+    up = stops._World.up
+
+    def dialling(self, engine):
+        starts = engine not in self.process
+        process = up(self, engine)
+        if starts and 'crash_for_most_of_the_wait' in self.game.begun:
+            engine._channel_signalled, engine._data_client = True, None
+            engine._data_connected.clear()
+            # A connection that does not come is what the call meets: its error may be today's
+            self.game.begun.append('lose_connection')
+            self.game.happened.append('lose_connection')
+
+            async def slow_dial():
+                async with engine._data_lock:
+                    await asyncio.sleep(3 * CONST_ENGINE_END_WAIT)
+                    engine._data_client = process
+                    engine._data_connected.set()
+
+            self.game.tasks.append(asyncio.ensure_future(slow_dial()))
+        return process
+
+    monkeypatch.setattr(stops._World, 'up', dialling)
+    game = play(door, how, [('crash_for_most_of_the_wait', -1)])
+    assert isinstance(game.error, ConnectionError) and 'in time' in str(game.error), repr(game.error)
+    assert not game.ran
+    assert CONST_ENGINE_END_WAIT <= game.took < CONST_ENGINE_END_WAIT + 1
