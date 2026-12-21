@@ -281,7 +281,7 @@ jobs:
     uses: ./.github/workflows/_sanitize.yaml
     permissions:
       contents: read
-      packages: read
+      packages: write
 
   # CodeQL: replaced by GitHub's "Default setup" — managed in repo Settings →
   # Code security. Scans Python, JavaScript/TypeScript (and C/C++ via

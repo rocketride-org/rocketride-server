@@ -735,24 +735,6 @@ async function copyClangRuntimeLibs() {
 	const destLib = path.join(DIST_DIR, 'lib');
 	await mkdir(destLib);
 
-	// The Sanitizers job's runtime, ahead of the compiler's own (#4576). Sanitize
-	// only: whatever is staged here is packaged, and published under the C++ digest
-	const override = process.env.RR_CXX_RUNTIME_DIR;
-	if (override) {
-		if ((await getState('server.buildType')) !== 'Sanitize')
-			throw new Error('RR_CXX_RUNTIME_DIR is for Sanitize builds only: unset it');
-		for (const name of ['libc++.so.1', 'libc++abi.so.1', 'libunwind.so.1']) {
-			const src = path.join(override, name);
-			// Three or none: never a silent mix with another runtime
-			if (!(await exists(src))) {
-				const hint = 'point it at lib/<triple> of an unpacked LLVM release';
-				throw new Error(`RR_CXX_RUNTIME_DIR has no ${src}: ${hint}`);
-			}
-			await stageRuntimeLib(src, path.join(destLib, name));
-		}
-		return { copied: true, version: `RR_CXX_RUNTIME_DIR (${override})` };
-	}
-
 	// The compiler the build used comes first: its libc++ is the one the engine
 	// and the nodes were compiled against. A distro libc++ found first used to
 	// win over it: on a host building with the ~/toolchains clang 18 beside a

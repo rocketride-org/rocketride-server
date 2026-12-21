@@ -313,14 +313,12 @@ node scripts/ci/sanitizer-report.mjs "$PWD/sanitizer-reports"
   `node scripts/ci/sanitizer-report.mjs <dir>` counts and groups the reports in
   the directory and exits `1` when there is any.
 
-With the apt `libc++abi`, ASan reports `alloc-dealloc-mismatch (operator new vs
-free)` each time an exception such as `std::range_error` is destroyed. The C++
-runtime of the LLVM release does not. To use it (`Sanitize` builds only), set `RR_CXX_RUNTIME_DIR` before
-the build to the directory of the unpacked release tarball that holds `libc++.so.1`,
-`libc++abi.so.1` and `libunwind.so.1` (`lib/x86_64-unknown-linux-gnu` on x64), as
-the CI job does. A tree that already has a `Sanitize` engine keeps the runtime
-it was built with: after setting or unsetting the variable, run
-`./builder engine:setup-runtime-libs` once.
+The C++ runtime follows the compiler. The apt `libc++abi` makes ASan report
+`alloc-dealloc-mismatch (operator new vs free)` each time an exception such as
+`std::range_error` is destroyed; the LLVM release does not. CI therefore builds
+without `--system-compiler`, so `scripts/compiler-unix.sh` downloads the release
+into `~/toolchains/llvm-18`. On a machine whose system clang the build takes,
+expect these reports.
 
 CI runs this build and these tests in a separate job, on pull requests that
 change C++ files and carry the `ci:sanitize` label (add the label, then push),
