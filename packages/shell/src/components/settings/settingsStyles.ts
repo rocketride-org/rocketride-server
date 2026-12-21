@@ -87,7 +87,7 @@ export const SETTINGS_CSS = [
 	`.rr-set-nav-dot{width:5px;height:5px;border-radius:50%;background:currentColor;opacity:.6}`,
 	`.rr-set-nav-label{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}`,
 	`.rr-set-nav-count{flex:none;margin-left:8px;font:${T.label};color:${C.text2}}`,
-	`.rr-set-nav-count.is-error{color:${C.error}}`,
+	`.rr-set-nav-count.is-error{box-sizing:border-box;min-width:18px;height:18px;padding:0 5px;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;color:#fff;background:${C.error}}`,
 	`.rr-set-nav-go{display:none;flex:none;margin-left:8px;color:${C.text2}}`,
 	`.rr-set-nav-x{display:none !important}`,
 
@@ -236,7 +236,7 @@ export const SETTINGS_CSS = [
 	`.rr-set-actop{display:flex;align-items:flex-start}`,
 	`.rr-set-actop > * + *{margin-left:16px}`,
 	`.rr-set-actop .rr-set-lead{flex:1}`,
-	`.rr-set-cap{margin:14px 0 4px !important;font:${T.label} !important;letter-spacing:.04em;text-transform:uppercase;color:${C.text2} !important}`,
+	`.rr-set-card h4.rr-set-cap{margin:14px 0 4px;font:${T.subhead};letter-spacing:.04em;text-transform:uppercase;color:${C.text2}}`,
 	`.rr-set-accard{padding-bottom:6px}`,
 	`.rr-set-acrow{display:flex;align-items:center;min-height:48px;box-sizing:border-box;padding:8px 0;border-top:1px solid ${C.line};cursor:pointer}`,
 	`.rr-set-cap + .rr-set-acrow{border-top:0}`,

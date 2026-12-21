@@ -48,7 +48,7 @@ const NavRow: React.FC<{ entry: ViewMenuEntry; on: boolean; onSelect: (id: strin
 );
 
 /** The group whose rows after its first fold under "Apps & agents" (Agent Connections: Connections, then one row per app). */
-const FOLD_GROUP = 'agent-connections';
+const FOLD_GROUP = 'group:agent-connections';
 
 /** Past this many apps the fold starts closed (open when one of them is showing). */
 const FOLD_AT = 8;
@@ -71,7 +71,7 @@ const NavFold: React.FC<{ entries: ViewMenuEntry[]; activeId: string; onSelect: 
 	const total = entries.reduce((sum, e) => sum + (e.count ?? 0), 0);
 	const q = entries.length > FIND_AT ? find.trim().toLowerCase() : '';
 	const shown = q ? entries.filter((e) => e.label.toLowerCase().includes(q)) : entries;
-	const listId = `rr-set-fold-${FOLD_GROUP}`;
+	const listId = 'rr-set-fold-apps';
 	return (
 		<>
 			<button type="button" className="rr-set-nav-fold" aria-expanded={open} aria-controls={listId} onClick={() => setChosen(!open)}>

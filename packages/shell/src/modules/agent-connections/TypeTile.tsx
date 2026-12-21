@@ -43,12 +43,12 @@ const styles = {
 		alignItems: 'center',
 		justifyContent: 'center',
 		flex: 'none',
-		fontSize: Math.max(8, Math.round(size * 0.45)),
+		fontSize: size >= 28 ? 13 : size >= 20 ? 11 : Math.max(8, Math.round(size * 0.5)),
 		fontWeight: 700,
 		lineHeight: 1,
-		background: 'var(--rr-bg-widget-header)',
-		color: 'var(--rr-text-secondary)',
-		border: '1px solid var(--rr-border)',
+		// Ink with the page's own colour for the letters, as an app's mark
+		background: 'var(--rr-text-primary)',
+		color: 'var(--rr-bg-card, var(--rr-bg-default))',
 	}),
 };
 

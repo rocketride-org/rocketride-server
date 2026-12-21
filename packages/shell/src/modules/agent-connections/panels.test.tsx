@@ -47,7 +47,6 @@ import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
 import type { CredentialTypeInfo } from 'rocketride';
 import { Banner } from '../../components/banner/Banner';
 import { Button } from '../../components/button/Button';
-import { Card } from '../../components/card/Card';
 import { DetailPanel } from '../../components/detail-panel/DetailPanel';
 import { InputField } from '../../components/input-field/InputField';
 import { ConfirmDialog } from '../../components/modal/ConfirmDialog';
@@ -69,6 +68,7 @@ import { createMemoryAgentConnectionsApi } from './memoryApi';
 import { SAVE_BEFORE_TEST_HINT } from './model';
 import { NodePanel } from './NodePanel';
 import type { INodePanelProps } from './NodePanel';
+import { AcButton, AcCard } from './acParts';
 import { OpenableRow } from './OpenableRow';
 import { typesFromServer } from './sdkApi';
 import { ServicePage, ServicePageView } from './ServicePage';
@@ -817,7 +817,7 @@ test('Add Connection asks for the service first, shows its fields once picked, a
 	assert.equal(rows.find((row) => row.type.label === 'Qdrant')?.count, 5);
 });
 
-test('a service row opens that service’s page, and All connections comes back', async () => {
+test('a service row opens that service’s page, and its way back comes back', async () => {
 	const store = await loadedStore();
 	const data = store.getState().data!;
 	const landing = shallow(LandingPage, { ctx: data.ctx, types: data.types, connections: data.connections, actions: store.actions });
@@ -842,7 +842,7 @@ test('a service row opens that service’s page, and All connections comes back'
  */
 function otherRowsOf(tree: React.ReactElement): Map<string, AnyProps> {
 	const view = LandingPageView(propsOf(find(tree, (element) => element.type === LandingPageView), 'landing view') as React.ComponentProps<typeof LandingPageView>);
-	const card = find(view, (element) => element.type === Card && ((element.props as AnyProps).header?.props as AnyProps | undefined)?.children === OTHER_SERVICES);
+	const card = find(view, (element) => element.type === AcCard && ((element.props as AnyProps).header?.props as AnyProps | undefined)?.children === OTHER_SERVICES);
 	const rows = card ? findAll(card, (element) => element.type === OpenableRow) : [];
 	return new Map(rows.map((row) => [String(row.key), row.props as AnyProps]));
 }
@@ -863,7 +863,7 @@ test('Other services opens a service with no connection on its page; a connectio
 	assert.equal(page.type, data.types.find((type) => type.type === 'postgres'));
 	const service = shallow(ServicePage, page as React.ComponentProps<typeof ServicePage>);
 	const view = ServicePageView(propsOf(find(service.render(), (element) => element.type === ServicePageView), 'service view') as React.ComponentProps<typeof ServicePageView>);
-	const headings = findAll(view, (element) => element.type === Card).map((card) => ((card.props as AnyProps).header.props as AnyProps).children);
+	const headings = findAll(view, (element) => element.type === AcCard).map((card) => ((card.props as AnyProps).header.props as AnyProps).children);
 	assert.deepEqual(headings, ['My connections', 'Team Development connections', 'Team Data Science connections', 'Workspace connections']);
 
 	// A connection to it: back on the landing, PostgreSQL is a service with one connection and Other services is gone
@@ -889,12 +889,12 @@ test('a team admin who has never connected a service adds the team’s first con
 	const page = propsOf(find(landing.render(), (element) => element.type === ServicePage), 'service page');
 	const service = shallow(ServicePage, page as React.ComponentProps<typeof ServicePage>);
 	const view = ServicePageView(propsOf(find(service.render(), (element) => element.type === ServicePageView), 'service view') as React.ComponentProps<typeof ServicePageView>);
-	const cards = findAll(view, (element) => element.type === Card);
+	const cards = findAll(view, (element) => element.type === AcCard);
 	assert.deepEqual(cards.map((card) => ((card.props as AnyProps).header.props as AnyProps).children), ['My connections', 'Team Development connections']);
 
 	// The team card's own Add opens the connection panel at the team's level
 	const teamCard = cards[1];
-	propsOf(find(teamCard, button('+ Add Connection')), 'team Add').onClick();
+	propsOf(find(teamCard, (element) => element.type === AcButton && (element.props as AnyProps).children === '+ Add Connection'), 'team Add').onClick();
 	const panelProps = propsOf(find(service.render(), (element) => element.type === ConnectionPanel), 'add panel') as IConnectionPanelProps;
 	assert.deepEqual(panelProps.level, { kind: 'team', teamId: DEV.id });
 	assert.equal(panelProps.type?.type, 'postgres');

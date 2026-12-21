@@ -123,9 +123,8 @@ test('a Settings link for an agent opens the agent’s page of the group; one na
 		assert.deepEqual(opened.group, GROUP);
 		assert.equal(opened.order, 25);
 
-		// Opened, it draws the agent's page: its node and the connection it uses
+		// Opened, it draws the agent's page (the head band names it): its node and the connection it uses
 		const page = renderToStaticMarkup(<>{opened.render()}</>);
-		assert.match(page, /My Rag/);
 		assert.match(page, /Knowledge base/);
 		assert.match(page, /team-vectors/);
 	} finally {

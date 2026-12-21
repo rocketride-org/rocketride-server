@@ -32,24 +32,8 @@
  * row); the row answers keys only when it is itself focused.
  */
 
-import { CSSProperties, KeyboardEvent, ReactElement, ReactNode } from 'react';
-import { Button } from '../../components/button/Button';
-
-// =============================================================================
-// STYLES
-// =============================================================================
-
-const styles = {
-	// The row: the whole row opens the record.
-	row: {
-		display: 'flex',
-		alignItems: 'center',
-		gap: 10,
-		padding: '8px 0',
-		borderBottom: '1px solid var(--rr-border)',
-		cursor: 'pointer',
-	} as CSSProperties,
-};
+import { KeyboardEvent, ReactElement, ReactNode } from 'react';
+import { injectSettingsStyles } from '../../components/settings/settingsStyles';
 
 // =============================================================================
 // COMPONENT
@@ -63,6 +47,8 @@ export interface IOpenableRowProps {
 	actionLabel?: string;
 	/** The row's cells, before its button. */
 	children: ReactNode;
+	/** A node's row: on a phone its status wraps under it. */
+	node?: boolean;
 }
 
 /**
@@ -71,8 +57,9 @@ export interface IOpenableRowProps {
  * @param props - {@link IOpenableRowProps}.
  * @returns The row.
  */
-export function OpenableRow({ onOpen, actionLabel = 'Edit', children }: IOpenableRowProps): ReactElement {
+export function OpenableRow({ onOpen, actionLabel = 'Edit', children, node }: IOpenableRowProps): ReactElement {
 	/** Enter / Space on the focused row open it, as its click does; a key on the Edit button is the button's. */
+	injectSettingsStyles();
 	const onKey = (event: KeyboardEvent<HTMLDivElement>): void => {
 		if (event.target !== event.currentTarget) return;
 		if (event.key === 'Enter' || event.key === ' ') {
@@ -83,12 +70,12 @@ export function OpenableRow({ onOpen, actionLabel = 'Edit', children }: IOpenabl
 
 	return (
 		// Raw clickable row: the shell has no list-row control (DataGrid / CardDataGrid is a Tabulator table with column headers, a title bar and a pager, whose cells are Tabulator formatters, not React)
-		<div style={styles.row} role="button" tabIndex={0} onClick={onOpen} onKeyDown={onKey}>
+		<div className={node ? 'rr-set-acrow is-node' : 'rr-set-acrow'} role="button" tabIndex={0} onClick={onOpen} onKeyDown={onKey}>
 			{children}
 			{/* No handler of its own: its click bubbles to the row's, so it opens the record once */}
-			<Button variant="secondary" small>
+			<button type="button" className="rr-set-btn">
 				{actionLabel}
-			</Button>
+			</button>
 		</div>
 	);
 }

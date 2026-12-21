@@ -161,7 +161,7 @@ function PageBody({ store, entry }: IPageBodyProps): ReactElement {
 	const data = state.data;
 
 	// Step 1: the landing, or an agent's page while it is still listed
-	if (data && entry.page.kind === 'landing') return <LandingPage ctx={data.ctx} types={data.types} connections={data.connections} actions={store.actions} />;
+	if (data && entry.page.kind === 'landing') return <LandingPage ctx={data.ctx} types={data.types} connections={data.connections} actions={store.actions} agents={data.agents} />;
 	if (data && entry.page.kind === 'agent') {
 		const key = entry.page.key;
 		const agent = data.agents.find((candidate) => candidate.key === key);

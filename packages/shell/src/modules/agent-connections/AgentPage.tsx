@@ -31,89 +31,16 @@
  * a run would be refused for. Edit (or the row) opens the node panel.
  */
 
-import { CSSProperties, ReactElement, useMemo, useState } from 'react';
-import { Card } from '../../components/card/Card';
-import { ContentHeader } from '../../components/content-header/ContentHeader';
-import { StatusBadge, StatusDot } from '../../components/status-badge/StatusBadge';
-import { commonStyles } from '../../themes/styles';
+import { ReactElement, useMemo, useState } from 'react';
 
 import { credentialTypeLabel } from './connectionForm';
 import type { IAgent, IAgentConnectionsContext, IConnection, IConnectionType } from './api';
 import { NodePanel } from './NodePanel';
 import type { INodePanelActions } from './NodePanel';
 import { agentProblemCount, attentionWords, connectionIndex, nodeRowStatus, scopeWords, unusableWords } from './model';
+import { AcCard, AcLead } from './acParts';
 import { OpenableRow } from './OpenableRow';
 import { TypeTile } from './TypeTile';
-
-// =============================================================================
-// STYLES
-// =============================================================================
-
-const styles = {
-	// The card body's own padding (rows run edge to edge of it).
-	body: {
-		padding: '8px 18px 12px',
-	} as CSSProperties,
-
-	name: {
-		...commonStyles.textEllipsis,
-		width: 130,
-		flex: 'none',
-		fontSize: 12.5,
-		fontWeight: 500,
-		color: 'var(--rr-text-primary)',
-	} as CSSProperties,
-
-	service: {
-		...commonStyles.textEllipsis,
-		width: 170,
-		flex: 'none',
-		fontSize: 11.5,
-		color: 'var(--rr-text-secondary)',
-	} as CSSProperties,
-
-	// The connection the person will use, and where it comes from.
-	status: {
-		flex: 1,
-		minWidth: 0,
-		display: 'flex',
-		alignItems: 'center',
-		gap: 6,
-		fontSize: 12.5,
-		overflow: 'hidden',
-		whiteSpace: 'nowrap',
-		color: 'var(--rr-text-primary)',
-	} as CSSProperties,
-
-	from: {
-		...commonStyles.textEllipsis,
-		fontSize: 12,
-		color: 'var(--rr-text-secondary)',
-	} as CSSProperties,
-
-	notSet: {
-		fontWeight: 600,
-		color: 'var(--rr-color-error)',
-	} as CSSProperties,
-
-	needsAccess: {
-		...commonStyles.textEllipsis,
-		fontWeight: 600,
-		color: 'var(--rr-color-warning)',
-	} as CSSProperties,
-
-	// The header's attention count.
-	attention: {
-		fontSize: 11,
-		fontWeight: 600,
-		color: 'var(--rr-color-error)',
-	} as CSSProperties,
-
-	// The page's content gutter under the header.
-	content: {
-		...commonStyles.tabContent,
-	} as CSSProperties,
-};
 
 // =============================================================================
 // VIEW
@@ -146,45 +73,49 @@ export function AgentPageView({ agent, ctx, connections, types, onEdit }: IAgent
 	/** A type's display name. */
 	const labelOf = (type: string): string => types.find((candidate) => candidate.type === type)?.label ?? credentialTypeLabel(type);
 
-	// The header's status: how many nodes need attention, or ready to run
-	const status = problems > 0 ? <span style={styles.attention}>{attentionWords(problems)}</span> : <StatusBadge variant="success">Ready to run</StatusBadge>;
+	// The lead's status: how many nodes need attention, or ready to run
+	const status =
+		problems > 0 ? (
+			<span className="rr-set-acbad">{attentionWords(problems)}</span>
+		) : (
+			<span className="rr-set-acbadge">
+				<i className="rr-set-acdot" aria-hidden="true" />
+				<span>Ready to run</span>
+			</span>
+		);
 
 	return (
-		<>
-			<ContentHeader title={agent.name} subtitle="The nodes in this agent that connect to a service, and the connection you will use. Select a node to choose its connections." actions={status} />
-			<div style={styles.content}>
-				<Card header={<span style={commonStyles.labelUppercase}>Nodes</span>} noBodyPadding>
-					<div style={styles.body}>
-						{agent.nodes.map((node) => {
-							// The row's status: the resolved connection and whence, or what is wrong
-							const row = nodeRowStatus(node, ctx, byId, types);
-							const type = types.find((candidate) => candidate.type === node.type);
-							let status: ReactElement;
-							if (row.kind === 'not_set') status = <span style={styles.notSet}>Not set</span>;
-							else if (row.kind === 'unusable') status = <span style={styles.notSet}>{unusableWords(row.level, ctx)}</span>;
-							else if (row.kind === 'needs_access') status = <span style={styles.needsAccess}>{`${row.connection.name}: needs access (${scopeWords(row.missing, type)})`}</span>;
-							else
-								status = (
-									<>
-										<StatusDot variant="success" />
-										<span>{row.connection.name}</span>
-										<span style={styles.from}>{`· ${row.from}`}</span>
-									</>
-								);
-							// The row, its Edit button and its keys open the node, once
-							return (
-								<OpenableRow key={node.nodeId} onOpen={() => onEdit(node.nodeId)}>
-									<TypeTile label={labelOf(node.type)} size={20} />
-									<span style={styles.name}>{node.title}</span>
-									<span style={styles.service}>{labelOf(node.type)}</span>
-									<span style={styles.status}>{status}</span>
-								</OpenableRow>
-							);
-						})}
-					</div>
-				</Card>
-			</div>
-		</>
+		<div className="rr-set-stack">
+			<AcLead text="The nodes in this agent that connect to a service, and the connection you will use. Select a node to choose its connections." right={status} />
+			<AcCard header={<span>Nodes</span>}>
+				{agent.nodes.map((node) => {
+					// The row's status: the resolved connection and whence, or what is wrong
+					const row = nodeRowStatus(node, ctx, byId, types);
+					const type = types.find((candidate) => candidate.type === node.type);
+					let status: ReactElement;
+					if (row.kind === 'not_set') status = <span className="rr-set-acbad">Not set</span>;
+					else if (row.kind === 'unusable') status = <span className="rr-set-acbad">{unusableWords(row.level, ctx)}</span>;
+					else if (row.kind === 'needs_access') status = <span className="rr-set-acwarn">{`${row.connection.name}: needs access (${scopeWords(row.missing, type)})`}</span>;
+					else
+						status = (
+							<>
+								<i className="rr-set-acdot" aria-hidden="true" />
+								<span>{row.connection.name}</span>
+								<span className="rr-set-acfrom">{`· ${row.from}`}</span>
+							</>
+						);
+					// The row, its Edit button and its keys open the node, once
+					return (
+						<OpenableRow key={node.nodeId} node onOpen={() => onEdit(node.nodeId)}>
+							<TypeTile label={labelOf(node.type)} size={20} />
+							<b className="rr-set-acname">{node.title}</b>
+							<span className="rr-set-acmeta is-used is-fixed">{labelOf(node.type)}</span>
+							<span className="rr-set-acstatus">{status}</span>
+						</OpenableRow>
+					);
+				})}
+			</AcCard>
+		</div>
 	);
 }
 

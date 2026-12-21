@@ -32,93 +32,16 @@
  * managed by their admins.
  */
 
-import { CSSProperties, Fragment, ReactElement, useState } from 'react';
+import { Fragment, ReactElement, useEffect, useRef, useState } from 'react';
 import { Banner } from '../../components/banner/Banner';
-import { Button } from '../../components/button/Button';
-import { Card } from '../../components/card/Card';
-import { ContentHeader } from '../../components/content-header/ContentHeader';
-import { StatusDot } from '../../components/status-badge/StatusBadge';
-import { commonStyles } from '../../themes/styles';
+import { setSettingsDeep } from '../../components/settings/settingsDeep';
 
 import type { IAgentConnectionsContext, IConnection, IConnectionType, LevelRef } from './api';
 import { ConnectionPanel } from './ConnectionPanel';
 import type { IConnectionActions } from './ConnectionPanel';
 import { connectionDot, connectionSummary, connectionsOwnedBy, levelKey, usedByWords } from './model';
+import { AcButton, AcCard, AcLead } from './acParts';
 import { OpenableRow } from './OpenableRow';
-
-// =============================================================================
-// STYLES
-// =============================================================================
-
-const styles = {
-	// The card body's own padding.
-	body: {
-		padding: '8px 18px 12px',
-	} as CSSProperties,
-
-	name: {
-		...commonStyles.textEllipsis,
-		width: 160,
-		flex: 'none',
-		fontSize: 12.5,
-		fontWeight: 500,
-		color: 'var(--rr-text-primary)',
-	} as CSSProperties,
-
-	summary: {
-		...commonStyles.textEllipsis,
-		...commonStyles.fontMono,
-		flex: 1,
-		minWidth: 0,
-		fontSize: 12,
-		color: 'var(--rr-text-secondary)',
-	} as CSSProperties,
-
-	usedBy: {
-		width: 80,
-		flex: 'none',
-		fontSize: 11.5,
-		textAlign: 'right',
-		color: 'var(--rr-text-disabled)',
-	} as CSSProperties,
-
-	// The status dot's tooltip carrier.
-	dot: {
-		display: 'inline-flex',
-		flex: 'none',
-	} as CSSProperties,
-
-	empty: {
-		padding: '8px 0',
-		fontSize: 12,
-		color: 'var(--rr-text-disabled)',
-	} as CSSProperties,
-
-	// Why a connection cannot be used, under its row.
-	problem: {
-		padding: '8px 0',
-		borderBottom: '1px solid var(--rr-border)',
-	} as CSSProperties,
-
-	addRow: {
-		paddingTop: 8,
-	} as CSSProperties,
-
-	// A member's note under their own card.
-	note: {
-		...commonStyles.textMuted,
-		marginBottom: 12,
-	} as CSSProperties,
-
-	// Space between the level cards.
-	cardGap: {
-		marginBottom: 14,
-	} as CSSProperties,
-
-	content: {
-		...commonStyles.tabContent,
-	} as CSSProperties,
-};
 
 // =============================================================================
 // VIEW
@@ -166,62 +89,47 @@ export function levelCards(ctx: IAgentConnectionsContext): ILevelCard[] {
  * @param props - {@link IServicePageViewProps}.
  * @returns The page.
  */
-export function ServicePageView({ type, ctx, connections, onAdd, onEdit, onBack }: IServicePageViewProps): ReactElement {
+export function ServicePageView({ type, ctx, connections, onAdd, onEdit }: IServicePageViewProps): ReactElement {
 	// A member administers nothing: their own card and a note
 	const member = !ctx.workspaceAdmin && ctx.teamsAdministered.length === 0;
-	// Opened from the Connections landing: the way back to it
-	const back = onBack ? (
-		<Button variant="ghost" small onClick={onBack}>
-			All connections
-		</Button>
-	) : undefined;
-
 	return (
-		<>
-			<ContentHeader title={type.label} subtitle={`Your ${type.label} servers and keys, at each level.`} actions={back} />
-			<div style={styles.content}>
-				{levelCards(ctx).map((card) => {
-					// The level's own connections of this type
-					const own = connectionsOwnedBy(connections, type.type, card.level);
-					return (
-						<div key={levelKey(card.level)} style={styles.cardGap}>
-							<Card header={<span style={commonStyles.labelUppercase}>{card.heading}</span>} noBodyPadding>
-								<div style={styles.body}>
-									{own.map((connection) => {
-										const dot = connectionDot(connection);
-										// The row, its Edit button and its keys open the connection, once; one that cannot be used says why under it
-										return (
-											<Fragment key={connection.id}>
-												<OpenableRow onOpen={() => onEdit(connection)}>
-													<span style={styles.name}>{connection.name}</span>
-													<span style={styles.summary}>{connectionSummary(connection, type)}</span>
-													<span style={styles.usedBy}>{usedByWords(connection.usedBy)}</span>
-													<span style={styles.dot} title={dot.title}>
-														<StatusDot variant={dot.variant} />
-													</span>
-												</OpenableRow>
-												{connection.problem && (
-													<div style={styles.problem}>
-														<Banner variant="warning">{connection.problem}</Banner>
-													</div>
-												)}
-											</Fragment>
-										);
-									})}
-									{own.length === 0 && <div style={styles.empty}>{`No ${type.label} connections at this level.`}</div>}
-									<div style={styles.addRow}>
-										<Button variant="secondary" small onClick={() => onAdd(card.level)}>
-											+ Add Connection
-										</Button>
-									</div>
-								</div>
-							</Card>
+		<div className="rr-set-stack">
+			<AcLead text={`Your ${type.label} servers and keys, at each level.`} />
+			{levelCards(ctx).map((card) => {
+				// The level's own connections of this type
+				const own = connectionsOwnedBy(connections, type.type, card.level);
+				return (
+					<AcCard key={levelKey(card.level)} header={<span>{card.heading}</span>}>
+						{own.map((connection) => {
+							const dot = connectionDot(connection);
+							// The row, its Edit button and its keys open the connection, once; one that cannot be used says why under it
+							return (
+								<Fragment key={connection.id}>
+									<OpenableRow onOpen={() => onEdit(connection)}>
+										<b className="rr-set-acname">{connection.name}</b>
+										<span className="rr-set-acmeta">{connectionSummary(connection, type)}</span>
+										<span className="rr-set-acmeta is-used">{usedByWords(connection.usedBy)}</span>
+										<span title={dot.title}>
+											<i className={`rr-set-acdot is-${dot.variant}`} aria-hidden="true" />
+										</span>
+									</OpenableRow>
+									{connection.problem && (
+										<div style={{ padding: '0 0 10px' }}>
+											<Banner variant="warning">{connection.problem}</Banner>
+										</div>
+									)}
+								</Fragment>
+							);
+						})}
+						{own.length === 0 && <p className="rr-set-acnone">{`No ${type.label} connections at this level.`}</p>}
+						<div className="rr-set-acadd">
+							<AcButton onClick={() => onAdd(card.level)}>+ Add Connection</AcButton>
 						</div>
-					);
-				})}
-				{member && <div style={styles.note}>Team and workspace connections are managed by their admins.</div>}
-			</div>
-		</>
+					</AcCard>
+				);
+			})}
+			{member && <p className="rr-set-note">Team and workspace connections are managed by their admins.</p>}
+		</div>
 	);
 }
 
@@ -248,6 +156,17 @@ export function ServicePage({ type, ctx, connections, actions, onBack }: IServic
 	const [panel, setPanel] = useState<PanelState>(null);
 	// The edited connection as last loaded (a delete elsewhere closes its panel)
 	const edited = panel?.mode === 'edit' ? connections.find((connection) => connection.id === panel.connectionId) : undefined;
+
+	// Opened from the Connections landing: one level down, so the head band's arrow (and its title) lead back
+	// (the latest onBack through a ref: a new function each render must not set it again)
+	const backRef = useRef(onBack);
+	backRef.current = onBack;
+	const hasBack = onBack !== undefined;
+	useEffect(() => {
+		if (!hasBack) return undefined;
+		setSettingsDeep({ label: 'Back to Connections', title: type.label, back: () => backRef.current?.() });
+		return () => setSettingsDeep(null);
+	}, [hasBack, type.label]);
 
 	return (
 		<>
