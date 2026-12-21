@@ -21,7 +21,7 @@
 // SOFTWARE.
 
 // =============================================================================
-// SQL-UI — CONNECTION VIEW (Archetype B workbench document for one connection)
+// SQL-UI — DATABASE VIEW (Archetype B workbench document for one database)
 // =============================================================================
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -48,9 +48,9 @@ import { TableDesignView } from './TableDesignView';
 // TYPES
 // =============================================================================
 
-/** Props for the {@link ConnectionView} component. */
-export interface ConnectionViewProps {
-	/** The connection's endpoint. */
+/** Props for the {@link DatabaseView} component. */
+export interface DatabaseViewProps {
+	/** The database's endpoint. */
 	endpoint: SqlEndpoint;
 }
 
@@ -138,11 +138,11 @@ const styles = {
 // =============================================================================
 
 /**
- * Workbench document for one connection. Renders the page strip (Overview
+ * Workbench document for one database. Renders the page strip (Overview
  * today; Query / Data / Diagram land with their phases), the standard page
  * header, and the active panel. Kicks the first schema reflection on mount.
  */
-export const ConnectionView: React.FC<ConnectionViewProps> = ({ endpoint }) => {
+export const DatabaseView: React.FC<DatabaseViewProps> = ({ endpoint }) => {
 	const env = useSqlEnv();
 	const snapshot = useSchema(endpoint.key);
 
@@ -209,7 +209,7 @@ export const ConnectionView: React.FC<ConnectionViewProps> = ({ endpoint }) => {
 		},
 	}), [addQuery, selectPage]);
 
-	// First schema reflection as soon as the connection is live.
+	// First schema reflection as soon as the server connection is live.
 	useEffect(() => {
 		if (env.ready && snapshot.status === 'idle') {
 			void refreshSchema(env.getSession(endpoint));
@@ -279,7 +279,7 @@ export const ConnectionView: React.FC<ConnectionViewProps> = ({ endpoint }) => {
 			{/* Query history is persisted through workspace preferences, and
 			    those may only be written while SQL Explorer is on screen. An
 			    open workbench keeps that channel alive, so a run recorded from
-			    any query document on this connection is actually saved. */}
+			    any query document on this database is actually saved. */}
 			<HistoryPrefsBridge />
 
 			{/* Page strip at the very top of the document's content. */}
@@ -372,4 +372,4 @@ export const ConnectionView: React.FC<ConnectionViewProps> = ({ endpoint }) => {
 	);
 };
 
-export default ConnectionView;
+export default DatabaseView;

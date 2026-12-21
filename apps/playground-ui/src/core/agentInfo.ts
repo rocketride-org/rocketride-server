@@ -99,7 +99,7 @@ export async function findListing(client: RocketRideClient, pipe: string): Promi
  * Everything the Playground needs about one agent.
  *
  * @param client - The realm's client.
- * @param address - The address the connection was opened with (bare or naming a source).
+ * @param address - The address the agent was opened with (bare or naming a source).
  * @returns The agent.
  */
 export async function loadAgent(client: RocketRideClient, address: string): Promise<AgentInfo> {

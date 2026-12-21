@@ -10,6 +10,9 @@
  * module that uses these without a shell.
  */
 
+import type { ConsentQuestion } from 'rocketride';
+import type { MissingEntry } from 'shared/tools/pipelines/authRequired';
+
 // =============================================================================
 // AGENT
 // =============================================================================
@@ -91,7 +94,7 @@ export interface AgentInfo {
 	teamId?: string;
 	/** Every source, in the pipeline's order. */
 	sources: AgentSource[];
-	/** The source this connection talks to. */
+	/** The source this agent talks to. */
 	source: AgentSource | null;
 	/** The settings a caller may give it. */
 	parameters: AgentParameter[];
@@ -158,6 +161,12 @@ export interface AnswerBodyData {
 	error?: string;
 	/** The error code the server sent, when it sent one. */
 	code?: string;
+	/** For a `TASK_AUTH_REQUIRED` refusal: the nodes that have no connection they may use, in the server's order. */
+	missing?: MissingEntry[];
+	/** For a `TASK_AUTH_REQUIRED` refusal whose uses wait for their owner's answer: the question the consent dialog asks. */
+	consent?: ConsentQuestion;
+	/** For such a refusal once an admin was asked: when, and whose admins answer it (the consent dialog's words). */
+	waiting?: string;
 	/** For files: one entry per file, in drop order. */
 	files?: AnswerFile[];
 }
