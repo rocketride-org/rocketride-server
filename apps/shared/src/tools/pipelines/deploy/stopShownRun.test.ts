@@ -100,6 +100,20 @@ test("a source whose only live run is another member's call offers no Stop and s
 	assert.match(STOP_OTHERS_RUN, /another member's call/);
 });
 
+test("a run that ended between the scan and the lookup is not put down to another member's call alone", async () => {
+	// The scan listed c-mine; it ended before the lookup, which then finds no run: the same refusal as another member's call
+	connect({
+		deploy,
+		call: async () => ({ tasks: [{ source: 'web', audience: ORG, runKind: 'deploy', controlId: 'c-mine', token: 'c-mine', pipeline: PROJECT }] }),
+		getTaskToken: async () => {
+			throw refusal('TASK_NOT_REGISTERED', "Your pipeline is not running ('docs.web'; tried org)");
+		},
+	});
+	const loaded = await fetchDeployment('docs', ORG, 'web');
+	assert.deepEqual(loaded.runningControls, {});
+	assert.match(loaded.stopNote ?? '', /or it has just ended/);
+});
+
 test('the lookup failing for another reason offers no Stop and names the reason', async () => {
 	const target = await stopTargetOf(
 		{
@@ -230,4 +244,24 @@ test('a load of a record that is no longer open is not applied', async () => {
 	await new Promise((r) => setImmediate(r));
 	assert.deepEqual(applied, [`record of ${ORG}`]);
 	assert.deepEqual(failed, ['gone']);
+});
+
+test("a reload of a record closed meanwhile does not hold back the open record's load", async () => {
+	// Stop on drawer A was pending when drawer B opened; A's reload after the Stop comes after B's load began
+	const answers: Record<string, ReturnType<typeof deferred<string>>> = { '=team/a': deferred<string>(), '=team/b': deferred<string>() };
+	const fetched: string[] = [];
+	const applied: string[] = [];
+	const load = drawerLoader(
+		(teamId) => (fetched.push(teamId), answers[teamId].promise),
+		(teamId) => teamId === '=team/b',
+		(payload) => applied.push(payload),
+		() => {}
+	);
+	load('=team/b', 'web');
+	load('=team/a', 'web');
+	answers['=team/a'].resolve('record of A');
+	answers['=team/b'].resolve('record of B');
+	await new Promise((r) => setImmediate(r));
+	assert.deepEqual(applied, ['record of B']);
+	assert.deepEqual(fetched, ['=team/b']);
 });

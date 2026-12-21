@@ -12,8 +12,9 @@
 import type { DeploymentLoadPayload } from './deployTypes';
 
 /**
- * A drawer loader: each call fetches one record, and its result is applied
- * only if that record is still the open one AND no later load has begun.
+ * A drawer loader: a call for the open record fetches it (a call for any
+ * other record does nothing), and its result is applied only if that record
+ * is still the open one AND no later load has begun.
  * Without the second check a slow earlier load (the Stop lookup adds a round
  * trip) could land last and put back an older record, its Stop control id
  * included.
@@ -27,6 +28,9 @@ import type { DeploymentLoadPayload } from './deployTypes';
 export function drawerLoader<P>(fetch: (teamId: string, sourceId?: string) => Promise<P>, isOpen: (teamId: string, sourceId?: string) => boolean, apply: (payload: P) => void, fail: (message: string) => void): (teamId: string, sourceId?: string) => void {
 	let latest = 0;
 	return (teamId, sourceId) => {
+		// A reload of a record closed meanwhile (a verb's refresh that lands after another drawer opened)
+		// is not fetched, so it never counts as the newest load of the open one
+		if (!isOpen(teamId, sourceId)) return;
 		const mine = ++latest;
 		const current = (): boolean => mine === latest && isOpen(teamId, sourceId);
 		fetch(teamId, sourceId).then(

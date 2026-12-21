@@ -342,7 +342,7 @@ test('a refused Stop closes the confirmation and its sentence is read in the foo
 test("a live source whose run is another member's call offers no Stop and says why", async () => {
 	const m = await mount();
 	try {
-		await m.render(record(undefined, async () => {}, "Running, started by another member's call: Stop here ends only your own run or the scheduled one."));
+		await m.render(record(undefined, async () => {}, "No Stop: the run is another member's call, or it has just ended. Stop here ends only your own run or the scheduled one."));
 		assert.equal(stop(), undefined);
 		assert.match(m.text(), /another member's call/);
 	} finally {

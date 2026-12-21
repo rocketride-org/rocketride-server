@@ -239,7 +239,7 @@ export async function fetchDeployment(projectId: string, teamId: string, sourceI
 // =============================================================================
 
 /** The drawer's sentence when the focused source's live run is not one Stop may act on. */
-export const STOP_OTHERS_RUN = "Running, started by another member's call: Stop here ends only your own run or the scheduled one.";
+export const STOP_OTHERS_RUN = "No Stop: the run is another member's call, or it has just ended. Stop here ends only your own run or the scheduled one.";
 
 /** The drawer's sentence when terminate refuses the run that was shown. */
 export const STOP_REFUSED = 'That run has already ended, or you may no longer stop it; nothing was stopped.';
@@ -262,7 +262,8 @@ export async function stopTargetOf(client: Pick<RocketRideClient, 'getTaskToken'
 	try {
 		return { controlId: await client.getTaskToken({ projectId, source: sourceId, teamId }) };
 	} catch (err) {
-		// No run of yours and none unattended that you may stop: the live one is another member's call
+		// No run of yours and none unattended that you may stop: the live one is another member's call, or the
+		// run the scan listed ended before this lookup (the server refuses both alike)
 		const code = (err as { code?: unknown }).code;
 		if (code === 'TASK_NOT_REGISTERED' || code === 'TASK_PERMISSION_DENIED') return { note: STOP_OTHERS_RUN };
 		return { note: `Stop is not offered: ${err instanceof Error ? err.message : String(err)}` };
