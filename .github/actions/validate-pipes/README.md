@@ -30,13 +30,13 @@ engine cannot be started or reached (exit code `2`).
 | --- | --- | --- |
 | `files` | `**/*.pipe` | Glob pattern(s) selecting the files to validate. Multiple patterns may be separated by whitespace; `**` recurses into subdirectories. |
 | `changed-only` | `true` | On `pull_request` events, validate only the matching files changed vs the PR base (via `git diff`). Ignored on other events. |
-| `engine-image` | `ghcr.io/rocketride-org/rocketride-engine:latest` | Docker image of the engine to validate against. |
+| `engine-image` | `ghcr.io/rocketride-org/rocketride-engine:latest` | Docker image of the engine to validate against. When `structure-only` is enabled, use an engine release that supports `structureOnly` (older pinned engine images ignore the option and still validate connections). |
 | `engine-port` | `5565` | Host port mapped to the engine container's internal port `5565`. |
 | `api-key` | _(empty)_ | Optional API key, passed to the CLI via the `ROCKETRIDE_APIKEY` environment variable (never on the command line). |
 | `python-version` | `3.12` | Python version used to run the CLI. |
 | `cli-version` | _(empty)_ | pip version specifier for the `rocketride` CLI (e.g. `==1.2.3` or `>=1.2.3`). Must resolve to a release that includes the `validate` subcommand. Installs the latest release when empty. |
 | `fail-on-warnings` | `false` | Fail the job when a pipeline validates with warnings (the CLI itself exits `0` on warnings). |
-| `structure-only` | `false` | Pass `--structure-only` to `rocketride validate` so a fresh CI engine with an empty keyring checks structure, wiring, and config without failing on missing connections. Requires a CLI release that supports `--structure-only`; the install step fails fast when enabled with an older `cli-version`. |
+| `structure-only` | `false` | Pass `--structure-only` to `rocketride validate` so a fresh CI engine with an empty keyring checks structure, wiring, and config without failing on missing connections. Requires both a CLI release that supports `--structure-only` (the install step fails fast when enabled with an older `cli-version`) and an engine release that supports `structureOnly` (older pinned `engine-image` releases ignore the option and still validate connections). |
 
 ## Usage
 
@@ -76,7 +76,8 @@ curl -fsS --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:5565/ve
 pip install rocketride
 ROCKETRIDE_URI=http://127.0.0.1:5565 ROCKETRIDE_APIKEY=rr_local rocketride validate examples/*.pipe
 
-# With a CLI release that supports --structure-only (to skip credential resolution):
+# With a CLI release that supports --structure-only and an engine release that supports structureOnly
+# (older engine images ignore the option and still validate connections):
 # ROCKETRIDE_URI=http://127.0.0.1:5565 ROCKETRIDE_APIKEY=rr_local rocketride validate --structure-only examples/*.pipe
 
 docker rm -f rocketride-engine

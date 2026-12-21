@@ -1469,6 +1469,7 @@ class RunLogWriter:
                 and os.path.exists(self._spool_path(pending_seg_id))
                 and int(pending_ctrl.get('lastSeq', 0)) >= int(control.get('lastSeq', 0))
                 and int(pending_ctrl.get('nextSegmentId', 0)) >= int(control.get('nextSegmentId', 0))
+                and int(pending_ctrl.get('horizonSeq', 0)) >= int(control.get('horizonSeq', 0))
             ):
                 control = copy.deepcopy(pending_ctrl)
             else:
@@ -3531,8 +3532,10 @@ class RunLogReader:
             first_held = int(control['segments'][0].get('seq') or 0)
             control['horizonSeq'] = max(int(control.get('horizonSeq', 0)), first_held)
 
+        key = writer_key(self._scope_id, self._stream)
+        extra_pending_dropped = 0
         if delete_all:
-            _UNPERSISTED_CONTROLS.pop(writer_key(self._scope_id, self._stream), None)
+            _UNPERSISTED_CONTROLS.pop(key, None)
             _READ_CACHE.invalidate_stream(self._scope_id, self._stream)
             control['chapters'] = []
             control['startTime'] = None
@@ -3548,6 +3551,48 @@ class RunLogReader:
                 ch for ch in control.get('chapters', []) if (ch.get('endTime') or time.time()) >= cutoff
             ]
             control['startTime'] = control['segments'][0].get('startTime') if control['segments'] else None
+
+            pending = _UNPERSISTED_CONTROLS.get(key)
+            if pending is not None and before_time is not None:
+                pending_ctrl, pending_seg_id, pending_spool_root = pending
+                dropped_ids = {int(seg['id']) for seg in to_drop}
+                pending_segments: List[Dict[str, Any]] = pending_ctrl.get('segments', [])
+                pending_drop = [
+                    seg
+                    for seg in pending_segments
+                    if (seg.get('endTime') or 0) < before_time or int(seg['id']) in dropped_ids
+                ]
+                for seg in pending_drop:
+                    seg_id = int(seg['id'])
+                    if seg_id not in dropped_ids:
+                        extra_pending_dropped += 1
+                        if seg.get('state') == 'uploaded':
+                            try:
+                                await self._store.delete(self._segment_path(seg_id))
+                            except Exception:
+                                pass
+                        LEASES.delete(spool_path(pending_spool_root, self._scope_id, self._stream, seg_id))
+                        _READ_CACHE.invalidate_segment(self._scope_id, self._stream, seg_id)
+                    pending_ctrl['horizonSeq'] = max(int(pending_ctrl.get('horizonSeq', 0)), int(seg.get('seq') or 0))
+                pending_ctrl['segments'] = [seg for seg in pending_segments if seg not in pending_drop]
+                pending_ctrl['horizonSeq'] = max(
+                    int(pending_ctrl.get('horizonSeq', 0)), int(control.get('horizonSeq', 0))
+                )
+                if pending_drop and pending_ctrl['segments']:
+                    first_pending_held = int(pending_ctrl['segments'][0].get('seq') or 0)
+                    pending_ctrl['horizonSeq'] = max(int(pending_ctrl.get('horizonSeq', 0)), first_pending_held)
+                pending_ctrl['chapters'] = [
+                    ch for ch in pending_ctrl.get('chapters', []) if (ch.get('endTime') or time.time()) >= cutoff
+                ]
+                pending_ctrl['startTime'] = (
+                    pending_ctrl['segments'][0].get('startTime') if pending_ctrl['segments'] else None
+                )
+                if not any(int(seg['id']) == pending_seg_id for seg in pending_ctrl['segments']):
+                    _UNPERSISTED_CONTROLS.pop(key, None)
+                    control['horizonSeq'] = max(
+                        int(control.get('horizonSeq', 0)), int(pending_ctrl.get('horizonSeq', 0))
+                    )
+
             if writer is not None:
                 await writer._write_control()
             else:
@@ -3559,7 +3604,7 @@ class RunLogReader:
                 except Exception:
                     pass
 
-        return {'deletedSegments': len(to_drop)}
+        return {'deletedSegments': len(to_drop) + extra_pending_dropped}
 
 
 # =============================================================================

@@ -408,3 +408,41 @@ async def test_large_frame_wait_and_pending_overflow_still_allow_cancel_and_reje
     assert transport._large_frame_sem._value == 1
     assert transport._msg_sem._value == 4
     assert transport._ctrl_sem._value == 2
+
+
+@pytest.mark.asyncio
+async def test_overload_binary_frame_rejection_does_not_copy_payload():
+    """Overload rejection extracts only the binary header bytes without copying a multi-MiB payload."""
+    import tracemalloc
+
+    sent_responses = []
+    transport = transport_module.TransportWebSocket('ws://localhost:1')
+    transport._connected = True
+
+    async def capture_send(payload):
+        sent_responses.append(payload)
+
+    transport.send = capture_send  # type: ignore[method-assign]
+
+    header = b'{"type":"request","seq":99,"command":"rrext_process"}'
+    payload = header + b'\n' + (b'X' * (4 * 1024 * 1024))
+
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        transport._reject_overloaded_frame(payload, 'work')
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert transport._reject_tasks
+    await asyncio.gather(*list(transport._reject_tasks))
+
+    # Copying the 4 MiB payload via split() would spike peak memory above 4 MiB; slicing only the header stays tiny.
+    assert peak < 512 * 1024
+    assert len(sent_responses) == 1
+    resp = sent_responses[0]
+    assert resp['type'] == 'response'
+    assert resp['request_seq'] == 99
+    assert resp['command'] == 'rrext_process'
+    assert resp['success'] is False

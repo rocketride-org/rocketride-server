@@ -1252,13 +1252,17 @@ class FilesystemStore(IStore):
                         )
 
                 # Delete file while holding lock, fencing out any in-flight write_object worker
-                fence = _invalidate_path_write_fence(full_path)
-                if fence is not None:
-                    with fence.lock:
-                        _invalidate_path_write_fence(full_path)
+                # without blocking the event loop on fence.lock.
+                def _fenced_unlink() -> None:
+                    fence = _invalidate_path_write_fence(full_path)
+                    if fence is not None:
+                        with fence.lock:
+                            _invalidate_path_write_fence(full_path)
+                            full_path.unlink()
+                    else:
                         full_path.unlink()
-                else:
-                    full_path.unlink()
+
+                await asyncio.to_thread(_fenced_unlink)
 
             finally:
                 # Release lock and close file descriptor. The lock file itself stays: another caller may be
@@ -1373,8 +1377,14 @@ class FilesystemStore(IStore):
         """
         full_path = self._get_full_path(filename)
         fence, my_gen = _enter_path_write_fence(full_path)
+        claimed = False
 
         def _fenced_replace() -> None:
+            nonlocal claimed
+            with _PATH_WRITE_FENCES_LOCK:
+                if claimed:
+                    return
+                claimed = True
             try:
                 _replace_whole(
                     full_path,
@@ -1387,8 +1397,16 @@ class FilesystemStore(IStore):
 
         try:
             await asyncio.to_thread(_fenced_replace)
-        except Exception as e:
-            raise StorageError(f'Failed to write file {filename}: {e}') from e
+        except BaseException as e:
+            with _PATH_WRITE_FENCES_LOCK:
+                if not claimed:
+                    claimed = True
+                    fence.active -= 1
+                    if fence.active <= 0 and _PATH_WRITE_FENCES.get(full_path) is fence:
+                        _PATH_WRITE_FENCES.pop(full_path, None)
+            if isinstance(e, Exception):
+                raise StorageError(f'Failed to write file {filename}: {e}') from e
+            raise
 
     async def write_object_if_version(self, filename: str, data: bytes, expected_version: str) -> str:
         """

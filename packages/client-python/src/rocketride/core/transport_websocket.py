@@ -658,8 +658,10 @@ class TransportWebSocket(TransportBase):
         """
         text: Optional[str] = None
         if isinstance(data, bytes):
+            nl = data.find(b'\n')
+            header_bytes = data[:nl] if nl != -1 else data
             try:
-                text = data.split(b'\n', 1)[0].decode('utf-8')
+                text = header_bytes.decode('utf-8')
             except UnicodeDecodeError:
                 text = None
         elif isinstance(data, str):

@@ -2624,6 +2624,89 @@ class TestStoreIntegration:
         # Clean up
         await fs.close_write(handle_id)
 
+    @pytest.mark.asyncio
+    async def test_delete_file_waits_for_write_fence_off_event_loop(self, temp_dir, monkeypatch):
+        """delete_file must wait for a held write fence off the event loop while preserving fence ordering."""
+        from ai.account.store_providers.filesystem import filesystem
+
+        store = FilesystemStore(f'filesystem://{temp_dir}')
+        await store.write_object('fenced.bin', b'initial')
+
+        entered = threading.Event()
+        release = threading.Event()
+        real_replace = filesystem._replace_or_write_in_place
+
+        def slow_replace(temporary, target, in_place=True):
+            entered.set()
+            release.wait(10)
+            return real_replace(temporary, target, in_place)
+
+        monkeypatch.setattr(filesystem, '_replace_or_write_in_place', slow_replace)
+
+        write_task = asyncio.create_task(store.write_object('fenced.bin', b'in-flight'))
+        await asyncio.to_thread(entered.wait, 10)
+
+        # Start delete_file while write worker holds fence.lock; event loop must remain responsive
+        delete_task = asyncio.create_task(store.delete_file('fenced.bin'))
+        heartbeat = 0
+        for _ in range(3):
+            await asyncio.sleep(0.01)
+            heartbeat += 1
+        assert heartbeat == 3
+        assert not delete_task.done()
+
+        release.set()
+        await asyncio.wait_for(asyncio.gather(write_task, delete_task), 5.0)
+        full_path = store._get_full_path('fenced.bin')
+        assert not full_path.exists()
+        assert full_path not in filesystem._PATH_WRITE_FENCES
+
+    @pytest.mark.asyncio
+    async def test_cancelled_queued_write_object_releases_fence_reference(self, temp_dir, monkeypatch):
+        """Cancelling a queued write_object before worker start releases its fence ref without leaking."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        from ai.account.store_providers.filesystem import filesystem
+
+        store = FilesystemStore(f'filesystem://{temp_dir}')
+        full_path = store._get_full_path('queued.bin')
+
+        # Use a 1-worker executor so a second write_object sits queued while the single worker is busy
+        pool = ThreadPoolExecutor(max_workers=1)
+        loop = asyncio.get_running_loop()
+
+        async def single_worker_to_thread(func, /, *args, **kwargs):
+            return await loop.run_in_executor(pool, lambda: func(*args, **kwargs))
+
+        monkeypatch.setattr(filesystem.asyncio, 'to_thread', single_worker_to_thread)
+
+        worker_busy = threading.Event()
+        release_worker = threading.Event()
+
+        def occupy_worker():
+            worker_busy.set()
+            release_worker.wait(10)
+
+        blocker = loop.run_in_executor(pool, occupy_worker)
+        await loop.run_in_executor(None, worker_busy.wait, 10)
+
+        try:
+            queued_write = asyncio.create_task(store.write_object('queued.bin', b'never-started'))
+            await asyncio.sleep(0)
+            assert full_path in filesystem._PATH_WRITE_FENCES
+
+            # Cancel while still queued: fence reference must be released immediately
+            queued_write.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await queued_write
+            assert full_path not in filesystem._PATH_WRITE_FENCES
+        finally:
+            release_worker.set()
+            await blocker
+            pool.shutdown(wait=True)
+
+        assert not full_path.exists()
+
 
 if __name__ == '__main__':
     pytest.main([__file__, '-v'])

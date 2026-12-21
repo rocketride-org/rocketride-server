@@ -4361,6 +4361,8 @@ class TaskEngine(DAPBase):
                     await writer.end_run(outcome, self.holder_exit_text(), reason=stop_reason)
                 except Exception as e:
                     self.debug_message(f'Run-log close failed for {key}: {e}')
+                finally:
+                    self._transfer_writer_seq_floor(writer)
             self._run_logs.clear()
 
         self.debug_message('Resource cleanup completed successfully')
@@ -4744,14 +4746,36 @@ class TaskEngine(DAPBase):
         # is numbered again here, the delivery point, before any log or any
         # client has seen it
         # Above everything OFFERED to the continua, not only recorded: a
-        # status a writer sampled away was still delivered under its seq
+        # status a writer sampled away was still delivered under its seq, and
+        # writerless deliveries or retired predecessors also leave their floor
+        # on the continuum watermark (and _transferred_seq_floor).
+        target_streams = [
+            stream for key, _opener, _late in targets for stream in (self._stream_key_for(key),) if stream is not None
+        ]
+        transferred_floor = getattr(self, '_transferred_seq_floor', 0)
         recorded_through = max(
-            (writer.last_offered_seq for writer in writers.values() if writer is not None), default=0
+            (
+                transferred_floor
+                if isinstance(transferred_floor, int) and not isinstance(transferred_floor, bool)
+                else 0,
+                *(writer.last_offered_seq for writer in writers.values() if writer is not None),
+                *(self._continuum_seq_watermark(stream) for stream in target_streams),
+            ),
+            default=0,
         )
         self.raise_log_seq_floor(recorded_through + 1)
-        if isinstance(body, dict) and isinstance(body.get('logSeq'), int) and body['logSeq'] <= recorded_through:
+        if (
+            isinstance(body, dict)
+            and isinstance(body.get('logSeq'), int)
+            and not isinstance(body.get('logSeq'), bool)
+            and body['logSeq'] <= recorded_through
+        ):
             del body['logSeq']
         self.stamp_log_event(message)
+        if isinstance(body, dict) and isinstance(body.get('logSeq'), int) and not isinstance(body.get('logSeq'), bool):
+            emitted_seq = body['logSeq']
+            for stream in target_streams:
+                self._record_continuum_seq_watermark(stream, emitted_seq)
         # The caller's step that needs the FINAL seq, before anything below awaits
         self._run_numbered(numbered, body)
 
@@ -5338,13 +5362,58 @@ class TaskEngine(DAPBase):
         except (TypeError, ValueError):
             return None
 
-    def _transfer_writer_seq_floor(self, writer: Any) -> None:
-        """Raise this engine's logSeq floor above every seq offered to or recorded by ``writer``."""
+    def _watermark_store(self) -> Optional[Dict[str, int]]:
+        """Return the server-wide per-continuum delivered logSeq watermark map, creating it lazily."""
+        server = getattr(self, '_server', None)
+        if server is None:
+            return None
+        watermarks = getattr(server, '_continuum_seq_watermarks', None)
+        if not isinstance(watermarks, dict):
+            watermarks = {}
+            try:
+                server._continuum_seq_watermarks = watermarks
+            except Exception:
+                return None
+        return watermarks
+
+    def _continuum_seq_watermark(self, stream: Optional[str]) -> int:
+        """Highest logSeq known delivered on ``stream`` in this server process, including writerless runs."""
+        if not stream:
+            return 0
+        watermarks = self._watermark_store()
+        if watermarks is None:
+            return 0
+        val = watermarks.get(stream, 0)
+        return val if isinstance(val, int) and not isinstance(val, bool) else 0
+
+    def _record_continuum_seq_watermark(self, stream: Optional[str], seq: int) -> None:
+        """Advance ``stream``'s monotonic delivered logSeq watermark to at least ``seq``."""
+        if not stream or not isinstance(seq, int) or isinstance(seq, bool) or seq <= 0:
+            return
+        watermarks = self._watermark_store()
+        if watermarks is None:
+            return
+        prev = watermarks.get(stream, 0)
+        if not isinstance(prev, int) or isinstance(prev, bool) or seq > prev:
+            watermarks[stream] = seq
+
+    def _transfer_writer_seq_floor(self, writer: Any, stream: Optional[str] = None) -> int:
+        """Raise this engine's logSeq floor and continuum watermark above every seq offered to or recorded by ``writer``."""
         offered = getattr(writer, 'last_offered_seq', 0)
         last = getattr(writer, 'last_seq', 0)
-        floor = max(offered if isinstance(offered, int) else 0, last if isinstance(last, int) else 0)
+        floor = max(
+            offered if isinstance(offered, int) and not isinstance(offered, bool) else 0,
+            last if isinstance(last, int) and not isinstance(last, bool) else 0,
+        )
+        stream_key = stream or getattr(writer, 'key', None)
         if floor > 0:
+            if isinstance(stream_key, str) and stream_key:
+                self._record_continuum_seq_watermark(stream_key, floor)
+            prev_transferred = getattr(self, '_transferred_seq_floor', 0)
+            if not isinstance(prev_transferred, int) or isinstance(prev_transferred, bool) or floor > prev_transferred:
+                self._transferred_seq_floor = floor
             self.raise_log_seq_floor(floor + 1)
+        return floor
 
     async def _handoff_draining_writers(self, key: str, stream: str, failed_writers: set) -> List[RunLogWriter]:
         """
@@ -5462,7 +5531,7 @@ class TaskEngine(DAPBase):
                         # preserve its sequence floor on this successor, drop the retired
                         # writer from old_logs, and record the handoff so old_engine cannot
                         # reopen a rival chapter if our open later fails.
-                        self._transfer_writer_seq_floor(target_writer)
+                        self._transfer_writer_seq_floor(target_writer, stream)
                         old_logs = getattr(old_engine, '_run_logs', None)
                         if isinstance(old_logs, dict):
                             for owner_key in target_owners:
@@ -5492,7 +5561,7 @@ class TaskEngine(DAPBase):
                         )
                     # Only transfer ownership once the writer is actually retired.
                     if not getattr(target_writer, 'is_live', False):
-                        self._transfer_writer_seq_floor(target_writer)
+                        self._transfer_writer_seq_floor(target_writer, stream)
                         async with old_lock:
                             old_logs = getattr(old_engine, '_run_logs', None)
                             if isinstance(old_logs, dict):
@@ -5576,6 +5645,9 @@ class TaskEngine(DAPBase):
                     async with self._run_log_open_lock:
                         if self._run_logs_ending:
                             return None
+                        watermark = self._continuum_seq_watermark(stream)
+                        if watermark > 0:
+                            self.raise_log_seq_floor(watermark + 1)
                         writer = self._run_logs.get(key)
                         if writer is None and key not in self._run_log_failed:
                             shared = await self._shared_run_log(key)
@@ -5608,7 +5680,7 @@ class TaskEngine(DAPBase):
                     except (asyncio.TimeoutError, Exception):
                         failed_writers.add(id(ext_writer))
                     if not getattr(ext_writer, 'is_live', False):
-                        self._transfer_writer_seq_floor(ext_writer)
+                        self._transfer_writer_seq_floor(ext_writer, stream)
         return None
 
     async def _shared_run_log(self, key: str) -> Optional[RunLogWriter]:
@@ -5657,7 +5729,15 @@ class TaskEngine(DAPBase):
             return None
         if not writer.is_live and not await writer.wait_opened():
             return None
-        self.raise_log_seq_floor(writer.last_seq + 1)
+        offered = getattr(writer, 'last_offered_seq', 0)
+        last = getattr(writer, 'last_seq', 0)
+        shared_floor = max(
+            offered if isinstance(offered, int) and not isinstance(offered, bool) else 0,
+            last if isinstance(last, int) and not isinstance(last, bool) else 0,
+            self._continuum_seq_watermark(stream),
+        )
+        if shared_floor > 0:
+            self.raise_log_seq_floor(shared_floor + 1)
         return writer
 
     def _chapter_begin_seq(self) -> Optional[int]:

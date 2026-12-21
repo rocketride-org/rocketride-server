@@ -176,6 +176,11 @@ class MonitorCommands(DAPConn):
         # mutations (never by _forget_control), so queued lifecycle deliveries
         # can distinguish automatic control cleanup from explicit unsubscribe/re-mask.
         self._monitor_revisions: Dict[str, int] = {}
+        # Per-key monotonic counter bumped when TASK is enabled, removed, or
+        # unsubscribed (never when an update retains TASK), so a queued running
+        # snapshot survives a merged subscription update that keeps TASK while
+        # still being suppressed if TASK was disabled or unsubscribed.
+        self._monitor_task_revisions: Dict[str, int] = {}
 
         # Held while this connection is sent its task-channel snapshot
         # (``running``) or one task-lifecycle event (begin, end, restart), so
@@ -577,7 +582,7 @@ class MonitorCommands(DAPConn):
         source: str = None,
         epoch: Optional[int] = None,
         monitor_key: Optional[str] = None,
-        monitor_rev: Optional[int] = None,
+        monitor_task_rev: Optional[int] = None,
     ) -> None:
         """
         Send immediate catch-up events for newly enabled subscription bits.
@@ -678,11 +683,15 @@ class MonitorCommands(DAPConn):
             from ..task_server import CONST_EVENT_SEND_TIMEOUT
 
             def _snapshot_still_subscribed() -> bool:
-                """Verify the subscription that scheduled this catch-up is still current and includes TASK."""
+                """Verify TASK remained continuously enabled on the subscription that queued this catch-up."""
                 if monitor_key is None:
                     return True
-                revs = getattr(self, '_monitor_revisions', None)
-                if monitor_rev is not None and isinstance(revs, dict) and revs.get(monitor_key) != monitor_rev:
+                task_revs = getattr(self, '_monitor_task_revisions', None)
+                if (
+                    monitor_task_rev is not None
+                    and isinstance(task_revs, dict)
+                    and task_revs.get(monitor_key) != monitor_task_rev
+                ):
                     return False
                 return bool(self._monitors.get(monitor_key, EVENT_TYPE.NONE) & EVENT_TYPE.TASK)
 
@@ -1008,6 +1017,16 @@ class MonitorCommands(DAPConn):
                 self._monitor_revisions = revs
             revs[event_key] = revs.get(event_key, 0) + 1
 
+            task_revs = getattr(self, '_monitor_task_revisions', None)
+            if not isinstance(task_revs, dict):
+                task_revs = {}
+                self._monitor_task_revisions = task_revs
+            prev = self._monitors.get(event_key, EVENT_TYPE.NONE)
+            had_task = bool(prev & EVENT_TYPE.TASK)
+            has_task = bool(type & EVENT_TYPE.TASK)
+            if not (had_task and has_task):
+                task_revs[event_key] = task_revs.get(event_key, 0) + 1
+
             if type == EVENT_TYPE.NONE:
                 # Unsubscribe: remove from monitor registry
                 self._monitors.pop(event_key, None)
@@ -1030,9 +1049,6 @@ class MonitorCommands(DAPConn):
                     user_id=info.userId,
                 )
             else:
-                # Get the current type so we know what to update
-                prev = self._monitors.get(event_key, EVENT_TYPE.NONE)
-
                 # Subscribe or update: add/modify registry entry
                 self._monitors[event_key] = type
                 self.debug_message(f'Set "{filter_name}" monitoring to {type}')
@@ -1067,7 +1083,7 @@ class MonitorCommands(DAPConn):
                     source=source,
                     epoch=epoch,
                     monitor_key=event_key,
-                    monitor_rev=revs[event_key],
+                    monitor_task_rev=task_revs.get(event_key, 0),
                 )
 
             # The change is done (a removal stays removed), but its completion

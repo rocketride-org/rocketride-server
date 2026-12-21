@@ -2168,3 +2168,100 @@ async def test_same_process_successor_recovers_non_durable_restart_close_and_spo
     outputs = [e['body']['output'] for e in result['events']]
     assert 'final-tail-before-restart' in outputs
     assert 'successor-line' in outputs
+
+
+@pytest.mark.asyncio
+async def test_partial_delete_updates_pending_unpersisted_control_without_resurrecting_deleted_history(
+    istore, spool_root, monkeypatch
+):
+    """delete(before_time=...) reconciles _UNPERSISTED_CONTROLS so adopting it preserves deletions and surviving tail."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, '_UNPERSISTED_CONTROLS', {})
+
+    now = time.time()
+    t_old = now - 3600.0
+    cutoff = now - 1800.0
+    t_new = now - 60.0
+
+    # Run 1: old segment + chapter persisted durably around t_old
+    stamp1, floor1, _ = make_stamp()
+    writer1 = await open_writer(istore, spool_root, stamp1, floor1)
+    old_ev = stamp1(output_event('old-chapter-line'))
+    old_ev['body']['eventTime'] = t_old
+    writer1.append(old_ev)
+    assert await writer1.end_run('ok') is True
+    # Stamp explicit old timestamps on seg 0 and ch 0 in the stored catalog
+    ctrl_path = STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)
+    ctrl = json.loads(await istore.read_file(ctrl_path))
+    ctrl['segments'][0]['startTime'] = t_old
+    ctrl['segments'][0]['endTime'] = t_old + 10.0
+    ctrl['chapters'][0]['beginTime'] = t_old
+    ctrl['chapters'][0]['endTime'] = t_old + 10.0
+    ctrl['startTime'] = t_old
+    ctrl['endTime'] = t_old + 10.0
+    await istore.write_object(ctrl_path, json.dumps(ctrl, separators=(',', ':')).encode('utf-8'))
+    old_seg_id = int(ctrl['segments'][0]['id'])
+
+    # Run 2: newer segment + chapter around t_new; restart close fails to persist catalog -> _UNPERSISTED_CONTROLS
+    stamp2, floor2, _ = make_stamp(start=int(ctrl['lastSeq']) + 1)
+    writer2 = await open_writer(istore, spool_root, stamp2, floor2)
+    new_ev = stamp2(output_event('surviving-tail-line'))
+    new_ev['body']['eventTime'] = t_new
+    writer2.append(new_ev)
+
+    async def store_down(path, data):
+        raise StorageError('transient outage')
+
+    monkeypatch.setattr(writer2._store, 'put_bytes', store_down)
+    durable = await writer2.end_run('cancelled', '', reason='restart')
+    assert durable is False
+    assert writer2.key in run_log._UNPERSISTED_CONTROLS
+    pending_ctrl, pending_seg_id, _ = run_log._UNPERSISTED_CONTROLS[writer2.key]
+    pending_ctrl['segments'][-1]['startTime'] = t_new
+    pending_ctrl['segments'][-1]['endTime'] = t_new + 10.0
+    pending_ctrl['chapters'][-1]['beginTime'] = t_new
+    pending_ctrl['chapters'][-1]['endTime'] = t_new + 10.0
+
+    # Partial delete drops seg 0 / ch 0 (before cutoff) while preserving seg 1 / ch 1 (at t_new)
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    deleted = await reader.delete(before_time=cutoff)
+    assert deleted['deletedSegments'] == 1
+    assert writer2.key in run_log._UNPERSISTED_CONTROLS
+
+    # Successor opens: adopts reconciled pending control without resurrecting deleted seg 0, ch 0, or earlier horizon
+    stamp3, floor3, _ = make_stamp(start=writer2.last_offered_seq + 1)
+    writer3 = await open_writer(istore, spool_root, stamp3, floor3)
+    writer3.append(stamp3(output_event('post-delete-line')))
+    assert await writer3.end_run('ok') is True
+
+    stored = json.loads(await istore.read_file(ctrl_path))
+    seg_ids = [int(s['id']) for s in stored['segments']]
+    assert old_seg_id not in seg_ids
+    assert pending_seg_id in seg_ids
+    assert stored['horizonSeq'] >= int(pending_ctrl['segments'][0]['seq'])
+    assert len(stored['chapters']) == 2
+    assert (stored['chapters'][0]['outcome'], stored['chapters'][0].get('reason')) == ('cancelled', 'restart')
+    assert stored['chapters'][1]['outcome'] == 'ok'
+
+    result = await reader.read(from_seq=0, types=['output'])
+    outputs = [e['body']['output'] for e in result['events']]
+    assert 'old-chapter-line' not in outputs
+    assert 'surviving-tail-line' in outputs
+    assert 'post-delete-line' in outputs
+
+    # Also verify a partial delete past the pending tail drops the pending spool and clears _UNPERSISTED_CONTROLS
+    stamp4, floor4, _ = make_stamp(start=writer3.last_offered_seq + 1)
+    writer4 = await open_writer(istore, spool_root, stamp4, floor4)
+    tail_ev = stamp4(output_event('expired-pending-tail'))
+    tail_ev['body']['eventTime'] = now
+    writer4.append(tail_ev)
+    monkeypatch.setattr(writer4._store, 'put_bytes', store_down)
+    assert await writer4.end_run('cancelled', '', reason='restart') is False
+    assert writer4.key in run_log._UNPERSISTED_CONTROLS
+    pending_ctrl2, pending_seg_id2, _ = run_log._UNPERSISTED_CONTROLS[writer4.key]
+    pending_ctrl2['segments'][-1]['endTime'] = now + 10.0
+    pending_ctrl2['chapters'][-1]['endTime'] = now + 10.0
+
+    await reader.delete(before_time=now + 60.0)
+    assert writer4.key not in run_log._UNPERSISTED_CONTROLS
+    assert not os.path.exists(writer4._spool_path(pending_seg_id2))
