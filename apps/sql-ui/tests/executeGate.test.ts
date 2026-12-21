@@ -30,7 +30,8 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { clearExecuteOff, executeGate, gatedControl, learnExecuteOff, subscribeExecuteGate } from '../src/sql/executeGate';
+import { clearExecuteOff, executeGate, gatedControl, learnExecuteOff, refreshSchemaAndRecheck, subscribeExecuteGate } from '../src/sql/executeGate';
+import type { SqlSession } from '../src/connect';
 import { ALLOW_EXECUTE_OFF_TEXT } from '../src/sql/failure';
 
 const REFUSAL = 'execute tool is disabled for this node (set allow_execute=true)';
@@ -44,13 +45,22 @@ describe('execute gate', () => {
 	it('disables Apply and Run with the reason while execute is off', () => {
 		assert.deepEqual(gatedControl(executeGate('gate-f'), false), { disabled: false, disabledReason: undefined });
 		assert.deepEqual(gatedControl(executeGate('gate-f'), true), { disabled: true, disabledReason: undefined });
-		learnExecuteOff('gate-f', `SQL execution failed: ${REFUSAL}`);
+		learnExecuteOff('gate-f', REFUSAL);
 		assert.deepEqual(gatedControl(executeGate('gate-f'), false), { disabled: true, disabledReason: ALLOW_EXECUTE_OFF_TEXT });
 	});
 
 	it('learns nothing from other failures, even ones naming allow_execute', () => {
 		assert.equal(learnExecuteOff('gate-b', 'SQL execution failed: column "allow_execute" does not exist'), false);
+		// The refusal's words inside a database error are a quoted name.
+		assert.equal(learnExecuteOff('gate-b', "Table 'shop.execute tool is disabled' doesn't exist"), false);
 		assert.equal(executeGate('gate-b').off, false);
+	});
+
+	it('lets statements through again on Refresh Schema', async () => {
+		learnExecuteOff('gate-h', REFUSAL);
+		const session = { endpoint: { key: 'gate-h' }, dialect: async () => 'mysql', refreshSchema: async () => ({ tables: [] }) };
+		await refreshSchemaAndRecheck(session as unknown as SqlSession);
+		assert.equal(executeGate('gate-h').off, false);
 	});
 
 	it('keeps each connection separate, and notifies only when the state changes', () => {

@@ -311,7 +311,7 @@ def map_schema(reply: Mapping[str, Any]) -> Dict[str, Dict]:
     The door answers ``{tables: {name: [{name, type, nullable}]}, primary_key: {name: [column]},
     foreign_keys: {name: [{columns, referred_table, referred_columns}]}}``: the primary
     and foreign keys are ``_getDatabaseSchema``'s own, per table, beside ``tables``. A table a map leaves out
-    has none.
+    has none. A key into another schema also carries ``referred_schema``, there and here.
 
     Args:
         reply: The door's ``schema()`` reply.
@@ -333,6 +333,7 @@ def map_schema(reply: Mapping[str, Any]) -> Dict[str, Dict]:
                     'columns': list(fk.get('columns') or []),
                     'referred_table': fk.get('referred_table'),
                     'referred_columns': list(fk.get('referred_columns') or []),
+                    **({'referred_schema': fk['referred_schema']} if fk.get('referred_schema') else {}),
                 }
                 for fk in foreign.get(table) or []
             ],

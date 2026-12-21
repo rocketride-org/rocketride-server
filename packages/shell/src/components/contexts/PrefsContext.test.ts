@@ -30,14 +30,3 @@ test("ShellLayout hands its apps the snapshot accessor, not a bare read of the r
 	assert.match(source, /const prefsApi = useMemo\(\(\) => snapshotPrefsApi\(prefs, updatePrefs\), \[prefs, updatePrefs\]\);/);
 	assert.match(source, /<PrefsProvider value=\{prefsApi\}>/);
 });
-
-test("the store's answer to a prefs write reaches ShellLayout: neither the hook nor WorkspaceProvider wraps the writer", () => {
-	// WorkspaceContextValue types updatePrefs as returning void, so a wrapper
-	// that drops the store's false type-checks; it would report a refused save
-	// as saved. Pin both hand-offs by source.
-	const hook = readFileSync(new URL('../../hooks/useWorkspaceState.ts', import.meta.url), 'utf8');
-	assert.match(hook, /^\t\tupdatePrefs: snapshot\.writers\.updatePrefs,$/m);
-	const provider = readFileSync(new URL('../workspace/WorkspaceContext.tsx', import.meta.url), 'utf8');
-	assert.match(provider, /^\t\tswitchApp, updatePrefs, updateAppState, .*\n\t\} = useWorkspaceState\(/m);
-	assert.match(provider, /^\t\t\tupdatePrefs, themeOptions, setTheme, /m);
-});

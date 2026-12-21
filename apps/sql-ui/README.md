@@ -41,7 +41,7 @@ connection list follows you between them.
   allow execute (allow_execute is off). Schema browsing works; statements
   cannot run.` From then on Run, Run all, Explain and the table designer's
   Apply stay disabled with that sentence as their reason; **Try again** on
-  the banner lets the next statement check once more. For a pipeline-bound
+  the banner, or **Refresh Schema**, lets the next statement check once more. For a pipeline-bound
   connection the setting belongs to that pipeline's node; for a direct
   connection it is part of the configuration you enter yourself.
 
@@ -133,27 +133,20 @@ twice.
 
 The total under the grid comes from a `COUNT(*)` over the same `WHERE`. It
 is counted when the table opens, then cached per connection, table, filters
-and search, so turning pages, changing the page size or sorting does not
-count again. The app drops a connection's cached counts after every Run from
-a query editor (a SELECT can write through a function), after any other
-statement it sends that is not a read (the table designer's Apply), whether
-or not the statement succeeded, and when a direct connection is closed.
-Each page reads one row past its end, so the app can tell when a page
-disagrees with the cached total: a page with rows past the total, or one
-that ends before it, counts again. Writes made outside this app while the
-table is open are not seen until then, so the total shown can be out of
-date, but paging to the end and exporting all matching rows still reach
-every row. Close and reopen the table for a fresh count.
+and search for 30 seconds, so turning pages, changing the page size or
+sorting within that time does not count again. The app drops a connection's
+cached counts after every Run from a query editor (a SELECT can write
+through a function), after any other statement it sends that is not a read
+(the table designer's Apply), whether or not the statement succeeded, and
+when a direct connection is closed. Rows written outside this app are not in
+the total until it is next counted: at the first page read 30 seconds or
+more after the last count, or sooner when a page disagrees with the cached
+total (a page with rows past it, or a short page that ends before it). Until
+then paging and export stop at the old total. Close and reopen the table for
+a fresh count.
 
-Above the grid, `About N rows in the table (catalog estimate)` is the
-engine's own statistic for the whole table, read once when the table opens:
-PostgreSQL's `pg_class.reltuples`, MySQL's `information_schema.TABLES`
-`TABLE_ROWS` (approximate for InnoDB) and ClickHouse's `system.tables`
-`total_rows`. It ignores filters and can lag behind the table. A table
-PostgreSQL has never analysed, a ClickHouse view, and other dialects show no
-estimate.
-
-Selecting a row (a click, or Enter on the focused row) opens it in a drawer.
+Selecting a row (a click, or Enter on the focused row) opens it in a drawer;
+a click that ends a text selection does not.
 A column that is part of a declared foreign key has **Open parent row in
 ...**, which reads the parent row by its key (bound values, every column of a
 composite key) and stacks it on top; the back arrow returns. **Referencing
@@ -164,9 +157,8 @@ further. Only declared keys link, so ClickHouse rows have none. A key with a
 NULL part has no link, nor does one holding a number the app may have
 received rounded (an integer above 2^53, or a decimal), nor does a binary
 key (`BINARY`, `VARBINARY`, `BLOB`, `bytea`), whose bytes reach the app as
-text that cannot match. A parent that is gone says so in the drawer. The
-engine reports a key's target table without its schema, so a key into
-another schema links to the table of that name in the connection's schema.
+text that cannot match, nor does a key that points to a table in another
+schema. A parent that is gone says so in the drawer.
 
 ## Writing and running queries
 
@@ -388,9 +380,18 @@ is never flagged, inside a clause or out.
 
 `EXPLAIN ANALYZE` runs the statement it describes rather than only planning
 it, so it is checked as that statement at every level: `EXPLAIN ANALYZE
-DELETE FROM orders` is asked about like the `DELETE` it would run, and so is
-MySQL's `DESCRIBE ANALYZE` or `DESC ANALYZE`. A plain `EXPLAIN` runs nothing
-and is never asked about.
+DELETE FROM orders` is asked about like the `DELETE` it would run, and so are
+the `ANALYSE` spelling and MySQL's `DESCRIBE ANALYZE` or `DESC ANALYZE`. A
+plain `EXPLAIN` runs nothing and is never asked about.
+
+Each MySQL `/*! … */` or MariaDB `/*M! … */` executable comment is read both
+ways here, as code and as a comment, because which one runs depends on the
+server and its version, and the app asks if any mix of readings calls for it
+(past four such comments in one statement, only all-code and all-comment):
+`DELETE FROM orders /*M!100100 WHERE id = 1 */` is asked about, since MySQL
+skips that comment and deletes every row. The price is one extra
+confirmation for a bounded statement such as `DELETE FROM t /*!50000 WHERE
+id = 1 */`.
 
 Read that sentence literally. The check reads the statement text; it never
 consults the database, does not know what a `WHERE` clause actually matches,
