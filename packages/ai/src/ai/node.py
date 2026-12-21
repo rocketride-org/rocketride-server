@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import asyncio
 import threading
 import time
@@ -732,15 +733,43 @@ def _install_nodes() -> Optional[List[str]]:
                 bool(_env_dir) and bool(sources) and not _env_holds_nodes and not _same_folder(sources, nodes_dir)
             )
             was_unmarked = replace_unmarked and os.path.isdir(folder) and node_packages.digest_of(folder) is None
+            backup_dir: Optional[str] = None
+            backup_copy: Optional[str] = None
+            if was_unmarked:
+                # Keep the replaced unmarked copy inside a staging folder beside nodes/ until the run is past
+                # dependency compilation, so a refused run restores the engine's original folder instead of
+                # deleting it. Uses node_packages._STAGING so _sweep also cleans it up after a hard crash.
+                backup_dir = tempfile.mkdtemp(prefix=node_packages._STAGING, dir=nodes_dir)
+                backup_copy = os.path.join(backup_dir, module)
+                try:
+                    shutil.move(folder, backup_copy)
+                except OSError as e:
+                    shutil.rmtree(backup_dir, ignore_errors=True)
+                    raise TaskNodesError(f'Refusing to run: node {provider} could not be installed ({e})') from e
             try:
                 node_packages.unpack(module, package.getvalue(), sha256, nodes_dir, replace_unmarked=replace_unmarked)
             except (node_packages.NodePackageInvalid, OSError) as e:
+                if backup_copy is not None and backup_dir is not None:
+                    if not os.path.exists(folder) and os.path.isdir(backup_copy):
+                        try:
+                            shutil.move(backup_copy, folder)
+                        except OSError:
+                            pass
+                    if not os.path.isdir(backup_copy):
+                        shutil.rmtree(backup_dir, ignore_errors=True)
                 raise TaskNodesError(f'Refusing to run: node {provider} could not be installed ({e})') from e
             if was_unmarked:
                 warning(f'Replaced unmarked node folder {folder} with served {provider}')
             # Only a folder this run wrote: unpack keeps a folder with no digest mark (the engine's own copy)
             if node_packages.digest_of(folder) == sha256:
                 _installed_now.append(folder)
+                if backup_copy is not None and backup_dir is not None:
+                    _replaced_now[folder] = (backup_copy, backup_dir)
+            elif backup_copy is not None and backup_dir is not None:
+                if not os.path.exists(folder) and os.path.isdir(backup_copy):
+                    shutil.move(backup_copy, folder)
+                if not os.path.isdir(backup_copy):
+                    shutil.rmtree(backup_dir, ignore_errors=True)
             debug(f'installed node {provider} v{node.get("version")} into {folder}')
         finally:
             try:
@@ -753,6 +782,16 @@ def _install_nodes() -> Optional[List[str]]:
 #: The node folders this run unpacked (``_install_nodes``), for ``_remove_installed``
 _installed_now: List[str] = []
 
+#: Kept backups of unmarked node folders replaced by ``_install_nodes``: folder -> (backup_copy, backup_dir)
+_replaced_now: Dict[str, Tuple[str, str]] = {}
+
+
+def _discard_replaced() -> None:
+    """Delete kept copies of unmarked node folders once this run's dependency compile has succeeded."""
+    while _replaced_now:
+        _, (_, backup_dir) = _replaced_now.popitem()
+        shutil.rmtree(backup_dir, ignore_errors=True)
+
 
 def _remove_installed() -> None:
     """Remove the node folders this run unpacked, after their requirements could not be compiled.
@@ -760,12 +799,24 @@ def _remove_installed() -> None:
     Every engine process compiles its constraints from all of the nodes folder as it starts, the server's
     too. A node this run brought that cannot be installed with what is there would refuse every one of
     them, not only this run, until someone deleted the folder by hand: the run that brought it takes it
-    away again. A folder that was there before this run stays.
+    away again. A folder that was there before this run stays (and an unmarked folder this run replaced
+    is restored from its kept copy).
     """
     while _installed_now:
         folder = _installed_now.pop()
+        replaced = _replaced_now.pop(folder, None)
         shutil.rmtree(folder, ignore_errors=True)
-        debug(f'removed {folder}: its requirements could not be compiled with the nodes already here')
+        if replaced is not None:
+            backup_copy, backup_dir = replaced
+            try:
+                if os.path.isdir(backup_copy) and not os.path.exists(folder):
+                    shutil.move(backup_copy, folder)
+                debug(f'restored {folder} from kept copy after refusing the run')
+            finally:
+                if not os.path.isdir(backup_copy):
+                    shutil.rmtree(backup_dir, ignore_errors=True)
+        else:
+            debug(f'removed {folder}: its requirements could not be compiled with the nodes already here')
 
 
 def _open_channel_and_install(server: Optional[Any], future: Optional[Any] = None) -> Optional[List[str]]:
@@ -958,6 +1009,7 @@ def _compile_requirements(modules: Optional[List[str]]) -> None:
         # What this run unpacked is taken away again, or the same failure meets every later engine start
         _remove_installed()
         raise TaskRequirementsError(message) from e
+    _discard_replaced()
 
 
 def run():

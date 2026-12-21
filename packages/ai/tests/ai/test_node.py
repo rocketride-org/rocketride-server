@@ -883,6 +883,8 @@ def _rail(monkeypatch, tmp_path, served, required, sources=None, fail=None):
     monkeypatch.setattr(rocketlib, 'nodesSourceDir', lambda: str(sources) if sources else '', raising=False)
     monkeypatch.setattr(rocketlib, 'monitorStatus', lambda message: None, raising=False)
     monkeypatch.setattr(node, 'debug', lambda *a, **kw: None)
+    monkeypatch.setattr(node, '_installed_now', [])
+    monkeypatch.setattr(node, '_replaced_now', {})
     return SimpleNamespace(asked=asked, manifests=manifests, packages=packages, nodes_dir=nodes_dir)
 
 
@@ -1583,6 +1585,64 @@ def test_with_node_sources_elsewhere_an_unmarked_folder_beside_the_engine_is_rep
     (same_dir / 'CMakeLists.txt').write_text('project(ocr_c)\n')
     assert node._install_nodes() == ['ocr_c']
     assert node_packages.digest_of(str(same_dir)) is None
+
+
+def test_refused_run_restores_replaced_unmarked_folder_beside_the_engine(monkeypatch, tmp_path):
+    """When a later node fetch or compile fails after replacing an unmarked folder, rollback restores the original."""
+    import sys
+    from types import ModuleType
+
+    from ai.common import node_packages
+    from ai.modules.data import channel
+
+    sources = tmp_path / 'custom_nodes'
+    sources.mkdir()
+    rail = _rail(
+        monkeypatch,
+        tmp_path,
+        {'llm_x': 'llm_x', 'acme.echo': 'acme__echo'},
+        ['llm_x', 'acme.echo'],
+        sources=sources,
+    )
+    leftover = rail.nodes_dir / 'llm_x'
+    leftover.mkdir(parents=True)
+    (leftover / 'IInstance.py').write_text('OLD = True\n')
+    monkeypatch.setattr(node, '_env_dir', str(tmp_path / 'env'))
+    monkeypatch.setattr(node, '_env_holds_nodes', False)
+    monkeypatch.setattr(node, 'warning', lambda *a, **kw: None)
+
+    # First node replaces the unmarked folder; second node fetch fails
+    real_request = channel.task_channel.request_sync
+
+    def fail_second_fetch(command, arguments=None, *, data=None, sink=None, timeout=None):
+        if command == 'node.fetch' and (arguments or {}).get('provider') == 'acme.echo':
+            raise channel.ChannelError('NOT_FOUND', 'acme.echo missing')
+        return real_request(command, arguments, data=data, sink=sink, timeout=timeout)
+
+    monkeypatch.setattr(channel.task_channel, 'request_sync', fail_second_fetch)
+
+    with pytest.raises(node.TaskNodesError, match='acme.echo could not be fetched'):
+        node._install_nodes()
+
+    node._remove_installed()
+    assert (leftover / 'IInstance.py').read_text() == 'OLD = True\n'
+    assert node_packages.digest_of(str(leftover)) is None
+    assert not any(name.startswith(node_packages._STAGING) for name in os.listdir(rail.nodes_dir))
+
+    # Once depends() succeeds after replacement, the kept backup folder is discarded
+    monkeypatch.setattr(channel.task_channel, 'request_sync', real_request)
+    assert node._install_nodes() == ['llm_x', 'acme__echo']
+    assert any(name.startswith(node_packages._STAGING) for name in os.listdir(rail.nodes_dir))
+
+    fake_depends = ModuleType('depends')
+    fake_depends.use_node_folders = lambda folders: None
+    fake_depends.depends = lambda: None
+    monkeypatch.setitem(sys.modules, 'depends', fake_depends)
+
+    node._compile_requirements(['llm_x', 'acme__echo'])
+    assert node_packages.digest_of(str(leftover)) == rail.manifests['llm_x']['sha256']
+    assert not any(name.startswith(node_packages._STAGING) for name in os.listdir(rail.nodes_dir))
+    assert node._replaced_now == {}
 
 
 def test_ensure_nodes_namespace_neutralizes_leftover_init_py(monkeypatch, tmp_path):
