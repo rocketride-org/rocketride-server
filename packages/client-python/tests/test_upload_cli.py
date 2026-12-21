@@ -301,7 +301,9 @@ async def test_a_named_file_that_cannot_be_stat_is_reported_as_naming_no_file(mo
     assert (run['connected'], client.sent) == (False, [])
 
 
-async def _upload_with_pipeline(monkeypatch, client: _FakeClient, pipe_path: Path, *files: str) -> int:
+async def _upload_with_pipeline(
+    monkeypatch, client: _FakeClient, pipe_path: Path, *files: str, extra: tuple = ()
+) -> int:
     monkeypatch.delenv('ROCKETRIDE_TOKEN', raising=False)
     monkeypatch.delenv('ROCKETRIDE_PIPELINE', raising=False)
 
@@ -312,7 +314,7 @@ async def _upload_with_pipeline(monkeypatch, client: _FakeClient, pipe_path: Pat
 
     monkeypatch.setattr(cli_tasks, 'connect_client', fake_connect_client)
     parser = cli_main.setup_parser()
-    args = parser.parse_args(['upload', *files, '--pipeline', str(pipe_path), '--uri', 'http://engine.test'])
+    args = parser.parse_args(['upload', *files, '--pipeline', str(pipe_path), '--uri', 'http://engine.test', *extra])
     return await cli_main._dispatch(args)
 
 
@@ -363,9 +365,20 @@ async def test_upload_with_pipeline_warns_when_release_task_returns_success_fals
     code = await _upload_with_pipeline(monkeypatch, client, pipe_path, str(doc))
     assert code == 0
     captured = capsys.readouterr()
-    assert 'warning: failed to release upload pipeline: Unknown command: rrext_release_task' in (
-        captured.out + captured.err
-    )
+    assert 'Warning: failed to release upload pipeline: Unknown command: rrext_release_task' in captured.err
+
+
+async def test_upload_with_pipeline_release_warning_survives_json_mode(monkeypatch, tmp_path, capsys):
+    """--json keeps stdout for the JSON value; the release warning still reaches stderr."""
+    pipe_path = tmp_path / 'rag.pipe'
+    pipe_path.write_text(json.dumps({'schema': 2, 'project_id': 'my-rag', 'components': []}))
+    doc = _write(tmp_path, 'doc.txt')
+    client = _FakeClient(converged='started', release_response={'success': False, 'message': 'permission denied'})
+    code = await _upload_with_pipeline(monkeypatch, client, pipe_path, str(doc), extra=('--json',))
+    assert code == 0
+    captured = capsys.readouterr()
+    assert 'Warning: failed to release upload pipeline: permission denied' in captured.err
+    assert 'failed to release' not in captured.out
 
 
 async def test_upload_with_pipeline_without_project_id_mints_upload_token(monkeypatch, tmp_path):

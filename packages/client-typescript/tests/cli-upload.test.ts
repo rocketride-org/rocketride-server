@@ -650,8 +650,30 @@ describe('rocketride start and upload: --threads default and explicit flag', () 
 
 		await runCmd('upload', doc, '--pipeline', pipe);
 		expect(process.exitCode).toBe(0);
-		const combined = lines.join('\n');
-		expect(combined).toContain('warning: failed to terminate upload pipeline');
-		expect(combined).toContain('permission denied');
+		expect(errors.join('\n')).toContain('Warning: failed to release upload pipeline: permission denied');
+	});
+
+	it('still warns on stderr in --json mode when rrext_release_task is refused', async () => {
+		const pipe = write('p-warn-json.pipe', JSON.stringify({ schema: 2, project_id: 'shared-proj', components: [] }));
+		const doc = write('doc-warn-json.txt');
+		const lines: string[] = [];
+		jest.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+			lines.push(args.map(String).join(' '));
+		});
+		jest.spyOn(common, 'connectClient').mockImplementation(async () => {
+			return {
+				use: jest.fn(async () => ({ token: '=control/test-warn', converged: 'started' })),
+				sendFiles: jest.fn(async (files: Array<{ objinfo: { filepath: string; size: number } }>) =>
+					files.map((file) => ({ action: 'complete', filepath: file.objinfo.filepath, file_size: file.objinfo.size }))
+				),
+				buildRequest: jest.fn((command: string, opts: Record<string, unknown>) => ({ command, ...opts })),
+				request: jest.fn(async () => ({ success: false, message: 'permission denied' })),
+			} as unknown as RocketRideClient;
+		});
+
+		await runCmd('upload', doc, '--pipeline', pipe, '--json');
+		expect(process.exitCode).toBe(0);
+		expect(errors.join('\n')).toContain('Warning: failed to release upload pipeline: permission denied');
+		expect(lines.join('\n')).not.toContain('failed to release');
 	});
 });

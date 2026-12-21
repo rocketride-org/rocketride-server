@@ -282,11 +282,11 @@ async def run_upload(args) -> int:
                             )
                         )
                         if isinstance(response, dict) and response.get('success') is False:
-                            out.line(
-                                f'warning: failed to release upload pipeline: {response.get("message") or "server refused rrext_release_task"}'
+                            out.warn(
+                                f'failed to release upload pipeline: {response.get("message") or "server refused rrext_release_task"}'
                             )
                 except Exception as error:  # noqa: BLE001
-                    out.line(f'warning: failed to terminate upload pipeline: {error}')
+                    out.warn(f'failed to release upload pipeline: {error}')
         elapsed_seconds = time.time() - start_time
 
         # step: summarize

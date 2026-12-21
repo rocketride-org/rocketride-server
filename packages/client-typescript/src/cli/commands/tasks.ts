@@ -416,11 +416,11 @@ export function registerTaskCommands(program: Command): void {
 									})
 								);
 								if (releaseResp && releaseResp.success === false) {
-									out.line(`warning: failed to terminate upload pipeline: ${releaseResp.message || 'server refused rrext_release_task'}`);
+									out.warn(`failed to release upload pipeline: ${releaseResp.message || 'server refused rrext_release_task'}`);
 								}
 							}
 						} catch (error) {
-							out.line(`warning: failed to terminate upload pipeline: ${error}`);
+							out.warn(`failed to release upload pipeline: ${error}`);
 						}
 					}
 				}
