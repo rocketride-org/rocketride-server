@@ -1589,9 +1589,6 @@ def test_with_node_sources_elsewhere_an_unmarked_folder_beside_the_engine_is_rep
 
 def test_refused_run_restores_replaced_unmarked_folder_beside_the_engine(monkeypatch, tmp_path):
     """When a later node fetch or compile fails after replacing an unmarked folder, rollback restores the original."""
-    import sys
-    from types import ModuleType
-
     from ai.common import node_packages
     from ai.modules.data import channel
 
@@ -1629,17 +1626,26 @@ def test_refused_run_restores_replaced_unmarked_folder_beside_the_engine(monkeyp
     assert node_packages.digest_of(str(leftover)) is None
     assert not any(name.startswith(node_packages._STAGING) for name in os.listdir(rail.nodes_dir))
 
-    # Once depends() succeeds after replacement, the kept backup folder is discarded
+    # In the order run() uses: a run with _env_dir set resolved its requirements in _prepare_environment, so
+    # once every node is installed the run can no longer be refused and the kept backup folder is discarded
     monkeypatch.setattr(channel.task_channel, 'request_sync', real_request)
-    assert node._install_nodes() == ['llm_x', 'acme__echo']
-    assert any(name.startswith(node_packages._STAGING) for name in os.listdir(rail.nodes_dir))
+    monkeypatch.setattr(node, '_channel_signal', lambda *args: None)
 
-    fake_depends = ModuleType('depends')
-    fake_depends.use_node_folders = lambda folders: None
-    fake_depends.depends = lambda: None
-    monkeypatch.setitem(sys.modules, 'depends', fake_depends)
+    def no_compile(modules):
+        raise AssertionError('a run with a folder of its own does not compile here')
 
-    node._compile_requirements(['llm_x', 'acme__echo'])
+    monkeypatch.setattr(node, '_compile_requirements', no_compile)
+    kept_before_discard = []
+    real_discard = node._discard_replaced
+
+    def spy_discard():
+        kept_before_discard.append(dict(node._replaced_now))
+        real_discard()
+
+    monkeypatch.setattr(node, '_discard_replaced', spy_discard)
+    listening = SimpleNamespace(server=SimpleNamespace(started=True))
+    assert node._install_and_resolve(listening) == ['llm_x', 'acme__echo']
+    assert len(kept_before_discard) == 1 and list(kept_before_discard[0]) == [str(leftover)]
     assert node_packages.digest_of(str(leftover)) == rail.manifests['llm_x']['sha256']
     assert not any(name.startswith(node_packages._STAGING) for name in os.listdir(rail.nodes_dir))
     assert node._replaced_now == {}

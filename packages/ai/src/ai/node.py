@@ -736,9 +736,9 @@ def _install_nodes() -> Optional[List[str]]:
             backup_dir: Optional[str] = None
             backup_copy: Optional[str] = None
             if was_unmarked:
-                # Keep the replaced unmarked copy inside a staging folder beside nodes/ until the run is past
-                # dependency compilation, so a refused run restores the engine's original folder instead of
-                # deleting it. Uses node_packages._STAGING so _sweep also cleans it up after a hard crash.
+                # Keep the replaced unmarked copy inside a staging folder beside nodes/ until the run can no
+                # longer be refused (_install_and_resolve), so a refused run restores the engine's original
+                # folder instead of deleting it. Uses node_packages._STAGING so _sweep also cleans it up after a hard crash.
                 backup_dir = tempfile.mkdtemp(prefix=node_packages._STAGING, dir=nodes_dir)
                 backup_copy = os.path.join(backup_dir, module)
                 try:
@@ -787,7 +787,7 @@ _replaced_now: Dict[str, Tuple[str, str]] = {}
 
 
 def _discard_replaced() -> None:
-    """Delete kept copies of unmarked node folders once this run's dependency compile has succeeded."""
+    """Delete the kept copies of unmarked node folders once the run can no longer be refused."""
     while _replaced_now:
         _, (_, backup_dir) = _replaced_now.popitem()
         shutil.rmtree(backup_dir, ignore_errors=True)
@@ -1009,7 +1009,34 @@ def _compile_requirements(modules: Optional[List[str]]) -> None:
         # What this run unpacked is taken away again, or the same failure meets every later engine start
         _remove_installed()
         raise TaskRequirementsError(message) from e
-    _discard_replaced()
+
+
+def _install_and_resolve(server: Optional[Any], future: Optional[Any] = None) -> Optional[List[str]]:
+    """Install this run's nodes, then resolve their requirements, in the order ``run()`` needs.
+
+    A run with a folder of its own resolved its nodes' packages before it imported anything
+    (``_prepare_environment``), so once its nodes are installed it can no longer be refused: the kept
+    copies of unmarked folders it replaced (``_replaced_now``, made only with ``_env_dir`` set) are
+    discarded here. Any other run compiles the constraints its nodes install against
+    (``_compile_requirements``), and keeps no copies.
+
+    Args:
+        server: The WebServer from ``_setup_shared_web_server``, or ``None``.
+        future: The ``serve()`` future, or ``None`` when there is no server.
+
+    Returns:
+        ``_open_channel_and_install``'s result.
+
+    Raises:
+        TaskNodesError: A node the pipeline names could not be installed.
+        TaskRequirementsError: The run's nodes' requirements could not be compiled.
+    """
+    modules = _open_channel_and_install(server, future)
+    if _env_dir:
+        _discard_replaced()
+    else:
+        _compile_requirements(modules)
+    return modules
 
 
 def run():
@@ -1094,12 +1121,7 @@ def run():
 
     # Let the engine connect now, before the pipeline exists, and install the
     # nodes the pipeline names that are not on disk at the version the rail serves
-    modules = _open_channel_and_install(shared_web_server, _shared_web_server_future)
-
-    # The run's nodes are on disk. A run with a folder of its own resolved their packages before it
-    # imported anything (_prepare_environment); any other compiles the constraints they install against here
-    if not _env_dir:
-        _compile_requirements(modules)
+    modules = _install_and_resolve(shared_web_server, _shared_web_server_future)
 
     # An engine starts with no node. Now that this run's are installed, load
     # them: the node folder it was started with (--nodes=<folder>) first, then
