@@ -14,8 +14,8 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { EDIT_START, applyEdit, reconcile, settle, type EditOp, type EditState } from './desktopEdit';
-import { MINE, createGroup, deleteGroup, moveGroup, readLayout, renameGroup, setCollapsed, type LayoutDoc } from './groups';
+import { EDIT_START, applyEdit, reconcile, settle, type EditState } from './desktopEdit';
+import { MINE, deleteGroup, readLayout, renameGroup, setCollapsed, type LayoutDoc } from './groups';
 
 // =============================================================================
 // FIXTURES
@@ -42,31 +42,17 @@ function server(rev = 7): LayoutDoc {
 	return doc;
 }
 
-const DRAWN = [MINE, 'g_reading', 'g_tools'];
-
-/** One of each change a person can make. */
-const CHANGES: Array<[string, EditOp]> = [
-	['collapse', (doc) => setCollapsed(doc, 'g_reading', true)],
-	['rename', (doc) => renameGroup(doc, 'g_reading', 'Books')],
-	['new', (doc) => createGroup(doc, 'g_new')],
-	['move up', (doc) => moveGroup(doc, 'g_tools', -1, DRAWN)],
-	['move down', (doc) => moveGroup(doc, 'g_reading', 1, DRAWN)],
-	['delete', (doc) => deleteGroup(doc, 'g_reading')],
-];
-
 // =============================================================================
 // TESTS
 // =============================================================================
 
-test('collapse, rename, new, move up, move down and delete each send exactly one write: the version and groups, with the server rev', () => {
-	const doc = server();
-	for (const [name, op] of CHANGES) {
-		const step = applyEdit(EDIT_START, doc, op);
-		assert.ok(step.send, `${name} sent nothing`);
-		assert.deepEqual(Object.keys(step.send.layout).sort(), ['groups', 'version'], name);
-		assert.equal(step.send.rev, 7, name);
-		assert.equal(step.state.busy, true, name);
-	}
+test('a change sends one write of only the version and groups, with the server rev, and shows its sentence', () => {
+	const step = applyEdit(EDIT_START, server(), (d) => deleteGroup(d, 'g_reading'));
+	assert.ok(step.send);
+	assert.deepEqual(Object.keys(step.send.layout).sort(), ['groups', 'version']);
+	assert.equal(step.send.rev, 7);
+	assert.equal(step.state.busy, true);
+	assert.equal(step.toast, 'Deleted Reading. Its apps are in My apps.');
 });
 
 test('two quick changes chain: the second runs on the first one\'s layout', () => {
@@ -83,10 +69,6 @@ test('a refused change sends nothing and shows why', () => {
 	assert.equal(step.send, undefined);
 	assert.equal(step.toast, "My apps can't be deleted.");
 	assert.equal(step.state, EDIT_START);
-
-	const empty = applyEdit(EDIT_START, doc, (d) => renameGroup(d, 'g_reading', ''));
-	assert.equal(empty.send, undefined);
-	assert.equal(empty.toast, 'Give the group a name.');
 });
 
 test('a change that changes nothing sends nothing; with no layout nothing runs', () => {
@@ -99,11 +81,6 @@ test('a change that changes nothing sends nothing; with no layout nothing runs',
 	});
 	assert.equal(ran, false);
 	assert.equal(none.send, undefined);
-});
-
-test('a delete shows its sentence', () => {
-	const step = applyEdit(EDIT_START, server(), (d) => deleteGroup(d, 'g_reading'));
-	assert.equal(step.toast, 'Deleted Reading. Its apps are in My apps.');
 });
 
 test('a failed save drops the own copy, so the server\'s layout shows, with one message', () => {

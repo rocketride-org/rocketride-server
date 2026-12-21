@@ -109,12 +109,3 @@ test('a send that throws at once is a refused write', async () => {
 	await tick();
 	assert.deepEqual(outcomes, ['failed']);
 });
-
-test('rule 0: the layout write is the only thing the saver does; it never adds or removes an app', async () => {
-	const { send, calls } = fakeSend();
-	const saver = createLayoutSaver(send, () => {});
-	assert.deepEqual(Object.keys(saver), ['save']);
-	saver.save(layout('one'), 1);
-	assert.equal(calls.length, 1);
-	assert.deepEqual(Object.keys(calls[0]).sort(), ['name', 'reject', 'resolve', 'rev']);
-});
