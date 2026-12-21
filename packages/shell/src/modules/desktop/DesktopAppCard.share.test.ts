@@ -50,25 +50,25 @@ function pointAt(app: DesktopApp, who: ShareIdentity | null) {
 
 const shareButton = (tree: React.ReactElement) => find(tree, (el) => el.type === Button && (el.props as { children?: unknown }).children === SHARE_COPY.button);
 
-test('the share button follows canShare', () => {
-	assert.ok(shareButton(pointAt(CHAT, MEMBER).tree));
-	assert.equal(shareButton(pointAt(CHAT, null).tree), undefined);
-});
-
-test('picking a team publishes once to its audience and toasts the outcome', async () => {
-	for (const [ok, text] of [[true, 'Shared Chat with Team A.'], [false, "Couldn't share Chat with Team A."]] as const) {
+test('picking a team publishes once to its audience, unless the team already has the app, and toasts the outcome', async () => {
+	for (const [pins, ok, sent, text] of [
+		[[], true, 1, 'Shared Chat with Team A.'],
+		[[], false, 1, "Couldn't share Chat with Team A."],
+		[[{ audience: '=team/t1', version: 5 }], true, 0, 'Chat is already shared with Team A.'],
+	] as const) {
 		const publishApp = mock.fn(async () => {
 			if (!ok) throw new Error('refused');
 			return { publish: {} };
 		});
-		mock.method(ConnectionManager.getInstance(), 'getClient', () => ({ publishApp }));
+		mock.method(ConnectionManager.getInstance(), 'getClient', () => ({ publishApp, whereApp: async () => pins }));
 		const { card, tree } = pointAt(CHAT, MEMBER);
 		(shareButton(tree)!.props as { onClick: () => void }).onClick();
 		const props = find(card.render(), (el) => el.type === ShareMenu)!.props as ShareMenuProps;
 		props.onShare(props.teams[0]);
 		await new Promise((resolve) => setImmediate(resolve));
-		assert.deepEqual(publishApp.mock.calls.map((call) => call.arguments), [['acme.chat', 3, '=team/t1']]);
+		assert.deepEqual(publishApp.mock.calls.map((call) => call.arguments), sent ? [['acme.chat', 3, '=team/t1']] : []);
 		assert.equal(toastStore.get()?.text, text);
 		mock.restoreAll();
 	}
+	assert.equal(shareButton(pointAt(CHAT, null).tree), undefined, 'signed out, nothing to share');
 });

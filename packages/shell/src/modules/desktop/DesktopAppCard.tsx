@@ -453,12 +453,20 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 		shareRef.current = el;
 		el?.querySelector('button')?.setAttribute('aria-haspopup', 'menu');
 	}, []);
-	/** Shares the app with one team: one publish, then a toast either way. */
+	/**
+	 * Shares the app with one team: one publish, then a toast either way. A team
+	 * that already has the app is left as it is: a publish would move what the
+	 * whole team runs to this person's version, and switch on a binding the maker turned off.
+	 */
 	const shareWith = async (team: ShareTeam) => {
 		setShareOpen(false);
 		const client = ConnectionManager.getInstance().getClient();
 		try {
 			if (!client || typeof app.registryVersion !== 'number') throw new Error('Not connected');
+			if ((await client.whereApp(app.id)).some((pin) => pin.audience === team.audience)) {
+				showToast(SHARE_COPY.already(app.name, team.name));
+				return;
+			}
 			await client.publishApp(app.id, app.registryVersion, team.audience);
 			showToast(SHARE_COPY.shared(app.name, team.name));
 		} catch {

@@ -44,6 +44,7 @@ export const SHARE_COPY = {
 	header: (app: string): string => `Share ${app} with`,
 	shared: (app: string, team: string): string => `Shared ${app} with ${team}.`,
 	failed: (app: string, team: string): string => `Couldn't share ${app} with ${team}.`,
+	already: (app: string, team: string): string => `${app} is already shared with ${team}.`,
 } as const;
 
 /** Statuses of a paid app the workspace does not hold: nothing to share. */
