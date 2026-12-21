@@ -809,14 +809,14 @@ Templates are pipeline configurations stored in the account file store (under a 
 - `deleteTemplate({ templateId }): Promise<void>` — delete a template
 - `getAllTemplates(): Promise<Array<{ id; name; sources; totalComponents }>>` — list all templates with a summary each; corrupt entries are skipped, not fatal
 
-### Saved Run Logs (JSON snapshots)
+### Saved Run Logs (Retired)
 
-Simple per-project log snapshots in the account store (distinct from the run-log continuum below).
+**Retired on RocketRide 4.0+:** `.logs/` is a system-owned tree (`SYSTEM_TREES`), so `rrext_store` rejects direct access for non-`sys.admin` callers with `.logs/ is system-owned (use its API)`. All four legacy methods below fail against 4.0+ servers. Use `client.log.*` (`rrext_log`) for server-recorded run logs, or store custom JSON documents with `fsWriteJson` / `fsReadJson` under a regular path outside `.logs/`.
 
-- `saveLog({ projectId, source, contents }): Promise<string>` — persist a log payload. `contents.body.startTime` is required — it forms part of the returned filename (e.g. `'ingest-1714000000000.log'`) so logs sort chronologically
-- `getLog({ projectId, name }): Promise<Record<string, any>>` — retrieve by the filename `saveLog` returned
-- `deleteLog({ projectId, name }): Promise<void>` — delete a saved log
-- `listLogs({ projectId, source? }): Promise<Array<{ name: string; modified?: number }>>` — list a project's saved logs, oldest first; `source` filters to one source component
+- `saveLog({ projectId, source, contents }): Promise<string>` — retired; wrote `<source>-<startTime>.log` under `.logs/<projectId>/`
+- `getLog({ projectId, name }): Promise<Record<string, any>>` — retired; read from `.logs/<projectId>/`
+- `deleteLog({ projectId, name }): Promise<void>` — retired; deleted from `.logs/<projectId>/`
+- `listLogs({ projectId, source? }): Promise<Array<{ name: string; modified?: number }>>` — retired; listed `.logs/<projectId>/`
 
 ### Run-Log Continuum (`client.log`)
 

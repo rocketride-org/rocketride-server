@@ -355,7 +355,7 @@ Further public methods, present in both SDKs, in brief:
 | Identity | `get_account_info`; static `get_server_info`, `normalize_uri` |
 | Monitors | `clear_all_monitors`, `identify` (plus `add_monitor`/`remove_monitor` above) |
 | Template storage | `save_template`, `get_template`, `delete_template`, `get_all_templates` |
-| Log storage | `save_log`, `get_log`, `delete_log`, `list_logs` |
+| Log storage (retired) | `save_log`, `get_log`, `delete_log`, `list_logs` — retired on 4.0+ because `.logs/` is system-owned (`rrext_store` rejects non-`sys.admin` calls); use [`client.log`](/clients/python/logs) (`rrext_log`) for run logs, or `fs_*` outside `.logs/` for custom files |
 | Dashboard | `get_dashboard`, `list_connections`, `list_tasks` |
 | Profiling | `cprofile_start`, `cprofile_stop`, `cprofile_status`, `cprofile_report`, `cprofile_report_tree`, `cprofile_threads` |
 | Namespaces | `client.account`, `client.billing` (account and billing APIs) |

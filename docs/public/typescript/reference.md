@@ -280,7 +280,7 @@ Further public methods, present in both SDKs, in brief:
 | Identity | `getAccountInfo`, `getOrgId`; static `getServerInfo`, `normalizeUri` |
 | Monitors | `clearAllMonitors`, `identify` (plus `addMonitor`/`removeMonitor` above) |
 | Template storage | `saveTemplate`, `getTemplate`, `deleteTemplate`, `getAllTemplates` |
-| Log storage | `saveLog`, `getLog`, `deleteLog`, `listLogs` |
+| Log storage (retired) | `saveLog`, `getLog`, `deleteLog`, `listLogs` — retired on 4.0+ because `.logs/` is system-owned (`rrext_store` rejects non-`sys.admin` calls); use [`client.log`](/clients/typescript/logs) (`rrext_log`) for run logs, or `fs*` outside `.logs/` for custom files |
 | Dashboard | `getDashboard`, `listConnections`, `listTasks` |
 | Profiling | `cprofileStart`, `cprofileStop`, `cprofileStatus`, `cprofileReport`, `cprofileReportTree`, `cprofileThreads` |
 | Namespaces | `client.account`, `client.billing` (account and billing APIs) |

@@ -758,14 +758,14 @@ Domain wrappers that store pipeline JSON under well-known store paths (`.templat
 - `async delete_template(template_id: str) -> None` — delete a template by ID.
 - `async get_all_templates() -> Dict[str, Any]` — list all templates with summaries: `{'templates': [{'id', 'name', 'description', 'sources', 'totalComponents'}], 'count'}`.
 
-### Saved Log Files
+### Saved Log Files (Retired)
 
-Simple JSON log documents stored under `.logs/<project_id>/`:
+**Retired on RocketRide 4.0+:** `.logs/` is a system-owned tree (`SYSTEM_TREES`), so `rrext_store` rejects direct access for non-`sys.admin` callers with `.logs/ is system-owned (use its API)`. All four legacy methods below fail against 4.0+ servers. Use `client.log.*` (`rrext_log`) for server-recorded run logs, or store custom JSON documents with `fs_write_json` / `fs_read_json` under a regular path outside `.logs/`.
 
-- `async save_log(project_id: str, source: str, contents: Dict[str, Any]) -> str` — save a log file. `contents` must contain `body.startTime` (used in the filename `<source>-<startTime>.log`). Returns the filename.
-- `async get_log(project_id: str, name: str) -> Dict[str, Any]` — get a log file by name (as returned by `list_logs` or `save_log`).
-- `async delete_log(project_id: str, name: str) -> None` — delete a log file by name.
-- `async list_logs(project_id: str, source: Optional[str] = None) -> list[dict]` — list log files for a project, optionally filtered by source. Returns `[{'name', 'modified'}]` sorted by modified time.
+- `async save_log(project_id: str, source: str, contents: Dict[str, Any]) -> str` — retired; wrote `<source>-<startTime>.log` under `.logs/<project_id>/`.
+- `async get_log(project_id: str, name: str) -> Dict[str, Any]` — retired; read from `.logs/<project_id>/`.
+- `async delete_log(project_id: str, name: str) -> None` — retired; deleted from `.logs/<project_id>/`.
+- `async list_logs(project_id: str, source: Optional[str] = None) -> list[dict]` — retired; listed `.logs/<project_id>/`.
 
 ### Run-Log Continuum (`client.log`)
 

@@ -571,11 +571,19 @@ class StoreMixin(DAPClient):
         return await self._get_all_items('.templates', 'id', 'templates')
 
     # =========================================================================
-    # Domain Convenience - Logs
+    # Domain Convenience - Logs (Retired)
     # =========================================================================
 
     async def save_log(self, project_id: str, source: str, contents: Dict[str, Any]) -> str:
-        """Save a log file to .logs/<project_id>/<source>-<start_time>.log. Returns filename."""
+        """
+        Retired: fails on RocketRide 4.0+ servers for non-``sys.admin`` callers.
+
+        ``.logs/`` is system-owned (``SYSTEM_TREES``) and ``rrext_store`` rejects
+        direct access with ``.logs/ is system-owned (use its API)``. Use the
+        run-log API (``client.log.*`` / ``rrext_log``) for server-recorded run
+        logs, or store custom JSON documents with ``fs_write_json`` under a
+        regular path outside ``.logs/``.
+        """
         self._validate_id(project_id, 'project_id')
         self._validate_id(source, 'source')
         if not contents or not isinstance(contents, dict):
@@ -590,7 +598,14 @@ class StoreMixin(DAPClient):
         return filename
 
     async def get_log(self, project_id: str, name: str) -> Dict[str, Any]:
-        """Get a log file by name (as returned by list_logs or save_log)."""
+        """
+        Retired: fails on RocketRide 4.0+ servers for non-``sys.admin`` callers.
+
+        ``.logs/`` is system-owned (``SYSTEM_TREES``) and ``rrext_store`` rejects
+        direct access with ``.logs/ is system-owned (use its API)``. Use
+        ``client.log.*`` (``rrext_log``) for server-recorded run logs, or
+        ``fs_read_json`` under a regular path outside ``.logs/``.
+        """
         self._validate_id(project_id, 'project_id')
         if not name:
             raise ValueError('name is required')
@@ -598,7 +613,14 @@ class StoreMixin(DAPClient):
         return await self.fs_read_json(f'.logs/{project_id}/{name}')
 
     async def delete_log(self, project_id: str, name: str) -> None:
-        """Delete a log file by name."""
+        """
+        Retired: fails on RocketRide 4.0+ servers for non-``sys.admin`` callers.
+
+        ``.logs/`` is system-owned (``SYSTEM_TREES``) and ``rrext_store`` rejects
+        direct access with ``.logs/ is system-owned (use its API)``. Use
+        ``client.log.delete()`` (``rrext_log``) for server-recorded run logs, or
+        ``fs_delete`` under a regular path outside ``.logs/``.
+        """
         self._validate_id(project_id, 'project_id')
         if not name:
             raise ValueError('name is required')
@@ -606,7 +628,15 @@ class StoreMixin(DAPClient):
         await self.fs_delete(f'.logs/{project_id}/{name}')
 
     async def list_logs(self, project_id: str, source: Optional[str] = None) -> list[dict]:
-        """List log files for a project. Returns list of {name, modified} sorted by modified time."""
+        """
+        Retired: fails on RocketRide 4.0+ servers for non-``sys.admin`` callers.
+
+        ``.logs/`` is system-owned (``SYSTEM_TREES``) and ``rrext_store`` rejects
+        direct access with ``.logs/ is system-owned (use its API)``. Use
+        ``client.log.streams()`` / ``client.log.chapters()`` (``rrext_log``) for
+        server-recorded run logs, or ``fs_list_dir`` under a regular path
+        outside ``.logs/``.
+        """
         self._validate_id(project_id, 'project_id')
         if source:
             self._validate_id(source, 'source')

@@ -723,25 +723,16 @@ the per-stream continuum sequence: strictly monotonic across runs and engine
 restarts, so it is the global ordering key the live socket lacks — use it to
 de-duplicate a backfill against events you already captured live.
 
-### 8.3 Saved log documents (client-side convenience)
+### 8.3 Saved log documents (retired)
 
-Separate from the server-recorded continuum, the client also has simple
-wrappers for storing log documents **you assemble yourself** in your account
-store:
-
-```ts
-await client.saveLog({ projectId, source, contents }); // → filename; contents.body.startTime required
-await client.listLogs({ projectId, source? });         // → [{ name, modified? }], oldest first
-await client.getLog({ projectId, name });              // → the saved payload
-await client.deleteLog({ projectId, name });
-```
-
-(Python: `save_log(project_id, source, contents)`,
-`list_logs(project_id, source=None)`, `get_log(project_id, name)`,
-`delete_log(project_id, name)`.)
-
-Use these to persist a digest your service produced; reading the server's own
-recording is §8.1.
+The legacy wrappers `saveLog`, `listLogs`, `getLog`, `deleteLog` (Python:
+`save_log`, `list_logs`, `get_log`, `delete_log`) wrote and read under
+`.logs/<projectId>/` via `rrext_store`. On RocketRide 4.0+, `.logs/` is a
+system-owned tree (`SYSTEM_TREES`), so `rrext_store` rejects every non-`sys.admin`
+call with `.logs/ is system-owned (use its API)`. Use `client.log.*` (`rrext_log`,
+§8.1) to read, replay, and delete server-recorded run logs, or store custom JSON
+digests under a regular account-store path (`fsWriteJson` / `fs_write_json`)
+outside `.logs/`.
 
 **Retention caveat:** the run log is a window (size + age retention), not an
 archive: the chapters response carries the horizon, `read` flags

@@ -4139,6 +4139,11 @@ export class RocketRideClient extends DAPClient {
 	 * The filename is derived from `contents.body.startTime` so logs are
 	 * naturally sortable by execution start time.
 	 *
+	 * @deprecated Retired on RocketRide 4.0+: `.logs/` is system-owned (`SYSTEM_TREES`),
+	 * so `rrext_store` rejects direct access for non-`sys.admin` callers with
+	 * `.logs/ is system-owned (use its API)`. Use `client.log.*` (`rrext_log`) for
+	 * server-recorded run logs, or `fsWriteJson` under a regular path outside `.logs/`.
+	 *
 	 * @param options.projectId - Project identifier that owns this log
 	 * @param options.source - Source component identifier the log is associated with
 	 * @param options.contents - Log payload; must contain `body.startTime`
@@ -4175,6 +4180,11 @@ export class RocketRideClient extends DAPClient {
 	/**
 	 * Retrieve a previously saved pipeline execution log from the account store.
 	 *
+	 * @deprecated Retired on RocketRide 4.0+: `.logs/` is system-owned (`SYSTEM_TREES`),
+	 * so `rrext_store` rejects direct access for non-`sys.admin` callers with
+	 * `.logs/ is system-owned (use its API)`. Use `client.log.*` (`rrext_log`) for
+	 * server-recorded run logs, or `fsReadJson` under a regular path outside `.logs/`.
+	 *
 	 * @param options.projectId - Project identifier that owns the log
 	 * @param options.name - Filename of the log (as returned by saveLog)
 	 * @returns The log payload that was saved
@@ -4192,6 +4202,11 @@ export class RocketRideClient extends DAPClient {
 	/**
 	 * Delete a pipeline execution log from the account store.
 	 *
+	 * @deprecated Retired on RocketRide 4.0+: `.logs/` is system-owned (`SYSTEM_TREES`),
+	 * so `rrext_store` rejects direct access for non-`sys.admin` callers with
+	 * `.logs/ is system-owned (use its API)`. Use `client.log.delete()` (`rrext_log`)
+	 * for server-recorded run logs, or `fsDelete` under a regular path outside `.logs/`.
+	 *
 	 * @param options.projectId - Project identifier that owns the log
 	 * @param options.name - Filename of the log to delete
 	 * @throws Error if the log does not exist or projectId is invalid
@@ -4207,6 +4222,12 @@ export class RocketRideClient extends DAPClient {
 
 	/**
 	 * List pipeline execution logs stored for a project, optionally filtered by source.
+	 *
+	 * @deprecated Retired on RocketRide 4.0+: `.logs/` is system-owned (`SYSTEM_TREES`),
+	 * so `rrext_store` rejects direct access for non-`sys.admin` callers with
+	 * `.logs/ is system-owned (use its API)`. Use `client.log.streams()` /
+	 * `client.log.chapters()` (`rrext_log`) for server-recorded run logs, or
+	 * `fsListDir` under a regular path outside `.logs/`.
 	 *
 	 * Results are sorted ascending by `modified` timestamp so the oldest log
 	 * appears first. The caller can page through or slice the array as needed.
