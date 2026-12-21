@@ -308,9 +308,11 @@ void validateWiring(PipelineConfig &pipeline) noexcept {
  * endpoints (Python or C++) are never opened live during validation.
  *
  * Unlike validateComponent, a source is checked here only as a filter global,
- * and skipped when its provider has none: opening each source's own endpoint
- * would open a second endpoint per pipeline, which the run path never does.
- * Its endpoint config is checked when the component is validated alone.
+ * and skipped when its provider has none. That is on purpose: this pass opens
+ * no source endpoint at all, only the one shared null target, so validating a
+ * pipeline never starts a source's own endpoint code. A source's endpoint
+ * config is checked when the component is validated alone
+ * (validateComponent).
  */
 void validatePipelineComponents(PipelineConfig &pipeline, bool sourceHadMode,
                                 bool sourceHadType) noexcept {
