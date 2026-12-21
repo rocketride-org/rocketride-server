@@ -433,7 +433,11 @@ def record_moves(control: 'TaskControl', writer: 'Optional[RunLogWriter]') -> No
 
     A move is recorded at once when a writer of the continuum is open, and
     otherwise when one next opens. It never fails or delays the call that made
-    the move: a record that cannot be written is said in the server log.
+    the move. A record the log refuses stays on the run, in order with the ones
+    after it, and is written again with the run's next recorded event
+    (``TaskEngine._log_moves``) or its next move; its first failure is said in
+    the server log. One still unwritten when the run ends is said there too
+    (``TaskServer._unregister_control``).
 
     Args:
         control: The run that moved (``unlogged_moves``).
@@ -441,12 +445,21 @@ def record_moves(control: 'TaskControl', writer: 'Optional[RunLogWriter]') -> No
     """
     if not control.unlogged_moves or writer is None or not writer.is_live:
         return
-    moves, control.unlogged_moves = control.unlogged_moves, []
-    for move in moves:
+    # Each record leaves the run only once the log has it: a refused one, and every one after it, wait for the next try
+    while control.unlogged_moves:
+        move = control.unlogged_moves[0]
         try:
-            writer.append_restart(**move)
+            writer.append_restart(**{k: v for k, v in move.items() if k != _REFUSED})
         except Exception as e:
-            unrecorded_move(move, e)
+            if not move.get(_REFUSED):
+                move[_REFUSED] = True
+                unrecorded_move(move, f'{e}; it is written again with the next event the run records')
+            return
+        control.unlogged_moves.pop(0)
+
+
+#: Marks a pending move record its run log refused once, so the refusal is said in the server log once
+_REFUSED = '_refused'
 
 
 def unrecorded_move(move: Dict[str, Any], why: Any) -> None:

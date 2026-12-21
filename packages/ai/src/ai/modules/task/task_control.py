@@ -2012,10 +2012,18 @@ class TaskControl:
         self.inflight += 1
         self.touch()
 
-    def end_request(self) -> None:
-        """The request finished (any way): activity again, and the idle clock runs from now."""
+    def end_request(self, *, activity: bool = True) -> None:
+        """
+        The request finished (any way): activity again, and the idle clock runs from now.
+
+        Args:
+            activity: False for a request that was never admitted (refused after its wait for the engine, a
+                deleted version's included): it only stops holding the idle clock and leaves it as it was, so the
+                refusal extends neither the run's ttl nor its engine's, and overwrites no later request's activity.
+        """
         self.inflight = max(0, self.inflight - 1)
-        self.touch()
+        if activity:
+            self.touch()
 
     @property
     def dormant(self) -> bool:

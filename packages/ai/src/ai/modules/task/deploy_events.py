@@ -278,6 +278,21 @@ async def version_was_deleted(org_id: str, project_id: str, version: int) -> boo
         True when the history has its delete line; False when it has none, or
         could not be read (said in the log).
     """
+    return await read_version_deleted(org_id, project_id, version) is True
+
+
+async def read_version_deleted(org_id: str, project_id: str, version: int) -> Optional[bool]:
+    """
+    :func:`version_was_deleted`, telling an unreadable history apart: None when it could not be read (said in the log).
+
+    Args:
+        org_id: The registry's org.
+        project_id: The pipeline.
+        version: The version.
+
+    Returns:
+        True when the history has its delete line, False when it has none, None when it could not be read.
+    """
     # Deferred: the account singleton loads after this module
     from ai.account import account
 
@@ -289,7 +304,7 @@ async def version_was_deleted(org_id: str, project_id: str, version: int) -> boo
         return any(row.get('action') == 'delete' and row.get('version') == version for row in rows)
     except Exception as e:
         warning(f'[DEPLOY] {project_id} v{version}: whether it was deleted could not be read: {type(e).__name__}')
-        return False
+        return None
 
 
 async def refuse_deleted_version(server: Any, org_id: str, project_id: str, version: int) -> None:
