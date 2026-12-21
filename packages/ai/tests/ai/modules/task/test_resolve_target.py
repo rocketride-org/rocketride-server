@@ -2573,6 +2573,47 @@ async def test_a_read_passes_over_a_withdrawn_run_found_among_several(rungs, mon
     assert (read.control, read.pin.rung, read.pin.version) == (None, 'me', 2)
 
 
+@pytest.mark.parametrize('name', [ADDRESS, 'acme.docBrain'])
+async def test_a_read_goes_on_to_the_callers_run_on_a_later_rung_past_a_withdrawn_one(rungs, monkeypatch, name):
+    """D11. The @me run an unpublish has yet to end stood in the walk's way: the read described the team's publication
+    instead of the caller's live team run, which a restart may have given other parameters.
+    """
+    rungs.publish(ME)
+    rungs.publish(TEAM, 7)
+    await _call(rungs)
+    await _call(rungs, name=f'=team/team-1/{ADDRESS}')
+    mine, team = rungs.control('me'), rungs.control('team')
+    assert mine is not None and team is not None
+    monkeypatch.setattr(rungs.ts, 'remove_task', AsyncMock(side_effect=RuntimeError('store hiccup')))
+    with pytest.raises(RuntimeError, match='1 hold'):
+        await rungs.unpublish(ME)
+    assert rungs.ts._task_control.get(mine.key) is mine and rungs.ts._is_withdrawn(mine)
+
+    read = await rungs.ts.resolve_target(_caller(), name, 'task.data', mode=RESOLVE_READ)
+    assert (read.control, read.pin) == (team, None)
+    assert rungs.ts._task_control.get(mine.key) is mine
+
+
+async def test_a_superseded_refusal_reads_the_store_outside_the_start_gate(rungs, monkeypatch):
+    """D5. A run that drives itself keeps its version: the read for a withdrawal holds no call behind the gate."""
+    from ai.modules.task import task_server as task_server_module
+
+    rungs.publish(ME)
+    await _call(rungs)
+    rungs.publish(ME, 2)
+    monkeypatch.setattr(task_server_module.TaskServer, '_drives_itself', staticmethod(lambda *a, **k: True))
+    gates, read = [], rungs.ts._no_longer_serves
+
+    async def noting_the_gates(*args, **kwargs):
+        gates.append(dict(rungs.ts._engines._control_starts))
+        return await read(*args, **kwargs)
+
+    monkeypatch.setattr(rungs.ts, '_no_longer_serves', noting_the_gates)
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, 'tool')
+    assert refused.value.reason == 'superseded' and gates == [{}]
+
+
 @pytest.mark.parametrize(('name', 'expected'), [(ADDRESS, 1), ('acme.docBrain', 3)])
 async def test_a_call_its_me_run_answers_reads_no_more_than_before(rungs, name, expected):
     """D12. The rungs after @me are read only when that run cannot serve."""
@@ -2594,14 +2635,19 @@ async def test_a_call_its_me_run_answers_reads_no_more_than_before(rungs, name, 
 
 @pytest.mark.parametrize('by', ['call', 'status'])
 async def test_a_run_a_call_drops_is_told_ended_once(rungs, monkeypatch, by):
-    """D13. The name meets its @me run between the withdrawal's stamp and the end of the run: one begin, one end."""
-    from .test_restart_in_place import _task_events, _task_listener
+    """D13. The name meets its @me run between the withdrawal's stamp and the end of the run: one begin, one end.
+
+    And one removal on the dashboard: before, the call dropped the run and the withdrawal found it gone, so neither
+    told the dashboard it was removed.
+    """
+    from .test_restart_in_place import _removals, _task_events, _task_listener
 
     rungs.publish(ME)
     rungs.publish(TEAM, 7)
     await _call(rungs)
     mine = rungs.control('me')
     listener = _task_listener(rungs.ts)
+    removed = _removals(rungs.ts)
     remove, answers = rungs.ts.remove_task, []
 
     async def met_by_a_call(key, **kwargs):
@@ -2619,6 +2665,78 @@ async def test_a_run_a_call_drops_is_told_ended_once(rungs, monkeypatch, by):
     await rungs.unpublish(ME)
     assert answers == ['@team' if by == 'call' else 'unpublished'] and mine.key not in rungs.ts._task_control
     assert [event[0] for event in _task_events(listener) if event[1] == mine.key] == ['end']
+    await asyncio.gather(*rungs.ts._release_tasks)
+    assert removed == [mine.id]
+
+
+async def test_a_call_cancelled_while_a_dropped_runs_end_goes_out_still_tells_every_listener(rungs, monkeypatch):
+    """D13. The call that tells the withdrawn run ended is cancelled while the end goes out to the first listener.
+
+    Before, the second listener never heard the end: it counted as told once it began to go out, so the withdrawal
+    sent none either, and that listener read the run as running.
+    """
+    from .test_restart_in_place import _task_events, _task_listener
+
+    rungs.publish(ME)
+    rungs.publish(TEAM, 7)
+    await _call(rungs)
+    mine = rungs.control('me')
+    first, second = _task_listener(rungs.ts), _task_listener(rungs.ts)
+    rungs.ts._connections = {1: first, 2: second}
+    entered, gate = asyncio.Event(), asyncio.Event()
+
+    async def slow_to_take_the_end(name, **kwargs):
+        if kwargs.get('body', {}).get('action') == 'end':
+            entered.set()
+            await gate.wait()
+
+    first.send_event.side_effect = slow_to_take_the_end
+    remove, calls = rungs.ts.remove_task, []
+
+    async def met_by_a_call(key, **kwargs):
+        if not calls:
+            calls.append(asyncio.ensure_future(_call(rungs)))
+            await asyncio.wait_for(entered.wait(), 5)
+            calls[0].cancel()
+            gate.set()
+        return await remove(key, **kwargs)
+
+    monkeypatch.setattr(rungs.ts, 'remove_task', met_by_a_call)
+    await asyncio.wait_for(rungs.unpublish(ME), 5)
+    with pytest.raises(asyncio.CancelledError):
+        await calls[0]
+    assert mine.key not in rungs.ts._task_control
+    for listener in (first, second):
+        assert [event[0] for event in _task_events(listener) if event[1] == mine.key] == ['end']
+
+
+@pytest.mark.parametrize('name', [ADDRESS, f'@me/{ADDRESS}'])
+async def test_a_one_frame_request_whose_engine_never_runs_it_counts_as_failed_by_either_name(rungs, monkeypatch, name):
+    """Before, by a bare name the wait for the engine came before the frame was counted: the failure was in no total."""
+    from ai.modules.task.commands.cmd_data import DataCommands
+    from ai.modules.task.task_engine import TaskEngine
+
+    rungs.publish(ME)
+    counted, note = [], DataCommands._note_processed
+
+    def noting(control, arguments, succeeded):
+        counted.append((control.rung, succeeded))
+        note(control, arguments, succeeded)
+
+    real = TaskEngine.wait_for_running
+
+    async def never_runs_a_request(self, start=False):
+        # The start went through; the request's own wait for a running engine gives up
+        if start:
+            return await real(self, start=start)
+        raise TimeoutError('the engine emitted nothing')
+
+    monkeypatch.setattr(DataCommands, '_note_processed', staticmethod(noting))
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', never_runs_a_request)
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, 'process', name=name)
+    assert refused.value.code == TaskError.ENGINE_START_FAILED
+    assert counted == [('me', False)]
 
 
 async def test_a_pinned_run_a_call_drops_is_told_ended_once(rungs, monkeypatch):
@@ -2711,8 +2829,11 @@ async def test_no_change_at_any_wait_of_a_call_breaks_the_order(
     async def send(self, request, **_):
         if not self.is_live:
             raise RuntimeError('Task is terminating, cannot process data requests')
-        note_rungs()
-        case['sent'].append(self)
+        # What a dropped run kept on the engine is let go of in the background, maybe while the call runs: that is no
+        # request of the call
+        if request['arguments'].get('subcommand') != 'release':
+            note_rungs()
+            case['sent'].append(self)
         return {'body': {'pipeId': 1, 'traceId': '1.1.1'}}
 
     monkeypatch.setattr(task_server_module, 'resolve_pins', pins)
