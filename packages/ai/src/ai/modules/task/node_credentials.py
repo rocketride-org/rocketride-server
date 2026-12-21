@@ -308,11 +308,13 @@ def connection_of(
     def row(chosen: Any, node: Optional[str]) -> Tuple[str, Any]:
         return (str(chosen[node].account.scope), chosen[node].account.row_id) if chosen and node in chosen else ('', '')
 
-    # The request's connection by the names it was admitted under; the control's present one by the names its pipeline
-    # has now, also when a newer version moved it off this engine (a drain keeps the old names, for the old requests)
+    # The request's connection by the names it was admitted under; the control's present one as this engine's node is
+    # served it (credential.get): by the names of the version this engine runs, a drain's for an engine a newer
+    # version moved off. No id follows a node from one version to the next, so a node the newer version renamed reads
+    # as changed, and one it put at the node's place is never taken for it
     then = row(binding.credentials, _author_node(task, control, node_id, binding.index_map))
     try:
-        now = row(control.credentials, _author_node(task, control, node_id, control.index_map))
+        now = row(control.credentials, _author_node(task, control, node_id))
     except ChannelRefused:
         now = ('', '')  # the pipeline has no node there now
     if then != now:

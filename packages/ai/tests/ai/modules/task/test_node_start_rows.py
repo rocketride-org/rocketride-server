@@ -147,12 +147,24 @@ async def test_the_row_is_of_the_request_that_failed(world, monkeypatch, caller,
 
 
 @on_the_made_up_clock
-@pytest.mark.parametrize('kept', [True, False], ids=['the same connection', 'another connection'])
-async def test_a_version_that_moves_the_run_to_another_engine_and_renames_the_node_keeps_its_text(
-    world, monkeypatch, kept
+@pytest.mark.parametrize(
+    'name, db_1, inserted, has_text',
+    [
+        # Version 2 puts a node before db_1, on the connection db_1 had; db_1 itself is now on a personal one
+        ('db_1', ('user', 9), ('team', 1), False),
+        # db_1 keeps its connection under its name, one place further on
+        ('db_1', ('team', 1), ('team', 2), True),
+        # db_1 renamed: nothing names it in both versions, so its connection reads as changed
+        ('db_main', ('team', 1), ('team', 2), False),
+    ],
+    ids=['a node put before it took its connection', 'it kept its connection', 'renamed'],
+)
+async def test_a_version_that_moves_the_run_to_another_engine_is_read_by_the_names_the_old_engine_runs(
+    world, monkeypatch, name, db_1, inserted, has_text
 ):  # noqa: F811
-    """F4. The request still runs on the engine the run left; the run's connection for that node is now under its new name.
-    Before: it was looked for under the old name, found missing, and the text was left out.
+    """F4. The request still runs on the engine the run left. The node's connection now is the one that engine is served
+    for it: by the names of the version it runs. Before: the newer version's node at the same place was read, so a node
+    put before it, on the team's connection, made the text of a personal connection the team's.
     """
     from ai.account import account
 
@@ -164,8 +176,8 @@ async def test_a_version_that_moves_the_run_to_another_engine_and_renames_the_no
         monkeypatch.setattr(account, f'deployments_{call}', getattr(store, f'deployments_{call}'), raising=False)
     monkeypatch.setattr(account, 'person_teams', store.person_teams, raising=False)
     world.rungs.publish(TEAM, 1)
-    name = f'{TEAM}/{ADDRESS}'
-    await _call(world.rungs, 'process', name)
+    address = f'{TEAM}/{ADDRESS}'
+    await _call(world.rungs, 'process', address)
     control, engine = world.rungs.control('team'), world.engine
     # The node and its connection as in the test above: a name the stand-in engine does not read connections for
     node = 'db_1'
@@ -178,13 +190,14 @@ async def test_a_version_that_moves_the_run_to_another_engine_and_renames_the_no
     call = asyncio.ensure_future(_call(world.rungs, 'process', control.key, _caller('user-a')))
     await _until(lambda: world.ran, 'the request runs')
 
-    # Version 2 renames the node and adds one after it, so the run moves to another engine; the request stays on the first
-    renamed = _pipeline(extra={**_PROMPT_2, 'id': 'prompt_z'})
-    renamed['components'][1]['id'] = 'prompt_renamed'
-    world.rungs.publish(TEAM, 2, pipeline=renamed)
-    await world.ts.resolve_target(_caller(), name, 'task.data')
-    assert [drain.engine for drain in control.draining] == [engine] and control.index_map.to_id(1) == 'prompt_renamed'
-    control.credentials = _chosen('team', 'prompt_renamed', row=1 if kept else 2)
+    # Version 2 puts another node at db_1's place, so the run moves to another engine; the request stays on the first
+    moved = _pipeline(extra={**_PROMPT_2, 'id': name})
+    moved['components'][1]['id'] = 'a_new'
+    world.rungs.publish(TEAM, 2, pipeline=moved)
+    await world.ts.resolve_target(_caller(), address, 'task.data')
+    assert [drain.engine for drain in control.draining] == [engine]
+    assert (control.index_map.to_id(1), control.index_map.to_id(2)) == ('a_new', name)
+    control.credentials = {**_chosen(db_1[0], name, row=db_1[1]), **_chosen(inserted[0], 'a_new', row=inserted[1])}
 
     world.process[engine].gate.set()
     with pytest.raises(RuntimeError, match='could not connect'):
@@ -192,7 +205,7 @@ async def test_a_version_that_moves_the_run_to_another_engine_and_renames_the_no
     await _until(lambda: store.rows, 'the row')
     ((version, row),) = store.rows
     assert (version, row['kind']) == (1, 'failed_to_start')
-    assert bool(row.get('text')) is kept and SECRET not in str(row)
+    assert bool(row.get('text')) is has_text and SECRET not in str(row)
 
 
 @pytest.mark.parametrize('names', [['src', 'db_1'], ['src', 'db_main']], ids=['the same name', 'renamed'])
