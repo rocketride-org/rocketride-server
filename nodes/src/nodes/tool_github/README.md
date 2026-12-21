@@ -586,6 +586,11 @@ The option for unattended pipelines against an organization's repositories. Conf
   is installed (the number at the end of the installation's settings URL). Leave it empty
   to find the installation per repository, below.
 
+An App ID that is a number of 0 or less, and an installation ID that is not a number
+greater than 0, are refused when the pipeline is validated, published or started, in the
+setting's words, so such a pipeline never reaches a call. An App ID that is not a number
+(a client ID) is taken, as GitHub takes it.
+
 Give the App the repository permissions that match the PAT scopes above: Contents,
 Issues, Pull requests and Actions (read, or read and write for the write tools;
 `pr_request_reviewers` and `pr_remove_requested_reviewers` need Pull requests (write),
@@ -623,8 +628,9 @@ call's `repo`, else `defaultRepo`. Whenever the repository chooses the credentia
 with a `credentialMap`), it must be exactly `owner/repo`: one slash and no empty or dot-only
 parts. Anything else (`acme/app/`, `/acme/app`) fails before any request, with a message
 that does not repeat it, so it cannot fall through to a less specific entry. A
-nonempty `defaultRepo` is checked at pipeline start and by the configuration validator,
-before it can select a credential or cause a request.
+nonempty `defaultRepo` that is not exactly `owner/repo` is refused when the pipeline is
+validated, published or started, and when a call sends one, before it can select a
+credential or cause a request.
 
 - **The App is not installed on the repository:** GitHub answers 404 and the call fails
   with a message naming the repository. Envelope tools return it as a result with
