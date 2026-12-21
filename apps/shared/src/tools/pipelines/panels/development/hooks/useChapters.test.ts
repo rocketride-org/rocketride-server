@@ -316,3 +316,22 @@ test('a fetched chapter keeps the end and the trace level held for its run, unle
 	const next = { ...older, traceLevel: 'none' };
 	assert.deepEqual(mergeChapters(timelineOf(LAST, closed), timelineOf(LAST, closed, next)).chapters, [LAST, closed, next]);
 });
+
+test('on an older server two runs begun within 2 seconds are paired each with its own, and keep each its own end', () => {
+	const { mergeChapters } = load('./useChapters') as typeof import('./useChapters');
+	const first = { beginTime: 20, beginSeq: 11, endTime: 20.5, outcome: 'ok' };
+	const second = { beginTime: 21, beginSeq: 21, endTime: null, outcome: null };
+	// The server has both under other seqs (its run-begin markers), at the same times; neither has an end yet
+	const firstThere = { beginTime: 20, beginSeq: 10, endTime: null, outcome: null };
+	const secondThere = { beginTime: 21, beginSeq: 20, endTime: null, outcome: null };
+	const merged = mergeChapters(timelineOf(LAST, first, second), timelineOf(LAST, firstThere, secondThere)).chapters;
+	// The first keeps the end held; the second, still under way, ends nowhere before its begin
+	assert.deepEqual(merged, [LAST, { ...firstThere, endTime: 20.5, outcome: 'ok' }, secondThere]);
+	// Also when the first is the nearer to both: the chapter it held is the first one's only
+	const near = [
+		{ ...firstThere, beginTime: 20.4 },
+		{ ...secondThere, beginTime: 20.6 },
+	];
+	const paired = mergeChapters(timelineOf(LAST, first, { ...second, beginTime: 21.5 }), timelineOf(LAST, ...near)).chapters;
+	assert.deepEqual(paired, [LAST, { ...near[0], endTime: 20.5, outcome: 'ok' }, near[1]]);
+});

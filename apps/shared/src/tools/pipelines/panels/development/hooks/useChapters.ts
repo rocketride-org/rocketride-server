@@ -40,6 +40,7 @@ export const TIMELINE_REFRESH_MS = 30_000;
  * carry the same begin seq on a current server, and different ones on an
  * older one (task-begin event vs run-begin marker): a fetched chapter within
  * 2s of a local begin is the same run, or the bar draws two overlapping blocks.
+ * Matched by time, a held chapter is one fetched chapter's only: the nearest.
  *
  * A fetched chapter never takes back what the section holds for that run: an
  * end it holds stays, with its outcome, until a fetched chapter brings an end
@@ -56,10 +57,18 @@ export function mergeChapters(prev: TaskTimeline | null, next: TaskTimeline): Ta
 	const sameRun = (f: TaskChapter, c: TaskChapter) => f.beginSeq === c.beginSeq || Math.abs(f.beginTime - c.beginTime) < 2;
 	// Only a chapter the server has under no seq can be its run by time (an older server)
 	const seqs = new Set(next.chapters.map((f) => f.beginSeq));
+	// One held chapter is one run's: matched by time, it is the nearest that no fetched chapter took before
+	const taken = new Set<TaskChapter>();
+	const byTime = (f: TaskChapter) => {
+		const near = prev.chapters.filter((c) => !seqs.has(c.beginSeq) && !taken.has(c) && sameRun(f, c));
+		const held = near.sort((a, b) => Math.abs(a.beginTime - f.beginTime) - Math.abs(b.beginTime - f.beginTime))[0];
+		if (held !== undefined) taken.add(held);
+		return held;
+	};
 	let changed = false;
 	let endKept = false;
 	const fetched = next.chapters.map((f) => {
-		const held = prev.chapters.find((c) => c.beginSeq === f.beginSeq) ?? prev.chapters.find((c) => !seqs.has(c.beginSeq) && sameRun(f, c));
+		const held = prev.chapters.find((c) => c.beginSeq === f.beginSeq) ?? byTime(f);
 		const keepEnd = held !== undefined && f.endTime == null && held.endTime != null;
 		const keepLevel = held !== undefined && f.traceLevel === undefined && held.traceLevel !== undefined;
 		if (!keepEnd && !keepLevel) return f;
