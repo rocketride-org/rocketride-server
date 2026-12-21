@@ -281,7 +281,7 @@ A `Sanitize` engine is for tests only: never deploy it, and never run untrusted
 pipelines on it.
 
 A `Sanitize` build does not check `container-overflow` (a read of the unused
-capacity of a `vector`, `string` or `deque`): the vcpkg libraries are built
+capacity of a `vector` or `deque`): the vcpkg libraries are built
 without ASan, so the C++ code here turns off the libc++ container annotations
 (`-D_LIBCPP_HAS_NO_ASAN`) to agree with them.
 
