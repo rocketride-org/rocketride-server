@@ -81,6 +81,12 @@ const MONITOR_RESTORE_FINAL_CODES: ReadonlySet<string> = new Set(['TASK_PERMISSI
  */
 const MONITOR_CONTROL_KEY_PREFIX = 't:=control/';
 
+/** Widest request-tree id a pipe's open answers with, as the JSON upload budget counts it. */
+const WRITE_HEADER_TRACE_ID_BYTES = 64;
+
+/** Widest token a JSON upload's write header carries (a control id is 41), as the budget counts it. */
+const WRITE_HEADER_TOKEN_BYTES = 64;
+
 /**
  * Whether two monitor type lists hold the same types, in any order.
  *
@@ -2964,14 +2970,22 @@ export class RocketRideClient extends DAPClient {
 			const finalMimetype = mimetype || file.type || guessMimeType(file.name);
 			const mimeBase = finalMimetype.split(';', 1)[0].trim().toLowerCase();
 			const isJsonUpload = mimeBase === 'application/json';
+			// The header of the one write DataPipe.write sends, at its widest: the
+			// token rides in arguments (buildRequest), the open may answer with
+			// another token and adds the request tree (traceId), and seq and pipeId
+			// may take any width. One newline separates it from the data
 			const minWriteHeaderBytes =
 				new TextEncoder().encode(
 					JSON.stringify({
 						type: 'request',
-						seq: 1,
+						seq: Number.MAX_SAFE_INTEGER,
 						command: 'rrext_process',
-						token,
-						arguments: { subcommand: 'write', pipeId: 0 },
+						arguments: {
+							subcommand: 'write',
+							pipeId: Number.MAX_SAFE_INTEGER,
+							traceId: 'x'.repeat(WRITE_HEADER_TRACE_ID_BYTES),
+							token: token.padEnd(WRITE_HEADER_TOKEN_BYTES, 'x'),
+						},
 					})
 				).length + 1;
 			const maxJsonBytes = this._streams ? WS_MAX_MESSAGE_BYTES : WS_MAX_MESSAGE_BYTES - minWriteHeaderBytes;
@@ -3050,6 +3064,14 @@ export class RocketRideClient extends DAPClient {
 				result = await pipe.close();
 			} catch (err) {
 				error = err instanceof Error ? err.message : String(err);
+				// A write the server or the transport refused leaves the pipe open: close it
+				if (pipe?.isOpened) {
+					try {
+						await pipe.close();
+					} catch {
+						// Ignore cleanup errors
+					}
+				}
 			}
 
 			// Send final status

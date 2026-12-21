@@ -2443,6 +2443,57 @@ describe('RocketRideClient sendFiles concurrency', () => {
 		expect((client as any).pipe).not.toHaveBeenCalled();
 		expect(writes).toEqual([]);
 	});
+
+	it('budgets the JSON write header for the token in arguments, the traceId and wide seq/pipeId, refusing before the open', async () => {
+		const client = new RocketRideClient({ auth: 'test-key', uri: 'http://localhost:5565' });
+		const token = '=control/0123456789abcdef0123456789abcdef';
+		// The header the old budget counted: no traceId, seq 1 and pipeId 0
+		const oldHeader = new TextEncoder().encode(JSON.stringify({ type: 'request', seq: 1, command: 'rrext_process', token, arguments: { subcommand: 'write', pipeId: 0 } })).length + 1;
+		// The real header of the write: the token in arguments, the open's traceId, and wider seq and pipeId
+		const realHeader = new TextEncoder().encode(JSON.stringify({ type: 'request', seq: 123456, command: 'rrext_process', arguments: { subcommand: 'write', pipeId: 12, traceId: '1.1.12345', token } })).length + 1;
+		expect(realHeader).toBeGreaterThan(oldHeader);
+		const arrayBuffer = jest.fn(async () => new ArrayBuffer(0));
+		const betweenFile = {
+			name: 'edge.json',
+			// Passed the old budget, over the limit once the real header is on it
+			size: 250 * 1024 * 1024 - oldHeader,
+			type: 'application/json',
+			arrayBuffer,
+			stream: jest.fn(() => {
+				throw new Error('JSON uploads must not be split through file.stream()');
+			}),
+		} as unknown as File;
+		(client as any).pipe = jest.fn();
+
+		const results = await client.sendFiles([{ file: betweenFile }], token);
+
+		expect(results[0].action).toBe('error');
+		expect(results[0].error).toContain('maximum supported JSON upload size');
+		expect((client as any).pipe).not.toHaveBeenCalled();
+		expect(arrayBuffer).not.toHaveBeenCalled();
+	});
+
+	it('closes the pipe when a write is refused', async () => {
+		const client = new RocketRideClient({ auth: 'test-key', uri: 'http://localhost:5565' });
+		const close = jest.fn(async () => undefined);
+		const pipe = {
+			isOpened: false,
+			open: jest.fn(async () => {
+				pipe.isOpened = true;
+			}),
+			write: jest.fn(async () => {
+				throw new RangeError('The message is too large');
+			}),
+			close,
+		};
+		(client as any).pipe = jest.fn(async () => pipe);
+
+		const results = await client.sendFiles([{ file: new File(['{"a": 1}'], 'small.json') }], 'task-token');
+
+		expect(results[0].action).toBe('error');
+		expect(results[0].error).toContain('too large');
+		expect(close).toHaveBeenCalledTimes(1);
+	});
 });
 
 describe('RocketRideClient SSE dispatch', () => {
