@@ -148,7 +148,7 @@ export function useChapters(fetchTimeline: (() => Promise<TaskTimeline>) | null,
 	// Mount + slow reconciliation; a new stream starts again
 	useEffect(() => {
 		void fetchOnce();
-		const timer = setInterval(() => void fetchOnce(), TIMELINE_REFRESH_MS);
+		const timer = setInterval(() => void fetchOnce(), TIMELINE_REFRESH_MS); // from-develop: SourcePanel's slow refresh
 		return () => {
 			generationRef.current++;
 			// A begin of the stream left behind asks for nothing more
