@@ -33,6 +33,10 @@ export type { Announcement } from './a11y/announce';
 export { LiveRegion } from './a11y/LiveRegion';
 export { StatementStrip } from './StatementStrip';
 export type { StatementStripOutcome, StatementStripProps, StatementStripRun } from './StatementStrip';
+export { createSavedQueriesStore } from './savedQueries';
+export type { ISavedQueriesStore, SavedQueriesOptions, SavedQuery, SavedQueryEdit } from './savedQueries';
+export { SavedQueriesPanel } from './SavedQueriesPanel';
+export type { SavedQueriesPanelProps } from './SavedQueriesPanel';
 export { createExplorerBridge } from './bridge';
 export type {
 	ExplorerBridgeOptions,
