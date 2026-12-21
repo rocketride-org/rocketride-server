@@ -125,6 +125,9 @@ text, 1 KiB error) and `MAX_HISTORY_BAG_CHARS` (256 KiB).
   write re-reads the stored bag and keeps the entries the other realm added
   or removed since this store last read or wrote it, including across a
   detach. Only a realm that flipped a switch writes the switch map.
+- The store is not cleared when the connection moves to another server or
+  user: its next read or write drops the entries it had saved for the earlier
+  one, and a run still in the 300 ms batch is written to the new file.
 - Before each write, `history/trim.ts` collapses repeats, bounds text and
   errors, caps the count (pins go last) and keeps the bag within budget.
 

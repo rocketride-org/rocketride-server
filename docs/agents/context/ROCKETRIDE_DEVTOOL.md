@@ -196,14 +196,13 @@ value written in one is read in the other. The host mounts your surface only
 once that partition's first snapshot has arrived, so a synchronous read at
 mount sees what is stored. A write replaces the whole key (last writer wins
 across realms); if two realms append to one key, re-read it before you write
-and merge, as the shared explorer history store does. When the signed-in user
-changes, `usePrefs()` re-renders with the new user's bag, in a frame already
-open and in one opened later, and a write lands in the new user's file without
-the earlier user's entries. In VS Code this happens when the window reconnects
-as the new user; until then an open frame keeps the earlier user's bag. State
-your tool copied out of prefs is yours to drop: in a VS Code frame, the shared
-explorer history store keeps listing the earlier user's entries until its next
-write, which drops the ones already saved.
+and merge, as the shared explorer history store does. When the connection moves
+to another server or user, `usePrefs()` re-renders with that workspace's bag,
+in a frame already open and in one opened later, and a write lands in its
+file. State your tool copied out of prefs is yours to drop: the shared
+explorer history store drops, at its next read or write, the entries it had
+already saved for the earlier connection, and writes a run still in its 300 ms
+batch to the new file.
 
 ---
 
