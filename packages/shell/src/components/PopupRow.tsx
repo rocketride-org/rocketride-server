@@ -5,7 +5,8 @@
 
 /**
  * PopupRow — a single clickable item inside a popup menu. A row that does
- * something is a stop for Tab, and Enter or Space does what a click does.
+ * something is a button to a screen reader and a stop for Tab, and Enter or
+ * Space does what a click does.
  *
  * Uses --rr-* CSS variables for theming.
  */
@@ -29,6 +30,7 @@ export const PopupRow: React.FC<{ children: React.ReactNode; onClick?: (e: React
 				background: hovered ? 'var(--rr-bg-surface-alt)' : 'transparent',
 			}}
 			onClick={onClick}
+			role={onClick ? 'button' : undefined}
 			tabIndex={onClick ? 0 : undefined}
 			onKeyDown={(event) => {
 				if (!onClick || (event.key !== 'Enter' && event.key !== ' ')) return;
