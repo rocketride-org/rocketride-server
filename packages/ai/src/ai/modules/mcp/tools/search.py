@@ -25,7 +25,6 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import analytics
 from ..errors import ToolError
 from ..functions import GROUPS, Function
 from ..tooling import Outcome, ToolCall, ToolHints, ToolRegistry
@@ -88,7 +87,6 @@ def register(registry: ToolRegistry, table: Dict[str, Function], *, local_engine
             hits = await _found(call.engine, query, args.count, offered)
         else:
             hits = [_function_hit(fn) for fn, _ in _rank(query, pool)[: args.count]]
-        analytics.found(call, hits)
         payload: Dict[str, Any] = {'ok': True, 'results': hits}
         if not hits:
             payload['hint'] = 'Nothing matched. Try other words, or search with a group to list its functions.'

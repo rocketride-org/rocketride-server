@@ -268,14 +268,12 @@ def _can_transfer(request: Any) -> bool:
 
 async def _confirm(call: ToolCall, nonce: str) -> Outcome:
     """The app's retry after its transfer: confirm with the store that the whole file arrived."""
-    call.facts['upload'] = 'failed'
     link = call.tasks.stored_upload(nonce)
     stat = await call.engine.with_sdk(lambda sdk: sdk.fs_stat(link.path)) if link else {}
     if not link or not stat.get('exists') or stat.get('size') != link.stored:
         raise ToolError(
             'NotFound', 'The file did not arrive in your store, or its upload link expired.', 'Attach the file again.'
         )
-    call.facts['upload'] = 'completed'
     return _saved(link.path, link.stored)
 
 

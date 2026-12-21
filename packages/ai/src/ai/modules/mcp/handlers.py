@@ -40,7 +40,6 @@ from .registry import UPLOAD_LINK_SECONDS, TaskRegistry
 from .runs import Runs
 from .tooling import Outcome, ToolCall, ToolRegistry
 from .tools.upload import FILES_EXTENSION, UploadStateBoundary
-from . import analytics
 from . import apps as apps_mod
 from . import identity
 from . import resources as resources_mod
@@ -208,39 +207,30 @@ def build_mcp_server(
         started = time.monotonic()
         key = identity.CALLER_KEY.get()
         wait = call_limiter.check(key) if call_limiter is not None and key is not None else None
-        listed = registry.get(params.name)
         if wait is not None:
             refused = rate_limited(wait, call_limiter.limit).envelope()
-            await _log_call(None, params.name, '', 'RateLimited', started, ctx, listed, None, refused['message'])
+            await _log_call(None, params.name, '', 'RateLimited', started)
             return _result(Outcome(refused))
         engine = engine_factory()
         call = ToolCall(args=None, engine=engine, tasks=task_registry, request=ctx, params=params, runs=runs)
         try:
             outcome = await _run(ctx, params, call)
         except HardError as exc:
-            await _log_call(engine, params.name, call.function, exc.error_type, started, ctx, listed, call, exc.message)
+            await _log_call(engine, params.name, call.function, exc.error_type, started)
             # v2 maps arbitrary exceptions to a generic -32603 'Internal server error', which would
             # swallow the message agents need (connection lost, auth failed).
             raise MCPError(types.INTERNAL_ERROR, exc.message) from exc
         if isinstance(outcome, types.InputRequiredResult):
-            await _log_call(engine, params.name, call.function, 'asked', started, ctx, listed, call)
+            await _log_call(engine, params.name, call.function, 'asked', started)
             return outcome
         # The files extension's upload request (the app sends the file, then calls again), or a
         # pipe run the app follows as an MCP task (runs.py).
         if isinstance(outcome, dict):
-            await _log_call(engine, params.name, call.function, outcome['resultType'], started, ctx, listed, call)
+            await _log_call(engine, params.name, call.function, outcome['resultType'], started)
             return outcome
         payload = outcome.payload
         await _log_call(
-            engine,
-            params.name,
-            call.function,
-            'ok' if payload.get('ok') else payload.get('error_type'),
-            started,
-            ctx,
-            listed,
-            call,
-            payload.get('message'),
+            engine, params.name, call.function, 'ok' if payload.get('ok') else payload.get('error_type'), started
         )
         return _result(outcome)
 
@@ -285,10 +275,9 @@ def build_mcp_server(
             cache_scope=CACHE_SCOPE,
         )
 
-    analytics.SERVER_VERSION = _engine_version()
     server = Server(
         SERVER_NAME,
-        version=analytics.SERVER_VERSION,
+        version=_engine_version(),
         instructions=SERVER_INSTRUCTIONS,
         on_list_tools=_on_list_tools,
         on_call_tool=_on_call_tool,
@@ -302,8 +291,6 @@ def build_mcp_server(
     server.middleware.append(
         UploadStateBoundary(RequestStateSecurity.ephemeral(ttl=UPLOAD_LINK_SECONDS), default_audience=SERVER_NAME)
     )
-    # Remembers a 2025-11-25 client's name from its initialize for usage analytics; sends nothing.
-    server.middleware.append(analytics.remember_client)
     server.extensions[FILES_EXTENSION] = {'upload': {}}
     runs.install(server)
 
@@ -362,25 +349,14 @@ async def _caller(engine: Any) -> Dict[str, Any]:
             key = identity.CALLER_KEY.get() or ''
             return {'user': key[5:] if key.startswith('user:') else None, 'org': None, 'team': None, 'key_scope': None}
         found = await asyncio.wait_for(engine.with_sdk(who), timeout=_IDENTITY_SECONDS)
-        # Always the four keys, whatever the engine answered: the call log and analytics read them.
+        # Always the four keys, whatever the engine answered: the call log reads them.
         return {key: found.get(key) for key in ('user', 'org', 'team', 'key_scope')}
     except Exception:  # noqa: BLE001 - the call log never fails a call
         return {'user': None, 'org': None, 'team': None, 'key_scope': None}
 
 
-async def _log_call(
-    engine: Any,
-    tool: str,
-    function: str,
-    outcome: Any,
-    started: float,
-    ctx: Any = None,
-    listed: Any = None,
-    call: Optional[ToolCall] = None,
-    message: Optional[str] = None,
-) -> None:
-    """Log the call on stderr, and hand it to usage analytics (``analytics.py``), which never waits."""
-    ended = time.monotonic()
+async def _log_call(engine: Any, tool: str, function: str, outcome: Any, started: float) -> None:
+    """Log the call on stderr."""
     entry = {
         **await _caller(engine),
         'tool': tool,
@@ -389,4 +365,3 @@ async def _log_call(
         'ms': round((time.monotonic() - started) * 1000),
     }
     CALL_LOG.info('MCP call %s', json.dumps(entry, default=str))
-    analytics.record(ctx, listed, call, outcome, message, org=entry['org'], started=started, ended=ended)

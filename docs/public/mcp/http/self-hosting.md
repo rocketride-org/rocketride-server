@@ -136,14 +136,6 @@ things differ:
   for loopback host names and its own origin, so a web page that rebinds a
   name to `127.0.0.1` is refused (`421` or `403`). An engine on any other bind
   needs a bearer credential on every call instead.
-- **No usage analytics.** RocketRide Cloud sends PostHog one event per MCP
-  tool call: the tool, the function or `@public` pipe it ran (any other pipe
-  is sent as `private pipe`), whether it failed and why, how long it took,
-  the app's name and the organization. It never sends the user, argument values,
-  results, search words or credentials. An engine sends these events only when
-  both `RR_POSTHOG_PUBLISHABLE_KEY` and `RR_POSTHOG_HOST` are set, so a
-  self-hosted engine sends nothing unless you set them. Set
-  `RR_MCP_ANALYTICS=off` to turn the events off either way.
 
 ## Security notes for operators
 

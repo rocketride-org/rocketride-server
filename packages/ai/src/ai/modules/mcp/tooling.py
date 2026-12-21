@@ -15,7 +15,7 @@ titles come from one table, ``tools.TOOL_TITLES``, which ``register_all`` passes
 each is sent as both ``title`` and ``annotations.title``, since hosts read either.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional
 
 import mcp.types as types
@@ -68,9 +68,6 @@ class ToolCall:
         params: The raw call, with any answers to a question the server asked.
         runs: The pipe runner (``runs.Runs``).
         function: The function or pipe an execute tool ran, set by the handler for the call log.
-        facts: What usage analytics may name beyond the log (``analytics.py``): ``public`` when a
-            pipe ran from ``@public``, search's result counts, the ``run`` a task reports, and
-            ``upload`` on the call that confirms an upload.
     """
 
     args: Any
@@ -80,7 +77,6 @@ class ToolCall:
     params: types.CallToolRequestParams
     runs: Any = None
     function: str = ''
-    facts: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
