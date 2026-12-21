@@ -23,7 +23,6 @@
 
 import React, { ReactElement, useMemo, useState, useEffect, useRef, useCallback } from 'react';
 import { BxPlay, BxStop, BxRefresh } from 'shell';
-import PadlockIcon from 'shared/assets/icons/PadlockIcon';
 import { useFlowProject } from '../../../../context/FlowProjectContext';
 import { ITaskState } from '../../../../types';
 import { useRunSource } from './useRunSource';
@@ -63,7 +62,7 @@ const styles = {
 export default function RunButton({ nodeId }: IRunButtonProps): ReactElement {
 	const [isStopping, setIsStopping] = useState(false);
 
-	const { currentProject, taskStatuses, onStopPipeline, isConnected, isSubscribed } = useFlowProject();
+	const { currentProject, taskStatuses, onStopPipeline, isConnected } = useFlowProject();
 	const runSource = useRunSource(nodeId);
 
 	// ── Running state ──────────────────────────────────────────────────────
@@ -146,28 +145,6 @@ export default function RunButton({ nodeId }: IRunButtonProps): ReactElement {
 			>
 				<span style={styles.button}>
 					<BxStop size={16} color="var(--rr-color-error)" style={styles.icon} />
-				</span>
-			</div>
-		);
-	}
-
-	// Not subscribed — show locked play icon
-	if (isSubscribed === false) {
-		return (
-			<div
-				className="rr-run-button-wrapper"
-				onClick={handleRun}
-				onDoubleClick={(e) => {
-					e.stopPropagation();
-					e.preventDefault();
-				}}
-				title="Subscription required"
-			>
-				<span style={{ ...styles.button, position: 'relative' as const }}>
-					<BxPlay size={16} color="var(--rr-text-disabled)" style={styles.icon} />
-					<span style={{ position: 'absolute' as const, top: -8, right: -8 }}>
-						<PadlockIcon size={24} />
-					</span>
 				</span>
 			</div>
 		);

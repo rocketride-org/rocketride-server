@@ -316,12 +316,12 @@ def test_the_shipped_diamond_example_hands_the_model_both_branches(prompt_node):
     own routing and flush order are not exercised here.
     """
     components = _load_pipe(_DIAMOND_PIPE)
-    prompts = {cid: c for cid, c in components.items() if c['provider'] == 'prompt'}
-    tool_id = next(cid for cid, c in components.items() if c['provider'] == 'tool_pipe')
+    prompts = {cid: c for cid, c in components.items() if c['provider'] == 'rocketride.prompt'}
+    tool_id = next(cid for cid, c in components.items() if c['provider'] == 'rocketride.tool_pipe')
     model_id = next(
         cid
         for cid, c in components.items()
-        if c['provider'].startswith('llm_') and any(link['from'] in prompts for link in c.get('input', []))
+        if c['provider'].startswith('rocketride.llm_') and any(link['from'] in prompts for link in c.get('input', []))
     )
 
     # One node per prompt component, configured with the file's instructions

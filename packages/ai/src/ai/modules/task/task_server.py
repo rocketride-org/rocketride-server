@@ -120,7 +120,7 @@ from ai.constants import (
 )
 from ai.common.parameters import validate_parameters
 from ai.common.utils.outbound import Outbound, OutboundSettingError, normalize_environment, read_settings
-from .pipeline import format_marker_problem
+from .pipeline import format_marker_problem, without_notes
 from ai.common.dap import TransportWebSocket, DAPBase
 from rocketride import EVENT_TYPE
 from ai.web import WebServer
@@ -3145,14 +3145,10 @@ class TaskServer(DAPBase):
         Returns:
             True for a listener or a scan, or a source whose kind cannot be read.
         """
-        from ai.account.node_deploy import pipeline_node_name
-
         component = next((c for c in components if c.get('id') == source), None)
         if component is None:
             return True
-        # A stored pipeline may name a platform node by its rail id (``rocketride.webhook``); the engine and
-        # the resolved nodes know it by its one form, and an unknown name would read as a source of no kind
-        provider = str(pipeline_node_name(component.get('provider')) or '')
+        provider = str(component.get('provider') or '')
         try:
             if nodes is None:
                 kind = provider_source_kind(provider)
@@ -6352,6 +6348,11 @@ class TaskServer(DAPBase):
                 pipeline without its format marker.
             ValueError: The source component is not in the pipeline.
         """
+        # Step 0: a note is no node. The control runs the pipeline without its
+        # notes, so nothing resolved, keyed, written to the task file or
+        # fetched for the run ever meets one (the stored document keeps them)
+        control.pipeline = without_notes(control.pipeline)
+
         # Step 1: the resolved source stamped, and a config for the source
         # component, so a stored pipeline and a started one read the same
         _apply_source_defaults(control.pipeline, control.source)
@@ -6447,12 +6448,6 @@ class TaskServer(DAPBase):
             PermissionError: A spec on ``@public`` declares roots, or names a
                 published node no rung serves its owner.
         """
-        from ai.account.node_deploy import with_node_names
-
-        # Step 0: a node of the platform's namespace is named in one form from here on: `rocketride.<type>`
-        # and `<type>` are the same node, and the engine loads it by its type
-        control.pipeline = with_node_names(control.pipeline)
-
         # The nodes the pipeline names, as the owner's rungs serve them: the published ones (``nodes``,
         # whose versions the server keeps apart on one disk) and the seeded ones (``platform_nodes``), both
         # handed to the run when it asks for its nodes over its data channel (node_fetch). Every lookup of
@@ -7657,18 +7652,14 @@ class TaskServer(DAPBase):
             # and ``ttl`` are ignored, and the reply names them (``ignored``).
             # A run with no person (an unattended team, org or public run)
             # has no personal layer to keep
-            from ai.account.node_deploy import with_node_names
-
             launch_args = args
             kept_roots = None
             kept_nodes = None
             compared: Optional[str] = None
             ignored: Optional[List[str]] = None
             if not self._restarts_as_own_person(control, account_info):
-                # The control's pipeline names its nodes in their one form (``_build_spec``, step 0): the body
-                # is compared in that form, so ``rocketride.<type>`` for ``<type>`` is no change
                 compared = _canonical_pipeline(control.pipeline)
-                if _canonical_pipeline(with_node_names(candidate.pipeline)) != compared:
+                if _canonical_pipeline(candidate.pipeline) != compared:
                     raise TaskPermissionDenied(CONST_RESTART_OTHERS_CHANGED)
                 launch_args = self._spec_launch_args(control)
                 kept_roots = control.roots

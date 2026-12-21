@@ -94,32 +94,32 @@ from .test_task_server import _bound_ttl_pushes
 #: stored config. ``local_tool`` is not a catalog node (a custom node in the
 #: engine's ``nodes/`` folder): it shares by shape like any other node (plan 4.4).
 DEFAULTS: Dict[str, Dict[str, Any]] = {
-    'webhook': {'type': 'webhook', 'mode': 'Source', 'hideForm': True},
-    'prompt': {'instructions': ['Answer the question.'], 'maxTokens': 1024, 'stream': False, 'label': ''},
-    'local_tool': {'depth': 1},
-    'rocketride_sql': {'scope': 'org'},
-    'tool_pipe': {'tool_description': '', 'return_type': 'text'},
+    'rocketride.webhook': {'type': 'rocketride.webhook', 'mode': 'Source', 'hideForm': True},
+    'rocketride.prompt': {'instructions': ['Answer the question.'], 'maxTokens': 1024, 'stream': False, 'label': ''},
+    'rocketride.local_tool': {'depth': 1},
+    'rocketride.rocketride_sql': {'scope': 'org'},
+    'rocketride.tool_pipe': {'tool_description': '', 'return_type': 'text'},
 }
 PATHS = {
-    'webhook': 'nodes.webhook',
-    'prompt': 'nodes.prompt',
-    'local_tool': 'nodes.local_tool',
-    'tool_pipe': 'nodes.tool_pipe',
+    'rocketride.webhook': 'nodes.webhook',
+    'rocketride.prompt': 'nodes.prompt',
+    'rocketride.local_tool': 'nodes.local_tool',
+    'rocketride.tool_pipe': 'nodes.tool_pipe',
 }
 #: The catalog's ``classType`` words, as the services declare them.
 CLASSES = {
-    'webhook': ['source', 'webhook'],
-    'prompt': ['llm'],
-    'local_tool': ['tool'],
-    'rocketride_sql': ['database'],
-    'tool_pipe': ['tool'],
+    'rocketride.webhook': ['source', 'webhook'],
+    'rocketride.prompt': ['llm'],
+    'rocketride.local_tool': ['tool'],
+    'rocketride.rocketride_sql': ['database'],
+    'rocketride.tool_pipe': ['tool'],
 }
 #: The ``sourceKind`` each service declares: the webhook and the Pipeline Tool
 #: are request sources; a service that declares none (a prompt, a tool) is a
 #: scan, so as the entry source it drives itself (a listener's shape).
-KINDS = {'webhook': 'request', 'tool_pipe': 'request'}
+KINDS = {'rocketride.webhook': 'request', 'rocketride.tool_pipe': 'request'}
 #: The keys each provider flags ``param`` (what a pipeline may expose per call).
-PARAMS = {'prompt': ('instructions',)}
+PARAMS = {'rocketride.prompt': ('instructions',)}
 #: The declared type of each leaf, as a leaf descriptor would say it.
 TYPES = {bool: 'boolean', int: 'integer', float: 'number', str: 'string', list: 'array'}
 
@@ -273,10 +273,10 @@ def _pipeline(*, instructions=None, parameters=None, project_id='docBrain', extr
     """A webhook -> prompt pipeline; ``extra`` appends one more component."""
     prompt_config = {} if instructions is None else {'instructions': instructions}
     components = [
-        {'id': 'webhook_1', 'provider': 'webhook', 'config': {}},
+        {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}},
         {
             'id': 'prompt_1',
-            'provider': 'prompt',
+            'provider': 'rocketride.prompt',
             'config': prompt_config,
             'input': [{'lane': 'questions', 'from': 'webhook_1'}],
         },
@@ -369,7 +369,7 @@ def test_one_config_value_apart_is_the_same_shape_and_another_configuration(cata
     # By stack index (the engine's walk, or the id order without it), the configs resolved
     prompt, webhook = a.index_map.to_index('prompt_1'), a.index_map.to_index('webhook_1')
     assert a.config_by_index[prompt]['instructions'] == ['Be brief.']
-    assert a.config_by_index[webhook] == DEFAULTS['webhook']
+    assert a.config_by_index[webhook] == DEFAULTS['rocketride.webhook']
     # The open carries the STORED form (the engine resolves it); the identity hashes the resolved one
     assert (a.stored_by_index[prompt], a.stored_by_index[webhook]) == ({'instructions': ['Be brief.']}, {})
     spelled = engine_content(_pipeline(instructions=['Answer the question.']), 'webhook_1', component_facts)
@@ -394,7 +394,7 @@ def test_a_door_source_shares_and_a_self_driven_source_keeps_its_owner(catalog):
     assert door.key(rung='public', owner_id='user-a') == door.key_hash
 
     # A custom (non-catalog) node shares like a catalog one: nothing certifies
-    extra = {'id': 'tool_1', 'provider': 'local_tool', 'config': {}}
+    extra = {'id': 'tool_1', 'provider': 'rocketride.local_tool', 'config': {}}
     assert not engine_content(_pipeline(extra=extra), 'webhook_1', component_facts).self_driven
 
     # An entry source whose service declares no kind is a scan (a listener's
@@ -406,7 +406,7 @@ def test_a_door_source_shares_and_a_self_driven_source_keeps_its_owner(catalog):
 
     # A component the resolver cannot resolve is an ERROR, never a private key
     # over its raw config (audit 2026-11-12): the start refuses the spec
-    unknown = {'id': 'x_1', 'provider': 'no_such_node', 'config': {}}
+    unknown = {'id': 'x_1', 'provider': 'rocketride.no_such_node', 'config': {}}
     with pytest.raises(Exception):
         engine_content(_pipeline(extra=unknown), 'webhook_1', component_facts)
 
@@ -420,10 +420,10 @@ def _tool_pipeline(*, instructions=None, project_id='docTool'):
         'name': 'Doc tool',
         'source': 'run',
         'components': [
-            {'id': 'run', 'provider': 'tool_pipe', 'config': {}},
+            {'id': 'run', 'provider': 'rocketride.tool_pipe', 'config': {}},
             {
                 'id': 'prompt_1',
-                'provider': 'prompt',
+                'provider': 'rocketride.prompt',
                 'config': prompt_config,
                 'input': [{'lane': 'text', 'from': 'run'}],
             },
@@ -453,9 +453,13 @@ def test_the_real_resolver_applies_schema_defaults():
     """Against the engine's own schema, an empty config and its defaults spelled out are one engine."""
     from ai.common.node_config import resolve_node_config
 
-    defaults = resolve_node_config('webhook', {}).to_dict()
-    empty = {'schema': 2, 'source': 'w', 'components': [{'id': 'w', 'provider': 'webhook', 'config': {}}]}
-    spelled = {'schema': 2, 'source': 'w', 'components': [{'id': 'w', 'provider': 'webhook', 'config': dict(defaults)}]}
+    defaults = resolve_node_config('rocketride.webhook', {}).to_dict()
+    empty = {'schema': 2, 'source': 'w', 'components': [{'id': 'w', 'provider': 'rocketride.webhook', 'config': {}}]}
+    spelled = {
+        'schema': 2,
+        'source': 'w',
+        'components': [{'id': 'w', 'provider': 'rocketride.webhook', 'config': dict(defaults)}],
+    }
     assert (
         engine_content(empty, 'w', component_facts).config_by_index
         == engine_content(spelled, 'w', component_facts).config_by_index
@@ -723,7 +727,7 @@ def _db_pipeline(scope='org', target='', project_id='docDb'):
     pipeline['components'].append(
         {
             'id': 'sql_1',
-            'provider': 'rocketride_sql',
+            'provider': 'rocketride.rocketride_sql',
             'config': config,
             'input': [{'lane': 'text', 'from': 'webhook_1'}],
         }
@@ -2203,7 +2207,7 @@ async def test_a_hold_the_release_pass_could_not_drop_is_refused_on_its_next_req
 async def test_a_spec_that_cannot_be_keyed_is_refused_at_start(catalog, engines):
     """An unknown node is engine_start_failed, never a private key over the raw config."""
     ts = _server()
-    unknown = {'id': 'x_1', 'provider': 'no_such_node', 'config': {}}
+    unknown = {'id': 'x_1', 'provider': 'rocketride.no_such_node', 'config': {}}
 
     with pytest.raises(TaskError) as err:
         await _start(ts, _pipeline(extra=unknown))
@@ -2215,7 +2219,7 @@ async def test_a_spec_that_cannot_be_keyed_is_refused_at_start(catalog, engines)
 async def test_a_refusal_before_a_shared_engine_starts_names_its_own_reason(catalog, engines):
     """A shared engine's holders read a fixed end, but a start refused before any engine names what refused it."""
     ts = _server()
-    unknown = {'id': 'x_1', 'provider': 'no_such_node', 'config': {}}
+    unknown = {'id': 'x_1', 'provider': 'rocketride.no_such_node', 'config': {}}
     deployment = DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='docBrain')
 
     # A team's publication, on its team's rung: the rung whose engines are shared
@@ -2341,7 +2345,7 @@ async def test_a_restart_keeps_the_controls_request_trees(catalog, engines):
     ts.trace_owners.claim('trace-1', dev.key, 7)
     rewired = _pipeline()
     rewired['components'][1]['input'] = [{'lane': 'text', 'from': 'webhook_1'}]
-    unknown = _pipeline(extra={'id': 'x_1', 'provider': 'no_such_node', 'config': {}})
+    unknown = _pipeline(extra={'id': 'x_1', 'provider': 'rocketride.no_such_node', 'config': {}})
     conn = MagicMock()
     conn._account_info = _account('user-a')
 
@@ -2666,7 +2670,13 @@ def unkillable(monkeypatch):
         # The subprocess reports its service up at once; docker wait never answers
         self.state = EngineState.STARTING
         self._confirm_running()
-        self._launch = MagicMock(returncode=None, lost=None, wait=AsyncMock(side_effect=runs_on), cleanup=AsyncMock())
+        self._launch = MagicMock(
+            returncode=None,
+            lost=None,
+            ended_before_kill=False,
+            wait=AsyncMock(side_effect=runs_on),
+            cleanup=AsyncMock(),
+        )
         started.append(self)
 
     monkeypatch.setattr(TaskEngine, 'start_task', start)
@@ -2728,7 +2738,7 @@ _PLAYS = [
         _listener(
             extra={
                 'id': 'tool_1',
-                'provider': 'local_tool',
+                'provider': 'rocketride.local_tool',
                 'config': {},
                 'input': [{'lane': 'text', 'from': 'prompt_1'}],
             }
@@ -3161,13 +3171,13 @@ async def test_a_self_driven_engine_that_cannot_name_its_one_control_refuses_to_
 
     # The engine runs a component the control's spec does not have
     extra = copy.deepcopy(engine._pipeline)
-    extra['components'].append({'id': 'zz_extra', 'provider': 'prompt', 'config': {}})
+    extra['components'].append({'id': 'zz_extra', 'provider': 'rocketride.prompt', 'config': {}})
     with pytest.raises(RuntimeError, match=r"components its control's spec does not have as they are \(zz_extra\)"):
         engine._build_task(extra)
 
     # The engine runs a component of the control's id but another provider
     swapped = copy.deepcopy(engine._pipeline)
-    next(c for c in swapped['components'] if c['id'] == 'webhook_1')['provider'] = 'local_tool'
+    next(c for c in swapped['components'] if c['id'] == 'webhook_1')['provider'] = 'rocketride.local_tool'
     with pytest.raises(RuntimeError, match=r'does not have as they are \(webhook_1\)'):
         engine._build_task(swapped)
 
@@ -3878,10 +3888,10 @@ async def test_a_source_promoted_to_a_listener_after_the_calls_own_read_is_refus
     catalog, engines, deployments, monkeypatch
 ):
     """The call reads its source's kind before the run's nodes are resolved: the kind the spec is built with decides."""
-    monkeypatch.setitem(DEFAULTS, 'telegram_src', {'mode': 'Source'})
-    monkeypatch.setitem(PATHS, 'telegram_src', 'nodes.telegram_src')
-    monkeypatch.setitem(CLASSES, 'telegram_src', ['source'])
-    monkeypatch.setitem(KINDS, 'telegram_src', 'listener')
+    monkeypatch.setitem(DEFAULTS, 'rocketride.telegram_src', {'mode': 'Source'})
+    monkeypatch.setitem(PATHS, 'rocketride.telegram_src', 'nodes.telegram_src')
+    monkeypatch.setitem(CLASSES, 'rocketride.telegram_src', ['source'])
+    monkeypatch.setitem(KINDS, 'rocketride.telegram_src', 'listener')
     # The call's own read answered from the node version served before the promotion: a request source
     monkeypatch.setattr(TaskServer, '_drives_itself', staticmethod(lambda components, source, nodes=None: False))
     ts = _server()
@@ -3891,8 +3901,13 @@ async def test_a_source_promoted_to_a_listener_after_the_calls_own_read_is_refus
         'name': 'Doc brain',
         'source': 'src_1',
         'components': [
-            {'id': 'src_1', 'provider': 'telegram_src', 'config': {}},
-            {'id': 'prompt_1', 'provider': 'prompt', 'config': {}, 'input': [{'lane': 'questions', 'from': 'src_1'}]},
+            {'id': 'src_1', 'provider': 'rocketride.telegram_src', 'config': {}},
+            {
+                'id': 'prompt_1',
+                'provider': 'rocketride.prompt',
+                'config': {},
+                'input': [{'lane': 'questions', 'from': 'src_1'}],
+            },
         ],
     }
     deployments.deploy('=team/team-1', pipeline=listener)

@@ -1,8 +1,27 @@
 name: CI
 run-name: ${{ github.event.pull_request.title || github.event.head_commit.message }} ${{ (github.event_name == 'workflow_dispatch' && github.ref_name) || '' }} ${{ github.event_name == 'merge_group' && 'merge queue' || '' }}
 
+# One run at a time per pull request: a pull request's runs share its head
+# branch's name, so a new push to it cancels the run of the push before. Every
+# other run has no head branch and takes its own run id, so nothing cancels it,
+# with one exception: a push to feat/named-pipes-v3. Merges land there faster
+# than a post-merge run finishes, and only the newest commit's run says what
+# the branch is, so those pushes share one group and a newer one cancels the
+# older run. Pushes to develop, stage, main and release/** keep a group each:
+# the prerelease follows develop's run, and none of them is cancelled.
+#
+# What a cancelled v3 run costs. Its commit shows no green CI OK: read the
+# newest commit's run, not an intermediate one. And an engine that only that
+# run would have compiled is not published to the engine cache (the cache is
+# keyed by the C++ sources, and the `engine-cache` job does not run in a
+# cancelled run), so an intermediate v3 commit whose C++ differs from both its
+# pull request's tree and the next commit's is compiled by whoever pins it,
+# instead of downloaded: slower, not broken. Pins take the tip.
 concurrency:
-  group: ci-${{ github.head_ref || github.run_id }}
+  group: >-
+    ${{ github.event_name == 'push' && github.ref == 'refs/heads/feat/named-pipes-v3'
+        && 'ci-push-feat/named-pipes-v3'
+        || format('ci-{0}', github.head_ref || github.run_id) }}
   cancel-in-progress: true
 
 on:
@@ -368,6 +387,8 @@ jobs:
       - run: node --test scripts/lib/registry.test.js
       # Flags a task module declares, accepted for its own commands only
       - run: node --test scripts/lib/module-options.test.js
+      # An app's apps.json entry and its build steps
+      - run: node --test scripts/lib/registerApp.test.js
       # Each pytest target's arguments, and ai:run-pytest's slow phase
       - run: node --test scripts/lib/pytest-targets.test.js
       # The engine's python3 port is held to the vcpkg checkout's version
@@ -516,8 +537,8 @@ jobs:
   #  Engine cache — publish the engine bundles this run compiled and tested.
   #
   #  The build job packs a bundle only for an engine it compiled itself, and
-  #  uploads it only after aptest and engtest passed on it (`builder
-  #  engine:test`). That test runs for every engine the job compiles, with or
+  #  uploads it only after every suite of the engine passed on it: aptest,
+  #  engtest, nodetest and the two Java suites (`builder engine:test`). That test runs for every engine the job compiles, with or
   #  without the rest of the suites (the `test` input, the ci:test label), so a
   #  compiled engine is always either published or the build is red. This job
   #  puts those bundles into the `engine-cache` release

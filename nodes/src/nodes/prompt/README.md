@@ -4,7 +4,7 @@ A RocketRide transformation node that merges multiple pipeline inputs into a sin
 
 ## What it does
 
-Assembles a structured `Question` object from multiple pipeline inputs and emits it downstream. This is the primary mechanism for injecting retrieved documents, extracted text, and table content into a question before it reaches an LLM or agent node. A question arriving on the `questions` lane is carried forward with its conversation, context, documents and instructions, so prompt nodes can be chained and joined; the rules are under Notes.
+Assembles a structured `Question` object from multiple pipeline inputs and emits it downstream. This is the primary mechanism for injecting retrieved documents, extracted text, and table content into a question before it reaches an LLM or agent node. A question arriving on the `questions` lane is carried forward whole (its conversation, context, documents, instructions, examples and goals, and its role, `expectJson`, filter and type), so prompt nodes can be chained and joined; the rules are under Notes.
 
 Use Prompt instead of Question when a downstream LLM needs a question together
 with instructions or accumulated context. Use Question when text only needs to
@@ -51,38 +51,49 @@ If no `instructions` are configured, the default profile supplies a single instr
 
 ### Questions are carried whole
 
-A question arriving on the `questions` lane is carried forward with everything this
-node renders from it: its questions, its conversation (history, or messages and
-tools), and its context, documents and instructions, whoever put them there. A
-client's question (a `chat()` question with its own instructions, context or
-documents) reaches the model with all of them; so does a question an upstream node
-built or added to. So prompt nodes chain (prompt → prompt) and join (two prompt
-branches → one prompt):
+A question arriving on the `questions` lane is carried forward whole, whoever put
+its parts there: its questions, its conversation (history, or messages and tools),
+its context, documents, instructions, `examples` and `goals`, and its `role`,
+`expectJson`, `filter` and `type`. A client's question (a `chat()` question with its
+own instructions, context, documents, role or filter) reaches the next node with all
+of them; so does a question an upstream node built or added to. So prompt nodes
+chain (prompt → prompt) and join (two prompt branches → one prompt):
 
 - Items keep the order they arrived in; this node's own instructions are added after
   every instruction it received, so a downstream prompt refines what came before it.
 - An item already held from an earlier input is held once: a context string, a
-  document or an instruction (title and text) equal to one already held is not added
-  again, so two branches that carry the same input give the join one copy of it. This
-  applies to the node's own instructions too. Within one question nothing is dropped.
+  document, an instruction (title and text), an example (given and result) or a goal
+  equal to one already held is not added again, so two branches that carry the same
+  input give the join one copy of it. This applies to the node's own instructions
+  too. Within one question nothing is dropped.
 - A turn has one conversation: the history, or the messages and tools, come from the
   first question that has them.
+- A question has one `role`, `expectJson`, `filter` and `type`: where two questions
+  differ in one of them, the first value received wins. A field left at the Question
+  default (no role, `expectJson` false, the default filter, type `question`) is no
+  value, so a later question that sets it is the first value received; when no
+  question sets it, the emitted question keeps the default. The node has no setting
+  of its own for these.
 - A question that carries only context, documents or instructions is input: a join
   fed by two prompt branches emits.
 
 Every item it received reaches the model, so a chain of prompt nodes sends more
-context (and uses more tokens) than its last node alone would. A question's `role`,
-`examples`, `goals`, `expectJson`, `filter` and `type` are not carried: the emitted
-question has the defaults.
+context (and uses more tokens) than its last node alone would.
 
 ### Rendered prompt structure
 
 When the question is consumed by an LLM or agent, it is rendered in this order:
 
 ```
+[the role a received question carried]
+
 ### System Instructions:
-    1) **[title]**: [each instruction a received question carried, in arrival order]
-    2) **User Instruction**: [your configured instructions]
+    1) **JSON Response Format**: [only when a received question set expectJson]
+    2) **[title]**: [each instruction a received question carried, in arrival order]
+    3) **User Instruction**: [your configured instructions]
+
+### Examples:
+    [the examples the received questions carried, in arrival order]
 
 ### Conversation History:
     [the history a received question carried]
@@ -93,13 +104,17 @@ When the question is consumed by an LLM or agent, it is rendered in this order:
 ### Documents:
     Document 1) Content: [documents a received question carried, and the documents lane, in arrival order]
 
+### Ultimate Goal:
+    1) [the goals the received questions carried, in arrival order]
+
 ### Current Task:
     [question text from questions lane]
 ```
 
 A turn-mode question (one with `messages`) is sent as provider turns instead: the
-instructions, in the same order, are the system prompt, and the context and documents
-are added to the last user message.
+role, instructions and examples, in the same order, are the system prompt, and the
+context, documents and goals are added to the last user message. The `filter` and
+`type` are not rendered: a store after the prompt searches with them.
 
 ---
 

@@ -34,7 +34,7 @@ def _store():
     with patch('nodes.store_milvus.milvus.MilvusClient') as client:
         from nodes.store_milvus.milvus import Store
 
-        config = resolveConfig(rocketlib.getServiceSchema('milvus'), {})
+        config = resolveConfig(rocketlib.getServiceSchema('rocketride.milvus'), {})
         store = Store('milvus', config, {}, client.return_value)
     return store, client.return_value
 

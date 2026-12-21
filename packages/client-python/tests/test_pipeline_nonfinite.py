@@ -81,7 +81,7 @@ def _pipeline(value):
     """
     # The setting is added after the component is written: `threshold` is no setting of the webhook node, and
     # these tests never reach a server that would resolve it; only its place in the pipeline matters to them
-    component = {'id': 'webhook_1', 'provider': 'webhook', 'config': {}}
+    component = {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}}
     component['config']['threshold'] = value
     return {
         'schema': 2,

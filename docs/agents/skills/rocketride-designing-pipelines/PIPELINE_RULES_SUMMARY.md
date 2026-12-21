@@ -64,16 +64,16 @@ Some nodes don't take their LLM/tool/memory through a data lane — they **invok
 invoker.** Example (an agent with an LLM, a tool, and memory):
 ```jsonc
 // agent: only data-lane input, NO control array
-{ "id": "agent_rocketride_1", "provider": "agent_rocketride",
+{ "id": "agent_rocketride_1", "provider": "rocketride.agent_rocketride",
   "input": [{"lane": "questions", "from": "chat_1"}] }
 // the llm declares it is controlled BY the agent:
-{ "id": "llm_openai_1", "provider": "llm_openai",
+{ "id": "llm_openai_1", "provider": "rocketride.llm_openai",
   "control": [{"classType": "llm", "from": "agent_rocketride_1"}] }
 // the tool: controlled BY the agent:
-{ "id": "tool_http_request_1", "provider": "tool_http_request",
+{ "id": "tool_http_request_1", "provider": "rocketride.tool_http_request",
   "control": [{"classType": "tool", "from": "agent_rocketride_1"}] }
 // the memory: controlled BY the agent:
-{ "id": "memory_internal_1", "provider": "memory_internal",
+{ "id": "memory_internal_1", "provider": "rocketride.memory_internal",
   "control": [{"classType": "memory", "from": "agent_rocketride_1"}] }
 ```
 A single LLM/tool/memory node may be **shared** by several invokers (add multiple entries to its
@@ -93,9 +93,9 @@ meant to validate.
 }
 ```
 `components` and `"schema": 2`, the format marker every pipeline carries, are required: a
-pipeline without the marker is refused. `project_id` (a literal GUID), `viewport` and
-`source` are **optional** in the current schema — keep `components` first and include a literal-GUID
-`project_id` as an editor convention, but they aren't hard requirements. The `source` field is
+pipeline without the marker is refused. `project_id` is required too: a start without one is
+refused. Write it as a literal id, one dot-free segment of letters, digits, `_` or `-` (a GUID is
+one). `viewport` and `source` are **optional** — keep `components` first. The `source` field is
 managed by the editor; omit it when hand-writing.
 
 ## Freshness notes (reconcile against the live engine / docs)
@@ -105,7 +105,7 @@ managed by the editor; omit it when hand-writing.
   collection, prompt) is written in the node's setting; a value that varies per request is a
   pipeline parameter, only for a field the node marks `"param": true`, never a secret.
 - **Response node:** the current docs show a single `response` provider with `config.laneName`
-  (e.g. `{ "provider": "response", "config": { "laneName": "answers" } }`). Our bundled catalog
+  (e.g. `{ "provider": "rocketride.response", "config": { "laneName": "answers" } }`). Our bundled catalog
   snapshot still lists lane-specific variants (`response_answers`, `response_text`, …). Use whatever
   the **live index / `get_services()` / `validate()`** confirms for your engine — that's authoritative;
   the bundled examples use `response_answers` to match the bundled catalog.

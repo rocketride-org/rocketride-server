@@ -1626,9 +1626,9 @@ def _launch_pipeline():
         'project_id': 'project-1',
         'source': 'src',
         'components': [
-            {'id': 'src', 'provider': 'webhook', 'config': {}},
+            {'id': 'src', 'provider': 'rocketride.webhook', 'config': {}},
             # A node that declares no credential: one that does (an LLM's) needs the egress proxy to start
-            {'id': 'out', 'provider': 'response_answers', 'config': {}},
+            {'id': 'out', 'provider': 'rocketride.response_answers', 'config': {}},
         ],
     }
 
@@ -1669,7 +1669,7 @@ def _seed_running_task(ts):
         developer_id='acme',
         project_id='project-1',
         source='src',
-        provider='webhook',
+        provider='rocketride.webhook',
         owner_id='user-1',
         owner='=user/user-1',
         roots=(),
@@ -1828,7 +1828,7 @@ async def test_start_task_without_a_source_component_says_how_to_add_one():
     pipeline = {
         'schema': 2,
         'project_id': 'project-1',
-        'components': [{'id': 'chat_1', 'provider': 'chat', 'config': {}}],
+        'components': [{'id': 'chat_1', 'provider': 'rocketride.chat', 'config': {}}],
     }
 
     with pytest.raises(ValueError) as excinfo:

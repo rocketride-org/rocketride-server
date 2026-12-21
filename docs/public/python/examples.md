@@ -213,7 +213,7 @@ async def main():
     await client.connect()
     services = await client.get_services()
     print('Available:', list(services['services'].keys()))
-    ocr = await client.get_service('ocr')  # raises if the service is unknown
+    ocr = await client.get_service('rocketride.ocr')  # raises if the service is unknown
     print('OCR definition sections:', list(ocr.keys()))
     my_token = 'existing-task-token'  # token from an earlier client.use() call
     req = client.build_request('rrext_ping', token=my_token)

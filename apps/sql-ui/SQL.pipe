@@ -2,13 +2,13 @@
   "components": [
     {
       "id": "tools_1",
-      "provider": "tools",
+      "provider": "rocketride.tools",
       "name": "Tools",
       "config": {
         "hideForm": true,
         "mode": "Source",
         "parameters": {},
-        "type": "tools",
+        "type": "rocketride.tools",
         "name": "Tools"
       },
       "ui": {
@@ -26,7 +26,7 @@
     },
     {
       "id": "db_mysql_1",
-      "provider": "db_mysql",
+      "provider": "rocketride.db_mysql",
       "name": "MySQL",
       "config": {
         "allow_execute": true,

@@ -32,7 +32,7 @@ sys.path.insert(0, str(NODES_SRC))
 
 from llm_baidu_qianfan import IValidator as qianfan_validator  # noqa: E402
 
-_LOGICAL_TYPE = 'llm_baidu_qianfan'
+_LOGICAL_TYPE = 'rocketride.llm_baidu_qianfan'
 _MODEL = 'ernie-4.5-turbo-128k'
 
 

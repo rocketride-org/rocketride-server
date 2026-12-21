@@ -122,3 +122,17 @@ def test_create_checkout_session_returns_the_reply_with_the_trial_fields():
     client.call.assert_awaited_once_with(
         'rrext_account_billing', subcommand='subscribe', orgId='org-1', appId='acme.app', priceId='price_1'
     )
+
+
+def test_create_topup_checkout_sends_credits_checkout_with_the_price_id():
+    reply = {'url': 'https://checkout.stripe.com/c/pay/cs_1'}
+    api, client = _api(reply)
+
+    assert asyncio.run(api.create_topup_checkout('org-1', 'price_1', 'https://app.example/back')) == reply
+    client.call.assert_awaited_once_with(
+        'rrext_account_billing',
+        subcommand='credits_checkout',
+        orgId='org-1',
+        priceId='price_1',
+        returnUrl='https://app.example/back',
+    )

@@ -472,6 +472,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	'billing.confirmPending': never(BILLING),
 	'billing.createCheckoutSession': never(BILLING),
 	'billing.createCreditCheckout': never(BILLING),
+	'billing.createTopupCheckout': never(BILLING),
 	'billing.purchaseTopup': never(BILLING),
 	'billing.createPortalSession': never('ask the user to open billing themselves'),
 	'billing.redeemPromoCode': never(BILLING),

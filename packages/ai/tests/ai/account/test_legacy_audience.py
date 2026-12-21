@@ -48,7 +48,11 @@ RETIRED = ['user~u1', 'team~t1', 'org~o1', '~public']
 
 ACTOR = {'userId': 'user-1', 'display': 'Rod C', 'email': 'rod@example.com'}
 #: A webhook source as the canvas writes one: a published pipe's source names a component it holds
-WEBHOOK = {'id': 'webhook_1', 'provider': 'webhook', 'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'}}
+WEBHOOK = {
+    'id': 'webhook_1',
+    'provider': 'rocketride.webhook',
+    'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
+}
 PIPE = {'schema': 2, 'project_id': 'proj-1', 'name': 'Invoice Ingest', 'source': 'webhook_1', 'components': [WEBHOOK]}
 
 

@@ -116,17 +116,20 @@ async function writeSeeds(stats, { srcDir, seedDir, copySeed, recordSeed, forget
 	// One namespace across apps, nodes and pipelines: the rail refuses a name of another kind,
 	// so the build says so first
 	const { seedIdsOf } = require('../../nodes/scripts/tasks');
-	for (const [file, key, kind] of [
-		['apps.json', 'apps', "an app's"],
-		['nodes.json', 'nodes', "a node's"],
-	]) {
-		const taken = seedIdsOf(path.join(seedDir, file), key);
-		for (const entry of entries) {
-			if (taken.has(entry.id.toLowerCase())) {
-				throw new Error(`pipelines/src/${entry.folder} is published as ${entry.id}, which is ${kind} id`);
+	const refuseOtherKinds = () => {
+		for (const [file, key, kind] of [
+			['apps.json', 'apps', "an app's"],
+			['nodes.json', 'nodes', "a node's"],
+		]) {
+			const taken = seedIdsOf(path.join(seedDir, file), key);
+			for (const entry of entries) {
+				if (taken.has(entry.id.toLowerCase())) {
+					throw new Error(`pipelines/src/${entry.folder} is published as ${entry.id}, which is ${kind} id`);
+				}
 			}
 		}
-	}
+	};
+	refuseOtherKinds();
 
 	const pipesDir = path.join(seedDir, 'pipes');
 	for (const name of names) await copySeed(path.join(srcDir, name), path.join(pipesDir, name), stats);
@@ -140,6 +143,9 @@ async function writeSeeds(stats, { srcDir, seedDir, copySeed, recordSeed, forget
 	const manifest = path.join(seedDir, 'pipes.json');
 	await fs.promises.mkdir(seedDir, { recursive: true });
 	await fs.promises.writeFile(manifest, `${JSON.stringify({ pipes: entries }, null, '\t')}\n`);
+	// Again now that the manifest is there: the node sync or an app's register step running beside
+	// this one may have written its manifest since the first check, and each reads this one
+	refuseOtherKinds();
 	// Packaged relative to dist/server, as seed/nodes.json is
 	await recordSeed(manifest, 'seed/pipes.json');
 	return entries;

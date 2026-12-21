@@ -28,9 +28,9 @@ Three services share this node's code:
 
 | Service | Protocol | Role |
 |---|---|---|
-| **File System** | `tool_filesystem://` | agent tool — read/write/delete/list/mkdir/stat |
-| **File Store** | `filestore://` | pipeline sink — persist lane data to the store |
-| **File Store Source** | `filestore_source://` | pipeline source — stream stored files into a pipeline |
+| **File System** | `rocketride.tool_filesystem://` | agent tool — read/write/delete/list/mkdir/stat |
+| **File Store** | `rocketride.filestore://` | pipeline sink — persist lane data to the store |
+| **File Store Source** | `rocketride.filestore_source://` | pipeline source — stream stored files into a pipeline |
 
 Choose **File System** when an agent must read or produce files that should remain
 available in the node storage folder. Choose **File Store** when a pipeline needs to
@@ -40,7 +40,7 @@ fully scanned, not a long-running server.
 
 ## Lanes
 
-File Store (`filestore://`), the pipeline sink:
+File Store (`rocketride.filestore://`), the pipeline sink:
 
 | Lane in | Lane out | Description |
 | --- | --- | --- |
@@ -51,7 +51,7 @@ File Store (`filestore://`), the pipeline sink:
 | `audio` | `json` | Stream chunks to the store, commit on end; emit a reference. |
 | `video` | `json` | Stream chunks to the store, commit on end; emit a reference. |
 
-File Store Source (`filestore_source://`), the pipeline source:
+File Store Source (`rocketride.filestore_source://`), the pipeline source:
 
 | Lane in | Lane out | Description |
 | --- | --- | --- |
@@ -92,7 +92,7 @@ node refuses (a whitelist pattern that is not a valid regular expression, a conf
 policy outside its choices, a URL expiry outside 1 to 3600) fails the node's start
 with a message that names the setting.
 
-### File System (`tool_filesystem://`)
+### File System (`rocketride.tool_filesystem://`)
 
 Leave the allow toggles at their defaults unless the pipeline calls for less: disable
 write access for read-only analysis agents, and enable `allowDelete` only when the
@@ -115,7 +115,7 @@ use a smaller `maxBytes` for sampling, or split the file. The cap exists because
 underlying store defaults to 100 MB per read, which could blow the agent's context
 window or OOM the engine subprocess long before the LLM ever sees the result.
 
-### File Store (`filestore://`)
+### File Store (`rocketride.filestore://`)
 
 **Where it writes**: **Target directory** (`targetDir`, default `output/`) + the
 object's original name stem, with the lane's extension rule applied — e.g.
@@ -156,7 +156,7 @@ reveals whether files exist in the store. Media chunks stream straight to the st
 so memory stays bounded regardless of file size; the file is created only once the
 first non-empty chunk arrives — an empty stream writes nothing.
 
-### File Store Source (`filestore_source://`)
+### File Store Source (`rocketride.filestore_source://`)
 
 **Path** (`path`, required): file or folder to process, relative to the
 `.node-storage` folder. If it resolves to a file, only that file is streamed; a folder

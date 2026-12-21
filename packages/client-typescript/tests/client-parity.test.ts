@@ -183,7 +183,7 @@ describe('a pipeline holding a non-finite number is refused before it is sent', 
 	const pipeline = (value: number) => ({
 		project_id: 'p1',
 		source: 'webhook_1',
-		components: [{ id: 'webhook_1', provider: 'webhook', config: { threshold: value } }],
+		components: [{ id: 'webhook_1', provider: 'rocketride.webhook', config: { threshold: value } }],
 	});
 
 	it.each([

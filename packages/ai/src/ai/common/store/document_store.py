@@ -863,9 +863,12 @@ class VectorStoreToolMixin:
         if not isinstance(name, str) or not name.strip():
             name = getattr(glb, 'serverName', None)
         if not name:
-            # Fall back to the node's logical type (e.g. 'pinecone').
+            # Fall back to the node's name after its namespace ('pinecone' for 'rocketride.pinecone'):
+            # the label is one segment of ``<server>.<tool>``, so it holds no dot
             inner = getattr(glb, 'glb', None)
             name = getattr(inner, 'logicalType', None)
+            if isinstance(name, str):
+                name = name.rpartition('.')[2]
         if not isinstance(name, str):
             name = _VECTORDB_DEFAULT_SERVER_NAME
         name = name.strip().strip('.')

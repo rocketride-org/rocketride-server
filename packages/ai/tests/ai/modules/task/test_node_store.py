@@ -20,7 +20,7 @@ X_SVG = '<svg id="x"/>'
 X_ICON = 'data:image/svg+xml;base64,' + base64.b64encode(X_SVG.encode()).decode()
 
 # An authored definition, as a seeded node's dist/ file and an uploaded node's row hold it
-SEEDED_DEFINITION = {'protocol': 'provider_x://', 'title': 'X', 'icon': 'x.svg', 'maximum': 1.0}
+SEEDED_DEFINITION = {'protocol': 'rocketride.provider_x://', 'title': 'X', 'icon': 'x.svg', 'maximum': 1.0}
 UPLOADED_DEFINITION = {'protocol': 'acme.echo://', 'title': 'Echo', 'icon': 'echo.svg', 'path': 'nodes.acme__echo'}
 
 # What the engine lists for a definition: the display fields and the resolved schema
@@ -38,7 +38,7 @@ def _entry(definition):
 
 
 def _seeded(provider='provider_x', sha='sha-x', version=3):
-    """A seeded node's row as ``resolve_platform_nodes`` hands it: its definition is a file of the version's dist/."""
+    """A seeded node's row as ``resolve_nodes`` hands it: its definition is a file of the version's dist/."""
     return {
         'nodeId': f'rocketride.{provider}',
         'module': provider,
@@ -110,7 +110,9 @@ def store(monkeypatch):
 
     monkeypatch.setattr(node_store, 'engine_entry', engine)
     # The engine has webhook itself (a server started --nodes=<folder>), nothing else
-    monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda p: {'on': 'disk'} if p == 'webhook' else None)
+    monkeypatch.setattr(
+        rocketlib, 'getServiceDefinition', lambda p: {'on': 'disk'} if p == 'rocketride.webhook' else None
+    )
     seeded_path = f'{_seeded()["artifactPath"][:-5]}/dist/services.json'
     files = _Files({seeded_path: b'// a definition may carry comments\n' + str(SEEDED_DEFINITION).encode()})
 
@@ -176,6 +178,11 @@ async def test_two_ids_of_one_folder_share_a_digest_and_are_expanded_apart(store
 
     assert expanded['definition']['protocol'] == 'acme.calendar://'
     assert len(store['engine']) == 2
+
+
+def test_the_expansion_cache_holds_2048_versions():
+    # Workspaces refetch one node per changed digest; the bound keeps every version active callers are served
+    assert node_store.EXPANDED_CACHE_SIZE == 2048
 
 
 @pytest.mark.asyncio
@@ -398,7 +405,7 @@ def _in_dist(store, node, text):
     store['files'].files[_dist(node, 'requirements.txt')] = text.encode('utf-8')
 
 
-CHROMA_PIPELINE = {'schema': 2, 'components': [{'id': 'c', 'provider': 'chroma'}]}
+CHROMA_PIPELINE = {'schema': 2, 'components': [{'id': 'c', 'provider': 'rocketride.chroma'}]}
 
 
 @pytest.mark.asyncio
@@ -429,7 +436,7 @@ async def test_a_node_the_sources_define_is_handed_the_sources_files_not_its_rai
         {
             'store_chroma': {
                 # A definition carries comments, as every services.json does
-                'services.json': b'{\n\t// chroma\n\t"protocol": "chroma://", "path": "nodes.store_chroma"\n}',
+                'services.json': b'{\n\t// chroma\n\t"protocol": "rocketride.chroma://", "path": "nodes.store_chroma"\n}',
                 'requirements.txt': b'chromadb==0.2  # the sources\r\n',
                 'sub/overrides.txt': b'numpy<2\n',
                 '__pycache__/x.pyc': b'\x00',
@@ -451,7 +458,7 @@ async def test_a_node_the_sources_define_is_handed_the_sources_files_not_its_rai
 async def test_a_source_node_with_no_requirement_file_is_not_handed_its_rail_versions(store, monkeypatch, tmp_path):
     rail = {**_seeded('chroma', sha='sha-chroma'), 'module': 'store_chroma'}
     _in_dist(store, rail, 'chromadb==0.1\n')
-    _sources(tmp_path, monkeypatch, {'store_chroma': {'services.json': b'{"protocol": "chroma://"}'}})
+    _sources(tmp_path, monkeypatch, {'store_chroma': {'services.json': b'{"protocol": "rocketride.chroma://"}'}})
 
     assert await node_store.run_requirements(CHROMA_PIPELINE, [rail]) == {}
 
@@ -465,19 +472,28 @@ async def test_a_node_only_the_sources_define_is_carried_and_one_the_pipeline_do
         tmp_path,
         monkeypatch,
         {
-            'test_probe': {'services.probe.json': b'{"protocol": "Probe://"}', 'requirements.txt': b'pytest\n'},
-            'unnamed': {'services.json': b'{"protocol": "unnamed://"}', 'requirements.txt': b'never\n'},
+            'test_probe': {
+                'services.probe.json': b'{"protocol": "RocketRide.Probe://"}',
+                'requirements.txt': b'pytest\n',
+            },
+            'unnamed': {'services.json': b'{"protocol": "rocketride.unnamed://"}', 'requirements.txt': b'never\n'},
             # No node: a folder with no definition, one whose definition cannot be read, and one whose
             # definition only mentions the protocol in a comment
             'core': {'requirements.txt': b'core-only\n'},
-            'broken': {'services.json': b'{"protocol": "broken://", not json', 'requirements.txt': b'broken\n'},
+            'broken': {
+                'services.json': b'{"protocol": "rocketride.broken://", not json',
+                'requirements.txt': b'broken\n',
+            },
             'aaa_old_probe': {
-                'services.json': b'{\n\t// "protocol": "probe://",\n\t"protocol": "old_probe://"\n}',
+                'services.json': b'{\n\t// "protocol": "rocketride.probe://",\n\t"protocol": "rocketride.old_probe://"\n}',
                 'requirements.txt': b'commented-out\n',
             },
         },
     )
-    pipeline = {'schema': 2, 'components': [{'id': 'p', 'provider': 'probe'}, {'id': 'b', 'provider': 'broken'}]}
+    pipeline = {
+        'schema': 2,
+        'components': [{'id': 'p', 'provider': 'rocketride.probe'}, {'id': 'b', 'provider': 'rocketride.broken'}],
+    }
     rail = _seeded()
     _in_dist(store, rail, 'requests\n')
 
@@ -495,11 +511,11 @@ async def test_only_the_files_the_engine_reads_as_definitions_name_a_source_node
         monkeypatch,
         {
             # Sorts first, and names the same protocol in a file the engine does not read
-            'aa_kept': {'services_old.json': b'{"protocol": "probe://"}', 'requirements.txt': b'old\n'},
-            'zz_probe': {'services.probe.json': b'{"protocol": "probe://"}', 'requirements.txt': b'new\n'},
+            'aa_kept': {'services_old.json': b'{"protocol": "rocketride.probe://"}', 'requirements.txt': b'old\n'},
+            'zz_probe': {'services.probe.json': b'{"protocol": "rocketride.probe://"}', 'requirements.txt': b'new\n'},
         },
     )
-    pipeline = {'schema': 2, 'components': [{'id': 'p', 'provider': 'probe'}]}
+    pipeline = {'schema': 2, 'components': [{'id': 'p', 'provider': 'rocketride.probe'}]}
 
     assert await node_store.run_requirements(pipeline, []) == {'zz_probe': {'requirements.txt': 'new\n'}}
 
@@ -514,13 +530,13 @@ async def test_a_compiled_node_of_the_sources_keeps_its_rail_versions_files(stor
         monkeypatch,
         {
             'hash': {
-                'services.json': b'{"protocol": "hash://"}',
+                'services.json': b'{"protocol": "rocketride.hash://"}',
                 'CMakeLists.txt': b'add_library(hash)\n',
                 'requirements.txt': b'xxhash  # the sources\n',
             }
         },
     )
-    pipeline = {'schema': 2, 'components': [{'id': 'h', 'provider': 'hash'}]}
+    pipeline = {'schema': 2, 'components': [{'id': 'h', 'provider': 'rocketride.hash'}]}
 
     assert await node_store.run_requirements(pipeline, [rail]) == {
         'hash': {'requirements.txt': 'xxhash  # the rail version\n'}
@@ -542,7 +558,12 @@ async def test_the_sources_definitions_are_read_once_and_their_requirement_files
     sources = _sources(
         tmp_path,
         monkeypatch,
-        {'store_chroma': {'services.json': b'{"protocol": "chroma://"}', 'requirements.txt': b'chromadb==0.2\n'}},
+        {
+            'store_chroma': {
+                'services.json': b'{"protocol": "rocketride.chroma://"}',
+                'requirements.txt': b'chromadb==0.2\n',
+            }
+        },
     )
     scans = []
     real_scan = node_store._scan_source_definitions
@@ -560,33 +581,27 @@ async def test_the_sources_definitions_are_read_once_and_their_requirement_files
 
 
 def _rail(monkeypatch, *, published=None, seeded=None, asked=None):
-    """The rail answers ``published`` and ``seeded`` rows; ``asked`` records the providers each was asked for."""
+    """The rail answers ``published`` and ``seeded`` rows, each by its node's id; ``asked`` records the ids asked for."""
+    served = {**(seeded or {}), **(published or {})}
 
     async def resolve_nodes(account_info, providers):
-        providers = list(providers)
-        if asked is not None:
-            asked.setdefault('published', []).append(providers)
         out = {}
         for provider in providers:
-            if provider not in (published or {}):
+            if asked is not None:
+                asked.append(provider)
+            if provider in served:
+                out[provider] = dict(served[provider])
+            elif not provider.startswith('rocketride.'):
                 raise PermissionError(f'Node {provider} is not published to you')
-            out[provider] = dict(published[provider])
         return out
 
-    async def resolve_platform_nodes(account_info, providers):
-        providers = sorted(p for p in providers if '.' not in p)
-        if asked is not None:
-            asked.setdefault('seeded', []).append(providers)
-        return {p: dict(seeded[p]) for p in providers if p in (seeded or {})}
-
     monkeypatch.setattr(node_deploy, 'resolve_nodes', resolve_nodes)
-    monkeypatch.setattr(node_deploy, 'resolve_platform_nodes', resolve_platform_nodes)
 
 
 PIPELINE = {
     'schema': 2,
     'components': [
-        {'id': 'hook', 'provider': 'webhook'},
+        {'id': 'hook', 'provider': 'rocketride.webhook'},
         {'id': 'x', 'provider': 'rocketride.provider_x'},
         {'id': 'echo', 'provider': 'Acme.Echo'},
     ],
@@ -595,49 +610,56 @@ PIPELINE = {
 
 @pytest.mark.asyncio
 async def test_a_pipelines_seeded_and_published_nodes_are_resolved_and_the_engines_own_left_to_it(store, monkeypatch):
-    asked = {}
-    _rail(monkeypatch, published={'acme.echo': _uploaded()}, seeded={'provider_x': _seeded()}, asked=asked)
+    asked = []
+    _rail(monkeypatch, published={'acme.echo': _uploaded()}, seeded={'rocketride.provider_x': _seeded()}, asked=asked)
 
     nodes = await node_store.resolve(None, PIPELINE)
 
-    assert sorted(nodes) == ['acme.echo', 'provider_x']
-    assert nodes['provider_x']['definition']['icon'] == X_ICON and nodes['provider_x']['version'] == 3
+    assert sorted(nodes) == ['acme.echo', 'rocketride.provider_x']
+    assert (
+        nodes['rocketride.provider_x']['definition']['icon'] == X_ICON
+        and nodes['rocketride.provider_x']['version'] == 3
+    )
     assert nodes['acme.echo']['schema'] == X_SCHEMA and nodes['acme.echo']['sha256'] == 'sha-echo'
     # The engine has webhook: its row is not even read
-    assert asked == {'published': [['acme.echo']], 'seeded': [['provider_x']]}
+    assert asked == ['acme.echo', 'rocketride.provider_x']
 
 
 @pytest.mark.asyncio
 async def test_a_runs_resolution_keeps_the_engines_own_rows_unexpanded_for_the_run(store, monkeypatch):
-    hook = {**_seeded('webhook', sha='sha-hook'), 'nodeId': 'rocketride.webhook'}
-    _rail(monkeypatch, published={'acme.echo': _uploaded()}, seeded={'provider_x': _seeded(), 'webhook': hook})
+    hook = _seeded('webhook', sha='sha-hook')
+    _rail(
+        monkeypatch,
+        published={'acme.echo': _uploaded()},
+        seeded={'rocketride.provider_x': _seeded(), 'rocketride.webhook': hook},
+    )
 
     published, seeded = await node_store.resolve_kinds(None, PIPELINE)
 
-    assert sorted(published) == ['acme.echo'] and sorted(seeded) == ['provider_x', 'webhook']
-    assert 'entry' in seeded['provider_x'] and 'entry' not in seeded['webhook']
-    assert seeded['webhook']['definition'] == 'services.json'
+    assert sorted(published) == ['acme.echo'] and sorted(seeded) == ['rocketride.provider_x', 'rocketride.webhook']
+    assert 'entry' in seeded['rocketride.provider_x'] and 'entry' not in seeded['rocketride.webhook']
+    assert seeded['rocketride.webhook']['definition'] == 'services.json'
 
 
 @pytest.mark.asyncio
 async def test_a_published_node_no_rung_serves_refuses_a_run_and_is_left_out_of_a_description(store, monkeypatch):
-    _rail(monkeypatch, published={}, seeded={'provider_x': _seeded()})
+    _rail(monkeypatch, published={}, seeded={'rocketride.provider_x': _seeded()})
 
     with pytest.raises(PermissionError, match='acme.echo is not published to you'):
         await node_store.resolve(None, PIPELINE)
-    assert sorted(await node_store.resolve(None, PIPELINE, strict=False)) == ['provider_x']
+    assert sorted(await node_store.resolve(None, PIPELINE, strict=False)) == ['rocketride.provider_x']
 
 
 @pytest.mark.asyncio
 async def test_a_published_named_node_the_engine_has_itself_runs_whether_or_not_a_rung_serves_it(store, monkeypatch):
     # A server started --nodes=<folder> whose folder holds acme.echo: the node sources' copy is the one that runs
     monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda p: {'on': 'disk'} if p == 'acme.echo' else None)
-    _rail(monkeypatch, published={}, seeded={'provider_x': _seeded()})
+    _rail(monkeypatch, published={}, seeded={'rocketride.provider_x': _seeded()})
 
     published, seeded = await node_store.resolve_kinds(None, PIPELINE)
 
     # No rung serves it: the run is not refused, and is handed no row of it
-    assert published == {} and sorted(seeded) == ['provider_x']
+    assert published == {} and sorted(seeded) == ['rocketride.provider_x']
 
     # A rung serves it: its row is kept for the run, unexpanded, as a seeded node's of the engine's own is
     _rail(monkeypatch, published={'acme.echo': _uploaded()}, seeded={})
@@ -647,7 +669,7 @@ async def test_a_published_named_node_the_engine_has_itself_runs_whether_or_not_
 
 @pytest.mark.asyncio
 async def test_a_definition_the_engine_refuses_refuses_a_run_and_is_left_out_named_of_a_description(store, monkeypatch):
-    _rail(monkeypatch, published={'acme.echo': _uploaded()}, seeded={'provider_x': _seeded()})
+    _rail(monkeypatch, published={'acme.echo': _uploaded()}, seeded={'rocketride.provider_x': _seeded()})
 
     def engine(definition):
         if definition['protocol'] == 'acme.echo://':
@@ -658,7 +680,7 @@ async def test_a_definition_the_engine_refuses_refuses_a_run_and_is_left_out_nam
 
     with pytest.raises(RuntimeError, match='is refused'):
         await node_store.resolve(None, PIPELINE)
-    assert sorted(await node_store.resolve(None, PIPELINE, strict=False)) == ['provider_x']
+    assert sorted(await node_store.resolve(None, PIPELINE, strict=False)) == ['rocketride.provider_x']
     assert store['warnings'] == [
         'NODE_REFUSED: acme.echo v2 is not served: the credentials block of acme.echo is refused'
     ]
@@ -666,63 +688,63 @@ async def test_a_definition_the_engine_refuses_refuses_a_run_and_is_left_out_nam
 
 @pytest.mark.asyncio
 async def test_one_component_is_resolved_alone(store, monkeypatch):
-    asked = {}
-    _rail(monkeypatch, published={}, seeded={'provider_x': _seeded()}, asked=asked)
+    asked = []
+    _rail(monkeypatch, published={}, seeded={'rocketride.provider_x': _seeded()}, asked=asked)
 
-    nodes = await node_store.resolve(None, {'component': {'provider': 'Provider_X'}})
+    nodes = await node_store.resolve(None, {'component': {'provider': 'RocketRide.Provider_X'}})
 
-    assert sorted(nodes) == ['provider_x'] and asked['seeded'] == [['provider_x']]
+    assert sorted(nodes) == ['rocketride.provider_x'] and asked == ['rocketride.provider_x']
 
 
 @pytest.mark.asyncio
 async def test_the_nodes_a_request_uses_are_its_lookups_and_no_other_requests(store, monkeypatch):
-    _rail(monkeypatch, published={'acme.echo': _uploaded()}, seeded={'provider_x': _seeded()})
+    _rail(monkeypatch, published={'acme.echo': _uploaded()}, seeded={'rocketride.provider_x': _seeded()})
     nodes = await node_store.resolve(None, PIPELINE)
 
     node_store.use(nodes)
 
     # Each name in its one form, whatever its case
-    assert node_store.served('rocketride.provider_x') == nodes['provider_x']['definition']
-    assert node_store.schema('PROVIDER_X') == X_SCHEMA
+    assert node_store.served('rocketride.provider_x') == nodes['rocketride.provider_x']['definition']
+    assert node_store.schema('ROCKETRIDE.PROVIDER_X') == X_SCHEMA
     assert node_store.served('acme.echo')['protocol'] == 'acme.echo://'
-    assert sorted(d['protocol'] for d in node_store.custom()) == ['acme.echo://', 'provider_x://']
+    assert sorted(d['protocol'] for d in node_store.custom()) == ['acme.echo://', 'rocketride.provider_x://']
     # The engine's own node is the engine's to answer
-    assert node_store.served('webhook') is None and node_store.schema('webhook') is None
+    assert node_store.served('rocketride.webhook') is None and node_store.schema('rocketride.webhook') is None
     # Another request (another context) sees none of them
-    other = contextvars.Context().run(lambda: (node_store.custom(), node_store.served('provider_x')))
+    other = contextvars.Context().run(lambda: (node_store.custom(), node_store.served('rocketride.provider_x')))
     assert other == ([], None)
 
 
 @pytest.mark.asyncio
 async def test_a_block_that_serves_other_nodes_gives_the_requests_own_back_after_it(store, monkeypatch):
-    _rail(monkeypatch, published={'acme.echo': _uploaded()}, seeded={'provider_x': _seeded()})
+    _rail(monkeypatch, published={'acme.echo': _uploaded()}, seeded={'rocketride.provider_x': _seeded()})
     nodes = await node_store.resolve(None, PIPELINE)
-    node_store.use({'provider_x': nodes['provider_x']})
+    node_store.use({'rocketride.provider_x': nodes['rocketride.provider_x']})
 
     with node_store.using({'acme.echo': nodes['acme.echo']}):
-        assert node_store.served('provider_x') is None and node_store.served('acme.echo') is not None
+        assert node_store.served('rocketride.provider_x') is None and node_store.served('acme.echo') is not None
 
-    assert node_store.served('provider_x') is not None and node_store.served('acme.echo') is None
+    assert node_store.served('rocketride.provider_x') is not None and node_store.served('acme.echo') is None
 
 
 def test_a_row_left_to_the_engine_serves_no_definition():
     # A resolved run keeps the engine's own node's row (no expansion): it is no custom service
-    row = {**_seeded('webhook'), 'nodeId': 'rocketride.webhook'}
+    row = _seeded('webhook')
 
-    assert node_store.published_definitions({'webhook': row}) == {}
+    assert node_store.published_definitions({'rocketride.webhook': row}) == {}
 
 
 def test_a_provider_is_read_where_a_component_names_it_and_nowhere_else():
     # No node inserts another: a provider nested in a config is not one the pipeline names
     components = [
         # old shape on purpose: a provider nested in a config, which must not be read as a provider
-        {'provider': 'Webhook', 'config': {'llm': {'provider': 'provider_y'}}},
-        {'provider': 'Provider_X'},
-        {'provider': 'rocketride.llm_z'},
+        {'provider': 'RocketRide.Webhook', 'config': {'llm': {'provider': 'rocketride.provider_y'}}},
+        {'provider': 'RocketRide.Provider_X'},
+        {'provider': 'acme.llm_z'},
         'not a component',
     ]
 
-    assert node_store._providers_of(components) == {'webhook', 'provider_x', 'llm_z'}
+    assert node_store._providers_of(components) == {'rocketride.webhook', 'rocketride.provider_x', 'acme.llm_z'}
 
 
 def test_node_config_falls_back_to_the_schema_of_a_node_the_request_resolved(store, monkeypatch):
@@ -731,22 +753,22 @@ def test_node_config_falls_back_to_the_schema_of_a_node_the_request_resolved(sto
 
     monkeypatch.setattr(node_config, 'getServiceSchema', lambda provider: None)
     node = {**_seeded(), 'definition': SEEDED_DEFINITION, 'entry': {}, 'schema': X_SCHEMA}
-    with node_store.using({'provider_x': node}):
-        assert node_config.node_schema('Provider_X') == X_SCHEMA
+    with node_store.using({'rocketride.provider_x': node}):
+        assert node_config.node_schema('RocketRide.Provider_X') == X_SCHEMA
         assert node_config.node_schema('unknown') is None
-    assert node_config.node_schema('provider_x') is None
+    assert node_config.node_schema('rocketride.provider_x') is None
 
     # A node the engine knows is the engine's, whatever the request holds
     own = {'properties': [], 'params': [], 'capabilities': 1}
     monkeypatch.setattr(node_config, 'getServiceSchema', lambda provider: own)
-    with node_store.using({'provider_x': node}):
-        assert node_config.node_schema('provider_x') == own
+    with node_store.using({'rocketride.provider_x': node}):
+        assert node_config.node_schema('rocketride.provider_x') == own
 
 
 # ==== The credential declarations ======================================================
 
 DECLARATION = {
-    'protocol': 'provider_x://',
+    'protocol': 'rocketride.provider_x://',
     'title': 'X',
     'properties': [],
     'credentials': {'type': 'xkey', 'label': 'X'},
@@ -785,7 +807,7 @@ async def test_the_declarations_are_the_serving_public_platform_rows_ones_and_th
 
     dropped = []
     monkeypatch.setattr(credential_types, 'forget_credential_types', lambda: dropped.append(True))
-    other = {**DECLARATION, 'protocol': 'provider_y://'}
+    other = {**DECLARATION, 'protocol': 'rocketride.provider_y://'}
     asked = _public_rows(
         monkeypatch,
         [
@@ -795,7 +817,7 @@ async def test_the_declarations_are_the_serving_public_platform_rows_ones_and_th
             _row('rocketride.disabled', other, state='disabled'),
             _row('rocketride.pending', other, review='submit'),
             _row('rocketride.plain', None),  # no credentials block declares a form
-            _row('rocketride.webhook', {**other, 'protocol': 'webhook://'}),  # the engine has it itself
+            _row('rocketride.webhook', {**other, 'protocol': 'rocketride.webhook://'}),  # the engine has it itself
         ],
     )
 
@@ -901,13 +923,13 @@ def _keyed_node(monkeypatch):
     from ai.credentials import credential_types
 
     monkeypatch.setattr(credential_types, 'credential_types', lambda: _Types())
-    _rail(monkeypatch, published={}, seeded={'provider_x': _seeded()})
+    _rail(monkeypatch, published={}, seeded={'rocketride.provider_x': _seeded()})
     keyed = {**SEEDED_DEFINITION, 'credentials': {'type': 'xkey', 'label': 'X'}}
     path = f'{_seeded()["artifactPath"][:-5]}/dist/services.json'
     return path, str(keyed).encode()
 
 
-X_PIPELINE = {'schema': 2, 'components': [{'id': 'x', 'provider': 'provider_x'}]}
+X_PIPELINE = {'schema': 2, 'components': [{'id': 'x', 'provider': 'rocketride.provider_x'}]}
 
 
 @pytest.mark.asyncio
@@ -926,7 +948,7 @@ async def test_a_node_whose_credential_type_was_seeded_after_the_start_is_learnt
     asked = _public_rows(monkeypatch, [_row('rocketride.provider_x', DECLARATION)])
     nodes = await node_store.resolve(None, X_PIPELINE)
 
-    assert sorted(nodes) == ['provider_x']
+    assert sorted(nodes) == ['rocketride.provider_x']
     assert len(asked) == 1 and node_store.declarations() == (True, [DECLARATION])
 
     # The type is held now: the next request reads nothing
@@ -944,7 +966,7 @@ async def test_a_credential_type_no_row_declares_asks_for_one_read_not_one_on_ea
 
     # No row declares xkey: the first request reads the rail again, the ones after it do not
     for _ in range(3):
-        assert sorted(await node_store.resolve(None, X_PIPELINE)) == ['provider_x']
+        assert sorted(await node_store.resolve(None, X_PIPELINE)) == ['rocketride.provider_x']
     assert len(asked) == 2 and node_store.declarations() == (True, [])
 
     # Once the time between two such reads has passed, a request asks again
@@ -993,7 +1015,7 @@ async def test_a_read_for_an_unknown_credential_type_that_fails_refuses_no_reque
     nodes = await node_store.resolve(None, X_PIPELINE)
 
     # The node is resolved as before; the failed read is reported and the types stay as they were
-    assert sorted(nodes) == ['provider_x']
+    assert sorted(nodes) == ['rocketride.provider_x']
     assert node_store.declarations() == (True, []) and node_store.unavailable() == node_store.DECLARATIONS_UNREADABLE
 
 
@@ -1003,5 +1025,5 @@ async def test_a_process_that_never_read_the_declarations_reads_none_for_an_unkn
     store['files'].files[path] = definition
     asked = _public_rows(monkeypatch, [_row('rocketride.provider_x', DECLARATION)])
 
-    assert sorted(await node_store.resolve(None, X_PIPELINE)) == ['provider_x']
+    assert sorted(await node_store.resolve(None, X_PIPELINE)) == ['rocketride.provider_x']
     assert asked == [] and node_store.declarations() == (False, [])

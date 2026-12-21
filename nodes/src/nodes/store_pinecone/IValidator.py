@@ -25,11 +25,12 @@
 Pinecone save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
-resolver (``self.config``), which refuses a missing key (empty, or nothing but
-whitespace), then the check that needs no provider: the collection (index) name
-follows Pinecone's rules. A save runs on the server's event loop, so nothing here calls
-Pinecone: a wrong key or an index of the other type is reported by the
-store's first call (``pinecone.Store._doesCollectionExist``).
+resolver (``self.config``), then the check that needs no provider: the
+collection (index) name follows Pinecone's rules. Nothing is probed: the key
+and the collections it may reach belong to the node's connection in the
+keyring, which a save does not open. A save runs on the server's event loop,
+so nothing here calls Pinecone: a wrong key or an index of the other type is
+reported by the store's first call (``pinecone.Store._doesCollectionExist``).
 """
 
 import re
@@ -77,9 +78,9 @@ class IValidator(IValidatorBase):
         Validate the stored config: its shape, then, unless ``syntaxOnly``, the local checks.
 
         Nothing here leaves the process (R418): a save runs on the server's
-        event loop. A blank key is refused by the schema check; whether Pinecone
-        takes the key, and the index type, are checked by the store's first call
-        to Pinecone.
+        event loop. The key is the node's connection's, which a save does not
+        open; whether Pinecone takes it, and the index type, are checked by the
+        store's first call to Pinecone.
         A stored value of the wrong type is a warning, never an exception.
 
         Args:

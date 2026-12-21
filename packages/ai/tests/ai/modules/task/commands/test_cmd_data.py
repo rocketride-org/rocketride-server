@@ -974,6 +974,51 @@ async def test_params_are_admitted_by_name_and_by_descriptor_and_ride_the_stamp(
     assert len(engine_log) == 1
 
 
+#: The second prompt a restart moves the public name onto
+PROMPT_2 = {
+    'id': 'prompt_2',
+    'provider': 'rocketride.prompt',
+    'config': {},
+    'input': [{'lane': 'questions', 'from': 'webhook_1'}],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'moved_to, stamped',
+    [
+        # Still exposed, on another node: the open's stamp targets the new node, as its config does
+        ({'tone': 'prompt_2.instructions'}, {'prompt_2': {'instructions': 'dry'}}),
+        # No longer exposed: refused, never sent under the old target
+        ({}, None),
+    ],
+)
+async def test_an_opens_params_are_resolved_against_the_control_it_goes_out_through(
+    catalog, engines, engine_log, moved_to, stamped
+):
+    """A restart while the open awaits its credit check changes the parameters map: the stamp reads the new one."""
+    ts = _server()
+    control = await _start(ts, _pipeline(parameters=EXPOSED, extra=PROMPT_2))
+    conn = _data_conn(ts, control)
+
+    async def restarted_meanwhile(control_):
+        """The credit check's await: a restart in place lands, and the control's map is the new one."""
+        control_.pipeline = {**control_.pipeline, 'parameters': dict(moved_to)}
+        control_.setup_declared_parameters()
+
+    conn._require_credit = restarted_meanwhile
+
+    if stamped is None:
+        with pytest.raises(TaskError) as err:
+            await _opened(ts, conn, params={'tone': 'dry'})
+        assert err.value.code == TaskError.PARAM_REJECTED
+        assert engine_log == [], 'nothing reached the engine'
+        return
+
+    await _opened(ts, conn, params={'tone': 'dry'})
+    assert engine_log[0]['_caller']['params'] == stamped
+
+
 @pytest.mark.asyncio
 async def test_the_node_schema_is_resolved_once_per_control(catalog, engines, engine_log, monkeypatch):
     """The resolved view is cached on the control for the pipeline's life and dropped with it.
@@ -1086,7 +1131,7 @@ def _stamp_units(prepare) -> float:
     conn = MagicMock(_account_info=_caller(), request_context=None)
     arguments = {'subcommand': 'write', 'pipeId': 1, 'data': b'x' * 65536, '_caller': {'userId': 'x'}}
     reference = _per_call(lambda: copy.deepcopy(_REFERENCE))
-    stamp = _per_call(lambda: prepare(conn, control, arguments, correlation_id='req', params=None))
+    stamp = _per_call(lambda: prepare(conn, control, arguments, correlation_id='req', admitted_params=None))
     return stamp / reference
 
 

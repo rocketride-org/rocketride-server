@@ -1087,7 +1087,7 @@ _FULL_CONFIG = {'apiKeyId': 'kid', 'apiKeySecret': 'ksec', 'owner': 'acme', 'wor
 def _run_begin_global(cfg):
     """Start the node's IGlobal on a stored config; ``self.config`` resolves it through the engine's schema."""
     g = _gmod.IGlobal()
-    g.glb = types.SimpleNamespace(logicalType='tool_guild', connConfig=cfg)
+    g.glb = types.SimpleNamespace(logicalType='rocketride.tool_guild', connConfig=cfg)
     g.beginGlobal()
     return g
 
@@ -1310,7 +1310,7 @@ def test_verify_tls_is_the_controls_config():
     """The control's config holds verifyTls (it is no longer a param it refuses), and the IGlobal reads it."""
     from .framework.controls import control_config
 
-    assert control_config('tool_guild', {**_FULL_CONFIG, 'verifyTls': False}).verifyTls is False
+    assert control_config('rocketride.tool_guild', {**_FULL_CONFIG, 'verifyTls': False}).verifyTls is False
     assert _run_begin_global({**_FULL_CONFIG, 'verifyTls': False}).verify_tls is False
 
 

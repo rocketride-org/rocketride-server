@@ -52,8 +52,8 @@ from test.framework.discovery import _parse_service_json
 
 NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'graph_hydradb'
 
-#: The node's logical type (its protocol, db_hydradb://).
-PROVIDER = 'db_hydradb'
+#: The node's logical type (its protocol, rocketride.db_hydradb://).
+PROVIDER = 'rocketride.db_hydradb'
 
 #: A key a saved pipe held, which no warning or error may name.
 KEY = 'hdb-SAVED-hydradb-key'  # gitleaks:allow (a fixture: a key a saved pipe held)

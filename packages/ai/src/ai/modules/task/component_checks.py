@@ -42,7 +42,13 @@ from ai.common.node_config import node_schema
 from ai.common.parameters import validate_parameters
 
 from .address import validate_segment
-from .pipeline import engine_env_macro_errors, format_marker_problem, non_finite_number_errors
+from .pipeline import (
+    engine_env_macro_errors,
+    format_marker_problem,
+    node_name_problem,
+    non_finite_number_errors,
+    without_notes,
+)
 from .types import TaskError
 
 
@@ -431,16 +437,12 @@ def _is_source_node(provider: Any) -> bool:
     """
     from rocketlib import IJson, getServiceDefinition
 
-    from ai.account.node_deploy import pipeline_node_name
-
     from . import node_store
 
     if not isinstance(provider, str) or not provider:
         return False
-    # A platform node's rail id (`rocketride.<type>`) names its type
-    name = str(pipeline_node_name(provider))
-    definition = getServiceDefinition(name)
-    definition = IJson.toDict(definition) if definition is not None else node_store.served(name)
+    definition = getServiceDefinition(provider)
+    definition = IJson.toDict(definition) if definition is not None else node_store.served(provider)
     class_types = definition.get('classType') if isinstance(definition, dict) else None
     if isinstance(class_types, str):
         class_types = [class_types]
@@ -494,6 +496,25 @@ def start_sources(pipeline: Dict[str, Any]) -> List[str]:
     return list(dict.fromkeys([*sources, *nodes]))
 
 
+def source_type_problem(pipeline: Dict[str, Any]) -> Optional[str]:
+    """
+    Why a start from one of a pipeline's sources would be refused for the source's type, or None.
+
+    A start checks the type of the source it starts from only (``node_name_problem``), and a published pipe or an
+    app's pipe may later be started from any of them (``start_sources``), so publish and app deploy check each.
+
+    Args:
+        pipeline: The whole pipeline.
+
+    The components are read once, whatever the number of sources: a pipe of many sources costs no more than one.
+
+    Returns:
+        The refusal of the first such component in the pipeline's order, or None.
+    """
+    sources = frozenset(start_sources(pipeline))
+    return node_name_problem(pipeline, sources=sources) if sources else None
+
+
 def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     """
     Why publish refuses a pipe's content, or None: every check a pipe's registry version must pass, in order.
@@ -503,10 +524,11 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     component id grammar) is the caller's, which holds them. In order: the format marker; the engine's ``$ENV[...]``
     macro, which every start refuses; a NaN or an infinity, which no JSON reader takes; what a start refuses in a
     component (no provider, one no node serves, a config its node's schema refuses); the shape the engine's validate
-    refuses (a duplicate id, an input, a control or a source naming no component); a pipe nothing can enter; a
-    component one of its sources reaches deeper than the engine calls; a node's own rule (a reserved value) on a node
-    one of them reaches; and the parameters map, which is frozen into the artifact. A wiring fault only validate
-    names (a lane a node does not take) is not refused: it never stops a start.
+    refuses (a duplicate id, an input, a control or a source naming no component); a pipe nothing can enter; one of
+    its sources whose type is not its node's full name; a component one of its sources reaches deeper than the
+    engine calls; a node's own rule (a reserved value) on a node one of them reaches; and the parameters map, which
+    is frozen into the artifact. A wiring fault only validate names (a lane a node does not take) is not refused: it
+    never stops a start.
 
     Args:
         pipeline: The pipe's flat pipeline.
@@ -515,6 +537,10 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
         The refusal, each problem of the first failing check joined by ``'; '``, or None when the pipe may be
         published.
     """
+    # A note is no node: every check of the pipe's NODES below reads it without its notes. The artifact keeps
+    # them, so what must hold for the whole stored document (its numbers) is checked on the document as written
+    written = pipeline
+    pipeline = without_notes(pipeline)
     # A pipe without its format marker is no artifact: nothing reads its format
     problem = format_marker_problem(pipeline)
     if problem is not None:
@@ -524,7 +550,7 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     if macros:
         return '; '.join(entry['message'] for entry in macros)
     # A NaN or an infinity is no JSON: the artifact would be text no reader takes, the engine's included
-    numbers = non_finite_number_errors(pipeline)
+    numbers = non_finite_number_errors(written)
     if numbers:
         return '; '.join(entry['message'] for entry in numbers)
 
@@ -537,11 +563,14 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     if not refused:
         problem = no_source_problem(pipeline)
         refused = [{'message': problem}] if problem else []
-    # A published pipe is entered by any of its sources: a component one of them reaches deeper than the engine
-    # calls, then a node's own rules on every node one of them reaches (the depth check bounds the size first)
+    # A published pipe is entered by any of its sources: a source whose type is not its node's full name (the
+    # marker check above read only the default's), a component one of them reaches deeper than the engine calls,
+    # then a node's own rules on every node one of them reaches (the depth check bounds the size first)
     if not refused:
         sources = start_sources(pipeline)
-        refused = chain_depth_problems(pipeline, sources)
+        named = source_type_problem(pipeline)
+        refused = [{'message': named}] if named else []
+        refused = refused or chain_depth_problems(pipeline, sources)
         refused = refused or node_rule_problems(pipeline.get('components'), reached_ids(pipeline, sources))
     if refused:
         return '; '.join(entry['message'] for entry in refused)

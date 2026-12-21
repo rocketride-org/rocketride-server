@@ -91,7 +91,7 @@ export interface PipelineBoundConnection extends SavedConnectionBase {
 /** A connection that owns its node config (temp tool pipeline on open). */
 export interface DirectConnection extends SavedConnectionBase {
 	mode: 'direct';
-	/** Component provider, e.g. 'db_mysql'. */
+	/** Component provider, e.g. 'rocketride.db_mysql'. */
 	provider: string;
 	/**
 	 * The node configuration (NodeConfigForm output). It holds no login

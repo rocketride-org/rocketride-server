@@ -45,8 +45,87 @@ So a version you published on 3.6 has to be rewritten and published again.
 Validating a single component needs no marker. A `version` member a 3.6
 pipeline carries is ignored.
 
-Adding the marker is not enough on its own: also rewrite each component's
-configuration, as below.
+Adding the marker is not enough on its own: also name each node in full and
+rewrite each component's configuration, as below.
+
+## Name each node in full
+
+A component's `provider` is the node's full name: the namespace of whoever
+publishes the node, a dot, and the node's name. Every node RocketRide ships is
+in the `rocketride` namespace, so `webhook` is now `rocketride.webhook` and
+`llm_openai` is `rocketride.llm_openai`. A node your own organization uploaded
+already has its full name (`acme.my_node`).
+
+```json
+// 3.6
+{ "id": "webhook_1", "provider": "webhook", "config": { "mode": "Source", "type": "webhook" } }
+
+// 4.0
+{ "id": "webhook_1", "provider": "rocketride.webhook", "config": { "mode": "Source", "type": "rocketride.webhook" } }
+```
+
+The component's own `id` (`webhook_1`) does not change, and neither does
+anything that refers to it (`input`, `control`, `source`).
+
+A provider without its namespace is refused at validate, start, restart and
+publish, naming the component and the name to write:
+
+```text
+Pipeline component "webhook_1" names its node "webhook" without its namespace: write the node's full name, "rocketride.webhook" for a node the platform ships
+```
+
+A component marked as a source (`"mode": "Source"` in its configuration) that
+stores a `type` there must hold the same full name, or leave `type` out, because
+the engine loads a source by that value:
+
+```text
+Pipeline component "webhook_1" is a source whose "type" is "webhook": write the node's full name there too, "rocketride.webhook"
+```
+
+Starting a published version adds `, and publish the pipeline again` to either
+sentence.
+
+Two things follow from the name on a self-hosted engine that scans or syncs a
+store (the file system, S3, Azure Blob, SharePoint):
+
+- An object's URL begins with the node's full name:
+  `rocketride.filesys://...` where 3.6 wrote `filesys://...`.
+- The state a sync keeps between runs is stored under the node's name, and the
+  state stored under the old name is not read. The first sync after the upgrade
+  is a full one.
+
+### Rebuild the indexes filled before the upgrade
+
+An object that arrives with no ID of its own is given one made from its URL, and
+that URL now begins with the full name. So a document indexed by 3.6 gets a
+different object ID the first time it is processed after the upgrade. A vector
+store replaces a document by its object ID: it finds no rows under the new ID,
+keeps the rows written under the old one, and every search then returns that
+document twice. An object ID an application saved before the upgrade no longer
+matches what is written after it.
+
+This holds for what comes from a file system scan, Azure Blob, the file store
+source, the scraper source, Discord, Telegram files, and files sent to a
+webhook, chat, dropper or tools source under a file name (an SDK upload names
+its file). It does not hold for S3 and S3-compatible stores, whose object ID is
+the object's ETag.
+
+Nothing converts the old IDs. After the upgrade, empty each vector store
+collection, index or table that one of these sources fills (or point the
+pipeline at a new one) and fill it again. A source that reads a store (a file
+system scan, Azure Blob, the file store source, the scraper source) fills it
+when the pipeline runs again. A webhook, chat, dropper or tools source holds
+no files of its own: running its pipeline again sends nothing, so keep the
+original files and send each one again. Do not empty a collection whose files
+you no longer have; it stays searchable as it is, and only a file sent again
+after the upgrade appears in it twice.
+
+To keep a way back to 3.6, fill a new collection and leave the old one
+untouched until you no longer need it. 3.6 makes the old IDs again, so it
+cannot replace rows written after the upgrade, and a collection emptied in
+place is not restored by going back. The old collection also lacks every file
+a webhook, chat, dropper or tools source received after the upgrade: keep
+those files and send each one again to 3.6 after going back.
 
 ## Rewrite each component's configuration
 
@@ -68,12 +147,14 @@ A key the node does not declare is refused at validate, start and publish,
 naming it (`unknown config key "<key>"`). The editor's node panel points at
 each one, so validate after the rewrite and fix what it names. The one met most
 often is `type`, which an older validate wrote onto every component: remove it,
-except on a source node, where `type` is a setting of its own.
+except on a source node, where `type` is a setting of its own and holds the
+node's full name.
 
 A provider name that was renamed or removed is not renamed for you either: a
-component naming `tool_falkordb` or `db_neo4j` fails like any unknown provider.
-Write `graph_falkordb` or `graph_neo4j`, and check that component's settings
-against the node it now names.
+component naming `rocketride.tool_falkordb` or `rocketride.db_neo4j` fails like
+any unknown provider. Write `rocketride.graph_falkordb` or
+`rocketride.graph_neo4j`, and check that component's settings against the node
+it now names.
 
 ## Where secrets and settings went
 

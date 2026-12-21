@@ -1749,17 +1749,22 @@ class TestStateAndSchedules:
 # ============================================================================
 
 #: The services' declared ``sourceKind``, as the catalog serves them
-SOURCE_KINDS = {'webhook': 'request', 'chat': 'request', 'filesys': 'scan', 'telegram': 'listener'}
+SOURCE_KINDS = {
+    'rocketride.webhook': 'request',
+    'rocketride.chat': 'request',
+    'rocketride.filesys': 'scan',
+    'rocketride.telegram': 'listener',
+}
 
 #: A deployed version with one source of each kind, and a custom node the catalog does not know
 KINDS_ARTIFACT = {
     'schema': 2,
     'project_id': 'proj-1',
     'components': [
-        {'id': 'webhook_1', 'provider': 'webhook', 'name': 'Inbox hook'},
-        {'id': 'files_1', 'provider': 'filesys'},
-        {'id': 'telegram_1', 'provider': 'telegram'},
-        {'id': 'custom_1', 'provider': 'my_custom_source'},
+        {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'name': 'Inbox hook'},
+        {'id': 'files_1', 'provider': 'rocketride.filesys'},
+        {'id': 'telegram_1', 'provider': 'rocketride.telegram'},
+        {'id': 'custom_1', 'provider': 'rocketride.my_custom_source'},
     ],
 }
 
@@ -2037,13 +2042,13 @@ def _answers(conn, *candidates, address='acme.docBrain'):
 
 
 CATALOG = {
-    'chat': {
+    'rocketride.chat': {
         'title': 'Chat',
         'classType': ['source', 'chat'],
         'sourceKind': 'request',
         'lanes': {'_source': ['questions']},
     },
-    'db_postgres': {'classType': ['database', 'tool']},
+    'rocketride.db_postgres': {'classType': ['database', 'tool']},
 }
 
 #: What the chat source of ARTIFACT is, under the address the request names.
@@ -2061,8 +2066,8 @@ ARTIFACT = {
     'project_id': 'docBrain',
     'source': 'chat',
     'components': [
-        {'id': 'chat', 'provider': 'chat', 'config': {'mode': 'Source'}},
-        {'id': 'db_main', 'provider': 'db_postgres', 'name': 'Ops DB'},
+        {'id': 'chat', 'provider': 'rocketride.chat', 'config': {'mode': 'Source'}},
+        {'id': 'db_main', 'provider': 'rocketride.db_postgres', 'name': 'Ops DB'},
     ],
 }
 

@@ -67,8 +67,9 @@ from rocketlib import debug, warning
 from ai.account import account
 from ai.common.node_summary import engine_entry
 
-#: How many expanded node versions are kept in this process, the least recently used dropped first
-EXPANDED_CACHE_SIZE = 512
+#: How many expanded node versions are kept in this process, the least recently used dropped first. Workspaces
+#: fetch one node at a time where its digest changed, so the bound holds every version the active callers are served
+EXPANDED_CACHE_SIZE = 2048
 
 # What `rocketlib.resolveConfig` consumes of a service the engine lists
 _SCHEMA_KEYS = ('properties', 'params', 'capabilities')
@@ -144,8 +145,7 @@ async def definition_of(node: Dict[str, Any]) -> Dict[str, Any]:
     services.json does.
 
     Args:
-        node: The version's ``metadata.node`` with its ``artifactPath`` (``resolve_nodes``,
-            ``resolve_platform_nodes``, ``list_nodes``).
+        node: The version's ``metadata.node`` with its ``artifactPath`` (``resolve_nodes``, ``list_nodes``).
 
     Returns:
         The definition as authored.
@@ -525,14 +525,12 @@ async def run_requirements(pipeline: Dict[str, Any], nodes: Iterable[Dict[str, A
 
 
 def _key(provider: Any) -> str:
-    """The provider a lookup is keyed by: the one form a pipeline names a node in, in lower case."""
-    from ai.account.node_deploy import pipeline_node_name
-
-    return str(pipeline_node_name(str(provider or ''))).lower()
+    """The provider a lookup is keyed by: the node's id, in lower case."""
+    return str(provider or '').lower()
 
 
 def _providers_of(components: Iterable[Any]) -> Set[str]:
-    """Every provider a pipeline names, in its one form and in lower case. A run loads nothing else."""
+    """Every provider a pipeline names, in lower case. A run loads nothing else."""
     return {_key(component.get('provider')) for component in components if isinstance(component, dict)} - {''}
 
 
@@ -609,9 +607,10 @@ async def resolve_kinds(
             library of a compiled node comes from its package). False reads none of them.
 
     Returns:
-        ``(published, seeded)``: provider -> the version's row (``resolve_nodes``,
-        ``resolve_platform_nodes``), with ``definition``, ``entry`` and ``schema`` for each node the engine
-        does not have. A seeded node no rung serves is left out (the engine says so if it has none).
+        ``(published, seeded)``: provider -> the version's row (``resolve_nodes``), the uploaded versions
+        apart from the seeded ones, with ``definition``, ``entry`` and ``schema`` for each node the engine
+        does not have. A node of the platform's namespace no rung serves is left out (the engine says so
+        if it has none).
 
     Raises:
         PermissionError: ``strict``, and a published node no rung serves the owner (or no owner) that the
@@ -621,23 +620,25 @@ async def resolve_kinds(
     # Imported here: tests replace the engine's lookup on the module
     from rocketlib import getServiceDefinition
 
-    from ai.account.node_deploy import resolve_nodes, resolve_platform_nodes
+    from ai.account.node_deploy import is_uploaded, resolve_nodes
 
     components = pipeline.get('components') if 'components' in pipeline else [pipeline.get('component')]
     providers = _providers_of(components if isinstance(components, list) else [])
     if not engine_rows:
         providers = {provider for provider in providers if getServiceDefinition(provider) is None}
-    named = sorted(provider for provider in providers if '.' in provider)
     published: Dict[str, Dict[str, Any]] = {}
-    for provider in named:
+    seeded: Dict[str, Dict[str, Any]] = {}
+    for provider in sorted(providers):
         try:
-            published.update(await resolve_nodes(account_info, [provider]))
+            served = await resolve_nodes(account_info, [provider])
         except PermissionError:
             # A node the engine has itself (--nodes=<folder>) is the one that runs, published or not: like a
             # seeded node of the node sources, it has no row to hand the run. Any other refuses a run
             if strict and getServiceDefinition(provider) is None:
                 raise
-    seeded = await resolve_platform_nodes(account_info, providers)
+            continue
+        for name, node in served.items():
+            (published if is_uploaded(node) else seeded)[name] = node
     for nodes in (published, seeded):
         for provider, node in list(nodes.items()):
             if getServiceDefinition(provider) is not None:

@@ -36,7 +36,11 @@ export function registerVscodeHostOps(bus: IOpBus, deps: IVscodeHostOpsDeps): vo
 
 	const impls: OpImplTable<HostOpMap> = {
 		'host.openExternal': async (p) => {
-			await vscode.env.openExternal(vscode.Uri.parse(assertExternalUrl(p.url)));
+			// VS Code answers false when no browser was opened (the user declined
+			// the open, or the launch failed): a caller that goes on as if the page
+			// were open (a token checkout closes its dialog) must hear of it.
+			const opened = await vscode.env.openExternal(vscode.Uri.parse(assertExternalUrl(p.url)));
+			if (!opened) throw new Error('The browser could not be opened. Try again.');
 		},
 		'host.stripeKey': async () => {
 			const client = connectionManager.getClient();
