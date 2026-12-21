@@ -78,7 +78,6 @@ class TestAccessLogRedaction:
         assert ws.server.config.timeout_graceful_shutdown == CONST_WEB_GRACEFUL_SHUTDOWN_TIMEOUT
         assert ws.server.config.timeout_graceful_shutdown > 0
 
-    @pytest.mark.full
     @pytest.mark.asyncio
     async def test_server_stop_cancels_inflight_start_and_runs_shutdown_hook(self, monkeypatch):
         """Refs #4532: stopping the server cancels a stuck in-flight start after the grace timeout and runs shutdown."""
