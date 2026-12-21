@@ -186,6 +186,12 @@ CONST_TRACE_PAYLOAD_CAP = 1_000_000
 # still ships (just under) the full megabyte, clipped rather than shrunk.
 CONST_TRACE_PREVIEW_BYTES = CONST_TRACE_PAYLOAD_CAP - 1_024
 
+# Characters of a failed start's error the engine's line keeps and masks: an
+# error that quotes what a task wrote while it started (at most 4000 characters
+# and a few words) fits whole, unless repr escapes most of those characters as
+# control characters
+CONST_STARTUP_FAILURE_KEPT = 16000
+
 # How many times one event's run-log writers are resolved while one of them,
 # another engine's, closes during the resolution (TaskEngine._forward_task_event
 # Step 3). Each pass after the first opens the stream's next writer, so a
@@ -3849,6 +3855,16 @@ class TaskEngine(DAPBase):
         """
         return credential_scrub.mask(text, self.masking_keys())
 
+    def masked_cut_text(self, text: Any) -> Any:
+        """
+        As :meth:`masked_log_line`, for what a task or its runtime's CLI wrote while the task started.
+
+        That text may begin inside a value (only its last bytes are kept) or end inside one (a CLI killed while it
+        passed the task's output on, a read cut short): a head that ends a held value and a tail that begins one are
+        masked too (``credential_scrub.mask_cut``).
+        """
+        return credential_scrub.mask_cut(text, self.masking_keys())
+
     def _unlinger(self, control_key: str) -> None:
         """Stop masking this engine's text with the control's values: nothing more of the control's prints here."""
         lingering = self._lingering_controls()
@@ -6935,6 +6951,7 @@ class TaskEngine(DAPBase):
                     shared_host=self._shares_host(),
                     debug_attach=debug_attach,
                     env_dir=env_dir,
+                    scrub=self.masked_cut_text,
                 )
             )
             # A task of its own, which a stop cancels: a pod can stay Pending for the whole start timeout
@@ -7060,8 +7077,22 @@ class TaskEngine(DAPBase):
             # is ended by the teardown, which records a failed start: a child
             # that exited 0 by itself meanwhile did not complete a run
             self._start_failed = True
+            # Masked before the teardown, which stops masking the values of the controls that let go meanwhile: only
+            # the error's first characters, so the mask's work on the loop stays small however large the error is
+            said = repr(e)
+            if len(said) > CONST_STARTUP_FAILURE_KEPT:
+                kept = self.masked_cut_text(said[:CONST_STARTUP_FAILURE_KEPT])
+                more = len(said) - CONST_STARTUP_FAILURE_KEPT
+                # The mask masks a value's start the cut leaves from MIN_TAIL characters: a shorter one is left out
+                if kept != credential_scrub.WITHHELD and not kept.endswith(credential_scrub.MASK):
+                    short = credential_scrub.MIN_TAIL - 1
+                    kept, more = kept[:-short], more + short
+                said = f'{kept}... ({more} more characters not shown)'
+            else:
+                said = self.masked_log_line(said)
+            failure = f'Task startup failed: {said}'
             await self._terminated()
-            self.debug_message(f'Task startup failed: {e!r}')
+            self.debug_message(failure)
             raise
 
     def _cancel_launching(self) -> None:
