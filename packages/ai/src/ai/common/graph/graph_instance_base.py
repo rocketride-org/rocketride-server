@@ -447,8 +447,9 @@ class GraphInstanceBase(IInstanceBase, ABC):
 
         The read check runs before the driver is touched, and the driver reads
         through its read-only path (``_read_rows``): GRAPH.RO_QUERY on
-        FalkorDB whatever ``allow_writes`` says, a READ session on Neo4j. It
-        takes no ``graph``: it reads the graph the node is configured for.
+        FalkorDB whatever ``allow_writes`` says, a READ session on Neo4j, a
+        READ ONLY transaction on AGE. It takes no ``graph``: it reads the graph
+        the node is configured for.
         """
         args = normalize_tool_input(args, tool_name='read_query')
         query = require_str(args, 'query', tool_name='read_query')
