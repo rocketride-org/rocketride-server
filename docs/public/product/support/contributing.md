@@ -100,12 +100,17 @@ version they are `azure`, `hash`, `indexer`, `msservices`, `objstore` and
 - **The engine log.** The engine writes to standard output, so
   `docker logs rocketride-engine` shows it for the container in
   [Docker](/operate/self-hosting/docker). Start the engine with
-  `--log.file PATH` to write to a file instead, and add `--log.truncate` to
+  `--log.file=PATH` to write to a file instead, and add `--log.truncate` to
   empty it at start.
-- **A run's output.** What a run's engine prints reaches clients subscribed to
-  the `output` event category, and errors and warnings land in the task status
-  `errors` and `warnings`. See [Debug a pipeline](/guides/debugging) for reading
-  them in order.
+- **A run's output.** On an engine of your own (a run started with `--isolated`
+  among its `args`, or the builder's Play), what the engine prints reaches
+  clients subscribed to the `output` event category, and errors and warnings
+  land in the task status `errors` and `warnings`. A run you start with `use()`
+  usually shares its engine with other runs. There, the engine's bare output,
+  errors and warnings go to the ops stream, which only `sys.admin` can
+  subscribe to, and the task status you read has no `errors`, `warnings` or
+  `status` message. Read the engine log instead where you can. See
+  [Debug a pipeline](/guides/debugging) for reading them in order.
 
 ### Raise the log level
 
@@ -116,9 +121,12 @@ version they are `azure`, `hash`, `indexer`, `msservices`, `objstore` and
 - **For a node's own messages.** A Python node writes with `debug()` from
   `rocketlib`, and that output is at the `debugOut` level, so `--trace=debugOut`
   shows it.
-- **For one run.** Pass the flag with the run:
-  `client.use(pipeline=pipeline, args=['--trace=debugOut'])`. A hosted engine
-  takes `--trace` from a pipeline and refuses any other engine option there.
+- **For one run.** Pass the flag with the run, with `--isolated` so the run gets
+  an engine of its own:
+  `client.use(pipeline=pipeline, args=['--isolated', '--trace=debugOut'])`. A run
+  on a shared engine does not apply `args` and lists them in the result's
+  `ignored`, so check it. A hosted engine takes `--trace` and `--isolated` from a
+  pipeline and refuses any other engine option there.
 - **Keep one level out of shared logs.** `debugProtocol` logs the raw protocol
   messages, so do not paste its output into a public issue.
 
@@ -131,16 +139,19 @@ Per-object traces are separate from the log level: they are set with
 The repository's `.vscode/launch.json` has a `Python - EaaS` configuration. It
 runs `dist/server/ai/eaas.py` under `debugpy` with the built engine binary as the
 Python interpreter, `--trace=debugOut`, `justMyCode` off and `subProcess` on, so
-a breakpoint in a node's `IInstance.py` or in the server under
-`packages/ai/src/ai` stops there. Run `./builder server:build` first so `dist/server` exists.
+a breakpoint in a node's `IInstance.py` under `nodes/src/nodes` stops there
+(`--nodes` loads nodes from source). The server runs the copy in `dist/server/ai`,
+so set server breakpoints there, and after editing `packages/ai/src/ai` run
+`./builder ai:sync` (or `server:build`) again. Run `./builder server:build` first so `dist/server` exists.
 
 ### Write a Python node
 
 A node is a directory under `nodes/src/nodes/<name>/` with an `IInstance.py`
 (required), an optional `IGlobal.py`, a `services.json` whose `path` is
 `nodes.<name>`, and a `requirements.txt`. The `__init__.py` holds only the
-license header: the engine imports each class from its own file. Test it alone
-with `./builder nodes:test`. The full contract is in
+license header: the engine imports each class from its own file. Test it
+with `./builder nodes:test --pytest-pattern=<name>` (a pytest `-k` expression); the
+repository's static checks still run after the node tests. The full contract is in
 [Adding a new node](https://github.com/rocketride-org/rocketride-server/blob/develop/docs/development/nodes/index.md#adding-a-new-node)
 and [Testing nodes](https://github.com/rocketride-org/rocketride-server/blob/develop/docs/development/nodes/testing.md).
 A node you keep on your own engine exists only there; RocketRide Cloud loads

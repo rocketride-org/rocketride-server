@@ -22,7 +22,10 @@ Errors fall into two categories depending on when they occur:
   context overflow, outage), a vector store timeout, a malformed document that
   cannot be chunked, or an agent exceeding its iteration cap. A runtime error
   **fails the object being processed**: its result carries an `error` key and
-  the pipeline stays up for the next object. Nodes that already streamed output
+  the pipeline stays up for the next object. An LLM provider error is the
+  exception: in a plain question the failure text is the answer, starting with
+  `**LLM error**`, and in turn mode it is the answer's own `error`, so check the
+  answer as well. Nodes that already streamed output
   are not rolled back, and concurrent runs on the same pipeline are unaffected.
   Some failures do not raise at all; see
   [What a failed run returns](/guides/error-handling#what-a-failed-run-returns).
@@ -163,14 +166,19 @@ packages, and a node that runs a local model (for example the transformers,
 vision, OCR and GLiNER based nodes) downloads the model weights from Hugging
 Face on first use. The run is not hung. Later runs reuse what was installed.
 
-While packages install, the task status carries the current step in `status`
+On an engine of your own (a run started with `--isolated` among its `args`),
+the task status carries the current step in `status` while packages install
 (`getTaskStatus` in TypeScript), and the engine repeats it every 5 seconds so a
-long download does not look stalled:
+long download does not look stalled. On a shared engine, where a `use()` run
+usually goes, the status you read has no `status` message: follow the engine log
+(`docker logs -f rocketride-engine`) where you have it.
 
 ```python
 status = await client.get_task_status(token)
 print(status['status'])  # for example: Downloading torch (2.7GiB)
 ```
+
+`use()` returns only once the engine is running, so watch the download from a second client: on an engine of your own, list your tasks with `get_tasks()` and pass that task's token to `get_task_status()`; on any engine, follow `docker logs -f rocketride-engine`.
 
 Package downloads show as `Downloading <package> (<size>)`. Model weight
 downloads are not reported in the status, so for a model node watch the engine
@@ -198,10 +206,15 @@ A development run (a pipeline you pass to `use()` yourself) never raises it:
 
 - **The same pipeline again** returns the control that is already live. The
   result has `reused: true` and the same control id in `token`.
-- **A changed pipeline** under the same `project_id` starts a new control beside
-  the old one. The old run keeps running on its old settings until you stop it
-  or its idle time-to-live ends (15 minutes by default, set with `ttl` in
-  seconds; `0` means never).
+- **A changed pipeline** under the same `project_id` restarts your live control
+  in place with the new pipeline: the result has `reused: true` and the same
+  control id in `token`. The exceptions: a run of an app's own pipe refuses the
+  change with an error; an isolated control keeps its pipeline for a request
+  that is not isolated, and the result lists `pipeline` in `ignored`; and a
+  control started from a different origin (another app, or by reference instead
+  of sent) is not reused, so a new control starts beside it and the old one runs
+  until you stop it or its idle time-to-live ends (15 minutes by default, set
+  with `ttl` in seconds; `0` means never).
 - **`use_existing=True`** (`useExisting: true` in TypeScript) attaches to your
   live control of that `project_id` whatever its settings. If those settings
   differ from what you sent, the result has `reused: true` and its `ignored`
@@ -210,7 +223,10 @@ A development run (a pipeline you pass to `use()` yourself) never raises it:
 
 So if an edit seems to have no effect, check `reused` and `ignored` in the
 `use()` result, and stop old controls you no longer need. Call `terminate()` in
-a `finally` block so a script that fails does not leave its run behind.
+a `finally` block so a script that fails does not leave its run behind, but only
+when the script owns the run: `terminate()` removes the control for every holder
+of its id, so a script whose `use()` returned `reused: true` while another copy
+of it runs under the same key should leave the stop to that copy.
 
 ## Pipeline starts but no output comes back
 
