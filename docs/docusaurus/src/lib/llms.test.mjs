@@ -62,7 +62,7 @@ describe('buildIndex', () => {
 		const index = await readFile(path.join(staticDir, 'llms.txt'), 'utf8');
 		const firstSection = index.indexOf('\n## ');
 		const header = index.slice(0, firstSection);
-		assert.match(header, /^> RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C\+\+, for companies and pro-builders building durable AI at production scale\./m);
+		assert.match(header, /^> RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C\+\+, for companies and pro-builders building durable AI agents at production scale\./m);
 		assert.match(header, /^MIT licensed\. /m);
 		// The list is free-form text before the first section: llms.txt reads every
 		// H2 as a list of links, so it must not have a heading of its own.
@@ -80,7 +80,11 @@ describe('buildIndex', () => {
 		assert.match(header, /reads its own key from `RR_APIKEY`/);
 		assert.match(header, /https:\/\/api\.rocketride\.ai`/);
 		const full = await readFile(path.join(staticDir, 'llms-full.txt'), 'utf8');
-		assert.match(full, /^Connect:$/m);
+		const fullHeader = full.slice(0, full.indexOf('\n---\n'));
+		assert.match(fullHeader, /^Connect:$/m);
+		assert.match(fullHeader, /claude mcp add --transport http rocketride --scope user https:\/\/api\.rocketride\.ai\/mcp/);
+		assert.match(fullHeader, /Authorization: Bearer rr_/);
+		assert.match(fullHeader, /`ROCKETRIDE_APIKEY` is the client variable/);
 	});
 
 	it('lists the official identifiers and the agent entry points in llms.txt', async () => {
