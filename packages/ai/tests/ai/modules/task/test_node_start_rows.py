@@ -13,6 +13,7 @@ from ai.modules.task.task_engine import AdmittedBinding, TaskEngine
 
 from .test_engine_stops import DOORS, _started, _until, catalog, deployments, engines, rungs, serving, ticking  # noqa: F401
 from .test_engine_stops import on_the_made_up_clock
+from .test_node_credentials import keyring  # noqa: F401
 from .test_engine_stops import world as world  # noqa: F401
 from .test_resolve_target import TEAM, _call, _caller
 from .test_task_engine_sharing import ADDRESS
@@ -206,6 +207,51 @@ async def test_a_version_that_moves_the_run_to_another_engine_is_read_by_the_nam
     ((version, row),) = store.rows
     assert (version, row['kind']) == (1, 'failed_to_start')
     assert bool(row.get('text')) is has_text and SECRET not in str(row)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('moves', [False, True], ids=['on the same engine', 'to another engine'])
+async def test_a_row_the_node_was_handed_while_versions_changed_leaves_the_text_out(keyring, moves):  # noqa: F811
+    """F4. Let in on the team's row; a version published while the node started handed it a personal row, and the next
+    one put the team's row back before the node failed. Before: the row let in and the present row were alike, so the
+    text of the personal row went into a row the team reads.
+    """
+    from ai.modules.task import task_credentials
+    from ai.modules.task.task_control import Drain
+
+    from .test_node_credentials import _engine, _fetch, _shaped
+
+    def chosen(**rows):
+        return {
+            node: SimpleNamespace(
+                account=SimpleNamespace(row_id=row_id, provider='qdrant', scope=scope),
+                scopes=task_credentials.NodeScopes(),
+            )
+            for node, (scope, row_id) in rows.items()
+        }
+
+    keyring.add('row-team', 'team', 'team-t', 'placeholder-team-key')
+    keyring.add('row-personal', 'user', 'user-a', 'placeholder-personal-key')
+    control = _shaped(['hook_1', 'store_1'], {})
+    control.credentials = chosen(store_1=('team', 'row-team'))
+    engine = _engine(control)
+    if moves:
+        engine._index_cache = IndexMap(['hook_1', 'store_1'], 2, engine_indexes=True)
+    engine.admit_binding('cid-1', control.key, None, credentials=control.credentials, index_map=control.index_map)
+    # Version 2, while the node starts: its connection is a personal one now
+    if moves:
+        control.draining = [Drain(engine=engine, global_key='gk-old', index_map=control.index_map)]
+        control.index_map = IndexMap(['hook_1', 'a_new', 'store_1'], 3, engine_indexes=True)
+    control.credentials = chosen(store_1=('user', 'row-personal'))
+    assert (await _fetch(engine, 'cid-1'))['fields']['apikey'] == 'placeholder-personal-key'
+    # Version 3 puts the team's row back; then the node fails to start
+    control.credentials = chosen(store_1=('team', 'row-team'))
+
+    binding = engine._bindings['cid-1']
+    assert node_credentials.connection_of(engine, control, binding, 'store_1') == ('user', False)
+    # Handed only the row it was let in with, it keeps the team's
+    binding.served.clear()
+    assert node_credentials.connection_of(engine, control, binding, 'store_1') == ('team', True)
 
 
 @pytest.mark.parametrize('names', [['src', 'db_1'], ['src', 'db_main']], ids=['the same name', 'renamed'])

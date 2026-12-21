@@ -301,7 +301,7 @@ def connection_of(
         ``(scope, own)``: ``user``, ``team`` or ``org``, or ``''`` for a node that has none; and whether it is
         known to be of the control's own caller. Another caller's connection is theirs to choose, so its scope is read
         as ``user``; so is one that changed since the request was admitted, for another of the same scope too, as the
-        node may have had either.
+        node may have had either, and so is any row the node was handed that is not the one it was admitted with.
     """
     own = _speaks_for_control(control, binding.caller)
 
@@ -309,15 +309,18 @@ def connection_of(
         return (str(chosen[node].account.scope), chosen[node].account.row_id) if chosen and node in chosen else ('', '')
 
     # The request's connection by the names it was admitted under; the control's present one as this engine's node is
-    # served it (credential.get): by the names of the version this engine runs, a drain's for an engine a newer
-    # version moved off. No id follows a node from one version to the next, so a node the newer version renamed reads
-    # as changed, and one it put at the node's place is never taken for it
+    # served it (credential.get): by its place in the version the control runs now, or, on an engine a newer version
+    # moved off, by the names that engine's drain keeps. No id follows a node to another engine, so a node renamed by
+    # such a move reads as changed, and one put at its place is never taken for it
     then = row(binding.credentials, _author_node(task, control, node_id, binding.index_map))
     try:
         now = row(control.credentials, _author_node(task, control, node_id))
     except ChannelRefused:
         now = ('', '')  # the pipeline has no node there now
-    if then != now:
+    # Every row the request's node was handed (credential.get): a version published while it started may have served
+    # it another, and a later one put the first back
+    handed = (binding.served or {}).get(node_id, ())
+    if then != now or any(row_id != then[1] for row_id in handed):
         return 'user', False
     scope, _ = then
     return (scope if own or not scope else 'user'), own
@@ -525,7 +528,7 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
 
     # Step 1b: the node by the id this control's pipeline wrote. The request names it by the engine's id, and
     # everything read below (the declaration, the start's choice, a caller's choice) is kept by the control's own
-    node_id = _author_node(task, control, node_id)
+    engine_node, node_id = node_id, _author_node(task, control, node_id)
 
     # Step 2: the node's declaration, from the control's own pipeline
     decl, stored = _declaration(control, node_id, type_name)
@@ -546,6 +549,9 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     # A control that keeps no such record is served the same
     if not own and isinstance(getattr(control, 'caller_rows', None), set):
         control.caller_rows.add(account.row_id)
+    # The request keeps it as well, as early: a node that then fails to start is recorded by what it may have been handed
+    # (connection_of), which versions published meanwhile may have changed and changed back
+    task.note_served(arguments.get('correlationId'), engine_node, account.row_id)
     # The engine keeps the row too, for the same reason and as early: its controls go when it stops, and one a
     # stop left running still holds the secret (TaskServer.connection_changed signals its stop again on a
     # revocation). A read that is then refused leaves a record whose revocation at most signals a stop again

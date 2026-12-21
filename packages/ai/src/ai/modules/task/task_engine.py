@@ -311,6 +311,9 @@ class AdmittedBinding(NamedTuple):
             while the binding still runs on this engine.
         credentials: The connections the control's start had chosen then, by node.
         index_map: How the control's pipeline named its nodes then.
+        served: The rows ``credential.get`` handed this binding's nodes, by the engine's node id: a version published
+            while a node started may have served it a row that neither the admitted nor the present choice names.
+            It lives and goes with the binding.
     """
 
     control_key: str
@@ -321,6 +324,7 @@ class AdmittedBinding(NamedTuple):
     version: Optional[int] = None
     credentials: Optional[Mapping[str, Any]] = None
     index_map: Any = None
+    served: Optional[Dict[str, Set[Any]]] = None
 
 
 # Environment the task subprocess inherits from the engine. The engine process
@@ -3726,7 +3730,13 @@ class TaskEngine(DAPBase):
             index_map: How its pipeline names its nodes.
         """
         self._bindings[correlation_id] = AdmittedBinding(
-            control_key, caller, dispatch=dispatch, version=version, credentials=credentials, index_map=index_map
+            control_key,
+            caller,
+            dispatch=dispatch,
+            version=version,
+            credentials=credentials,
+            index_map=index_map,
+            served={},
         )
         # The metrics learn it from the server's own record: it is one request
         # of that control, counted under who the control is now, so the count
@@ -4013,6 +4023,19 @@ class TaskEngine(DAPBase):
             return self._server.control_by_key(next(iter(self._holds)))
         except TaskError:
             return None
+
+    def note_served(self, correlation_id: Any, node_id: str, row_id: Any) -> None:
+        """
+        Record that ``credential.get`` hands a binding's node a row, before the row is read.
+
+        Args:
+            correlation_id: The binding's request id; engine-level work (none) records nothing.
+            node_id: The node, by the engine's id.
+            row_id: The row it is handed.
+        """
+        binding = self._bindings.get(correlation_id) if isinstance(correlation_id, str) and correlation_id else None
+        if binding is not None and binding.served is not None:
+            binding.served.setdefault(node_id, set()).add(row_id)
 
     def binding_caller(self, correlation_id: Any) -> Optional['AccountInfo']:
         """
