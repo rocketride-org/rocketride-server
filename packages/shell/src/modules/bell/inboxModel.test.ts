@@ -5,9 +5,9 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { InboxLine } from 'rocketride';
 import type { ShellPrefsMap, TypedPrefsStore } from '../../components/workspace/prefsStore';
-import { newCount, readSeen, sections, seenAfterOpening, writeSeen } from './inboxModel';
+import { newCount, readSeen, relTime, sections, seenAfterOpening, writeSeen } from './inboxModel';
+import type { InboxLine } from './inboxModel';
 
 /** 2026-12-20T10:00:00Z in epoch seconds. */
 const DAY = Date.parse('2026-12-20T10:00:00Z') / 1000;
@@ -21,6 +21,7 @@ const joined: InboxLine = { key: 'team_joined:t2', kind: 'team_joined', at: DAY 
 const asked: InboxLine = { key: 'asked:r1', kind: 'asked', at: DAY - 200, who: 'Member One', app: { id: 'p3', name: 'Sample app' }, status: 'open' };
 const granted: InboxLine = { key: 'request:r2', kind: 'request', at: DAY + 200, status: 'granted', app: { id: 'p1', name: 'Sample app' } };
 const declined: InboxLine = { key: 'request:r3', kind: 'request', at: DAY + 300, status: 'declined', app: { id: 'p2', name: 'Other app' } };
+const unpaid: InboxLine = { key: 'payment_failed', kind: 'payment_failed', at: DAY - 300 };
 
 test('newCount: out of tokens and open requests always count, low never, the rest only when newer than seen', () => {
 	assert.equal(newCount(null, null), 0);
@@ -46,8 +47,17 @@ test("writeSeen sets one workspace's time and keeps the others", () => {
 	assert.deepEqual(data.bellSeenAt, { 'org-1': 100, 'org-2': 50 });
 });
 
-test('sections: tokens and requests to answer wait on you, the rest are earlier, newest first', () => {
-	const { waiting, earlier } = sections([granted, asked, outFree, added, declined]);
-	assert.deepEqual(waiting, [outFree, asked]);
+test('sections: tokens, a failed payment and requests to answer wait on you, the rest are earlier, newest first', () => {
+	const { waiting, earlier } = sections([granted, asked, outFree, unpaid, added, declined]);
+	assert.deepEqual(waiting, [outFree, asked, unpaid]);
 	assert.deepEqual(earlier, [declined, granted, added]);
+});
+
+test('relTime: Just now under an hour, then Today, Yesterday, else the day', () => {
+	const now = new Date(2026, 11, 20, 15, 0).getTime();
+	const at = (d: Date) => d.getTime() / 1000;
+	assert.equal(relTime(at(new Date(2026, 11, 20, 14, 30)), now), 'Just now');
+	assert.equal(relTime(at(new Date(2026, 11, 20, 0, 5)), now), 'Today');
+	assert.equal(relTime(at(new Date(2026, 11, 19, 23, 0)), now), 'Yesterday');
+	assert.equal(relTime(at(new Date(2026, 11, 13, 9, 0)), now), '13 Dec');
 });

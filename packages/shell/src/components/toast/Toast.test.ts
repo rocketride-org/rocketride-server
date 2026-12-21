@@ -13,7 +13,7 @@
 
 import assert from 'node:assert/strict';
 import test, { afterEach, beforeEach, mock } from 'node:test';
-import { TOAST_MS, showToast, toastStore } from './Toast';
+import { TOAST_ACTION_MS, TOAST_MS, showToast, toastStore } from './Toast';
 
 beforeEach(() => {
 	mock.timers.enable({ apis: ['setTimeout'] });
@@ -24,12 +24,20 @@ afterEach(() => {
 	mock.timers.reset();
 });
 
-test('a toast clears after its time', () => {
+test('a toast fades out after its time, one with a button after five seconds', () => {
 	showToast('Saved.');
 	mock.timers.tick(TOAST_MS - 1);
-	assert.equal(toastStore.get()?.text, 'Saved.');
+	assert.equal(toastStore.get()?.leaving, undefined);
 	mock.timers.tick(1);
+	assert.equal(toastStore.get()?.leaving, true);
+	mock.timers.tick(200);
 	assert.equal(toastStore.get(), null);
+
+	showToast('Added.', { label: 'Open', onAction: () => undefined });
+	mock.timers.tick(TOAST_ACTION_MS - 1);
+	assert.equal(toastStore.get()?.leaving, undefined);
+	mock.timers.tick(1);
+	assert.equal(toastStore.get()?.leaving, true);
 });
 
 test('a new toast replaces the one showing and gets its own full time', () => {
@@ -38,6 +46,8 @@ test('a new toast replaces the one showing and gets its own full time', () => {
 	showToast('Second.');
 	mock.timers.tick(200);
 	assert.equal(toastStore.get()?.text, 'Second.');
-	mock.timers.tick(TOAST_MS);
+	mock.timers.tick(TOAST_MS - 200);
+	assert.equal(toastStore.get()?.leaving, true);
+	mock.timers.tick(200);
 	assert.equal(toastStore.get(), null);
 });

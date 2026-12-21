@@ -137,13 +137,23 @@ export function requestedLabel(createdAt: string): string {
 }
 
 /**
+ * A person's first name from their display name: its first word.
+ *
+ * @param displayName - The display name.
+ * @returns The first word, or the whole name when it has none.
+ */
+export function firstNameOf(displayName: string): string {
+	return displayName.trim().split(/\s+/)[0] || displayName;
+}
+
+/**
  * One request as an admin reads it in Settings > Requests.
  *
  * @param r - The request.
- * @returns e.g. "Member One asked · Team A · 20 Dec"; without the team when it is gone.
+ * @returns e.g. "Alex asked · Team A · 20 Dec" (the asker's first name); without the team when it is gone.
  */
 export function requestLine(r: AppRequestRecord): string {
-	const parts = [`${r.displayName} asked`];
+	const parts = [`${r.givenName?.trim() || firstNameOf(r.displayName)} asked`];
 	if (r.teamName) parts.push(r.teamName);
 	parts.push(dayOf(r.createdAt));
 	return parts.join(' · ');

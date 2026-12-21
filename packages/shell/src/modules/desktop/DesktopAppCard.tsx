@@ -31,7 +31,7 @@ import { isAgent } from './launch';
 import { readLayout } from './groups';
 import { removeNeedsConfirm, tileActions } from './tileActions';
 import { fromNames, listNames, removedLine, removeSticks } from './tileFrom';
-import { TileIcon } from './TileIcon';
+import { TileIcon, tileToneOf } from './TileIcon';
 import { TileInfo, INFO_BUTTON, INFO_BUTTON_INK } from './TileInfo';
 import { TileMenu } from './TileMenu';
 import { TileStatus, planStatus } from './TileStatus';
@@ -259,7 +259,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 		};
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- the adapter is stable for the view's lifetime
 	}, []);
-	const tone = app.public === false || (!!developerId && app.id.startsWith(`${developerId}.`)) ? 'ink' : 'paper';
+	const tone = tileToneOf(app, developerId);
 
 	/** Asks the workspace for the app; the toast says how it went. */
 	const ask = (): void => {

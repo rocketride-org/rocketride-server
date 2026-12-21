@@ -32,7 +32,7 @@
 
 import { CSSProperties, ReactElement, useCallback, useState, useSyncExternalStore } from 'react';
 import { Button } from '../../components/button/Button';
-import { ConnectionManager } from '../../connection/connection';
+import { showToast } from '../../components/toast/Toast';
 import { useAuthUser } from '../../hooks/useAuthUser';
 import { commonStyles } from '../../themes/styles';
 import * as myRequests from './myRequests';
@@ -56,28 +56,6 @@ const styles = {
 		marginRight: 8,
 	} as CSSProperties,
 };
-
-// =============================================================================
-// STATUS LINE
-// =============================================================================
-
-/** Clears the "Request sent" line; one at a time across every button. */
-let statusClearTimer: ReturnType<typeof setTimeout> | null = null;
-
-/**
- * Puts a line in the status bar and clears it after five seconds.
- *
- * @param message - The line.
- */
-function say(message: string): void {
-	const cm = ConnectionManager.getInstance();
-	cm.emit('shell:statusMessage', { message });
-	if (statusClearTimer) clearTimeout(statusClearTimer);
-	statusClearTimer = setTimeout(() => {
-		statusClearTimer = null;
-		cm.emit('shell:statusMessage', { message: null });
-	}, 5000);
-}
 
 // =============================================================================
 // COMPONENT
@@ -104,11 +82,11 @@ export function RequestButton({ entry }: IRequestButtonProps): ReactElement | nu
 		setBusy(true);
 		const workspace = identity?.organization?.name ?? 'your workspace';
 		myRequests.ask(entry.id).then(
-			() => say(`Request sent to ${workspace}.`),
+			() => showToast(`Request sent to ${workspace}.`),
 			(err) => {
 				console.log('[requests] request failed:', err);
 				// The server's refusal says what to do ("Join a team to request apps"); trying again would not help
-				say(err instanceof CommandException ? err.message : "Couldn't send the request. Try again.");
+				showToast(err instanceof CommandException ? err.message : "Couldn't send the request. Try again.");
 			},
 		).finally(() => setBusy(false));
 	}, [entry.id, identity]);
@@ -117,10 +95,13 @@ export function RequestButton({ entry }: IRequestButtonProps): ReactElement | nu
 		setBusy(true);
 		myRequests
 			.cancel(entry.id)
-			.catch((err) => {
-				console.log('[requests] cancel failed:', err);
-				say("Couldn't cancel the request. Try again.");
-			})
+			.then(
+				() => showToast('Request cancelled.'),
+				(err) => {
+					console.log('[requests] cancel failed:', err);
+					showToast("Couldn't cancel the request. Try again.");
+				},
+			)
 			.finally(() => setBusy(false));
 	}, [entry.id]);
 

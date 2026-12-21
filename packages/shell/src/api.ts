@@ -609,7 +609,9 @@ import { DesktopView, TileIcon } from './modules/desktop';
 import { EnvironmentView } from './modules/environment';
 import { CheckoutModal, PlanPicker } from './modules/checkout';
 import { UpgradeModal, PlanTokensCard, PLATFORM_APP_ID, PLATFORM_APP_NAME, holdsPlatformPlan, isPlatformAppId } from './modules/billing';
-import { Bell } from './modules/bell';
+import { Bell, BellPanel, useInbox } from './modules/bell';
+import { requestsActions } from './modules/requests/requestsActions';
+import { showToast, ToastHost } from './components/toast/Toast';
 
 export {
 	formatNumber, formatTime, formatUptime, formatTimeAgo, formatDayTime,
@@ -618,6 +620,11 @@ export {
 	PlanTokensCard, PLATFORM_APP_ID, PLATFORM_APP_NAME, holdsPlatformPlan, isPlatformAppId,
 	Bell,
 };
+
+// The bell's pieces for a host that draws the panel in its own box, and the toast
+export type { BellProps, BellPanelProps, IInbox, BellLine } from './modules/bell';
+export type { ToastAction, ToastHostProps } from './components/toast/Toast';
+export type { ApproveResult } from './modules/requests/requestsActions';
 
 // The org's platform plan as the sign-in reply carries it (what holdsPlatformPlan takes).
 export type { PlanAllowance, PlanTokensCardProps, PlatformPlan } from './modules/billing';
@@ -867,6 +874,14 @@ export const shellApi = {
 	get holdsPlatformPlan() { return holdsPlatformPlan; },
 	get isPlatformAppId() { return isPlatformAppId; },
 	get Bell() { return Bell; },
+	// The bell's panel and lines, for a host that owns the box (Bell's onToggle)
+	get BellPanel() { return BellPanel; },
+	get useInbox() { return useInbox; },
+	// One toast at a time, drawn by the first mounted ToastHost
+	get showToast() { return showToast; },
+	get ToastHost() { return ToastHost; },
+	// Approve and Decline a member's request for an app
+	get requestsActions() { return requestsActions; },
 	// The catalog picker (Open / Add / Adding tiles over rrext_public_catalog
 	// + rrext_app desktop_add) — the one picker both launcher hosts mount.
 	// Desktop version selector — session override read + apply/clear
@@ -976,6 +991,8 @@ export {
 	readmeImageAllowed,
 	// The app whose checkout serves a withheld entry (the platform plan's for a dev tool)
 	checkoutAppOf,
+	// The bell's panel and lines, the toast, and the answers to a request
+	BellPanel, useInbox, showToast, ToastHost, requestsActions,
 };
 
 /**

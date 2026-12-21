@@ -88,6 +88,8 @@ export function useMyAppRequests(identity: unknown): IMyAppRequests {
 		const account = ConnectionManager.getInstance().getClient()?.account;
 		if (!orgId || !account) throw new Error('Requests are not available.');
 		await account.askForApp(orgId, app.id);
+		// The bell reads its lines again, so its dot follows at once
+		ConnectionManager.getInstance().emit('shell:requestsChanged', {});
 		await load();
 	}, [orgId, load]);
 
@@ -96,6 +98,7 @@ export function useMyAppRequests(identity: unknown): IMyAppRequests {
 		const request = byApp.get(appId);
 		if (!orgId || !account || !request) return;
 		await account.cancelAppRequest(orgId, request.id);
+		ConnectionManager.getInstance().emit('shell:requestsChanged', {});
 		await load();
 	}, [orgId, byApp, load]);
 

@@ -23,6 +23,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, EmptyState, checkoutAppOf, formatCategory, getShellApi } from 'shell';
 import type { AppManifestEntry } from 'shell';
+import { CommandException } from 'rocketride';
 import { AppDetailPanel, scrollerOf } from './AppDetailPanel';
 import { AppListRowSkeleton } from './AppListRowSkeleton';
 import { CatalogBody } from './CatalogBody';
@@ -60,7 +61,7 @@ const KEYFRAMES =
 	'@keyframes rr-fade-up{from{opacity:0;transform:translateY(24px)}to{opacity:1;transform:translateY(0)}}' +
 	'@keyframes rr-placeholder-pulse{from{opacity:0.14}to{opacity:0.30}}';
 
-/** What a failed ask or cancel says. */
+/** What a failed ask says. */
 const REQUEST_FAILED = "Couldn't send the request. Try again.";
 
 /**
@@ -95,6 +96,25 @@ async function copyText(text: string): Promise<boolean> {
 	} catch {
 		return false;
 	}
+}
+
+/** Clears the last line said; one at a time across every picker. */
+let sayClear: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * Says one line in the host's status line (a host that draws toasts shows
+ * it as one), and clears it after five seconds.
+ *
+ * @param message - The line.
+ */
+function say(message: string): void {
+	const cm = ConnectionManager.getInstance();
+	cm.emit('shell:statusMessage', { message });
+	if (sayClear) clearTimeout(sayClear);
+	sayClear = setTimeout(() => {
+		sayClear = null;
+		cm.emit('shell:statusMessage', { message: null });
+	}, 5000);
 }
 
 // =============================================================================
@@ -343,24 +363,16 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 	// An open request of the viewer's: the 'parts' layout's row then reads "Requested"
 	const isRequested = useCallback((app: AppManifestEntry): boolean => !!requests.get(app.id)?.createdAt, [requests]);
 
-	/**
-	 * Says one short line through the shell's status message (the host shows
-	 * it as a toast), and takes it back after a few seconds.
-	 *
-	 * @param message - The line.
-	 */
-	const say = useCallback((message: string) => {
-		cm.emit('shell:statusMessage', { message });
-		window.setTimeout(() => cm.emit('shell:statusMessage', { message: null }), 5000);
-	}, [cm]);
-
 	const cancelOf = (app: AppManifestEntry) =>
 		requests.has(app.id)
 			? () =>
-					void cancel(app.id).catch((err: unknown) => {
-						console.log('[CatalogPicker] cancel failed:', err);
-						say(REQUEST_FAILED);
-					})
+					void cancel(app.id).then(
+						() => say('Request cancelled.'),
+						(err: unknown) => {
+							console.log('[CatalogPicker] cancel failed:', err);
+							say("Couldn't cancel the request. Try again.");
+						},
+					)
 			: undefined;
 
 	/**
@@ -371,7 +383,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 	const shareListing = useCallback((app: AppManifestEntry) => {
 		const { url, said } = shareOf(app as ListingEntry, typeof window !== 'undefined' ? window.location.origin : undefined, viewerWorkspace?.name);
 		void copyText(url).then((ok) => say(ok ? said : "Couldn't copy the link."));
-	}, [say, viewerWorkspace?.name]);
+	}, [viewerWorkspace?.name]);
 
 	/**
 	 * Takes the entry off the viewer's Desktop; the change is shown at once and
@@ -388,7 +400,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 			patchApp(app.id, { onDesktop: true });
 			say(`Couldn't remove ${app.name}. Try again.`);
 		});
-	}, [cm, patchApp, say]);
+	}, [cm, patchApp]);
 
 	/**
 	 * Opens an entry. An agent this host cannot open is not sent: its detail
@@ -425,7 +437,8 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 				() => say(`Request sent to ${workspace}.`),
 				(err: unknown) => {
 					console.log('[CatalogPicker] request failed:', err);
-					say(REQUEST_FAILED);
+					// The server's refusal says what to do ("Join a team to request apps"); trying again would not help
+					say(err instanceof CommandException ? err.message : REQUEST_FAILED);
 				},
 			);
 			return;
@@ -461,7 +474,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		// written: it opens at once, as Open would, and a refused add takes
 		// back only the desktop tile (above)
 		if (isAgentEntry(app)) openEntry(app);
-	}, [cm, patchApp, identity, requests, ask, onSignIn, onEvent, openEntry, parts, say]);
+	}, [cm, patchApp, identity, requests, ask, onSignIn, onEvent, openEntry, parts]);
 
 	// The listing page: the entry, placeholder rows while the catalog is read,
 	// the failure and Retry, or "Not in the Catalog"

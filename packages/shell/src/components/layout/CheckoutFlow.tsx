@@ -62,6 +62,8 @@ export const CheckoutFlow: React.FC<CheckoutFlowProps> = ({ stripeKey, orgId }) 
 	 *  (e.g. from the web pricing page) so it rides into the auto-advanced
 	 *  checkout; null = no promo. Cleared whenever presetPlan is cleared. */
 	const [presetPromo, setPresetPromo] = useState<PromoValidation | null>(null);
+	/** The team the app goes to once paid (an admin approving a request); null = none named. */
+	const [team, setTeam] = useState<string | null>(null);
 	/** Pending timer that clears the post-purchase welcome status message. */
 	const statusClearTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -75,10 +77,11 @@ export const CheckoutFlow: React.FC<CheckoutFlowProps> = ({ stripeKey, orgId }) 
 	useEffect(() => {
 		return ConnectionManager.getInstance().on(
 			'shell:subscribe',
-			({ app, plan, promo }: { app: unknown; plan?: CheckoutPlan; promo?: PromoValidation | null }) => {
+			({ app, plan, promo, team: forTeam }: { app: unknown; plan?: CheckoutPlan; promo?: PromoValidation | null; team?: string }) => {
 				setCheckoutApp(app as AppManifestEntry);
 				setPresetPlan(plan ?? null);
 				setPresetPromo(promo ?? null);
+				setTeam(forTeam ?? null);
 			},
 		);
 	}, []);
@@ -113,6 +116,7 @@ export const CheckoutFlow: React.FC<CheckoutFlowProps> = ({ stripeKey, orgId }) 
 		<CheckoutModal
 			appName={checkoutApp.name}
 			appDescription={checkoutApp.description}
+			team={team ?? undefined}
 			appId={checkoutApp.id}
 			stripePublishableKey={stripeKey}
 			preselectedPlan={presetPlan ?? undefined}

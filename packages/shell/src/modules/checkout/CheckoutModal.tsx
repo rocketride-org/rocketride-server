@@ -475,6 +475,7 @@ const PaymentForm: React.FC<PaymentFormProps> = ({ plan, subscriptionId, promo, 
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 	appName,
 	appDescription,
+	team,
 	appId,
 	stripePublishableKey,
 	preselectedPlan,
@@ -678,6 +679,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 				<div style={S.header}>
 					<h2 style={S.appName}>{appName}</h2>
 					{appDescription && <p style={S.appDesc}>{appDescription}</p>}
+					{team && <p style={S.appDesc}>Then it goes on the Desktops of {team}.</p>}
 				</div>
 
 				{/* Body */}

@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T15:08:28.265Z
-// Source commit: d838d675ebecabb88c2865723fdc90af11815cee
+// Generated:     2026-12-21T15:09:57.559Z
+// Source commit: aeb665091165d712db5bce64a820725c4f3fe9e0
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -1130,7 +1130,9 @@ export interface InboxTeam {
  * One line of the signed-in person's inbox in the active workspace.
  * `key` is stable across reads; `at` is epoch seconds (server time).
  * `asked` is a member's open request for an app (admins only; `who` is the
- * asker's display name); `request` is the asker's own request once answered.
+ * asker's display name, `givenName` their first name when the server sends
+ * it); `request` is the asker's own request once answered. A newer server
+ * may send kinds not listed here; a reader skips a kind it does not know.
  */
 export type InboxLine = {
     key: string;
@@ -1155,6 +1157,7 @@ export type InboxLine = {
     kind: "asked";
     at: number;
     who: string;
+    givenName?: string | null;
     app: InboxApp;
     status: "open";
 } | {
@@ -1267,6 +1270,8 @@ export interface AppRequestRecord {
     userId: string;
     /** The asker's display name. */
     displayName: string;
+    /** The asker's first name, when the account has one. */
+    givenName?: string | null;
     /** The requested app's id. */
     appId: string;
     /** The app's public listing name, else its id. */
@@ -10871,6 +10876,8 @@ interface CheckoutModalBaseProps {
     appName: string;
     /** Short description shown below the app name. */
     appDescription?: string;
+    /** The team the app goes to once paid (an admin approving a member's request); the checkout says so. */
+    team?: string;
     /**
      * Id of the app being subscribed to. Optional. It picks the label of the
      * button shown after a grant or hackathon code is redeemed: the platform
@@ -11180,11 +11187,14 @@ interface ShellConnectionEventMap {
      * to payment (used by the web pricing page); omit it to show the picker.
      * The optional `promo` carries a discount code already validated on the
      * pricing page, so the skipped-picker checkout still applies the discount.
+     * The optional `team` names the team the app goes to once paid (an admin
+     * approving a member's request), so the checkout can say so.
      */
     "shell:subscribe": {
         app: ShellAppEntry;
         plan?: CheckoutPlan;
         promo?: PromoValidation$1 | null;
+        team?: string;
     };
     /**
      * The user closed the CheckoutModal for `appId` without subscribing.
@@ -11207,6 +11217,11 @@ interface ShellConnectionEventMap {
     };
     /** Navigate back to the My Apps launcher screen. */
     "shell:myApps": Record<string, never>;
+    /**
+     * A request for an app was sent, cancelled, approved or declined. The
+     * bell reads its lines again, so its dot follows at once.
+     */
+    "shell:requestsChanged": Record<string, never>;
     /**
      * A product-telemetry fact the shell observed (`auth:complete`). The shell
      * has no analytics transport; the active app forwards these to its own.
@@ -11575,6 +11590,14 @@ on(event: 'shell:myApps', handler: (payload: ShellConnectionEventMap['shell:myAp
  * @param handler - Callback invoked when the event fires.
  * @returns An unsubscribe function — call it to remove the handler.
  */
+on(event: 'shell:requestsChanged', handler: (payload: ShellConnectionEventMap['shell:requestsChanged']) => void): () => void;
+/**
+ * Registers a handler for a typed shell event.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function — call it to remove the handler.
+ */
 on(event: 'shell:telemetry', handler: (payload: ShellConnectionEventMap['shell:telemetry']) => void): () => void;
 /**
  * Registers a handler for a typed shell event.
@@ -11906,6 +11929,16 @@ emit(event: 'shell:myApps', payload: ShellConnectionEventMap['shell:myApps']): v
  * @param event   - The event name from `ShellConnectionEventMap`.
  * @param payload - The payload matching the event's type.
  */
+emit(event: 'shell:requestsChanged', payload: ShellConnectionEventMap['shell:requestsChanged']): void;
+/**
+ * Emits a typed shell event, dispatching to all registered handlers.
+ *
+ * Public so that any code (sidebar, home app, plugins) can fire UI
+ * coordination events through the connection manager.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param payload - The payload matching the event's type.
+ */
 emit(event: 'shell:telemetry', payload: ShellConnectionEventMap['shell:telemetry']): void;
 /**
  * Emits a typed shell event, dispatching to all registered handlers.
@@ -12100,7 +12133,7 @@ export interface IWorkspaceContext {
     }) => void;
     /** Emit a named event to all subscribers. Does NOT mutate workspace state. */
     /** Emit a named event to all subscribers. Does NOT mutate workspace state. */
-emit: ((event: 'shell:connected', payload: ShellConnectionEventMap['shell:connected']) => void) & ((event: 'shell:disconnected', payload: ShellConnectionEventMap['shell:disconnected']) => void) & ((event: 'shell:statusMessage', payload: ShellConnectionEventMap['shell:statusMessage']) => void) & ((event: 'shell:statusChange', payload: ShellConnectionEventMap['shell:statusChange']) => void) & ((event: 'shell:error', payload: ShellConnectionEventMap['shell:error']) => void) & ((event: 'shell:event', payload: ShellConnectionEventMap['shell:event']) => void) & ((event: 'shell:accountUpdate', payload: ShellConnectionEventMap['shell:accountUpdate']) => void) & ((event: 'shell:orgChanged', payload: ShellConnectionEventMap['shell:orgChanged']) => void) & ((event: 'shell:workspaceWillChange', payload: ShellConnectionEventMap['shell:workspaceWillChange']) => void) & ((event: 'shell:workspaceChanged', payload: ShellConnectionEventMap['shell:workspaceChanged']) => void) & ((event: 'shell:servicesUpdated', payload: ShellConnectionEventMap['shell:servicesUpdated']) => void) & ((event: 'shell:appsUpdated', payload: ShellConnectionEventMap['shell:appsUpdated']) => void) & ((event: 'shell:notify', payload: ShellConnectionEventMap['shell:notify']) => void) & ((event: 'shell:toolSidebarActivated', payload: ShellConnectionEventMap['shell:toolSidebarActivated']) => void) & ((event: 'shell:toolSidebarDeactivated', payload: ShellConnectionEventMap['shell:toolSidebarDeactivated']) => void) & ((event: 'shell:login', payload: ShellConnectionEventMap['shell:login']) => void) & ((event: 'shell:logout', payload: ShellConnectionEventMap['shell:logout']) => void) & ((event: 'shell:loginRequest', payload: ShellConnectionEventMap['shell:loginRequest']) => void) & ((event: 'shell:logoutRequest', payload: ShellConnectionEventMap['shell:logoutRequest']) => void) & ((event: 'shell:switchApp', payload: ShellConnectionEventMap['shell:switchApp']) => void) & ((event: 'shell:subscribe', payload: ShellConnectionEventMap['shell:subscribe']) => void) & ((event: 'shell:checkoutDismissed', payload: ShellConnectionEventMap['shell:checkoutDismissed']) => void) & ((event: 'shell:unsubscribe', payload: ShellConnectionEventMap['shell:unsubscribe']) => void) & ((event: 'shell:myApps', payload: ShellConnectionEventMap['shell:myApps']) => void) & ((event: 'shell:telemetry', payload: ShellConnectionEventMap['shell:telemetry']) => void) & ((event: 'shell:consentChange', payload: ShellConnectionEventMap['shell:consentChange']) => void) & ((event: 'shell:openOverlay', payload: ShellConnectionEventMap['shell:openOverlay']) => void) & ((event: 'shell:sidebarCollapsing', payload: ShellConnectionEventMap['shell:sidebarCollapsing']) => void) & ((event: 'shell:setSidebarCollapsed', payload: ShellConnectionEventMap['shell:setSidebarCollapsed']) => void) & ((event: 'shell:themeChange', payload: ShellConnectionEventMap['shell:themeChange']) => void) & ((event: 'shell:viewActivated', payload: ShellConnectionEventMap['shell:viewActivated']) => void) & ((event: 'shell:manifestRefresh', payload: ShellConnectionEventMap['shell:manifestRefresh']) => void) & ((event: 'app:statusChanged', payload: ShellConnectionEventMap['app:statusChanged']) => void) & ((event: 'store:changed', payload: ShellConnectionEventMap['store:changed']) => void);
+emit: ((event: 'shell:connected', payload: ShellConnectionEventMap['shell:connected']) => void) & ((event: 'shell:disconnected', payload: ShellConnectionEventMap['shell:disconnected']) => void) & ((event: 'shell:statusMessage', payload: ShellConnectionEventMap['shell:statusMessage']) => void) & ((event: 'shell:statusChange', payload: ShellConnectionEventMap['shell:statusChange']) => void) & ((event: 'shell:error', payload: ShellConnectionEventMap['shell:error']) => void) & ((event: 'shell:event', payload: ShellConnectionEventMap['shell:event']) => void) & ((event: 'shell:accountUpdate', payload: ShellConnectionEventMap['shell:accountUpdate']) => void) & ((event: 'shell:orgChanged', payload: ShellConnectionEventMap['shell:orgChanged']) => void) & ((event: 'shell:workspaceWillChange', payload: ShellConnectionEventMap['shell:workspaceWillChange']) => void) & ((event: 'shell:workspaceChanged', payload: ShellConnectionEventMap['shell:workspaceChanged']) => void) & ((event: 'shell:servicesUpdated', payload: ShellConnectionEventMap['shell:servicesUpdated']) => void) & ((event: 'shell:appsUpdated', payload: ShellConnectionEventMap['shell:appsUpdated']) => void) & ((event: 'shell:notify', payload: ShellConnectionEventMap['shell:notify']) => void) & ((event: 'shell:toolSidebarActivated', payload: ShellConnectionEventMap['shell:toolSidebarActivated']) => void) & ((event: 'shell:toolSidebarDeactivated', payload: ShellConnectionEventMap['shell:toolSidebarDeactivated']) => void) & ((event: 'shell:login', payload: ShellConnectionEventMap['shell:login']) => void) & ((event: 'shell:logout', payload: ShellConnectionEventMap['shell:logout']) => void) & ((event: 'shell:loginRequest', payload: ShellConnectionEventMap['shell:loginRequest']) => void) & ((event: 'shell:logoutRequest', payload: ShellConnectionEventMap['shell:logoutRequest']) => void) & ((event: 'shell:switchApp', payload: ShellConnectionEventMap['shell:switchApp']) => void) & ((event: 'shell:subscribe', payload: ShellConnectionEventMap['shell:subscribe']) => void) & ((event: 'shell:checkoutDismissed', payload: ShellConnectionEventMap['shell:checkoutDismissed']) => void) & ((event: 'shell:unsubscribe', payload: ShellConnectionEventMap['shell:unsubscribe']) => void) & ((event: 'shell:myApps', payload: ShellConnectionEventMap['shell:myApps']) => void) & ((event: 'shell:requestsChanged', payload: ShellConnectionEventMap['shell:requestsChanged']) => void) & ((event: 'shell:telemetry', payload: ShellConnectionEventMap['shell:telemetry']) => void) & ((event: 'shell:consentChange', payload: ShellConnectionEventMap['shell:consentChange']) => void) & ((event: 'shell:openOverlay', payload: ShellConnectionEventMap['shell:openOverlay']) => void) & ((event: 'shell:sidebarCollapsing', payload: ShellConnectionEventMap['shell:sidebarCollapsing']) => void) & ((event: 'shell:setSidebarCollapsed', payload: ShellConnectionEventMap['shell:setSidebarCollapsed']) => void) & ((event: 'shell:themeChange', payload: ShellConnectionEventMap['shell:themeChange']) => void) & ((event: 'shell:viewActivated', payload: ShellConnectionEventMap['shell:viewActivated']) => void) & ((event: 'shell:manifestRefresh', payload: ShellConnectionEventMap['shell:manifestRefresh']) => void) & ((event: 'app:statusChanged', payload: ShellConnectionEventMap['app:statusChanged']) => void) & ((event: 'store:changed', payload: ShellConnectionEventMap['store:changed']) => void);
     /** Subscribe to a named event. Returns an unsubscribe function. */
     /** Subscribe to a named event. Returns an unsubscribe function. */
 on(event: 'shell:connected', handler: (payload: ShellConnectionEventMap['shell:connected']) => void): () => void;
@@ -12150,6 +12183,8 @@ on(event: 'shell:checkoutDismissed', handler: (payload: ShellConnectionEventMap[
 on(event: 'shell:unsubscribe', handler: (payload: ShellConnectionEventMap['shell:unsubscribe']) => void): () => void;
 /** Subscribe to a named event. Returns an unsubscribe function. */
 on(event: 'shell:myApps', handler: (payload: ShellConnectionEventMap['shell:myApps']) => void): () => void;
+/** Subscribe to a named event. Returns an unsubscribe function. */
+on(event: 'shell:requestsChanged', handler: (payload: ShellConnectionEventMap['shell:requestsChanged']) => void): () => void;
 /** Subscribe to a named event. Returns an unsubscribe function. */
 on(event: 'shell:telemetry', handler: (payload: ShellConnectionEventMap['shell:telemetry']) => void): () => void;
 /** Subscribe to a named event. Returns an unsubscribe function. */
@@ -13089,6 +13124,14 @@ emit(event: 'shell:myApps', payload: ShellConnectionEventMap['shell:myApps']): v
  * @param event   - The event name from ShellConnectionEventMap.
  * @param payload - The payload matching the event's type.
  */
+emit(event: 'shell:requestsChanged', payload: ShellConnectionEventMap['shell:requestsChanged']): void;
+/**
+ * Emit a typed shell event, dispatching to all registered handlers.
+ * Also pushes to the debug log for the ALT+D panel.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param payload - The payload matching the event's type.
+ */
 emit(event: 'shell:telemetry', payload: ShellConnectionEventMap['shell:telemetry']): void;
 /**
  * Emit a typed shell event, dispatching to all registered handlers.
@@ -13361,6 +13404,14 @@ on(event: 'shell:unsubscribe', handler: (payload: ShellConnectionEventMap['shell
  * @returns An unsubscribe function.
  */
 on(event: 'shell:myApps', handler: (payload: ShellConnectionEventMap['shell:myApps']) => void): () => void;
+/**
+ * Register a typed handler for a shell event.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function.
+ */
+on(event: 'shell:requestsChanged', handler: (payload: ShellConnectionEventMap['shell:requestsChanged']) => void): () => void;
 /**
  * Register a typed handler for a shell event.
  *
@@ -20300,12 +20351,132 @@ export interface PlanTokensCardProps {
  */
 export declare function PlanTokensCard({ minimisable, windowWidth }?: PlanTokensCardProps): React$1.ReactElement | null;
 /**
- * The bell: a dot while something is new or stands, and "Notifications"
- * on click. Opening it marks everything seen.
- *
- * @returns The button and its panel, or null.
+ * One line of the bell: the kinds the client names, plus the ones a newer
+ * server sends. `payment_failed` stands while the workspace's last payment
+ * is unpaid (admins); `team_version` is a team (or the workspace) moved to a
+ * newer version of an app on the person's Desktop; `team_removed` is a team
+ * (or the workspace) taking an app off it.
  */
-export declare function Bell(): React$1.ReactElement | null;
+type InboxLine$1 = InboxLine | {
+    key: string;
+    kind: "payment_failed";
+    at: number;
+} | {
+    key: string;
+    kind: "team_version";
+    at: number;
+    app: InboxApp;
+    team: InboxTeam;
+    version: number;
+} | {
+    key: string;
+    kind: "team_removed";
+    at: number;
+    app: InboxApp;
+    team: InboxTeam;
+};
+/** Props for {@link BellPanel}. */
+export interface BellPanelProps {
+    /** Called after a line was opened: the host closes its box. */
+    onClose(): void;
+    /** A phone: the panel sits in a bottom sheet, and each line's time ends its meta line. */
+    compact?: boolean;
+}
+/**
+ * The bell's panel: "Waiting on you" and "Earlier", each only when it has
+ * lines, or "You're all caught up". Opening it marks every line seen.
+ *
+ * @param props - {@link BellPanelProps}.
+ * @returns The panel.
+ */
+export declare function BellPanel({ onClose, compact }: BellPanelProps): React$1.ReactElement;
+/** Props for {@link Bell}. */
+export interface BellProps {
+    /** 'desktop': the Desktop's top bar look (a soft 36px square, 40px on a phone). Absent: the plain button. */
+    variant?: "desktop";
+    /**
+     * The host owns the panel: a press calls this with the button (to place
+     * the host's box) and the bell draws no popup of its own.
+     */
+    onToggle?: (anchor: HTMLButtonElement) => void;
+    /** Whether the host's panel is open, for a host that passes `onToggle`. */
+    open?: boolean;
+}
+/**
+ * The bell: a dot while something is new or stands, and "Notifications"
+ * on press. Opening it marks everything seen.
+ *
+ * @param props - {@link BellProps}.
+ * @returns The button (and its own panel without `onToggle`), or null with nobody signed in.
+ */
+export declare function Bell({ variant, onToggle, open: hostOpen }?: BellProps): React$1.ReactElement | null;
+/** What {@link useInbox} returns. */
+export interface IInbox {
+    /** The active workspace, or null with nobody signed in. */
+    orgId: string | null;
+    /** The lines, or null before the first read. */
+    lines: InboxLine$1[] | null;
+    /** How many lines light the dot. */
+    count: number;
+    /** True once a read was refused. */
+    failed: boolean;
+    /** Reads the lines again. */
+    refresh(): void;
+    /** Records that the lines on screen were seen. */
+    markSeen(): void;
+}
+/**
+ * The bell's lines for the active workspace, and what has been seen.
+ *
+ * @returns The lines, the dot count and the actions.
+ */
+export declare function useInbox(): IInbox;
+declare function shareWithTeam(client: RocketRideClient, r: AppRequestRecord): Promise<string | null>;
+/** What an Approve did. */
+export type ApproveResult = {
+    state: "checkout";
+} | {
+    state: "shared";
+} | {
+    state: "failed";
+    error: string;
+};
+declare function approve(r: AppRequestRecord): Promise<ApproveResult>;
+declare function decline(r: AppRequestRecord): Promise<string | null>;
+/** Approve, Decline and the share, for every screen that answers a request. */
+export declare const requestsActions: {
+    approve: typeof approve;
+    decline: typeof decline;
+    shareWithTeam: typeof shareWithTeam;
+};
+/** A toast's one button. */
+export interface ToastAction {
+    /** The button's words, e.g. "Open". */
+    label: string;
+    /** Runs on press; the toast closes first. */
+    onAction(): void;
+}
+/**
+ * Shows a toast, replacing the one showing.
+ *
+ * @param text - The message.
+ * @param action - Its one button, if any (5 seconds instead of 3.2).
+ */
+export declare function showToast(text: string, action?: ToastAction): void;
+/** Props for {@link ToastHost}. */
+export interface ToastHostProps {
+    /** True while the host has a sheet open: the toast fades out under it. */
+    hidden?: boolean;
+}
+/**
+ * Draws the toast showing now into `document.body`. The live region stays
+ * mounted while no toast shows, so a screen reader hears each new message.
+ * When several hosts are mounted, only the one rendered first draws.
+ *
+ * @param props - {@link ToastHostProps}.
+ * @returns The live region, holding the toast when one is showing.
+ */
+export declare function ToastHost({ hidden }?: ToastHostProps): React$1.ReactElement | null;
 /**
  * The curated set of value symbols shell exposes to remote apps.
  *
@@ -20571,6 +20742,15 @@ export declare const shellApi: {
     readonly holdsPlatformPlan: typeof holdsPlatformPlan;
     readonly isPlatformAppId: typeof isPlatformAppId;
     readonly Bell: typeof Bell;
+    readonly BellPanel: typeof BellPanel;
+    readonly useInbox: typeof useInbox;
+    readonly showToast: typeof showToast;
+    readonly ToastHost: typeof ToastHost;
+    readonly requestsActions: {
+        approve: typeof approve;
+        decline: typeof decline;
+        shareWithTeam: typeof shareWithTeam;
+    };
     readonly getAppVersionOverride: typeof getAppVersionOverride;
     readonly applyAppVersionOverride: typeof applyAppVersionOverride;
     readonly versionedEntryUrl: typeof versionedEntryUrl;
@@ -20659,7 +20839,7 @@ export type ShellApiShape = typeof shellApi;
  * @returns The frozen `shellApi` object.
  */
 export declare function getShellApi(): ShellApiShape;
-export { AppManifestEntry$1 as AppManifestEntry, ConnectResult as AuthUser, Document$1 as Document, Explorer as DocExplorer, ExplorerChild as DocEntryChild, ExplorerConfig as DocExplorerConfig, ExplorerEntry as DocEntry, ExplorerStatus as DocEntryStatus, IConfirmDialogProps as ConfirmDialogProps, IExplorerProps as DocExplorerProps, PipelineControlConnection as IControlConnection, PipelineInputConnection as IInputConnection, PromoRedemption$1 as PromoRedemption, PromoValidation$1 as PromoValidation, ShellConnectionEventMap as ShellEventMap, TASK_STATE as ITaskState, TASK_STATUS as ITaskStatus, TASK_STATUS_FLOW as IFlowData, };
+export { AppManifestEntry$1 as AppManifestEntry, ConnectResult as AuthUser, Document$1 as Document, Explorer as DocExplorer, ExplorerChild as DocEntryChild, ExplorerConfig as DocExplorerConfig, ExplorerEntry as DocEntry, ExplorerStatus as DocEntryStatus, IConfirmDialogProps as ConfirmDialogProps, IExplorerProps as DocExplorerProps, InboxLine$1 as BellLine, PipelineControlConnection as IControlConnection, PipelineInputConnection as IInputConnection, PromoRedemption$1 as PromoRedemption, PromoValidation$1 as PromoValidation, ShellConnectionEventMap as ShellEventMap, TASK_STATE as ITaskState, TASK_STATUS as ITaskStatus, TASK_STATUS_FLOW as IFlowData, };
 export {};
 // ===== END FROZEN BUNDLE =====
 export type ShellApiV16 = ShellApiShape;

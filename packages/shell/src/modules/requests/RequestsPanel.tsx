@@ -24,88 +24,66 @@
  * RequestsPanel: Settings > Requests, the workspace's open app requests.
  *
  * Admins only (RequestsSettings registers it for them alone). Each row is
- * one member asking for one paid app, with Approve and Decline.
- *
- * Approve gives the member the app: when the workspace has not subscribed,
- * it opens the usual checkout first and carries on by itself once the list
- * shows the app subscribed (the admin presses Approve once). Then it shares
- * the app's public version with the asker's team. There is no approve call:
- * the server closes the request once the app reaches the member, which the
- * next load of the list shows. Decline closes the request; the member can
- * ask again.
+ * one member asking for one paid app: the app's icon, its name, who asked,
+ * and Approve and Decline under them. The answers are requestsActions';
+ * this pane keeps the list and carries on an Approve that waited on the
+ * checkout.
  */
 
-import { CSSProperties, ReactElement, useCallback, useEffect, useState } from 'react';
-import type { AppRequestRecord, RocketRideClient } from 'rocketride';
+import { ReactElement, useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import type { AppRequestRecord } from 'rocketride';
 import { Banner } from '../../components/banner/Banner';
-import { Button } from '../../components/button/Button';
-import { Card } from '../../components/card/Card';
 import { ContentHeader } from '../../components/content-header/ContentHeader';
+import { useOptionalWorkspace } from '../../components/workspace/WorkspaceContext';
 import { ConnectionManager } from '../../connection/connection';
+import { useAuthUser } from '../../hooks/useAuthUser';
 import { commonStyles } from '../../themes/styles';
-import { Avatar, S } from '../account/components/shared';
+import { installKeyboardMode } from '../../util/keyboardMode';
+import { isAgent } from '../desktop/launch';
+import { TileIcon, tileToneOf } from '../desktop/TileIcon';
 import { requestLine } from './requestRule';
+import { approve, decline, dropApprove, shareWithTeam, takeApproved } from './requestsActions';
 
 // =============================================================================
 // STYLES
 // =============================================================================
 
-const styles = {
-	error: {
-		marginBottom: 16,
-	} as CSSProperties,
-};
+const SHEET_ID = 'rr-dk-req-css';
 
-// =============================================================================
-// APPROVE ACROSS THE CHECKOUT
-// =============================================================================
+/** The rows' look: hover and focus rules cannot be inline. */
+const CSS = [
+	'.rr-dk-req-error{margin-bottom:16px}',
+	'.rr-dk-req-card{padding:4px 20px;border-radius:12px;background:var(--k-tile,#fff);box-shadow:0 0 0 1px var(--k-line,rgba(10,10,10,.1))}',
+	'.rr-dk-req-row{display:grid;grid-template-columns:32px minmax(0,1fr);grid-column-gap:12px;column-gap:12px;align-items:start;padding:12px 0;border-top:1px solid var(--k-line,rgba(10,10,10,.1));font-family:var(--rr-font-family)}',
+	'.rr-dk-req-row:first-child{border-top:0;padding-top:0}',
+	'.rr-dk-req-main{min-width:0}',
+	'.rr-dk-req-name{display:block;font-size:13px;font-weight:600;line-height:1.5;color:var(--rr-text-primary)}',
+	'.rr-dk-req-meta{display:block;margin-top:2px;font-size:12px;line-height:1.45;color:var(--rr-text-secondary)}',
+	'.rr-dk-req-acts{display:flex;flex-wrap:wrap;margin-top:8px}',
+	'.rr-dk-req-acts>*+*{margin-left:8px}',
+	'.rr-dk-req-btn{display:inline-flex;align-items:center;justify-content:center;height:28px;padding:0 10px;border-radius:8px;border:1px solid var(--k-line-2,rgba(10,10,10,.2));background:var(--k-tile,#fff);color:var(--rr-text-primary);font-family:var(--rr-font-family);font-size:13px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;transition:background .15s,transform .1s,opacity .15s}',
+	'.rr-dk-req-btn:hover{background:var(--k-panel,#f6f5f1)}',
+	'.rr-dk-req-btn:active{transform:scale(.97)}',
+	'.rr-dk-req-btn[disabled]{opacity:.45;cursor:default;transform:none}',
+	'.rr-dk-req-btn.is-ink{background:var(--k-ink,#0a0a0a);border-color:var(--k-ink,#0a0a0a);color:var(--k-on-ink,#f0efe9)}',
+	'.rr-dk-req-btn.is-ink:hover{opacity:.88}',
+	'.rr-dk-req-btn:focus{outline:none}',
+	'[data-rr-kbd] .rr-dk-req-btn:focus{outline:2px solid var(--rr-border-focus,#0089b8);outline-offset:2px}',
+	'@media (max-width:600px){.rr-dk-req-card{padding:4px 16px}.rr-dk-req-btn{height:36px}}',
+].join('');
 
-/**
- * The request whose Approve opened the checkout. The checkout says nothing
- * when it is paid, so the share runs on the first load of the list that
- * shows the app subscribed, even when the pane was closed meanwhile.
- */
-let pendingApprove: { id: string; appId: string } | null = null;
-
-/**
- * The client and workspace the pane works in.
- *
- * @returns The connected client and the org id, or null.
- */
-function seam(): { client: RocketRideClient; orgId: string } | null {
-	const cm = ConnectionManager.getInstance();
-	const client = cm.getClient();
-	const orgId = cm.getAccountInfo()?.organization?.id;
-	return client && orgId ? { client, orgId } : null;
+/** Injects the rows' stylesheet once per document. */
+function injectSheet(): void {
+	if (typeof document === 'undefined' || document.getElementById(SHEET_ID)) return;
+	const el = document.createElement('style');
+	el.id = SHEET_ID;
+	el.textContent = CSS;
+	document.head.appendChild(el);
 }
 
-/**
- * Shares the app's public version with the asker's team.
- *
- * @param client - The connected client.
- * @param r - The request.
- * @returns Null when shared, else the error to show.
- */
-async function shareWithTeam(client: RocketRideClient, r: AppRequestRecord): Promise<string | null> {
-	const team = r.teamName ?? 'their team';
-	if (!r.teamId) return `Couldn't share ${r.appName} with ${team}.`;
-	let live;
-	try {
-		// Newest first: the first version public serves is the one to share
-		const rail = await client.listDeployments(r.appId);
-		live = rail.find((v) => v.rungs.includes('public'));
-	} catch (err) {
-		console.log('[requests] could not read the versions:', err);
-	}
-	if (!live) return `Couldn't find a version of ${r.appName} to share.`;
-	try {
-		await client.publishApp(r.appId, live.registryVersion, `=team/${r.teamId}`);
-		return null;
-	} catch (err) {
-		console.log('[requests] share failed:', err);
-		return `Couldn't share ${r.appName} with ${team}.`;
-	}
-}
+// =============================================================================
+// HELPERS
+// =============================================================================
 
 /**
  * After a share that went through: the request is closed once the app
@@ -134,26 +112,33 @@ export function RequestsPanel(): ReactElement {
 	const [requests, setRequests] = useState<AppRequestRecord[] | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [busyId, setBusyId] = useState<string | null>(null);
+	const manifest = useOptionalWorkspace()?.appManifest;
+	const developerId = useAuthUser()?.organization?.developerId;
+
+	useLayoutEffect(() => {
+		injectSheet();
+		installKeyboardMode();
+	}, []);
 
 	// Loads the list; then carries on an Approve that was waiting on the checkout
 	const reload = useCallback(async (): Promise<AppRequestRecord[] | null> => {
-		const s = seam();
-		if (!s) return null;
+		const cm = ConnectionManager.getInstance();
+		const client = cm.getClient();
+		const orgId = cm.getAccountInfo()?.organization?.id;
+		if (!client || !orgId) return null;
 		let list: AppRequestRecord[];
 		try {
-			list = await s.client.account.listAppRequests(s.orgId);
+			list = await client.account.listAppRequests(orgId);
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Couldn't load the requests. Try again.");
 			return null;
 		}
 		setRequests(list);
 
-		const waiting = pendingApprove && list.find((r) => r.id === pendingApprove?.id);
-		if (pendingApprove && !waiting) pendingApprove = null;
-		if (!waiting || !waiting.subscribed) return list;
-		pendingApprove = null;
+		const waiting = takeApproved(list);
+		if (!waiting) return list;
 		setBusyId(waiting.id);
-		const failed = await shareWithTeam(s.client, waiting);
+		const failed = await shareWithTeam(client, waiting);
 		setBusyId(null);
 		setError(failed);
 		if (failed) return list;
@@ -166,9 +151,7 @@ export function RequestsPanel(): ReactElement {
 	useEffect(() => {
 		const cm = ConnectionManager.getInstance();
 		const offAccount = cm.on('shell:accountUpdate', () => void reload());
-		const offDismissed = cm.on('shell:checkoutDismissed', ({ appId }) => {
-			if (pendingApprove?.appId === appId) pendingApprove = null;
-		});
+		const offDismissed = cm.on('shell:checkoutDismissed', ({ appId }) => dropApprove(appId));
 		void reload();
 		return () => {
 			offAccount();
@@ -176,39 +159,23 @@ export function RequestsPanel(): ReactElement {
 		};
 	}, [reload]);
 
-	const approve = useCallback(
+	const onApprove = useCallback(
 		async (r: AppRequestRecord): Promise<void> => {
-			const s = seam();
-			if (!s) return;
 			setError(null);
-
-			// Not subscribed: the usual checkout first; the share follows once the list shows it paid
-			if (!r.subscribed) {
-				pendingApprove = { id: r.id, appId: r.appId };
-				ConnectionManager.getInstance().emit('shell:subscribe', { app: { id: r.appId, name: r.appName } });
-				return;
-			}
-
-			setBusyId(r.id);
-			const failed = await shareWithTeam(s.client, r);
+			if (r.subscribed) setBusyId(r.id);
+			const result = await approve(r);
 			setBusyId(null);
-			setError(failed);
-			if (!failed) setError(stillOpen(r, await reload()));
+			if (result.state === 'failed') setError(result.error);
+			if (result.state === 'shared') setError(stillOpen(r, await reload()));
 		},
 		[reload],
 	);
 
-	const decline = useCallback(
+	const onDecline = useCallback(
 		async (r: AppRequestRecord): Promise<void> => {
-			const s = seam();
-			if (!s) return;
 			setError(null);
 			setBusyId(r.id);
-			try {
-				await s.client.account.declineAppRequest(s.orgId, r.id);
-			} catch (err) {
-				setError(err instanceof Error ? err.message : `Couldn't decline the request for ${r.appName}.`);
-			}
+			setError(await decline(r));
 			setBusyId(null);
 			await reload();
 		},
@@ -220,33 +187,34 @@ export function RequestsPanel(): ReactElement {
 			<ContentHeader title="Requests" subtitle="People in this workspace asking for an app." />
 			<div style={commonStyles.tabContent}>
 				{error && (
-					<div style={styles.error}>
+					<div className="rr-dk-req-error">
 						<Banner variant="error">{error}</Banner>
 					</div>
 				)}
-				{requests && requests.length === 0 && <div style={commonStyles.textMuted}>No requests right now.</div>}
-				{requests && requests.length > 0 && (
-					<Card noBodyPadding>
-						<div style={S.rowList}>
-							{requests.map((r) => (
-								<div key={r.id} style={S.rowItem}>
-									<Avatar name={r.appName} square />
-									<div style={S.rowInfo}>
-										<div style={S.rowName}>{r.appName}</div>
-										<div style={commonStyles.textMuted}>{requestLine(r)}</div>
-									</div>
-									<div style={S.rowActions}>
-										<Button small disabled={busyId === r.id} ariaLabel={`Approve ${r.appName}`} onClick={() => void approve(r)}>
-											Approve
-										</Button>
-										<Button small variant="secondary" disabled={busyId === r.id} ariaLabel={`Decline ${r.appName}`} onClick={() => void decline(r)}>
-											Decline
-										</Button>
+				{requests && (
+					<section className="rr-dk-req-card">
+						{requests.length === 0 && <p style={{ ...commonStyles.textMuted, margin: '14px 0' }}>No requests right now.</p>}
+						{requests.map((r) => {
+							const entry = manifest?.find((e) => e.id === r.appId);
+							return (
+								<div key={r.id} className="rr-dk-req-row">
+									<TileIcon size={32} src={entry?.icon} tone={tileToneOf(entry ?? { id: r.appId }, developerId)} agent={!!entry && isAgent(entry)} />
+									<div className="rr-dk-req-main">
+										<b className="rr-dk-req-name">{r.appName}</b>
+										<span className="rr-dk-req-meta">{requestLine(r)}</span>
+										<span className="rr-dk-req-acts">
+											<button type="button" className="rr-dk-req-btn is-ink" disabled={busyId === r.id} aria-label={`Approve ${r.appName}`} onClick={() => void onApprove(r)}>
+												Approve
+											</button>
+											<button type="button" className="rr-dk-req-btn" disabled={busyId === r.id} aria-label={`Decline ${r.appName}`} onClick={() => void onDecline(r)}>
+												Decline
+											</button>
+										</span>
 									</div>
 								</div>
-							))}
-						</div>
-					</Card>
+							);
+						})}
+					</section>
 				)}
 			</div>
 		</div>

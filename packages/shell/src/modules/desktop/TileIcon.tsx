@@ -37,6 +37,18 @@ export interface TileIconProps {
 }
 
 /**
+ * An app's tone: ink for one made inside the workspace (not public, or
+ * published under the workspace's developer id), paper otherwise.
+ *
+ * @param app - The app's id and, when known, its audience flag.
+ * @param developerId - The workspace's developer id, when known.
+ * @returns The tone.
+ */
+export function tileToneOf(app: { id: string; public?: boolean }, developerId?: string | null): TileIconTone {
+	return app.public === false || (!!developerId && app.id.startsWith(`${developerId}.`)) ? 'ink' : 'paper';
+}
+
+/**
  * Whether the person asked for less motion, read at each draw.
  *
  * @returns True under reduced motion.

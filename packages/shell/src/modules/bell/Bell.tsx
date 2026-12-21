@@ -8,27 +8,32 @@
 // =============================================================================
 //
 // A host places it in its own header, beside the account button. It draws
-// nothing with nobody signed in, or when the server has no inbox to read.
+// nothing with nobody signed in. A failed read keeps the button; the panel
+// says so.
+//
+// Two looks. The default is a plain button that opens its own popup. With
+// `variant="desktop"` it is the Desktop's soft square, and a host that
+// passes `onToggle` owns the open state and draws `BellPanel` in its own box.
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Bell as BellIcon } from 'lucide-react';
-import type { InboxLine } from 'rocketride';
 
 import { AnchoredPopup } from '../../components/AnchoredPopup';
-import { ConnectionManager } from '../../connection/connection';
-import { openBillingSettings } from '../billing/components/PlanTokensCard';
-import { REQUESTS_SECTION_ID } from '../requests/RequestsSettings';
-import { BellPanel } from './BellPanel';
+import { installKeyboardMode } from '../../util/keyboardMode';
+import { injectBellSheet } from './bellSheet';
+import { BellPanel, noteBellPress } from './BellPanel';
 import { bellLabel } from './inboxModel';
 import { useInbox } from './useInbox';
+
+export { openLine } from './BellPanel';
 
 // =============================================================================
 // STYLES
 // =============================================================================
 
 const styles = {
-	/** The button: a 36px square, beside the account button. */
+	/** The default button: a 36px square, beside the account button. */
 	button: {
 		position: 'relative',
 		display: 'flex',
@@ -57,105 +62,109 @@ const styles = {
 		boxShadow: '0 0 0 2px var(--rr-bg-default)',
 	} as CSSProperties,
 
-	/** The panel's box. */
+	/** The default popup's box; the panel inside scrolls on its own. */
 	popup: {
 		width: 380,
-		maxHeight: 480,
-		overflowY: 'auto',
+		overflow: 'hidden',
 		background: 'var(--rr-bg-paper)',
 		border: '1px solid var(--rr-border)',
 		borderRadius: 8,
 		boxShadow: '0 4px 16px var(--rr-shadow-widget)',
+		['--rr-dk-nt-bg' as string]: 'var(--rr-bg-paper)',
 	} as CSSProperties,
 };
-
-// =============================================================================
-// THE CLICK
-// =============================================================================
-
-/**
- * Runs a row's click: a tokens line opens Settings on Billing, a request to
- * answer opens Settings on Requests, any other line opens nothing.
- *
- * @param l - The clicked line.
- */
-export function openLine(l: InboxLine): void {
-	if (l.kind === 'tokens') openBillingSettings();
-	else if (l.kind === 'asked') ConnectionManager.getInstance().emit('shell:openOverlay', { id: 'settings', section: REQUESTS_SECTION_ID });
-}
 
 // =============================================================================
 // COMPONENT
 // =============================================================================
 
+/** Props for {@link Bell}. */
+export interface BellProps {
+	/** 'desktop': the Desktop's top bar look (a soft 36px square, 40px on a phone). Absent: the plain button. */
+	variant?: 'desktop';
+	/**
+	 * The host owns the panel: a press calls this with the button (to place
+	 * the host's box) and the bell draws no popup of its own.
+	 */
+	onToggle?: (anchor: HTMLButtonElement) => void;
+	/** Whether the host's panel is open, for a host that passes `onToggle`. */
+	open?: boolean;
+}
+
 /**
  * The bell: a dot while something is new or stands, and "Notifications"
- * on click. Opening it marks everything seen.
+ * on press. Opening it marks everything seen.
  *
- * @returns The button and its panel, or null.
+ * @param props - {@link BellProps}.
+ * @returns The button (and its own panel without `onToggle`), or null with nobody signed in.
  */
-export function Bell(): React.ReactElement | null {
-	const { orgId, lines, count, failed, refresh, markSeen } = useInbox();
-	const [open, setOpen] = useState(false);
+export function Bell({ variant, onToggle, open: hostOpen }: BellProps = {}): React.ReactElement | null {
+	const { orgId, count, refresh } = useInbox();
+	const [ownOpen, setOwnOpen] = useState(false);
 	const anchorRef = useRef<HTMLButtonElement>(null);
+	const desktop = variant === 'desktop';
+	const open = onToggle ? !!hostOpen : ownOpen;
+
+	useLayoutEffect(() => {
+		if (!desktop) return;
+		injectBellSheet();
+		installKeyboardMode();
+	}, [desktop]);
 
 	const toggle = useCallback(() => {
-		if (open) {
-			setOpen(false);
+		const anchor = anchorRef.current;
+		if (onToggle) {
+			if (anchor) onToggle(anchor);
+			return;
+		}
+		if (ownOpen) {
+			setOwnOpen(false);
 			return;
 		}
 		refresh();
-		setOpen(true);
-	}, [open, refresh]);
+		setOwnOpen(true);
+	}, [onToggle, ownOpen, refresh]);
 
-	const close = useCallback(() => setOpen(false), []);
+	const close = useCallback(() => setOwnOpen(false), []);
 
-	// Keyboard: opening moves focus into the panel (its first row, else the
-	// panel itself); closing gives it back to the bell when it was left inside
-	const panelRef = useRef<HTMLDivElement>(null);
+	// Closing gives focus back to the bell when it was left inside the panel
 	useEffect(() => {
-		if (!open) return;
-		const tick = setTimeout(() => {
-			const panel = panelRef.current;
-			(panel?.querySelector<HTMLElement>('button') ?? panel?.querySelector<HTMLElement>('[role="dialog"]'))?.focus();
-		}, 0);
+		if (!ownOpen) return;
 		const anchor = anchorRef.current;
-		const panel = panelRef.current;
 		return () => {
-			clearTimeout(tick);
 			const active = document.activeElement;
-			if (anchor?.isConnected && (!active || active === document.body || panel?.contains(active))) anchor.focus();
+			if (anchor?.isConnected && (!active || active === document.body)) anchor.focus();
 		};
-	}, [open]);
+	}, [ownOpen]);
 
-	// Lines the opening's own read brings in are on screen too, so they are seen as well (markSeen follows the lines)
-	useEffect(() => {
-		if (open) markSeen();
-	}, [open, markSeen]);
+	if (!orgId) return null;
 
-	// A failed read hides the bell; the panel closes with it, so it never comes back open on its own
-	useEffect(() => {
-		if (failed) setOpen(false);
-	}, [failed]);
-
-	const onLine = useCallback((l: InboxLine) => {
-		openLine(l);
-		setOpen(false);
-	}, []);
-
-	if (!orgId || failed) return null;
-
+	const label = bellLabel(count);
 	return (
 		<>
-			<button ref={anchorRef} type="button" style={styles.button} aria-label={bellLabel(count)} title="Notifications" aria-haspopup="dialog" aria-expanded={open} onClick={toggle}>
-				<BellIcon size={16} aria-hidden="true" />
-				{count > 0 && <span style={styles.dot} aria-hidden="true" />}
+			<button
+				ref={anchorRef}
+				type="button"
+				className={desktop ? 'rr-dk-bell' : undefined}
+				style={desktop ? undefined : styles.button}
+				aria-label={label}
+				title="Notifications"
+				aria-haspopup="dialog"
+				aria-expanded={open}
+				data-rr-top-trigger={onToggle ? '' : undefined}
+				onClick={(e) => {
+					noteBellPress(e.detail === 0);
+					toggle();
+				}}
+			>
+				<BellIcon size={desktop ? 18 : 16} aria-hidden="true" />
+				{count > 0 && <span className={desktop ? 'rr-dk-bell-dot' : undefined} style={desktop ? undefined : styles.dot} aria-hidden="true" />}
 			</button>
-			<AnchoredPopup anchorRef={anchorRef} open={open} onClose={close} placement="below" align="end" style={styles.popup}>
-				<div ref={panelRef}>
-					<BellPanel lines={lines ?? []} onLine={onLine} />
-				</div>
-			</AnchoredPopup>
+			{!onToggle && (
+				<AnchoredPopup anchorRef={anchorRef} open={ownOpen} onClose={close} placement="below" align="end" style={styles.popup}>
+					<BellPanel onClose={close} />
+				</AnchoredPopup>
+			)}
 		</>
 	);
 }

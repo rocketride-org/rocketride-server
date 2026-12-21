@@ -127,6 +127,7 @@ export async function ask(appId: string): Promise<void> {
 	if (!s) throw new Error('Requests are not available.');
 	const request = await s.account.askForApp(s.orgId, appId);
 	set(new Map(byApp).set(request.appId, request));
+	ConnectionManager.getInstance().emit('shell:requestsChanged', {});
 	await load();
 }
 
@@ -143,6 +144,7 @@ export async function cancel(appId: string): Promise<void> {
 	const next = new Map(byApp);
 	next.delete(appId);
 	set(next);
+	ConnectionManager.getInstance().emit('shell:requestsChanged', {});
 	await load();
 }
 

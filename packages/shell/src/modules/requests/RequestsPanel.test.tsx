@@ -31,7 +31,7 @@ import test, { afterEach, mock } from 'node:test';
 import type { ReactElement } from 'react';
 import type { AppRequestRecord } from 'rocketride';
 import { Banner } from '../../components/banner/Banner';
-import { Button } from '../../components/button/Button';
+import { toastStore } from '../../components/toast/Toast';
 import { ConnectionManager } from '../../connection/connection';
 import { find, findAll, shallow } from '../../util/testShallow';
 import { RequestsPanel } from './RequestsPanel';
@@ -110,7 +110,7 @@ async function settle(): Promise<void> {
  * @param label - Its label.
  * @returns The button, if there is one.
  */
-const buttonOf = (tree: ReactElement, label: string) => find(tree, (element) => element.type === Button && (element.props as { children?: unknown }).children === label);
+const buttonOf = (tree: ReactElement, label: string) => find(tree, (element) => element.type === 'button' && (element.props as { children?: unknown }).children === label);
 
 /**
  * Presses a button.
@@ -150,6 +150,7 @@ async function mount() {
 
 afterEach(() => {
 	mock.restoreAll();
+	toastStore.clear();
 });
 
 // =============================================================================
@@ -165,7 +166,7 @@ test('Approve on an unsubscribed request opens the checkout and shares nothing y
 		const pane = await mount();
 		press(pane.render(), 'Approve');
 		await settle();
-		assert.deepEqual(subscribes, [{ app: { id: 'pub.paid', name: 'Paid App' } }]);
+		assert.deepEqual(subscribes, [{ app: { id: 'pub.paid', name: 'Paid App' }, team: 'Team A' }]);
 		assert.equal(client.publishApp.mock.callCount(), 0);
 
 		// The payment lands: the next load shows it subscribed and the share runs with no second press
@@ -174,6 +175,7 @@ test('Approve on an unsubscribed request opens the checkout and shares nothing y
 		await settle();
 		assert.deepEqual(client.publishApp.mock.calls[0].arguments, ['pub.paid', 2, '=team/t1']);
 		assert.match(textOf(pane.render()), /No requests right now\./);
+		assert.equal(toastStore.get()?.text, 'Shared Paid App with Team A.');
 	} finally {
 		off();
 	}

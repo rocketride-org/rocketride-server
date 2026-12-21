@@ -30,6 +30,7 @@ import test, { afterEach, mock } from 'node:test';
 import type { ReactElement } from 'react';
 import type { AppRequestRecord } from 'rocketride';
 import { Button } from '../../components/button/Button';
+import { toastStore } from '../../components/toast/Toast';
 import { ConnectionManager } from '../../connection/connection';
 import { ShellIdentityContext } from '../../hooks/useAuthUser';
 import { find, shallow } from '../../util/testShallow';
@@ -112,6 +113,7 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 afterEach(() => {
 	mock.restoreAll();
+	toastStore.clear();
 	identity._currentValue = null;
 	myRequests.clear();
 });
@@ -135,22 +137,14 @@ test('Request permission until asked, then Requested · <day> with Cancel reques
 });
 
 test('pressing Request permission asks once and says the request went to the workspace', async () => {
-	// Holds the status line's five second clear so the run does not wait on it
-	mock.method(globalThis, 'setTimeout', (() => 0) as never);
 	const account = signIn([]);
 	await myRequests.load();
-	const messages: Array<string | null> = [];
-	const off = ConnectionManager.getInstance().on('shell:statusMessage', ({ message }) => messages.push(message));
-	try {
-		(buttonOf(draw(paid), 'Request permission')?.props as { onClick: () => void }).onClick();
-		await settle();
-		await settle();
-		assert.deepEqual(account.askForApp.mock.calls.map((c) => c.arguments), [['o1', 'pub.paid']]);
-		assert.deepEqual(messages, ['Request sent to Workspace One.']);
-		assert.equal(myRequests.get('pub.paid')?.id, 'req-1');
-	} finally {
-		off();
-	}
+	(buttonOf(draw(paid), 'Request permission')?.props as { onClick: () => void }).onClick();
+	await settle();
+	await settle();
+	assert.deepEqual(account.askForApp.mock.calls.map((c) => c.arguments), [['o1', 'pub.paid']]);
+	assert.equal(toastStore.get()?.text, 'Request sent to Workspace One.');
+	assert.equal(myRequests.get('pub.paid')?.id, 'req-1');
 });
 
 test('the store: a slow answer never lands over a newer one, and another workspace starts empty', async () => {

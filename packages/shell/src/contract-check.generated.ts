@@ -1081,6 +1081,20 @@ import type { PlanAllowance as Frozen_PlanAllowance } from '../contract/versions
 import type { PlanAllowance as Current_PlanAllowance } from './api';
 import type { PlanTokensCardProps as Frozen_PlanTokensCardProps } from '../contract/versions/v16';
 import type { PlanTokensCardProps as Current_PlanTokensCardProps } from './api';
+import type { BellPanelProps as Frozen_BellPanelProps } from '../contract/versions/v16';
+import type { BellPanelProps as Current_BellPanelProps } from './api';
+import type { BellProps as Frozen_BellProps } from '../contract/versions/v16';
+import type { BellProps as Current_BellProps } from './api';
+import type { IInbox as Frozen_IInbox } from '../contract/versions/v16';
+import type { IInbox as Current_IInbox } from './api';
+import type { ApproveResult as Frozen_ApproveResult } from '../contract/versions/v16';
+import type { ApproveResult as Current_ApproveResult } from './api';
+import type { ToastAction as Frozen_ToastAction } from '../contract/versions/v16';
+import type { ToastAction as Current_ToastAction } from './api';
+import type { ToastHostProps as Frozen_ToastHostProps } from '../contract/versions/v16';
+import type { ToastHostProps as Current_ToastHostProps } from './api';
+import type { BellLine as Frozen_BellLine } from '../contract/versions/v16';
+import type { BellLine as Current_BellLine } from './api';
 
 // VALUE floors — the live surface must still satisfy every frozen version.
 const _floor_v0: ShellApiV0 = {} as ShellApiShape;
@@ -2171,3 +2185,17 @@ const _t_PlanAllowance: Frozen_PlanAllowance = {} as Current_PlanAllowance;
 void _t_PlanAllowance;
 const _t_PlanTokensCardProps: Frozen_PlanTokensCardProps = {} as Current_PlanTokensCardProps;
 void _t_PlanTokensCardProps;
+const _t_BellPanelProps: Frozen_BellPanelProps = {} as Current_BellPanelProps;
+void _t_BellPanelProps;
+const _t_BellProps: Frozen_BellProps = {} as Current_BellProps;
+void _t_BellProps;
+const _t_IInbox: Frozen_IInbox = {} as Current_IInbox;
+void _t_IInbox;
+const _t_ApproveResult: Frozen_ApproveResult = {} as Current_ApproveResult;
+void _t_ApproveResult;
+const _t_ToastAction: Frozen_ToastAction = {} as Current_ToastAction;
+void _t_ToastAction;
+const _t_ToastHostProps: Frozen_ToastHostProps = {} as Current_ToastHostProps;
+void _t_ToastHostProps;
+const _t_BellLine: Frozen_BellLine = {} as Current_BellLine;
+void _t_BellLine;

@@ -84,8 +84,8 @@ test('who must ask: only a member of a workspace that takes requests, for a paid
 	}
 });
 
-test('request wording: the day, and the team only when there is one', () => {
+test('request wording: the first name, the day, and the team only when there is one', () => {
 	assert.equal(requestedLabel('2026-09-14T10:00:00Z'), 'Requested · 14 Sep');
-	assert.equal(requestLine(record), 'Member One asked · Team A · 20 Dec');
-	assert.equal(requestLine({ ...record, teamId: null, teamName: null }), 'Member One asked · 20 Dec');
+	assert.equal(requestLine(record), 'Member asked · Team A · 20 Dec');
+	assert.equal(requestLine({ ...record, givenName: 'Alex', teamId: null, teamName: null }), 'Alex asked · 20 Dec');
 });
