@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T20:41:14.366Z
-// Source commit: b30013c77b3474f71367a804cb6ba99d3df54b9a
+// Generated:     2026-12-21T20:48:45.423Z
+// Source commit: c02db12c51b541971bf13b16ab58d47c20001d51
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -10186,10 +10186,11 @@ interface AppManifestEntry$1 {
     /** Async loader — dynamically imports and returns the full AppDescriptor. */
     load: () => Promise<AppDescriptor>;
 }
-/** How Settings is drawn: 'vscode', a settings editor with a side menu and
- *  flat sections, or 'desktop', the Desktop's floating window with its own
- *  nav, a head band and cards. */
-export type SettingsLook = "vscode" | "desktop";
+/** How the shell's own windows are drawn (Settings, the checkout, buying
+ *  tokens): 'vscode', a settings editor's square corners, borders and accent
+ *  buttons, or 'desktop', the Desktop's floating windows with round corners,
+ *  white cards and ink buttons. */
+export type ShellLook = "vscode" | "desktop";
 /**
  * Full descriptor contributed by each app plugin bundle.
  *
@@ -10240,10 +10241,11 @@ export interface AppDescriptor {
      */
     sidebar?: "expanded" | "collapsed";
     /**
-     * How the shell draws Settings while this app is active (default
-     * 'vscode'). The Desktop asks for 'desktop'.
+     * How the shell draws its own windows (Settings, the checkout, buying
+     * tokens) while this app is active (default 'vscode'). The Desktop asks
+     * for 'desktop'.
      */
-    settingsLook?: SettingsLook;
+    look?: ShellLook;
     /**
      * Optional cross-app component catalog. Never mounted by the shell —
      * entries are loadable by other apps via `useAppComponent()`.
@@ -16175,7 +16177,7 @@ export interface SettingsPageProps {
      *  signed-out warning here; absent = no banner row). */
     banner?: React$1.ReactNode;
     /** How the page is drawn (default 'vscode'). */
-    look?: SettingsLook;
+    look?: ShellLook;
 }
 /**
  * The one settings surface, VSCode-style, rendered from the registry — the
@@ -16188,7 +16190,7 @@ export interface ISettingsProviderProps {
     /** The nav section to open at (from shell:openOverlay's `section`). */
     initialSectionId?: string;
     /** How the page is drawn (default 'vscode'). */
-    look?: SettingsLook;
+    look?: ShellLook;
 }
 export declare const SettingsProvider: React$1.FC<ISettingsProviderProps>;
 interface CheckoutFlowProps {
@@ -17168,6 +17170,8 @@ export interface IModalProps {
     noBodyPadding?: boolean;
     /** Accessible label when `title` is not a plain string. */
     ariaLabel?: string;
+    /** Classes on the box, for a window that draws its own frame over the stock one (the checkout's Desktop look). */
+    className?: string;
 }
 /**
  * Renders a dialog box over a dimmed, inert backdrop.
@@ -17175,7 +17179,7 @@ export interface IModalProps {
  * @param props - {@link IModalProps}.
  * @returns The modal element.
  */
-export declare function Modal({ title, onClose, children, footer, showClose, closeOnEscape, width, noBodyPadding, ariaLabel, }: IModalProps): React$1.ReactElement;
+export declare function Modal({ title, onClose, children, footer, showClose, closeOnEscape, width, noBodyPadding, ariaLabel, className, }: IModalProps): React$1.ReactElement;
 /** One selectable file type — the OS Save-dialog "Save as type" vocabulary. */
 export interface ISaveFileType {
     /** Human-readable type label, e.g. "RocketRide Pipeline". */
