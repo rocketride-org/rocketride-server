@@ -142,7 +142,9 @@ async def call_by_name(
             # engine): not an answer to a name that gives a version
             if version is not None and control is not None and control.version != version:
                 server.refuse_lost(control, version)
-            if not isinstance(error, RuntimeError):
+            # Every other refusal is the call's answer, unless the resolver said the copy was lost (a promoted version's
+            # permission refusal, met after its rung rolled back)
+            if not isinstance(error, RuntimeError) and getattr(error, 'left_copy', None) is None:
                 raise
             # Step 1: only a copy a name lost is looked past, and only so often
             lost = None

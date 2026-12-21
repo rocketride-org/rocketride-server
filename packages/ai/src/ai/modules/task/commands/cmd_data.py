@@ -351,7 +351,14 @@ class DataCommands(DAPConn):
             # replaced during their awaits is refused with no await before the
             # binding is admitted and the frame's _caller minted
             if pipe_id is None:
-                control, frame = await self._begin_binding(request, subcommand, arguments, info, epoch)
+                try:
+                    control, frame = await self._begin_binding(request, subcommand, arguments, info, epoch)
+                except Exception as error:
+                    # A one-frame request the run's engine never took: in its totals, as a failed frame is below
+                    failed_on = getattr(error, 'failed_process_on', None)
+                    if failed_on is not None:
+                        self._note_processed(failed_on, arguments, False)
+                    raise
                 # Admitted above, on the control that answers; the frame carries their stamped form
                 arguments.pop('params', None)
                 arguments.pop('version', None)
@@ -539,6 +546,13 @@ class DataCommands(DAPConn):
                 control.begin_request()
                 try:
                     await wait_running(frame.engine)
+                except Exception as error:
+                    # A one-frame request whose engine never ran is a failed request of the run, as by a rooted name
+                    # (whose wait is in _forward): counted once the call answers with this error, so never on a copy
+                    # the call leaves for another (on_rrext_process)
+                    if arguments.get('subcommand') == 'process':
+                        error.failed_process_on = control
+                    raise
                 finally:
                     # The wait is no activity of its own: an admitted request is from its frame on (_forward), and
                     # one refused at its admission (its version deleted during the wait) does not extend the ttl
