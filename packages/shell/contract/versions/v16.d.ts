@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T15:11:25.749Z
-// Source commit: 7ed69b0ed28d17606c357508ba4ecb32f3a4aea6
+// Generated:     2026-12-21T15:13:30.193Z
+// Source commit: 77356fee83dc65a766e0f84f7331ff9f70d5a757
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -20133,6 +20133,12 @@ export interface TileIconProps {
  * @returns The icon.
  */
 export declare function TileIcon({ size, src, tone, agent, dim, style }: TileIconProps): React$1.ReactElement;
+/**
+ * The Desktop's Appearance cards: Theme, then Desktop tiles.
+ *
+ * @returns The cards.
+ */
+export declare function DesktopAppearanceCards(): React$1.ReactElement;
 /** The parts of the sign-in reply the rules read (structural: the reply assigns unchanged). */
 export interface ShareIdentity {
     organization?: {
@@ -20825,6 +20831,7 @@ export declare const shellApi: {
     readonly AppLayout: import("react").FC<AppLayoutProps>;
     readonly DesktopView: import("react").FC<DesktopViewProps>;
     readonly TileIcon: typeof TileIcon;
+    readonly DesktopAppearanceCards: typeof DesktopAppearanceCards;
     readonly PlanTokensCard: typeof PlanTokensCard;
     readonly PLATFORM_APP_ID: string;
     readonly PLATFORM_APP_NAME: string;

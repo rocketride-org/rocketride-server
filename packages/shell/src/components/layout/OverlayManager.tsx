@@ -25,10 +25,10 @@
 // =============================================================================
 
 import React, { useCallback, useEffect, useState } from 'react';
-import type { CSSProperties } from 'react';
-import { commonStyles } from '../../themes/styles';
 import { ConnectionManager } from '../../connection/connection';
 import SettingsProvider from '../../providers/SettingsProvider';
+import { SettingsCloseContext } from '../settings/SettingsCloseContext';
+import { injectSettingsStyles } from '../settings/settingsStyles';
 import { takeSettingsLink } from '../../util/settingsLink';
 
 // =============================================================================
@@ -56,48 +56,6 @@ const ACCOUNT_SECTION_ID = 'account:profile';
  *  switch there. sessionStorage, not state: the in-process rescope remounts
  *  this component, and the rescope's reload FALLBACK replaces the page. */
 export const WORKSPACE_SWITCH_LAND_KEY = 'rr:workspace-switch-land';
-
-// =============================================================================
-// STYLES
-// =============================================================================
-
-const styles = {
-	backdrop: {
-		position: 'absolute',
-		inset: 0,
-		zIndex: 200,
-		backgroundColor: 'rgba(0, 0, 0, 0.45)',
-		display: 'flex',
-		alignItems: 'center',
-		justifyContent: 'center',
-	} as CSSProperties,
-	dialog: {
-		position: 'relative',
-		width: 'min(940px, 90vw)',
-		height: 'min(85vh, 900px)',
-		backgroundColor: 'var(--rr-bg-default)',
-		borderRadius: 8,
-		boxShadow: '0 8px 40px rgba(0,0,0,0.35)',
-		display: 'flex',
-		flexDirection: 'column',
-		overflow: 'hidden',
-	} as CSSProperties,
-	// Close floats over the dialog's top-right corner. Shared views draw their
-	// own 38px TabControl strip at the top of the dialog, so the button is
-	// vertically centered within that band ((38 - ~24px button) / 2 = 7) and
-	// reads as the strip row's trailing control. Strip entries are left-aligned,
-	// so they never reach the button at standard dialog widths.
-	dialogClose: {
-		...commonStyles.buttonSecondary,
-		position: 'absolute',
-		top: 7,
-		right: 14,
-		zIndex: 10,
-		fontFamily: 'var(--rr-font-family)',
-		lineHeight: 1,
-		padding: '4px 10px',
-	} as CSSProperties,
-};
 
 // =============================================================================
 // COMPONENT
@@ -202,28 +160,28 @@ export const OverlayManager: React.FC<OverlayManagerProps> = ({ children }) => {
 		return () => window.removeEventListener('keydown', handler);
 	}, [overlay, closeOverlay]);
 
+	injectSettingsStyles();
+
 	return (
 		<OverlayContext.Provider value={setOverlay}>
 			{children}
 
 			{/* Shell-owned overlays render as modal dialogs over client area.
-			    Pages render directly; views with sub-views draw their own
-			    TabControl strip at the top of the dialog. Dismissal is
-			    deliberate only (design-owner decision 2026-07-08): the ✕ button
-			    or Escape — clicking the backdrop must NOT close the dialog. */}
+			    Dismissal is deliberate only (design-owner decision 2026-07-08):
+			    the close button or Escape — clicking the backdrop must NOT
+			    close the dialog. Settings draws its own close in its head band
+			    (SettingsCloseContext); the scrim fades in and the dialog rises
+			    (settingsStyles), full screen on a phone. */}
 			{overlay !== null && (
-				<div style={styles.backdrop}>
+				<div className="rr-ovl-scrim">
 					{/* aria-label carries the overlay id (account/settings/…): the
 					    dialog itself has no visible heading to reference.
 					    data-rr-overlay-root: the dialog IS the owning surface for
 					    every `contained` DetailPanel opened inside it — record
 					    drawers slide over (and dim) the whole dialog, chrome and
 					    nav included. */}
-					<div style={styles.dialog} role="dialog" aria-modal="true" aria-label={overlay} data-rr-overlay-root="1">
-						<button style={styles.dialogClose} onClick={closeOverlay} aria-label="Close" title="Close">
-							✕
-						</button>
-						{overlay === 'settings' && <SettingsProvider initialSectionId={settingsSection} />}
+					<div className="rr-ovl-dialog" role="dialog" aria-modal="true" aria-label={overlay} data-rr-overlay-root="1">
+						<SettingsCloseContext.Provider value={closeOverlay}>{overlay === 'settings' && <SettingsProvider initialSectionId={settingsSection} />}</SettingsCloseContext.Provider>
 					</div>
 				</div>
 			)}

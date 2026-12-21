@@ -605,7 +605,7 @@ export type { IConfigProblem } from './components/node-config/validate';
 
 import { formatNumber, formatTime, formatUptime, formatTimeAgo, formatDayTime } from './util/formatters';
 import AccountView from './modules/account';
-import { DesktopView, TileIcon, ShareConfirm, shareTargets } from './modules/desktop';
+import { DesktopView, TileIcon, DesktopAppearanceCards, ShareConfirm, shareTargets } from './modules/desktop';
 import { EnvironmentView } from './modules/environment';
 import { CheckoutModal, PlanPicker } from './modules/checkout';
 import { UpgradeModal, PlanTokensCard, PLATFORM_APP_ID, PLATFORM_APP_NAME, holdsPlatformPlan, isPlatformAppId } from './modules/billing';
@@ -615,7 +615,7 @@ import { showToast, ToastHost } from './components/toast/Toast';
 
 export {
 	formatNumber, formatTime, formatUptime, formatTimeAgo, formatDayTime,
-	AccountView, DesktopView, TileIcon, EnvironmentView,
+	AccountView, DesktopView, TileIcon, DesktopAppearanceCards, EnvironmentView,
 	CheckoutModal, PlanPicker, UpgradeModal,
 	PlanTokensCard, PLATFORM_APP_ID, PLATFORM_APP_NAME, holdsPlatformPlan, isPlatformAppId,
 	Bell,
@@ -865,6 +865,9 @@ export const shellApi = {
 	get DesktopView() { return DesktopView; },
 	// An app's or agent's icon as the Desktop draws it, for every surface that shows one.
 	get TileIcon() { return TileIcon; },
+	// Settings > Appearance on the Desktop (Theme, Desktop tiles): the
+	// Desktop's host registers it as its own account:appearance section.
+	get DesktopAppearanceCards() { return DesktopAppearanceCards; },
 	// The org's plan and tokens, which a cloud desktop host places above its
 	// apps (DesktopView's aboveApps), and the platform app's id, name and
 	// "holds a plan" test for a host that gates on the plan.

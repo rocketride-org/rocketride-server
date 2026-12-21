@@ -506,8 +506,7 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 			<div style={embeddedStyles.root}>
 				{embeddedSection === 'profile' && (
 					<>
-						<ContentHeader title="Profile" subtitle="Who you are, and the workspace you're working in." />
-						<div style={commonStyles.tabContent}>
+						<div>
 							{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 }}>{sectionError}</p>}
 							<ProfileSection
 								profile={profile}
@@ -543,8 +542,7 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 				)}
 				{embeddedSection === 'billing' && (
 					<>
-						<ContentHeader title="Billing" subtitle="Subscriptions, account balance, and payment methods." />
-						<div style={commonStyles.tabContent}>
+						<div>
 							{chip}
 							<BillingPanel isConnected={isConnected} subscriptions={subscriptions} loading={billingLoading} error={portalError ?? billingError} creditBalance={creditBalance} apps={apps} onCancelSubscription={onCancelSubscription} onOpenPortal={handlePortal} isOrgAdmin={isOrgAdmin} onSubscribe={onSubscribe} transactions={transactions} usageByUser={usageByUser} usageByTeam={usageByTeam} usageByPublication={usageByPublication} publicationPeriod={publicationPeriod} publicationError={publicationError} activeTasks={activeTasks} dashboardLoading={dashboardLoading} onTransactionPage={onTransactionPage} fetchTransactions={fetchTransactions} fetchTransactionDistinct={fetchTransactionDistinct} topupPlans={topupPlans} onBuyTopup={onBuyTopup} allPlans={allPlans} onPurchaseTopup={onPurchaseTopup} pricesError={pricesError} onRetryPrices={onRetryPrices} onUpgradeSubscription={onUpgradeSubscription} reads={billingReads} isPublisher={isPublisher} />
 						</div>
@@ -552,8 +550,7 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 				)}
 				{embeddedSection === 'api-keys' && (
 					<>
-						<ContentHeader title="API Keys" subtitle="Create and revoke keys for programmatic access." />
-						<div style={commonStyles.tabContent}>
+						<div>
 							{chip}
 							{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 }}>{sectionError}</p>}
 							<ApiKeysPanel keys={keys} teams={teams} homeTeamId={homeTeamId} onCreateKey={onCreateKey} onRevokeKey={onRevokeKey} />
