@@ -215,7 +215,9 @@ limit to report `truncated` correctly.
 
 Returned graph values are made JSON-safe: nodes include `_labels`,
 relationships include `_type`, paths become `{nodes, relationships}`, and
-temporal values use their ISO representation. For raw execution, `affected_rows`
+temporal values use their ISO representation. A duration is its ISO 8601 text
+(`P1Y2M3DT4S`) and a point is `{srid, x, y}`, with `z` when it has one; both
+read the same in `read_query` rows and properties. For raw execution, `affected_rows`
 counts created or deleted nodes and relationships, changed properties, and
 label changes reported by the Neo4j result summary.
 
