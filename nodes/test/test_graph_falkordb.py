@@ -532,6 +532,18 @@ def test_a_failed_property_sample_fails_the_refresh_and_keeps_the_schema_it_had(
     assert inst.get_schema({})['nodes'] == {'Person': [{'property': 'name', 'type': 'STRING'}]}
 
 
+def test_a_read_only_refresh_of_a_missing_default_graph_fails_and_keeps_the_schema_it_had():
+    graph = _FakeGraph()
+    glb = _FakeGlobal(graph, graph_schema={'nodes': {'Person': []}, 'relationships': []})
+    glb.graph_known = False  # the fake server lists g1 and g2, never the default 'agent'
+    inst = _instance(glb)
+
+    with pytest.raises(RuntimeError, match='Schema refresh failed: FalkorDB graph "agent" does not exist'):
+        inst.refresh_schema({})
+    assert graph.calls == []
+    assert inst.get_schema({})['labels'] == ['Person']
+
+
 def test_dialect_identifies_falkordb():
     inst = _instance(_FakeGlobal(_FakeGraph()))
     assert inst.dialect({}) == {'dialect': 'falkordb'}

@@ -4,12 +4,12 @@
 // =============================================================================
 
 /**
- * Reading close bodies (results.ts).
+ * Reading close bodies (core/results.ts).
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cellText, firstRecord, lanesOf, mediaSource, plainTextOf, readAnswer, readDocument } from './results';
+import { cellText, firstRecord, lanesOf, mediaSource, plainTextOf, readAnswer, readDocument } from '../src/core/results';
 
 test('lanesOf: result_types order, every field as a list, missing fields left out', () => {
 	const lanes = lanesOf({ result_types: { answers: 'answers', images: 'image', gone: 'text' }, answers: ['hi'], images: { mime_type: 'image/png', image: 'AAA' } });

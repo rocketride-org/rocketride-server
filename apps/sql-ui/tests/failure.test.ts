@@ -868,4 +868,14 @@ describe('applyRowLimit — SELECT INTO and ClickHouse LIMIT BY, SETTINGS, FORMA
 		const hashed = 'SELECT * FROM events # format CSV';
 		assert.deepEqual(applyRowLimit(hashed, '200', 'unknown'), { sql: hashed, limit: null, state: 'none' });
 	});
+
+	it('ClickHouse FORMAT: a long run of # behind it is rejected at once', () => {
+		// `##` is code on ClickHouse, so the run reaches the clause's regex unmasked
+		// (28 first: without the fix it fails in seconds, where 32 hangs for minutes)
+		for (const n of [28, 32, 5000]) {
+			const started = Date.now();
+			appended(`SELECT 1 FORMAT JSON\n${'#'.repeat(n)}\nx`);
+			assert.ok(Date.now() - started < 1000, `${n} # signs took ${Date.now() - started} ms`);
+		}
+	});
 });

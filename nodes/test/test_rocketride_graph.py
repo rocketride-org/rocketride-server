@@ -611,6 +611,11 @@ def test_refresh_schema_of_a_missing_graph_raises_naming_it():
     assert [call[0] for call in door.calls] == ['schema', 'graphs']
 
 
+def test_a_refused_refresh_schema_returns_the_sentence_as_error():
+    out = _instance(_FakeGraphDoor(refuse=NO_BROKER)).refresh_schema({})
+    assert out == {'error': NO_BROKER, 'labels': [], 'nodes': {}, 'relationships': []}
+
+
 def test_execute_is_a_write_capable_query_under_the_execute_row_cap():
     """execute: read_only False, max_execute_rows as the cap, params bound, affected_rows the row count."""
     door = _FakeGraphDoor(columns=['id'], rows=[{'id': 1}, {'id': 2}])
