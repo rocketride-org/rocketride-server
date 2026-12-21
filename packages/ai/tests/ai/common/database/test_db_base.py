@@ -1495,8 +1495,20 @@ def test_table_from_data_never_narrows_a_column_once_a_value_was_seen(rows, expe
         ([{'a': 4155551234}, {'a': 2.5}], 'FLOAT'),
         ([{'a': 2.5}, {'a': 4155551234}], 'FLOAT'),
         ([{'a': 4155551234}, {'a': 'abc'}], 'VARCHAR(255)'),
+        # Past 2**53 a float would round the whole number, so the column keeps it as text
+        ([{'a': 2.5}, {'a': 9007199254740993}], 'VARCHAR(255)'),
+        ([{'a': 9007199254740993}, {'a': 2.5}], 'VARCHAR(255)'),
     ],
-    ids=['long int', 'int then long', 'long then int', 'long then float', 'float then long', 'long then string'],
+    ids=[
+        'long int',
+        'int then long',
+        'long then int',
+        'long then float',
+        'float then long',
+        'long then string',
+        'float then int past 2**53',
+        'int past 2**53 then float',
+    ],
 )
 def test_table_from_data_types_a_long_whole_number_bigint(rows, expected):
     """A whole number past 32 bits makes the column BIGINT (was: INTEGER, which PostgreSQL refused for the batch)."""

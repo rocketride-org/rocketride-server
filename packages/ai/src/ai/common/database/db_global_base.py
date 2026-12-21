@@ -489,6 +489,8 @@ def table_from_data(
         # Text is two things here: the default for a None (no value seen yet) and a real string's type. Only the
         # default may be narrowed by a later value; once a value was seen, the column never narrows again.
         seen_value = col_value is not None
+        # A whole number past 2**53 has no exact float, so it keeps an int/float column from becoming Float.
+        inexact_in_float = type(col_value) is int and abs(col_value) > 2**53
 
         for row in sample_data[1:]:
             if not isinstance(row, dict):
@@ -506,6 +508,7 @@ def table_from_data(
                 break
 
             row_type = infer(row_value)
+            inexact_in_float = inexact_in_float or (type(row_value) is int and abs(row_value) > 2**53)
 
             # Type-widening / narrowing rules applied in priority order:
             #
@@ -525,6 +528,9 @@ def table_from_data(
                 elif inferred_type in _NUMERIC_WIDENING and row_type in _NUMERIC_WIDENING:
                     # The wider of the two numeric types holds both.
                     inferred_type = max(inferred_type, row_type, key=_NUMERIC_WIDENING.index)
+                    if inferred_type is Float and inexact_in_float:
+                        # Float would round that whole number; text keeps every value exact.
+                        inferred_type = Text
                 elif row_type == Text and inferred_type != Text:
                     # A real string value forces the column to Text.
                     inferred_type = Text
