@@ -426,6 +426,28 @@ def test_schema_lists_tables_columns_and_keys_and_only_the_tables_asked_for(door
     assert 'pending' not in _call(door, 'schema')['tables']
 
 
+def test_schema_names_the_schema_of_a_key_into_another_schema(door, monkeypatch):
+    """A key whose target is in another schema carries referred_schema; a same-schema key (above) does not."""
+    _call(door, 'execute', sql='CREATE TABLE child (id INTEGER PRIMARY KEY, t_id INTEGER REFERENCES t (id))')
+    real_inspect = database.inspect
+
+    class _OtherSchemaInspector:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def get_foreign_keys(self, name):
+            return [{**key, 'referred_schema': 'crm'} for key in self._inner.get_foreign_keys(name)]
+
+    monkeypatch.setattr(database, 'inspect', lambda conn: _OtherSchemaInspector(real_inspect(conn)))
+
+    assert _call(door, 'schema')['foreign_keys']['child'] == [
+        {'columns': ['t_id'], 'referred_table': 't', 'referred_columns': ['id'], 'referred_schema': 'crm'}
+    ]
+
+
 # ==== Targets and connecting ===========================================================================
 
 

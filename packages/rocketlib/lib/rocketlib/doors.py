@@ -1888,7 +1888,8 @@ class NodeDatabase(_TransactionDoor):
 
         Returns:
             ``{tables: {name: [{name, type, nullable}]}, primary_key: {name: [column]},
-            foreign_keys: {name: [{columns, referred_table, referred_columns}]}}``.
+            foreign_keys: {name: [{columns, referred_table, referred_columns}]}}``; a key into
+            another schema also carries ``referred_schema``.
         """
         body = self._call('schema', tables=None if tables is None else list(tables), refresh=bool(refresh)) or {}
         return {
