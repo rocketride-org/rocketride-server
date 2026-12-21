@@ -5161,7 +5161,12 @@ class TaskEngine(DAPBase):
                 return [(owner.control_key, owner.conn_id, owner.late)]
             # Step 2: an unknown or released tree: on a private engine every
             # binding is the owner's (a scan source's own getPipe has no
-            # record); on a shared one it is nobody's and goes to ops
+            # record); on a shared one it is nobody's and goes to ops.
+            # Traced status notes without an active owner only fall back on a
+            # self-driven private engine (single holder) so a released control's
+            # late note never leaks into a sibling control's detail stream or log.
+            if event_name == 'apaevt_status_user':
+                return holders if (not self.shared and self.self_driven and len(holders) == 1) else []
             return holders if not self.shared else []
         # Step 3: engine-level. A private engine's output is its owner's. On a
         # shared engine only the status (projected per holder) and the task

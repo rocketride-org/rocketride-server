@@ -920,6 +920,51 @@ def test_stamped_status_user_notes_isolate_per_control_and_preserve_engine_notes
     assert t._control_notes == {}
 
 
+@pytest.mark.asyncio
+async def test_unowned_traced_status_user_note_drops_detail_routing_and_run_log():
+    """A late traced apaevt_status_user note from a released control neither delivers DETAIL nor logs to a sibling control."""
+    t = _task(status=_make_status_for_update())
+    t.id = 'eng-1'
+    t.shared = False
+    t.self_driven = False
+    t._holds = {'ctrl-b': True}
+    t._control_notes = {}
+    t._launch_id = 1
+    t._trace_prefix = 'eng-1:1:'
+    t.trace_ref = lambda tid: f'eng-1:1:{tid}'
+
+    ctrl_b = SimpleNamespace(
+        key='ctrl-b',
+        id='ctrl-b',
+        project_id='projB',
+        source='webhook_1',
+        task=t,
+        engine_starting=False,
+        on_event=AsyncMock(),
+    )
+    t._server = SimpleNamespace(
+        trace_owners=SimpleNamespace(owner=lambda _wire: None),
+        control_by_key=lambda key: ctrl_b if key == 'ctrl-b' else None,
+        emit_ops=AsyncMock(),
+    )
+    writer = SimpleNamespace(record=MagicMock())
+    t._run_logs = {'ctrl-b': writer}
+
+    # On a non-self-driven private engine, an unowned traced note must not leak to B's detail stream or run log.
+    await TaskEngine.on_event(
+        t, {'event': 'apaevt_status_user', 'body': {'traceId': 10, 'notes': [{'nodeId': 'probe_1', 'note': 'late-A'}]}}
+    )
+    assert t._control_notes == {}
+    ctrl_b.on_event.assert_not_awaited()
+    writer.record.assert_not_called()
+
+    # On a self-driven private engine with a single holder, an unclaimed traced note still routes to that holder.
+    t.self_driven = True
+    assert TaskEngine._route_recipients(t, EVENT_TYPE.DETAIL, 'apaevt_status_user', {'traceId': 'eng-1:1:99'}) == [
+        ('ctrl-b', None, False)
+    ]
+
+
 def test_project_status_merges_per_control_notes_and_expands_placeholders():
     """TaskControl.project_status merges per-control notes on private engines, expands placeholders, and scrubs on shared/moved."""
     from ai.modules.task.task_control import TaskControl
