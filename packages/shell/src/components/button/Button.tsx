@@ -35,10 +35,6 @@ export interface IButtonProps {
 	small?: boolean;
 	/** Render the micro (16px tall) size — canvas-node chrome. Wins over `small`. */
 	mini?: boolean;
-	/** Render the big (48px tall) size: one call to action in a box. `small` and `mini` win over it. */
-	large?: boolean;
-	/** Fill the container's width. */
-	fullWidth?: boolean;
 	/** Disable the button — dimmed and non-interactive. */
 	disabled?: boolean;
 	/** Click handler. */
@@ -104,18 +100,6 @@ const styles = {
 		padding: '0 11px',
 		fontSize: 11,
 		borderRadius: 6,
-	} as CSSProperties,
-
-	// Big size modifier: the one call to action in a box.
-	large: {
-		height: 48,
-		padding: '0 20px',
-		borderRadius: 14,
-	} as CSSProperties,
-
-	// Full-width modifier: the button fills its container.
-	fullWidth: {
-		width: '100%',
 	} as CSSProperties,
 
 	// Micro size modifier — the canvas-node scale (the former PipelineActions
@@ -198,20 +182,17 @@ const VARIANT_STYLES: Record<ButtonVariant, CSSProperties> = {
  * @param props - {@link IButtonProps}.
  * @returns The button element.
  */
-export function Button({ variant = 'primary', small, mini, large, fullWidth, disabled, onClick, children, title, pressed, ariaExpanded, ariaHasPopup, ariaLabel, wrap }: IButtonProps): React.ReactElement {
-	// Compose base + variant colour + optional size (small wins over large,
-	// mini wins over small) + the quiet ghost-small weight + optional full
-	// width + optional disabled modifier.
+export function Button({ variant = 'primary', small, mini, disabled, onClick, children, title, pressed, ariaExpanded, ariaHasPopup, ariaLabel, wrap }: IButtonProps): React.ReactElement {
+	// Compose base + variant colour + optional size (mini wins over small) +
+	// the quiet ghost-small weight + optional disabled modifier.
 	const style: CSSProperties = {
 		...styles.base,
 		...VARIANT_STYLES[variant],
-		...(large ? styles.large : null),
 		...(small ? styles.small : null),
 		...(small && variant === 'ghost' ? styles.ghostSmall : null),
 		...(mini ? styles.mini : null),
-		...(fullWidth ? styles.fullWidth : null),
 		// The size's fixed height becomes the floor of a wrapping button
-		...(wrap ? { ...styles.wrap, minHeight: mini ? styles.mini.height : small ? styles.small.height : large ? styles.large.height : styles.base.height } : null),
+		...(wrap ? { ...styles.wrap, minHeight: mini ? styles.mini.height : small ? styles.small.height : styles.base.height } : null),
 		...(disabled ? styles.disabled : null),
 	};
 
