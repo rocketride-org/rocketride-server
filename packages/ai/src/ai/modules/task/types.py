@@ -152,8 +152,9 @@ class TaskError(RuntimeError):
       replaced, or the engine restarted and rebuilt its in-memory registry
     - TASK_COMPLETED: the task finished before the request could be served
     - TASK_STOPPED: the task was stopped or cancelled before the request,
-      or is shutting down when a data request reaches it or while one
-      waits for its answer (that one may have been partly processed)
+      or is shutting down when a data request reaches it, or a stop began
+      while one waited for its answer (that one may have been partly
+      processed)
     - TASK_PERMISSION_DENIED: the caller may not do what the request asks
       (``TaskPermissionDenied``, also a ``PermissionError``): rrext_monitor's
       refusals for want of permission carry it, and so does every access

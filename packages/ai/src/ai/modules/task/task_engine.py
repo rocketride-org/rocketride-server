@@ -3309,7 +3309,7 @@ class TaskEngine(DAPBase):
 
         Raises:
             TaskError: ``TASK_STOPPED`` if the task is terminating, also for
-                a request that was out when the stop began
+                a request that was out when a stop that was asked for began
             RuntimeError: If the connection fails
         """
         # Prevent operations during termination (activity is recorded on the
@@ -3341,8 +3341,10 @@ class TaskEngine(DAPBase):
                     dialled = await self._dial()
                 except Exception as e:
                     # A stop that began during the dial ended the subprocess
-                    # under it: the dial's text, with the code
-                    if self._is_terminating:
+                    # under it: the dial's text, with the code. Only a stop
+                    # that was asked for: a task that ended by itself (a
+                    # crash) sets the flag too, and its error stays uncoded
+                    if self._is_terminating and self._stop_reason is not None:
                         raise TaskError(TaskError.STOPPED, str(e)) from e
                     raise
                 # A stop that began during the dial: its teardown saw no
@@ -3395,7 +3397,8 @@ class TaskEngine(DAPBase):
         except Exception as e:
             # The request was out when a stop began and the stopping task
             # closed the channel under it: the transport's text, with the code
-            if self._is_terminating:
+            # (a crash's stays uncoded)
+            if self._is_terminating and self._stop_reason is not None:
                 raise TaskError(TaskError.STOPPED, str(e)) from e
             raise
 
@@ -3422,7 +3425,7 @@ class TaskEngine(DAPBase):
                 raise TaskError(code, message)
             # An uncoded failure the stopping task answered a request that
             # was out when the stop began: its text, with the code
-            if self._is_terminating:
+            if self._is_terminating and self._stop_reason is not None:
                 raise TaskError(TaskError.STOPPED, message)
             raise RuntimeError(message)
 

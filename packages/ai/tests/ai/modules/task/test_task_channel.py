@@ -27,6 +27,7 @@ def _engine(client=None):
     t = TaskEngine.__new__(TaskEngine)
     t.id = 'task-1'
     t._is_terminating = False
+    t._stop_reason = None
     t._data_lock = asyncio.Lock()
     t._data_client = client
     t._data_token = 'tok'
@@ -504,7 +505,7 @@ async def test_send_data_that_waited_for_the_lock_while_a_stop_began_gets_task_s
 
 
 @pytest.mark.parametrize('stream', [False, True])
-@pytest.mark.parametrize('stopping', [True, False])
+@pytest.mark.parametrize('stopping', [True, False])  # False: the task ended by itself (a crash)
 async def test_send_data_whose_channel_closes_after_a_stop_began_gets_task_stopped(stopping, stream):
     client = _client('c1')
     t = _engine(client)
@@ -512,25 +513,27 @@ async def test_send_data_whose_channel_closes_after_a_stop_began_gets_task_stopp
 
     # The frame is out when the stop begins; the stopping task closes the channel under it
     async def closed(*args, **kwargs):
-        t._is_terminating = stopping
+        t._is_terminating = True
+        t._stop_reason = 'user' if stopping else None
         raise ConnectionError('Task data connection closed')
 
     client.dap_request = client._send = closed
 
-    # With no stop (a crash) the transport's error stays as it was, uncoded
+    # A crash's teardown sets the flag too, with no stop asked: the transport's error stays as it was, uncoded
     with pytest.raises(TaskError if stopping else ConnectionError) as err:
         await TaskEngine._send_data(t, {'command': 'x', 'arguments': {}}, stream=stream)
     assert getattr(err.value, 'code', None) == (TaskError.STOPPED if stopping else None)
     assert str(err.value) == 'Task data connection closed'
 
 
-@pytest.mark.parametrize('stopping', [True, False])
+@pytest.mark.parametrize('stopping', [True, False])  # False: the task ended by itself (a crash)
 async def test_send_data_whose_dial_fails_after_a_stop_began_gets_task_stopped(stopping):
     t = _engine()
 
     # The stop ends the subprocess under the dial, which then raises
     async def dial():
-        t._is_terminating = stopping
+        t._is_terminating = True
+        t._stop_reason = 'user' if stopping else None
         raise RuntimeError('Subprocess exited with code -15')
 
     t._dial = dial
@@ -541,7 +544,7 @@ async def test_send_data_whose_dial_fails_after_a_stop_began_gets_task_stopped(s
     assert str(err.value) == 'Subprocess exited with code -15'
 
 
-@pytest.mark.parametrize('stopping', [True, False])
+@pytest.mark.parametrize('stopping', [True, False])  # False: the task ended by itself (a crash)
 async def test_send_data_answered_with_an_uncoded_failure_after_a_stop_began_gets_task_stopped(stopping):
     client = _client('c1')
     client.did_fail = MagicMock(return_value=True)
@@ -549,7 +552,8 @@ async def test_send_data_answered_with_an_uncoded_failure_after_a_stop_began_get
     t._provider = None
 
     async def answered(*args, **kwargs):
-        t._is_terminating = stopping
+        t._is_terminating = True
+        t._stop_reason = 'user' if stopping else None
         return {'success': False, 'message': 'Pipeline aborted'}
 
     client.dap_request = answered
