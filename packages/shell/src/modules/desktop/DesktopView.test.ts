@@ -211,7 +211,7 @@ test('with no connection, the shell adapter fails every starter add and the bann
 
 	const tree = StarterAddsNotice({ failed, onDismiss: () => {} });
 	assert.ok(tree, 'no notice for adds that were never sent');
-	assert.equal(noticeText(tree), 'Rocket Builder and Server Monitor could not be added to your desktop. You can add them from the Catalog.');
+	assert.equal(noticeText(tree), 'RocketRide and Server Monitor could not be added to your desktop. You can add them from the Catalog.');
 });
 
 test('every start app has a name for the banner', () => {

@@ -163,7 +163,7 @@ publications; nothing in the file decides whose it is.
 
 Your organization claims its developer id once (an org admin, self-service:
 letters and underscores only). While connected to RocketRide Cloud with no
-developer id for the organization, Rocket Builder and the VS Code
+developer id for the organization, RocketRide and the VS Code
 extension's tool views (the sidebar's tools, the pipeline editor, the App
 Builder, the dev tools) show a page that asks for it in place of their
 content; a member is told an org admin must set it, with the admins' names
@@ -2019,7 +2019,7 @@ audiences at them.
 
 ### Register as a developer (once per organization)
 
-If your org has no developer id yet, Rocket Builder and the VS Code
+If your org has no developer id yet, RocketRide and the VS Code
 extension's tool views show the developer-id page in place of their content
 while connected to RocketRide Cloud (Settings, sign-out and organization
 switching stay available; offline use is not gated): an org admin claims a

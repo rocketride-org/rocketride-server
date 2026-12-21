@@ -24,7 +24,7 @@ import StatusBar from './StatusBar';
 // HELPERS
 // =============================================================================
 
-const BASE = { appName: 'Rocket Builder', isConnected: true, isAuthenticated: true, statusMessage: 'Saved', onToggleBottomPanel: () => undefined };
+const BASE = { appName: 'RocketRide', isConnected: true, isAuthenticated: true, statusMessage: 'Saved', onToggleBottomPanel: () => undefined };
 
 const CENTER = <i data-center-marker="1">switch</i>;
 const APP = <b data-app-marker="1">2 pending</b>;
@@ -60,7 +60,7 @@ function columns(html: string): { open: string; children: string[] } {
 // =============================================================================
 
 /** The bar with no centre content, exactly as the one-row layout draws it (BASE props + APP). */
-const ROW_MARKUP = '<div data-rr-tour="status-bar" style="height:32px;flex-shrink:0;background-color:var(--rr-bg-paper);color:var(--rr-text-secondary);font-size:var(--rr-font-size-widget);font-weight:500;display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-top:1px solid var(--rr-border)">' + '<div style="display:flex;align-items:center;gap:8px"><span style="cursor:pointer">Rocket Builder</span><span style="width:8px;height:8px;border-radius:50%;background-color:var(--rr-color-success);display:inline-block"></span><span>Connected</span></div>' + '<div style="display:flex;align-items:center;gap:8px;flex:1;min-width:0;overflow:hidden;padding:0 12px"><b data-app-marker="1">2 pending</b></div>' + '<div style="display:flex;align-items:center;gap:8px"><span>Saved</span><span style="color:var(--rr-brand);font-weight:600">Ready</span></div>' + '</div>';
+const ROW_MARKUP = '<div data-rr-tour="status-bar" style="height:32px;flex-shrink:0;background-color:var(--rr-bg-paper);color:var(--rr-text-secondary);font-size:var(--rr-font-size-widget);font-weight:500;display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-top:1px solid var(--rr-border)">' + '<div style="display:flex;align-items:center;gap:8px"><span style="cursor:pointer">RocketRide</span><span style="width:8px;height:8px;border-radius:50%;background-color:var(--rr-color-success);display:inline-block"></span><span>Connected</span></div>' + '<div style="display:flex;align-items:center;gap:8px;flex:1;min-width:0;overflow:hidden;padding:0 12px"><b data-app-marker="1">2 pending</b></div>' + '<div style="display:flex;align-items:center;gap:8px"><span>Saved</span><span style="color:var(--rr-brand);font-weight:600">Ready</span></div>' + '</div>';
 
 describe('StatusBar without centre content', () => {
 	it('draws the one-row layout unchanged: identity, app slot, status as three flex siblings', () => {
@@ -89,7 +89,7 @@ describe('StatusBar with centre content', () => {
 		assert.doesNotMatch(children[2], /data-center-marker/);
 		assert.match(children[0], /data-app-marker/);
 		assert.doesNotMatch(children[1], /data-app-marker/);
-		assert.match(children[0], /Rocket Builder/);
+		assert.match(children[0], /RocketRide/);
 		assert.match(children[2], /Saved/);
 	});
 
@@ -110,7 +110,7 @@ describe('StatusBar with centre content', () => {
 		assert.doesNotMatch(left, /overflow:hidden/, 'a clipping column has a 0 automatic minimum');
 		assert.match(left, /white-space:nowrap/);
 		// the identity labels are never cut
-		assert.match(children[0], /<span style="cursor:pointer">Rocket Builder<\/span>/);
+		assert.match(children[0], /<span style="cursor:pointer">RocketRide<\/span>/);
 		assert.match(children[0], /<span>Connected<\/span>/);
 	});
 

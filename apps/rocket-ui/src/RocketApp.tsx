@@ -651,7 +651,7 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 										</div>
 									) : (
 										<div style={styles.welcome}>
-											<div style={{ fontSize: 16, fontWeight: 600 }}>Rocket Builder</div>
+											<div style={{ fontSize: 16, fontWeight: 600 }}>RocketRide</div>
 											<div>Open a project from the Explorer or create a new one to get started.</div>
 										</div>
 									)

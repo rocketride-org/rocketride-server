@@ -74,7 +74,7 @@ export const CODER_STOPS: readonly IGuidedTourStop[] = [
 		id: 'home',
 		selector: '#rr-shell-sidebar [aria-label="Go to home"]',
 		title: 'Back to your desktop',
-		text: 'Clicking Rocket Builder here takes you back to your desktop, where all your apps and agents are.',
+		text: 'Clicking RocketRide here takes you back to your desktop, where all your apps and agents are.',
 		icon: <Home size={ICON} />,
 	},
 	{
