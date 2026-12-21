@@ -326,8 +326,18 @@ is never flagged, inside a clause or out.
 
 `EXPLAIN ANALYZE` runs the statement it describes rather than only planning
 it, so it is checked as that statement: `EXPLAIN ANALYZE DELETE FROM orders`
-is asked about like the `DELETE` it would run. A plain `EXPLAIN` runs
-nothing and is never asked about.
+is asked about like the `DELETE` it would run, and so are the `ANALYSE`
+spelling and MySQL's `DESCRIBE ANALYZE` or `DESC ANALYZE`. A plain `EXPLAIN`
+runs nothing and is never asked about.
+
+Each MySQL `/*! … */` or MariaDB `/*M! … */` executable comment is read both
+ways here, as code and as a comment, because which one runs depends on the
+server and its version, and the app asks if any mix of readings calls for it
+(past four such comments in one statement, only all-code and all-comment):
+`DELETE FROM orders /*M!100100 WHERE id = 1 */` is asked about, since MySQL
+skips that comment and deletes every row. The price is one extra
+confirmation for a bounded statement such as `DELETE FROM t /*!50000 WHERE
+id = 1 */`.
 
 Read that sentence literally. The check reads the statement text; it never
 consults the database, does not know what a `WHERE` clause actually matches,
