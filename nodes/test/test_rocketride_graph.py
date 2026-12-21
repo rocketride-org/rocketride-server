@@ -151,6 +151,7 @@ _OWN_MODULE_PREFIXES = (
     # Loaded by _install_stubs against the stubs: put back like the rest, never left over a real copy
     'ai.common.config_utils',
     'ai.common.tool_args',
+    'ai.common.utils.open_tool',
 )
 
 
@@ -197,6 +198,7 @@ def _install_stubs() -> None:
     utils.parse_bool = config_utils.parse_bool
     utils.config_int = config_utils.config_int
     utils.json_number = _load_from_path('ai.common.json_numbers', _UTILS_DIR / 'json_numbers.py').json_number
+    _load_from_path('ai.common.utils.open_tool', _UTILS_DIR / 'open_tool.py')
 
     sys.modules.update(
         {
@@ -610,6 +612,11 @@ def test_refresh_schema_of_a_missing_graph_raises_naming_it():
     with pytest.raises(RuntimeError, match="'nope' does not exist"):
         _instance(door, graph='nope').refresh_schema({})
     assert [call[0] for call in door.calls] == ['schema', 'graphs']
+
+
+def test_a_refused_refresh_schema_returns_the_sentence_as_error():
+    out = _instance(_FakeGraphDoor(refuse=NO_BROKER)).refresh_schema({})
+    assert out == {'error': NO_BROKER, 'labels': [], 'nodes': {}, 'relationships': []}
 
 
 def test_execute_is_a_write_capable_query_under_the_execute_row_cap():
