@@ -232,6 +232,51 @@ export function validateConfig(schema: Partial<INodeSchema> | undefined, config:
 		if (message) problems.push({ path: entry.path, message });
 	}
 
+	// Step 4: the bounds one setting takes from another, on the reachable leaves' values
+	problems.push(
+		...boundProblems(
+			leaves.filter((entry) => !stale.has(entry.path) && isReachable(config, entry, byPath, dotted)),
+			config,
+			dotted
+		)
+	);
+
+	return problems;
+}
+
+// =============================================================================
+// Bounds named by another setting
+// =============================================================================
+
+/**
+ * Every reachable leaf's `exclusiveMaximumOf` against the value of the
+ * setting it names — rocketlib's `_bound_problems`. The other setting is
+ * found by its short name (the last path segment) among the reachable
+ * leaves, the first leaf of a name keeping it, as the engine does. A rule
+ * whose other setting is not reached, or either value not a number, is not
+ * judged here; both settings are named, never a value.
+ *
+ * @param reachable - The reachable leaves, in schema order.
+ * @param config - The node's stored config.
+ * @param dotted - The declared names holding a dot.
+ * @returns One problem per leaf whose value is not below the other's.
+ */
+function boundProblems(reachable: ILeafEntry[], config: IConfigTree | undefined, dotted: ReadonlySet<string>): IConfigProblem[] {
+	const byName = new Map<string, { path: string; value: unknown; property: ServiceProperty }>();
+	for (const entry of reachable) {
+		const name = entry.path.slice(entry.path.lastIndexOf('.') + 1);
+		if (!byName.has(name)) byName.set(name, { path: entry.path, value: effectiveValue(config, entry.property, dotted), property: entry.property });
+	}
+	const isNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+	const problems: IConfigProblem[] = [];
+	for (const [name, mine] of byName) {
+		const other = (mine.property as Record<string, unknown>).exclusiveMaximumOf;
+		if (typeof other !== 'string' || other === name) continue;
+		const limit = byName.get(other);
+		if (limit && isNumber(mine.value) && isNumber(limit.value) && mine.value >= limit.value) {
+			problems.push({ path: mine.path, message: `must be < the value of "${limit.path}"` });
+		}
+	}
 	return problems;
 }
 
