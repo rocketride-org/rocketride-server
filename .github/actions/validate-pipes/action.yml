@@ -55,6 +55,13 @@ inputs:
       exits 0 on warnings).
     required: false
     default: 'false'
+  structure-only:
+    description: >-
+      Pass --structure-only to rocketride validate so fresh CI engines with
+      empty keyrings validate pipeline structure, wiring, and config without
+      failing on missing connections.
+    required: false
+    default: 'true'
 
 runs:
   using: 'composite'
@@ -135,6 +142,7 @@ runs:
         FILES_GLOB: ${{ inputs.files }}
         CHANGED_ONLY: ${{ inputs.changed-only }}
         FAIL_ON_WARNINGS: ${{ inputs.fail-on-warnings }}
+        STRUCTURE_ONLY: ${{ inputs.structure-only }}
         EVENT_NAME: ${{ github.event_name }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
         ROCKETRIDE_URI: http://127.0.0.1:${{ inputs.engine-port }}
@@ -191,10 +199,15 @@ runs:
         echo "Validating ${#files[@]} file(s) against ${ROCKETRIDE_URI}:"
         printf '  %s\n' "${files[@]}"
 
+        validate_flags=()
+        if [[ "${STRUCTURE_ONLY}" == 'true' ]]; then
+          validate_flags+=(--structure-only)
+        fi
+
         if [[ "${FAIL_ON_WARNINGS}" == 'true' ]]; then
           report="${RUNNER_TEMP}/rocketride-validate-report.json"
           rc=0
-          rocketride validate "${files[@]}" --json > "${report}" || rc=$?
+          rocketride validate ${validate_flags[@]+"${validate_flags[@]}"} "${files[@]}" --json > "${report}" || rc=$?
           cat "${report}"
           if (( rc != 0 )); then
             exit "${rc}"
@@ -212,7 +225,7 @@ runs:
         sys.exit(1 if warned else 0)
         PY
         else
-          rocketride validate "${files[@]}"
+          rocketride validate ${validate_flags[@]+"${validate_flags[@]}"} "${files[@]}"
         fi
 
     - name: Stop RocketRide engine

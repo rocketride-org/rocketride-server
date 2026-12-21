@@ -199,7 +199,10 @@ async def run_validate(args) -> int:
                 continue
 
             try:
-                result = await client.validate(config, source=args.source)
+                validate_kwargs: Dict[str, Any] = {'source': args.source}
+                if getattr(args, 'structure_only', False):
+                    validate_kwargs['structure_only'] = True
+                result = await client.validate(config, **validate_kwargs)
             except Exception as err:  # noqa: BLE001
                 # The server rejected the request for this file — reported
                 # per-file, but it does NOT count as processed.

@@ -368,6 +368,12 @@ def setup_parser() -> argparse.ArgumentParser:
     _add_connection_args(validate_parser)
     validate_parser.add_argument('files', nargs='+', help='Pipeline .pipe files or glob patterns to validate')
     validate_parser.add_argument('--source', default=None, help='Override source component ID for validation')
+    validate_parser.add_argument(
+        '--structure-only',
+        action='store_true',
+        default=False,
+        help='Check pipeline structure, wiring, and config only; skip keyring connection lookups',
+    )
 
     # ── otel ─────────────────────────────────────────────────────────────
     # A long-running foreground bridge: it streams to an OTLP collector and

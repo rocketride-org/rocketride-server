@@ -347,6 +347,10 @@ class MiscCommands(DAPConn):
                       editor sends on save, passed through unwrapped so the
                       engine's single-component validator runs.
                     - source (str, optional): Override source component ID
+                    - structureOnly (bool, optional): When True, check
+                      pipeline structure, wiring, config, and static credential
+                      declarations (V1-V3) without performing keyring
+                      connection lookups or recording requirements.
                     - app (Dict[str, Any], optional): ``{appId, pipe,
                       version}`` in place of ``pipeline``: an app's own pipe,
                       loaded as a by-reference run loads it (R252,
@@ -365,6 +369,15 @@ class MiscCommands(DAPConn):
         try:
             args = request.get('arguments', {})
             pipeline = args.get('pipeline', {})
+
+            raw_structure_only = args['structureOnly'] if 'structureOnly' in args else args.get('structure_only', False)
+            if not isinstance(raw_structure_only, bool):
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    'structureOnly must be a boolean',
+                    field='structureOnly',
+                )
+            structure_only = raw_structure_only
 
             # Whose session this validation is, read before the first await:
             # the credential checks and the requirements below are that
@@ -525,22 +538,27 @@ class MiscCommands(DAPConn):
                 data['errors'] = list(data.get('errors') or []) + field_errors
 
             # Credentials (spec §6), from the .pipe as written: V1 to V3, then
-            # the person's connection for each node (V4) and what it allows.
-            # Added to the reply after the last await below
-            credentials = await self._credential_check(pipeline, identity, ladder_team, key=app_key, standing=standing)
+            # (unless structureOnly is set) the person's connection for each node
+            # (V4) and what it allows. Added to the reply after the last await below
+            if structure_only:
+                credentials = await self._credential_check(pipeline, None)
+            else:
+                credentials = await self._credential_check(
+                    pipeline, identity, ladder_team, key=app_key, standing=standing
+                )
 
-            # What the pipeline's credentialed nodes need, recorded for the
-            # Agent Connections screens under the key its dev run reads its
-            # choices under; the single-component form names no pipeline
-            if 'components' in pipeline:
-                await self._record_validated_requirements(pipeline, identity, key=app_key, served_org=app_org)
+                # What the pipeline's credentialed nodes need, recorded for the
+                # Agent Connections screens under the key its dev run reads its
+                # choices under; the single-component form names no pipeline
+                if 'components' in pipeline:
+                    await self._record_validated_requirements(pipeline, identity, key=app_key, served_org=app_org)
 
-            # The last await is behind: the credential findings were read from
-            # the validating person's keyring, under their home team, so a
-            # session that is no longer that person, org and team is answered
-            # the .pipe's own checks only, never what that keyring held
-            if not self._validating_still(identity, ladder_team, standing):
-                credentials = await self._credential_check(pipeline, None, unchecked='session_changed')
+                # The last await is behind: the credential findings were read from
+                # the validating person's keyring, under their home team, so a
+                # session that is no longer that person, org and team is answered
+                # the .pipe's own checks only, never what that keyring held
+                if not self._validating_still(identity, ladder_team, standing):
+                    credentials = await self._credential_check(pipeline, None, unchecked='session_changed')
             if credentials.errors:
                 data = dict(data)
                 data['errors'] = list(data.get('errors') or []) + credentials.errors
@@ -555,8 +573,9 @@ class MiscCommands(DAPConn):
             # pipeline with no credentialed node is answered as it always was.
             # A connection is named in them only where the caller's own list
             # shows it: check_credentials judges that by levels_seen, the list's
-            # own reach (a dev team the caller administers included), the one rule
-            if credentials.bindings:
+            # own reach (a dev team the caller administers included), the one rule.
+            # Omitted under structureOnly, which performs no connection lookup.
+            if not structure_only and credentials.bindings:
                 data = dict(data)
                 data['credentials'] = credentials.bindings
 

@@ -144,6 +144,7 @@ class ServicesMixin(DAPClient):
         *,
         source: Optional[str] = None,
         app: Optional[AppPipeRef] = None,
+        structure_only: bool = False,
     ) -> VALIDATION_RESULT:
         """
         Validate a pipeline configuration.
@@ -174,6 +175,9 @@ class ServicesMixin(DAPClient):
             pipeline: Pipeline configuration to validate (XOR with ``app``).
             source: Optional override for the source component ID.
             app: An app's own pipe, by reference: ``{'appId', 'pipe', 'version'}``.
+            structure_only: When True, validate pipeline structure, wiring,
+                config, and static credential declarations without failing on
+                missing keyring connections.
 
         Returns:
             Validation result containing errors and warnings. Both keys
@@ -207,6 +211,8 @@ class ServicesMixin(DAPClient):
         try:
             if source is not None:
                 kwargs['source'] = source
+            if structure_only:
+                kwargs['structureOnly'] = True
 
             result = await self.call('rrext_validate', **kwargs)
             # The server omits the keys entirely when a pipeline is clean —

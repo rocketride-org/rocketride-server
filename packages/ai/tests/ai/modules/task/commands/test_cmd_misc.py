@@ -3257,3 +3257,65 @@ async def test_on_rrext_validate_refuses_tool_pipe_as_top_level_source(monkeypat
         {'pipeline': {'schema': 2, 'source': 'webhook_1', 'components': [hook, tool_pipe]}},
     )
     assert not any('inline tool filter' in str(e.get('message')) for e in body_ok.get('errors') or []), body_ok
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_structure_only_skips_keyring_lookup_and_recording(monkeypatch, connections):
+    """structureOnly skips keyring lookups and requirement recording while preserving V1-V3 static checks."""
+    from ai.modules.task.types import TaskError
+
+    conn = _validate_conn(monkeypatch, schemas=True)
+    conn._account_info = SimpleNamespace(
+        userId='user-1', devTeam='team-1', organization={'id': 'org-1', 'teams': [{'id': 'team-1'}]}
+    )
+    record_mock = AsyncMock()
+    monkeypatch.setattr(cmd_misc, 'record_requirements', record_mock)
+
+    # Structurally valid pipeline whose credentialed node has no connection chosen in the keyring
+    valid_pipe = {
+        'schema': 2,
+        'project_id': 'docBrain',
+        'source': 'unchosen_1',
+        'components': [_qdrant('unchosen_1', 'docs')],
+    }
+
+    # Default behavior unchanged: fails on missing connection and records requirements
+    default_reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': valid_pipe}})
+    assert any(e.get('id') == 'unchosen_1' for e in default_reply['body']['errors'])
+    assert 'credentials' in default_reply['body']
+    assert record_mock.await_count == 1
+    assert connections.asked
+
+    # Reset mocks and run with structureOnly=True: no keyring lookup, no recording, no credentials block, no errors
+    record_mock.reset_mock()
+    connections.asked.clear()
+    struct_reply = await MiscCommands.on_rrext_validate(
+        conn, {'arguments': {'pipeline': valid_pipe, 'structureOnly': True}}
+    )
+    assert struct_reply['body']['errors'] == []
+    assert 'credentials' not in struct_reply['body']
+    assert record_mock.await_count == 0
+    assert connections.asked == []
+
+    # Static V1-V3 credential checks (e.g. empty collection, slash in scope) still report errors under structureOnly
+    bad_static = {
+        'schema': 2,
+        'project_id': 'docBrain',
+        'source': 'slash_1',
+        'components': [_qdrant('slash_1', 'a/b')],
+    }
+    bad_reply = await MiscCommands.on_rrext_validate(
+        conn, {'arguments': {'pipeline': bad_static, 'structureOnly': True}}
+    )
+    assert any(e.get('id') == 'slash_1' for e in bad_reply['body']['errors'])
+    assert connections.asked == []
+
+    # snake_case alias works too, and non-boolean values are refused with INVALID_ARGUMENT
+    alias_reply = await MiscCommands.on_rrext_validate(
+        conn, {'arguments': {'pipeline': valid_pipe, 'structure_only': True}}
+    )
+    assert alias_reply['body']['errors'] == []
+    with pytest.raises(TaskError) as exc_info:
+        await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': valid_pipe, 'structureOnly': 'true'}})
+    assert exc_info.value.code == TaskError.INVALID_ARGUMENT
+    assert exc_info.value.field == 'structureOnly'

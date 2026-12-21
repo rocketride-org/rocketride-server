@@ -36,6 +36,7 @@ engine cannot be started or reached (exit code `2`).
 | `python-version` | `3.12` | Python version used to run the CLI. |
 | `cli-version` | _(empty)_ | pip version specifier for the `rocketride` CLI (e.g. `==1.2.3` or `>=1.2.3`). Must resolve to a release that includes the `validate` subcommand. Installs the latest release when empty. |
 | `fail-on-warnings` | `false` | Fail the job when a pipeline validates with warnings (the CLI itself exits `0` on warnings). |
+| `structure-only` | `true` | Pass `--structure-only` to `rocketride validate` so a fresh CI engine with an empty keyring checks structure, wiring, and config without failing on missing connections. |
 
 ## Usage
 
@@ -73,7 +74,7 @@ docker run -d --name rocketride-engine -p 127.0.0.1:5565:5565 \
 curl -fsS --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:5565/version
 
 pip install rocketride
-ROCKETRIDE_URI=http://127.0.0.1:5565 ROCKETRIDE_APIKEY=rr_local rocketride validate examples/*.pipe
+ROCKETRIDE_URI=http://127.0.0.1:5565 ROCKETRIDE_APIKEY=rr_local rocketride validate --structure-only examples/*.pipe
 
 docker rm -f rocketride-engine
 ```
