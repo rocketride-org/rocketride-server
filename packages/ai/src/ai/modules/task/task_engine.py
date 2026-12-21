@@ -60,6 +60,7 @@ import time
 import socket
 import hashlib
 import secrets
+import re
 import shlex
 import signal
 from collections import deque
@@ -270,6 +271,47 @@ def cap_status_message(message: Any) -> Any:
     tail = room // 2
     cut = len(message) - head - tail
     return f'{message[:head]}\n[... {cut} characters cut ...]\n{message[len(message) - tail :]}'
+
+
+def abnormal_end_reason(errors: Any, warnings: Any) -> Optional[str]:
+    """
+    The reason the server log gives for a run that ended abnormally: what the run last said.
+
+    A run that refuses itself (its nodes could not be fetched or installed) warns ``Refusing to run: ...``, naming
+    the node, after the errors of the failure behind it (an installer's ``Failed to compile constraints: ...``).
+    That warning is the reason when there is one; otherwise the last error, else the last warning.
+
+    Args:
+        errors: The run's status errors.
+        warnings: The run's status warnings.
+
+    Returns:
+        The message as the status holds it, or None when the run said nothing.
+    """
+    refusals = [w for w in warnings or [] if isinstance(w, str) and 'Refusing to run:' in w]
+    said = (refusals or errors or warnings or [None])[-1]
+    return said or None
+
+
+def named_by_node(text: str, providers: Iterable[str]) -> str:
+    """
+    ``text`` with each node's folder name (``rocketride__x``) written as the node's id (``rocketride.x``).
+
+    A run names a node by the folder it unpacks it into (``node_deploy.module_of``: the id with ``__`` for each
+    ``.``); the server log names nodes by id. Only the run's own nodes are rewritten, and only whole names.
+
+    Args:
+        text: What the run said.
+        providers: The ids of the run's nodes.
+
+    Returns:
+        The text, each of those folder names replaced by its id.
+    """
+    for provider in {str(p) for p in providers if p}:
+        module = provider.replace('.', '__')
+        if module != provider:
+            text = re.sub(rf'(?<![\w.]){re.escape(module)}(?!\w)', lambda _: provider, text)
+    return text
 
 
 if TYPE_CHECKING:
@@ -4218,9 +4260,13 @@ class TaskEngine(DAPBase):
                 # What the run last said, when it said anything: a run that refuses itself (its nodes
                 # could not be fetched or installed) warns why and exits, and without this the log
                 # holds only its exit code
-                said = (self._status.errors or self._status.warnings or [None])[-1]
-                reason = f': {said}' if said else ''
+                said = abnormal_end_reason(self._status.errors, self._status.warnings)
+                reason = f': {named_by_node(str(said), {*self.platform_nodes, *self.nodes})}' if said else ''
                 self.debug_task_message(f'terminated abnormally with exit code {exit_code}{reason}')
+                # On the server log at its default level as well, so a refused start is not silent there
+                warning(
+                    self.masked_log_line(f'Task {self.id} terminated abnormally with exit code {exit_code}{reason}')
+                )
             self._status.state = TASK_STATE.CANCELLED.value
 
             # A crash after the run confirmed running leaves the holders

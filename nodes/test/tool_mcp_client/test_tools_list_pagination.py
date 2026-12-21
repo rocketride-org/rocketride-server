@@ -284,6 +284,94 @@ class TestFetchAllToolEntries:
         assert fetch_all_tool_entries(request, max_pages=3) == ['a', 'b', 'c']
         assert len(request.calls) == 3
 
+    @staticmethod
+    def _list_of(count, last='', after=None):
+        """A server of ``count`` one-tool pages whose last cursor is ``last``; asked for it, it answers ``after``."""
+        cursors = [None] + [f'c{n}' for n in range(1, count)] + [last]
+        pages = {cursors[n]: {'tools': [{'name': f't{n}'}], 'nextCursor': cursors[n + 1]} for n in range(count)}
+        pages[last] = after or dict(pages[None])
+        return _Scripted(pages)
+
+    @pytest.mark.parametrize('count', [1, 2, 99, MAX_TOOLS_LIST_PAGES])
+    def test_a_list_up_to_the_page_limit_that_ends_with_an_empty_cursor_is_whole(self, count):
+        # The request that finds page one again is not a page: exactly 100 pages were refused for it
+        request = self._list_of(count)
+
+        assert [entry['name'] for entry in fetch_all_tool_entries(request)] == [f't{n}' for n in range(count)]
+        assert len(request.calls) == count + 1
+
+    def test_a_list_over_the_page_limit_is_still_refused_without_a_request_past_it(self):
+        for count in (MAX_TOOLS_LIST_PAGES + 1, MAX_TOOLS_LIST_PAGES + 2):
+            request = self._list_of(count)
+            with pytest.raises(ValueError, match=f'did not finish within {MAX_TOOLS_LIST_PAGES} pages'):
+                fetch_all_tool_entries(request, error_cls=ValueError)
+            assert len(request.calls) == MAX_TOOLS_LIST_PAGES
+
+    @pytest.mark.parametrize(
+        'after',
+        [
+            {'tools': [{'name': 'new'}]},
+            {'tools': [{'name': 'new'}], 'nextCursor': 'more'},
+            {'tools': []},
+            {'tools': [], 'nextCursor': 'more'},
+            # Malformed: still the limit's message, the list was too long before this page came
+            ['tools'],
+            {'tools': 'no'},
+            {'tools': [{'name': 't0'}], 'nextCursor': 7},
+        ],
+    )
+    @pytest.mark.parametrize('limit', ['pages', 'time'])
+    def test_another_page_behind_the_empty_cursor_past_a_limit_is_refused_after_one_request(self, clock, after, limit):
+        request = self._list_of(3, after=after)
+
+        def ask(method, params):
+            result = request(method, params)
+            if limit == 'time' and len(request.calls) == 3:
+                clock.now += MAX_TOOLS_LIST_SECONDS
+            return result
+
+        match = 'did not finish within 3 pages' if limit == 'pages' else 'ran past its 60 s budget before page 4'
+        with pytest.raises(ValueError, match=match):
+            fetch_all_tool_entries(ask, error_cls=ValueError, max_pages=3 if limit == 'pages' else 100)
+        assert len(request.calls) == 4
+
+    def test_past_both_limits_the_page_limit_is_named(self, clock):
+        request = self._list_of(3, last='c3')
+
+        def ask(method, params):
+            result = request(method, params)
+            if len(request.calls) == 3:
+                clock.now += MAX_TOOLS_LIST_SECONDS
+            return result
+
+        with pytest.raises(ValueError, match='did not finish within 3 pages'):
+            fetch_all_tool_entries(ask, error_cls=ValueError, max_pages=3)
+
+    def test_time_that_runs_out_just_before_the_request_that_finds_page_one_again_is_allowed(self, clock):
+        request = self._list_of(3)
+
+        def ask(method, params):
+            result = request(method, params)
+            if len(request.calls) == 3:
+                clock.now += MAX_TOOLS_LIST_SECONDS
+            return result
+
+        assert [entry['name'] for entry in fetch_all_tool_entries(ask)] == ['t0', 't1', 't2']
+        assert len(request.calls) == 4
+
+    def test_an_empty_cursor_in_the_middle_of_a_long_list_gives_no_second_request_past_the_limit(self):
+        # '' names a real page here, so only the request after the last allowed page is refused
+        request = _Scripted(
+            {
+                None: {'tools': ['a'], 'nextCursor': ''},
+                '': {'tools': ['b'], 'nextCursor': 'c2'},
+                'c2': {'tools': ['c'], 'nextCursor': 'c3'},
+            }
+        )
+        with pytest.raises(ValueError, match='did not finish within 3 pages'):
+            fetch_all_tool_entries(request, error_cls=ValueError, max_pages=3)
+        assert len(request.calls) == 3
+
     def test_entry_limit_counts_raw_entries(self):
         request = _Scripted({None: {'tools': [7, 8, 9]}})
 

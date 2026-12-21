@@ -6,6 +6,8 @@ Inspect streamed audio/video, measure silence and RMS levels, or extract request
 
 Receives media as BEGIN/WRITE/END streams and processes each completed stream in the object's flush, while the object is still open. Temporary files are private to that object; flush leaves them in place, and they are released when the object closes, whether it completed, failed or was cancelled. The node never calls account storage, fetches URLs, or keeps a persistent source cache. Connect downstream nodes to persist results.
 
+An object that brings no audio or video, such as a text file in a pipeline that takes every kind, is left alone: no result, no error, and the other branches finish it. Each caller's first one leaves a warning, which can come again after the engine was idle. A stream that began still counts: one that is cut off, empty or refused fails the object.
+
 ## Lanes
 
 | Lane in | Lane out | Description |
