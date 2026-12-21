@@ -181,3 +181,32 @@ def test_a_call_is_held_to_the_same_bound(params, refusal):
     with pytest.raises(ConfigError) as refused:
         view.overlay(params)
     assert str(refused.value) == refusal
+
+
+def test_an_integer_too_large_for_a_float_is_compared_exactly():
+    """math.isfinite raises OverflowError on such an int; the bound compares it as the int it is."""
+    with pytest.raises(ConfigError, match='must be < the value of'):
+        resolveConfig(SCHEMA, {'sentence': {'chunk_size': 10**300, 'chunk_overlap': 10**309}})
+    view = resolveConfig(SCHEMA, {'sentence': {'chunk_size': 10**400, 'chunk_overlap': 10**309}})
+    assert view.chunk_overlap == 10**309
+    with pytest.raises(ConfigError, match='must be < the value of'):
+        view.overlay({'chunk_overlap': 10**401})
+    assert view.overlay({'chunk_overlap': 10**399}).chunk_overlap == 10**399
+
+
+@pytest.mark.parametrize(
+    ('params', 'key'),
+    [
+        ({'sentence.chunk_overlap': 1000}, 'sentence.chunk_overlap'),
+        ({'chunk_overlap': 1000}, 'chunk_overlap'),
+        # Only the size was supplied: the problem is the caller's size
+        ({'sentence.chunk_size': 200}, 'sentence.chunk_size'),
+        ({'chunk_size': 200}, 'chunk_size'),
+        # Both: the bounded one
+        ({'sentence.chunk_size': 100, 'sentence.chunk_overlap': 100}, 'sentence.chunk_overlap'),
+    ],
+)
+def test_a_calls_bound_problem_is_keyed_by_the_parameter_the_caller_supplied(params, key):
+    with pytest.raises(ConfigError) as refused:
+        resolveConfig(SCHEMA, {}).overlay(params)
+    assert refused.value.problems == {key: SENTENCE}

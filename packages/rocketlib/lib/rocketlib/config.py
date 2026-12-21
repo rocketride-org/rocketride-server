@@ -780,8 +780,13 @@ BOUND_OF_KEY = 'exclusiveMaximumOf'
 
 
 def _is_number(value: Any) -> bool:
-    """Whether a value is a finite JSON number (a bool is not one)."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    """Whether a value is a finite JSON number (a bool is not one; an int of any size is, compared exactly)."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        # math.isfinite would convert it to a float, which raises OverflowError past 1e308
+        return True
+    return isinstance(value, float) and math.isfinite(value)
 
 
 def _bound_problems(
@@ -1115,8 +1120,11 @@ class ConfigView(Mapping):
             values[short] = value
         if problems:
             raise _overlay_error(problems)
-        # Step 4: a bound one setting takes from another holds on the call's values too
-        problems.update(_bound_problems(values, base._descriptors, base._paths))
+        # Step 4: a bound one setting takes from another holds on the call's values too. Each problem is keyed by
+        # the parameter the caller supplied, as the checks above key theirs: the bounded one, else the bound
+        for name, reason in _bound_problems(values, base._descriptors, base._paths).items():
+            path, other = base._paths[name], base._paths.get(base._descriptors[name].get(BOUND_OF_KEY))
+            problems[target_of.get(path) or target_of.get(other) or path] = reason
         if problems:
             raise _overlay_error(problems)
         return base._with_values(values)

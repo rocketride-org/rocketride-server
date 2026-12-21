@@ -111,3 +111,21 @@ def test_the_chunker_overlap_must_be_below_the_size_of_its_strategy(stored, refu
     with pytest.raises(ConfigError) as refused:
         resolveConfig(schema, stored)
     assert str(refused.value) == refusal
+
+
+@pytest.mark.parametrize(
+    ('admitted', 'names'),
+    [
+        ({'overlap': 5000}, ['overlap']),
+        ({'size': 100}, ['size']),
+        ({'size': 100, 'overlap': 99}, []),
+    ],
+)
+def test_a_refused_call_names_the_public_parameter(admitted, names):
+    """resolve_call_params reports each refusal by the caller's public name, the bound's included."""
+    from ai.common.parameters import resolve_call_params
+
+    pipeline = {'components': [{'id': 'chunker_1', 'provider': 'rocketride.chunker', 'config': {}}]}
+    parameters = {'overlap': 'chunker_1.sentence.chunk_overlap', 'size': 'chunker_1.sentence.chunk_size'}
+    _, errors = resolve_call_params(pipeline, parameters, admitted)
+    assert [error['name'] for error in errors] == names, errors
