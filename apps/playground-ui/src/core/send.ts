@@ -12,9 +12,7 @@
  */
 
 import { Question, QuestionType } from 'rocketride';
-import { describeError } from '../errors';
-import type { ExplorerErrorKind } from '../errors';
-import type { ExplorerClient } from '../types';
+import type { RocketRideClient } from 'shell';
 import type { ResultBody, TypedLane } from './model';
 import { TYPED_MIME } from './sources';
 
@@ -36,16 +34,6 @@ export interface SendCallbacks {
 	onProgress?: (sent: number) => void;
 	/** The pipe is open (files only: the upload starts). */
 	onOpened?: () => void;
-}
-
-/** A failed request, as an app shows it. */
-export interface SendFailure {
-	message: string;
-	code?: string;
-	/** What kind of failure it was (explorer/errors.ts). */
-	kind: ExplorerErrorKind;
-	/** The one sentence for that kind. */
-	sentence: string;
 }
 
 // =============================================================================
@@ -73,18 +61,6 @@ function sseHandler(onThinking?: (text: string) => void): (type: string, data: R
 		const text = typeof data?.message === 'string' ? data.message.trim() : '';
 		if (text) onThinking?.(text);
 	};
-}
-
-/**
- * A thrown error as an app shows it: its message, the server's code for a
- * typed SDK exception, and its kind and sentence (explorer/errors.ts).
- *
- * @param err - Anything thrown.
- * @returns The failure.
- */
-export function failureOf(err: unknown): SendFailure {
-	const { message, code, kind, sentence } = describeError(err);
-	return { message, ...(code ? { code } : {}), kind, sentence };
 }
 
 /**
@@ -135,7 +111,7 @@ async function cancelQuietly(pipe: { isOpened: boolean; cancel: () => Promise<vo
  * @param callbacks - Thinking rows.
  * @returns The close body.
  */
-export async function sendTyped(client: Pick<ExplorerClient, 'pipe'>, address: string, lane: TypedLane, text: string, history: HistoryTurn[], params: Record<string, unknown> | undefined, callbacks: SendCallbacks): Promise<ResultBody> {
+export async function sendTyped(client: RocketRideClient, address: string, lane: TypedLane, text: string, history: HistoryTurn[], params: Record<string, unknown> | undefined, callbacks: SendCallbacks): Promise<ResultBody> {
 	// step: the bytes for the lane
 	let bytes: Uint8Array;
 	if (lane === 'questions') {
@@ -173,7 +149,7 @@ export async function sendTyped(client: Pick<ExplorerClient, 'pipe'>, address: s
  * @param callbacks - Opened, progress and thinking.
  * @returns The close body.
  */
-export async function sendFile(client: Pick<ExplorerClient, 'pipe'>, address: string, file: File, params: Record<string, unknown> | undefined, callbacks: SendCallbacks): Promise<ResultBody> {
+export async function sendFile(client: RocketRideClient, address: string, file: File, params: Record<string, unknown> | undefined, callbacks: SendCallbacks): Promise<ResultBody> {
 	const mime = file.type || 'application/octet-stream';
 	const pipe = await client.pipe(address, { name: file.name, size: file.size || 1 }, mime, undefined, sseHandler(callbacks.onThinking), undefined, params);
 	try {
