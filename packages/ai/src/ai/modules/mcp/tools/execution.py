@@ -514,6 +514,7 @@ def register(registry: ToolRegistry) -> None:
         'channel (file bytes cannot ride the MCP tool call): upload_url, a credential-free one-time link '
         'for a multipart POST into the task (one POST per link; the response carries the next link), and '
         'dropper_url for a human to drag-drop files in a browser. '
+        'Send file parts only to upload_url. Each additional form field creates another pipeline item. '
         'Same inputs as run_pipeline, minus the inline-send path. '
         'Result includes projectId and source for use with log_traces/log_trace.',
         _RUN_DROPPER_PIPE_SCHEMA,
