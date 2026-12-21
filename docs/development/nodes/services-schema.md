@@ -447,7 +447,7 @@ Two shapes are accepted (`task_credentials._parse_connection_owned`):
 2. **Object** (`{ message, defaults?, defaultScheme? }`):
    - `message` (required, non-empty string): the refusal message shown to the user.
    - `defaults` (optional list of strings): additional allowed default spellings beside the property's own `default` (for example, legacy cloud endpoint URLs kept for backward compatibility).
-   - `defaultScheme` (optional string, e.g. `"https"`): when set, both the configured value and each allowed default are normalized through `endpoint_identity` before comparing (so trailing slashes, default ports, or casing differences on the default cloud URL are still accepted). When omitted, values are compared by plain trimmed string equality.
+   - `defaultScheme` (optional string, e.g. `"https"`): the scheme added to a configured value written without one, before comparing. When `defaultScheme` is set, or a default starts with `http://` or `https://`, both the configured value and that default are normalized through `endpoint_identity` before comparing (so trailing slashes, default ports, or casing differences on the default cloud URL are still accepted). This holds for the string shape too. Any other default must equal the trimmed configured value exactly.
 
 ## Full example
 
