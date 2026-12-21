@@ -804,6 +804,8 @@ interface LoginLifecycleOperation {
 export class RocketRideClient extends DAPClient {
 	private _uri!: string;
 	private _apikey?: string;
+	/** The newest account pushed while a login waits for its answer, applied once that login stores it. */
+	private _loginPush?: ConnectResult;
 	private _wsPath?: string;
 	private _env: Record<string, string>;
 	private _setEnvKey?: string;
@@ -1479,6 +1481,7 @@ export class RocketRideClient extends DAPClient {
 			if (this._clientDisplayName) authArguments.clientName = this._clientDisplayName;
 			if (this._clientDisplayVersion) authArguments.clientVersion = this._clientDisplayVersion;
 
+			this._loginPush = undefined;
 			operation.authRequestSent = true;
 			const response = await this.request({ type: 'request', command: 'auth', seq: 0, arguments: authArguments }, timeout);
 			this._assertCurrentOperation(operation);
@@ -1500,6 +1503,11 @@ export class RocketRideClient extends DAPClient {
 			this._authenticated = true;
 			this._desiredState = 'authenticated';
 			this._apikey = result.userToken || operation.credentialKey;
+			// A push that arrived while the answer was on its way, by the rules of any push; only this user's
+			// Set by onEvent while the answer was awaited: the cast stops the narrowing to the undefined set above
+			const pushed = this._loginPush as ConnectResult | undefined;
+			this._loginPush = undefined;
+			if (pushed && pushed.userId === result.userId) this._accountPushed(pushed);
 			operation.accepted = true;
 			if (operation.priority === 'foreground') this._currentReconnectDelay = 250;
 
@@ -1510,6 +1518,7 @@ export class RocketRideClient extends DAPClient {
 			const error = this._operationTerminalError(operation, caught);
 			// A refusal of the login that is still the client's: the server ends that connection
 			const refused = error instanceof AuthenticationException && this._isCurrentOperation(operation) && !operation.cancellationReason;
+			if (this._isCurrentOperation(operation)) this._loginPush = undefined;
 			if (this._isCurrentOperation(operation) && !operation.cancellationReason) {
 				this._authenticated = false;
 				this._connectResult = undefined;
@@ -3209,6 +3218,22 @@ export class RocketRideClient extends DAPClient {
 	}
 
 	/**
+	 * Keep a pushed account (`apaext_account`) as the signed-in one. What the
+	 * server does is said once, at login: a refresh of the account keeps it.
+	 * The pushed userToken is blank by design, and a blank one never replaces
+	 * the signed-in one.
+	 */
+	private _accountPushed(pushed: ConnectResult): void {
+		const signedIn = this._connectResult;
+		this._connectResult = { ...pushed, serverFeatures: signedIn?.serverFeatures };
+		if (!pushed.userToken && signedIn?.userToken !== undefined) this._connectResult.userToken = signedIn.userToken;
+		// The key comes from the push itself, never from the account a caller was given
+		if (pushed.userToken) {
+			this._apikey = pushed.userToken;
+		}
+	}
+
+	/**
 	 * Handle incoming events from the RocketRide server.
 	 */
 	async onEvent(message: DAPMessage): Promise<void> {
@@ -3224,16 +3249,12 @@ export class RocketRideClient extends DAPClient {
 
 		// Update cached ConnectResult when the server pushes a full account refresh
 		if (eventType === 'apaext_account') {
-			// What the server does is said once, at login: a refresh of the account keeps it. The pushed
-			// userToken is blank by design, and a blank one never replaces the signed-in one
 			const pushed = eventBody as unknown as ConnectResult;
-			const signedIn = this._connectResult;
-			this._connectResult = { ...pushed, serverFeatures: signedIn?.serverFeatures };
-			if (!pushed.userToken && signedIn?.userToken !== undefined) this._connectResult.userToken = signedIn.userToken;
-			// The key comes from the push itself, never from the account a caller was given
-			if (pushed.userToken) {
-				this._apikey = pushed.userToken;
-			}
+			// A login waiting for its answer applies the newest push once it has stored the answer:
+			// applied now, the answer would replace it
+			const login = this._lifecycleOperation;
+			if (login && login.authRequestSent && !login.accepted && !login.settled) this._loginPush = pushed;
+			else this._accountPushed(pushed);
 		}
 
 		// Dispatch pipe-scoped SSE events to the registered DataPipe callback,

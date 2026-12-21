@@ -31,6 +31,7 @@ its login (R02-C08-01-b1).
 import pytest
 
 from rocketride import RocketRideClient
+from rocketride.core.exceptions import AuthenticationException
 
 KEY = 'rr_real_key'
 SIGNED_IN = {'userId': 'user-1', 'userToken': KEY, 'apps': [], 'serverFeatures': ['oneFrameEvents']}
@@ -130,3 +131,60 @@ async def test_a_server_that_names_no_features_gets_none_added():
     client = _client({'userId': 'user-1', 'userToken': KEY, 'apps': []})
     await client.on_event(_push())
     assert 'serverFeatures' not in client.get_account_info()
+
+
+def _logging_in(pushes, answer):
+    """A client whose login answers ``answer``; each of ``pushes`` is handled before login() stores it."""
+    client = _client(signed_in=None)
+
+    async def request(message, timeout=None):
+        # Its own task per frame: a push sent just after the answer can be handled first
+        for body in pushes:
+            await client.on_event(_push(body))
+        return answer
+
+    client.request = request
+    return client
+
+
+def _accepted(body=SIGNED_IN):
+    """The server's answer to a login it accepted."""
+    return {'type': 'response', 'command': 'auth', 'success': True, 'body': dict(body)}
+
+
+async def test_a_push_handled_before_login_stores_its_answer_is_not_lost():
+    """It is applied once the answer is stored, with the same rules: the login's features and token stay."""
+    client = _logging_in([PUSHED], _accepted())
+    await client._internal_login()
+    account = client.get_account_info()
+    assert account['apps'] == PUSHED['apps']
+    assert account['serverFeatures'] == ['oneFrameEvents']
+    assert account['userToken'] == KEY
+    assert client.get_apikey() == KEY
+
+
+async def test_the_newest_push_during_a_login_is_the_one_kept():
+    """Two pushes on the way: the later one is the account."""
+    newer = {**PUSHED, 'apps': [{'id': 'acme.clock'}, {'id': 'acme.notes'}]}
+    client = _logging_in([PUSHED, newer], _accepted())
+    await client._internal_login()
+    assert client.get_account_info()['apps'] == newer['apps']
+
+
+async def test_a_push_for_another_user_during_a_login_is_not_applied():
+    """Only the account of the user who logged in."""
+    client = _logging_in([{**PUSHED, 'userId': 'user-2'}], _accepted())
+    await client._internal_login()
+    assert client.get_account_info() == SIGNED_IN
+
+
+async def test_a_push_during_a_refused_login_brings_no_account():
+    """The login failed: there is no account, and the push is gone with it."""
+    client = _logging_in([PUSHED], {'type': 'response', 'command': 'auth', 'success': False, 'message': 'no'})
+    with pytest.raises(AuthenticationException):
+        await client._internal_login()
+    assert client.get_account_info() is None
+    # The next login does not find it either
+    client.request = _logging_in([], _accepted()).request
+    await client._internal_login()
+    assert client.get_account_info() == SIGNED_IN

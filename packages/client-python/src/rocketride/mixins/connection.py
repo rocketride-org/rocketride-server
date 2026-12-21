@@ -388,10 +388,14 @@ class ConnectionMixin(DAPClient):
         }
         # The socket this login goes out on, for the refusal below
         sent_on = self._transport
+        # An account pushed while the answer is on its way is kept for this login (EventMixin._account_pushed)
+        self._login_pending, self._login_push = True, None
         try:
             response = await self.request(request, timeout=timeout)
-        except Exception:
-            raise
+        finally:
+            # From here to storing the answer nothing awaits: no push lands in between
+            self._login_pending = False
+            pushed, self._login_push = self._login_push, None
         if not response.get('success', False):
             # The server ends a connection once it has refused its login (a bad credential, a protocol it does
             # not speak, too many attempts) and discards whatever arrives on it meanwhile. Its close is begun
@@ -417,6 +421,11 @@ class ConnectionMixin(DAPClient):
         # Store userToken for future reconnects
         if auth_body.get('userToken'):
             self._apikey = auth_body['userToken']
+
+        # A push the client handled before the answer was stored, by the rules of any push; only this user's
+        account_pushed = getattr(self, '_account_pushed', None)
+        if pushed is not None and account_pushed is not None and pushed.get('userId') == auth_body.get('userId'):
+            account_pushed(pushed)
 
         connection_info = self._transport.get_connection_info() if self._transport else None
         await super().on_connected(connection_info)

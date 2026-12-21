@@ -400,11 +400,18 @@ class EventMixin(DAPClient):
         update keeps it. The pushed ``userToken`` is blank by design, and a
         blank one never replaces the signed-in ``userToken`` or the key a
         reconnect signs in with. While signed out there is no account to
-        update, and the push makes none.
+        update, and the push makes none. One that arrives while a login waits
+        for its answer is kept for that login.
 
         Args:
             account: The ``apaext_account`` body, a whole ConnectResult.
         """
+        # A login waiting for its answer applies the newest push once it has
+        # stored the answer (``_internal_login``): applied now, the answer
+        # would replace it, or with no account yet it would be dropped
+        if getattr(self, '_login_pending', False):
+            self._login_push = account
+            return
         signed_in = getattr(self, '_connect_result', None)
         if signed_in is None:
             return
