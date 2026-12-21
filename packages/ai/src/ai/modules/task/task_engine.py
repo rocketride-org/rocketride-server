@@ -3308,7 +3308,8 @@ class TaskEngine(DAPBase):
             Response from pipeline's data processing system
 
         Raises:
-            TaskError: ``TASK_STOPPED`` if the task is terminating
+            TaskError: ``TASK_STOPPED`` if the task is terminating, also for
+                a request that was out when the stop began
             RuntimeError: If the connection fails
         """
         # Prevent operations during termination (activity is recorded on the
@@ -3336,7 +3337,14 @@ class TaskEngine(DAPBase):
                 # starting it, or it was torn down while we waited for the lock
                 if not self._data_token or self._launch is None:
                     raise RuntimeError('Task is not running, cannot open the data channel')
-                self._data_client = await self._dial()
+                dialled = await self._dial()
+                # A stop that began during the dial: its teardown saw no
+                # client to close, so close this one and send nothing
+                if self._is_terminating:
+                    with contextlib.suppress(Exception):
+                        await dialled.disconnect()
+                    raise TaskError(TaskError.STOPPED, 'Task is terminating, cannot process data requests')
+                self._data_client = dialled
                 self._data_connected.set()
             client = self._data_client
             # The wire traceId's prefix of the launch this client belongs to,
@@ -3357,25 +3365,32 @@ class TaskEngine(DAPBase):
             if provider and provider != self._provider:
                 raise RuntimeError(f'You are looking for a "{provider}", but this pipeline isn\'t it')
 
-        # A stream frame: an event of this connection's own numbering (build_event), no reply
-        if stream:
-            await client._send(client.build_event(STREAM_EVENT, body=args))
-            return {}
+        try:
+            # A stream frame: an event of this connection's own numbering (build_event), no reply
+            if stream:
+                await client._send(client.build_event(STREAM_EVENT, body=args))
+                return {}
 
-        # Build a brand new DAP packet for the outbound hop instead of forwarding
-        # the inbound dict.  Many concurrent inbound chat clients multiplex through
-        # this single _data_client; if we forwarded their dicts verbatim, the
-        # caller-supplied seqs (e.g. two clients both using seq=128) would collide
-        # in DAPClient._pending_requests, the second future would overwrite the
-        # first, and one of the two responses would be silently dropped -- hanging
-        # the originating chat forever.  dap_request() builds a fresh envelope via
-        # build_request() which allocates a unique seq from _data_client._next_seq()
-        # so each outbound message has its own correlation slot.
-        response = await client.dap_request(
-            command=data['command'],
-            arguments=args,
-            token=args.get('token'),
-        )
+            # Build a brand new DAP packet for the outbound hop instead of forwarding
+            # the inbound dict.  Many concurrent inbound chat clients multiplex through
+            # this single _data_client; if we forwarded their dicts verbatim, the
+            # caller-supplied seqs (e.g. two clients both using seq=128) would collide
+            # in DAPClient._pending_requests, the second future would overwrite the
+            # first, and one of the two responses would be silently dropped -- hanging
+            # the originating chat forever.  dap_request() builds a fresh envelope via
+            # build_request() which allocates a unique seq from _data_client._next_seq()
+            # so each outbound message has its own correlation slot.
+            response = await client.dap_request(
+                command=data['command'],
+                arguments=args,
+                token=args.get('token'),
+            )
+        except Exception as e:
+            # The request was out when a stop began and the stopping task
+            # closed the channel under it: the transport's text, with the code
+            if self._is_terminating:
+                raise TaskError(TaskError.STOPPED, str(e)) from e
+            raise
 
         # Error text a caller receives can quote a credential a fetch handed out: masked before the caller sees it,
         # with the values of the frame's own control only, never another holder's (another caller's value echoed

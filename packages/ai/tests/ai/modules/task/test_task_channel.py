@@ -503,6 +503,46 @@ async def test_send_data_that_waited_for_the_lock_while_a_stop_began_gets_task_s
     t._dial.assert_not_awaited()
 
 
+@pytest.mark.parametrize('stream', [False, True])
+async def test_send_data_whose_channel_closes_after_a_stop_began_gets_task_stopped(stream):
+    client = _client('c1')
+    t = _engine(client)
+    t._provider = None
+
+    # The frame is out when the stop begins; the stopping task closes the channel under it
+    async def closed(*args, **kwargs):
+        t._is_terminating = True
+        raise ConnectionError('Task data connection closed')
+
+    client.dap_request = client._send = closed
+
+    with pytest.raises(TaskError) as err:
+        await TaskEngine._send_data(t, {'command': 'x', 'arguments': {}}, stream=stream)
+    assert err.value.code == TaskError.STOPPED
+    assert str(err.value) == 'Task data connection closed'
+
+
+async def test_send_data_whose_dial_ends_after_a_stop_began_gets_task_stopped():
+    client = _client('c1')
+    client.dap_request = AsyncMock(return_value={'success': True})
+    client.did_fail = MagicMock(return_value=False)
+    t = _engine()
+    t._provider = None
+
+    async def dial():
+        t._is_terminating = True
+        return client
+
+    t._dial = dial
+
+    with pytest.raises(TaskError) as err:
+        await TaskEngine._send_data(t, {'command': 'x', 'arguments': {}})
+    assert err.value.code == TaskError.STOPPED
+    client.dap_request.assert_not_awaited()
+    client.disconnect.assert_awaited_once()
+    assert t._data_client is None
+
+
 # ---------------------------------------------------------------------------
 # TaskData: requests from the task
 # ---------------------------------------------------------------------------
