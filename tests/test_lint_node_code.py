@@ -3058,6 +3058,47 @@ def test_class_alias_overwrite_and_shared_list_augassign(tmp_path):
     assert rules(list_aug) == ['module-cache']
 
 
+def test_a_function_alias_rebound_in_straight_line_code_no_longer_reaches_the_container(tmp_path):
+    # One container a function each, so one function's finding does not hide another's
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': (
+                '_A = {}\n'
+                '_B = {}\n'
+                '_C = {}\n'
+                '_D = {}\n'
+                'def rebound(k):\n'
+                '    tmp = _A\n'
+                '    tmp = {}\n'
+                '    tmp[k] = 1\n'
+                '    if k:\n'
+                '        tmp.update(x=1)\n'
+                'def rebound_in_a_branch(k):\n'
+                '    tmp = _B\n'
+                '    if k:\n'
+                '        tmp = {}\n'
+                '    tmp[k] = 1\n'
+                'def realiased_after(k):\n'
+                '    tmp = _C\n'
+                '    tmp = {}\n'
+                '    for _ in range(2):\n'
+                '        tmp[k] = 1\n'
+                '        tmp = _C\n'
+                'def written_before(k):\n'
+                '    tmp = _D\n'
+                '    tmp[k] = 1\n'
+                '    tmp = {}\n'
+            )
+        },
+    )
+    assert findings(node) == [
+        'IInstance.py:15 [module-cache]',
+        'IInstance.py:20 [module-cache]',
+        'IInstance.py:24 [module-cache]',
+    ]
+
+
 def test_a_parameter_or_local_named_like_a_module_container_is_not_the_module(tmp_path):
     node = write_node(
         tmp_path,

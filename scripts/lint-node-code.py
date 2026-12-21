@@ -3514,6 +3514,46 @@ class FileLint:
                 if len(aliases) == before:
                     break
 
+            # A write through an alias the function's own straight-line body has rebound to something else
+            # (``tmp = _SHARED; tmp = {}; tmp['x'] = 1``) reaches the fresh object, not the container. Only a
+            # rebinding among the function's top-level statements is definite: one in a branch or a loop may
+            # not run, so there the alias stays (flow-insensitive, as before)
+            top_level: Dict[int, int] = {}
+            body = func.body if isinstance(func.body, list) else []
+            for index, stmt in enumerate(body):
+                for node in ast.walk(stmt):
+                    top_level.setdefault(id(node), index)
+
+            def _alias_rebound_before(name: str, write: ast.AST) -> bool:
+                at = top_level.get(id(write))
+                if at is None:
+                    return False
+                for index in range(at - 1, -1, -1):
+                    stmt = body[index]
+                    if not any(
+                        isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and n.id == name
+                        for n in ast.walk(stmt)
+                    ):
+                        continue
+                    # The nearest earlier binding of the name decides; it must be a plain rebinding to no
+                    # container, and nothing from there up to the write may bind the name again
+                    if not (
+                        isinstance(stmt, (ast.Assign, ast.AnnAssign))
+                        and stmt.value is not None
+                        # The whole value, not one item of an unpacking (``tmp, n = _SHARED, 0``)
+                        and any(
+                            isinstance(t, ast.Name) and t.id == name
+                            for t in (stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target])
+                        )
+                        and _resolve_container(stmt.value, bound, (), aliases, cls_name) is None
+                    ):
+                        return False
+                    return not any(
+                        isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and n.id == name
+                        for n in ast.walk(body[at])
+                    )
+                return False
+
             for sub in own_nodes(func):
                 local = inner.get(id(sub), ())
                 targets: List[Tuple[ast.AST, bool]] = [
@@ -3535,6 +3575,14 @@ class FileLint:
                         targets.append((sub.func.args[0], False))
                 for expr, direct_only in targets:
                     hit = _resolve_container(expr, bound, local, aliases, cls_name)
+                    alias_base, _ = _unwrap_subscripts(expr)
+                    if (
+                        hit
+                        and isinstance(alias_base, ast.Name)
+                        and alias_base.id in aliases
+                        and _alias_rebound_before(alias_base.id, sub)
+                    ):
+                        continue
                     if hit and (not direct_only or hit[1]) and hit[0] not in reported:
                         reported.add(hit[0])
                         self.add(
