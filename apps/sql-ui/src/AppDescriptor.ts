@@ -35,23 +35,26 @@ import SqlApp, { SqlDevTool } from './SqlApp';
 import { SqlDevToolSidebar } from './SqlSidebar';
 
 /**
- * SQL Explorer app descriptor: per-connection workbench documents in the
- * client area, the saved-connection list in the sidebar.
+ * SQL Explorer app descriptor. The client area hosts the connection landing
+ * view and (in later phases) the per-connection workbench documents; the
+ * sidebar carries the app navigation and, once a connection is open, the
+ * schema tree.
  */
 const SQL_APP: AppDescriptor = {
 	id: 'sql',
 	name: 'SQL Explorer',
 	branding: {
 		appName: 'SQL Explorer',
-		// No iconDark/iconLight here: branding icons outrank the manifest icon,
-		// so any set here would mask the app's real icon on the rail and panel
-		// header. Absent, the shell falls through to the manifest icon.
+		// NO iconDark/iconLight here: branding icons OUTRANK the manifest icon
+		// by contract, and the RocketRideMark entries this block used to carry
+		// (wordmark-header era) masked the app's real icon on the rail and
+		// panel header. Absent, the shell falls through to the manifest icon.
 	},
-	// Two-column app: SqlApp's root AppLayout declares the sidebar and the
-	// status bar.
+	// Two-column app: SqlApp's root AppLayout declares the navigation/schema
+	// sidebar and the status bar.
 	app: SqlApp,
 	// Dev-tool mounts: the workbench in the host's main area, the
-	// connections sidebar in the host's sidebar — actions and state
+	// connections/schema sidebar in the host's sidebar — actions and state
 	// sync over the peer channel (sqlBridge).
 	devToolFrame: SqlDevTool,
 	devToolSidebar: SqlDevToolSidebar,
