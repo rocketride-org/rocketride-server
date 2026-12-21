@@ -90,9 +90,9 @@ The node's configuration names no server and no token. It declares that it needs
 | `apikey`        | Optional (secret): a Chroma Cloud API key, or the token your own server's token authentication takes in `X-Chroma-Token`. Leave it empty for a server that takes no token |
 | `bearerToken`   | Optional (secret): for a server set to read its token from `Authorization` (`CHROMA_AUTH_TOKEN_TRANSPORT_HEADER=Authorization`), sent as `Authorization: Bearer <token>` |
 | `caCertificate` | Optional: the PEM certificate of the CA that issued your server's certificate, for a server behind a private CA |
-| `scopes`        | The tenants and databases the connection may reach. The node's tenant and database must both be listed. With none listed it reaches none |
+| `scopes`        | The tenants and databases the connection may reach. The node's tenant and database must both be allowed. A new connection allows every tenant and database; an empty list allows none |
 
-Connections are added under **Settings › Agent Connections**. A connection belongs to one level: a person, a team or the workspace. Each level chooses, per node of an agent, one of its own connections; a run uses the person's own choice, else their home team's, else the workspace's. A run with no choice for this node, or whose connection does not allow the node's tenant and database, does not start: the refusal names the node and what is missing.
+Connections are added under **Settings › Agent Connections**. A connection belongs to one level: a person, a team or the workspace. The node names its connection in its config (`"connection": "<name>"`), and a run finds that name as the person's own connection, else their home team's, else the workspace's. A run whose name finds no connection of this type, or whose connection does not allow the node's tenant and database, does not start: the refusal names the node and what is missing.
 
 On a self-hosted (OSS) server a connection may point at `localhost` or an address on your own network.
 
