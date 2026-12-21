@@ -176,6 +176,8 @@ export interface DeploymentLoadPayload {
 	nextRun?: { at: number; sourceId: string; cron: string };
 	/** sourceId -> true while a run of that source is live on the server. */
 	runningSources: Record<string, boolean>;
+	/** sourceId -> the control id of the live run shown: Stop acts on it. */
+	runningControls: Record<string, string>;
 	/** Caller holds task.control on this team (actions render only then). */
 	canControl: boolean;
 	/** Whether the dev connection is currently up. */

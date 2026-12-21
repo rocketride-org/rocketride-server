@@ -943,6 +943,7 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 									history: deploymentData.history,
 									...(deploymentData.nextRun ? { nextRun: deploymentData.nextRun } : {}),
 									runningSources: deploymentData.runningSources,
+									runningControls: deploymentData.runningControls,
 									canControl: deploymentData.canControl,
 									isConnected,
 									openSession: (sourceId: string) => openLogSession(sourceId, openDeployment.teamId),
@@ -964,9 +965,13 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 										loadDeployment(openDeployment.teamId, openDeployment.sourceId);
 									},
 									...(recordSourceKind ? { sourceKind: recordSourceKind } : {}),
-									onStopSource: async (sourceId) => {
-										await deploymentActions.stopSource(projectIdRef.current, openDeployment.teamId, sourceId);
-										loadDeployment(openDeployment.teamId, openDeployment.sourceId);
+									// The run shown, by its control id; refreshed after a refusal too, so a run that started since is shown
+									onStopSource: async (controlId) => {
+										try {
+											await deploymentActions.stopSource(controlId);
+										} finally {
+											loadDeployment(openDeployment.teamId, openDeployment.sourceId);
+										}
 									},
 								},
 							}

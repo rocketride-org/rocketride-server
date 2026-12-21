@@ -17,8 +17,9 @@
 //
 // Team identity: a row's `teamId` is its audience as the server composed it
 // (plan 2.5) and goes back to the server unchanged — the deploy verbs, the
-// run-log reader, the task monitor and the token lookup all take it. Rows
-// carry their `rung` and `handle` too, so nothing here parses an audience.
+// run-log reader and the task monitor take it; the live-run list is matched
+// against it, and Stop takes the listed run's control id. Rows carry their
+// `rung` and `handle` too, so nothing here parses an audience.
 //
 // Store review (plan 10.1): a pipe walks the app's review ladder, so its
 // review state and its submit/withdraw verbs are the App Builder's
@@ -29,7 +30,8 @@
 import { ConnectionManager } from 'shell';
 import type { DeployArtifact, DeployHistoryEntry, RocketRideClient } from 'rocketride';
 import { registryIdOf, resolveDeployTeams } from 'rocketride';
-import { mapVersionCards, mapHistoryRows, mapTeamDeploymentRows, mapScheduleRows, mapDeploymentInfo, withReviewStates } from './deployMapping';
+import { mapVersionCards, mapHistoryRows, mapTeamDeploymentRows, mapScheduleRows, mapDeploymentInfo, withReviewStates, liveRunsOf } from './deployMapping';
+import type { LiveTaskRow } from './deployMapping';
 import { currentAccountOf } from '../developerRequired';
 import { validatedOrRefusal } from '../validationRefusal';
 import type { DeployTeamRefDTO, DeployVersionCardDTO, TeamDeploymentRowDTO, DeploymentLoadPayload } from './deployTypes';
@@ -190,19 +192,10 @@ export async function fetchDeployment(projectId: string, teamId: string, sourceI
 		}
 	}
 
-	// Step 5: which sources have a LIVE run right now — server task registry.
-	// A deploy run's task row carries the audience of the publication it
-	// serves through: the same string as this deployment's teamId, for a team,
-	// a personal space and the store alike.
-	const tasks = await client.call<{ tasks?: Array<{ source?: string; audience?: string; runKind?: string; pipeline?: { project_id?: string } }> }>('rrext_get_tasks');
-	const runningSources: Record<string, boolean> = {};
-	for (const t of tasks.tasks ?? []) {
-		if (t.pipeline?.project_id !== projectId || !t.source) continue;
-		// runKind too: an ordinary pipeline run on the same
-		// project/source must not mark the source as deploy-running.
-		const matches = t.audience === teamId && t.runKind === 'deploy';
-		if (matches) runningSources[t.source] = true;
-	}
+	// Step 5: which sources have a LIVE run right now — server task registry —
+	// and the control id of each run shown, the one Stop acts on (liveRunsOf).
+	const tasks = await client.call<{ tasks?: LiveTaskRow[] }>('rrext_get_tasks');
+	const { runningSources, runningControls } = liveRunsOf(tasks.tasks ?? [], projectId, teamId);
 
 	// Step 6: resolve teams (names + control) and map into view models.
 	const info = currentAccountOf(bus);
@@ -231,6 +224,7 @@ export async function fetchDeployment(projectId: string, teamId: string, sourceI
 		history: mapHistoryRows(history.rows ?? []),
 		...(nextRun ? { nextRun } : {}),
 		runningSources,
+		runningControls,
 		// The caller's own space is always theirs to control; a team by its roster entry
 		canControl: dep.rung === 'me' || (teams.find((t) => t.id === teamId)?.canControl ?? false),
 		isConnected: bus.isConnected(),
@@ -259,13 +253,13 @@ export const deploymentActions = {
 	 *  cancel; the version is a draft again. */
 	withdrawReview: (projectId: string, version: number) => needClient().withdrawApp(needRegistryId(projectId), version),
 	runSource: (projectId: string, teamId: string, sourceId: string) => needClient().deploy.run(projectId, sourceId, teamId),
-	stopSource: async (projectId: string, teamId: string, sourceId: string) => {
-		// Existing task machinery: resolve the live task, terminate it. teamId
-		// (the row's audience) scopes the lookup to that deployment's run.
-		const client = needClient();
-		const token = await client.getTaskToken({ projectId, source: sourceId, teamId });
-		if (token) await client.terminate(token);
-	},
+	/** Stop the run the drawer showed, by the control id it listed
+	 *  (liveRunsOf), taken when Stop was pressed. Never a lookup at
+	 *  confirmation time: that answers for whichever run is live by then, a
+	 *  scheduled or manual one started on the same source since included.
+	 *  terminate re-checks task.control on exactly this control, and refuses
+	 *  one that has ended meanwhile; nothing else is stopped. */
+	stopSource: (controlId: string) => needClient().terminate(controlId),
 	setSchedule: (projectId: string, teamId: string, sourceId: string, cron: string | null, ttl?: number | null) => needClient().deploy.setSchedule(projectId, sourceId, cron, teamId, { ...(ttl !== null && ttl !== undefined ? { ttl } : {}) }),
 	setSourceConfig: (projectId: string, teamId: string, sourceId: string, traceLevel: string | null, debugOut: boolean) => needClient().deploy.setSourceConfig(projectId, sourceId, teamId, { ...(traceLevel ? { traceLevel: traceLevel as 'none' | 'metadata' | 'summary' | 'full' } : {}), debugOut }),
 	setSchedulePaused: (projectId: string, teamId: string, sourceId: string, paused: boolean) => (paused ? needClient().deploy.pauseSchedule(projectId, sourceId, teamId) : needClient().deploy.resumeSchedule(projectId, sourceId, teamId)),

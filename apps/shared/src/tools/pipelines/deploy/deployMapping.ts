@@ -170,3 +170,48 @@ export function mapScheduleRows(pipeline: Record<string, unknown>, deployment: D
 			};
 		});
 }
+
+// =============================================================================
+// LIVE RUNS
+// =============================================================================
+
+/** The fields of one `rrext_get_tasks` row the deployment drawer reads. */
+export interface LiveTaskRow {
+	source?: string;
+	audience?: string;
+	runKind?: string;
+	/** The run's control id (`token` carries the same). */
+	controlId?: string;
+	token?: string;
+	pipeline?: { project_id?: string } | null;
+}
+
+/**
+ * Which sources of one deployment have a live run, and the control id of the
+ * run the drawer shows for each.
+ *
+ * A deploy run's task row carries the audience of the publication it serves
+ * through: the same string as the deployment's teamId, for a team, a personal
+ * space, the organization and the store alike. runKind too: an ordinary
+ * pipeline run on the same project and source does not count. Stop acts on the
+ * control id kept here, the run that was shown: each run has its own id, so a
+ * run that starts on the same source later is never the one stopped. With
+ * several live runs on one source, the first one listed is kept.
+ *
+ * @param tasks - The rows of `rrext_get_tasks`.
+ * @param projectId - The pipe's short id.
+ * @param teamId - The deployment row's audience.
+ * @returns sourceId -> true while a run is live, and sourceId -> that run's control id.
+ */
+export function liveRunsOf(tasks: ReadonlyArray<LiveTaskRow>, projectId: string, teamId: string): { runningSources: Record<string, boolean>; runningControls: Record<string, string> } {
+	const runningSources: Record<string, boolean> = {};
+	const runningControls: Record<string, string> = {};
+	for (const t of tasks) {
+		if (t.pipeline?.project_id !== projectId || !t.source) continue;
+		if (t.audience !== teamId || t.runKind !== 'deploy') continue;
+		runningSources[t.source] = true;
+		const id = t.controlId || t.token;
+		if (id && !(t.source in runningControls)) runningControls[t.source] = id;
+	}
+	return { runningSources, runningControls };
+}
