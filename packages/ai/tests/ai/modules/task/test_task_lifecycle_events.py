@@ -1562,3 +1562,400 @@ async def test_a_writer_the_teardown_would_open_while_ending_its_run_logs_is_nev
     assert resolved == [None, None]
     assert [writer for writer in opened if not writer.ended] == []
     assert engine._run_logs == {}
+
+
+# =============================================================================
+# DRAINING-ENGINE RUN-LOG HANDOFF ON SHAPE RESTART (R14-C04-06-b1)
+# =============================================================================
+
+
+class _HandoffWriter(_EndingWriter):
+    """Stream writer that records end_run arguments and deregisters from run_log.WRITERS on close."""
+
+    def __init__(self, control, chapter: int, while_ending=None) -> None:
+        super().__init__(control, chapter, while_ending=while_ending)
+        self.end_calls: list = []
+        self._ended_ev = asyncio.Event()
+
+    async def end_run(self, outcome, exit_message='', reason=None) -> bool:
+        from ai.modules.task import run_log
+
+        self.end_calls.append((outcome, reason))
+        self.ended += 1
+        if self.while_ending is not None:
+            await self.while_ending()
+        self.is_live = False
+        if run_log.WRITERS.get(self.key) is self:
+            run_log.WRITERS.pop(self.key, None)
+        self._ended_ev.set()
+        return True
+
+    async def wait_ended(self) -> bool:
+        await self._ended_ev.wait()
+        return True
+
+
+@pytest.mark.asyncio
+async def test_shape_restart_during_drain_hands_off_writer_and_gives_new_engine_its_own_chapter(
+    catalog, engines, monkeypatch
+):
+    """R14-C04-06-b1: new engine closes draining engine's writer (cancelled/restart) and opens its own chapter."""
+    from ai.modules.task import run_log
+    from ai.modules.task.task_control import Drain
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine_a = control.task
+    ts.broadcast_task_event = AsyncMock()
+
+    # Engine A holds live writer_a (chapter 1, beginSeq=2)
+    writer_a = _HandoffWriter(control, chapter=2)
+    engine_a._run_logs[control.key] = writer_a
+    monkeypatch.setattr(run_log, 'WRITERS', {writer_a.key: writer_a})
+
+    # Simulate shape restart while an open pipe keeps engine_a draining and engine_b starts for the new shape
+    control2 = await _start(ts, _rewired())
+    engine_b = control2.task
+    assert engine_b is not engine_a
+    # Rebind control onto engine_b with engine_a in control.draining
+    control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
+    control.task = engine_b
+    engine_b._holds[control.key] = engine_a._holds[control.key]
+
+    writer_b = _HandoffWriter(control, chapter=50)
+
+    async def open_b(key):
+        engine_b._run_logs[key] = writer_b
+        run_log.WRITERS[writer_b.key] = writer_b
+        return writer_b
+
+    engine_b._open_run_log = open_b
+
+    # Engine B opens its run log and emits its begin
+    resolved = await asyncio.wait_for(engine_b._run_log_for(control.key), 5)
+    assert resolved is writer_b
+    assert writer_a.end_calls == [('cancelled', 'restart')]
+    assert writer_a.is_live is False
+    assert control.key not in engine_a._run_logs
+    assert run_log.WRITERS[writer_b.key] is writer_b
+
+    began = engine_b.build_event(
+        'apaevt_task',
+        body={'action': 'begin', 'name': 'x', 'projectId': 'docBrain', 'beginSeq': engine_b._chapter_begin_seq()},
+        id=engine_b.id,
+    )
+    await engine_b._forward_task_event(EVENT_TYPE.TASK, began)
+
+    # Engine B's begin carries chapter 2's beginSeq (50), never chapter 1's (2), and landed in writer_b
+    sent_b = [c.kwargs['event']['body'] for c in ts.broadcast_task_event.await_args_list if c.kwargs['key'] == control.key]
+    assert sent_b[-1]['beginSeq'] == 50
+    assert any(ev['event'] == 'apaevt_task' and ev['body']['beginSeq'] == 50 for ev in writer_b.appended)
+    assert writer_a.appended == []
+
+
+@pytest.mark.asyncio
+async def test_concurrent_draining_engine_run_log_lookup_serializes_across_handoff(catalog, engines, monkeypatch):
+    """R14-C04-06-b1: concurrent _run_log_for on draining engine waits for handoff and gets live writer_b (never closed)."""
+    from ai.modules.task import run_log
+    from ai.modules.task.task_control import Drain
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine_a = control.task
+    control2 = await _start(ts, _rewired())
+    engine_b = control2.task
+    control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
+    control.task = engine_b
+    engine_b._holds[control.key] = engine_a._holds[control.key]
+
+    closing_started = asyncio.Event()
+    allow_close_finish = asyncio.Event()
+
+    async def pause_during_close():
+        closing_started.set()
+        await allow_close_finish.wait()
+
+    writer_a = _HandoffWriter(control, chapter=2, while_ending=pause_during_close)
+    engine_a._run_logs[control.key] = writer_a
+    monkeypatch.setattr(run_log, 'WRITERS', {writer_a.key: writer_a})
+
+    writer_b = _HandoffWriter(control, chapter=80)
+
+    async def open_b(key):
+        engine_b._run_logs[key] = writer_b
+        run_log.WRITERS[writer_b.key] = writer_b
+        return writer_b
+
+    engine_b._open_run_log = open_b
+
+    # Start Engine B's handoff; wait until writer_a.end_run is mid-flight
+    b_task = asyncio.create_task(engine_b._run_log_for(control.key))
+    await asyncio.wait_for(closing_started.wait(), 5)
+
+    # Concurrent draining-pipe event on Engine A looks up its run log mid-handoff
+    a_task = asyncio.create_task(engine_a._run_log_for(control.key))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    # Engine A must be serialized behind the handoff lock (not returning the closing writer_a!)
+    assert not a_task.done()
+
+    allow_close_finish.set()
+    b_writer, a_writer = await asyncio.wait_for(asyncio.gather(b_task, a_task), 5)
+
+    assert b_writer is writer_b
+    assert a_writer is writer_b and a_writer.is_live
+    assert control.key not in engine_a._run_logs
+    assert writer_a.ended == 1
+
+
+@pytest.mark.asyncio
+async def test_handoff_preserves_writer_still_shared_with_active_holder_on_old_engine(catalog, engines, monkeypatch):
+    """R14-C04-06-b1: a writer still owned by another active control on old_engine is not closed by handoff."""
+    from ai.modules.task import run_log
+    from ai.modules.task.task_control import Drain
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    active_sibling = await _start(ts, _copy())
+    engine_a = control.task
+    assert active_sibling.task is engine_a
+
+    control2 = await _start(ts, _rewired())
+    engine_b = control2.task
+    control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
+    control.task = engine_b
+    engine_b._holds[control.key] = engine_a._holds[control.key]
+
+    # Both control (now draining on A) and active_sibling (still active on A) map to the same shared writer
+    shared_writer = _HandoffWriter(control, chapter=10)
+    engine_a._run_logs[control.key] = shared_writer
+    engine_a._run_logs[active_sibling.key] = shared_writer
+    monkeypatch.setattr(run_log, 'WRITERS', {shared_writer.key: shared_writer})
+
+    resolved = await asyncio.wait_for(engine_b._run_log_for(control.key), 5)
+    assert shared_writer.ended == 0 and shared_writer.is_live
+    assert resolved is shared_writer
+
+
+@pytest.mark.asyncio
+async def test_handoff_preserves_writer_when_same_stream_sibling_in_holds_not_yet_in_run_logs(
+    catalog, engines, monkeypatch
+):
+    """R14-C04-06-b1: active same-stream sibling in old_engine._holds (not yet in _run_logs) prevents premature close."""
+    from ai.modules.task import run_log
+    from ai.modules.task.task_control import Drain
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    active_sibling = await _start(ts, _copy())
+    engine_a = control.task
+    assert active_sibling.task is engine_a
+
+    control2 = await _start(ts, _rewired())
+    engine_b = control2.task
+    control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
+    control.task = engine_b
+    engine_b._holds[control.key] = engine_a._holds[control.key]
+
+    shared_writer = _HandoffWriter(control, chapter=10)
+    engine_a._run_logs[control.key] = shared_writer
+    # active_sibling is in engine_a._holds (NOT yet in engine_a._run_logs) and maps to the SAME stream
+    monkeypatch.setattr(engine_a, '_stream_key_for', lambda k: shared_writer.key)
+    monkeypatch.setattr(run_log, 'WRITERS', {shared_writer.key: shared_writer})
+
+    resolved = await asyncio.wait_for(engine_b._run_log_for(control.key), 5)
+    assert shared_writer.ended == 0 and shared_writer.is_live
+    assert resolved is shared_writer
+
+
+@pytest.mark.asyncio
+async def test_handoff_end_run_failure_restores_writer_and_does_not_self_deadlock(catalog, engines, monkeypatch):
+    """R14-C04-06-b1: failing or cancelled end_run restores old_engine._run_logs and never self-deadlocks."""
+    from ai.modules.task import run_log
+    from ai.modules.task.task_control import Drain
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine_a = control.task
+    control2 = await _start(ts, _rewired())
+    engine_b = control2.task
+    control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
+    control.task = engine_b
+    engine_b._holds[control.key] = engine_a._holds[control.key]
+
+    # Case 1: end_run raises RuntimeError before closing -> restored, no self-deadlock on wait_ended
+    writer_a = _HandoffWriter(control, chapter=2)
+    writer_a.end_run = AsyncMock(side_effect=RuntimeError('store down'))
+    engine_a._run_logs[control.key] = writer_a
+    monkeypatch.setattr(run_log, 'WRITERS', {writer_a.key: writer_a})
+
+    resolved = await asyncio.wait_for(engine_b._run_log_for(control.key), 2)
+    assert resolved is writer_a
+    assert engine_a._run_logs.get(control.key) is writer_a
+
+    # Case 2: end_run is cancelled before closing -> restored, re-raises CancelledError
+    gate = asyncio.Event()
+    started = asyncio.Event()
+
+    async def slow_end(*args, **kwargs):
+        started.set()
+        await gate.wait()
+
+    writer_a.end_run = slow_end
+    task = asyncio.create_task(engine_b._run_log_for(control.key))
+    await asyncio.wait_for(started.wait(), 2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert engine_a._run_logs.get(control.key) is writer_a
+    assert writer_a.is_live is True
+
+
+@pytest.mark.asyncio
+async def test_handoff_releases_lock_before_waiting_for_teardown_and_handles_multiple_drains(
+    catalog, engines, monkeypatch
+):
+    """R14-C04-06-b1: waiting on mark_ending teardown releases handoff lock & preserves outcome; multi-drain & rejoin work."""
+    import weakref
+    from ai.modules.task import run_log
+    from ai.modules.task.task_control import Drain
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine_a = control.task
+    control2 = await _start(ts, dict(_rewired(), project_id='shapeB'))
+    engine_b = control2.task
+    control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
+    control.task = engine_b
+    engine_b._holds[control.key] = engine_a._holds[control.key]
+
+    # Case 1: engine_a is in teardown between mark_ending() and _run_logs_ending = True (e.g. TTL stop).
+    # Engine B must NOT steal/overwrite writer_a as 'cancelled'/'restart'; it must release the handoff lock
+    # while waiting so engine_a._run_log_for still returns writer_a without deadlocking.
+    writer_a = _HandoffWriter(control, chapter=2)
+    writer_a.mark_ending()
+    writer_a._owner_engine_ref = weakref.ref(engine_a)
+    engine_a._run_logs[control.key] = writer_a
+    engine_a._run_logs_ending = False
+    monkeypatch.setattr(run_log, 'WRITERS', {writer_a.key: writer_a})
+
+    writer_b = _HandoffWriter(control, chapter=60)
+
+    async def open_b(key):
+        engine_b._run_logs[key] = writer_b
+        writer_b._owner_engine_ref = weakref.ref(engine_b)
+        run_log.WRITERS[writer_b.key] = writer_b
+        return writer_b
+
+    engine_b._open_run_log = open_b
+
+    b_task = asyncio.create_task(engine_b._run_log_for(control.key))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not b_task.done()
+    # writer_a was NOT prematurely closed by handoff
+    assert writer_a.end_calls == []
+
+    # engine_a._run_log_for acquires the released handoff lock (no deadlock!) and still sees writer_a
+    assert await asyncio.wait_for(engine_a._run_log_for(control.key), 2) is writer_a
+    # engine_a finishes its own teardown with its real TTL outcome
+    await writer_a.end_run('ok', '', reason='ttl')
+
+    assert await asyncio.wait_for(b_task, 2) is writer_b
+    assert writer_a.end_calls == [('ok', 'ttl')]
+    assert writer_b.chapter_begin_seq == 60
+
+    # Case 2: Shape reversion A -> B -> A rejoin after engine_a previously handed off its writer:
+    # engine_a becomes active again (_runs_here == True), hands off writer_b, and opens its own new chapter!
+    engine_a._run_logs.clear()
+    engine_a._run_log_handed_off.add(control.key)
+    control.draining = [Drain(engine=engine_b, global_key=control.global_key, index_map=control.index_map)]
+    control.task = engine_a
+    writer_a2 = _HandoffWriter(control, chapter=90)
+
+    async def open_a2(key):
+        engine_a._run_logs[key] = writer_a2
+        writer_a2._owner_engine_ref = weakref.ref(engine_a)
+        run_log.WRITERS[writer_a2.key] = writer_a2
+        return writer_a2
+
+    engine_a._open_run_log = open_a2
+    rejoined_writer = await asyncio.wait_for(engine_a._run_log_for(control.key), 2)
+    assert rejoined_writer is writer_a2
+    assert writer_b.end_calls == [('cancelled', 'restart')]
+    assert control.key not in engine_a._run_log_handed_off
+
+
+@pytest.mark.asyncio
+async def test_handoff_closes_multiple_back_to_back_draining_engines(catalog, engines, monkeypatch):
+    """R14-C04-06-b1: back-to-back restarts (two draining engines) close every draining writer before opening chapter 3."""
+    from ai.modules.task import run_log
+    from ai.modules.task.task_control import Drain
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine_a = control.task
+    c2 = await _start(ts, dict(_rewired(), project_id='shapeB'))
+    engine_b = c2.task
+    c3 = await _start(ts, dict(_rewired(), project_id='shapeC'), user='user-c')
+    engine_c = c3.task
+    assert len({engine_a, engine_b, engine_c}) == 3
+    control.draining = [
+        Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map),
+        Drain(engine=engine_b, global_key=control.global_key, index_map=control.index_map),
+    ]
+    control.task = engine_c
+    engine_c._holds[control.key] = engine_a._holds[control.key]
+    engine_a._holds.pop(control.key, None)
+    engine_b._holds.pop(control.key, None)
+
+    w_a = _HandoffWriter(control, chapter=2)
+    w_b = _HandoffWriter(control, chapter=30)
+    engine_a._run_logs[control.key] = w_a
+    engine_b._run_logs[control.key] = w_b
+    monkeypatch.setattr(run_log, 'WRITERS', {w_b.key: w_b})
+
+    w_c = _HandoffWriter(control, chapter=70)
+
+    async def open_c(key):
+        engine_c._run_logs[key] = w_c
+        run_log.WRITERS[w_c.key] = w_c
+        return w_c
+
+    engine_c._open_run_log = open_c
+
+    resolved = await asyncio.wait_for(engine_c._run_log_for(control.key), 2)
+    assert resolved is w_c
+    assert w_a.end_calls == [('cancelled', 'restart')]
+    assert w_b.end_calls == [('cancelled', 'restart')]
+    assert control.key not in engine_a._run_logs
+    assert control.key not in engine_b._run_logs
+
+
+@pytest.mark.asyncio
+async def test_draining_engine_does_not_reopen_chapter_if_new_engine_open_fails(catalog, engines, monkeypatch):
+    """R14-C04-06-b1: after handoff, if new engine's open fails, draining engine does not open a fresh chapter."""
+    from ai.modules.task import run_log
+    from ai.modules.task.task_control import Drain
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine_a = control.task
+    control2 = await _start(ts, _rewired())
+    engine_b = control2.task
+    control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
+    control.task = engine_b
+    engine_b._holds[control.key] = engine_a._holds[control.key]
+
+    writer_a = _HandoffWriter(control, chapter=2)
+    engine_a._run_logs[control.key] = writer_a
+    monkeypatch.setattr(run_log, 'WRITERS', {writer_a.key: writer_a})
+
+    engine_b._open_run_log = AsyncMock(return_value=None)
+    engine_a_opened = []
+    engine_a._open_run_log = AsyncMock(side_effect=lambda k: engine_a_opened.append(k))
+
+    assert await asyncio.wait_for(engine_b._run_log_for(control.key), 2) is None
+    assert writer_a.ended == 1
+    assert await asyncio.wait_for(engine_a._run_log_for(control.key), 2) is None
+    assert engine_a_opened == []

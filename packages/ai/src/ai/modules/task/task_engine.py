@@ -62,6 +62,7 @@ import hashlib
 import secrets
 import shlex
 import signal
+import weakref
 from collections import deque
 from types import MappingProxyType
 from typing import (
@@ -189,6 +190,23 @@ CONST_TRACE_PREVIEW_BYTES = CONST_TRACE_PAYLOAD_CAP - 1_024
 # Step 3). Each pass after the first opens the stream's next writer, so a
 # second pass settles unless runs keep ending under it.
 _RUN_LOG_RESOLVE_PASSES = 4
+
+# Per-(event_loop, stream_key) lock serializing draining-engine run-log handoffs
+# against concurrent `_run_log_for` lookups (R14-C04-06-b1). Lock order invariant:
+# ALWAYS acquired OUTSIDE any engine's `_run_log_open_lock` (and outside
+# `run_log.stream_lock`), so no cycle is possible.
+_RUN_LOG_HANDOFF_LOCKS: 'weakref.WeakValueDictionary[Tuple[Any, str], asyncio.Lock]' = weakref.WeakValueDictionary()
+
+
+def _run_log_handoff_lock(stream: str) -> asyncio.Lock:
+    """Return the per-stream handoff lock on the running event loop."""
+    loop = asyncio.get_running_loop()
+    k = (loop, stream)
+    lock = _RUN_LOG_HANDOFF_LOCKS.get(k)
+    if lock is None:
+        lock = asyncio.Lock()
+        _RUN_LOG_HANDOFF_LOCKS[k] = lock
+    return lock
 
 # What a holder of a shared engine reads of the engine's end (TaskEngine.holder_exit_text), by how it ended: the
 # engine's own exit text names whatever it did last, which may be another holder's work or the internals of a pipe
@@ -2614,6 +2632,7 @@ class TaskEngine(DAPBase):
         # could not open are not retried (the run continues unlogged there)
         self._run_logs: Dict[str, RunLogWriter] = {}
         self._run_log_failed: set = set()
+        self._run_log_handed_off: set = set()
         # One open per control: two events forwarded together for a control
         # without a writer must not open two (the displaced one would never close)
         self._run_log_open_lock = asyncio.Lock()
@@ -5301,6 +5320,154 @@ class TaskEngine(DAPBase):
             in_flight=self.control_in_flight(key) if self.shared else None,
         )
 
+    def _stream_key_for(self, key: str) -> Optional[str]:
+        """The run-log continuum key for control ``key``, or None if unresolvable."""
+        try:
+            control = self._server.control_by_key(key)
+        except Exception:
+            return None
+        try:
+            return run_log.continuum_key(
+                control.owner,
+                control.project_id or self.project_id,
+                control.source or self.source,
+                control.run_kind,
+                control.pinned_version,
+            )
+        except (TypeError, ValueError):
+            return None
+
+    async def _handoff_draining_writers(
+        self, key: str, stream: str, failed_writers: set
+    ) -> List[RunLogWriter]:
+        """
+        Close any purely-draining engine's writer on ``stream`` before a new engine opens its chapter.
+
+        Called by an active (``_runs_here(key)``) engine under ``_run_log_handoff_lock(stream)``
+        and OUTSIDE any engine's ``_run_log_open_lock``. Processes one draining
+        engine at a time so an exception or cancellation cannot orphan later
+        drains; if closing fails or cancels before ``old_writer`` closes, the
+        old engine's ``_run_logs`` entry is restored so teardown still closes it.
+
+        External writers that are already being closed by another engine's
+        teardown are NOT awaited while holding ``_run_log_handoff_lock(stream)``
+        (which would deadlock if that teardown calls ``_run_log_for``); instead
+        they are returned so the caller releases the handoff lock first and
+        awaits them outside it.
+        """
+        try:
+            control = self._server.control_by_key(key)
+        except Exception:
+            return []
+
+        wait_outside: List[RunLogWriter] = []
+        seen_engines: set = set()
+        candidate_engines: List['TaskEngine'] = []
+
+        for drain in list(getattr(control, 'draining', ()) or ()):
+            old_engine = getattr(drain, 'engine', None)
+            if old_engine is not None and old_engine is not self and id(old_engine) not in seen_engines:
+                seen_engines.add(id(old_engine))
+                candidate_engines.append(old_engine)
+
+        # Also check the stream's currently registered live writer's owner engine
+        # in case a shared engine's drain settled before the new engine started.
+        live = run_log.WRITERS.get(stream)
+        if live is not None and live not in self._run_logs.values():
+            owner_ref = getattr(live, '_owner_engine_ref', None)
+            owner_engine = owner_ref() if callable(owner_ref) else None
+            if owner_engine is not None and owner_engine is not self and id(owner_engine) not in seen_engines:
+                seen_engines.add(id(owner_engine))
+                candidate_engines.append(owner_engine)
+
+        for old_engine in candidate_engines:
+            old_lock = getattr(old_engine, '_run_log_open_lock', None)
+            if old_lock is None:
+                continue
+            # Pop and close one writer at a time to keep failure/cancellation atomic.
+            while True:
+                target_writer = None
+                target_owners: List[str] = []
+                async with old_lock:
+                    old_logs = getattr(old_engine, '_run_logs', None)
+                    if not isinstance(old_logs, dict):
+                        break
+                    # Preserve the writer if ANY active holder on old_engine
+                    # (including one in _holds not yet in _run_logs) uses this stream.
+                    if any(
+                        old_engine._runs_here(h) and old_engine._stream_key_for(h) == stream
+                        for h in list(getattr(old_engine, '_holds', ()))
+                    ):
+                        break
+                    for w in old_logs.values():
+                        if getattr(w, 'key', None) == stream and id(w) not in failed_writers:
+                            owners = [k for k, lw in old_logs.items() if lw is w]
+                            if not owners or any(old_engine._runs_here(k) for k in owners):
+                                continue
+                            if (
+                                getattr(old_engine, '_run_logs_ending', False)
+                                or getattr(old_engine, '_is_terminating', False)
+                                or getattr(w, 'is_ending', False)
+                            ):
+                                if w not in wait_outside:
+                                    wait_outside.append(w)
+                                break
+                            target_writer = w
+                            target_owners = owners
+                            for owner_key in target_owners:
+                                old_logs.pop(owner_key, None)
+                            break
+                if target_writer is None:
+                    break
+
+                prev_ending = bool(getattr(target_writer, 'is_ending', False))
+                mark_ending = getattr(target_writer, 'mark_ending', None)
+                if callable(mark_ending):
+                    mark_ending()
+                end_run = getattr(target_writer, 'end_run', None)
+                try:
+                    if callable(end_run):
+                        await end_run('cancelled', '', reason='restart')
+                except BaseException as exc:
+                    failed_writers.add(id(target_writer))
+                    # Restore if the writer is still open so teardown owns closing it
+                    # and never leaks an orphaned live writer in run_log.WRITERS.
+                    if getattr(target_writer, 'is_live', False):
+                        if not prev_ending:
+                            if hasattr(target_writer, '_ending'):
+                                target_writer._ending = False
+                            elif 'is_ending' in getattr(target_writer, '__dict__', {}):
+                                target_writer.is_ending = False
+                        old_logs = getattr(old_engine, '_run_logs', None)
+                        if isinstance(old_logs, dict) and not getattr(old_engine, '_run_logs_ending', False):
+                            for owner_key in target_owners:
+                                old_logs.setdefault(owner_key, target_writer)
+                    if not isinstance(exc, Exception):
+                        raise
+                    self.debug_message(f'Draining run-log handoff close failed for {key}: {exc}')
+                    break
+                else:
+                    handed_off = getattr(old_engine, '_run_log_handed_off', None)
+                    if handed_off is None:
+                        handed_off = set()
+                        old_engine._run_log_handed_off = handed_off
+                    handed_off.update(target_owners)
+
+        # Sibling case (e.g., ttl/idle stop overlapping a new engine start): if
+        # another engine's writer on this stream is already marked ending and
+        # not one that failed in this call, wait for it OUTSIDE the handoff lock.
+        live = run_log.WRITERS.get(stream)
+        if (
+            live is not None
+            and id(live) not in failed_writers
+            and live not in self._run_logs.values()
+            and getattr(live, 'is_ending', False)
+            and live not in wait_outside
+        ):
+            wait_outside.append(live)
+
+        return wait_outside
+
     async def _run_log_for(self, key: str) -> Optional[RunLogWriter]:
         """
         The run-log writer of the control ``key``, opened on first use.
@@ -5315,36 +5482,77 @@ class TaskEngine(DAPBase):
             opened), or when this engine's own writer of the control's stream
             is no longer open.
         """
-        # Under the lock, with the map re-read inside it: the first forward
-        # for a new control opens its writer, the ones that overlapped it reuse it
-        async with self._run_log_open_lock:
-            # The teardown is ending this engine's writers, or has: any writer
-            # opened now would outlive that end loop and never be ended, on any
-            # stream, and one already ended records nothing more
-            if self._run_logs_ending:
-                return None
-            writer = self._run_logs.get(key)
-            if writer is None and key not in self._run_log_failed:
-                # The engine a dormant control held may still have its
-                # writer open on the continuum while this one starts: append
-                # through it rather than open a competitor (one writer per
-                # stream); this engine's own writer opens once that has closed
-                shared = await self._shared_run_log(key)
-                if shared is not None:
-                    # This engine's own writer of the SAME stream (opened for
-                    # another control of it) is this control's too while it is
-                    # open or opening. One that is no longer open (a server
-                    # stop closed it, end_live_runs) records nothing, and no
-                    # competitor is opened on its stream beside it. Writers on
-                    # other streams are covered by the ending flag above
-                    if shared in self._run_logs.values():
-                        if not (shared.is_live or shared.is_opening):
+        if self._run_logs_ending:
+            return None
+        # Fast path for an active (non-draining) engine that already holds a
+        # live writer of its own: no handoff can take it away.
+        existing = self._run_logs.get(key)
+        if existing is not None and existing.is_live and self._runs_here(key):
+            return existing
+
+        stream = self._stream_key_for(key)
+        failed_writers: set = set()
+        for _attempt in range(2):
+            wait_outside: List[RunLogWriter] = []
+            handoff_cm = _run_log_handoff_lock(stream) if stream is not None else contextlib.nullcontext()
+            async with handoff_cm:
+                if self._run_logs_ending:
+                    return None
+                # If this is the new active engine for ``key`` and has no writer yet,
+                # cleanly close any purely-draining old engine's writer first so the
+                # new run opens its own chapter with its own beginSeq (R14-C04-06-b1).
+                if (
+                    stream is not None
+                    and self._runs_here(key)
+                    and self._run_logs.get(key) is None
+                    and key not in self._run_log_failed
+                ):
+                    wait_outside = await self._handoff_draining_writers(key, stream, failed_writers)
+                    if wait_outside and _attempt == 0:
+                        # Release the handoff lock BEFORE awaiting external teardown so
+                        # the tearing-down engine cannot deadlock on _run_log_handoff_lock.
+                        pass
+                    else:
+                        wait_outside = []
+
+                if not wait_outside:
+                    # Under the open lock, with the map re-read inside it: the first
+                    # forward for a new control opens its writer, overlapping ones reuse it
+                    async with self._run_log_open_lock:
+                        if self._run_logs_ending:
                             return None
-                        self._run_logs[key] = shared
-                    # Another engine's stays that engine's to end
-                    return shared
-                writer = await self._open_run_log(key)
-        return writer
+                        writer = self._run_logs.get(key)
+                        if writer is None and key not in self._run_log_failed:
+                            shared = await self._shared_run_log(key)
+                            if shared is not None:
+                                if shared in self._run_logs.values():
+                                    if not (shared.is_live or shared.is_opening):
+                                        return None
+                                    self._run_logs[key] = shared
+                                # Another engine's stays that engine's to end
+                                return shared
+                            # If this draining engine already handed its writer off to a
+                            # newer engine whose open failed, do not open a fresh chapter
+                            # on the draining engine. An active rejoin (_runs_here(key))
+                            # may still open its own chapter normally.
+                            if not self._runs_here(key) and key in getattr(self, '_run_log_handed_off', ()):
+                                return None
+                            writer = await self._open_run_log(key)
+                            if writer is not None:
+                                handed_off = getattr(self, '_run_log_handed_off', None)
+                                if isinstance(handed_off, set):
+                                    handed_off.discard(key)
+                    return writer
+
+            # Wait outside the handoff lock (bounded) for external teardown to finish.
+            for ext_writer in wait_outside:
+                wait_ended = getattr(ext_writer, 'wait_ended', None)
+                if callable(wait_ended):
+                    try:
+                        await asyncio.wait_for(wait_ended(), CONST_CANCEL_WAIT_TIMEOUT_SECONDS)
+                    except (asyncio.TimeoutError, Exception):
+                        failed_writers.add(id(ext_writer))
+        return None
 
     async def _shared_run_log(self, key: str) -> Optional[RunLogWriter]:
         """
@@ -5464,6 +5672,7 @@ class TaskEngine(DAPBase):
             self.debug_message(f'Run-log setup failed for {key} (its run continues unlogged): {e}')
             return None
         self._run_logs[key] = writer
+        writer._owner_engine_ref = weakref.ref(self)
         # Opened after this engine's teardown began (its marking pass is past):
         # its end is still the teardown's to write (RunLogWriter.mark_ending)
         if self._is_terminating:
@@ -6458,6 +6667,7 @@ class TaskEngine(DAPBase):
             # A writer open that failed is suppressed for the rest of ITS run
             # only: storage may have recovered by this launch
             self._run_log_failed.clear()
+            self._run_log_handed_off.clear()
             # The last run's teardown ended its writers; this launch logs and opens its own
             self._run_logs_ending = False
 
