@@ -30,13 +30,13 @@ RocketRide is an open source AI meta-harness with an enterprise-grade runtime bu
 <span className="rr-kicker">Start here</span>
 ## Connect your coding agent
 
-RocketRide Cloud serves a hosted MCP server at `https://api.rocketride.ai/mcp`. Add it to Claude Code, then run `/mcp` to sign in:
+RocketRide Cloud serves a hosted MCP server at `https://api.rocketride.ai/mcp`. In Claude Code, run `/mcp` first: if your claude.ai account already has the RocketRide connector, it is listed there, so use it. Otherwise add the server, then run `/mcp` to sign in:
 
 ```bash
 claude mcp add --transport http rocketride --scope user https://api.rocketride.ai/mcp
 ```
 
-To use an API key instead of signing in, create an `rr_` key on the **API Keys** page of the RocketRide web app and export it as `ROCKETRIDE_APIKEY`. The CLI, the Python and TypeScript SDKs and MCP clients send that variable as the key, and `ROCKETRIDE_URI` sets the engine address: `https://api.rocketride.ai` for RocketRide Cloud, `ws://localhost:5565` for a local engine. A self-hosted engine reads its own key from `RR_APIKEY`. Codex, Cursor and a local engine are on [Use from a coding agent](/quickstart/coding-agents).
+For an API key, Codex, Cursor or a local engine, see [Connect a coding agent](/quickstart/coding-agents).
 
 <span className="rr-kicker">01 · Build</span>
 ## Build your first agent

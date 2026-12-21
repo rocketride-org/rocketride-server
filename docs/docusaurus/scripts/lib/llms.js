@@ -29,10 +29,11 @@ const SITE_CONNECT = [
 	'',
 	'- Hosted MCP server: https://api.rocketride.ai/mcp. Send a RocketRide API key (it starts with `rr_`) as ' +
 		'`Authorization: Bearer rr_...`. Create the key on the API Keys page of the RocketRide web app.',
-	'- Claude Code: `claude mcp add --transport http rocketride --scope user https://api.rocketride.ai/mcp`, then run ' +
-		'`/mcp` to sign in.',
-	'- `ROCKETRIDE_APIKEY` is the client variable: the CLI, the Python and TypeScript SDKs and MCP clients send it ' +
-		'as the API key. `ROCKETRIDE_URI` is the engine address: `https://api.rocketride.ai` for RocketRide Cloud ' +
+	'- Claude Code: run `/mcp` first and use the RocketRide claude.ai connector if it is listed. Otherwise ' +
+		'`claude mcp add --transport http rocketride --scope user https://api.rocketride.ai/mcp`, then run `/mcp` to sign in.',
+	'- `ROCKETRIDE_APIKEY` is the client variable: the CLI and the Python and TypeScript SDKs ' +
+		'send it as the API key. ' +
+		'An MCP client sends the key only in the `Authorization` header you configure for it. `ROCKETRIDE_URI` is the engine address: `https://api.rocketride.ai` for RocketRide Cloud ' +
 		'or `ws://localhost:5565` for a local engine.',
 	'- A self-hosted engine reads its own key from `RR_APIKEY`, not from `ROCKETRIDE_APIKEY`. Setup for Cursor, ' +
 		'Codex and a local engine is on the page "RocketRide for coding agents".',
@@ -52,7 +53,7 @@ const SITE_WHEN = [
 ];
 const SITE_DESC =
 	'RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, ' +
-	'for companies and pro-builders building durable AI at production scale.';
+	'for companies and pro-builders building durable AI agents at production scale.';
 // Official identifiers, so an agent asked about RocketRide by name does not
 // guess a look-alike org, repo, branch or package. Keep in step with the
 // "Official identifiers" section of the coding-agents page.
