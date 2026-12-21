@@ -72,6 +72,23 @@ test('a row that survives the redraw keeps focus itself, even when another row r
 	assert.equal(sorted.state.active, rows[1].el);
 });
 
+test('the remembered row follows a redraw while the holder has focus, so a later data replace finds the same record', () => {
+	const rows = fakeRows(1, 7, 7, 3);
+	const h = keeperHost(rows, 2);
+	h.state.remembered.rank = 1;
+	h.state.active = fakeElement();
+	h.keeper.renderStarted();
+	h.state.rows = [rows[2], rows[1], rows[0], rows[3]];
+	h.keeper.renderComplete();
+	const replaced = fakeRows(7, 7, 1, 3);
+	h.keeper.capture();
+	h.keeper.renderStarted();
+	h.state.rows = replaced;
+	h.keeper.renderComplete();
+	assert.equal(h.state.remembered.el, replaced[0].el);
+	assert.deepEqual(h.state.calls, []);
+});
+
 test('nested renders refocus once, when the outermost completes', () => {
 	const rows = fakeRows(1, 2, 3);
 	const h = keeperHost(rows, 1);

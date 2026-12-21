@@ -180,7 +180,9 @@ export interface IRowFocusHost<R extends IKeyRow> {
  * it is still displayed, else the same row by key or its neighbour
  * (rememberedRowIndex), or the row holder when no rows are left. It leaves
  * focus alone when it has moved elsewhere meanwhile, and it never scrolls:
- * the viewport stays where the user left it.
+ * the viewport stays where the user left it. Focused or not, the remembered
+ * row is resolved the same way after every redraw, so the keys resume from
+ * it however many redraws pass while focus is on the holder or elsewhere.
  *
  * Scrolling fires no render: the virtual renderer just drops the rows that
  * left its window, the focused one with them. `scrolled` then gives focus to
@@ -211,9 +213,15 @@ export function createRowFocusKeeper<R extends IKeyRow>(host: IRowFocusHost<R>):
 			if (depth > 0) return;
 			const prev = pending;
 			pending = null;
-			if (!prev || !host.focusIsFree()) return;
+			const focused = host.remembered();
+			if (!focused) return;
 			const rows = host.rows();
-			const index = rememberedRowIndex(prev, rows);
+			const index = rememberedRowIndex(focused, rows);
+			// Follow the remembered row through every redraw, also while the
+			// holder has focus: its position and rank must be the current ones
+			// when the next redraw replaces its element.
+			if (index >= 0) Object.assign(focused, rowFocusOf(rows[index].getElement(), rows));
+			if (!prev || !host.focusIsFree()) return;
 			if (index >= 0) {
 				// Unscrolled, a row the virtual renderer has not drawn (the user
 				// scrolled far away) cannot take focus; the holder then keeps
