@@ -780,7 +780,6 @@ const Sidebar: React.FC<SidebarProps> = ({ themeConfig: _themeConfig, account, h
 					// shift). Always mounted — and focus-reveals the icon — so keyboard
 					// and touch users can expand without hovering.
 					<button
-						data-rr-tour="sidebar-expand"
 						title="Expand sidebar"
 						aria-label="Expand sidebar"
 						onClick={toggleCollapse}

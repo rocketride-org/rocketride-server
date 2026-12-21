@@ -89,25 +89,6 @@ it('by default the dismiss link, Skip tour and Escape all skip', async () => {
 	assert.deepEqual(tour.closes, [false, false, false]);
 });
 
-it('a tour that cannot be skipped ends only through its last button, focus on each main button', async () => {
-	const tour = await mount({ skippable: false });
-	assert.deepEqual([tour.buttons(), tour.focused()], [['Show me around'], 'Show me around']);
-	await tour.press('Escape');
-	await tour.click('Show me around');
-	await tour.frame();
-	assert.deepEqual([tour.buttons(), tour.focused()], [['Next'], 'Next']);
-	await tour.press('Escape');
-	await tour.click('Next');
-	await tour.frame();
-	assert.deepEqual([tour.buttons(), tour.focused()], [['Back', 'Finish'], 'Finish']);
-	await tour.click('Finish');
-	assert.deepEqual([tour.buttons(), tour.focused()], [['Get started'], 'Get started']);
-	await tour.press('Escape');
-	assert.deepEqual(tour.closes, []);
-	await tour.click('Get started');
-	assert.deepEqual(tour.closes, [true]);
-});
-
 it('keys belong to the tour: caught before the page, Tab kept in the card, shortcuts left to the browser', async () => {
 	const tour = await mount();
 	assert.ok([...page.keyListeners.values()].every(Boolean), 'every listener is in the capture phase');

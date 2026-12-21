@@ -28,6 +28,7 @@ import { builderUri } from '../../agent/userView';
 import { appPrefsStore } from '../devtools/devToolPins';
 import { ROCKET_MODE_KEY, rocketModeOf } from '../mode/rocketMode';
 import { scanApps, type StoredApp } from '../preview/session/appStore';
+import { setStartSettled } from '../tour/tourStops';
 import { ConnectChip, ConnectTray, KEPT_LINE, SR_ONLY, chipText, focusFirstIn, mayMoveFocus } from './ConnectModelCard';
 import { KeptPrompt } from './keptPrompt';
 import { ReadGate, askedReady, readinessOf, type SetupRead, type TurnModel } from './readiness';
@@ -561,6 +562,15 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 	const width = useWidth(rootRef);
 	const narrow = width > 0 && width < 420;
 
+	// step: the first Builder tour waits until this screen is on view (a tab kept behind another has no width)
+	// and has settled: connected, its models read (or failed) and its apps read
+	const tourReady = width > 0 && !disabled && readiness.kind !== 'reading' && apps !== null;
+	const [token] = useState(() => ({}));
+	useEffect(() => {
+		setStartSettled(token, tourReady);
+		return () => setStartSettled(token, false);
+	}, [token, tourReady]);
+
 	/**
 	 * A starting point fills the box and puts the cursor at its end; the person finishes the sentence and
 	 * sends it. A prompt that waited for a model is dropped: the box no longer holds it.
@@ -620,8 +630,7 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 					</p>
 				)}
 
-				{/* step: marked until the screen settles (connected, models read), so a first tour counts the connect chip right */}
-				<div data-rr-tour="builder-prompt" data-rr-tour-settling={disabled || readiness.kind === 'reading' || apps === null ? '' : undefined} style={boxStyle(focused)}>
+				<div data-rr-tour="builder-prompt" style={boxStyle(focused)}>
 					<textarea
 						ref={boxRef}
 						aria-label="Describe what you want to build"

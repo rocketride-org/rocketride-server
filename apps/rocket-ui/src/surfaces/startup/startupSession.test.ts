@@ -26,28 +26,25 @@ function focused(docs: Documents): string | undefined {
 	const group = groups[activeGroupId]!;
 	return editors[group.editorIds[group.activeEditorIndex]!]?.documentUri;
 }
-/** Runs the startup rule with the stored mode (undefined: never chose) and a prefs load that may fail. */
-function startup(docs: Documents, mode: 'coder' | 'builder' | undefined, loads = true, cancelled = false): Promise<boolean> {
-	const ready = loads ? Promise.resolve() : Promise.reject(new Error('prefs failed'));
-	const prefs: StartupPrefs = { ready, get: (key) => (key === ROCKET_MODE_KEY ? mode : undefined) };
+/** Runs the startup rule with the stored mode (undefined: never chose). */
+function startup(docs: Documents, mode: 'coder' | 'builder' | undefined, cancelled = false): Promise<boolean> {
+	const prefs: StartupPrefs = { ready: Promise.resolve(), get: (key) => (key === ROCKET_MODE_KEY ? mode : undefined) };
 	return openStartupSession(docs, prefs, newSession, () => cancelled);
 }
 
 test('a session opens when nothing was restored, and in Builder (the default) beside restored tabs with none', async () => {
-	const cases: Array<[string[], 'coder' | 'builder' | undefined, boolean, number]> = [
-		// restored, mode, prefs load, sessions after
-		[[], 'coder', true, 1],
-		[['tool:apps/notes'], 'coder', true, 0],
-		[['tool:apps/notes'], 'builder', true, 1],
-		[['tool:apps/notes'], undefined, true, 1],
-		[['tool:apps/notes', 'tool:agent/old'], 'builder', true, 1],
-		[['tool:apps/notes'], 'builder', false, 0],
-		[[], 'builder', false, 1],
+	const cases: Array<[string[], 'coder' | 'builder' | undefined, number]> = [
+		// restored, mode, sessions after
+		[[], 'coder', 1],
+		[['tool:apps/notes'], 'coder', 0],
+		[['tool:apps/notes'], 'builder', 1],
+		[['tool:apps/notes'], undefined, 1],
+		[['tool:apps/notes', 'tool:agent/old'], 'builder', 1],
 	];
-	for (const [uris, mode, loads, sessions] of cases) {
+	for (const [uris, mode, sessions] of cases) {
 		const docs = restored(uris);
-		assert.equal(await startup(docs, mode, loads), true);
-		assert.equal(agentTabs(docs), sessions, `${uris.join(',') || 'nothing'} / ${mode} / ${loads ? 'loaded' : 'failed'}`);
+		assert.equal(await startup(docs, mode), true);
+		assert.equal(agentTabs(docs), sessions, `${uris.join(',') || 'nothing'} / ${mode}`);
 	}
 });
 
@@ -62,7 +59,7 @@ test('a new session is focused when it is alone; beside restored tabs, the one l
 
 test('a bootstrap cancelled while it waits for the prefs opens nothing and is not ready (StrictMode double effect)', async () => {
 	const docs = restored([]);
-	assert.equal(await startup(docs, 'builder', true, true), false);
+	assert.equal(await startup(docs, 'builder', true), false);
 	assert.equal(agentTabs(docs), 0);
 });
 

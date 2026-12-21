@@ -18,22 +18,15 @@ type NewSession = () => { sessionId: string; title: string };
 /** The part of the app's prefs store the rule reads: the stored mode. */
 export type StartupPrefs = { readonly ready: Promise<void>; get(key: string): unknown };
 
-/**
- * Opens the startup session when the rule calls for one; false when cancelled while waiting. It waits for the
- * prefs with no cap (the workspace view waits for them too); a failed load is not Builder, since an absent key
- * reads as Builder, so a Coder person never gets a stray tab.
- */
+/** Opens the startup session when the rule calls for one; false when cancelled while waiting. It waits for the prefs with no cap (the workspace view waits for them too). */
 export async function openStartupSession(docs: StartupDocs, prefs: StartupPrefs, newSession: NewSession, isCancelled: () => boolean): Promise<boolean> {
-	const prefsLoaded = await prefs.ready.then(
-		() => true,
-		() => false
-	);
+	await prefs.ready;
 	if (isCancelled()) return false;
 
 	// step: read the tabs after the wait, so the check sees what is open now
 	const state = docs.getState();
 	const editors = Object.values(state.editors);
-	const builderMode = prefsLoaded && rocketModeOf(prefs.get(ROCKET_MODE_KEY)) === 'builder';
+	const builderMode = rocketModeOf(prefs.get(ROCKET_MODE_KEY)) === 'builder';
 	const hasSession = editors.some((editor) => editor?.documentUri?.startsWith('tool:agent/'));
 	if (editors.length > 0 && (!builderMode || hasSession)) return true;
 

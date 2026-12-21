@@ -7,7 +7,6 @@ import assert from 'node:assert/strict';
 import Module, { createRequire } from 'node:module';
 import { test } from 'node:test';
 import type { ReactElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
 import type { RocketMode } from './rocketMode';
 
 // Stub useRocketMode (it reads the shell's prefs) with a plain function, so ModeSlider can be called directly.
@@ -25,13 +24,15 @@ const tree = (m: RocketMode): El => ((mode = m), (calls.length = 0), (ModeSlider
 
 test('a radiogroup whose aria-checked and roving tab stop follow the mode', () => {
 	for (const m of ['coder', 'builder'] as const) {
-		const html = renderToStaticMarkup(tree(m));
-		for (const r of ['coder', 'builder']) assert.match(html, new RegExp(`role="radio" aria-checked="${r === m}" data-mode="${r}" tabindex="${r === m ? 0 : -1}"`));
-		assert.doesNotMatch(html, /gap:/, 'floor: margins, not flex gap (Safari 13)');
+		const radios = (tree(m).props.children as El[]).map((r) => [r.props['data-mode'], r.props.role, r.props['aria-checked'], r.props.tabIndex]);
+		assert.deepEqual(radios, [
+			['coder', 'radio', m === 'coder', m === 'coder' ? 0 : -1],
+			['builder', 'radio', m === 'builder', m === 'builder' ? 0 : -1],
+		]);
 	}
 });
 
-test('click picks a mode; arrows flip it and move focus; other keys and modified arrows pass through', () => {
+test('click picks a mode; arrows flip it and move focus; a held arrow flips it once; other keys and modified arrows pass through', () => {
 	const t = tree('coder');
 	(t.props.children as El[])[1].props.onClick();
 	let prevented = 0;
@@ -39,8 +40,9 @@ test('click picks a mode; arrows flip it and move focus; other keys and modified
 	const key = (k: string, mods = {}) => t.props.onKeyDown({ key: k, ...mods, preventDefault: () => prevented++, currentTarget: { querySelector: (s: string) => ({ focus: () => (focused = s) }) } });
 	for (const k of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']) key(k);
 	for (const mods of [{ altKey: true }, { ctrlKey: true }, { metaKey: true }]) key('ArrowLeft', mods);
+	key('ArrowRight', { repeat: true });
 	key('Enter');
 	assert.deepEqual(calls, ['builder', 'builder', 'builder', 'builder', 'builder']);
-	assert.equal(prevented, 4);
+	assert.equal(prevented, 5);
 	assert.equal(focused, '[data-mode="builder"]');
 });

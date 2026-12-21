@@ -28,8 +28,7 @@
 // a CSS selector plus a title and a sentence or two. The tour dims the page,
 // puts a spotlight on the stop's element and shows a card that points at it,
 // with Back, Next and Skip. An optional WELCOME card opens the tour and an
-// optional FINISH card closes it. A tour that must be seen through to its end
-// (`skippable` false) has no Skip, no dismiss link, and ignores Escape.
+// optional FINISH card closes it.
 //
 // The tour knows nothing about the screen it explains:
 //
@@ -146,12 +145,6 @@ export interface IGuidedTourProps {
 	 * @param completed - True when the user went through to the end, false when they skipped.
 	 */
 	onClose: (completed: boolean) => void;
-	/**
-	 * Whether the user may leave the tour before its end. Default true: a
-	 * Skip button on each stop, the cards' `dismiss` link, and Escape. False:
-	 * none of these, so the tour ends only through its last button.
-	 */
-	skippable?: boolean;
 }
 
 /** Where the tour is: its opening card, a stop by index, or its closing card. */
@@ -367,7 +360,7 @@ function placeTip(rect: IRect, width: number, height: number): Omit<ITipPlace, '
  * @param props - {@link IGuidedTourProps}.
  * @returns The tour, drawn over the whole page.
  */
-export function GuidedTour({ stops, welcome, finish, onStop, onClose, skippable = true }: IGuidedTourProps): React.ReactElement | null {
+export function GuidedTour({ stops, welcome, finish, onStop, onClose }: IGuidedTourProps): React.ReactElement | null {
 	const [phase, setPhase] = useState<Phase>(welcome ? 'welcome' : 0);
 	const [rect, setRect] = useState<IRect | null>(null);
 	const [place, setPlace] = useState<ITipPlace | null>(null);
@@ -493,9 +486,8 @@ export function GuidedTour({ stops, welcome, finish, onStop, onClose, skippable 
 			// step: a Ctrl or Cmd shortcut aimed at the page still reaches the browser
 			if (!own && (e.ctrlKey || e.metaKey)) return;
 			e.preventDefault();
-			if (e.key === 'Escape') {
-				if (skippable) onCloseRef.current(false);
-			} else if (stopIndex !== null && e.key === 'ArrowRight') go(stopIndex + 1, 1);
+			if (e.key === 'Escape') onCloseRef.current(false);
+			else if (stopIndex !== null && e.key === 'ArrowRight') go(stopIndex + 1, 1);
 			else if (stopIndex !== null && e.key === 'ArrowLeft') go(stopIndex - 1, -1);
 			else if (e.key === 'Tab' && box) {
 				const buttons = box.querySelectorAll<HTMLButtonElement>('button:not([disabled])');
@@ -507,7 +499,7 @@ export function GuidedTour({ stops, welcome, finish, onStop, onClose, skippable 
 		};
 		window.addEventListener('keydown', onKey, true);
 		return () => window.removeEventListener('keydown', onKey, true);
-	}, [phase, go, skippable]);
+	}, [phase, go]);
 
 	if (typeof document === 'undefined') return null;
 
@@ -539,7 +531,7 @@ export function GuidedTour({ stops, welcome, finish, onStop, onClose, skippable 
 					)}
 					<div style={S.cardActions}>
 						<Button onClick={act}>{card.action}</Button>
-						{skippable && card.dismiss && (
+						{card.dismiss && (
 							<Button variant="ghost" small onClick={() => onClose(false)}>
 								{card.dismiss}
 							</Button>
@@ -607,13 +599,11 @@ export function GuidedTour({ stops, welcome, finish, onStop, onClose, skippable 
 								</div>
 								<h3 style={S.title}>{stop.title}</h3>
 							</div>
-							{skippable && (
-								<span style={S.skipWrap}>
-									<Button variant="ghost" small onClick={() => onClose(false)}>
-										Skip tour
-									</Button>
-								</span>
-							)}
+							<span style={S.skipWrap}>
+								<Button variant="ghost" small onClick={() => onClose(false)}>
+									Skip tour
+								</Button>
+							</span>
 						</div>
 						<p id={textId} style={S.text}>
 							{stop.text}

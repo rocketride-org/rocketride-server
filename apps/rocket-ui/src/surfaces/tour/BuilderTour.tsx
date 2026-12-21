@@ -21,24 +21,23 @@
 // SOFTWARE.
 
 // =============================================================================
-// BUILDER TOUR — the first-run guided tour of Rocket Builder, one per mode
+// BUILDER TOUR — the first-run guided tour of the RocketRide app, one per mode
 // =============================================================================
 //
 // Each mode has its own tour, shown on that mode's first visit (tourPlan.ts
 // holds the rules, tourStops.tsx the content); the account menu's "Tour"
 // shows it again. A first Builder tour waits for a settled start screen, and
-// no tour opens over a shell overlay or another modal dialog. The stops are
-// taken from the screen when the tour opens; the finish card is read again as
-// it goes, since a model can be connected while it runs.
+// no tour opens over a shell overlay or another modal dialog. The stops and
+// cards are taken from the screen when the tour opens.
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { GuidedTour, useAppTour, useFirstUse } from 'shell';
 import { useRocketMode, type RocketMode } from '../mode/rocketMode';
-import { APP_ID, BUILDER_KEY, CODER_KEY, REPLAY_KEY, isLegacy, keysOnClose, tourDue, tourWaitsForStart, type TourSeen } from './tourPlan';
-import { BUILDER_CONNECT, BUILDER_PROMPT, BUILDER_SETTLING, OPEN_OVERLAY, builderFinish, isOnScreen, tourFor, type ModeTour } from './tourStops';
+import { APP_ID, BUILDER_KEY, CODER_KEY, isReplay, keysOnClose, tourDue, tourWaitsForStart, type TourSeen } from './tourPlan';
+import { BUILDER_CONNECT, BUILDER_PROMPT, OPEN_OVERLAY, isOnScreen, tourFor, useStartSettled, type ModeTour } from './tourStops';
 import { openConnect } from '../start/ConnectModelCard';
 
-/** How often a tour that is due looks again at the page. */
+/** How often a tour that is due looks again for a shell overlay to close. */
 const WAIT_MS = 400;
 
 /** The tour on screen, fixed when it opened. */
@@ -71,7 +70,7 @@ function focusStart(): void {
 // =============================================================================
 
 /**
- * Rocket Builder's tour for the mode on screen; renders nothing once seen.
+ * The RocketRide app's tour for the mode on screen; renders nothing once seen.
  *
  * @returns The tour, or null.
  */
@@ -79,35 +78,31 @@ function BuilderTourOn(): React.ReactElement | null {
 	// Registers the app's tour, which puts "Tour" in the account menu. Held
 	// always: whether it opens is decided below, per mode.
 	useAppTour(APP_ID, true);
-	const { ready, isFirstUse, markUsed, resetUsed } = useFirstUse();
+	const { ready, isFirstUse, markUsed } = useFirstUse();
 	const { mode, ready: modeReady } = useRocketMode();
+	const startSettled = useStartSettled();
 
-	const seen = useMemo<TourSeen>(() => ({ app: !isFirstUse(APP_ID), builder: !isFirstUse(BUILDER_KEY), coder: !isFirstUse(CODER_KEY), replay: !isFirstUse(REPLAY_KEY) }), [isFirstUse]);
+	const seen = useMemo<TourSeen>(() => ({ app: !isFirstUse(APP_ID), builder: !isFirstUse(BUILDER_KEY), coder: !isFirstUse(CODER_KEY) }), [isFirstUse]);
 	const due = ready && modeReady && tourDue(mode, seen);
 	const waits = tourWaitsForStart(mode, seen);
 
-	// step: an account from before the split keeps its "Coder seen" as its own key, so a replay that clears APP_ID cannot lose it
-	const legacy = ready && isLegacy(seen);
-	useEffect(() => {
-		if (legacy) markUsed(CODER_KEY);
-	}, [legacy, markUsed]);
-
 	const [tour, setTour] = useState<OpenTour | null>(null);
-	// The mode of the tour last closed, until the record says it is no longer
-	// due, so a write still landing cannot open it a second time. Cleared then,
-	// or it would hold back the menu's next "Tour".
+	// The mode of the tour last closed, so an echo of its own writes cannot
+	// open it a second time. Cleared by the menu's next "Tour" (a mode switch
+	// passes it, as it holds only the closed mode).
 	const [closed, setClosed] = useState<RocketMode | null>(null);
+	const replay = isReplay(seen);
 	useEffect(() => {
-		if (!due && closed) setClosed(null);
-	}, [due, closed]);
+		if (closed && replay) setClosed(null);
+	}, [closed, replay]);
 
 	useEffect(() => {
-		if (tour || !due || closed === mode) return undefined;
+		// step: a first Builder tour waits for a start screen on view that has settled, so the connect card is counted right
+		if (tour || !due || closed === mode || (waits && !startSettled)) return undefined;
+		// step: never over Settings or another dialog, whose own Escape would close with the tour's; looked at
+		// again only while one is open
 		const check = (): boolean => {
-			// step: never over Settings or another dialog, whose own Escape would close with the tour's
 			if (isOnScreen(OPEN_OVERLAY)) return false;
-			// step: a first Builder tour waits for a start screen on view that has settled, so the connect card is counted right
-			if (waits && (!isOnScreen(BUILDER_PROMPT) || isOnScreen(BUILDER_SETTLING))) return false;
 			setTour({ mode, ...tourFor(mode, isOnScreen) });
 			return true;
 		};
@@ -116,31 +111,22 @@ function BuilderTourOn(): React.ReactElement | null {
 			if (check()) window.clearInterval(id);
 		}, WAIT_MS);
 		return () => window.clearInterval(id);
-	}, [due, closed, tour, waits, mode]);
-
-	// step: the finish card follows the screen: a model connected mid-tour (in another tab, or by an admin) takes away the connect card
-	const onStop = useCallback(() => {
-		setTour((open) => {
-			if (!open || open.mode !== 'builder') return open;
-			const finish = builderFinish(isOnScreen);
-			return finish === open.finish ? open : { ...open, finish };
-		});
-	}, []);
+	}, [due, closed, tour, waits, startSettled, mode]);
 
 	const onClose = useCallback(
 		(completed: boolean) => {
 			if (!tour) return;
-			for (const [key, set] of Object.entries(keysOnClose(tour.mode, seen))) (set ? markUsed : resetUsed)(key);
+			for (const key of keysOnClose(tour.mode, seen)) markUsed(key);
 			setTour(null);
 			setClosed(tour.mode);
 			// step: the Builder finish card's button leads straight to the connect card's key field, or the prompt box
 			if (completed && tour.mode === 'builder') window.setTimeout(focusStart, 0);
 		},
-		[tour, seen, markUsed, resetUsed]
+		[tour, seen, markUsed]
 	);
 
 	if (!tour) return null;
-	return <GuidedTour stops={tour.stops} welcome={tour.welcome} finish={tour.finish} skippable={tour.skippable} onStop={onStop} onClose={onClose} />;
+	return <GuidedTour stops={tour.stops} welcome={tour.welcome} finish={tour.finish} onClose={onClose} />;
 }
 
 /** The tour on a host that has it; nothing on one that does not. */

@@ -16073,12 +16073,6 @@ export interface IGuidedTourProps {
      * @param completed - True when the user went through to the end, false when they skipped.
      */
     onClose: (completed: boolean) => void;
-    /**
-     * Whether the user may leave the tour before its end. Default true: a
-     * Skip button on each stop, the cards' `dismiss` link, and Escape. False:
-     * none of these, so the tour ends only through its last button.
-     */
-    skippable?: boolean;
 }
 /**
  * A guided tour over the current screen. Mount it to start the tour; it calls
@@ -16087,7 +16081,7 @@ export interface IGuidedTourProps {
  * @param props - {@link IGuidedTourProps}.
  * @returns The tour, drawn over the whole page.
  */
-export declare function GuidedTour({ stops, welcome, finish, onStop, onClose, skippable }: IGuidedTourProps): React$1.ReactElement | null;
+export declare function GuidedTour({ stops, welcome, finish, onStop, onClose }: IGuidedTourProps): React$1.ReactElement | null;
 /** The bus surface the client needs (realm or root ConnectionManager). */
 export interface IWorkspaceFsBus {
     request(op: string, params: unknown): Promise<unknown>;
