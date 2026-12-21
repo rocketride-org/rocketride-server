@@ -7,9 +7,8 @@
  * Toast: one short message at the bottom left, gone on its own.
  *
  * One toast at a time: a new one replaces the one showing. It goes after
- * 3200 ms, or 5000 ms when it carries an Open link; while the pointer is
- * over it or focus is inside it, it stays. No Undo, no close button, no
- * queue. Anything may call `showToast`; `ToastHost` is mounted once, by
+ * 3200 ms; while the pointer is over it, it stays. No Undo, no close
+ * button, no queue. Anything may call `showToast`; `ToastHost` is mounted once, by
  * the Desktop.
  */
 
@@ -20,32 +19,20 @@ import { createPortal } from 'react-dom';
 // TYPES
 // =============================================================================
 
-/** A link on the toast that opens what it is about. */
-export interface ToastOpen {
-	/** The link's words. */
-	label: string;
-	/** Called when the link is pressed. */
-	onOpen: () => void;
-}
-
 /** The toast showing now. */
 export interface ToastState {
 	/** Bumped on every new toast, so the host draws a new one. */
 	id: number;
 	/** The message. */
 	text: string;
-	/** The Open link, if any. */
-	open?: ToastOpen;
 }
 
 // =============================================================================
 // THE STORE
 // =============================================================================
 
-/** How long a plain toast shows, in ms. */
+/** How long a toast shows, in ms. */
 export const TOAST_MS = 3200;
-/** How long a toast with an Open link shows, in ms. */
-export const TOAST_OPEN_MS = 5000;
 
 let current: ToastState | null = null;
 let nextId = 1;
@@ -68,7 +55,7 @@ function stopTimer(): void {
 function startTimer(): void {
 	stopTimer();
 	if (!current || held) return;
-	timer = setTimeout(clear, current.open ? TOAST_OPEN_MS : TOAST_MS);
+	timer = setTimeout(clear, TOAST_MS);
 }
 
 /** Clears the toast showing now. */
@@ -81,8 +68,8 @@ function clear(): void {
 }
 
 /**
- * Holds the toast while the pointer is over it or focus is inside it; on
- * release it gets its full time again.
+ * Holds the toast while the pointer is over it; on release it gets its
+ * full time again.
  *
  * @param on - True to hold, false to release.
  */
@@ -96,10 +83,9 @@ function hold(on: boolean): void {
  * Shows a toast, replacing the one showing.
  *
  * @param text - The message.
- * @param open - An Open link, if any.
  */
-export function showToast(text: string, open?: ToastOpen): void {
-	current = { id: nextId++, text, open };
+export function showToast(text: string): void {
+	current = { id: nextId++, text };
 	held = false;
 	startTimer();
 	emit();
@@ -129,7 +115,7 @@ export const toastStore = {
 // STYLES
 // =============================================================================
 
-const S: Record<string, CSSProperties> = {
+const S = {
 	toast: {
 		position: 'fixed',
 		left: 24,
@@ -146,18 +132,7 @@ const S: Record<string, CSSProperties> = {
 		lineHeight: 1.4,
 		boxShadow: '0 8px 24px var(--rr-shadow-widget)',
 	},
-	open: {
-		marginLeft: 12,
-		padding: 0,
-		border: 'none',
-		background: 'none',
-		color: 'inherit',
-		font: 'inherit',
-		fontWeight: 600,
-		textDecoration: 'underline',
-		cursor: 'pointer',
-	},
-};
+} satisfies Record<string, CSSProperties>;
 
 // =============================================================================
 // COMPONENT
@@ -173,33 +148,11 @@ const S: Record<string, CSSProperties> = {
 export function ToastHost(): React.ReactElement | null {
 	const toast = useSyncExternalStore(toastStore.subscribe, toastStore.get, () => null);
 	if (typeof document === 'undefined') return null;
-	const open = toast?.open;
 	return createPortal(
 		<div role="status" aria-live="polite">
 			{toast && (
-				<div
-					key={toast.id}
-					style={S.toast}
-					onMouseEnter={() => hold(true)}
-					onMouseLeave={() => hold(false)}
-					onFocus={() => hold(true)}
-					onBlur={(e) => {
-						if (!e.currentTarget.contains(e.relatedTarget as Node | null)) hold(false);
-					}}
-				>
+				<div key={toast.id} style={S.toast} onMouseEnter={() => hold(true)} onMouseLeave={() => hold(false)}>
 					{toast.text}
-					{open && (
-						<button
-							type="button"
-							style={S.open}
-							onClick={() => {
-								clear();
-								open.onOpen();
-							}}
-						>
-							{open.label}
-						</button>
-					)}
 				</div>
 			)}
 		</div>,
