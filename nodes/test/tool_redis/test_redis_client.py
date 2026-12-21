@@ -419,29 +419,68 @@ def test_a_host_with_a_port_is_refused_naming_the_port_field():
         Settings.from_config({'host': 'localhost:6379'})
 
 
-def test_the_ipv6_shape_takes_exactly_the_hex_addresses_python_reads():
-    """The node's IPv6 shape against ipaddress, on hex-only text (an IPv4 tail or a zone is refused, by design)."""
+def _taken(host) -> bool:
+    try:
+        Settings.from_config({'host': host})
+    except RedisNodeError:
+        return False
+    return True
+
+
+def test_the_node_and_the_pattern_take_exactly_the_ipv6_addresses_python_reads():
+    """
+    Generated colon hosts, plain and in a rediss:// URL's brackets: the node, the pattern and ``ipaddress`` agree.
+
+    The atoms build hexadecimal addresses, IPv4 tails (good, out of range, with a leading zero, short) and zones
+    (good, empty, a second %, a colon in one), at every place in the text.
+    """
     import ipaddress
     import itertools
 
-    from nodes.tool_redis.redis_client import _IPV6
-
-    atoms = ['', '0', '1', 'ab', 'FFFF', '12345', ':', '::']
-    for parts in itertools.product(atoms, repeat=6):
+    pattern = re.compile(_host_pattern())
+    atoms = ['', '1', '1:2:3:', '12345', ':', '::', '1.2.3.4', '256.1.1.1', '01.2.3.4', '%en0', '%', '%a:b']
+    checked = 0
+    for parts in itertools.product(atoms, repeat=5):
         text = ''.join(parts)
+        if ':' not in text:
+            continue
         try:
             ipaddress.IPv6Address(text)
             valid = True
         except ValueError:
             valid = False
-        assert (_IPV6.fullmatch(text) is not None) is valid, text
-    for text in ['1:2:3:4:5:6:7:8', '1:2:3:4:5:6:7::', '::2:3:4:5:6:7:8', '1:2:3:4:5:6:7:8:9', '1::2:3:4:5:6:7:8']:
+        assert _taken(text) is valid, text
+        assert (pattern.search(text) is not None) is valid, text
+        url = f'rediss://[{text}]:6380'
+        assert (pattern.search(url) is not None) is _taken(url), url
+        checked += 1
+    assert checked > 200000
+    for text in [
+        '1:2:3:4:5:6:7:8',
+        '1:2:3:4:5:6:7::',
+        '::2:3:4:5:6:7:8',
+        '1:2:3:4:5:6:7:8:9',
+        '1::2:3:4:5:6:7:8',
+        '1:2:3:4:5:6:1.2.3.4',
+        '1:2:3:4:5::1.2.3.4',
+        '1:2:3:4:5:6::1.2.3.4',
+        '::1:2:3:4:5:1.2.3.4',
+        '::1:2:3:4:5:6:1.2.3.4',
+        '1::1:2:3:4:1.2.3.4',
+        '1::1:2:3:4:5:1.2.3.4',
+        '1:2:3:4:5:6:7:1.2.3.4',
+        '1:1.2.3.4',
+        '::1.2.3.4',
+        '::ffff:1.2.3.4%en0',
+        '1:2:3:4:5:6:7:8%x',
+    ]:
         try:
             ipaddress.IPv6Address(text)
             valid = True
         except ValueError:
             valid = False
-        assert (_IPV6.fullmatch(text) is not None) is valid, text
+        assert _taken(text) is valid, text
+        assert (pattern.search(text) is not None) is valid, text
 
 
 def _host_pattern() -> str:
@@ -462,3 +501,74 @@ def test_the_host_pattern_takes_exactly_the_hosts_the_node_takes(host):
     except RedisNodeError:
         accepted = False
     assert (re.search(_host_pattern(), host) is not None) is accepted
+
+
+# -- hosts the client connects with are taken (they connected before the Host pattern) ------------
+
+
+@pytest.mark.parametrize(
+    'host,expected',
+    [
+        ('fe80::1%en0', 'fe80::1%en0'),  # a zone
+        ('::ffff:10.0.0.1', '::ffff:10.0.0.1'),  # an IPv4 tail
+        ('64:ff9b::192.0.2.33', '64:ff9b::192.0.2.33'),
+        ('rediss://[::ffff:10.0.0.1]:6380', '::ffff:10.0.0.1'),
+        ('rediss://[fe80::1%en0]', 'fe80::1%en0'),
+    ],
+)
+def test_a_host_the_client_connects_with_is_taken_by_the_node_and_the_pattern(host, expected):
+    """socket.getaddrinfo takes each of these, so each one connected before the Host pattern; both still take it."""
+    assert Settings.from_config({'host': host}).host == expected
+    assert re.search(_host_pattern(), host) is not None
+
+
+@pytest.mark.parametrize(
+    'host', ['1:2:3', '1::2::3', '::ffff:256.0.0.1', '::ffff:10.0.0.01', 'fe80::1%', 'fe80::1%a%b']
+)
+def test_a_colon_host_that_is_no_ipv6_address_is_not_sent_to_the_port_field(host):
+    """Only a host with one colon reads as a port; any other colon host is a malformed IPv6 address and says so."""
+    with pytest.raises(RedisNodeError, match='not an IPv6 address') as refused:
+        Settings.from_config({'host': host})
+    assert 'Port field' not in str(refused.value)
+
+
+@pytest.mark.full
+@pytest.mark.parametrize(
+    'make',
+    [
+        lambda n: '::%' + 'a' * n + '#',  # a zone that runs on and then fails
+        lambda n: 'rediss://[::%' + 'a' * n + '#',
+        lambda n: '1::' + '%:' * (n // 2) + '#',
+        lambda n: ('1:' * n)[:n],
+        lambda n: '::' + ('1.' * n)[:n],
+        lambda n: ':' * n,
+    ],
+    ids=['zone', 'url-zone', 'colon-zone', 'hextets', 'ipv4-tail', 'colons'],
+)
+def test_the_host_pattern_grows_at_most_linearly_with_the_host(make):
+    """
+    Doubling the host at most doubles the search, for the shapes the IPv6 forms add (a zone, an IPv4 tail).
+
+    Each larger host is timed against the smaller one timed just before it, up to five pairs, and one pair in range
+    passes: a busy machine slows a single pair, a cost that grows faster than the host slows every one.
+    """
+    import time
+
+    pattern = re.compile(_host_pattern())
+
+    def took(n):
+        value = make(n)
+        started = time.perf_counter()
+        for _ in range(200):
+            pattern.search(value)
+        return time.perf_counter() - started
+
+    ratios = []
+    for _ in range(5):
+        for small in (128, 256, 512):
+            before = took(small)
+            after = took(small * 2)
+            ratios.append(after / before)
+        if all(ratio < 3 for ratio in ratios[-3:]):
+            return
+    raise AssertionError(f'a doubled host took up to {max(ratios):.1f}x as long: {ratios}')

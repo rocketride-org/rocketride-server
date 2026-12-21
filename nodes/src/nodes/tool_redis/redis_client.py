@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
 import re
@@ -23,10 +24,18 @@ _SPACES = ' \t\n\r\f\v'
 # The characters no Redis host holds once a rediss:// URL is read: a URL's slashes, a query, a fragment, a login, spaces,
 # brackets; and a colon, outside an IPv6 address (a port belongs in the Port field)
 _NOT_IN_HOST = frozenset('/?#@[]' + _SPACES)
-# An IPv6 address in hexadecimal, the one host that holds colons (the Host setting's pattern holds the same text)
-_IPV6 = re.compile(
-    r'(([0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|([0-9A-Fa-f]{1,4}:){1,7}:|([0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}|([0-9A-Fa-f]{1,4}:){1,5}(:[0-9A-Fa-f]{1,4}){1,2}|([0-9A-Fa-f]{1,4}:){1,4}(:[0-9A-Fa-f]{1,4}){1,3}|([0-9A-Fa-f]{1,4}:){1,3}(:[0-9A-Fa-f]{1,4}){1,4}|([0-9A-Fa-f]{1,4}:){1,2}(:[0-9A-Fa-f]{1,4}){1,5}|[0-9A-Fa-f]{1,4}:(:[0-9A-Fa-f]{1,4}){1,6}|:((:[0-9A-Fa-f]{1,4}){1,7}|:))'
-)
+
+
+def _is_ipv6(text: str) -> bool:
+    """
+    Whether ``text`` is an IPv6 address as the resolver reads one: hexadecimal, an IPv4 tail (``::ffff:10.0.0.1``)
+    and a zone (``fe80::1%en0``) included. The Host setting's pattern holds the same forms.
+    """
+    try:
+        ipaddress.IPv6Address(text)
+    except ValueError:
+        return False
+    return True
 
 
 class RedisNodeError(ValueError):
@@ -95,7 +104,7 @@ class Settings:
                 # only bracketed host Redis can use is an IPv6 address, as the Host setting's pattern holds it
                 if (
                     not parsed.hostname
-                    or ('[' in parsed.netloc and not _IPV6.fullmatch(parsed.hostname))
+                    or ('[' in parsed.netloc and not _is_ipv6(parsed.hostname))
                     or parsed.username is not None
                     or parsed.password is not None
                     or parsed.path
@@ -124,10 +133,15 @@ class Settings:
             or any(character in _NOT_IN_HOST for character in result.host)
         ):
             raise RedisNodeError('invalid_input', 'host must be a nonempty hostname or IP address, not a URL.')
-        if ':' in result.host and not _IPV6.fullmatch(result.host):
-            raise RedisNodeError(
-                'invalid_input', 'host must be a hostname or IP address with no port: set the port in the Port field.'
-            )
+        # A colon is taken only in an IPv6 address. One colon reads as a port written into the host; more than one
+        # is an IPv6 address the resolver cannot read, and saying so beats pointing at the Port field
+        if ':' in result.host and not _is_ipv6(result.host):
+            if result.host.count(':') == 1:
+                raise RedisNodeError(
+                    'invalid_input',
+                    'host must be a hostname or IP address with no port: set the port in the Port field.',
+                )
+            raise RedisNodeError('invalid_input', 'host is not an IPv6 address (write it as 2001:db8::1).')
         integer(result.port, 'port', 1, 65535)
         integer(result.db, 'db', 0, MAX_DATABASE_INDEX)
         integer(result.default_ttl_seconds, 'default_ttl_seconds', 0, MAX_TTL_SECONDS)

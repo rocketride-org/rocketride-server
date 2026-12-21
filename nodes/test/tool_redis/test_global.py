@@ -92,6 +92,7 @@ def test_config_mode_no_dependency_or_network():
     }
     assert _imports_at_load(node_dir / 'redis_client.py') == {
         '__future__',
+        'ipaddress',
         'json',
         'math',
         're',
