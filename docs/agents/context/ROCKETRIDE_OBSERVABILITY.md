@@ -597,7 +597,9 @@ runs; the live-broadcast equivalents are the `apaevt_task` begin/end events.
 ```
 
 A `restart` marker is written when the move is made, or, when the log is
-closed then (the run's engine had stopped), when it next opens.
+closed then (the run's engine had stopped), when it next opens. A marker the
+log refuses is written again with the run's next recorded event; one the log
+has not taken when the run ends is said in the server log instead.
 
 Like every recorded event, the body also carries `eventTime` (epoch seconds,
 float) and `logSeq` (the per-stream, strictly monotonic continuum sequence,

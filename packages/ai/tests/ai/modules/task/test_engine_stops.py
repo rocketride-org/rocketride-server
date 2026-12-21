@@ -521,6 +521,24 @@ async def test_a_request_the_engines_door_refused_goes_to_a_fresh_engine_and_cou
     assert control.stats.failedCount == 0
 
 
+async def test_a_one_frame_request_by_name_whose_engine_ends_in_the_wait_counts_once(world):
+    """E4. A one-frame request whose engine never ran counts as failed, unless that engine ended before it took it.
+
+    The request looks again then, and counts once, on the engine that takes it.
+    """
+    control, name = await _started(world)
+    old, gone = world.engine, asyncio.Event()
+    total, failed = control.stats.totalCount, control.stats.failedCount
+    world.exit(old, until=gone)
+    call = asyncio.ensure_future(_call(world.rungs, 'process', name))
+    await asyncio.sleep(0.05)
+    gone.set()
+    await asyncio.wait_for(call, 5)
+    assert [engine for engine, _ in world.ran] == [world.engine] and len(world.made) == 2
+    assert control.stats.failedCount == failed
+    assert control.stats.totalCount - total == 1
+
+
 async def test_a_call_that_waits_for_a_connection_does_not_wait_past_the_end(world, monkeypatch):
     """E4. The end wakes it: it does not sit out the wait for a connection that will not come."""
     monkeypatch.setattr(task_engine, 'CONST_CHANNEL_DATA_WAIT', 30.0)
