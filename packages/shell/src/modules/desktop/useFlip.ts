@@ -58,6 +58,9 @@ function reducedMotion(): boolean {
 export function useFlip(rootRef: RefObject<HTMLElement>, state: FlipState): void {
 	const last = useRef<{ boxes: Map<string, Measured>; state: FlipState } | null>(null);
 	const running = useRef<Animation[]>([]);
+	// The boxes from before a look change, kept until the next frame: a change can take two commits before
+	// paint (the plan box's reserve lands in a second one), and the glide must start from what was on screen
+	const origin = useRef<Map<string, Measured> | null>(null);
 
 	// Every commit: the boxes must be fresh whenever the next change comes
 	useLayoutEffect(() => {
@@ -71,12 +74,18 @@ export function useFlip(rootRef: RefObject<HTMLElement>, state: FlipState): void
 		const prev = last.current;
 		last.current = { boxes, state: { ...state } };
 
-		if (!prev || !lookChanged(prev.state, state)) return;
-		if (!Array.from(prev.boxes.keys()).some((key) => key.startsWith('tile:'))) return;
+		if (!prev) return;
+		const from = origin.current ?? (lookChanged(prev.state, state) ? prev.boxes : null);
+		if (!from) return;
+		if (!origin.current && typeof window.requestAnimationFrame === 'function') {
+			origin.current = from;
+			window.requestAnimationFrame(() => (origin.current = null));
+		}
+		if (!Array.from(from.keys()).some((key) => key.startsWith('tile:'))) return;
 		if (typeof Element.prototype.animate !== 'function' || reducedMotion()) return;
 
 		boxes.forEach(({ el, box, kind }, key) => {
-			const before = prev.boxes.get(key);
+			const before = from.get(key);
 			if (!before) {
 				running.current.push(el.animate([{ opacity: 0 }, { opacity: 1 }], FLIP_TIMING));
 				return;
