@@ -904,20 +904,33 @@ def test_a_file_opens_with_its_size_however_it_is_sent(send, way):
     assert len(kept) == (way != 'length') and all(file.file.closed for file in kept)
 
 
-@pytest.mark.parametrize('way', ['chunks', 'gzip', 'gzip-in-chunks', 'endless-chunks'])
+@pytest.mark.parametrize(
+    'way', ['chunks', 'gzip', 'gzip-in-chunks', 'endless-chunks', 'gzip-then-endless-padding', 'endless-empty-gzip']
+)
 def test_a_body_without_a_length_past_the_limit_is_refused_and_not_kept(send, way):
-    """A body kept for its size has a bound: past it the request answers 413, nothing opens, and the kept bytes are let go."""
+    """A body kept for its size has a bound: past it the request answers 413, nothing opens, and the kept bytes are let go.
+
+    The bound counts the bytes received as well as what they unpack to: zero padding after a gzip
+    body, or empty gzip members, unpack to nothing and are still stopped.
+    """
     limit, sent = 64 * 1024, []
     content = random.Random(7).randbytes(limit + 1)
+    endless_piece = {
+        'endless-chunks': b'x' * 8192,
+        'gzip-then-endless-padding': b'\0' * 8192,
+        'endless-empty-gzip': gzip.compress(b'') * 400,
+    }.get(way)
 
     async def endless():
-        """A sender that never ends its body."""
+        """A sender that never ends its body; the padding follows a small gzip body."""
+        if way == 'gzip-then-endless-padding':
+            yield gzip.compress(b'hello')
         while True:
-            sent.append(8192)
-            yield b'x' * 8192
+            sent.append(len(endless_piece))
+            yield endless_piece
 
     packed = gzip.compress(content) if 'gzip' in way else content
-    body = endless() if way == 'endless-chunks' else packed if way == 'gzip' else _in_chunks(packed, 7000)
+    body = endless() if endless_piece else packed if way == 'gzip' else _in_chunks(packed, 7000)
     headers = [('Content-Type', 'application/pdf'), *([GZIP] if 'gzip' in way else [])]
     pipeline = _Pipeline('tags')
     files = []
@@ -930,6 +943,8 @@ def test_a_body_without_a_length_past_the_limit_is_refused_and_not_kept(send, wa
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(body_mod, 'CONST_HTTP_KEPT_MAX_BYTES', limit, raising=False)
+        # Padding and empty members have a bound of their own, larger here, so this one is what stops them
+        patch.setattr(body_mod, 'CONST_HTTP_UNPACK_EMPTY_MAX_BYTES', 1 << 40, raising=False)
         patch.setattr(body_mod.tempfile, 'SpooledTemporaryFile', tracked)
         status, answer = send(pipeline, headers, body)
     assert status == 413 and answer['status'] == 'Error'
@@ -937,7 +952,7 @@ def test_a_body_without_a_length_past_the_limit_is_refused_and_not_kept(send, wa
     assert pipeline.objects == []
     assert len(files) == 1 and files[0].closed
     # An endless body is stopped once it passed the bound, not read to its end
-    assert sum(sent) <= limit + 2 * 8192 or way != 'endless-chunks'
+    assert sum(sent) <= limit + 2 * len(endless_piece or b'') or not endless_piece
 
 
 def _chunked_bomb(size=200 * 1024 * 1024):
@@ -1321,6 +1336,122 @@ def test_a_small_gzip_form_that_packs_very_well_still_passes(send):
     pipeline = _Pipeline()
     status, answer = send(pipeline, [*headers, GZIP], gzip.compress(body, 9))
     assert (status, answer['data']['objectsCompleted']) == (200, 10)
+
+
+def _salted(size, seed):
+    """``size`` bytes that pack about 15 to 1 with gzip: far below the 100 to 1 the ratio stops."""
+    content = bytearray(size)
+    salt = random.Random(seed)
+    for at in range(0, size, 40):
+        content[at] = salt.randrange(256)
+    return bytes(content)
+
+
+def test_a_gzip_form_that_packs_less_than_the_ratio_is_stopped_past_16_mib_held(send):
+    """Parts held in memory are bounded as such: 20 fields of 1 MB that pack 15 to 1 are refused, nothing runs."""
+    headers, body = _form(*[(f'f{n}', None, None, _salted(1_000_000, n)) for n in range(20)])
+    packed = gzip.compress(body, 6)
+    assert 5 < len(body) / len(packed) < 100
+    pipeline = _Pipeline()
+    status, answer = send(pipeline, [*headers, GZIP], packed)
+    assert status == 400 and pipeline.objects == []
+    assert '16 MiB' in answer['error']['message'] and 'send it unpacked' in answer['error']['message']
+
+
+@pytest.mark.parametrize('kind', ['fields', 'small-files', 'fields-and-small-files'])
+def test_what_a_gzip_form_holds_in_memory_counts_fields_and_small_files_alike(send, monkeypatch, kind):
+    """A file part of up to 1 MiB is held in memory like a field: either kind, or both together, pass the bound."""
+    monkeypatch.setattr(body_mod, 'CONST_HTTP_UNPACK_FORM_HELD_MAX_BYTES', 3_000_000)
+    parts = {
+        'fields': [(f'f{n}', None, None, _salted(800_000, n)) for n in range(4)],
+        'small-files': [(f'f{n}', 'application/pdf', f'{n}.pdf', _salted(800_000, n)) for n in range(4)],
+        'fields-and-small-files': [
+            (f'f{n}', 'application/pdf', f'{n}.pdf' if n % 2 else None, _salted(800_000, n)) for n in range(4)
+        ],
+    }[kind]
+    headers, body = _form(*parts)
+    status, answer = send(_Pipeline(), [*headers, GZIP], gzip.compress(body, 6))
+    assert status == 400 and 'more than 3000000 bytes in memory' in answer['error']['message']
+    # One part fewer is held: it goes on
+    headers, body = _form(*parts[:3])
+    status, answer = send(_Pipeline(), [*headers, GZIP], gzip.compress(body, 6))
+    assert (status, answer['data']['objectsCompleted']) == (200, 3)
+
+
+def test_files_past_1_mib_go_to_disk_and_do_not_count_as_held(send):
+    """Starlette moves a file part past 1 MiB to disk: twenty of 1.5 MB, packed 15 to 1, go on as before."""
+    headers, body = _form(*[(f'f{n}', 'application/pdf', f'{n}.pdf', _salted(1_500_000, n)) for n in range(20)])
+    pipeline = _Pipeline(keep=False)
+    status, answer = send(pipeline, [*headers, GZIP], gzip.compress(body, 6))
+    assert (status, answer['data']['objectsCompleted']) == (200, 20)
+
+
+def test_a_plain_form_has_no_bound_on_what_it_holds(send, monkeypatch):
+    """The bound is for a gzip form, whose sender sends far less than it holds; a plain form is read as Starlette reads it."""
+    monkeypatch.setattr(body_mod, 'CONST_HTTP_UNPACK_FORM_HELD_MAX_BYTES', 1000)
+    status, answer = send(_Pipeline(), *_form(*[(f'f{n}', None, None, b'x' * 5000) for n in range(3)]))
+    assert (status, answer['data']['objectsCompleted']) == (200, 3)
+
+
+def _endless_gzip(kind, sent):
+    """A gzip body that never ends: zero padding after a small member, or empty members; ``sent`` counts its bytes."""
+
+    async def body():
+        if kind == 'padding':
+            yield gzip.compress(b'hello')
+        piece = b'\0' * 4096 if kind == 'padding' else gzip.compress(b'') * 200
+        while True:
+            sent.append(len(piece))
+            yield piece
+
+    return body()
+
+
+@pytest.mark.parametrize('kind', ['padding', 'empty-members'])
+def test_endless_padding_or_empty_members_stop_a_gzip_body_past_64_kib(send, kind):
+    """They unpack to nothing, so no ratio stops them: past 64 KiB of them the body is stopped, raw or a form."""
+    sent = []
+    pipeline = _Pipeline()
+    status, answer = send(pipeline, [TEXT, GZIP], _endless_gzip(kind, sent))
+    message = answer['data']['objects']['body']['error']['message']
+    assert status == 200 and pipeline.objects == []
+    assert '64 KiB' in message and 'padding or empty members' in message
+    assert sum(sent) <= 64 * 1024 + 8192
+    # A form: refused with 400, read no further
+    sent.clear()
+    headers, form = _form(('a', None, None, b'1'))
+
+    async def form_then(rest):
+        yield gzip.compress(form)
+        async for piece in rest:
+            yield piece
+
+    status, answer = send(pipeline, [*headers, GZIP], form_then(_endless_gzip(kind, sent)))
+    assert status == 400 and '64 KiB' in answer['error']['message'] and pipeline.objects == []
+    assert sum(sent) <= 64 * 1024 + 8192
+
+
+@pytest.mark.parametrize('kind', ['padding', 'empty-members'])
+def test_padding_and_empty_members_up_to_64_kib_still_pass(kind):
+    """Exactly 64 KiB of them, between and after real members, change nothing."""
+    allowance = 64 * 1024
+    empty = gzip.compress(b'')
+    filler = b'\0' * allowance if kind == 'padding' else empty * (allowance // len(empty))
+    spare = allowance - len(filler)
+    packed = gzip.compress(b'hel') + filler + gzip.compress(b'lo') + b'\0' * spare
+
+    async def read(data):
+        return b''.join([piece async for piece in body_mod._unpacked(_in_chunks(data, 5000))])
+
+    assert asyncio.run(read(packed)) == b'hello'
+    with pytest.raises(body_mod.BrokenBody, match='64 KiB'):
+        asyncio.run(read(packed + b'\0'))
+
+
+def test_the_bounds_on_a_form_held_and_on_padding_are_16_mib_and_64_kib():
+    """The numbers the docs page and the CHANGELOG give."""
+    assert body_mod.CONST_HTTP_UNPACK_FORM_HELD_MAX_BYTES == 16 * 1024 * 1024
+    assert body_mod.CONST_HTTP_UNPACK_EMPTY_MAX_BYTES == 64 * 1024
 
 
 def test_the_limit_of_a_form_is_1_mib():

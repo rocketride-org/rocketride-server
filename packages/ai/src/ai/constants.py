@@ -286,6 +286,11 @@ CONST_HTTP_UNPACK_MAX_BYTES = 100 * 1024 * 1024  # bytes a gzip body may always 
 CONST_HTTP_UNPACK_MAX_RATIO = 100  # times the bytes received a gzip body may unpack to beyond that
 # A form's fields are held in memory, so a gzip form may always unpack to this much only, not to 100MB
 CONST_HTTP_UNPACK_FORM_MAX_BYTES = 1024 * 1024  # bytes a gzip form may always unpack to (1MB)
+# What a gzip form holds in memory at once (parts without a filename, and file parts up to 1MB, which
+# Starlette keeps in memory) is bounded as well, whatever the ratio: data that packs 50 to 1 passes it
+CONST_HTTP_UNPACK_FORM_HELD_MAX_BYTES = 16 * 1024 * 1024  # bytes a gzip form may hold in memory (16MB)
+# Zero padding and empty members unpack to nothing, so no ratio stops them: a gzip body may carry this much
+CONST_HTTP_UNPACK_EMPTY_MAX_BYTES = 64 * 1024  # bytes of padding and empty members in a gzip body (64KB)
 # One write of unpacked data, the size an inline submit may have: the small pieces one
 # chunk of a gzip body unpacks to are put together up to it, to save a round trip for each
 CONST_HTTP_UNPACK_WRITE_BYTES = 1024 * 1024  # bytes of a gzip body put together into one write (1MB)

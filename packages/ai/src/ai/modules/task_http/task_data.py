@@ -312,7 +312,7 @@ class RequestProcessing:
 
             # Any other body is kept until it ends: the engine takes the object's size at its open,
             # and the parser skips an object of size 0 as empty
-            pieces = body_of(request)
+            pieces = body_of(request, kept=size is None)
             if size is None:
                 spool = await spooled(pieces)
                 size = spool.size

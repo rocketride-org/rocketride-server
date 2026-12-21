@@ -194,7 +194,7 @@ A call the server refuses answers `400` (other fields left out here):
 - A form that is broken or over a limit, and an unsupported packing, also answer
   `400`.
 - A raw body sent without a length (in chunks or with gzip) that grows past
-  250 MiB answers `413`; nothing ran.
+  250 MiB, as sent or once unpacked, answers `413`; nothing ran.
 - When the endpoint answers before a body sent in chunks has all arrived, the
   answer carries `Connection: close` and the rest is not read. The rest of a
   body with a length is read, so its sender gets the answer.
@@ -215,10 +215,13 @@ the one the form's own `Content-Type` names.
 
 A body sent with `Content-Encoding: gzip` is unpacked as it arrives. It is
 stopped once more than 100 MiB (a form, whose fields are held in memory: 1 MiB),
-and more than 100 times the bytes received so far, has come out. A raw body sent
+and more than 100 times the bytes received so far, has come out. A form sent with
+gzip is also stopped once the parts it holds in memory (parts without a filename,
+and files of up to 1 MiB) come to more than 16 MiB, and any gzip body once its
+zero padding and empty members come to more than 64 KiB. A raw body sent
 with gzip or without a length (in chunks) reaches the pipeline once all of it has
-arrived, with its real size. Such a body may be at most 250 MiB: a larger one
-answers `413` and nothing runs. It is also read whole before a missing pipeline,
+arrived, with its real size. Such a body may be at most 250 MiB, as sent and once
+unpacked: a larger one answers `413` and nothing runs. It is also read whole before a missing pipeline,
 a lack of access to it or of credits is found, since the open that checks them
 needs its size; a key limited to other endpoints is refused before. Send a large
 body unpacked, with its `Content-Length`: it goes on as it arrives, and a refusal

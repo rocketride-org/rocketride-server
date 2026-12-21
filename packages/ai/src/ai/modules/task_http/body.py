@@ -34,6 +34,8 @@ from rocketlib import IJson
 from ai.constants import (
     CONST_HTTP_CHUNK_SIZE,
     CONST_HTTP_KEPT_MAX_BYTES,
+    CONST_HTTP_UNPACK_EMPTY_MAX_BYTES,
+    CONST_HTTP_UNPACK_FORM_HELD_MAX_BYTES,
     CONST_HTTP_UNPACK_FORM_MAX_BYTES,
     CONST_HTTP_UNPACK_MAX_BYTES,
     CONST_HTTP_UNPACK_MAX_RATIO,
@@ -71,6 +73,14 @@ def _amount(size: int) -> str:
 
 class BodyTooLarge(ValueError):
     """A body without a usable length that grew past what the server keeps (``CONST_HTTP_KEPT_MAX_BYTES``): ``413``."""
+
+
+def _too_large(limit: int) -> BodyTooLarge:
+    """The refusal of a kept body past ``limit``, as sent or as unpacked."""
+    return BodyTooLarge(
+        f'A body sent without a length (in chunks or with gzip) may be at most {_amount(limit)}: '
+        'send a larger one unpacked, with its Content-Length'
+    )
 
 
 def _packing(name: str) -> str:
@@ -129,7 +139,8 @@ async def _unpacked(stream: AsyncIterator[bytes], floor: Optional[int] = None) -
     Every member of the body is unpacked, one after the other, and zero bytes
     between and after them are padding, as Python's ``gzip`` reads a file. A body that
     does not begin as gzip does is passed on as it came: a proxy that unpacks
-    a body and leaves the header on it sends one.
+    a body and leaves the header on it sends one. Padding and members that
+    unpack to nothing may come to ``CONST_HTTP_UNPACK_EMPTY_MAX_BYTES``.
 
     Each piece is one write to where the body goes (``spooled``, or the form
     parser). So what one chunk of the body unpacks to goes on together,
@@ -148,8 +159,9 @@ async def _unpacked(stream: AsyncIterator[bytes], floor: Optional[int] = None) -
 
     Raises:
         BrokenBody: The body is damaged, ends early, has something else after
-            it, or unpacks to more than ``floor`` and
-            ``CONST_HTTP_UNPACK_MAX_RATIO`` times what was received by then.
+            it, unpacks to more than ``floor`` and
+            ``CONST_HTTP_UNPACK_MAX_RATIO`` times what was received by then, or
+            carries more padding and empty members than its bound.
     """
     floor = CONST_HTTP_UNPACK_MAX_BYTES if floor is None else floor
     received = 0
@@ -158,6 +170,18 @@ async def _unpacked(stream: AsyncIterator[bytes], floor: Optional[int] = None) -
     member: Optional[Any] = None
     begun = False
     held = bytearray()
+    # Bytes of padding and of members that unpacked to nothing; what the current member took and gave
+    empty = member_in = member_out = 0
+
+    def count_empty(size: int) -> None:
+        """Add ``size`` bytes that unpacked to nothing; past the bound the body is stopped."""
+        nonlocal empty
+        empty += size
+        if empty > CONST_HTTP_UNPACK_EMPTY_MAX_BYTES:
+            raise BrokenBody(
+                f'The gzip body has more than {CONST_HTTP_UNPACK_EMPTY_MAX_BYTES // 1024} KiB of '
+                'padding or empty members: send it without them'
+            )
 
     async for chunk in stream:
         received += len(chunk)
@@ -167,7 +191,9 @@ async def _unpacked(stream: AsyncIterator[bytes], floor: Optional[int] = None) -
             if member is None:
                 # Step 1: between members, zero bytes are padding; two bytes tell what follows
                 if begun:
+                    padding = len(rest)
                     rest = rest.lstrip(b'\0')
+                    count_empty(padding - len(rest))
                 if len(rest) < len(_GZIP_MAGIC):
                     break
                 if not rest.startswith(_GZIP_MAGIC):
@@ -180,15 +206,23 @@ async def _unpacked(stream: AsyncIterator[bytes], floor: Optional[int] = None) -
                     return
                 member = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
                 begun = True
+                member_in = member_out = 0
 
             # Step 2: one bounded piece; what it did not need yet waits in `rest`
             try:
+                given = len(rest)
                 piece = member.decompress(rest, CONST_HTTP_CHUNK_SIZE)
             except zlib.error as e:
                 raise BrokenBody(f'The gzip body is damaged: {e}') from e
             rest = member.unconsumed_tail
-            if member.eof:
+            ended = member.eof
+            if ended:
                 rest, member = member.unused_data, None
+            member_in += given - len(rest)
+            member_out += len(piece)
+            if ended and not member_out:
+                # A whole member that unpacked to nothing counts as padding does
+                count_empty(member_in)
 
             if piece:
                 # Step 3: a small body that unpacks without end is stopped, not stored
@@ -256,21 +290,37 @@ async def write_body(pipe: Any, pieces: AsyncIterator[bytes], length: Optional[i
     return sent
 
 
-def body_of(request: Request) -> AsyncIterator[bytes]:
+def body_of(request: Request, kept: bool = False) -> AsyncIterator[bytes]:
     """
     A raw body as its sender meant it: unpacked when it was sent with gzip.
 
     Args:
         request: The request, its body not read yet.
+        kept: The body is kept until it ends (``spooled``): the bytes received
+            are bounded by ``CONST_HTTP_KEPT_MAX_BYTES`` too, not only what
+            they unpack to, which may be nothing.
 
     Returns:
-        The body, chunk by chunk.
+        The body, chunk by chunk. A kept one raises ``BodyTooLarge`` once more
+        than the bound has been received.
 
     Raises:
         TaskError: The body is packed in a way this server cannot unpack (``is_gzip``).
     """
     stream = _to_its_end(request)
+    if kept:
+        stream = _at_most(stream, CONST_HTTP_KEPT_MAX_BYTES)
     return _unpacked(stream) if is_gzip(request.headers) else stream
+
+
+async def _at_most(stream: AsyncIterator[bytes], limit: int) -> AsyncIterator[bytes]:
+    """``stream`` as it arrives, refused (``BodyTooLarge``) once more than ``limit`` bytes of it have; the rest is not read."""
+    received = 0
+    async for chunk in stream:
+        received += len(chunk)
+        if received > limit:
+            raise _too_large(limit)
+        yield chunk
 
 
 async def _to_its_end(request: Request) -> AsyncIterator[bytes]:
@@ -340,10 +390,7 @@ async def spooled(pieces: AsyncIterator[bytes], limit: Optional[int] = None) -> 
     try:
         async for piece in pieces:
             if file.size + len(piece) > limit:
-                raise BodyTooLarge(
-                    f'A body sent without a length (in chunks or with gzip) may be at most {_amount(limit)}: '
-                    'send a larger one unpacked, with its Content-Length'
-                )
+                raise _too_large(limit)
             await file.write(piece)
         await file.seek(0)
     except BaseException:
@@ -384,12 +431,42 @@ class _FormParser(MultiPartParser):
     It reads the part being parsed (``_current_part``: its ``file``, ``data``,
     ``field_name`` and ``item_headers``), which Starlette does not publish;
     ``test_http_refusals`` fails by name should any of them change.
+
+    With ``held_max`` (a gzip form), the bytes it holds in memory are bounded:
+    parts without a filename, and file parts up to ``spool_max_size``, past
+    which Starlette moves a file to disk.
     """
 
-    def __init__(self, headers: Any, stream: AsyncIterator[bytes], **limits: Any) -> None:
+    def __init__(
+        self, headers: Any, stream: AsyncIterator[bytes], held_max: Optional[int] = None, **limits: Any
+    ) -> None:
         """Starlette's parser, and the charset the form names, which Starlette 1.11 no longer reads fields in."""
         super().__init__(headers, stream, **limits)
         self._form_charset = declared_charset(headers.get('Content-Type')) or ''
+        self._held_max = held_max
+        # Bytes held in memory by the parts so far, and the size of the part being parsed
+        self._held = self._part_size = 0
+
+    def on_part_begin(self) -> None:
+        """A new part, of no bytes yet."""
+        super().on_part_begin()
+        self._part_size = 0
+
+    def on_part_data(self, data: bytes, start: int, end: int) -> None:
+        """Keep the bytes as Starlette does, and count those held in memory; past ``held_max`` the form is stopped."""
+        super().on_part_data(data, start, end)
+        if self._held_max is None:
+            return
+        in_memory = self._current_part.file is None
+        before = self._part_size if in_memory or self._part_size <= self.spool_max_size else 0
+        self._part_size += end - start
+        now = self._part_size if in_memory or self._part_size <= self.spool_max_size else 0
+        self._held += now - before
+        if self._held > self._held_max:
+            raise BrokenBody(
+                f'The gzip form holds more than {_amount(self._held_max)} in memory (parts without a filename, '
+                f'and files of up to {_amount(self.spool_max_size)}): send it unpacked'
+            )
 
     def on_part_end(self) -> None:
         """Keep the part; a part with a filename is kept as Starlette does."""
@@ -408,7 +485,8 @@ async def read_form(request: Request) -> FormData:
     The request's form, its parts without a filename as ``FormField``s.
 
     The limits on parts, and the refusal of a form that breaks them or the
-    format, are Starlette's own (``Request.form``).
+    format, are Starlette's own (``Request.form``). A gzip form also holds at
+    most ``CONST_HTTP_UNPACK_FORM_HELD_MAX_BYTES`` in memory.
 
     Args:
         request: The request, its body not read yet.
@@ -421,13 +499,14 @@ async def read_form(request: Request) -> FormData:
         BrokenBody: The form was sent with gzip and cannot be unpacked to its end.
     """
     try:
-        # Its fields are held in memory, so a packed form may unpack past the ratio by 1 MiB only
-        stream = (
-            _unpacked(_to_its_end(request), CONST_HTTP_UNPACK_FORM_MAX_BYTES)
-            if is_gzip(request.headers)
-            else _to_its_end(request)
-        )
-        return await _FormParser(request.headers, stream).parse()
+        # Its fields are held in memory, so a packed form may unpack past the ratio by 1 MiB only,
+        # and hold so much in memory only, however little it packs
+        if is_gzip(request.headers):
+            stream = _unpacked(_to_its_end(request), CONST_HTTP_UNPACK_FORM_MAX_BYTES)
+            parser = _FormParser(request.headers, stream, CONST_HTTP_UNPACK_FORM_HELD_MAX_BYTES)
+        else:
+            parser = _FormParser(request.headers, _to_its_end(request))
+        return await parser.parse()
     except MultiPartException as e:
         raise HTTPException(status_code=400, detail=e.message) from e
 
