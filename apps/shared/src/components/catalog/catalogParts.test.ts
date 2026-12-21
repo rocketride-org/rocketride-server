@@ -27,7 +27,7 @@ test('the switch keeps agents off Apps and apps off Agents', () => {
 	assert.deepEqual([...agents.start, ...agents.rest], ['zeta.bot']);
 });
 
-test('Start here holds free apps that add, RocketRide first, at most four', () => {
+test('Start here holds free apps that add, RocketRide first, at most four; the rest A to Z', () => {
 	const entries = [
 		entry('zeta.a'),
 		entry('zeta.agent', { kind: 'pipe' }),
@@ -40,7 +40,21 @@ test('Start here holds free apps that add, RocketRide first, at most four', () =
 	];
 	const parts = ids(entries);
 	assert.deepEqual(parts.start, ['rocketride.chat', 'zeta.a', 'zeta.b', 'zeta.c']);
-	assert.deepEqual(parts.rest, ['zeta.agent', 'zeta.paid', 'zeta.d', 'zeta.e']);
+	assert.deepEqual(parts.rest, ['zeta.agent', 'zeta.d', 'zeta.e', 'zeta.paid']);
+});
+
+test('Made here and what is owned: ready to use first, then A to Z', () => {
+	const entries = [
+		entry('acme.zed'),
+		entry('acme.bot', { kind: 'pipe' }),
+		entry('acme.paid', { mode: 'subscription', appStatus: 'subscribed' }),
+		entry('acme.able'),
+		entry('zeta.y', { onDesktop: true, mode: 'paywall' }),
+		entry('zeta.x', { onDesktop: true }),
+	];
+	const parts = ids(entries, 'all', { identity: admin, ownDeveloperId: 'acme' });
+	assert.deepEqual(parts.made, ['acme.able', 'acme.zed', 'acme.bot', 'acme.paid']);
+	assert.deepEqual(parts.owned, ['zeta.x', 'zeta.y']);
 });
 
 test('Start here is not shown when only one app qualifies', () => {
@@ -83,6 +97,7 @@ test('search: every word must match, across name, description, publisher and kin
 	assert.equal(catalogMatches(bot, 'agents'), true);
 	assert.equal(catalogMatches(bot, 'apps'), false);
 	assert.equal(catalogMatches(entry('zeta.notes', { name: 'Notes', categories: ['writing'] }), 'writing'), false);
+	assert.equal(catalogMatches(entry('zeta.bot', { name: 'Helper', kind: 'pipe', tags: ['invoices'] }), 'invoices'), true);
 	assert.equal(catalogMatches(chat, '   '), false);
 });
 

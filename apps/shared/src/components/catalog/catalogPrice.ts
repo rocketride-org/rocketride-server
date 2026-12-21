@@ -18,18 +18,20 @@ import { publisherOf, ROCKETRIDE_DEVELOPER_ID, type ListingEntry } from './listi
 // =============================================================================
 
 /**
- * One price in words: "$12 a month", "$12.50 a year", "$5" once. Cents show only when
- * the amount is not whole. A currency other than USD shows its code
- * ("12 EUR a month").
+ * One price in words: "$12 a month", "$12.50 a year", "$5" once, "$12 a seat
+ * a month" for a plan billed per seat (the amount is the plan's, split over
+ * its seats). Cents show only when the amount is not whole. A currency other
+ * than USD shows its code ("12 EUR a month").
  *
  * @param price - One of the entry's prices.
  * @returns The price in words.
  */
-function onePrice(price: { amountCents: number; currency: string; interval: string }): string {
-	const cents = Math.round(price.amountCents);
+function onePrice(price: { amountCents: number; currency: string; interval: string; seats?: number }): string {
+	const seats = typeof price.seats === 'number' && price.seats > 1 ? Math.floor(price.seats) : 1;
+	const cents = Math.round(price.amountCents / seats);
 	const amount = cents % 100 === 0 ? String(cents / 100) : (cents / 100).toFixed(2);
 	const currency = (price.currency || 'usd').toUpperCase();
-	const money = currency === 'USD' ? `$${amount}` : `${amount} ${currency}`;
+	const money = (currency === 'USD' ? `$${amount}` : `${amount} ${currency}`) + (seats > 1 ? ' a seat' : '');
 	// A one-time price has no interval to say
 	return price.interval && price.interval !== 'one_time' ? `${money} a ${price.interval}` : money;
 }

@@ -26,6 +26,8 @@ test('price in words: the lowest price, its interval and currency', () => {
 	assert.equal(priceWords(entry({ appPrices: [{ amountCents: 500, currency: 'usd', interval: 'one_time' }] })), '$5');
 	assert.equal(priceWords(entry({ appPrices: [month(1900), month(900), month(1500)] })), 'From $9 a month');
 	assert.equal(priceWords(entry()), null);
+	// A plan billed per seat says the price of one seat
+	assert.equal(priceWords(entry({ appPrices: [{ ...month(6000), seats: 5 }] })), '$12 a seat a month');
 });
 
 test('the price line by mode and viewer status', () => {

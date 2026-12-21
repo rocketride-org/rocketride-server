@@ -42,7 +42,7 @@ export interface ICatalogParts<T> {
 	made: T[];
 	/** Start here: a few free apps that are ready to use. */
 	start: T[];
-	/** Everything else the viewer can add, in catalog order. */
+	/** Everything else the viewer can add, A to Z. */
 	rest: T[];
 	/** Already on the Desktop (and not added on this visit). */
 	owned: T[];
@@ -92,10 +92,52 @@ function isMadeHere(e: PartsEntry, admin: boolean, ownDeveloperId: string | unde
 // =============================================================================
 
 /**
- * Sorts the entries on the chosen shelf into the Catalog's parts: Made here,
- * Start here (free apps whose action is a plain add, RocketRide's first, at
- * most four, none when fewer than two qualify), the rest in catalog order,
- * and what is already on the Desktop (drawn last, folded).
+ * An entry's name, for sorting.
+ *
+ * @param e - The catalog entry.
+ * @returns The name, or the id when it has none.
+ */
+function nameOf(e: PartsEntry): string {
+	return e.name || e.id;
+}
+
+/**
+ * Whether an entry is ready to use: a free app (entries carry no list of
+ * what they need, so agents never count).
+ *
+ * @param e - The catalog entry.
+ * @returns True for a free app.
+ */
+function isReady(e: PartsEntry): boolean {
+	return !isAgentEntry(e) && (e.mode ?? 'free') === 'free';
+}
+
+/**
+ * Entries A to Z by name.
+ *
+ * @param list - The entries.
+ * @returns A sorted copy.
+ */
+export function byName<T extends PartsEntry>(list: readonly T[]): T[] {
+	return [...list].sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+}
+
+/**
+ * Entries ready to use first, then A to Z.
+ *
+ * @param list - The entries.
+ * @returns A sorted copy.
+ */
+export function readyFirst<T extends PartsEntry>(list: readonly T[]): T[] {
+	return [...list].sort((a, b) => Number(isReady(b)) - Number(isReady(a)) || nameOf(a).localeCompare(nameOf(b)));
+}
+
+/**
+ * Sorts the entries on the chosen shelf into the Catalog's parts: Made here
+ * (ready first, then A to Z), Start here (free apps whose action is a plain
+ * add, RocketRide's first, at most four, none when fewer than two qualify),
+ * the rest A to Z, and what is already on the Desktop (ready first, then A
+ * to Z; drawn last, folded).
  *
  * @param entries - The catalog entries, in catalog order.
  * @param opts - The shelf, the viewer and the entries added on this visit.
@@ -121,13 +163,13 @@ export function catalogParts<T extends PartsEntry>(entries: readonly T[], opts: 
 		return catalogActionRoute(before, opts.identity) === 'add';
 	};
 	const isRocketRide = (e: T): boolean => publisherOf(e)?.developerId === ROCKETRIDE_DEVELOPER_ID;
-	const ready = others.filter(readyToUse);
+	const ready = readyFirst(others).filter(readyToUse);
 	const picked = [...ready.filter(isRocketRide), ...ready.filter((e) => !isRocketRide(e))].slice(0, START_HERE_MAX);
 	const start = picked.length >= START_HERE_MIN ? picked : [];
 	const inStart = new Set(start.map((e) => e.id));
-	const rest = others.filter((e) => !inStart.has(e.id));
+	const rest = byName(others.filter((e) => !inStart.has(e.id)));
 
-	return { made, start, rest, owned };
+	return { made: readyFirst(made), start, rest, owned: readyFirst(owned) };
 }
 
 // =============================================================================
@@ -136,8 +178,8 @@ export function catalogParts<T extends PartsEntry>(entries: readonly T[], opts: 
 
 /**
  * Whether an entry matches a search: every word of the query appears in its
- * name, description, publisher name, developer id or kind ("app apps",
- * "agent agents"). Nothing about a person is searched. An empty query
+ * name, description, publisher name, developer id, tags or kind ("app
+ * apps", "agent agents"). Nothing about a person is searched. An empty query
  * matches nothing (the parts show instead).
  *
  * @param e - The catalog entry.
@@ -153,6 +195,7 @@ export function catalogMatches(e: PartsEntry, q: string): boolean {
 		e.description,
 		e.publisherName,
 		publisher?.developerId,
+		...(e.tags ?? []),
 		shelfOf(e) === 'agents' ? 'agent agents' : 'app apps',
 	]
 		.filter(Boolean)
@@ -171,7 +214,8 @@ export interface ISearchResults<T> {
 
 /**
  * Every entry that matches a search, whatever the switch shows. In each
- * list, names that start with the query come first, then catalog order.
+ * list, names that start with the query come first, then ready to use, then
+ * A to Z.
  *
  * @param entries - The catalog entries, in catalog order.
  * @param q - The query as typed.
@@ -180,9 +224,102 @@ export interface ISearchResults<T> {
  */
 export function searchResults<T extends PartsEntry>(entries: readonly T[], q: string, kept: ReadonlySet<string> = new Set()): ISearchResults<T> {
 	const lead = q.toLowerCase().trim();
-	const matches = entries.filter((e) => catalogMatches(e, q));
+	const matches = readyFirst(entries.filter((e) => catalogMatches(e, q)));
 	const startsWith = (e: T): boolean => (e.name ?? '').toLowerCase().startsWith(lead);
 	const ordered = [...matches.filter(startsWith), ...matches.filter((e) => !startsWith(e))];
 	const onDesk = (e: T): boolean => !!e.onDesktop && !kept.has(e.id);
 	return { desk: ordered.filter(onDesk), cat: ordered.filter((e) => !onDesk(e)) };
+}
+
+// =============================================================================
+// ROW WORDS
+// =============================================================================
+
+/** The name of the Desktop's first group when the layout gives none. */
+export const FIRST_GROUP = 'My apps';
+
+/** The Desktop layout as the sign-in reply carries it (only what the Catalog reads). */
+interface ILayoutLike {
+	groups?: { id?: string; name?: string; apps?: { id?: string; by?: string[] }[] }[];
+}
+
+/** The viewer's workspace as the sign-in reply carries it (only what the Catalog reads). */
+interface IIdentityLike {
+	desktopLayout?: ILayoutLike | null;
+	organization?: { name?: string; teams?: { id: string; name: string }[] } | null;
+}
+
+/**
+ * The name of the viewer's first Desktop group, where an add lands.
+ *
+ * @param identity - The signed-in viewer.
+ * @returns Its name, or "My apps".
+ */
+export function firstGroupName(identity: unknown): string {
+	const groups = (identity as IIdentityLike | null)?.desktopLayout?.groups;
+	const first = Array.isArray(groups) ? groups[0] : undefined;
+	return first?.name?.trim() || FIRST_GROUP;
+}
+
+/**
+ * Joins names as words: "A", "A and B", "A, B and C".
+ *
+ * @param names - The names.
+ * @returns The words.
+ */
+function andList(names: readonly string[]): string {
+	return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : (names[0] ?? '');
+}
+
+/**
+ * Where a Made here entry lives: the teams (and the workspace) that put it on
+ * the viewer's Desktop ("In Team A and Team B"), else the first group when it
+ * is there ("In My apps"), else "Public" for a public listing.
+ *
+ * @param e - The catalog entry.
+ * @param identity - The signed-in viewer (its layout, teams and workspace).
+ * @returns The words, or '' when there is nothing to say.
+ */
+export function livesWords(e: PartsEntry, identity: unknown): string {
+	const who = identity as IIdentityLike | null;
+	const groups = who?.desktopLayout?.groups ?? [];
+	const org = who?.organization;
+	const names: string[] = [];
+	let inFirst = '';
+	groups.forEach((g, i) => {
+		const tile = (g.apps ?? []).find((a) => a.id === e.id);
+		if (!tile) return;
+		for (const mark of tile.by ?? []) {
+			const name = mark === 'org' ? org?.name : mark.indexOf('team:') === 0 ? org?.teams?.find((t) => t.id === mark.slice(5))?.name : undefined;
+			if (name && names.indexOf(name) === -1) names.push(name);
+		}
+		if (i === 0 && !inFirst) inFirst = g.name?.trim() || FIRST_GROUP;
+	});
+	if (names.length) return `In ${andList(names)}`;
+	if (inFirst) return `In ${inFirst}`;
+	return e.public ? 'Public' : '';
+}
+
+/**
+ * The maker line's name: "You" for the viewer's own publication, else the
+ * publishing workspace. Never a person.
+ *
+ * @param e - The catalog entry.
+ * @returns The words.
+ */
+export function makerWords(e: PartsEntry): string {
+	if (e.rung === 'personal') return 'You';
+	return publisherOf(e)?.name ?? '';
+}
+
+/**
+ * The plan words on a row's status line: "Plan ended" once a paid plan has
+ * lapsed; nothing otherwise (the button already says the price).
+ *
+ * @param e - The catalog entry.
+ * @returns The words, or null.
+ */
+export function planWords(e: PartsEntry): string | null {
+	if (e.mode !== 'subscription') return null;
+	return e.appStatus === 'past_due' || e.appStatus === 'canceled' ? 'Plan ended' : null;
 }

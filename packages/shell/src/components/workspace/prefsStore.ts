@@ -87,6 +87,10 @@ export interface ShellPrefsMap {
 	planBoxMinimised?: boolean;
 	/** When the bell was last opened, per workspace: org id -> epoch seconds. */
 	bellSeenAt?: Record<string, number>;
+	/** True once the line under the Catalog's title was closed. */
+	catalogIntroClosed?: boolean;
+	/** True while the Catalog's Made here shows all its rows, not only the first three. */
+	catalogMadeHereOpen?: boolean;
 }
 
 /**

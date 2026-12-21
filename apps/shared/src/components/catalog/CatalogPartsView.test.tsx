@@ -42,7 +42,7 @@ function render(entries: AppManifestEntry[], more: Partial<ICatalogPartsProps> =
 
 test('the page shows Made here, Start here and the owned fold, with Add and no counts', () => {
 	const html = render([entry('acme.notes'), entry('zeta.alpha'), entry('zeta.beta'), entry('zeta.bot', { kind: 'pipe' }), entry('zeta.gamma', { onDesktop: true }), entry('zeta.delta', { onDesktop: true })]);
-	assert.match(html, />Made here<\/h2><p[^>]*>Acme Tools<\/p>/);
+	assert.match(html, />Made here<\/h2><span[^>]*>Acme Tools<\/span>/);
 	assert.match(html, />Start here<\/h2>/);
 	assert.match(html, /2 already on your Desktop\./);
 	assert.match(html, />Add<\/button>/);
@@ -66,10 +66,10 @@ test("a paid row's button is its price, never Subscribe or Request permission", 
 	const html = render([app]);
 	assert.match(html, />\$12 a month<\/button>/);
 	assert.doesNotMatch(html, /Subscribe|Request permission/);
-	// A member with a request already open still sees the price
+	// A member with a request already open sees a quiet Requested in its place
 	const member = { organization: { name: 'Acme Tools', permissions: [] }, desktopLayout: { push: true }, apps: [] };
-	const asMember = render([app], { identity: member, getCtaLabel: (a) => catalogActionLabel(a, member, '2026-12-01T00:00:00Z') });
-	assert.match(asMember, />\$12 a month<\/button>/);
-	assert.doesNotMatch(asMember, /Subscribe|Request permission|Requested/);
+	const asMember = render([app], { identity: member, getCtaLabel: (a) => catalogActionLabel(a, member, '2026-12-01T00:00:00Z'), isRequested: () => true });
+	assert.match(asMember, /class="rr-dk-ct-act is-asked"[^>]*>.*Requested<\/button>/);
+	assert.doesNotMatch(asMember, /\$12 a month<\/button>|Subscribe|Request permission/);
 	assert.match(render([entry('zeta.pro', { mode: 'subscription', appStatus: 'unsubscribed' })]), />Paid<\/button>/);
 });

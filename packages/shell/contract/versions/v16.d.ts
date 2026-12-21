@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T10:20:13.115Z
-// Source commit: dd970b3b8d1fe9969de1a72052d29a797f5dda55
+// Generated:     2026-12-21T15:08:28.265Z
+// Source commit: d838d675ebecabb88c2865723fdc90af11815cee
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -13803,6 +13803,10 @@ export interface ShellPrefsMap {
     planBoxMinimised?: boolean;
     /** When the bell was last opened, per workspace: org id -> epoch seconds. */
     bellSeenAt?: Record<string, number>;
+    /** True once the line under the Catalog's title was closed. */
+    catalogIntroClosed?: boolean;
+    /** True while the Catalog's Made here shows all its rows, not only the first three. */
+    catalogMadeHereOpen?: boolean;
 }
 /**
  * The first-use record of one workspace: how its owner said they use

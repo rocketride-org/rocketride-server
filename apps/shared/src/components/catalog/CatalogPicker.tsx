@@ -30,11 +30,12 @@ import { CatalogParts, partsLabel } from './CatalogPartsView';
 import { CategoryFilter } from './CategoryFilter';
 import { canLaunchEntry, isAgentEntry, isAnonymousEntry, launchEntry, type LaunchSurface } from './agentEntry';
 import { catalogActionLabel, catalogActionRoute } from './catalogAction';
-import type { Shelf } from './catalogParts';
+import { firstGroupName, type Shelf } from './catalogParts';
 import { listingMatches, listingView } from './listingAddress';
 import { ListingNotFound } from './ListingNotFound';
 import { SHELL_PALETTE, type CatalogView, type ICatalogPalette } from './palette';
 import { useCatalogApps } from './useCatalogApps';
+import { useCatalogPrefs } from './useCatalogPrefs';
 import { useMyAppRequests } from './useMyAppRequests';
 
 // Shell runtime access flows through the single curated contract accessor.
@@ -142,6 +143,8 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 	const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set());
 	// The 'parts' layout's search, filtered in the browser (never sent to the server)
 	const [searchText, setSearchText] = useState(() => initialQuery ?? '');
+	// What the 'parts' layout remembers per workspace (the line under the title, Made here's fold)
+	const catalogPrefs = useCatalogPrefs();
 
 	// The width, only to tell the detail panel when it is the whole screen
 	// (the body itself is one responsive grid at every width).
@@ -293,6 +296,20 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 	const getCtaLabel = useCallback((app: AppManifestEntry): string => catalogActionLabel(app, identity, requests.get(app.id)?.createdAt), [identity, requests]);
 	// An open request: the action is done and waits on the workspace, so its button is drawn quiet
 	const isWaiting = useCallback((app: AppManifestEntry): boolean => !!requests.get(app.id)?.createdAt && catalogActionRoute(app, identity, requests.get(app.id)?.createdAt) === 'none', [identity, requests]);
+	// An open request of the viewer's: the 'parts' layout's row then reads "Requested"
+	const isRequested = useCallback((app: AppManifestEntry): boolean => !!requests.get(app.id)?.createdAt, [requests]);
+
+	/**
+	 * Says one short line through the shell's status message (the host shows
+	 * it as a toast), and takes it back after a few seconds.
+	 *
+	 * @param message - The line.
+	 */
+	const say = useCallback((message: string) => {
+		cm.emit('shell:statusMessage', { message });
+		window.setTimeout(() => cm.emit('shell:statusMessage', { message: null }), 5000);
+	}, [cm]);
+
 	const cancelOf = (app: AppManifestEntry) => (requests.has(app.id) ? () => void cancel(app.id).catch((err: unknown) => console.log('[CatalogPicker] cancel failed:', err)) : undefined);
 
 	/**
@@ -326,11 +343,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		if (route === 'request') {
 			// Sent at once; the requests reload and the label turns to "Requested"
 			const workspace = (identity as { organization?: { name?: string } | null } | null)?.organization?.name ?? 'your workspace';
-			void ask(app).then(() => {
-				const message = `Request sent to ${workspace}.`;
-				cm.emit('shell:statusMessage', { message });
-				window.setTimeout(() => cm.emit('shell:statusMessage', { message: null }), 5000);
-			}, (err: unknown) => console.log('[CatalogPicker] request failed:', err));
+			void ask(app).then(() => say(`Request sent to ${workspace}.`), (err: unknown) => console.log('[CatalogPicker] request failed:', err));
 			return;
 		}
 		if (route === 'none') return;
@@ -352,6 +365,8 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		setDetailApp((prev) => (prev && prev.id === app.id ? { ...prev, onDesktop: true } : prev));
 		setJustAddedId(app.id);
 		window.setTimeout(() => setJustAddedId((id) => (id === app.id ? null : id)), 1800);
+		// The page says where it went; an agent opens at once instead (below)
+		if (parts && !isAgentEntry(app)) say(`Added to ${firstGroupName(identity)}.`);
 		client.call('rrext_app', { subcommand: 'desktop_add', appId: app.id }).catch((err: unknown) => {
 			console.log('[CatalogPicker] desktop_add failed:', err);
 			patchApp(app.id, { onDesktop: false });
@@ -362,7 +377,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		// written: it opens at once, as Open would, and a refused add takes
 		// back only the desktop tile (above)
 		if (isAgentEntry(app)) openEntry(app);
-	}, [cm, patchApp, identity, requests, ask, onSignIn, onEvent, openEntry, parts]);
+	}, [cm, patchApp, identity, requests, ask, onSignIn, onEvent, openEntry, parts, say]);
 
 	// The listing page: the entry, placeholder rows while the catalog is read,
 	// the failure and Retry, or "Not in the Catalog"
@@ -456,6 +471,13 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 					onCta={handleCta}
 					query={searchText}
 					onQueryChange={setSearchText}
+					isRequested={isRequested}
+					justAddedId={justAddedId}
+					introClosed={catalogPrefs.introClosed}
+					onIntroClosedChange={catalogPrefs.setIntroClosed}
+					madeHereOpen={catalogPrefs.madeHereOpen}
+					onMadeHereOpenChange={catalogPrefs.setMadeHereOpen}
+					onSay={say}
 				/>
 			) : (
 				<CatalogBody apps={filteredApps} t={t} view={view} onOpen={handleAppClick} getCtaLabel={getCtaLabel} onCta={handleCta} />

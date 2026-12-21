@@ -7,22 +7,26 @@
 // CATALOG PARTS: the signed-in Catalog page's body
 // =============================================================================
 //
-// The switch (All, Apps, Agents) and the search field, then Made here, Start
-// here, the plain list and the fold of what is already on the Desktop; while
-// there is a query, its results in their place. Which entry goes where is
-// decided by catalogParts (pure); this draws it with raw elements on the
-// picker's palette, as the detail panel does. The search runs in the browser
-// over the entries held: the query is never sent.
+// The title and its line, the switch (All, Apps, Agents) and the search
+// field, then Made here, Start here, the plain list and the fold of what is
+// already on the Desktop; while there is a query, its results in their place.
+// Which entry goes where is decided by catalogParts (pure); this draws it on
+// the Desktop's look (catalogStyles). The search runs in the browser over the
+// entries held: the query is never sent.
 
-import React, { useId, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import { checkoutAppOf } from 'shell';
 import type { AppManifestEntry } from 'shell';
-import { AppListRow } from './AppListRow';
+import { isAgentEntry } from './agentEntry';
 import { catalogActionRoute } from './catalogAction';
+import { CatalogIntro, INTRO } from './CatalogIntro';
 import { priceWords } from './catalogPrice';
-import { catalogParts, searchResults, START_HERE_MAX, type PartsEntry, type Shelf } from './catalogParts';
+import { catalogParts, firstGroupName, livesWords, makerWords, planWords, searchResults, START_HERE_MAX, type PartsEntry, type Shelf } from './catalogParts';
+import { useCatalogStyles } from './catalogStyles';
 import { iconOf, type ICatalogPalette } from './palette';
+import { PartsRow, type IRowStatus, type RowAction } from './PartsRow';
+import { StartTile } from './StartTile';
 
 // =============================================================================
 // CONSTANTS
@@ -35,11 +39,14 @@ const SHELVES: { key: Shelf; label: string }[] = [
 	{ key: 'agents', label: 'Agents' },
 ];
 
-/** The search field's class, so the browser's own clear button is hidden (the field draws its own). */
-const SEARCH_CLASS = 'rr-catalog-search';
+/** Made here shows this many rows until "All N" is pressed. */
+export const MADE_HERE_FIRST = 3;
 
-/** Hides the browser's own clear button on the search field. */
-const SEARCH_STYLE = `.${SEARCH_CLASS}::-webkit-search-cancel-button{-webkit-appearance:none;display:none}`;
+/** Start here's line. */
+const START_LINE = 'Ready to use. Nothing to connect.';
+
+/** How long the opening rise is kept on, in ms (the last row's delay plus its run). */
+const ENTER_MS = 600;
 
 /** Visually hidden, still read by assistive technology. */
 const SR_ONLY: React.CSSProperties = { position: 'absolute', width: 1, height: 1, padding: 0, margin: -1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap', border: 0 };
@@ -50,7 +57,7 @@ const SR_ONLY: React.CSSProperties = { position: 'absolute', width: 1, height: 1
 
 /** Props for {@link CatalogParts}. */
 export interface ICatalogPartsProps {
-	/** The colours to draw with. */
+	/** The colours to draw with (the face only; the page draws on the theme). */
 	t: ICatalogPalette;
 	/** The catalog entries shown, in catalog order. */
 	entries: readonly AppManifestEntry[];
@@ -66,9 +73,9 @@ export interface ICatalogPartsProps {
 	kept: ReadonlySet<string>;
 	/** The viewer's workspace's developer id, for Made here. */
 	ownDeveloperId?: string;
-	/** The viewer's workspace's name, the line under Made here. */
+	/** The viewer's workspace's name, the line beside Made here. */
 	workspaceName?: string;
-	/** Opens an entry's detail. */
+	/** Opens an entry's listing. */
 	onOpen: (app: AppManifestEntry) => void;
 	/** The picker's label for an entry's action. */
 	getCtaLabel: (app: AppManifestEntry) => string;
@@ -78,6 +85,20 @@ export interface ICatalogPartsProps {
 	query: string;
 	/** Called with the search as typed. */
 	onQueryChange: (query: string) => void;
+	/** Whether the viewer has an open request for an entry. */
+	isRequested?: (app: AppManifestEntry) => boolean;
+	/** The entry just added here, whose Open pops once. */
+	justAddedId?: string | null;
+	/** Whether the line under the title is closed. */
+	introClosed?: boolean;
+	/** Closes or reopens the line under the title. */
+	onIntroClosedChange?: (closed: boolean) => void;
+	/** Whether Made here shows all its rows. */
+	madeHereOpen?: boolean;
+	/** Shows all of Made here, or only its first rows. */
+	onMadeHereOpenChange?: (open: boolean) => void;
+	/** Says one short line to the person (the host's toast). */
+	onSay?: (text: string) => void;
 }
 
 // =============================================================================
@@ -98,8 +119,7 @@ export function partsLabel(label: string): string {
  * Whether an entry's row shows its price: a paid app the viewer would
  * subscribe to (its own subscription, not a dev tool locked by the plan) or
  * ask the workspace for. The row's button then opens the listing, where the
- * choice is made. Read with no open request, so a member's row never reads
- * "Requested".
+ * choice is made.
  *
  * @param app - The catalog entry.
  * @param identity - The signed-in viewer.
@@ -135,134 +155,31 @@ export function resultsLine(count: number): string {
 }
 
 // =============================================================================
-// PIECES
-// =============================================================================
-
-/** A part: its heading and the line under it, if any, then its entries. */
-const Part: React.FC<{ t: ICatalogPalette; title?: string; line?: string; children: React.ReactNode }> = ({ t, title, line, children }) => (
-	<div style={{ margin: '0 0 32px' }}>
-		{title && (
-			<div style={{ margin: '0 0 12px' }}>
-				<h2 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: t.textPri }}>{title}</h2>
-				{line && <p style={{ margin: '2px 0 0', fontSize: 13, color: t.textSec }}>{line}</p>}
-			</div>
-		)}
-		{children}
-	</div>
-);
-
-/** The list rows (AppListRow) in the bordered box the store's list draws. */
-const RowBox: React.FC<{
-	t: ICatalogPalette;
-	entries: readonly AppManifestEntry[];
-	onOpen: (app: AppManifestEntry) => void;
-	labelOf: (app: AppManifestEntry) => string;
-	onCta: (app: AppManifestEntry) => void;
-}> = ({ t, entries, onOpen, labelOf, onCta }) => (
-	<div style={{ border: `1px solid ${t.border}`, borderRadius: 12, overflow: 'hidden', backgroundColor: t.bgSurface }}>
-		{entries.map((app) => (
-			<AppListRow key={app.id} app={app} t={t} onClick={onOpen} ctaLabel={labelOf(app)} onCta={onCta} />
-		))}
-	</div>
-);
-
-/** One Start here tile: the icon, the name and a small action button. */
-const StartTile: React.FC<{
-	t: ICatalogPalette;
-	app: AppManifestEntry;
-	label: string;
-	onOpen: (app: AppManifestEntry) => void;
-	onCta: (app: AppManifestEntry) => void;
-}> = ({ t, app, label, onOpen, onCta }) => {
-	const [hover, setHover] = useState(false);
-	const icon = iconOf(t, app);
-	const isOpen = label === 'Open';
-	return (
-		<div
-			onClick={() => onOpen(app)}
-			onMouseEnter={() => setHover(true)}
-			onMouseLeave={() => setHover(false)}
-			style={{
-				display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center',
-				padding: '16px 12px', borderRadius: 12, cursor: 'pointer', minWidth: 0,
-				border: `1px solid ${t.border}`,
-				backgroundColor: hover ? t.bgSurfaceHover : t.bgSurface,
-				transition: 'background-color 0.1s ease',
-			}}
-		>
-			<div style={{
-				width: 64, height: 64, borderRadius: 12, overflow: 'hidden', flexShrink: 0,
-				display: 'flex', alignItems: 'center', justifyContent: 'center',
-				border: `1px solid ${t.border}`, backgroundColor: t.bg,
-				color: t.accent, fontSize: 26, fontWeight: 800,
-			}}>
-				{icon ? <img src={icon} alt="" style={{ width: 64, height: 64, objectFit: 'cover' }} /> : app.name[0]}
-			</div>
-			<button
-				type="button"
-				aria-label={`Show details for ${app.name}`}
-				onClick={(e) => { e.stopPropagation(); onOpen(app); }}
-				style={{
-					display: 'block', margin: '10px 0 0', padding: 0, maxWidth: '100%', border: 'none', background: 'none', cursor: 'pointer',
-					fontFamily: t.font, fontSize: 14, fontWeight: 600, color: t.textPri, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-				}}
-			>
-				{app.name}
-			</button>
-			<button
-				type="button"
-				onClick={(e) => { e.stopPropagation(); onCta(app); }}
-				style={{
-					margin: '10px 0 0', padding: '5px 18px', borderRadius: 4, cursor: 'pointer',
-					fontFamily: t.font, fontSize: 12, fontWeight: 600,
-					border: `1px solid ${t.accent}`,
-					backgroundColor: isOpen ? t.accent : 'transparent',
-					color: isOpen ? t.accentText : t.accent,
-				}}
-			>
-				{label}
-			</button>
-		</div>
-	);
-};
-
-/** Start here's tiles: up to four columns, one row that scrolls sideways when narrow. */
-const TileGrid: React.FC<{
-	t: ICatalogPalette;
-	isMobile: boolean;
-	entries: readonly AppManifestEntry[];
-	labelOf: (app: AppManifestEntry) => string;
-	onOpen: (app: AppManifestEntry) => void;
-	onCta: (app: AppManifestEntry) => void;
-}> = ({ t, isMobile, entries, labelOf, onOpen, onCta }) => (
-	<div
-		style={isMobile
-			? { display: 'grid', gridAutoFlow: 'column', gridAutoColumns: '140px', gap: 12, overflowX: 'auto' }
-			: { display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 16 }}
-	>
-		{entries.map((app) => (
-			<StartTile key={app.id} t={t} app={app} label={labelOf(app)} onOpen={onOpen} onCta={onCta} />
-		))}
-	</div>
-);
-
-// =============================================================================
 // COMPONENT
 // =============================================================================
 
 /**
- * The signed-in Catalog page's body: the switch, then Made here, Start here,
- * the plain list and the fold of what is already on the Desktop.
+ * The signed-in Catalog page's body: the title, the switch, then Made here,
+ * Start here, the plain list and the fold of what is already on the Desktop.
  *
  * @param props - {@link ICatalogPartsProps}.
  */
-export const CatalogParts: React.FC<ICatalogPartsProps> = ({ t, entries, identity, isMobile, shelf, onShelfChange, kept, ownDeveloperId, workspaceName, onOpen, getCtaLabel, onCta, query, onQueryChange }) => {
+export const CatalogParts: React.FC<ICatalogPartsProps> = (props) => {
+	const { t, entries, identity, shelf, onShelfChange, kept, ownDeveloperId, workspaceName, onOpen, getCtaLabel, onCta, query, onQueryChange } = props;
+	const { isRequested, justAddedId, introClosed = false, onIntroClosedChange, madeHereOpen = false, onMadeHereOpenChange, onSay } = props;
+	useCatalogStyles();
 	const baseId = useId();
 	const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
 	const searchRef = useRef<HTMLInputElement | null>(null);
-	// The field's own outline is off, so its box shows keyboard focus instead
+	// The field's own outline is off, so its box shows focus instead
 	const [searchFocused, setSearchFocused] = useState(false);
 	const [ownedOpen, setOwnedOpen] = useState(false);
+	// The opening rise plays once, when the page opens; a later change repaints in place
+	const [entering, setEntering] = useState(true);
+	useEffect(() => {
+		const id = window.setTimeout(() => setEntering(false), ENTER_MS);
+		return () => window.clearTimeout(id);
+	}, []);
 
 	const parts = useMemo(
 		() => catalogParts(entries as readonly PartsEntry[], { shelf, identity, kept, ownDeveloperId }),
@@ -272,6 +189,8 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = ({ t, entries, identit
 	const searching = query.trim() !== '';
 	const results = useMemo(() => (searching ? searchResults(entries as readonly PartsEntry[], query, kept) : null), [entries, query, searching, kept]);
 	const resultCount = results ? results.desk.length + results.cat.length : 0;
+	const group = firstGroupName(identity);
+	const madeIds = useMemo(() => new Set(parts.made.map((e) => e.id)), [parts.made]);
 
 	// Clear search keeps the focus in the field
 	const clearSearch = () => {
@@ -279,9 +198,97 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = ({ t, entries, identit
 		searchRef.current?.focus();
 	};
 
-	// A paid row's button is its price and opens the listing; any other is the picker's action
-	const labelOf = (app: AppManifestEntry) => (showsPrice(app, identity) ? (priceWords(app) ?? 'Paid') : partsLabel(getCtaLabel(app)));
-	const ctaOf = (app: AppManifestEntry) => (showsPrice(app, identity) ? onOpen(app) : onCta(app));
+	/**
+	 * The button an entry's row or tile carries: Requested (an open request),
+	 * the price (a paid app to subscribe to or ask for; it opens the listing),
+	 * else the picker's own action.
+	 */
+	const buttonOf = (app: AppManifestEntry): { label: string; action: RowAction; name: string; act: (a: AppManifestEntry) => void } => {
+		if (isRequested?.(app)) return { label: 'Requested', action: 'requested', name: `${app.name}, requested. See the request`, act: onOpen };
+		if (showsPrice(app, identity)) {
+			const price = priceWords(app) ?? 'Paid';
+			return { label: price, action: 'price', name: `${app.name}, ${price}. See the plan`, act: onOpen };
+		}
+		const label = partsLabel(getCtaLabel(app));
+		if (label === 'Open') return { label, action: 'open', name: `Open ${app.name}`, act: onCta };
+		if (label === 'Add') return { label, action: 'add', name: `Add ${app.name} to ${group} on your Desktop`, act: onCta };
+		return { label, action: 'other', name: `${app.name}: ${label}`, act: onCta };
+	};
+
+	/** The row's one status: the plan words, else where a Made here entry lives. */
+	const statusOf = (app: AppManifestEntry, made: boolean): IRowStatus | null => {
+		const plan = isRequested?.(app) ? null : planWords(app as PartsEntry);
+		if (plan) return { words: plan, act: true };
+		if (made) {
+			const lives = livesWords(app as PartsEntry, identity);
+			if (lives) return { words: lives };
+		}
+		return null;
+	};
+
+	const toneOf = (app: AppManifestEntry): 'ink' | 'paper' => (madeIds.has(app.id) || (app as PartsEntry).rung === 'personal' ? 'ink' : 'paper');
+
+	const rowsOf = (list: readonly AppManifestEntry[], from: number, id?: string, made = false) => (
+		<div className="rr-dk-ct-rows" id={id}>
+			{list.map((app, i) => {
+				const b = buttonOf(app);
+				return (
+					<PartsRow
+						key={app.id}
+						app={app}
+						icon={iconOf(t, app)}
+						tone={toneOf(app)}
+						agent={isAgentEntry(app)}
+						maker={makerWords(app as PartsEntry)}
+						status={statusOf(app, made)}
+						label={b.label}
+						action={b.action}
+						actionName={b.name}
+						justAdded={justAddedId === app.id}
+						index={from + i}
+						onOpen={onOpen}
+						onAct={b.act}
+					/>
+				);
+			})}
+		</div>
+	);
+
+	const tilesOf = (list: readonly AppManifestEntry[], from: number) => (
+		<ul className="rr-dk-ct-tiles">
+			{list.map((app, i) => {
+				const b = buttonOf(app);
+				return (
+					<StartTile
+						key={app.id}
+						app={app}
+						icon={iconOf(t, app)}
+						tone={toneOf(app)}
+						agent={isAgentEntry(app)}
+						label={b.label}
+						actionName={b.name}
+						justAdded={justAddedId === app.id}
+						index={from + i}
+						onOpen={onOpen}
+						onAct={b.act}
+					/>
+				);
+			})}
+		</ul>
+	);
+
+	const part = (key: string, title: string | null, sub: string | null, body: React.ReactNode, side?: React.ReactNode) => (
+		<section className="rr-dk-ct-part" key={key}>
+			{title && (
+				<header className="rr-dk-ct-gh">
+					<h2>{title}</h2>
+					{sub && <span className="rr-dk-ct-gsub">{sub}</span>}
+					{side}
+				</header>
+			)}
+			{body}
+		</section>
+	);
 
 	// Left and Right move along the switch, as a tab list does
 	const onSwitchKey = (e: React.KeyboardEvent) => {
@@ -296,13 +303,99 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = ({ t, entries, identit
 	const tabId = (key: Shelf) => `${baseId}-tab-${key}`;
 	const panelId = `${baseId}-panel`;
 	const ownedId = `${baseId}-owned`;
+	const madeId = `${baseId}-made`;
 	const nothingToAdd = parts.start.length === 0 && parts.rest.length === 0;
 
+	// The body: the search's results, or the parts
+	let body: React.ReactNode;
+	if (results) {
+		if (resultCount > 0) {
+			body = (
+				<>
+					{results.desk.length > 0 && part('desk', 'On your Desktop', null, rowsOf(results.desk, 0))}
+					{results.cat.length > 0 && part('found', 'In the Catalog', null, rowsOf(results.cat, results.desk.length))}
+				</>
+			);
+		} else {
+			// Nothing found: say so, and offer a start
+			const pick = parts.start.length > 0 ? parts.start : parts.rest.slice(0, START_HERE_MAX);
+			body = (
+				<>
+					<div className="rr-dk-ct-empty">
+						<p className="rr-dk-ct-empty-t">Nothing matches {'\u201c'}{query.trim()}{'\u201d'}.</p>
+						<p>Try another word, or start with one of these.</p>
+						<button type="button" className="rr-dk-ct-btn" onClick={clearSearch}>Clear search</button>
+					</div>
+					{pick.length > 0 && part('start', 'Start here', START_LINE, tilesOf(pick, 0))}
+				</>
+			);
+		}
+	} else {
+		let n = 0;
+		const pieces: React.ReactNode[] = [];
+		// Made here: the first three, then "All N" at the end of the heading opens the rest in place
+		if (parts.made.length > 0) {
+			const folds = parts.made.length > MADE_HERE_FIRST;
+			const shown = folds && !madeHereOpen ? parts.made.slice(0, MADE_HERE_FIRST) : parts.made;
+			const side = folds ? (
+				<button type="button" className="rr-dk-ct-link is-ink rr-dk-ct-more" aria-expanded={madeHereOpen} aria-controls={madeId} onClick={() => onMadeHereOpenChange?.(!madeHereOpen)}>
+					{madeHereOpen ? 'Show fewer' : `All ${parts.made.length}`}
+				</button>
+			) : null;
+			pieces.push(part('made', 'Made here', workspaceName ?? null, rowsOf(shown, n, madeId, true), side));
+			n += shown.length;
+		}
+		// Start here: a few free apps, ready to use, as Desktop tiles
+		if (parts.start.length > 0) {
+			pieces.push(part('start', 'Start here', START_LINE, tilesOf(parts.start, n)));
+			n += parts.start.length;
+		}
+		// The plain list, A to Z, with no heading
+		if (parts.rest.length > 0) {
+			pieces.push(part('rest', null, null, rowsOf(parts.rest, n)));
+			n += parts.rest.length;
+		}
+		if (nothingToAdd) {
+			pieces.push(
+				<div className="rr-dk-ct-empty is-quiet" key="none">
+					<p>{nothingToAddLine(shelf, parts.owned.length > 0)}</p>
+				</div>,
+			);
+		}
+		// Already on the Desktop, folded under one line
+		if (parts.owned.length > 0) {
+			pieces.push(
+				<section className="rr-dk-ct-owned" key="owned">
+					<p className="rr-dk-ct-owned-line">
+						<span>{parts.owned.length} already on your Desktop.</span>
+						<button type="button" className="rr-dk-ct-link is-ink" aria-expanded={ownedOpen} aria-controls={ownedId} onClick={() => setOwnedOpen((o) => !o)}>
+							{ownedOpen ? 'Hide' : 'Show'}
+						</button>
+					</p>
+					{/* Always there, so the Show button's aria-controls names an element */}
+					<div id={ownedId} hidden={!ownedOpen}>
+						{ownedOpen && rowsOf(parts.owned, 0)}
+					</div>
+				</section>,
+			);
+		}
+		body = pieces;
+	}
+
 	return (
-		<section style={{ marginTop: 8, fontFamily: t.font }}>
-			{/* The switch */}
-			<div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', margin: '0 0 24px' }}>
-				<div role="tablist" aria-label="Show" onKeyDown={onSwitchKey} style={{ display: 'flex' }}>
+		<section className={`rr-dk-ct${entering ? ' is-enter' : ''}`} style={{ fontFamily: t.font }}>
+			<CatalogIntro
+				closed={introClosed}
+				onClosedChange={(closed) => onIntroClosedChange?.(closed)}
+				onHidden={() => {
+					searchRef.current?.focus({ preventScroll: true });
+					onSay?.(INTRO.hidden);
+				}}
+			/>
+
+			{/* The switch on the left, the page's own search on the right (above the switch on a phone) */}
+			<div className="rr-dk-ct-bar rr-dk-ct-rise">
+				<div role="tablist" aria-label="Show" className="rr-dk-ct-seg" onKeyDown={onSwitchKey}>
 					{SHELVES.map((s, i) => {
 						const selected = s.key === shelf;
 						return (
@@ -312,17 +405,11 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = ({ t, entries, identit
 								type="button"
 								role="tab"
 								id={tabId(s.key)}
+								className={selected ? 'is-on' : undefined}
 								aria-selected={selected}
 								aria-controls={panelId}
 								tabIndex={selected ? 0 : -1}
 								onClick={() => onShelfChange(s.key)}
-								style={{
-									margin: i === 0 ? 0 : '0 0 0 4px', padding: '6px 14px', borderRadius: 999, cursor: 'pointer',
-									fontFamily: t.font, fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap',
-									border: `1px solid ${selected ? t.borderStrong : 'transparent'}`,
-									backgroundColor: selected ? t.bgSurface : 'transparent',
-									color: selected ? t.textPri : t.textSec,
-								}}
 							>
 								{s.label}
 							</button>
@@ -330,47 +417,27 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = ({ t, entries, identit
 					})}
 				</div>
 
-				{/* The search field: on the right, or under the switch when narrow */}
-				<div
-					style={{
-						display: 'flex', alignItems: 'center',
-						width: isMobile ? '100%' : 280, margin: isMobile ? '12px 0 0' : '0 0 0 auto',
-						border: `1px solid ${searchFocused ? t.accent : t.border}`, borderRadius: 8, backgroundColor: t.bgSurface,
-					}}
-				>
-					<style>{SEARCH_STYLE}</style>
-					<label style={{ display: 'flex', alignItems: 'center', flex: 1, minWidth: 0, padding: '0 0 0 10px', cursor: 'text' }}>
-						<Search size={16} aria-hidden="true" color={t.textMuted} style={{ flexShrink: 0 }} />
-						<input
-							ref={searchRef}
-							className={SEARCH_CLASS}
-							type="search"
-							autoComplete="off"
-							spellCheck={false}
-							placeholder="Search apps and agents"
-							aria-label="Search the Catalog: apps and agents"
-							value={query}
-							onChange={(e) => onQueryChange(e.target.value)}
-							onFocus={() => setSearchFocused(true)}
-							onBlur={() => setSearchFocused(false)}
-							onKeyDown={(e) => { if (e.key === 'Escape' && query !== '') { e.preventDefault(); onQueryChange(''); } }}
-							style={{
-								flex: 1, minWidth: 0, margin: '0 0 0 8px', padding: '8px 0', border: 'none', outline: 'none',
-								background: 'transparent', fontFamily: t.font, fontSize: 13, color: t.textPri,
-							}}
-						/>
-					</label>
+				<label className={`rr-dk-ct-search${searchFocused ? ' is-focus' : ''}`}>
+					<Search size={16} aria-hidden="true" />
+					<input
+						ref={searchRef}
+						type="search"
+						autoComplete="off"
+						spellCheck={false}
+						placeholder="Search apps and agents"
+						aria-label="Search the Catalog: apps and agents"
+						value={query}
+						onChange={(e) => onQueryChange(e.target.value)}
+						onFocus={() => setSearchFocused(true)}
+						onBlur={() => setSearchFocused(false)}
+						onKeyDown={(e) => { if (e.key === 'Escape' && query !== '') { e.preventDefault(); e.stopPropagation(); onQueryChange(''); } }}
+					/>
 					{query !== '' && (
-						<button
-							type="button"
-							aria-label="Clear search"
-							onClick={clearSearch}
-							style={{ display: 'flex', alignItems: 'center', padding: '6px 8px', border: 'none', background: 'none', cursor: 'pointer', color: t.textMuted }}
-						>
+						<button type="button" className="rr-dk-ct-clear" aria-label="Clear search" onClick={(e) => { e.preventDefault(); clearSearch(); }}>
 							<X size={14} aria-hidden="true" />
 						</button>
 					)}
-				</div>
+				</label>
 			</div>
 
 			{/* What the results are, for a screen reader */}
@@ -378,94 +445,7 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = ({ t, entries, identit
 
 			{/* A search covers every shelf, so its results are not named by the selected tab */}
 			<div role="tabpanel" id={panelId} {...(searching ? { 'aria-label': 'Search results' } : { 'aria-labelledby': tabId(shelf) })}>
-				{results ? (
-					resultCount > 0 ? (
-						<>
-							{results.desk.length > 0 && (
-								<Part t={t} title="On your Desktop">
-									<RowBox t={t} entries={results.desk} onOpen={onOpen} labelOf={labelOf} onCta={ctaOf} />
-								</Part>
-							)}
-							{results.cat.length > 0 && (
-								<Part t={t} title="In the Catalog">
-									<RowBox t={t} entries={results.cat} onOpen={onOpen} labelOf={labelOf} onCta={ctaOf} />
-								</Part>
-							)}
-						</>
-					) : (
-						// Nothing found: say so, and offer a start
-						<div style={{ margin: '0 0 32px' }}>
-							<p style={{ margin: 0, fontSize: 16, fontWeight: 700, color: t.textPri }}>Nothing matches {'\u201c'}{query.trim()}{'\u201d'}.</p>
-							<p style={{ margin: '4px 0 0', fontSize: 13, color: t.textSec }}>Try another word, or start with one of these.</p>
-							<button
-								type="button"
-								onClick={clearSearch}
-								style={{ margin: '12px 0 20px', padding: '5px 14px', borderRadius: 4, cursor: 'pointer', fontFamily: t.font, fontSize: 12, fontWeight: 600, border: `1px solid ${t.borderStrong}`, backgroundColor: 'transparent', color: t.textPri }}
-							>
-								Clear search
-							</button>
-							<TileGrid
-								t={t}
-								isMobile={isMobile}
-								entries={parts.start.length > 0 ? parts.start : parts.rest.slice(0, START_HERE_MAX)}
-								labelOf={labelOf}
-								onOpen={onOpen}
-								onCta={ctaOf}
-							/>
-						</div>
-					)
-				) : (
-					<>
-					{/* Made here: what the workspace (for an admin) or the viewer published */}
-					{parts.made.length > 0 && (
-						<Part t={t} title="Made here" line={workspaceName}>
-							<RowBox t={t} entries={parts.made} onOpen={onOpen} labelOf={labelOf} onCta={ctaOf} />
-						</Part>
-					)}
-
-					{/* Start here: a few free apps, ready to use */}
-					{parts.start.length > 0 && (
-						<Part t={t} title="Start here" line="Ready to use. Nothing to connect.">
-							<TileGrid t={t} isMobile={isMobile} entries={parts.start} labelOf={labelOf} onOpen={onOpen} onCta={ctaOf} />
-						</Part>
-					)}
-
-					{/* The plain list, A to Z as the catalog sends it */}
-					{parts.rest.length > 0 && (
-						<Part t={t}>
-							<RowBox t={t} entries={parts.rest} onOpen={onOpen} labelOf={labelOf} onCta={ctaOf} />
-						</Part>
-					)}
-
-					{nothingToAdd && (
-						<p style={{ margin: '0 0 32px', padding: '24px 0', fontSize: 14, color: t.textMuted, textAlign: 'center' }}>
-							{nothingToAddLine(shelf, parts.owned.length > 0)}
-						</p>
-					)}
-
-					{/* Already on the Desktop, folded */}
-					{parts.owned.length > 0 && (
-						<div style={{ margin: '0 0 32px' }}>
-							<p style={{ margin: 0, fontSize: 13, color: t.textSec }}>
-								{parts.owned.length} already on your Desktop.{' '}
-								<button
-									type="button"
-									aria-expanded={ownedOpen}
-									aria-controls={ownedId}
-									onClick={() => setOwnedOpen((o) => !o)}
-									style={{ padding: 0, border: 'none', background: 'none', cursor: 'pointer', fontFamily: t.font, fontSize: 13, fontWeight: 600, color: t.accent }}
-								>
-									{ownedOpen ? 'Hide' : 'Show'}
-								</button>
-							</p>
-							{/* Always there, so the Show button's aria-controls names an element */}
-							<div id={ownedId} hidden={!ownedOpen} style={{ margin: '12px 0 0' }}>
-								{ownedOpen && <RowBox t={t} entries={parts.owned} onOpen={onOpen} labelOf={labelOf} onCta={ctaOf} />}
-							</div>
-						</div>
-					)}
-					</>
-				)}
+				{body}
 			</div>
 		</section>
 	);
