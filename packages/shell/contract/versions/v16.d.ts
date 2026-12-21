@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T02:40:11.494Z
-// Source commit: 2d211244ade226483d8de9f6d7af8c53e562fa96
+// Generated:     2026-12-21T07:40:23.269Z
+// Source commit: 8fbbc22f0a6d91f30a1cbd93d6e5ed389693a3ec
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -16422,6 +16422,8 @@ export interface IButtonProps {
      * `aria-expanded` so assistive tech knows the popup's open state.
      */
     ariaExpanded?: boolean;
+    /** The kind of popup the button opens, rendered as `aria-haspopup` (a menu). */
+    ariaHasPopup?: "menu";
     /**
      * Accessible name for an icon-only button (rendered as `aria-label`): a
      * glyph such as a close mark is not a name. Omit when the children are the
@@ -16443,7 +16445,7 @@ export interface IButtonProps {
  * @param props - {@link IButtonProps}.
  * @returns The button element.
  */
-export declare function Button({ variant, small, mini, large, fullWidth, disabled, onClick, children, title, pressed, ariaExpanded, ariaLabel, wrap }: IButtonProps): React$1.ReactElement;
+export declare function Button({ variant, small, mini, large, fullWidth, disabled, onClick, children, title, pressed, ariaExpanded, ariaHasPopup, ariaLabel, wrap }: IButtonProps): React$1.ReactElement;
 /** Semantic state variant shared by {@link StatusBadge} and {@link StatusDot}. */
 export type StatusVariant = "success" | "info" | "warning" | "error" | "muted";
 /** Props for the {@link StatusBadge} component. */

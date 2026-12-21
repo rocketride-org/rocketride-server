@@ -446,13 +446,8 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 	// published app the workspace holds. A pick shares at once.
 	const shareable = canShare(app, status, identity);
 	const [shareOpen, setShareOpen] = useState(false);
+	// The stock Button takes no ref: the span around it is the menu's anchor
 	const shareRef = useRef<HTMLSpanElement | null>(null);
-	// The stock Button takes no ref or aria-haspopup: the span is the menu's
-	// anchor, and its button says it opens a menu.
-	const setShareAnchor = React.useCallback((el: HTMLSpanElement | null) => {
-		shareRef.current = el;
-		el?.querySelector('button')?.setAttribute('aria-haspopup', 'menu');
-	}, []);
 	/**
 	 * Shares the app with one team: one publish, then a toast either way. A team
 	 * that already has the app is left as it is: a publish would move what the
@@ -477,10 +472,6 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 	// Move to: the person's groups. While editing, pressing the tile opens it too (the way to move on touch).
 	const [moveOpen, setMoveOpen] = useState(false);
 	const moveRef = useRef<HTMLSpanElement | null>(null);
-	const setMoveAnchor = React.useCallback((el: HTMLSpanElement | null) => {
-		moveRef.current = el;
-		el?.querySelector('button')?.setAttribute('aria-haspopup', 'menu');
-	}, []);
 	const moving = !!moveTo && editing;
 
 	// The hover card: open while the tile is pointed at or focused, kept open
@@ -673,8 +664,8 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 								</>
 							)}
 							{moveTo && (
-								<span ref={setMoveAnchor} style={S.menuMove}>
-									<Button variant="ghost" small ariaExpanded={moveOpen} onClick={() => setMoveOpen((v) => !v)}>
+								<span ref={moveRef} style={S.menuMove}>
+									<Button variant="ghost" small ariaHasPopup="menu" ariaExpanded={moveOpen} onClick={() => setMoveOpen((v) => !v)}>
 										Move to
 									</Button>
 									<MoveToMenu
@@ -690,8 +681,8 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 								</span>
 							)}
 							{shareable && (
-								<span ref={setShareAnchor} style={moveTo ? undefined : S.menuShare}>
-									<Button variant="ghost" small ariaExpanded={shareOpen} onClick={() => setShareOpen((v) => !v)}>
+								<span ref={shareRef} style={moveTo ? undefined : S.menuShare}>
+									<Button variant="ghost" small ariaHasPopup="menu" ariaExpanded={shareOpen} onClick={() => setShareOpen((v) => !v)}>
 										{SHARE_COPY.button}
 									</Button>
 									<ShareMenu

@@ -57,6 +57,8 @@ export interface IButtonProps {
 	 * `aria-expanded` so assistive tech knows the popup's open state.
 	 */
 	ariaExpanded?: boolean;
+	/** The kind of popup the button opens, rendered as `aria-haspopup` (a menu). */
+	ariaHasPopup?: 'menu';
 	/**
 	 * Accessible name for an icon-only button (rendered as `aria-label`): a
 	 * glyph such as a close mark is not a name. Omit when the children are the
@@ -196,7 +198,7 @@ const VARIANT_STYLES: Record<ButtonVariant, CSSProperties> = {
  * @param props - {@link IButtonProps}.
  * @returns The button element.
  */
-export function Button({ variant = 'primary', small, mini, large, fullWidth, disabled, onClick, children, title, pressed, ariaExpanded, ariaLabel, wrap }: IButtonProps): React.ReactElement {
+export function Button({ variant = 'primary', small, mini, large, fullWidth, disabled, onClick, children, title, pressed, ariaExpanded, ariaHasPopup, ariaLabel, wrap }: IButtonProps): React.ReactElement {
 	// Compose base + variant colour + optional size (small wins over large,
 	// mini wins over small) + the quiet ghost-small weight + optional full
 	// width + optional disabled modifier.
@@ -214,7 +216,7 @@ export function Button({ variant = 'primary', small, mini, large, fullWidth, dis
 	};
 
 	return (
-		<button type="button" style={style} onClick={onClick} disabled={disabled} title={title} aria-pressed={pressed} aria-expanded={ariaExpanded} aria-label={ariaLabel}>
+		<button type="button" style={style} onClick={onClick} disabled={disabled} title={title} aria-pressed={pressed} aria-expanded={ariaExpanded} aria-haspopup={ariaHasPopup} aria-label={ariaLabel}>
 			{children}
 		</button>
 	);
