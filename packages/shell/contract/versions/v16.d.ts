@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T20:21:57.722Z
-// Source commit: 33809e28ff91bf14ecef4cfcbaaa7aaf3879e8d7
+// Generated:     2026-12-21T20:41:14.366Z
+// Source commit: b30013c77b3474f71367a804cb6ba99d3df54b9a
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -16484,10 +16484,6 @@ export interface IButtonProps {
     small?: boolean;
     /** Render the micro (16px tall) size — canvas-node chrome. Wins over `small`. */
     mini?: boolean;
-    /** Render the big (48px tall) size: one call to action in a box. `small` and `mini` win over it. */
-    large?: boolean;
-    /** Fill the container's width. */
-    fullWidth?: boolean;
     /** Disable the button — dimmed and non-interactive. */
     disabled?: boolean;
     /** Click handler. */
@@ -16529,7 +16525,7 @@ export interface IButtonProps {
  * @param props - {@link IButtonProps}.
  * @returns The button element.
  */
-export declare function Button({ variant, small, mini, large, fullWidth, disabled, onClick, children, title, pressed, ariaExpanded, ariaHasPopup, ariaLabel, wrap }: IButtonProps): React$1.ReactElement;
+export declare function Button({ variant, small, mini, disabled, onClick, children, title, pressed, ariaExpanded, ariaHasPopup, ariaLabel, wrap }: IButtonProps): React$1.ReactElement;
 /** Semantic state variant shared by {@link StatusBadge} and {@link StatusDot}. */
 export type StatusVariant = "success" | "info" | "warning" | "error" | "muted";
 /** Props for the {@link StatusBadge} component. */
@@ -19851,6 +19847,7 @@ interface IAccountViewProps {
         permissions: string[];
         expiresAt?: string;
         teamId?: string;
+        endpoints?: string[];
     }) => Promise<{
         key: string;
     }>;
@@ -20465,21 +20462,13 @@ interface UpgradeModalProps {
  * Stripe subscription modification with proration.
  */
 export declare const UpgradeModal: React$1.FC<UpgradeModalProps>;
-/** Props for {@link PlanTokensCard}. */
-export interface PlanTokensCardProps {
-    /** True to let the person minimise the box to its ring (default false: always open). */
-    minimisable?: boolean;
-    /** The window's width in px, for the default when no minimise choice is saved (default 1280: open). */
-    windowWidth?: number;
-}
 /**
- * The org's plan and tokens, for a desktop host to place above its apps.
- * Draws nothing when nobody is signed in or the server sells no plans.
+ * The org's plan and tokens, for a host to place above its apps: always
+ * open. Draws nothing when nobody is signed in or the server sells no plans.
  *
- * @param props - {@link PlanTokensCardProps}.
  * @returns The card, or null.
  */
-export declare function PlanTokensCard({ minimisable, windowWidth }?: PlanTokensCardProps): React$1.ReactElement | null;
+export declare function PlanTokensCard(): React$1.ReactElement | null;
 /**
  * One line of the bell: the kinds the client names, plus the ones a newer
  * server sends. `payment_failed` stands while the workspace's last payment
