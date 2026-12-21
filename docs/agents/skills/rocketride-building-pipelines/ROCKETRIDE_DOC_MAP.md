@@ -114,6 +114,7 @@ Use RocketRide when:
 
 ### Examples
 
+- [Use Cases](/examples/use-cases.md)
 - [Document Extraction](/examples/document-extraction.md)
 - [RAG Pipeline](/examples/rag-pipeline.md)
 - [Webhook Pipeline](/examples/webhook-pipeline.md)

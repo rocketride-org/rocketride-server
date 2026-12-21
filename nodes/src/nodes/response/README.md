@@ -116,15 +116,7 @@ This node filters nothing, so **a caller must not rely on any key being absent**
 
 ### HTTP status codes
 
-The status code comes from the HTTP door the request arrived on (`POST /webhook/<address>` or `POST /task/data/<address>`), not from this node. This node fills in the result object for each item; the door sets the status:
-
-| Status | When | Body |
-|--------|------|------|
-| `200 OK` | The request reached the pipeline and every item was sent. | `{"status": "OK", "data": {...}}` with one entry per item under `data.objects`. |
-| `400 Bad Request` | The request failed as a whole: no task address, a reserved query parameter (`teamId`, `runKind`, `auth` or `token`), an address outside the API key's endpoint scope, or another error before any result. | `{"status": "Error", "error": {"message": "..."}}` |
-| `401 Unauthorized` | No `Authorization` header, an empty one, or an API key the server rejects. | An access-denied page or text, not JSON. |
-
-A `200` does not mean every item succeeded. Each entry under `data.objects` is either this node's result object with `"status": "OK"`, or, when sending that item failed, `{"status": "Error", "error": {"message": "...", "code": "..."}}`, where `code` is the server's error code when it gave one (for example `OUT_OF_CREDITS`). An error raised inside the pipeline while an item runs is also reported in the body, not as a status code: see [What a webhook call does](/examples/webhook-pipeline#what-a-webhook-call-does). Check each entry, not only the status code.
+The status code comes from the HTTP door the request arrived on, not from this node. See the status table in the [Webhook node's notes](/nodes/webhook#notes). A `200` does not mean every item succeeded: check each entry under `data.objects`, not only the status code.
 
 ---
 
