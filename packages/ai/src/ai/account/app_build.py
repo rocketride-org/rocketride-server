@@ -1160,11 +1160,16 @@ class AppBuildWorker:
             except Exception:
                 pass
 
-    async def _heartbeat_loop(self, org_id: str, app_id: str, version: int, build: Dict[str, Any]) -> None:
-        """Periodically refresh ``build['owner']['heartbeatAt']`` while a build runs."""
-        while True:
-            await asyncio.sleep(_OWNER_HEARTBEAT_SECONDS)
-            if build.get('status') != 'building':
+    async def _heartbeat_loop(
+        self, org_id: str, app_id: str, version: int, build: Dict[str, Any], stop: asyncio.Event
+    ) -> None:
+        """Periodically refresh ``build['owner']['heartbeatAt']`` while a build runs, until ``stop`` is set."""
+        while not stop.is_set():
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=_OWNER_HEARTBEAT_SECONDS)
+            except asyncio.TimeoutError:
+                pass
+            if stop.is_set() or build.get('status') != 'building':
                 return
             build['owner'] = self._owner_record()
             await self._stamp(org_id, app_id, version, build)
@@ -1383,7 +1388,16 @@ class AppBuildWorker:
         log_parts: List[str] = []
         log_written = False
         job_dir = ''
-        heartbeat_task = asyncio.create_task(self._heartbeat_loop(org_id, app_id, version, build))
+        heartbeat_stop = asyncio.Event()
+        heartbeat_task = asyncio.create_task(self._heartbeat_loop(org_id, app_id, version, build, heartbeat_stop))
+
+        async def end_heartbeat() -> None:
+            # Called before every terminal or requeue stamp: a heartbeat write
+            # still in flight lands first, so a 'building' stamp never follows
+            # the outcome.
+            heartbeat_stop.set()
+            await asyncio.wait({heartbeat_task})
+
         try:
             # realpath is LOAD-BEARING (not hygiene): a short-path (8.3)
             # jobdir makes pnpm's --filter silently match nothing — see
@@ -1395,6 +1409,7 @@ class AppBuildWorker:
             await self._build(org_id, app_id, version, entry, artifact, content_root, job_dir, build, log_parts, feed)
             await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
             log_written = True
+            await end_heartbeat()
             build.update({'status': 'ok', 'phase': 'harvest', 'endedAt': time.time()})
             build.pop('errors', None)
             build.pop('owner', None)
@@ -1420,6 +1435,7 @@ class AppBuildWorker:
             )
             await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
             log_written = True
+            await end_heartbeat()
             build.update({'status': 'failed', 'phase': phase, 'endedAt': time.time()})
             build.pop('errors', None)
             build.pop('owner', None)
@@ -1443,6 +1459,7 @@ class AppBuildWorker:
             if attempt < _MAX_ATTEMPTS:
                 await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
                 log_written = True
+                await end_heartbeat()
                 build.update({'status': 'queued', 'phase': phase})
                 build.pop('owner', None)
                 await self._stamp(org_id, app_id, version, build)
@@ -1453,6 +1470,7 @@ class AppBuildWorker:
             log_parts.append(f'== failed ({phase}) ==\n{str(exc)[:_MAX_ERROR_CHARS]}')
             await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
             log_written = True
+            await end_heartbeat()
             build.update({'status': 'failed', 'phase': phase, 'endedAt': time.time()})
             build.pop('errors', None)
             build.pop('owner', None)

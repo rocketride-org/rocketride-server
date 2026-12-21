@@ -1388,3 +1388,157 @@ async def test_skipped_live_owner_build_schedules_delayed_recheck_and_recovers(m
         assert rail.stamps and rail.stamps[-1]['status'] == 'failed'
     finally:
         await worker.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_owner_heartbeat_refreshes_the_lease_during_a_long_phase(monkeypatch, build_store, toolchain):
+    """A phase longer than a beat gets newer ``owner.heartbeatAt`` stamps while
+    the row is ``building``, and no ``building`` stamp lands after the terminal
+    one, even when a heartbeat write is still in flight as the build ends.
+    """
+    import asyncio
+
+    monkeypatch.setattr(app_build, '_OWNER_HEARTBEAT_SECONDS', 0.02)
+    rail = _FakeRail(_app_source_zip(), {'status': 'queued', 'attempt': 0})
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+
+    # A heartbeat write is slow to commit and, once sent, is not taken back
+    # by cancelling its caller (shielded), as with a real database round trip.
+    main_task = asyncio.current_task()
+    beats = {'started': 0, 'in_flight': False}
+
+    async def deployments_set_build(org_id, project_id, version, build):
+        heartbeat = asyncio.current_task() is not main_task
+
+        async def commit():
+            if heartbeat:
+                beats['started'] += 1
+                beats['in_flight'] = True
+                await asyncio.sleep(0.1)
+                beats['in_flight'] = False
+            rail.stamps.append(dict(build))
+            rail.entry['metadata']['build'] = dict(build)
+
+        await asyncio.shield(asyncio.ensure_future(commit()))
+        return dict(rail.entry)
+
+    monkeypatch.setattr(account_singleton, 'deployments_set_build', deployments_set_build, raising=False)
+
+    class _SlowBundle(_FakeExec):
+        async def __call__(self, argv, cwd, timeout, on_line=None):
+            if 'build' in argv:
+                # Several beats long, and it ends while a heartbeat write is in flight.
+                # Bounded, so a heartbeat that never fires fails the asserts below instead of hanging.
+                for _ in range(400):
+                    if beats['started'] >= 3 and beats['in_flight']:
+                        break
+                    await asyncio.sleep(0.005)
+            return await super().__call__(argv, cwd, timeout, on_line)
+
+    monkeypatch.setattr(app_build, '_exec', _SlowBundle())
+
+    worker = AppBuildWorker(server=None)
+    assert await worker._run_job('org1', 'acme.brandy', 1) is False
+    await asyncio.sleep(0.25)  # a write still in flight lands now
+
+    first_beat = rail.stamps[0]['owner']['heartbeatAt']
+    bundle_beats = [
+        s['owner']['heartbeatAt'] for s in rail.stamps if s['status'] == 'building' and s['phase'] == 'bundle'
+    ]
+    assert len(bundle_beats) >= 3
+    assert bundle_beats == sorted(bundle_beats)
+    assert bundle_beats[-1] > bundle_beats[0] > first_beat
+
+    terminal = [i for i, s in enumerate(rail.stamps) if s['status'] in ('ok', 'failed', 'queued')]
+    assert terminal == [len(rail.stamps) - 1]
+    assert rail.stamps[-1]['status'] == 'ok'
+    assert rail.entry['metadata']['build']['status'] == 'ok'
+
+
+def _reaped_pid() -> int:
+    """The pid of a child that has already exited and been reaped."""
+    import subprocess
+    import sys
+
+    child = subprocess.Popen([sys.executable, '-c', 'pass'])
+    child.wait()
+    return child.pid
+
+
+@pytest.mark.asyncio
+async def test_same_host_owner_with_a_dead_pid_is_taken_over(monkeypatch, build_store, toolchain):
+    """A fresh heartbeat from a same-host owner whose process is gone does not fence the row."""
+    import socket
+
+    dead_pid = _reaped_pid()
+    assert app_build._process_is_alive(dead_pid) is False
+    rail = _FakeRail(
+        _app_source_zip(),
+        {
+            'status': 'building',
+            'attempt': app_build._MAX_ATTEMPTS,
+            'phase': 'bundle',
+            'owner': {'host': socket.gethostname(), 'pid': dead_pid, 'workerId': 'dead', 'heartbeatAt': time.time()},
+        },
+    )
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+
+    worker = AppBuildWorker(server=None)
+    assert worker._owner_is_live(rail.entry['metadata']['build']) is False
+    assert await worker._run_job('org1', 'acme.brandy', 1) is False
+    assert rail.stamps[-1]['status'] == 'failed'
+    assert 'owner' not in rail.stamps[-1]
+
+
+@pytest.mark.asyncio
+async def test_same_host_owner_whose_pid_was_reused_is_taken_over(monkeypatch, build_store, toolchain):
+    """A running same-host pid whose start time differs from ``processStartedAt`` is a reused pid, not the owner."""
+    import socket
+    import subprocess
+    import sys
+
+    import psutil
+
+    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+    try:
+        started = psutil.Process(child.pid).create_time()
+        owner = {'host': socket.gethostname(), 'pid': child.pid, 'workerId': 'other', 'heartbeatAt': time.time()}
+        worker = AppBuildWorker(server=None)
+
+        # Control: the same pid with its real start time is a live owner.
+        live = {'status': 'building', 'owner': dict(owner, processStartedAt=started)}
+        assert worker._owner_is_live(live) is True
+
+        rail = _FakeRail(
+            _app_source_zip(),
+            {
+                'status': 'building',
+                'attempt': app_build._MAX_ATTEMPTS,
+                'phase': 'bundle',
+                'owner': dict(owner, processStartedAt=started - 3600),
+            },
+        )
+        rail.install(monkeypatch)
+        await _seed_zip(rail.zip_bytes)
+        assert worker._owner_is_live(rail.entry['metadata']['build']) is False
+        assert await worker._run_job('org1', 'acme.brandy', 1) is False
+        assert rail.stamps[-1]['status'] == 'failed'
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_owner_in_this_pid_from_an_earlier_process_start_is_not_live():
+    """Our own pid with another ``processStartedAt`` is an earlier incarnation, not a live owner."""
+    import socket
+
+    worker = AppBuildWorker(server=None)
+    assert worker._process_started_at is not None
+    owner = {'host': socket.gethostname(), 'pid': os.getpid(), 'workerId': 'other', 'heartbeatAt': time.time()}
+    assert worker._owner_is_live(
+        {'status': 'building', 'owner': dict(owner, processStartedAt=worker._process_started_at)}
+    )
+    stale = dict(owner, processStartedAt=worker._process_started_at - 3600)
+    assert worker._owner_is_live({'status': 'building', 'owner': stale}) is False
