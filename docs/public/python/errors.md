@@ -75,8 +75,11 @@ error context, plus `code` and `hint`:
 - `code` is the server's machine-readable classification, or `None`. Task
   failures carry one: `TASK_NOT_REGISTERED` (the token names no live task —
   never started, terminated, replaced, or the engine restarted — or its
-  version was deleted: call the pipe by the place and name the answer gives,
-  without a version, and stop the old run first if the answer says so),
+  version was deleted: call the pipe by name without a version, by the place
+  and name the answer gives, and stop the old run first if the answer says so;
+  an address with the version, `acme.docBrain.webhook_1:1`, can be answered
+  only `acme.docBrain has no version 1`, which names no place: call that
+  address without its version),
   `TASK_AMBIGUOUS`, `TASK_COMPLETED` (the run finished before the request
   could be served; a start of a scan or listener source whose run finished
   cleanly counts as started and raises nothing), `TASK_STOPPED`,
