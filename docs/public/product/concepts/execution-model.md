@@ -93,11 +93,22 @@ feel live.
 
 ## How the engine parallelises
 
-The engine is written in C++ and runs each pipeline run on its own thread pool.
-Concurrent requests to the same pipeline do not queue behind each other —
-the engine spawns an independent execution context for each incoming task. A
-slow request (a large document going through OCR, embedding, and an LLM call)
-does not block a fast one (a short question answered directly by the LLM).
+The engine is written in C++ and runs each pipeline run on its own thread pool,
+bounded by the run's concurrency cap (`threads` in `use()`, `threadCount` in
+engine config, default `64`). Up to that cap, concurrent requests to the same
+pipeline do not queue behind each other — the engine spawns an independent
+execution context for each incoming task, so a slow request (a large document
+going through OCR, embedding, and an LLM call) does not block a fast one (a
+short question answered directly by the LLM).
+
+Every active data pipe holds one of those `threadCount` slots for its entire
+lifetime, from `pipe.open()` until `pipe.close()` (or until the idle reaper
+reclaims an inactive pipe after 60 seconds of inactivity). If open pipes occupy
+every slot on a run, subsequent `send()`, `chat()`, standalone `client.tool()`,
+and `pipe.open()` calls on that run queue silently — with no busy status,
+warning, or timeout of their own — until a pipe closes or is reaped
+(`DataPipe.tool()` reuses its own open pipe's slot). Close idle pipes promptly
+or start the run with a higher `threads` count.
 
 ### Streaming execution
 
