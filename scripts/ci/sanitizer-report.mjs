@@ -100,9 +100,9 @@ export const KNOWN_THIRD_PARTY = [
 		allocatedBy:
 			/^in Aws::S3::Model::GetObjectRequest::GetResponseChecksumAlgorithmNames\(\) const \((?:[^()]*\/)?libobjstore\.so\)$/,
 		reason:
-			'the AWS SDK linked into the objstore node moves the strings of its own vector while it grows, ' +
-			'and ASan reports a container-overflow on one of them; both stacks lie in that SDK function ' +
-			'and libc++ headers, with no frame of ours above the SDK call.',
+			'the AWS SDK in the objstore node comes from the shared vcpkg cache, built without ASan, while the ' +
+			'vector code it calls runs from an instrumented copy, so the container annotations disagree; both ' +
+			'stacks lie in that SDK function and libc++ headers, with no frame of ours above the SDK call.',
 		link: KNOWN_ISSUE,
 	},
 ];
