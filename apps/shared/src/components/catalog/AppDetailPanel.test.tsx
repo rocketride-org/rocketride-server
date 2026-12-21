@@ -35,6 +35,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { AppManifestEntry } from 'shell';
 
 import { AppDetailPanel } from './AppDetailPanel';
+import { ListingNotFound } from './ListingNotFound';
 import { SHELL_PALETTE } from './palette';
 
 /**
@@ -105,4 +106,32 @@ test('without a public name the publisher line shows the developer id once', () 
 	const html = panelHtml({ id: 'zeta.notes', moduleId: 'zeta_notes', publisher: 'zeta' });
 	assert.equal((html.match(/>zeta</g) ?? []).length, 1);
 	assert.doesNotMatch(html, /DEVELOPER|Unknown/);
+});
+
+/** The panel as the drawer or the listing page, open on a neutral entry with `fields` over it. */
+function variantHtml(variant: 'drawer' | 'page', fields: Partial<AppManifestEntry> = {}, more: Record<string, unknown> = {}): string {
+	const app = { id: 'acme.chat', moduleId: 'acme_chat', name: 'Chat', description: 'Talk.', publisher: 'acme', ...fields } as AppManifestEntry;
+	return renderToStaticMarkup(<AppDetailPanel t={SHELL_PALETTE} app={app} open onClose={() => {}} ctaLabel="Add" onCta={() => {}} variant={variant} {...more} />);
+}
+
+test('the listing page has no backdrop and no cost stat; the drawer keeps both', () => {
+	const costPer1k = { tokens: 1200, cents: 3, period: 202611 };
+	const drawer = variantHtml('drawer', { costPer1k });
+	assert.match(drawer, /rgba\(0,0,0,0\.30\)/);
+	assert.match(drawer, /position:fixed/);
+	assert.match(drawer, /Cost per 1,000 requests/);
+	const page = variantHtml('page', { costPer1k });
+	assert.doesNotMatch(page, /rgba\(0,0,0,0\.30\)/);
+	assert.doesNotMatch(page, /position:fixed/);
+	assert.doesNotMatch(page, /Cost per 1,000 requests/);
+	assert.match(page, /max-width:944px/);
+	assert.match(page, /<h1[^>]*tabindex="-1"/);
+	assert.match(page, /Back/);
+});
+
+test('a listing address the catalog does not hold says so and leads back to the Catalog', () => {
+	const html = renderToStaticMarkup(<ListingNotFound t={SHELL_PALETTE} onBack={() => {}} />);
+	assert.match(html, />Not in the Catalog</);
+	assert.match(html, /Nothing you can open lives at this address\./);
+	assert.match(html, /Go to the Catalog/);
 });

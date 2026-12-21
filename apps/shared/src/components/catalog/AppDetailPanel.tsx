@@ -7,7 +7,7 @@
 // APP DETAIL PANEL — Apple-style slide-in detail view
 // =============================================================================
 
-import React, { type CSSProperties, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
@@ -67,6 +67,12 @@ interface AppDetailPanelProps {
 	isMobile?: boolean;
 	/** True for a brief window right after the app was added — plays a one-shot success animation on the CTA. */
 	justAdded?: boolean;
+	/**
+	 * How the panel shows (default 'drawer'): 'drawer' slides in over the page;
+	 * 'page' is the listing page, in the page's flow (no backdrop, no Escape,
+	 * no scroll lock, no public counts).
+	 */
+	variant?: 'drawer' | 'page';
 }
 
 // =============================================================================
@@ -172,9 +178,19 @@ const ApiGroup: React.FC<ApiGroupProps> = ({ s, title, hint, rows, idOf, onEndpo
  * an agent's panel ends with its API (its address, its sources, its other nodes).
  */
 export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
-	app, t, open, onClose, ctaLabel, onCta, onCancelRequest, notice, isMobile = false, justAdded = false,
+	app, t, open, onClose, ctaLabel, onCta, onCancelRequest, notice, isMobile = false, justAdded = false, variant = 'drawer',
 }) => {
 	const apiS = useMemo(() => apiStyles(t), [t]);
+	const page = variant === 'page';
+
+	// The listing page starts at the top, with the focus on its name
+	const titleRef = useRef<HTMLHeadingElement | null>(null);
+	const appId = app?.id;
+	useEffect(() => {
+		if (!page || !appId) return;
+		titleRef.current?.focus();
+		window.scrollTo(0, 0);
+	}, [page, appId]);
 	const [readmeContent, setReadmeContent] = useState('');
 
 	// One-shot "Added" success flash on the CTA: when justAdded flips true, show a
@@ -253,22 +269,23 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 	}, []);
 
 	// Close on Escape while open — additive on both layouts, mirrors the Back button.
+	// The listing page is a page, not an overlay: Escape leaves it alone.
 	useEffect(() => {
-		if (!open) return;
+		if (!open || page) return;
 		const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
 		document.addEventListener('keydown', onKey);
 		return () => document.removeEventListener('keydown', onKey);
-	}, [open, onClose]);
+	}, [open, onClose, page]);
 
 	// Lock body scroll only for the full-screen mobile sheet. The desktop slide-in
 	// keeps its prior behavior (background scrollable). Restore on close/unmount so a
 	// route change with the sheet open never strands the page non-scrollable.
 	useEffect(() => {
-		if (!open || !isMobile) return;
+		if (!open || !isMobile || page) return;
 		const prevOverflow = document.body.style.overflow;
 		document.body.style.overflow = 'hidden';
 		return () => { document.body.style.overflow = prevOverflow; };
-	}, [open, isMobile]);
+	}, [open, isMobile, page]);
 
 	// Base URL for resolving relative paths in the readme (e.g. ./assets/img.png)
 	const readmeBase = readmePath ? readmePath.substring(0, readmePath.lastIndexOf('/') + 1) : '';
@@ -287,12 +304,16 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 		{ label: 'CATEGORY',  value: entryLabel(app) ?? '—' },
 	];
 	// Cost per 1,000 requests: only when the catalog sent the average (enough
-	// usage from enough customers); the stat is left out otherwise.
-	const costStat = costStatOf(app.costPer1k);
+	// usage from enough customers); the stat is left out otherwise, and on the
+	// listing page, which shows no public counts.
+	const costStat = page ? null : costStatOf(app.costPer1k);
 	if (costStat) stats.push(costStat);
 
-	// Panel container style
-	const panelStyle: CSSProperties = {
+	// Panel container style: the listing page sits in the page's flow
+	const panelStyle: CSSProperties = page ? {
+		width: '100%', maxWidth: 944, margin: '0 auto',
+		fontFamily: t.font, color: t.textPri,
+	} : {
 		position: 'fixed', top: 0, right: 0, bottom: 0,
 		width: isMobile ? '100%' : '60%',
 		maxWidth: isMobile ? '100%' : 720,
@@ -320,8 +341,8 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 		<>
 			<style>{CTA_POP_KEYFRAMES}</style>
 
-			{/* Backdrop */}
-			<div style={backdropStyle} onClick={onClose} />
+			{/* Backdrop (the drawer only) */}
+			{!page && <div style={backdropStyle} onClick={onClose} />}
 
 			{/* A source's endpoint dialog: the shared one, over the panel */}
 			<EndpointInfoModal
@@ -378,7 +399,7 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 
 					{/* App info */}
 					<div style={{ flex: 1 }}>
-						<h1 style={{ margin: 0, fontSize: 24, fontWeight: 800, color: t.textPri, letterSpacing: -0.5 }}>
+						<h1 ref={titleRef} tabIndex={page ? -1 : undefined} style={{ margin: 0, fontSize: 24, fontWeight: 800, color: t.textPri, letterSpacing: -0.5, outline: page ? 'none' : undefined }}>
 							{app.name}
 						</h1>
 						<p style={{ margin: '4px 0 0', fontSize: 14, color: t.textSec }}>

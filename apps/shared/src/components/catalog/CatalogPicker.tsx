@@ -31,6 +31,8 @@ import { CategoryFilter } from './CategoryFilter';
 import { canLaunchEntry, isAgentEntry, isAnonymousEntry, launchEntry, type LaunchSurface } from './agentEntry';
 import { catalogActionLabel, catalogActionRoute } from './catalogAction';
 import type { Shelf } from './catalogParts';
+import { listingMatches, listingView } from './listingAddress';
+import { ListingNotFound } from './ListingNotFound';
 import { SHELL_PALETTE, type CatalogView, type ICatalogPalette } from './palette';
 import { useCatalogApps } from './useCatalogApps';
 import { useMyAppRequests } from './useMyAppRequests';
@@ -99,6 +101,15 @@ export interface ICatalogPickerProps {
 	viewerWorkspace?: { name: string; developerId?: string };
 	/** The 'parts' layout's search as it first shows (a host's `?q=`); read once on mount. */
 	initialQuery?: string;
+	/**
+	 * The listing the host's address shows (its `app` value, for example
+	 * `acme/chat`); set, the listing page shows in place of the entries.
+	 */
+	listing?: string | null;
+	/** Given, pressing an entry calls it (the host changes the address) instead of opening the drawer. */
+	onOpenListing?: (app: AppManifestEntry) => void;
+	/** The listing page's Back and "Go to the Catalog" (the host clears the address). */
+	onCloseListing?: () => void;
 }
 
 // =============================================================================
@@ -111,7 +122,7 @@ export interface ICatalogPickerProps {
  *
  * @param props - {@link ICatalogPickerProps}.
  */
-export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, view = 'grid', palette, excludeIds, onSignIn, onEvent, onReadyChange, footer, layout = 'store', viewerWorkspace, initialQuery }) => {
+export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, view = 'grid', palette, excludeIds, onSignIn, onEvent, onReadyChange, footer, layout = 'store', viewerWorkspace, initialQuery, listing, onOpenListing, onCloseListing }) => {
 	// The host's colours, and the catalog read: every page of it, under the
 	// host's shell filter (the one filter the server applies)
 	const t = palette ?? SHELL_PALETTE;
@@ -234,13 +245,41 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		setDetailApp(null);
 	}, [identity, detailApp]);
 
+	// -- The listing page ----------------------------------------------------------
+	// What the host's listing address shows. The picker stays mounted under it,
+	// so the switch and the search are as she left them when she comes back.
+	const listingShown = useMemo(
+		() => (listing ? listingView(listing, shownApps, { loading: loading || loadingMore, failed: failed || timedOut }) : null),
+		[listing, shownApps, loading, loadingMore, failed, timedOut],
+	);
+	const closeListing = useCallback(() => onCloseListing?.(), [onCloseListing]);
+	// The listing page starts at the top: the Catalog's scroll is kept when a
+	// listing is opened and put back when the address leaves it
+	const listScroll = useRef<number | null>(null);
+	const hadListing = useRef(Boolean(listing));
+	useEffect(() => {
+		const had = hadListing.current;
+		hadListing.current = Boolean(listing);
+		if (!had || listing || listScroll.current === null) return;
+		window.scrollTo(0, listScroll.current);
+		listScroll.current = null;
+	}, [listing]);
+
 	// -- Actions ---------------------------------------------------------------------
 	const handleAppClick = useCallback((app: AppManifestEntry) => {
+		// A host with listing addresses opens the listing page; one already showing it stays
+		if (onOpenListing) {
+			if (listing && listingMatches(app, listing)) return;
+			onEvent?.({ type: 'view', appId: app.id });
+			if (!listing) listScroll.current = window.scrollY;
+			onOpenListing(app);
+			return;
+		}
 		onEvent?.({ type: 'view', appId: app.id });
 		if (clearTimer.current) { clearTimeout(clearTimer.current); clearTimer.current = null; }
 		setDetailApp(app);
 		requestAnimationFrame(() => setPanelOpen(true));
-	}, [onEvent]);
+	}, [onEvent, onOpenListing, listing]);
 
 	const handleDetailClose = useCallback(() => {
 		setPanelOpen(false);
@@ -325,6 +364,46 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		if (catalogActionRoute(app, identity) === 'add') keep(app.id);
 		handleCta(app);
 	}, [identity, keep, handleCta]);
+
+	// The listing page: the entry, placeholder rows while the catalog is read,
+	// the failure and Retry, or "Not in the Catalog"
+	if (listingShown) {
+		return (
+			<div style={{ fontFamily: t.font, color: t.textPri }}>
+				<style>{KEYFRAMES}</style>
+				{listingShown.kind === 'entry' ? (
+					<AppDetailPanel
+						variant="page"
+						app={listingShown.entry}
+						t={t}
+						open
+						onClose={closeListing}
+						ctaLabel={parts ? partsLabel(getCtaLabel(listingShown.entry)) : getCtaLabel(listingShown.entry)}
+						justAdded={justAddedId === listingShown.entry.id}
+						onCta={parts ? partsCta : handleCta}
+						onCancelRequest={requests.has(listingShown.entry.id) ? () => void cancel(listingShown.entry.id).catch((err: unknown) => console.log('[CatalogPicker] cancel failed:', err)) : undefined}
+						notice={!canLaunchEntry(shellApi, listingShown.entry) ? AGENT_HOST_NOTICE : undefined}
+						isMobile={isMobile}
+					/>
+				) : listingShown.kind === 'loading' ? (
+					<div style={{ paddingTop: 20 }}>
+						{Array.from({ length: 6 }).map((_, i) => (
+							<AppListRowSkeleton key={`skeleton-${i}`} t={t} index={i} />
+						))}
+					</div>
+				) : listingShown.kind === 'failed' ? (
+					<div style={{ padding: '40px 0', textAlign: 'center' }}>
+						<p style={{ margin: '0 0 12px', color: t.textMuted, fontSize: 14 }}>Couldn't load the catalog. Check your connection, then retry.</p>
+						<Button variant="secondary" small onClick={retry}>
+							Retry
+						</Button>
+					</div>
+				) : (
+					<ListingNotFound t={t} onBack={closeListing} />
+				)}
+			</div>
+		);
+	}
 
 	return (
 		<div style={{ fontFamily: t.font, color: t.textPri }}>
