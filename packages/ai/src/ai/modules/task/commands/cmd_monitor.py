@@ -54,7 +54,7 @@ hub that respects access permissions and client preferences.
 
 import time
 import asyncio
-from typing import TYPE_CHECKING, Dict, Any, List, Optional
+from typing import TYPE_CHECKING, Awaitable, Callable, Dict, Any, List, Optional, Tuple
 from ai.common.dap import DAPConn, TransportBase
 from ai.account.audience import deploy_scope_of, parse_audience
 from ai.account.models import (
@@ -74,6 +74,55 @@ from ai.modules.task.types import SessionChanged, TaskError, TaskPermissionDenie
 
 #: The refusal of a monitor change whose session was replaced while it awaited (R314)
 MONITOR_SESSION_CHANGED = 'The session changed while the monitor was set: set it again'
+
+#: The event types that describe the platform, no one caller's runs: subscribed
+#: and delivered only to a platform operator (``_is_platform_operator``)
+PLATFORM_WIDE_TYPES = EVENT_TYPE.OPS | EVENT_TYPE.DASHBOARD | EVENT_TYPE.MODEL
+
+#: The platform-wide types no run carries: subscribed on the ``*`` wildcard only
+WILDCARD_ONLY_TYPES = EVENT_TYPE.OPS | EVENT_TYPE.MODEL
+
+#: Told when a connection's subscription gains an event type (``register_subscription_listener``)
+SubscriptionListener = Callable[['MonitorCommands'], Awaitable[None]]
+
+#: The listeners, each with the event types it is told about.
+_SUBSCRIPTION_LISTENERS: List[Tuple[EVENT_TYPE, SubscriptionListener]] = []
+
+
+def register_subscription_listener(event_type: EVENT_TYPE, listener: SubscriptionListener) -> None:
+    """
+    Register a listener told when a connection newly subscribes one of ``event_type``'s bits.
+
+    For whatever serves an event type from outside the task server (a deployment's
+    model server relay serves ``MODEL``): it sends the new subscriber the current
+    state, as the server does for ``SUMMARY`` and ``TASK``, and can start the
+    source it relays. The listener is awaited inside the subscription request,
+    after the subscription is registered and its permission checked; what it
+    raises is dropped, and the subscription stands.
+
+    What a listener sends the connection, then or later, goes through
+    ``send_server_event``, never the connection's raw ``send_event``: that is
+    the path that reads the subscription, the endpoint scope and the operator
+    privilege as they stand when the event leaves. A session replaced while
+    the listener awaited has had its subscriptions cleared, so it is sent
+    nothing unless it subscribed and qualifies itself.
+
+    Args:
+        event_type: The bits to be told about.
+        listener: Called with the subscribing connection.
+    """
+    _SUBSCRIPTION_LISTENERS.append((event_type, listener))
+
+
+def unregister_subscription_listener(listener: SubscriptionListener) -> None:
+    """
+    Remove a listener; one that is not registered is ignored.
+
+    Compared by equality, not identity: a bound method is a new object each
+    time it is read off its instance (``relay.subscribed is relay.subscribed``
+    is False), and two reads of it compare equal.
+    """
+    _SUBSCRIPTION_LISTENERS[:] = [entry for entry in _SUBSCRIPTION_LISTENERS if entry[1] != listener]
 
 
 # Only import for type checking to avoid circular import errors
@@ -219,10 +268,10 @@ class MonitorCommands(DAPConn):
         # Step 3: bitmask must match
         if not (event_type & self._monitors['*']):
             return
-        # Step 3b: the platform-wide streams (OPS, DASHBOARD) are masked at
-        # DELIVERY too (plan 7.5, B31): a permission that lapsed mid-session
+        # Step 3b: the platform-wide streams (OPS, DASHBOARD, MODEL) are masked
+        # at DELIVERY too (plan 7.5, B31): a permission that lapsed mid-session
         # stops them at once, whatever the retained subscription says
-        if event_type & (EVENT_TYPE.OPS | EVENT_TYPE.DASHBOARD) and not self._is_platform_operator():
+        if event_type & PLATFORM_WIDE_TYPES and not self._is_platform_operator():
             return
         # Step 4: org scoping
         if org_id is not None and hasattr(self, '_account_info') and self._account_info:
@@ -240,7 +289,7 @@ class MonitorCommands(DAPConn):
 
     def _is_platform_operator(self) -> bool:
         """
-        Whether this connection may see platform-wide streams (``OPS``, ``DASHBOARD`` on ``*``).
+        Whether this connection may see platform-wide streams (``OPS``, ``DASHBOARD``, ``MODEL`` on ``*``).
 
         Returns:
             True for ``sys.admin`` or the server's own ``internal`` identity.
@@ -496,6 +545,8 @@ class MonitorCommands(DAPConn):
           so the client can display a "not running" indicator.
         - TASK: Sends the list of all currently active tasks owned by this user,
           so the client knows which tasks are already in-progress.
+        - A type served from outside the task server (MODEL): its registered
+          listener is told, and sends its own (``register_subscription_listener``).
 
         The running-task snapshot and the active task list are sent only to a
         connection that holds ``task.monitor``, the permission the live
@@ -587,6 +638,19 @@ class MonitorCommands(DAPConn):
                     still_the_session()
                     if self._may_monitor():
                         await self._send_running_snapshot()
+            except SessionChanged:
+                raise
+            except Exception:
+                pass
+
+        # What serves a type from outside the task server sends its own
+        # catch-up (register_subscription_listener), to this session only
+        for listened, listener in list(_SUBSCRIPTION_LISTENERS):
+            if not (new & listened):
+                continue
+            still_the_session()
+            try:
+                await listener(self)
             except SessionChanged:
                 raise
             except Exception:
@@ -734,9 +798,11 @@ class MonitorCommands(DAPConn):
         session_changed = MONITOR_SESSION_CHANGED
 
         # OPS is engine-level and reachable only through the wildcard, by an
-        # operator (plan 7.5): a control-scoped subscription never carries it
-        if token != '*' and type & EVENT_TYPE.OPS:
-            raise PermissionError('OPS is subscribed on the wildcard, by sys.admin')
+        # operator (plan 7.5): a control-scoped subscription never carries it.
+        # MODEL is the model server's, no run's, and is held to the same rule
+        if token != '*' and type & WILDCARD_ONLY_TYPES:
+            refused = 'OPS' if type & EVENT_TYPE.OPS else 'MODEL'
+            raise PermissionError(f'{refused} is subscribed on the wildcard, by sys.admin')
 
         # If we are supposed to monitor all tasks...
         if token == '*':
@@ -744,9 +810,10 @@ class MonitorCommands(DAPConn):
             if project_id or source:
                 raise ValueError('You must specifiy either token or project_id/source, not both')
             # Platform-wide bits on the wildcard are an operator's (plan 7.5):
-            # OPS is every shared engine's internals, DASHBOARD every connection
-            if type & (EVENT_TYPE.OPS | EVENT_TYPE.DASHBOARD) and not self._is_platform_operator():
-                raise PermissionError('OPS and DASHBOARD subscriptions require sys.admin')
+            # OPS is every shared engine's internals, DASHBOARD every
+            # connection, MODEL the model server every tenant's models run on
+            if type & PLATFORM_WIDE_TYPES and not self._is_platform_operator():
+                raise PermissionError('OPS, DASHBOARD and MODEL subscriptions require sys.admin')
 
             event_key = '*'
             event_id = None

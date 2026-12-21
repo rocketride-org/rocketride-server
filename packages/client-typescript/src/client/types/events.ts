@@ -35,7 +35,8 @@ import type { PIPELINE_RESULT } from './data.js';
  * Event Categories:
  * ----------------
  * NONE: Unsubscribe from all events (cleanup and disconnection)
- * ALL: Every category except OPS (comprehensive monitoring; OPS is added explicitly)
+ * ALL: Every category except OPS and MODEL (comprehensive monitoring; those two are added explicitly)
+ * MODEL: Model server events (models, GPUs, connections, statistics) - sys.admin only
  * DEBUGGER: Debug-specific events for debugging protocol communication
  * DETAIL: Real-time processing events requiring immediate client attention
  * SUMMARY: Periodic status summaries suitable for dashboard monitoring
@@ -52,6 +53,8 @@ import type { PIPELINE_RESULT } from './data.js';
  *      complete visibility into task execution and debugging activities.
  *      It does not include OPS (1 << 10), the operator-only stream of a shared
  *      engine's engine-level output: an operator subscribes ALL | OPS.
+ *      Nor does it include MODEL (1 << 11), the operator-only stream of the
+ *      model server's events, which an operator names the same way.
  *
  * DEBUGGER: Debug protocol events including breakpoint hits, variable
  *           changes, stack traces, and debugging session management.
@@ -138,7 +141,10 @@ export enum EVENT_TYPE {
 	/** Engine-level output of SHARED engines (counts, errors, bare prints, start/stop/crash); sys.admin only */
 	OPS = 1 << 10,
 
-	/** Convenience combination - every category except OPS (an operator opts into that one explicitly) */
+	/** Model server events (apaevt_model) the server relays from its model server; sys.admin only */
+	MODEL = 1 << 11,
+
+	/** Convenience combination - every category except OPS and MODEL (an operator opts into those explicitly) */
 	ALL = DEBUGGER | DETAIL | SUMMARY | OUTPUT | FLOW | TASK | SSE | DASHBOARD | BILLING | DEPLOY,
 }
 

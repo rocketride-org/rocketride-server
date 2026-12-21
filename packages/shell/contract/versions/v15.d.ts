@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-17T19:54:54.321Z
-// Source commit: 934e56afe93f1b4c6050753e8d5073ca985b8d3e
+// Generated:     2026-12-19T22:24:13.924Z
+// Source commit: 885ce71974313203c16cbc4fd65a144e292cdeb3
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -3860,7 +3860,8 @@ export type DashboardEvent = DashboardConnectionAdded | DashboardConnectionRemov
  * Event Categories:
  * ----------------
  * NONE: Unsubscribe from all events (cleanup and disconnection)
- * ALL: Every category except OPS (comprehensive monitoring; OPS is added explicitly)
+ * ALL: Every category except OPS and MODEL (comprehensive monitoring; those two are added explicitly)
+ * MODEL: Model server events (models, GPUs, connections, statistics) - sys.admin only
  * DEBUGGER: Debug-specific events for debugging protocol communication
  * DETAIL: Real-time processing events requiring immediate client attention
  * SUMMARY: Periodic status summaries suitable for dashboard monitoring
@@ -3877,6 +3878,8 @@ export type DashboardEvent = DashboardConnectionAdded | DashboardConnectionRemov
  *      complete visibility into task execution and debugging activities.
  *      It does not include OPS (1 << 10), the operator-only stream of a shared
  *      engine's engine-level output: an operator subscribes ALL | OPS.
+ *      Nor does it include MODEL (1 << 11), the operator-only stream of the
+ *      model server's events, which an operator names the same way.
  *
  * DEBUGGER: Debug protocol events including breakpoint hits, variable
  *           changes, stack traces, and debugging session management.
@@ -3951,7 +3954,9 @@ export declare enum EVENT_TYPE {
     DEPLOY = 512,
     /** Engine-level output of SHARED engines (counts, errors, bare prints, start/stop/crash); sys.admin only */
     OPS = 1024,
-    /** Convenience combination - every category except OPS (an operator opts into that one explicitly) */
+    /** Model server events (apaevt_model) the server relays from its model server; sys.admin only */
+    MODEL = 2048,
+    /** Convenience combination - every category except OPS and MODEL (an operator opts into those explicitly) */
     ALL = 1023
 }
 interface TaskRunningEntry {

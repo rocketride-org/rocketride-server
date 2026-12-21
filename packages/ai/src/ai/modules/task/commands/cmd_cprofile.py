@@ -35,6 +35,11 @@ Proxy mode (target is a control id):
     Task._send_data(), the same mechanism used for rrext_process commands.
     The engine subprocess has its own CProfileManager singleton.
 
+Proxy mode (target is a registered name):
+    Forwards the profiling command to a process a deployment registered
+    (``register_profile_target``), such as the model server the server
+    fronts. ``sys.admin`` only.
+
 Primary Responsibilities:
 --------------------------
 1. Handles DAP 'rrext_cprofile_start' — start a profiling session
@@ -51,7 +56,7 @@ Architecture:
 - Proxies to engine subprocesses via the same path as cmd_data.py
 """
 
-from typing import TYPE_CHECKING, Dict, Any
+from typing import TYPE_CHECKING, Awaitable, Callable, Dict, Any
 from ai.common.dap import DAPConn, TransportBase
 from .engine_access import engine_for, wait_running
 from ..engine_key import key_owner
@@ -73,6 +78,46 @@ PROFILE_REQUIRED = 'private engine or sys.admin'
 
 #: The rungs whose controls may profile their own private engine.
 _PROFILE_RUNGS = ('spec', 'me')
+
+#: What a refused profile request of a registered process needed.
+PROCESS_PROFILE_REQUIRED = 'sys.admin'
+
+
+# =============================================================================
+# REGISTERED PROFILE TARGETS
+# =============================================================================
+
+#: Carries one profile request to a registered process and returns the answer's body.
+ProfileProxy = Callable[['CProfileCommands', Dict[str, Any]], Awaitable[Any]]
+
+#: The processes a ``target`` may name besides a control: name -> the proxy that reaches it.
+#: A deployment registers one for a process the server fronts (its model server), which is
+#: then profiled with the same commands as the server and an engine subprocess.
+_PROFILE_TARGETS: Dict[str, ProfileProxy] = {}
+
+
+def register_profile_target(name: str, proxy: ProfileProxy) -> None:
+    """
+    Register a process the ``rrext_cprofile_*`` commands reach by naming it in ``target``.
+
+    The process answers the same commands with the same arguments. Only ``sys.admin``
+    (and the server's ``internal`` identity) may profile it.
+
+    Args:
+        name: The ``target`` value that names the process. Never a control id.
+        proxy: Called with the connection and the request; returns the answer's body.
+
+    Raises:
+        ValueError: The name is empty or has the form of a control id.
+    """
+    if not name or not isinstance(name, str) or name.startswith('='):
+        raise ValueError(f'A profile target is a name, never a control id: {name!r}')
+    _PROFILE_TARGETS[name] = proxy
+
+
+def unregister_profile_target(name: str) -> None:
+    """Remove a registered profile target; a name that is not registered is ignored."""
+    _PROFILE_TARGETS.pop(name, None)
 
 
 # =============================================================================
@@ -154,6 +199,34 @@ class CProfileCommands(DAPConn):
         error.required = PROFILE_REQUIRED
         raise error
 
+    async def _proxy(self, request: Dict[str, Any], target: str) -> Dict[str, Any]:
+        """
+        Forward a cProfile command to what ``target`` names: a registered process, else a control's engine.
+
+        Args:
+            request: The original inbound DAP request from the client.
+            target: A registered profile target's name, or a control id.
+
+        Returns:
+            DAP response with the target's result body.
+
+        Raises:
+            PermissionError: A registered process is profiled by ``sys.admin`` only;
+                ``required`` names what was needed.
+        """
+        proxy = _PROFILE_TARGETS.get(target) if isinstance(target, str) else None
+        if proxy is None:
+            return await self._proxy_to_task(request, target)
+
+        # A registered process serves every tenant: operators only
+        sys_perms = getattr(self._account_info, 'sysPermissions', None) or []
+        if 'sys.admin' not in sys_perms and 'internal' not in sys_perms:
+            error = PermissionError('Profiling this process requires sys.admin')
+            error.required = PROCESS_PROFILE_REQUIRED
+            raise error
+
+        return self.build_response(request, body=await proxy(self, request))
+
     async def _proxy_to_task(self, request: Dict[str, Any], target: str) -> Dict[str, Any]:
         """
         Forward a cProfile command to a pipeline's engine subprocess.
@@ -230,7 +303,7 @@ class CProfileCommands(DAPConn):
 
         # Proxy mode — forward to engine subprocess
         if target:
-            return await self._proxy_to_task(request, target)
+            return await self._proxy(request, target)
 
         # Direct mode — profile the local process
         session = args.get('session', None)
@@ -261,7 +334,7 @@ class CProfileCommands(DAPConn):
 
         # Proxy mode
         if target:
-            return await self._proxy_to_task(request, target)
+            return await self._proxy(request, target)
 
         # Direct mode
         result = profiler.stop(self._owner_id())
@@ -290,7 +363,7 @@ class CProfileCommands(DAPConn):
 
         # Proxy mode
         if target:
-            return await self._proxy_to_task(request, target)
+            return await self._proxy(request, target)
 
         # Direct mode
         result = profiler.status()
@@ -319,7 +392,7 @@ class CProfileCommands(DAPConn):
 
         # Proxy mode
         if target:
-            return await self._proxy_to_task(request, target)
+            return await self._proxy(request, target)
 
         # Direct mode
         result = profiler.report()
@@ -353,7 +426,7 @@ class CProfileCommands(DAPConn):
 
         # Proxy mode — forward to engine subprocess
         if target:
-            return await self._proxy_to_task(request, target)
+            return await self._proxy(request, target)
 
         # Direct mode — build the tree from the local profiler's stored stats
         max_depth = args.get('max_depth', 50)
@@ -391,7 +464,7 @@ class CProfileCommands(DAPConn):
 
         # Proxy mode
         if target:
-            return await self._proxy_to_task(request, target)
+            return await self._proxy(request, target)
 
         # Direct mode
         result = profiler.threads()

@@ -1243,6 +1243,18 @@ async def test_ops_on_a_control_is_refused_with_the_permission_code():
 
 
 @pytest.mark.asyncio
+async def test_model_on_a_control_is_refused_with_the_permission_code():
+    """MODEL is the model server's, no run's: on a control it is refused as OPS is, naming itself."""
+    from ai.modules.task.types import TaskPermissionDenied
+
+    conn = _make_conn(account_info=_account_info())
+    conn.get_token_slot = MagicMock(return_value=KEY)
+
+    with pytest.raises(TaskPermissionDenied, match='MODEL is subscribed on the wildcard'):
+        await MonitorCommands.on_rrext_monitor(conn, {'arguments': {'types': ['model']}})
+
+
+@pytest.mark.asyncio
 async def test_a_changed_session_keeps_its_own_refusal_without_the_permission_code():
     from ai.modules.task.types import SessionChanged, TaskPermissionDenied
 

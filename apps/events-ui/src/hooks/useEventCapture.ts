@@ -273,14 +273,14 @@ export function useEventCapture(): IUseEventCaptureResult {
 	/** Select every subscription category. */
 	const selectAllTypes = useCallback(() => {
 		// Every task-scoped category, keeping whatever platform-wide stream
-		// (DASHBOARD, OPS) the operator already picked. Those two are an
+		// (DASHBOARD, OPS, MODEL) the operator already picked. Those are an
 		// explicit toggle: the server refuses them on a task address, and on
 		// the wildcard without sys.admin, and this hook cannot know the
 		// caller's operator state
 		setConfig((c) => ({
 			...c,
 			types: EVENT_TYPE_NAMES.filter(
-				(name) => (name !== 'OPS' && name !== 'DASHBOARD') || c.types.includes(name),
+				(name) => (name !== 'OPS' && name !== 'DASHBOARD' && name !== 'MODEL') || c.types.includes(name),
 			),
 		}));
 	}, []);
