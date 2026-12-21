@@ -35,8 +35,7 @@ operators and casts in its own schema ahead of ``pg_catalog``.
 What is checked: the guard stops the SERVER sending past the cap (the
 docstrings of ``cumulative_guard`` and ``chunk_guard``) under such a path, so
 the door process never receives more than its bounds; and a node-owned cast to
-text never shrinks a column's measured size. The wire gate's own bound is
-test_pg_gate.py's.
+text never shrinks a column's measured size.
 
 Live: ``RR_TEST_PG_DSN`` (the tenant role's DSN: a non-superuser in its own
 database). Skipped without it.

@@ -70,7 +70,7 @@ async function firstRunArgs(tasksFile, name, options, bracket) {
 const TARGETS = [
 	['packages/ai/scripts/tasks.js', 'ai:run-pytest'],
 	['packages/client-python/scripts/tasks.js', 'client-python:run-pytest', 'py-test-server'],
-	['packages/client-mcp/scripts/tasks.js', 'client-mcp:run-pytest', 'mcp-test-server'],
+	['packages/client-mcp/scripts/tasks.js', 'client-mcp:run-pytest'],
 	['packages/server/scripts/tasks.js', 'server:run-rocketlib-test'],
 	['packages/client-typescript/scripts/tasks.js', 'client-typescript:cli-parity'],
 ];
