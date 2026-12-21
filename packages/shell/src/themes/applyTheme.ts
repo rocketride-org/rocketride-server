@@ -56,12 +56,15 @@ const cloneTokens = (tokens: ThemeTokens): ThemeTokens => JSON.parse(JSON.string
 export async function fetchAndApplyTheme(themeId: string, basePath = '/themes'): Promise<ThemeTokens> {
 	const cacheKey = `${basePath}/${themeId}`;
 	const cached = _themeFetchCache.get(cacheKey);
-	if (cached) { const copy = cloneTokens(cached); applyTheme(copy); return copy; }
+	// Which theme is on, so the Desktop's colours follow a theme that is not RocketRide's (deskTokens)
+	const mark = () => document.documentElement.setAttribute('data-rr-theme', themeId);
+	if (cached) { const copy = cloneTokens(cached); mark(); applyTheme(copy); return copy; }
 	const response = await fetch(`${basePath}/${themeId}.json`);
 	if (!response.ok) throw new Error(`Theme '${themeId}' not found`);
 	const tokens: ThemeTokens = await response.json();
 	// Cache a private clone; the fresh `tokens` object is returned to the caller.
 	_themeFetchCache.set(cacheKey, cloneTokens(tokens));
+	mark();
 	applyTheme(tokens);
 	return tokens;
 }
