@@ -145,14 +145,6 @@ table is open are not seen until then, so the total shown can be out of
 date, but paging to the end and exporting all matching rows still reach
 every row. Close and reopen the table for a fresh count.
 
-Above the grid, `About N rows in the table (catalog estimate)` is the
-engine's own statistic for the whole table, read once when the table opens:
-PostgreSQL's `pg_class.reltuples`, MySQL's `information_schema.TABLES`
-`TABLE_ROWS` (approximate for InnoDB) and ClickHouse's `system.tables`
-`total_rows`. It ignores filters and can lag behind the table. A table
-PostgreSQL has never analysed, a ClickHouse view, and other dialects show no
-estimate.
-
 ## Writing and running queries
 
 A query document is a SQL editor over the results grid.
