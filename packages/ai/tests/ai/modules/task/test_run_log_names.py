@@ -532,15 +532,30 @@ class Faltering(FilesystemStore):
 
 
 async def test_a_stored_piece_the_store_cannot_be_asked_about_is_not_dropped(tmp_path, monkeypatch):
-    """The store fails to answer for a piece no catalog lists as stored: the run's log does not open, and keeps it."""
+    """The store fails to answer for a piece no catalog lists as stored: the run is logged, and the piece stays listed.
+
+    It stays as spooled and is not queued (there is nothing here to upload); the catalog the run stores
+    still lists it, and the next open asks the store again.
+    """
     monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 600)
     disk = Faltering(f'filesystem://{tmp_path / "store"}')
     store, spool = make_file_store(disk), tmp_path / 'spool'
     sealed, first = await stored_but_not_listed(store, spool, LOWER)
     disk.down = True
-    with pytest.raises(StorageError):
-        await start(store, spool, LOWER)
+    during = await start(store, spool, LOWER)
+    assert {seg['id']: seg['state'] for seg in during._control['segments']}.get(sealed[0]) == 'spooled'
+    assert sealed[0] not in during._upload_queue
+    during.say('logged while the store failed')
+    await during.end_run('ok')
     disk.down = False
+    listed = {seg['id']: seg['state'] for seg in (await reader_of(store, spool, LOWER)._load_control())['segments']}
+    assert listed.get(sealed[0]) == 'spooled'
+    reader = reader_of(store, spool, LOWER)
+    assert (await reader.segment_raw(sealed[0]))['data'] == first
+    # The run itself was logged
+    logged = [(await reader.segment_raw(seg_id))['data'] for seg_id in listed if seg_id not in sealed]
+    assert any('logged while the store failed' in data for data in logged)
+    restart(spool)
     again = await start(store, spool, LOWER)
     assert {seg['id']: seg['state'] for seg in again._control['segments']}.get(sealed[0]) == 'uploaded'
     assert (await reader_of(store, spool, LOWER).segment_raw(sealed[0]))['data'] == first

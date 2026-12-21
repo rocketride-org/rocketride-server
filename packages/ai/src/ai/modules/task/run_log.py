@@ -1552,9 +1552,10 @@ class RunLogWriter:
         Load the stream's control file from the store, or initialize one.
 
         'spooled' entries from a previous process are dropped (their spool
-        died with the container — the accepted loss window); 'uploaded'
-        entries are trusted (the ordering invariant guarantees the object
-        landed before the state flipped).
+        died with the container — the accepted loss window), unless the store
+        holds them whole, or does not answer for them (they stay listed);
+        'uploaded' entries are trusted (the ordering invariant guarantees the
+        object landed before the state flipped).
 
         How the stream's files are named is decided with it (``find_log``),
         before the first of them is touched.
@@ -1617,9 +1618,12 @@ class RunLogWriter:
         # died with a previous container is kept as 'uploaded' when the
         # store has it, whole (its upload landed, the catalog that would
         # have said so was never stored); else it is dropped (the accepted
-        # loss window). A store that fails to answer stops the open instead:
-        # the catalog it would store without the entry would leave the
-        # stored segment unreadable. The active descriptor follows the same rule.
+        # loss window). One the store fails to answer for stays listed as
+        # spooled, not queued (nothing here to upload): readers serve it from
+        # the store, and the next open asks again. Dropping it would leave a
+        # stored segment unreadable; stopping the open would leave the run
+        # unlogged, and every later one while the store keeps failing for it.
+        # The active descriptor follows the same rule.
         kept: List[Dict[str, Any]] = []
         lost = 0
         for seg in control.get('segments', []):
@@ -1630,7 +1634,16 @@ class RunLogWriter:
             if os.path.exists(seg_spool):
                 kept.append(seg)
                 self._upload_queue.append(int(seg['id']))
-            elif await self._stored_whole(seg):
+                continue
+            try:
+                stored = await self._stored_whole(seg)
+            except Exception as e:
+                self._debug(
+                    f'run-log {self._stream}: segment {seg["id"]} kept as spooled, the store did not answer: {e}'
+                )
+                kept.append(seg)
+                continue
+            if stored:
                 seg['state'] = 'uploaded'
                 kept.append(seg)
             else:
