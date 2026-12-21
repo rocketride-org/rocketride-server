@@ -103,7 +103,7 @@ export function useRowKeyboard<Row>(opts: IRowKeyboardOptions<Row>): IRowKeyboar
 		const table = tableRef.current;
 		const target = e.target as HTMLElement;
 		if (!table || !target.classList.contains('tabulator-row')) return;
-		rowFocusRef.current = rowFocusOf(target, displayRows(table), table.getRows('active')) ?? rowFocusRef.current;
+		rowFocusRef.current = rowFocusOf(target, displayRows(table)) ?? rowFocusRef.current;
 	};
 
 	/** Row keys on a focused row or the row holder. */
@@ -116,7 +116,8 @@ export function useRowKeyboard<Row>(opts: IRowKeyboardOptions<Row>): IRowKeyboar
 	};
 
 	/**
-	 * Refocus the focused row (or its neighbour) after a redraw detaches it.
+	 * Refocus the focused row (or its neighbour) after a redraw detaches it,
+	 * and keep focus in the grid when scrolling does.
 	 *
 	 * @param table - The newly built instance.
 	 */
@@ -127,13 +128,14 @@ export function useRowKeyboard<Row>(opts: IRowKeyboardOptions<Row>): IRowKeyboar
 			hasFocus: (el) => document.activeElement === el,
 			focusIsFree: () => !document.activeElement || document.activeElement === document.body,
 			rows: () => displayRows(table),
-			activeRows: () => table.getRows('active'),
 			focusRow,
 			focusHolder: () => containerRef.current?.querySelector<HTMLElement>(':scope > .tabulator-tableholder')?.focus({ preventScroll: true }),
+			isDrawn: (el) => (el as Node).isConnected,
 		});
 		table.on('dataProcessing', focusKeeper.capture);
 		table.on('renderStarted', focusKeeper.renderStarted);
 		table.on('renderComplete', focusKeeper.renderComplete);
+		table.on('scrollVertical', focusKeeper.scrolled);
 	};
 
 	/**
