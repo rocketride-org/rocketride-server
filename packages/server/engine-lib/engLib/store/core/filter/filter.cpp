@@ -417,14 +417,7 @@ bool IServiceFilterInstance::isBound() const noexcept {
 Error IServiceFilterInstance::endFilterInstance() noexcept {
     // Drop any retained Python Entry under the GIL before teardown destroys
     // this instance on a non-GIL C++ thread (R15-C11-01-b1, R08-C11-06-b1)
-    if (pyCurrentEntry) {
-        if (::Py_IsInitialized()) {
-            engine::python::LockPython lock;
-            pyCurrentEntry = {};
-        } else {
-            pyCurrentEntry.release();
-        }
-    }
+    engine::python::dropPyObject(pyCurrentEntry);
 
     // Reset all of our ptrs
     endpoint.reset();

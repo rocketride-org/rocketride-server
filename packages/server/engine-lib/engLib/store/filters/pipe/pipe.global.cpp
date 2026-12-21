@@ -62,14 +62,7 @@ Error IFilterGlobal::beginFilterGlobal() noexcept {
 }
 
 IFilterGlobal::~IFilterGlobal() noexcept {
-    if (m_metrics) {
-        if (::Py_IsInitialized()) {
-            engine::python::LockPython lock;
-            m_metrics = {};
-        } else {
-            m_metrics.release();
-        }
-    }
+    engine::python::dropPyObject(m_metrics);
 }
 
 //-------------------------------------------------------------------------
@@ -86,14 +79,7 @@ Error IFilterGlobal::endFilterGlobal() noexcept {
         ccode = callMetrics(&MetricsEntry::taskEnd);
     }
 
-    if (m_metrics) {
-        if (::Py_IsInitialized()) {
-            engine::python::LockPython lock;
-            m_metrics = {};
-        } else {
-            m_metrics.release();
-        }
-    }
+    engine::python::dropPyObject(m_metrics);
 
     return ccode;
 }
