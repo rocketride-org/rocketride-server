@@ -686,22 +686,25 @@ const AppsCard: React.FC<IAppsCardProps> = ({ authUser, listId, listName, people
 				</div>
 			)}
 			{items.length === 0 && !picking && <p className="rr-set-empty">{`No apps on this ${everyone ? 'list' : 'team'} yet.`}</p>}
-			{items.map((a) => (
-				<div key={a.id} className="rr-set-row">
-					<span className="rr-set-app-ic" aria-hidden="true">
-						<TileIcon size={32} src={a.icon} />
-					</span>
-					<div className="rr-set-row-main">
-						<b>{a.name}</b>
-						{a.description && <span>{a.description}</span>}
+			{/* In their own list, so the first app keeps its rule under the note */}
+			<div>
+				{items.map((a) => (
+					<div key={a.id} className="rr-set-row">
+						<span className="rr-set-app-ic" aria-hidden="true">
+							<TileIcon size={32} src={a.icon} />
+						</span>
+						<div className="rr-set-row-main">
+							<b>{a.name}</b>
+							{a.description && <span>{a.description}</span>}
+						</div>
+						{target && (
+							<button type="button" className="rr-set-btn is-quiet" disabled={busy} aria-label={`Remove ${a.name} from ${listName}`} onClick={() => void remove(a)}>
+								Remove
+							</button>
+						)}
 					</div>
-					{target && (
-						<button type="button" className="rr-set-btn is-quiet" disabled={busy} aria-label={`Remove ${a.name} from ${listName}`} onClick={() => void remove(a)}>
-							Remove
-						</button>
-					)}
-				</div>
-			))}
+				))}
+			</div>
 			{!target && <p className="rr-set-note">{everyone ? 'Only workspace admins change this list.' : 'Only people with permission change this list.'}</p>}
 		</div>
 	);

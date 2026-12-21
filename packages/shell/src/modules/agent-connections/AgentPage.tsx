@@ -88,6 +88,7 @@ export function AgentPageView({ agent, ctx, connections, types, onEdit }: IAgent
 		<div className="rr-set-stack">
 			<AcLead text="The nodes in this agent that connect to a service, and the connection you will use. Select a node to choose its connections." right={status} />
 			<AcCard header={<span>Nodes</span>}>
+				{agent.nodes.length === 0 && <p className="rr-set-acnone">No node in this agent connects to a service.</p>}
 				{agent.nodes.map((node) => {
 					// The row's status: the resolved connection and whence, or what is wrong
 					const row = nodeRowStatus(node, ctx, byId, types);

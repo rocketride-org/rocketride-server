@@ -96,12 +96,12 @@ export const RedeemCodeCard: React.FC = () => {
 	const isError = result?.kind === 'error';
 	return (
 		<div className="rr-set-card">
-			<p style={{ margin: '14px 0 0', fontSize: 13, fontWeight: 600 }}>Redeem a code</p>
-			<form onSubmit={handleSubmit} noValidate style={{ padding: '10px 0 14px' }}>
-				<div style={{ display: 'flex', alignItems: 'center' }}>
+			<h4>Redeem a code</h4>
+			<form onSubmit={handleSubmit} noValidate>
+				<div className="rr-set-inline">
 					<input
 						className={`rr-set-input${isError ? ' is-error' : ''}`}
-						style={{ flex: 1, minWidth: 0, maxWidth: 320 }}
+						style={{ maxWidth: 320 }}
 						value={code}
 						onChange={(e) => {
 							setCode(e.target.value);
@@ -114,12 +114,12 @@ export const RedeemCodeCard: React.FC = () => {
 						autoComplete="off"
 						spellCheck={false}
 					/>
-					<button type="submit" className="rr-set-btn" style={{ marginLeft: 8 }} disabled={busy || !code.trim()} aria-busy={busy}>
+					<button type="submit" className="rr-set-btn" disabled={busy || !code.trim()} aria-busy={busy}>
 						{busy ? 'Redeeming' : 'Redeem'}
 					</button>
 				</div>
 				{result && (
-					<p id="rr-redeem-msg" role={isError ? 'alert' : 'status'} className={isError ? 'rr-set-error' : 'rr-set-note'} style={{ margin: '6px 0 0' }}>
+					<p id="rr-redeem-msg" role={isError ? 'alert' : 'status'} className={isError ? 'rr-set-error' : 'rr-set-note'} style={{ margin: '-6px 0 14px' }}>
 						{result.text}
 					</p>
 				)}

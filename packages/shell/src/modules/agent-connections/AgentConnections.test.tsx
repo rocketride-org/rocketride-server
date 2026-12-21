@@ -295,7 +295,7 @@ test('the connection panel edits: secrets saved securely with Replace, Delete on
 	const prod = (await connectionsFor('admin')).find((connection) => connection.id === 'c3')!;
 	const raw = renderToStaticMarkup(<InPlace panel={<ConnectionPanel type={qdrant} level={prod.level} connection={prod} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />} />);
 	const markup = text(raw);
-	assert.match(markup, /prod-vectors Qdrant · for Me/);
+	assert.match(markup, /prod-vectors Qdrant · for you/);
 	assert.match(markup, /Saved securely/);
 	assert.match(markup, /Replace/);
 	assert.match(markup, /Used by 1 node choice\(s\)\./);
