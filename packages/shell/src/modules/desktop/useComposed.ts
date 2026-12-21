@@ -15,7 +15,7 @@
  * a new group does not squeeze it.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ViewportSize } from '../../hooks/useViewportSize';
 import { PHONE_MAX, composedFit, composedNext, d1Metrics, day1Layout, type ComposedGroup, type ComposedState, type Day1Layout } from './day1Layout';
 import type { TileStyle } from './tileStyle';
@@ -94,9 +94,72 @@ export function useComposed(i: { workspaceId: string; live: ViewportSize; groups
 }
 
 /**
+ * Whether the Desktop is drawn in the Day 1 look now and these groups would
+ * end it (an add made on another page): it then comes back as it was, without
+ * the new apps, and makes the change once it has settled in.
+ *
+ * @param i - The workspace, the window size and the groups with the new apps.
+ * @returns True when the new apps end the Day 1 look.
+ */
+export function endsDay1(i: { workspaceId: string; size: ViewportSize; groups: readonly ComposedGroup[] }): boolean {
+	const before = latches.get(i.workspaceId) ?? null;
+	if (!before?.on || i.size.w <= PHONE_MAX) return false;
+	const fit = composedFit(i.size.w, d1Metrics(i.size.w, i.size.h));
+	return !composedNext(before, { groups: i.groups, fit, frozen: false, phone: false })?.on;
+}
+
+/** The apps each workspace's Desktop drew last, for the session (absent: not drawn yet). */
+const drawnApps = new Map<string, Set<string>>();
+
+/** How long an empty Desktop waits before it counts as drawn (its apps may still be on their way), in ms. */
+const EMPTY_SEEN_MS = 1500;
+
+/**
+ * The apps arriving on the Desktop: on it now and not when it last drew in
+ * this workspace (an add here or on another page, a team's app). Nothing
+ * arrives the first time a workspace's Desktop draws. An arrival keeps its
+ * mark for `holdMs`, so its landing plays through later renders.
+ *
+ * @param workspaceId - The workspace.
+ * @param ids - The apps on the Desktop now.
+ * @param holdMs - How long an arrival keeps its mark.
+ * @returns Whether an app is arriving, and the apps that were arriving when the Desktop mounted.
+ */
+export function useArrivals(workspaceId: string, ids: readonly string[], holdMs: number): { arriving: (id: string) => boolean; atMount: readonly string[] } {
+	const landing = useRef(new Set<string>());
+	const before = drawnApps.get(workspaceId);
+	const fresh = before ? ids.filter((id) => !before.has(id)) : [];
+	const atMount = useRef<readonly string[] | null>(null);
+	if (atMount.current === null) atMount.current = fresh;
+	const key = ids.join('\n');
+
+	useLayoutEffect(() => {
+		const marks = landing.current;
+		const timers = fresh.map((id) => {
+			marks.add(id);
+			return setTimeout(() => marks.delete(id), holdMs);
+		});
+		if (ids.length > 0 || drawnApps.has(workspaceId)) {
+			drawnApps.set(workspaceId, new Set(ids));
+			return;
+		}
+		// An empty Desktop counts as drawn once it has stayed empty for a moment
+		const wait = setTimeout(() => drawnApps.has(workspaceId) || drawnApps.set(workspaceId, new Set()), EMPTY_SEEN_MS);
+		return () => {
+			clearTimeout(wait);
+			timers.forEach(clearTimeout);
+		};
+		// The ids are compared by value (key), and fresh follows from them
+	}, [workspaceId, key]);
+
+	return { arriving: (id) => landing.current.has(id) || fresh.includes(id), atMount: atMount.current };
+}
+
+/**
  * Forgets every latch (tests only: each starts a fresh session).
  */
 export function resetComposedLatches(): void {
 	latches.clear();
 	firstDays.clear();
+	drawnApps.clear();
 }

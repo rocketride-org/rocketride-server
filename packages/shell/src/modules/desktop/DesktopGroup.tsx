@@ -222,13 +222,13 @@ export function DesktopGroup({ group, heading, editOnly = false, collapsed, slim
 	if (editOnly && !heading) headClasses.push(GROUP_IS.editOnly);
 	if (editing || heading) headClasses.push(GROUP_IS.shown);
 	const sectionStyle = slim && opening ? { ...style, animationDelay: `${opening * 30}ms`, WebkitAnimationDelay: `${opening * 30}ms` } : style;
-	const marks = { 'data-rr-group': group.id, ...(collapsed ? { 'data-rr-collapsed': '' } : null) };
+	const marks = { 'data-rr-group': group.id, 'data-flip-key': `group:${group.id}`, 'data-flip-kind': 'lt', ...(collapsed ? { 'data-rr-collapsed': '' } : null) };
 
 	// An empty group while editing or dragging: one slim line with its name, "Drop here" and its menu
 	if (slim) {
 		return (
 			<section aria-labelledby={headingId} aria-hidden={closing || undefined} className={sectionClasses.join(' ')} style={sectionStyle} {...(closing ? null : marks)}>
-				<div className={headClasses.join(' ')} data-flip-key={closing ? undefined : `group:${group.id}`} data-flip-kind="mid" onPointerDown={onPress}>
+				<div className={headClasses.join(' ')} data-flip-key={closing ? undefined : `head:${group.id}`} data-flip-kind="lt" onPointerDown={onPress}>
 					{name}
 					{dragging && <span className={GROUP.drop}>{COPY.dropHere}</span>}
 					{dots}
@@ -240,7 +240,7 @@ export function DesktopGroup({ group, heading, editOnly = false, collapsed, slim
 	return (
 		<section {...label} className={sectionClasses.join(' ')} style={style} {...marks}>
 			{head && (
-				<div className={headClasses.join(' ')} data-flip-key={`group:${group.id}`} data-flip-kind="mid" onPointerDown={onPress}>
+				<div className={headClasses.join(' ')} data-flip-key={`head:${group.id}`} data-flip-kind="lt" onPointerDown={onPress}>
 					{name}
 					{canCollapse && !renaming && (
 						<button
@@ -261,7 +261,11 @@ export function DesktopGroup({ group, heading, editOnly = false, collapsed, slim
 			)}
 			<div id={gridId} hidden={collapsed} style={grid}>
 				{children}
-				{!hasApps && emptyLine && <p className={GROUP.empty}>{emptyLine}</p>}
+				{!hasApps && emptyLine && (
+					<p className={GROUP.empty} data-flip-key={`empty:${group.id}`} data-flip-kind="lt">
+						{emptyLine}
+					</p>
+				)}
 			</div>
 		</section>
 	);

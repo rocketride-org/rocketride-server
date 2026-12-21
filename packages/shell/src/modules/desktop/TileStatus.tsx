@@ -55,6 +55,8 @@ export interface TileStatusProps {
 	status: TileStatusLine | null;
 	/** Runs the fix. */
 	onAct: () => void;
+	/** The key the Desktop's glide knows the line by (absent: not keyed). */
+	flipKey?: string;
 }
 
 /**
@@ -63,16 +65,23 @@ export interface TileStatusProps {
  * @param props - See {@link TileStatusProps}.
  * @returns The line (empty when there is no status).
  */
-export function TileStatus({ appName, status, onAct }: TileStatusProps): React.ReactElement {
-	if (!status) return <span className={`${TILE.need} ${TILE_IS.empty}`} aria-hidden="true" />;
+export function TileStatus({ appName, status, onAct, flipKey }: TileStatusProps): React.ReactElement {
+	const flip = flipKey ? { 'data-flip-key': flipKey, 'data-flip-kind': 'mid' } : null;
+	if (!status) return <span className={`${TILE.need} ${TILE_IS.empty}`} aria-hidden="true" {...flip} />;
 	const words = (
 		<span className={TILE.needIn}>
 			<span className={TILE.needText}>{status.words}</span>
 		</span>
 	);
-	if (!status.act) return <span className={TILE.need}>{words}</span>;
+	if (!status.act)
+		return (
+			<span className={TILE.need} {...flip}>
+				{words}
+			</span>
+		);
 	return (
 		<button
+			{...flip}
 			type="button"
 			className={`${TILE.need} ${TILE_IS.act}`}
 			aria-label={`${appName}: ${status.words}. ${status.menu}`}

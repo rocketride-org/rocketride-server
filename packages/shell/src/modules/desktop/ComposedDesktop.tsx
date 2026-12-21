@@ -59,7 +59,7 @@ export function ComposedHeader({
 					{...greetingAttrs}
 					data-rr-private=""
 					data-flip-key="greeting"
-					data-flip-kind="mid"
+					data-flip-kind="box"
 					style={{
 						margin: 0,
 						fontSize: layout.greetingPx,
@@ -73,7 +73,11 @@ export function ComposedHeader({
 				</h1>
 				{afterGreeting}
 			</div>
-			{headerEnd != null && headerEnd !== false && <div style={S.end}>{headerEnd}</div>}
+			{headerEnd != null && headerEnd !== false && (
+				<div style={S.end} data-flip-key="tools" data-flip-kind="lt">
+					{headerEnd}
+				</div>
+			)}
 		</div>
 	);
 }
@@ -90,13 +94,14 @@ export function day1GridStyle(layout: Day1Layout): CSSProperties {
 
 /**
  * The Day 1 block: one centred column, moved left of centre only to keep
- * clear of the open plan box. It holds one grid of tiles, or, while the
- * Desktop is frozen with tiles in more than one group, the groups as given.
+ * clear of the open plan box. It holds one grid of tiles (the group's box,
+ * so it glides as one piece), or, while the Desktop is frozen with tiles in
+ * more than one group, the groups as given.
  *
- * @param props - The layout, and the apps and how to draw one, or the groups drawn.
+ * @param props - The layout, the group drawn, and the apps and how to draw one, or the groups drawn.
  * @returns The block.
  */
-export function ComposedGrid({ layout, apps, renderTile, children }: { layout: Day1Layout; apps: readonly DesktopApp[]; renderTile: (app: DesktopApp, size: Day1TileSize, index: number) => ReactNode; children?: ReactNode }): React.ReactElement {
+export function ComposedGrid({ layout, groupId, apps, renderTile, children }: { layout: Day1Layout; groupId: string; apps: readonly DesktopApp[]; renderTile: (app: DesktopApp, size: Day1TileSize, index: number) => ReactNode; children?: ReactNode }): React.ReactElement {
 	const place: CSSProperties = { width: layout.blockW, flex: 'none', alignSelf: 'center', marginLeft: 2 * layout.shift };
 	if (children != null)
 		return (
@@ -105,7 +110,7 @@ export function ComposedGrid({ layout, apps, renderTile, children }: { layout: D
 			</div>
 		);
 	return (
-		<div data-rr-desktop-day1="" style={{ ...day1GridStyle(layout), ...place }}>
+		<div data-rr-desktop-day1="" data-flip-key={`group:${groupId}`} data-flip-kind="lt" style={{ ...day1GridStyle(layout), ...place }}>
 			{apps.map((app, i) => renderTile(app, layout.tile, i))}
 		</div>
 	);

@@ -36,8 +36,14 @@ export interface TileIconProps {
 	style?: CSSProperties;
 }
 
-/** Honor the OS "reduce motion" setting, read once. */
-const REDUCE_MOTION = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+/**
+ * Whether the person asked for less motion, read at each draw.
+ *
+ * @returns True under reduced motion.
+ */
+function reducedMotion(): boolean {
+	return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
 
 /**
  * An app's or agent's icon.
@@ -55,6 +61,7 @@ export function TileIcon({ size, src, tone = 'paper', agent = false, dim = false
 	}, [src]);
 
 	const ink = tone === 'ink';
+	const still = reducedMotion();
 	const Glyph = agent ? Workflow : AppWindow;
 	return (
 		<span
@@ -72,7 +79,7 @@ export function TileIcon({ size, src, tone = 'paper', agent = false, dim = false
 				backgroundColor: ink ? 'var(--k-ink, #0a0a0a)' : 'var(--k-tile, #ffffff)',
 				color: ink ? 'var(--k-on-ink, #f0efe9)' : 'var(--rr-text-primary)',
 				boxShadow: ink ? 'none' : '0 0 0 1px var(--k-line, rgba(10,10,10,.1)), 0 1px 2px rgba(0,0,0,.06)',
-				transition: REDUCE_MOTION ? 'none' : 'opacity .25s cubic-bezier(.2,.8,.2,1)',
+				transition: still ? 'none' : 'opacity .25s cubic-bezier(.2,.8,.2,1)',
 				...(dim ? { opacity: 0.42, filter: 'grayscale(1)', WebkitFilter: 'grayscale(1)' } : null),
 				...style,
 			}}
@@ -86,7 +93,7 @@ export function TileIcon({ size, src, tone = 'paper', agent = false, dim = false
 					decoding="async"
 					onLoad={() => setLoaded(true)}
 					onError={() => setLoaded(true)}
-					style={{ width: '100%', height: '100%', objectFit: 'cover', opacity: loaded ? 1 : 0, transition: REDUCE_MOTION ? 'none' : 'opacity .3s ease' }}
+					style={{ width: '100%', height: '100%', objectFit: 'cover', opacity: loaded ? 1 : 0, transition: still ? 'none' : 'opacity .3s ease' }}
 				/>
 			) : (
 				<Glyph size={Math.round(size * 0.44)} />

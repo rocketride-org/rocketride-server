@@ -59,8 +59,10 @@ export interface DesktopAppCardProps {
 	allowRemove: boolean;
 	/** Theme-adaptive icon override; default is the manifest icon. */
 	resolveIcon?: (app: DesktopApp) => string | undefined;
-	/** Staggered entrance style from useStaggerReveal — spread onto the root. */
+	/** Entrance or landing style from useStaggerReveal: spread onto the root. */
 	animStyle?: CSSProperties;
+	/** The tile is arriving (it lands with its own drop, so a change of places does not pop it in). */
+	arriving?: boolean;
 	/** Show the dots without a pointer over the tile (the guided tour points at them). */
 	tourDots?: boolean;
 	/** Whether the tile's menu is open (the view keeps one open at a time). Absent with `onMenu`: the card keeps its own. */
@@ -167,6 +169,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 	allowRemove,
 	resolveIcon,
 	animStyle,
+	arriving = false,
 	tourDots = false,
 	menuOpen,
 	onMenu,
@@ -374,7 +377,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 			<MoreHorizontal size={14} aria-hidden="true" />
 		</button>
 	);
-	const statusEl = <TileStatus appName={app.name} status={statusLine} onAct={fix} />;
+	const statusEl = <TileStatus appName={app.name} status={statusLine} onAct={fix} flipKey={`status:${app.id}`} />;
 	const description = app.description?.trim() ?? '';
 
 	return (
@@ -383,7 +386,8 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 			className={classes.join(' ')}
 			data-rr-desktop-tile={app.id}
 			data-flip-key={`tile:${app.id}`}
-			data-flip-kind="box"
+			data-flip-kind="lt"
+			data-rr-arriving={arriving ? '' : undefined}
 			data-rr-gid={gid}
 			onPointerDown={onPress}
 			onContextMenu={(e) => {
@@ -423,25 +427,27 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 
 			{icons ? (
 				<>
-					<span ref={boxRef} className={TILE.box}>
+					<span ref={boxRef} className={TILE.box} data-flip-key={`icon:${app.id}`} data-flip-kind="box">
 						{tileIcon}
 						{minus}
 						{dots}
 					</span>
-					<span className={TILE.name}>{app.name}</span>
+					<span className={TILE.name} data-flip-key={`name:${app.id}`} data-flip-kind="mid">
+						{app.name}
+					</span>
 					{statusEl}
 				</>
 			) : (
 				<>
-					<span ref={boxRef} className={TILE.box}>
+					<span ref={boxRef} className={TILE.box} data-flip-key={`icon:${app.id}`} data-flip-kind="box">
 						{tileIcon}
 						{minus}
 					</span>
 					<span className={TILE.words} style={day1Cards ? { marginLeft: day1Cards.pad + 4 } : undefined}>
-						<span className={TILE.name} style={nameStyle}>
+						<span className={TILE.name} style={nameStyle} data-flip-key={`name:${app.id}`} data-flip-kind="mid">
 							{app.name}
 						</span>
-						<span className={TILE.desc} title={description || undefined} aria-hidden={description ? undefined : true}>
+						<span className={TILE.desc} title={description || undefined} aria-hidden={description ? undefined : true} data-flip-key={`desc:${app.id}`} data-flip-kind="mid">
 							{description}
 						</span>
 						{statusEl}

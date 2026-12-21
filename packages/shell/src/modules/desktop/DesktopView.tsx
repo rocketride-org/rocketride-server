@@ -50,7 +50,7 @@ import { useWallpaper } from './useWallpaper';
 import { PLAIN } from './wallpapers';
 import { GROUP, GROUP_IS, injectEditStyles } from './editStyles';
 import { EDIT_IN } from './tileStyles';
-import { injectTileMotion, useStaggerReveal } from './useStaggerReveal';
+import { LAND_MS, LAND_STYLE, injectTileMotion, prefersReducedMotion, useStaggerReveal } from './useStaggerReveal';
 import { APP_TRACK_MIN, DESK_COLUMN_MAX, tileGridStyle } from './tileStyle';
 import { useTileStyle } from './useTileStyle';
 import { createShellDesktopAdapter, defaultLaunch, launchAgent } from './adapter';
@@ -59,7 +59,7 @@ import { dayPart } from './greeting';
 import { EDIT_BUTTON, EDIT_TIP, EDIT_TIP_SIDE, EDIT_WAITING, EDIT_WRAP, HEAD_ENTER, NAME_IN, injectHeaderStyles } from './headerStyles';
 import { installKeyboardMode } from '../../util/keyboardMode';
 import { ComposedGrid, ComposedHeader, day1GridStyle } from './ComposedDesktop';
-import { markFirstDay, useComposed } from './useComposed';
+import { endsDay1, markFirstDay, useArrivals, useComposed } from './useComposed';
 import { useFlip } from './useFlip';
 import type { Day1Layout, Day1TileSize } from './day1Layout';
 import { PlanTokensCard } from '../billing/components/PlanTokensCard';
@@ -83,6 +83,7 @@ const DESKTOP_GAP = 32;
 const S = {
 	/** Root column — centred content; the HOST supplies padding/background. A one-column grid, so the row gap works in every browser. */
 	root: {
+		position: 'relative',
 		display: 'grid',
 		gridAutoColumns: 'minmax(0, 1fr)',
 		justifyItems: 'center',
@@ -416,7 +417,7 @@ export function StarterAddsNotice({ failed, onDismiss }: IStarterAddsNoticeProps
  * @param props - {@link DesktopViewProps}.
  */
 export const DesktopView: React.FC<DesktopViewProps> = ({
-	apps,
+	apps: allApps,
 	onLaunch,
 	greetingName,
 	greetingOverride,
@@ -483,6 +484,25 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const layout = useMemo(() => (showHeader ? readLayout(rawLayout) : null), [showHeader, rawLayout]);
 	// The groups on screen: the server's, or the person's own copy while a change of theirs is saved
 	const { doc, apply } = useDesktopLayout(layout);
+
+	// Apps that arrived since the Desktop last drew land with a small drop (an add here or on another page, a
+	// team's app). One that ends the Day 1 look from another page waits: the Desktop comes back as it was,
+	// without it, and makes the change once its tiles have settled in.
+	const workspaceId = authUser?.defaultOrgId ?? '';
+	const arrivals = useArrivals(workspaceId, allApps.map((app) => app.id), LAND_MS);
+	const [deferIds, setDeferIds] = useState<ReadonlySet<string> | null>(() => {
+		if (!composed || !showHeader || arrivals.atMount.length === 0 || prefersReducedMotion()) return null;
+		const shown = layout ? day1Groups(showGroups(layout, allApps)) : null;
+		const groups = shown ? shown.map((group) => ({ id: group.id, n: group.apps.length })) : [{ id: 'all', n: allApps.length }];
+		return endsDay1({ workspaceId, size: viewport, groups }) ? new Set(arrivals.atMount) : null;
+	});
+	const deferred = useRef(deferIds);
+	useEffect(() => {
+		if (!deferIds) return;
+		const timer = setTimeout(() => setDeferIds(null), 480);
+		return () => clearTimeout(timer);
+	}, [deferIds]);
+	const apps = useMemo(() => (deferIds ? allApps.filter((app) => !deferIds.has(app.id)) : allApps), [allApps, deferIds]);
 	// Editing (the pencil): every group drawn, headings always, the "New group" well; and the group being renamed
 	const [editing, setEditing] = useState(false);
 	const [renaming, setRenaming] = useState<string | null>(null);
@@ -663,8 +683,10 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		style: tileStyle,
 	});
 
-	// Motion: the Day 1 look ending, a tile style swap and the plan box opening or minimising glide; reduced motion is instant
-	useFlip(rootRef, { composed: day1.composed, style: tileStyle, planOpen, moves });
+	// Motion: the Day 1 look ending or coming back, a tile style swap and the plan box opening or minimising glide;
+	// a remove, a move or a group folding slides what moved; reduced motion is instant
+	const order = useMemo(() => (ownGroups ? ownGroups.map((group) => `${group.id}:${group.apps.map((app) => app.id).join(',')}`).join('|') : apps.map((app) => app.id).join(',')), [ownGroups, apps]);
+	useFlip(rootRef, { composed: day1.composed, style: tileStyle, planOpen, moves, order });
 	const hostAppId = useOptionalWorkspace()?.activeAppId ?? '';
 	const asking = !!firstUse?.askMode && record.ready && !!hostAppId && !record.mode;
 	const appTour = useAppTour(firstUse ? hostAppId : '', asking);
@@ -712,30 +734,70 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	 * @param day1Size - Its Day 1 size, in the Day 1 look.
 	 * @returns The card.
 	 */
-	const renderCard = (app: DesktopApp, i: number, gid?: string, day1Size?: Day1TileSize): React.ReactElement => (
-		<DesktopAppCard
-			key={app.id}
-			app={app}
-			onLaunch={isAgent(app) ? () => launchAgent(app) : launch}
-			adapter={isAgent(app) ? agentAdapter : adapter}
-			status={statusOf(app.id)}
-			allowRemove={allowRemove}
-			resolveIcon={resolveIcon}
-			animStyle={reveal.getItemStyle(i)}
-			tourDots={tourStop === TILE_MENU_STOP && app.id === menuAppId}
-			menuOpen={menuFor === app.id}
-			onMenu={(on) => setMenuFor(on ? app.id : null)}
-			look={tileStyle}
-			day1={day1Size}
-			first={found.active && found.firstId === app.id}
-			phone={phoneGrid}
-			editing={editing}
-			onEdit={doc ? () => setEditing((on) => !on) : undefined}
-			cue={cue?.id === app.id ? cue.cue : null}
-			placeholder={drag?.kind === 'tile' && drag.id === app.id}
-			{...(doc && gid !== undefined ? moveProps(doc, app, gid) : null)}
-		/>
-	);
+	const renderCard = (app: DesktopApp, i: number, gid?: string, day1Size?: Day1TileSize): React.ReactElement => {
+		const landing = arrivals.arriving(app.id) && !deferred.current?.has(app.id) && !prefersReducedMotion();
+		return (
+			<DesktopAppCard
+				key={app.id}
+				app={app}
+				onLaunch={isAgent(app) ? () => leaveThen(app.id, () => launchAgent(app)) : (id) => leaveThen(id, () => launch(id))}
+				adapter={isAgent(app) ? agentAdapter : adapter}
+				status={statusOf(app.id)}
+				allowRemove={allowRemove}
+				resolveIcon={resolveIcon}
+				animStyle={landing ? LAND_STYLE : reveal.getItemStyle(i)}
+				arriving={landing}
+				tourDots={tourStop === TILE_MENU_STOP && app.id === menuAppId}
+				menuOpen={menuFor === app.id}
+				onMenu={(on) => setMenuFor(on ? app.id : null)}
+				look={tileStyle}
+				day1={day1Size}
+				first={found.active && found.firstId === app.id}
+				phone={phoneGrid}
+				editing={editing}
+				onEdit={doc ? () => setEditing((on) => !on) : undefined}
+				cue={cue?.id === app.id ? cue.cue : null}
+				placeholder={drag?.kind === 'tile' && drag.id === app.id}
+				{...(doc && gid !== undefined ? moveProps(doc, app, gid) : null)}
+			/>
+		);
+	};
+
+	/**
+	 * Opening an app from its tile: the Desktop first dissolves (fades and grows a little) while the
+	 * tile's icon grows, then the app opens. Reduced motion, or no Web Animations: it opens at once.
+	 * If the Desktop is still here a moment later (the host keeps it), it comes back.
+	 *
+	 * @param appId - The app.
+	 * @param open - Opens it.
+	 */
+	const leaveThen = (appId: string, open: () => void): void => {
+		const root = rootRef.current;
+		if (!root || typeof root.animate !== 'function' || prefersReducedMotion()) return open();
+		const box = root.querySelector<HTMLElement>(`[data-rr-desktop-tile="${appId.replace(/["\\]/g, '\\$&')}"] .rr-dk-tile-box`);
+		const timing = { duration: 240, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'forwards' as const };
+		// The fade on the root; the growth on each part in the flow, about the root's middle (a transform on the root
+		// itself would move the fixed plan box)
+		const out = [root.animate([{ opacity: 1 }, { opacity: 0 }], { ...timing, duration: 200, easing: 'ease' })];
+		const r = root.getBoundingClientRect();
+		const midX = r.left + r.width / 2;
+		const midY = r.top + Math.min(r.height, window.innerHeight - r.top) / 2;
+		Array.prototype.slice.call(root.children).forEach((part: HTMLElement) => {
+			if (typeof part.animate !== 'function' || window.getComputedStyle(part).position === 'fixed') return;
+			const p = part.getBoundingClientRect();
+			const origin = `${Math.round(midX - p.left)}px ${Math.round(midY - p.top)}px`;
+			out.push(part.animate([{ transform: 'none', transformOrigin: origin }, { transform: 'scale(1.04)', transformOrigin: origin }], timing));
+		});
+		if (box) out.push(box.animate([{ transform: 'none' }, { transform: 'scale(1.5)' }], timing));
+		let done = false;
+		const go = (): void => {
+			if (done) return;
+			done = true;
+			open();
+			setTimeout(() => out.forEach((animation) => animation.cancel()), 600);
+		};
+		setTimeout(go, 240);
+	};
 
 	// The "Add apps and agents" tile: with a Catalog to open, the last cell of the grid (of My apps, with groups).
 	// Hidden while a search is on, so only matches show.
@@ -917,7 +979,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		if (tileDrag) classes.push(GROUP_IS.dragging);
 		if (drag?.overWell) classes.push(GROUP_IS.over);
 		return (
-			<button type="button" className={classes.join(' ')} style={style} data-rr-well="" onClick={tileDrag ? undefined : newGroup}>
+			<button type="button" className={classes.join(' ')} style={style} data-rr-well="" data-flip-key="well" data-flip-kind="lt" onClick={tileDrag ? undefined : newGroup}>
 				{tileDrag ? <FolderPlus size={14} aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}
 				{tileDrag ? COPY.dropNew : COPY.newGroup}
 			</button>
@@ -1096,7 +1158,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const editIconPx = isPhone ? 18 : 16;
 	const editWords = editing ? COPY.doneEditing : COPY.editDesktop;
 	const pencil = doc && (
-		<span className={nameIn ? `${EDIT_WRAP} ${NAME_IN}` : EDIT_WRAP}>
+		<span className={nameIn ? `${EDIT_WRAP} ${NAME_IN}` : EDIT_WRAP} data-flip-key="pen" data-flip-kind="mid">
 			<button
 				type="button"
 				className={waiting ? `${EDIT_BUTTON} ${EDIT_WAITING}` : EDIT_BUTTON}
@@ -1149,14 +1211,18 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 						    telemetry selectors; see replay.ts maskTextSelector). Hosts add
 						    their own masking markers via greetingAttrs; the built-in marker
 						    is spread last so it can never be overridden away. */}
-						<h1 {...greetingAttrs} data-rr-private="" style={isPhone ? { ...S.greeting, ...S.greetingPhone } : S.greeting}>
+						<h1 {...greetingAttrs} data-rr-private="" data-flip-key="greeting" data-flip-kind="box" style={isPhone ? { ...S.greeting, ...S.greetingPhone } : S.greeting}>
 							{greeting}
 						</h1>
 						{pencil}
 					</div>
-					{findInHeader && <div style={isPhone ? { ...S.tools, ...S.toolsPhone } : S.tools}>{findField}</div>}
+					{findInHeader && (
+						<div style={isPhone ? { ...S.tools, ...S.toolsPhone } : S.tools} data-flip-key="tools" data-flip-kind="lt">
+							{findField}
+						</div>
+					)}
 					{ringInHead && (
-						<div style={S.ring}>
+						<div style={S.ring} data-flip-key="plan" data-flip-kind="lt">
 							<PlanTokensCard minimisable windowWidth={windowWidth} />
 						</div>
 					)}
@@ -1165,7 +1231,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 
 			{/* The open plan box on its own line under the greeting, when the window is too narrow to hang it */}
 			{inFlow && !ringInHead && (
-				<div style={day1.layout ? { display: 'flex', justifyContent: 'flex-end', width: '100%' } : S.planLine}>
+				<div style={day1.layout ? { display: 'flex', justifyContent: 'flex-end', width: '100%' } : S.planLine} data-flip-key="plan" data-flip-kind="lt">
 					<PlanTokensCard minimisable windowWidth={windowWidth} />
 				</div>
 			)}
@@ -1188,6 +1254,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 				<>
 					<ComposedGrid
 						layout={day1.layout}
+						groupId={d1Blocks?.[0]?.id ?? 'all'}
 						apps={(d1Blocks?.[0]?.apps ?? apps).filter(shownTile)}
 						renderTile={(app, size, i) => renderCard(app, i, gidOf(app.id), size)}
 					>
@@ -1207,7 +1274,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 				doc ? (
 					renderGroups(doc)
 				) : (
-					<div key={reveal.revealKey} style={gridStyle}>
+					<div key={reveal.revealKey} style={gridStyle} data-flip-key="group:all" data-flip-kind="lt">
 						{apps.filter(shownTile).map((app, i) => renderCard(app, i))}
 						{addTile}
 					</div>
