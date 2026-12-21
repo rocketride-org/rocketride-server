@@ -38,13 +38,11 @@
 
 import React, { useState, useEffect, useCallback, useMemo, useRef, CSSProperties } from 'react';
 import AccountView from '../modules/account/AccountView';
-import { monthPeriod } from '../modules/billing/components/publicationUsage';
-import { createLoadGenerations, settleProductPrices, settlePublicationUsage } from '../modules/billing/components/billingLoad';
+import { createLoadGenerations, settleProductPrices } from '../modules/billing/components/billingLoad';
 import { PLATFORM_APP_ID } from '../modules/billing/platform';
 import { purchaseTopupPack } from '../modules/billing/topupPurchase';
 import type { IBillingReads } from '../modules/account/components/billingReads';
-import type { IDataGridPageRequest } from '../components/data-grid/DataGrid';
-import type { ConnectResult, AccountSection, ApiKeyRecord, OrgDetail, MemberRecord, TeamRecord, TeamDetail, ProfileUpdate, BillingDetail, CreditBalance, PublicationUsage, TransactionsResult, UsageRollup } from 'rocketride';
+import type { ConnectResult, AccountSection, ApiKeyRecord, OrgDetail, MemberRecord, TeamRecord, TeamDetail, ProfileUpdate, BillingDetail, CreditBalance } from 'rocketride';
 import { useShellConnection } from '../connection/ConnectionContext';
 import { useAuthUser, useLogout } from '../hooks/useAuthUser';
 import { ConnectionManager } from '../connection/connection';
@@ -125,14 +123,6 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 	const [allPlans, setAllPlans] = useState<any[]>([]);
 	// Why the price read failed; null when it answered, packs or none.
 	const [pricesError, setPricesError] = useState<string | null>(null);
-	const [transactions, setTransactions] = useState<TransactionsResult | null>(null);
-	const [usageByUser, setUsageByUser] = useState<UsageRollup[]>([]);
-	const [usageByTeam, setUsageByTeam] = useState<UsageRollup[]>([]);
-	const [usageByPublication, setUsageByPublication] = useState<PublicationUsage[]>([]);
-	const [publicationPeriod, setPublicationPeriod] = useState<string | undefined>(undefined);
-	// Why the served-by-publication read failed; null when it answered, rows or none.
-	const [publicationError, setPublicationError] = useState<string | null>(null);
-	const [dashboardLoading, setDashboardLoading] = useState(false);
 
 	// ── Section load error ──────────────────────────────────────────────────
 	const [sectionError, setSectionError] = useState<string | null>(null);
@@ -258,7 +248,7 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 
 	// ── Load billing data ───────────────────────────────────────────────────
 
-	/** Fetches all billing data in one shot: subscriptions, balance, plans, transactions, usage. */
+	/** Fetches all billing data in one shot: subscriptions, balance, plans. */
 	const loadBilling = useCallback(async () => {
 		// Every load, even one with nothing to fetch, retires the loads before it.
 		const generation = billingLoads.current.begin();
@@ -267,10 +257,8 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 			return;
 		}
 		setBillingError(null);
-		// Served by publication reports the current UTC month (mockup 4.3).
-		const period = monthPeriod(new Date());
 		try {
-			const [details, balance, plans, tx, byUser, byTeam, byPublication] = await Promise.all([
+			const [details, balance, plans] = await Promise.all([
 				// The subscriptions error is held, not set, until this load is known to be current.
 				client.billing.getDetails(orgId).then(
 					(subs) => ({ subs, error: null as string | null }),
@@ -279,11 +267,6 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 				client.billing.getCreditBalance(orgId).catch(() => null),
 				// A failed read is an error, never "no packs on sale" (billingLoad.settleProductPrices).
 				settleProductPrices<any>(client.billing.getProductPrices(PLATFORM_APP_ID)),
-				client.billing.getTransactions(orgId, { page: 1, pageSize: 20 }).catch(() => null),
-				client.billing.getUsageByUser(orgId).catch(() => [] as UsageRollup[]),
-				client.billing.getUsageByTeam(orgId).catch(() => [] as UsageRollup[]),
-				// A failed read is an error, never an empty month (billingLoad.settlePublicationUsage).
-				settlePublicationUsage(client.billing.getUsageByPublication(orgId, { since: period.since, until: period.until })),
 			]);
 			// A newer load began meanwhile: its results win, these are dropped.
 			if (!billingLoads.current.isCurrent(generation)) return;
@@ -292,66 +275,12 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 			setCreditBalance(balance);
 			setAllPlans(plans.plans);
 			setPricesError(plans.error);
-			setTransactions(tx);
-			setUsageByUser(byUser);
-			setUsageByTeam(byTeam);
-			setUsageByPublication(byPublication.usage);
-			setPublicationError(byPublication.error);
-			setPublicationPeriod(period.label);
 		} finally {
-			// Only the newest load clears the loading flags; an older one finishing
+			// Only the newest load clears the loading flag; an older one finishing
 			// first must not end the spinner of the load still in flight.
-			if (billingLoads.current.isCurrent(generation)) {
-				setBillingLoading(false);
-				setDashboardLoading(false);
-			}
+			if (billingLoads.current.isCurrent(generation)) setBillingLoading(false);
 		}
 	}, [client, orgId]);
-
-	/** Fetches just the transactions page (legacy pagination callback). */
-	const handleTransactionPage = useCallback(
-		async (page: number) => {
-			if (!client || !orgId) return;
-			const tx = await client.billing.getTransactions(orgId, { page, pageSize: 20 }).catch(() => null);
-			if (tx) {
-				setTransactions(tx);
-			}
-		},
-		[client, orgId]
-	);
-
-	/**
-	 * Direct ledger query for the transaction log grid: the grid's full
-	 * list-convention request — page, size, sorters, header-filter values,
-	 * search — forwards to the server verbatim, so filtering / sorting /
-	 * search work against the WHOLE ledger, not just the loaded page. A
-	 * failure resolves null and the grid keeps its prior rows.
-	 */
-	const fetchTransactions = useCallback(
-		async (reqst: IDataGridPageRequest): Promise<TransactionsResult | null> => {
-			if (!client || !orgId) return null;
-			return client.billing.getTransactions(orgId, {
-				page: reqst.page,
-				pageSize: reqst.size,
-				sort: reqst.sort,
-				filters: reqst.filters,
-				search: reqst.search,
-			}).catch(() => null);
-		},
-		[client, orgId]
-	);
-
-	/**
-	 * Org-scoped distinct ledger values for the transaction grid's enum
-	 * checklists (Type / Resource). A failure surfaces as an empty checklist.
-	 */
-	const fetchTransactionDistinct = useCallback(
-		async (field: string): Promise<(string | number | boolean)[]> => {
-			if (!client || !orgId) return [];
-			return client.billing.getTransactionDistinct(orgId, field).catch(() => []);
-		},
-		[client, orgId]
-	);
 
 	/**
 	 * The on-demand billing reads the Billing and Earnings panes make (token
@@ -821,23 +750,11 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 				onCancelSubscription={handleCancelSubscription}
 				onOpenPortal={handleOpenPortal}
 				onSubscribe={onSubscribe}
-				transactions={transactions}
-				usageByUser={usageByUser}
-				usageByTeam={usageByTeam}
-				usageByPublication={usageByPublication}
-				publicationPeriod={publicationPeriod}
-				publicationError={publicationError}
-				activeTasks={[]}
-				topupPlans={allPlans.filter((p: any) => p.metadata?.kind === 'topup').map((p: any) => ({ id: p.id, stripePriceId: p.stripePriceId, nickname: p.nickname, amountCents: p.amountCents, metadata: p.metadata }))}
 				allPlans={allPlans}
 				onPurchaseTopup={handlePurchaseTopup}
 				pricesError={pricesError}
 				onRetryPrices={loadBilling}
 				onUpgradeSubscription={handleUpgradeSubscription}
-				dashboardLoading={dashboardLoading}
-				onTransactionPage={handleTransactionPage}
-				fetchTransactions={fetchTransactions}
-				fetchTransactionDistinct={fetchTransactionDistinct}
 				{...(billingReads ? { billingReads } : {})}
 				section={section}
 				onSectionChange={setSection}
