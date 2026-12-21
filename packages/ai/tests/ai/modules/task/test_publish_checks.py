@@ -35,6 +35,7 @@ from rocketlib import IJson
 from ai.account.file_store import MAX_CHECKED_ROOTS, declared_roots, roots_problem
 from ai.modules.pipe.pipe_validate import pipe_Validate
 from ai.modules.task import component_checks
+from ai.modules.task.address import Address
 from ai.modules.task.commands.cmd_misc import MiscCommands
 from ai.modules.task.component_checks import (
     MAX_BIND_DEPTH,
@@ -43,6 +44,7 @@ from ai.modules.task.component_checks import (
     chain_depth_problems,
     publish_problem,
 )
+from ai.modules.task.task_server import TaskServer
 
 from .commands.test_cmd_misc import _make_conn
 
@@ -338,6 +340,8 @@ def test_the_sentence_for_a_source_that_is_no_text_is_the_engines_own():
 @pytest.mark.parametrize('source', [None, '', False, [], {}], ids=repr)
 async def test_an_empty_source_means_not_given(source):
     """The pipeline's marked source is then the one a run starts from, as a start reads it."""
+    assert component_checks._default_source(_pipe(source=source)) == 'webhook_1'
+    assert TaskServer._artifact_source(_pipe(source=source), Address('acme', 'p1', None)) == ('webhook_1', True)
     assert publish_problem(_pipe(source=source)) is None
     assert (await _validated(_pipe(source=source)))[0] == []
     assert (await _validated(_pipe(), source=source))[0] == []

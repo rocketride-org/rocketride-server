@@ -16,7 +16,10 @@ version** in the org registry; `deploy.deploy` points a **team** (the environmen
 Staging, Production, …) at a version. Promotion and rollback are the same pointer
 move. Deploy targets are always explicit; there is no default-team fallback. A deploy
 reads the version's stored artifact first, and is refused when it is missing, changed
-or cannot be read, or when another request moved or removed the deployment meanwhile.
+or cannot be read, or when another request moved the deployment to another version
+than this one, or removed it, between the deploy's look at it before that read and its
+last look after it. A change after that last look, in the moment before the registry
+writes the pointer, is overwritten.
 `add({ pipeline, deployTo })` makes these two checks only for `@public`: to any other target it
 deploys the version it has just stored without them. Every
 registry add and pointer change lands in an immutable audit history (`deploy.history`,

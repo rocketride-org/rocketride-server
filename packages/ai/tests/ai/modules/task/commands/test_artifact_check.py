@@ -260,6 +260,42 @@ async def test_a_slow_deploy_never_undoes_what_was_done_meanwhile(then, account_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('then', ['deployed', 'removed'])
+async def test_a_change_after_the_last_look_is_overwritten_as_before(then, account_stub, tmp_path):  # noqa: F811
+    """The registry's pointer write takes no "only if still at": what lands after the deploy's last look is undone."""
+    backend = FileDeploymentBackend(FilesystemStore(f'filesystem://{tmp_path}'))
+    actor = {'userId': 'user-1', 'display': 'A', 'email': 'a@example.com'}
+    for number in (1, 2, 3):
+        await backend.publish('org-1', 'acme.p', {**ONE_SOURCE, 'description': str(number)}, actor)
+        await backend.set_artifact_state('org-1', 'acme.p', number, 'ready', actor)
+    account_stub.review_ladder = False
+    account_stub.deployments_versions, account_stub.deployments_get = backend.versions, backend.get
+    account_stub.deployments_artifact, account_stub.deployments_set_state = backend.artifact, backend.set_state
+    account_stub.deployments_deploy = backend.deploy
+    conn, place = _make_conn(_account_info()), {'projectId': 'p', 'teamId': '=team/team-1'}
+    await conn._deploy_deploy({}, {**place, 'version': 1})
+
+    async def late(*args):
+        # Another request lands after the deploy's last look, before the registry's write
+        if then == 'deployed':
+            await backend.deploy('org-1', '=team/team-1', 'acme.p', 3, actor)
+        else:
+            await backend.set_state('org-1', '=team/team-1', 'acme.p', 'removed', actor)
+        return await backend.deploy(*args)
+
+    account_stub.deployments_deploy = late
+    await conn._deploy_deploy({}, {**place, 'version': 2})
+
+    served = await backend.get('org-1', '=team/team-1', 'acme.p')
+    assert (served['version'], served['state']) == (2, 'enabled')
+    rows = (await backend.history('org-1', 'acme.p', '=team/team-1', {'page': 1, 'page_size': 2}))['rows']
+    assert [(row['action'], row.get('version')) for row in rows] == [
+        ('rollback', 2) if then == 'deployed' else ('deploy', 2),
+        ('deploy', 3) if then == 'deployed' else ('remove', 1),
+    ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'then', ['deployed and removed', 'deployed, removed and another line', 'another line', 'nothing']
 )

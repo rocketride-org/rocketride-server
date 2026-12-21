@@ -1463,7 +1463,7 @@ Validation errors (pipeline rejected before running):
 | `input has unknown lane <lane>` | Use a lane name from the catalog |
 | `input references unknown component id:` / `control references unknown component id:` | `from` must name an existing component |
 | `'pipeline.source' references unknown component id:` | Point `source` at a real component id |
-| `'pipeline.source' must be a non-empty string` | `source` is a list, an object, a number or `true` — write one component's id |
+| `'pipeline.source' must be a non-empty string` | `source` is a number, `true` or a non-empty list or object — write one component's id (an empty list or object, like `false`, counts as no `source`) |
 | `"<id>" is not a source: its node ... cannot start a pipeline` | `source` names a component whose node is no source — name a source component |
 | `"roots" must be a list of storage paths` / `roots: '<path>' names no team or org tree` | Write `roots` as a list of `@<team>/...` or `@org/...` paths, or leave it out |
 | `Pipeline has multiple source components, please specify one explicitly` | Two+ `mode: "Source"` components — add top-level `source` (or pass `source` to `client.use()`) |
