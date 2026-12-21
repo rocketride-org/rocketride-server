@@ -40,7 +40,8 @@ from another request or engine: each is one request's, ended when it ends.
 from __future__ import annotations
 
 import threading
-from typing import Any, Callable, Dict, Optional
+from contextlib import contextmanager
+from typing import Any, Callable, Dict, Iterator, Optional
 
 from ai.common.egress_chat import sanitize_provider_message
 from rocketlib import IInstanceBase, warning
@@ -111,7 +112,7 @@ class IInstance(IInstanceBase):
         ttl = self.IGlobal.session_keep_minutes * 60
         resolved_pv = protocol_version
         try:
-            with self.state.lock(key):
+            with self._session_locks(key):
                 saved = self.state.get(key)
                 if saved and saved != session_id:
                     return saved, self._saved_protocol_version(saved)
@@ -131,6 +132,17 @@ class IInstance(IInstanceBase):
     def _protocol_key(self) -> str:
         """The caller's node-state key that binds the negotiated protocol version to the kept session."""
         return f'{self._state_key()}.protocol'
+
+    @contextmanager
+    def _session_locks(self, key: str) -> Iterator[None]:
+        """Hold the session id key and then its protocol key, so a write of either is fenced by its own lease.
+
+        The state fences a write only of a key the writer locked: holding the id key alone would let a
+        claimant whose lease ran out overwrite or delete the binding a newer claimant saved. Always this
+        order, the id key first, so two requests never wait on each other's second lock.
+        """
+        with self.state.lock(key), self.state.lock(self._protocol_key()):
+            yield
 
     def _saved_protocol_version(self, session_id: str) -> Optional[str]:
         """Return the protocol version bound to ``session_id`` in caller state, or None when absent/mismatched."""
@@ -239,14 +251,16 @@ class IInstance(IInstanceBase):
     ) -> Optional[tuple[str, Optional[str]]]:
         """Save ``session_id`` as the caller's session; return ``(id, version)`` another request saved first, if any.
 
-        The read and the write are one read-modify-write under the key's
-        lock, the one ``_keep`` takes, so of two first requests the second
-        reads the first one's id and bound protocol version and rejoins it.
+        The read and the writes are one read-modify-write under the id and
+        protocol keys' locks, the ones ``_keep`` takes, so of two first
+        requests the second reads the first one's id and bound protocol
+        version and rejoins it, and a claimant whose lease ran out can write
+        neither key.
         """
         # Step 1: an id saved since this request looked, and not by it, is a concurrent request's: it wins
         key = self._state_key()
         ttl = self.IGlobal.session_keep_minutes * 60
-        with self.state.lock(key):
+        with self._session_locks(key):
             saved = self.state.get(key)
             if saved and saved not in (seen, session_id):
                 return saved, self._saved_protocol_version(saved)
@@ -278,7 +292,7 @@ class IInstance(IInstanceBase):
     def _undo_protocol_bind(self, key: str, session_id: str, prev_protocol: Any, ttl: float) -> None:  # noqa: ANN401
         """After the id write failed, leave the protocol binding that matches the id the state still names.
 
-        Runs under the key's lock, from ``_claim``. A failure here is logged and
+        Runs under ``_session_locks``, from ``_claim``. A failure here is logged and
         not raised: the id write's own error is the one the caller gets.
         """
         try:

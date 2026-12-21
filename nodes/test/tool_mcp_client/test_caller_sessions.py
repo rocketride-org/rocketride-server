@@ -1186,6 +1186,86 @@ def test_a_failed_undo_of_the_protocol_binding_is_logged_and_the_id_write_error_
     assert warned == ['mcp_client: could not undo the protocol binding: state unreadable']
 
 
+class _LeasedState(_FakeState):
+    """A state that fences writes as the state door does: a locked key takes writes only under its live lease.
+
+    Each ``lock`` grants a new lease and so ends the one before it, as a lease that ran out and was taken by
+    another claimant does. A write of a key someone locked carries the innermost lease this side holds on it,
+    and is refused unless that lease is the live one; a key never locked takes any write.
+    """
+
+    def __init__(self):
+        """Empty, no key leased."""
+        super().__init__()
+        self._live = {}
+        self._held = {}
+        self._leases = itertools.count(1)
+
+    @contextlib.contextmanager
+    def lock(self, key, timeout=10.0):
+        """Grant a new lease on ``key``, ending the one before it, and hold it for the block."""
+        lease = next(self._leases)
+        self._live[key] = lease
+        self._held.setdefault(key, []).append(lease)
+        try:
+            yield
+        finally:
+            self._held[key].pop()
+
+    def _fence(self, key):
+        """Refuse a write of a leased key without its live lease."""
+        if key in self._live and (self._held.get(key) or [None])[-1] != self._live[key]:
+            raise RuntimeError(f'state: the lease on {key} ran out')
+
+    def put(self, key, value, ttl=None):
+        """Store, if fenced through."""
+        self._fence(key)
+        super().put(key, value, ttl)
+
+    def delete(self, key):
+        """Remove, if fenced through."""
+        self._fence(key)
+        return super().delete(key)
+
+
+class _ClaimedWhileStalled(_LeasedState):
+    """A state in which another claimant takes the session keys between this claimant's read and its writes."""
+
+    def __init__(self, id_key, other):
+        """``other`` claims (once) right after the first read of ``id_key``, as if this claimant had stalled."""
+        super().__init__()
+        self._id_key, self._other = id_key, other
+
+    def get(self, key, default=None):
+        """Answer the read; the first read of the id key is followed by the other claimant's whole claim."""
+        value = super().get(key, default)
+        other, self._other = (self._other, None) if key == self._id_key else (None, self._other)
+        if other is not None:
+            other()
+        return value
+
+
+def test_a_claimant_whose_lease_ran_out_cannot_replace_a_newer_claimants_protocol_binding():
+    """B claims while A is stalled past its lease: A's protocol write is fenced, so B keeps its id and version."""
+    state = _ClaimedWhileStalled(_ID_KEY, lambda: _claimant(state)._claim('s-b', None, '2025-11-25'))
+
+    with pytest.raises(RuntimeError, match='lease on .* ran out'):
+        _claimant(state)._claim('s-a', None, '2025-06-18')
+
+    assert state.get(_ID_KEY) == 's-b'
+    assert state.get(_PROTOCOL_KEY) == {'session_id': 's-b', 'protocol_version': '2025-11-25'}
+
+
+def test_keep_writes_the_protocol_binding_under_its_own_lease():
+    """``_keep`` rewrites both keys with their own leases held, so the fenced state takes both writes."""
+    state = _LeasedState()
+    with state.lock(_PROTOCOL_KEY):
+        pass  # the key has been leased before: an unfenced write of it would now be refused
+    inst = _claimant(state)
+    assert inst._keep('s-a', '2025-06-18') == ('s-a', '2025-06-18')
+    assert state.get(_PROTOCOL_KEY) == {'session_id': 's-a', 'protocol_version': '2025-06-18'}
+
+
 def test_the_node_passes_its_lints():
     """The node lint finds nothing: state keys carry the provider, and nothing is released in flush or close."""
     spec = importlib.util.spec_from_file_location('_lint_node_code_for_mcp', _LINT_SCRIPT)
