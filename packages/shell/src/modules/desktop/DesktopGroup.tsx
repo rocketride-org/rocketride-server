@@ -20,7 +20,7 @@
 import React, { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ChevronDown, Ellipsis } from 'lucide-react';
 import { GroupMenu, type GroupAct } from './GroupMenu';
-import { NAME_MAX, appCount, type ShownGroup } from './groups';
+import { COPY, NAME_MAX, appCount, type ShownGroup } from './groups';
 import type { DesktopApp } from './types';
 
 // =============================================================================
@@ -131,6 +131,21 @@ const S = {
 		fontWeight: 600,
 	} as CSSProperties,
 
+	/** "Drop here" in a slim line during a drag. */
+	dropHere: {
+		marginLeft: 12,
+		fontSize: 12,
+		color: 'var(--rr-text-secondary)',
+		whiteSpace: 'nowrap',
+	} as CSSProperties,
+
+	/** The group a dragged tile is over: a dashed outline round it. */
+	over: {
+		outline: '1.5px dashed var(--rr-border)',
+		outlineOffset: 4,
+		borderRadius: 12,
+	} as CSSProperties,
+
 	/** Pushes what follows to the right of the line. */
 	spacer: {
 		flex: '1 1 auto',
@@ -155,6 +170,16 @@ export interface IDesktopGroupControls {
 	onRename: (name: string | null) => void;
 	/** An item of the group's menu. */
 	onMenu: (act: GroupAct) => void;
+	/** During a tile drag: a drop anywhere on the group puts the tile at its end. */
+	drop?: IDesktopGroupDrop;
+}
+
+/** A group's part in a tile drag. */
+export interface IDesktopGroupDrop {
+	onDragOver: (e: React.DragEvent) => void;
+	onDrop: (e: React.DragEvent) => void;
+	/** Whether the dragged tile is over the group now. */
+	over: boolean;
 }
 
 /** Props for {@link DesktopGroup}. */
@@ -276,7 +301,10 @@ export function DesktopGroup({ group, heading, collapsed, gridStyle, style, cont
 		);
 	}
 
-	const { editing, renaming, moves, onToggle, onRename, onMenu } = controls;
+	const { editing, renaming, moves, onToggle, onRename, onMenu, drop } = controls;
+	// During a drag the whole section takes the drop (heading, grid gaps, slim line): the end of this group
+	const dropProps = drop ? { onDragOver: drop.onDragOver, onDrop: drop.onDrop } : null;
+	const groupStyle = drop?.over ? { ...sectionStyle, ...S.over } : sectionStyle;
 	const dots = !renaming && (
 		<>
 			<button
@@ -316,7 +344,7 @@ export function DesktopGroup({ group, heading, collapsed, gridStyle, style, cont
 	// An empty group (not My apps) while editing: one slim line with its name and its menu
 	if (!hasApps && !group.mine && !collapsed) {
 		return (
-			<section aria-labelledby={headingId} style={sectionStyle}>
+			<section aria-labelledby={headingId} style={groupStyle} {...dropProps}>
 				<div style={S.slim} {...rowEvents}>
 					{renaming ? (
 						<RenameField id={headingId} name={group.name} style={S.slimField} onRename={onRename} />
@@ -325,6 +353,7 @@ export function DesktopGroup({ group, heading, collapsed, gridStyle, style, cont
 							{group.name}
 						</h2>
 					)}
+					{drop && <span style={S.dropHere}>{COPY.dropHere}</span>}
 					<span style={S.spacer} />
 					{dots}
 				</div>
@@ -333,7 +362,7 @@ export function DesktopGroup({ group, heading, collapsed, gridStyle, style, cont
 	}
 
 	return (
-		<section {...label} style={sectionStyle}>
+		<section {...label} style={groupStyle} {...dropProps}>
 			{heading && (
 				<div style={S.headingRow} {...rowEvents}>
 					{renaming ? (

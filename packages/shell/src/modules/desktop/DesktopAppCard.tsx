@@ -27,6 +27,7 @@ import { ConnectionManager } from '../../connection/connection';
 import { useAuthUser } from '../../hooks/useAuthUser';
 import { AGENT_LABEL, isAgent } from './launch';
 import { formatCategory } from './formatCategory';
+import { MoveToMenu } from './MoveToMenu';
 import { ShareMenu } from './ShareMenu';
 import { SHARE_COPY, canShare, shareTeams, type ShareTeam } from './teamShare';
 import { tileActions } from './tileActions';
@@ -109,6 +110,26 @@ export interface DesktopAppCardProps {
 	menuOpen?: boolean;
 	/** The tile's look: 'cards' (Details: the icon beside the name, a line of description; the default) or 'icons' (a big icon, the name under it). */
 	look?: 'cards' | 'icons';
+	/** "Move to" in the hover card: the person's groups, the one the tile is in, and what a pick does. Absent: no Move to. */
+	moveTo?: {
+		groups: { id: string; name: string }[];
+		current: string;
+		onMove: (gid: string) => void;
+		onNew: () => void;
+	};
+	/** The tile's part in a drag between groups. Absent: the tile cannot be dragged. */
+	drag?: {
+		onDragStart: (e: React.DragEvent) => void;
+		onDragEnd: () => void;
+		onDragOver: (e: React.DragEvent) => void;
+		onDrop: (e: React.DragEvent) => void;
+		/** Whether this tile is the one being dragged. */
+		dragging: boolean;
+		/** Whether a drop now would land before this tile. */
+		dropBefore: boolean;
+	};
+	/** The Desktop is being edited: pressing the tile opens Move to instead of the app. */
+	editing?: boolean;
 }
 
 // =============================================================================
@@ -159,6 +180,8 @@ const S = {
 		WebkitBoxOrient: 'vertical',
 		overflow: 'hidden',
 	} as CSSProperties,
+	/** With Move to: it takes the row's free space, so Move to, Share and Remove sit together at the right. */
+	menuMove: { marginLeft: 'auto' } as CSSProperties,
 	/** Takes the row's free space so Share sits at the right, beside Remove. */
 	menuShare: { flex: '1 1 auto', display: 'flex', justifyContent: 'flex-end' } as CSSProperties,
 };
@@ -174,7 +197,7 @@ const S = {
  * confirmation.
  */
 export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
-	app, onLaunch, adapter, status, allowRemove, resolveIcon, popoverBoundarySelector, animStyle, menuOpen, look = 'cards',
+	app, onLaunch, adapter, status, allowRemove, resolveIcon, popoverBoundarySelector, animStyle, menuOpen, look = 'cards', moveTo, drag, editing = false,
 }) => {
 	const icon = resolveIcon ? resolveIcon(app) : app.icon;
 	const [hover, setHover] = useState(false);
@@ -403,10 +426,19 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 		}
 	};
 
+	// Move to: the person's groups. While editing, pressing the tile opens it too (the way to move on touch).
+	const [moveOpen, setMoveOpen] = useState(false);
+	const moveRef = useRef<HTMLSpanElement | null>(null);
+	const setMoveAnchor = React.useCallback((el: HTMLSpanElement | null) => {
+		moveRef.current = el;
+		el?.querySelector('button')?.setAttribute('aria-haspopup', 'menu');
+	}, []);
+	const moving = !!moveTo && editing;
+
 	// The hover card: open while the tile is pointed at or focused, kept open
 	// by its own popups and by the tour. A tile with nothing to put in it has none.
-	const hasMenu = !!category || !!versionLabel || canRemove || shareable;
-	const showMenu = hasMenu && (hover || focusWithin || versionsOpen || confirmOpen || shareOpen || !!menuOpen);
+	const hasMenu = !!category || !!versionLabel || canRemove || shareable || !!moveTo;
+	const showMenu = hasMenu && (hover || focusWithin || versionsOpen || confirmOpen || shareOpen || moveOpen || !!menuOpen);
 
 	// Icons: a big icon with the name under it, centred, no description
 	const icons = look === 'icons';
@@ -416,6 +448,11 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 	return (
 		<div
 			data-rr-desktop-tile={app.id}
+			draggable={drag ? true : undefined}
+			onDragStart={drag?.onDragStart}
+			onDragEnd={drag?.onDragEnd}
+			onDragOver={drag?.onDragOver}
+			onDrop={drag?.onDrop}
 			onMouseEnter={() => setHover(true)}
 			onMouseLeave={() => setHover(false)}
 			onFocus={() => setFocusWithin(true)}
@@ -436,6 +473,9 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 				// hover card's own zIndex cannot clear the cards in the next
 				// grid row. Lift the card itself while it is open.
 				zIndex: showMenu ? 20 : undefined,
+				// In a drag: the dragged tile fades, and a line at the left of the tile it would land before
+				...(drag?.dragging ? { opacity: 0.4 } : null),
+				...(drag?.dropBefore ? { boxShadow: 'inset 3px 0 0 var(--rr-text-primary)' } : null),
 			}}
 		>
 			{/* Launch control — a sibling of the chip/X, not their ancestor: the
@@ -443,14 +483,18 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 			    the card's whole area. */}
 			<button
 				type="button"
-				aria-label={`Open ${app.name}`}
-				disabled={blocked}
-				onClick={() => { if (!blocked && !confirmOpen) onLaunch(app.id); }}
+				aria-label={moving ? `Move ${app.name}` : `Open ${app.name}`}
+				aria-haspopup={moving ? 'menu' : undefined}
+				disabled={blocked && !moving}
+				onClick={() => {
+					if (moving) setMoveOpen((v) => !v);
+					else if (!blocked && !confirmOpen) onLaunch(app.id);
+				}}
 				style={{
 					position: 'absolute', inset: 0, zIndex: 0,
 					margin: 0, padding: 0, border: 'none', borderRadius: radius,
 					backgroundColor: 'transparent',
-					cursor: blocked ? 'default' : 'pointer',
+					cursor: blocked && !moving ? 'default' : 'pointer',
 				}}
 			/>
 
@@ -561,8 +605,25 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 									)}
 								</>
 							)}
+							{moveTo && (
+								<span ref={setMoveAnchor} style={S.menuMove}>
+									<Button variant="ghost" small ariaExpanded={moveOpen} onClick={() => setMoveOpen((v) => !v)}>
+										Move to
+									</Button>
+									<MoveToMenu
+										anchorRef={moveRef}
+										open={moveOpen}
+										onClose={() => setMoveOpen(false)}
+										appName={app.name}
+										groups={moveTo.groups}
+										current={moveTo.current}
+										onMove={moveTo.onMove}
+										onNew={moveTo.onNew}
+									/>
+								</span>
+							)}
 							{shareable && (
-								<span ref={setShareAnchor} style={S.menuShare}>
+								<span ref={setShareAnchor} style={moveTo ? undefined : S.menuShare}>
 									<Button variant="ghost" small ariaExpanded={shareOpen} onClick={() => setShareOpen((v) => !v)}>
 										{SHARE_COPY.button}
 									</Button>
@@ -577,7 +638,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 								</span>
 							)}
 							{canRemove && (
-								<span style={S.menuRemove}>
+								<span style={moveTo ? undefined : S.menuRemove}>
 									<Button variant="ghost" small onClick={() => setConfirmOpen(true)} title="Remove from desktop">
 										Remove
 									</Button>

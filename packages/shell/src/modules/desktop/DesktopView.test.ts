@@ -37,6 +37,7 @@ import { ShellIdentityContext } from '../../hooks/useAuthUser';
 import { find, findAll, shallow } from '../../util/testShallow';
 import { PlanTokensCard } from '../billing/components/PlanTokensCard';
 import { createShellDesktopAdapter } from './adapter';
+import { DesktopAppCard } from './DesktopAppCard';
 import { DesktopGroup } from './DesktopGroup';
 import { DesktopView, StarterAddsNotice, startDesktop, starterAddsMessage } from './DesktopView';
 import { SIGNUP_DESKTOP, START_APP_NAMES, START_APPS } from './firstUseApps';
@@ -545,4 +546,145 @@ test('a group with controls: its name opens and folds it, and its three dots ope
 	assert.equal((field?.props as AnyProps)?.name, 'Reading');
 	assert.equal((field?.props as AnyProps)?.id, 'rr-group-g_reading-h');
 	assert.equal(find(renaming, (element) => element.type === 'button' && (element.props as AnyProps)['aria-haspopup'] === 'menu'), undefined);
+});
+
+// The held views below draw with a stand-in document; take it away after each
+afterEach(() => {
+	Reflect.deleteProperty(globalThis, 'document');
+});
+
+/**
+ * Draws the desktop with a layout and keeps it, so a test can drive it.
+ *
+ * @param desktopLayout - The reply's layout.
+ * @returns The held view.
+ */
+function holdWithLayout(desktopLayout: unknown) {
+	identity._currentValue = { userId: 'u1', desktopLayout };
+	Reflect.set(globalThis, 'document', { getElementById: () => ({}) });
+	return shallow(DesktopView as (p: DesktopViewProps) => React.ReactElement, { apps: GROUP_APPS, showQuote: false, onAddApps: () => {} });
+}
+
+/** The cards in a tree, by app id. */
+const cardsOf = (tree: React.ReactElement): Map<string, AnyProps> => new Map(findAll(tree, (element) => element.type === DesktopAppCard).map((card) => [(card.props as AnyProps).app.id, card.props as AnyProps]));
+
+/** Each drawn group's id and its tiles' ids. */
+const groupTiles = (tree: React.ReactElement): Array<[string, string[]]> =>
+	findAll(tree, (element) => element.type === DesktopGroup).map((group) => [
+		(group.props as AnyProps).group.id,
+		(Children.toArray((group.props as AnyProps).children).filter(isValidElement) as React.ReactElement[]).filter((cell) => cell.type === DesktopAppCard).map((cell) => (cell.props as AnyProps).app.id),
+	]);
+
+/**
+ * A drag event carrying a Desktop tile, recording what the view did with it.
+ *
+ * @returns The event.
+ */
+function tileDrag() {
+	const data: Record<string, string> = {};
+	return {
+		data,
+		prevented: 0,
+		stopped: 0,
+		dataTransfer: {
+			get types() {
+				return Object.keys(data);
+			},
+			setData(type: string, value: string) {
+				data[type] = value;
+			},
+			effectAllowed: '',
+			dropEffect: '',
+		},
+		preventDefault() {
+			this.prevented++;
+		},
+		stopPropagation() {
+			this.stopped++;
+		},
+	};
+}
+
+test('with no layout, a tile has no Move to and cannot be dragged', () => {
+	const cards = cardsOf(drawWithLayout(undefined));
+	for (const card of cards.values()) {
+		assert.equal(card.moveTo, undefined);
+		assert.equal(card.drag, undefined);
+	}
+});
+
+test('with a layout, every tile has Move to with every group, its own ticked', () => {
+	const cards = cardsOf(drawWithLayout(READING_LAYOUT));
+	const notes = cards.get('acme.notes') as AnyProps;
+	assert.deepEqual(notes.moveTo.groups, [
+		{ id: 'mine', name: 'My apps' },
+		{ id: 'g_reading', name: 'Reading' },
+	]);
+	assert.equal(notes.moveTo.current, 'g_reading');
+	assert.equal((cards.get('acme.planner') as AnyProps).moveTo.current, 'mine');
+	assert.equal(notes.editing, false);
+});
+
+test('rule 0: Move to moves the tile with one layout write, never an add or a remove, and says so', () => {
+	const sent: Array<[unknown, number]> = [];
+	const client = { account: { setDesktop: (layout: unknown, rev: number) => (sent.push([layout, rev]), new Promise<{ rev: number }>(() => {})) } };
+	mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const adapter: DesktopAdapter = { addApp: () => assert.fail('added'), removeApp: () => assert.fail('removed') };
+	identity._currentValue = { userId: 'u1', desktopLayout: READING_LAYOUT };
+	Reflect.set(globalThis, 'document', { getElementById: () => ({}) });
+	const view = shallow(DesktopView as (p: DesktopViewProps) => React.ReactElement, { apps: GROUP_APPS, showQuote: false, adapter, onAddApps: () => {} });
+	let tree = view.render();
+	(cardsOf(tree).get('acme.notes') as AnyProps).moveTo.onMove('mine');
+	tree = view.render();
+	assert.equal(sent.length, 1);
+	assert.equal(sent[0][1], 1);
+	// Reading is empty now, so only My apps is drawn
+	assert.deepEqual(groupTiles(tree), [['mine', ['acme.planner', 'acme.notes']]]);
+	const status = find(tree, (element) => element.type === 'div' && (element.props as AnyProps).role === 'status');
+	assert.equal((status?.props as AnyProps).children, 'Moved Notes to My apps.');
+});
+
+test('a tile dragged onto another group lands at its end; the drag draws empty groups and the well', () => {
+	mock.method(ConnectionManager.getInstance(), 'getClient', () => ({ account: { setDesktop: () => new Promise(() => {}) } }));
+	const view = holdWithLayout({ ...READING_LAYOUT, groups: [...READING_LAYOUT.groups, { id: 'g_tools', name: 'Tools', collapsed: true, apps: [] }] });
+	let tree = view.render();
+	const start = tileDrag();
+	(cardsOf(tree).get('acme.planner') as AnyProps).drag.onDragStart(start);
+	assert.equal(start.data['application/x-rr-desktop-app'], 'acme.planner');
+	assert.equal(start.data['text/plain'], 'acme.planner');
+	tree = view.render();
+
+	// the empty Tools group and the well show while the drag is on
+	const groups = findAll(tree, (element) => element.type === DesktopGroup);
+	assert.deepEqual(groups.map((group) => (group.props as AnyProps).group.id), ['mine', 'g_reading', 'g_tools']);
+	assert.ok(find(tree, (element) => element.type === 'button' && Children.toArray((element.props as AnyProps).children).includes('Drop here to make a new group')));
+	assert.equal((cardsOf(tree).get('acme.planner') as AnyProps).drag.dragging, true);
+
+	// over Tools (collapsed), then dropped: at its end, still collapsed
+	const tools = groups[2].props as AnyProps;
+	const over = tileDrag();
+	Object.assign(over.data, start.data);
+	tools.controls.drop.onDragOver(over);
+	assert.equal(over.prevented, 1);
+	tree = view.render();
+	assert.equal((findAll(tree, (element) => element.type === DesktopGroup)[2].props as AnyProps).controls.drop.over, true);
+	(findAll(tree, (element) => element.type === DesktopGroup)[2].props as AnyProps).controls.drop.onDrop(over);
+	tree = view.render();
+	assert.deepEqual(groupTiles(tree), [
+		['mine', []],
+		['g_reading', ['acme.notes']],
+		['g_tools', ['acme.planner']],
+	]);
+	assert.equal((findAll(tree, (element) => element.type === DesktopGroup)[2].props as AnyProps).collapsed, true);
+});
+
+test('a drag from elsewhere is ignored', () => {
+	const view = holdWithLayout(READING_LAYOUT);
+	let tree = view.render();
+	(cardsOf(tree).get('acme.planner') as AnyProps).drag.onDragStart(tileDrag());
+	tree = view.render();
+	const foreign = tileDrag();
+	foreign.data['text/plain'] = 'x';
+	(cardsOf(tree).get('acme.notes') as AnyProps).drag.onDragOver(foreign);
+	assert.equal(foreign.prevented, 0);
 });

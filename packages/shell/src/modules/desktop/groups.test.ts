@@ -22,7 +22,9 @@ import {
 	createGroup,
 	deleteGroup,
 	drawnGroups,
+	dropResult,
 	isWritable,
+	moveApp,
 	moveGroup,
 	nameError,
 	newGroupId,
@@ -381,6 +383,11 @@ const EVERY_EDIT: Array<[string, (doc: LayoutDoc) => EditResult]> = [
 	['move up', (doc) => moveGroup(doc, 'g_tools', -1, ['mine', 'g_reading', 'g_tools'])],
 	['delete', (doc) => deleteGroup(doc, 'g_reading')],
 	['delete mine', (doc) => deleteGroup(doc, MINE)],
+	['move an app', (doc) => moveApp(doc, 'acme.notes', MINE)],
+	['move an app before another', (doc) => moveApp(doc, 'acme.notes', MINE, 'acme.planner')],
+	['new group with an app', (doc) => createGroup(doc, 'g_new', 'acme.notes')],
+	['drop on a group', (doc) => dropResult(doc, 'acme.planner', { gid: 'g_tools', before: null })],
+	['drop on the well', (doc) => dropResult(doc, 'acme.planner', { well: true })],
 ];
 
 test('rule 1, My apps can be renamed and collapsed, never deleted', () => {
@@ -417,7 +424,7 @@ test('rule 2, no Undo: every edit gives a document (and maybe a sentence) or a r
 	for (const [name, edit] of EVERY_EDIT) {
 		const result = edit(doc);
 		const keys = Object.keys(result).sort();
-		assert.ok(['doc', 'doc,text', 'error'].includes(keys.join(',')), `${name}: ${keys.join(',')}`);
+		assert.ok(['doc', 'doc,text', 'doc,renaming', 'error'].includes(keys.join(',')), `${name}: ${keys.join(',')}`);
 		if ('text' in result && result.text) assert.doesNotMatch(result.text, /\bundo\b/i, name);
 	}
 });
@@ -442,11 +449,13 @@ test('rule 4, a new group goes at the end, named New group, never above My apps'
 });
 
 test('rule 5, the edits take no person or permission: only the document and what changes', () => {
-	assert.equal(createGroup.length, 2);
+	assert.equal(createGroup.length, 3);
 	assert.equal(renameGroup.length, 3);
 	assert.equal(setCollapsed.length, 3);
 	assert.equal(moveGroup.length, 4);
 	assert.equal(deleteGroup.length, 2);
+	assert.equal(moveApp.length, 3);
+	assert.equal(dropResult.length, 3);
 	const doc = three(['acme.planner'], ['acme.notes']);
 	for (const [name, edit] of EVERY_EDIT) assert.ok(edit(doc), name);
 });
@@ -510,4 +519,82 @@ test('a new group id is g_ and ten base-36 characters, different each time', () 
 	const a = newGroupId();
 	assert.match(a, /^g_[0-9a-z]{10}$/);
 	assert.notEqual(newGroupId(), a);
+});
+
+// =============================================================================
+// MOVE AN APP
+// =============================================================================
+
+test('rule 0, one group per app: a moved app sits in exactly one group, the target', () => {
+	const doc = three(['acme.planner'], ['acme.notes'], ['acme.sheets']);
+	for (const to of [MINE, 'g_reading', 'g_tools']) {
+		const moved = done(moveApp(doc, 'acme.notes', to));
+		const holders = moved.groups.filter((group) => group.apps.some((app) => app.id === 'acme.notes')).map((group) => group.id);
+		assert.deepEqual(holders, [to]);
+	}
+});
+
+test('rule 4, a new group can be made holding an app (Move to > New group)', () => {
+	const doc = three(['acme.planner'], ['acme.notes']);
+	const made = done(createGroup(doc, 'g_new', 'acme.notes'));
+	assert.deepEqual(ids(made), [
+		[MINE, ['acme.planner']],
+		['g_reading', []],
+		['g_tools', []],
+		['g_new', ['acme.notes']],
+	]);
+	assert.equal(made.groups[3].name, 'New group');
+});
+
+test('moving an app: before a given tile, or at the end; its marks go with it', () => {
+	const doc = three(['acme.planner', 'acme.sheets'], ['acme.notes']);
+	doc.groups[1].apps[0].by = ['team:t1'];
+	assert.deepEqual(ids(done(moveApp(doc, 'acme.notes', MINE, 'acme.sheets')))[0], [MINE, ['acme.planner', 'acme.notes', 'acme.sheets']]);
+	const atEnd = done(moveApp(doc, 'acme.notes', MINE));
+	assert.deepEqual(ids(atEnd)[0], [MINE, ['acme.planner', 'acme.sheets', 'acme.notes']]);
+	assert.deepEqual(atEnd.groups[0].apps[2].by, ['team:t1']);
+	// within its own group
+	assert.deepEqual(ids(done(moveApp(doc, 'acme.sheets', MINE, 'acme.planner')))[0], [MINE, ['acme.sheets', 'acme.planner']]);
+});
+
+test('moving an app to where it already is, or onto itself, gives the same document', () => {
+	const doc = three(['acme.planner', 'acme.sheets'], ['acme.notes']);
+	assert.equal(done(moveApp(doc, 'acme.sheets', MINE)), doc);
+	assert.equal(done(moveApp(doc, 'acme.planner', MINE, 'acme.sheets')), doc);
+	assert.equal(done(moveApp(doc, 'acme.notes', 'g_reading', 'acme.notes')), doc);
+	assert.equal(done(moveApp(doc, 'acme.notes', 'g_nothing')), doc);
+});
+
+test('moving an app into a collapsed group keeps it collapsed', () => {
+	const doc = done(setCollapsed(three(['acme.planner'], ['acme.notes']), 'g_reading', true));
+	const moved = done(moveApp(doc, 'acme.planner', 'g_reading'));
+	assert.equal(moved.groups[1].collapsed, true);
+	assert.deepEqual(ids(moved)[1], ['g_reading', ['acme.notes', 'acme.planner']]);
+});
+
+test('an app the document does not hold yet is placed with no marks', () => {
+	const doc = three(['acme.planner'], ['acme.notes']);
+	const moved = done(moveApp(doc, 'acme.sheets', 'g_tools'));
+	assert.deepEqual(moved.groups[2].apps, [{ id: 'acme.sheets', by: [] }]);
+});
+
+test('a drop on a collapsed group puts the app at its end and leaves it collapsed', () => {
+	const doc = done(setCollapsed(three(['acme.planner'], ['acme.notes']), 'g_reading', true));
+	const dropped = dropResult(doc, 'acme.planner', { gid: 'g_reading', before: null });
+	assert.ok('doc' in dropped);
+	assert.equal(dropped.doc.groups[1].collapsed, true);
+	assert.deepEqual(ids(dropped.doc)[1], ['g_reading', ['acme.notes', 'acme.planner']]);
+	assert.equal('renaming' in dropped, false);
+});
+
+test('a drop on the well makes a new group holding the app, with its name open for typing', () => {
+	const doc = three(['acme.planner'], ['acme.notes']);
+	const dropped = dropResult(doc, 'acme.notes', { well: true });
+	assert.ok('doc' in dropped);
+	const made = dropped.doc.groups[dropped.doc.groups.length - 1];
+	assert.match(made.id, /^g_[0-9a-z]{10}$/);
+	assert.equal(dropped.renaming, made.id);
+	assert.deepEqual(made.apps.map((app) => app.id), ['acme.notes']);
+	assert.equal(made.name, 'New group');
+	assert.equal(isWritable(dropped.doc), true);
 });

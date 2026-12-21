@@ -40,7 +40,7 @@ import { findTiles, offDesktopRows, type FindEntry, type FindGroup } from './fin
 import { FirstUseDialog } from './FirstUseDialog';
 import { ADD_ATTR, HEADER_ATTR, TILE_MENU_STOP, desktopTour, tourMenuApp } from './desktopTour';
 import { startAppName, startChanges } from './firstUseApps';
-import { COPY, canMoveGroup, createGroup, deleteGroup, drawnGroups, moveGroup, newGroupId, readLayout, renameGroup, setCollapsed, showGroups, showHeadings, type LayoutDoc } from './groups';
+import { COPY, canMoveGroup, createGroup, deleteGroup, drawnGroups, dropResult, moveApp, moveGroup, newGroupId, readLayout, renameGroup, setCollapsed, showGroups, showHeadings, type DropTarget, type EditResult, type LayoutDoc } from './groups';
 import { useDesktopLayout } from './useDesktopLayout';
 import { RevealText } from './RevealText';
 import { useStaggerReveal } from './useStaggerReveal';
@@ -333,6 +333,30 @@ const FIND_S = {
  */
 const renderRequest = (entry: FindEntry): React.ReactNode => <RequestButton entry={entry} />;
 
+/** The drag data type of a Desktop tile (scoped, so a drag from elsewhere is ignored). */
+const TILE_DND_MIME = 'application/x-rr-desktop-app';
+
+/** Visually hidden: the line a screen reader hears after a move. */
+const SR_ONLY: CSSProperties = { position: 'absolute', width: 1, height: 1, margin: -1, padding: 0, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap', border: 0 };
+
+/**
+ * Whether a drag carries a Desktop tile.
+ *
+ * @param e - The drag event.
+ * @returns True for our own tile drags.
+ */
+const isTileDrag = (e: React.DragEvent): boolean => Array.from(e.dataTransfer.types).indexOf(TILE_DND_MIME) >= 0;
+
+/**
+ * Whether two drop targets are the same place.
+ *
+ * @param a - One.
+ * @param b - The other.
+ * @returns True when they match.
+ */
+const sameTarget = (a: DropTarget | null, b: DropTarget): boolean =>
+	!!a && ('well' in a ? 'well' in b : !('well' in b) && a.gid === b.gid && a.before === b.before);
+
 /** A host that passes no tour stops of its own (a stable reference, so the tour is not rebuilt each render). */
 const NO_STOPS: readonly never[] = [];
 
@@ -511,6 +535,10 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const [editing, setEditing] = useState(false);
 	const [renaming, setRenaming] = useState<string | null>(null);
 	const [pencilLit, setPencilLit] = useState(false);
+	// A tile drag between groups: the app, and where a drop would land now
+	const [drag, setDrag] = useState<{ appId: string; over: DropTarget | null } | null>(null);
+	// The line a screen reader hears after a move
+	const [moved, setMoved] = useState('');
 
 	// Find: names only, over every group (a collapsed one opens for the search
 	// only; nothing is saved). On only with the header row; off, the text is
@@ -603,9 +631,10 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	 *
 	 * @param app - The app.
 	 * @param i - Its place in the entrance cascade, counted across the whole Desktop.
+	 * @param gid - The group it is in, when the Desktop has groups (Move to and drag).
 	 * @returns The card.
 	 */
-	const renderCard = (app: DesktopApp, i: number): React.ReactElement => (
+	const renderCard = (app: DesktopApp, i: number, gid?: string): React.ReactElement => (
 		<DesktopAppCard
 			key={app.id}
 			app={app}
@@ -618,6 +647,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			animStyle={reveal.getItemStyle(i)}
 			menuOpen={tourStop === TILE_MENU_STOP && app.id === menuAppId}
 			look={tileStyle}
+			{...(doc && gid !== undefined ? moveProps(doc, app, gid) : null)}
 		/>
 	);
 
@@ -645,6 +675,99 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		apply((d) => renameGroup(d, gid, name));
 	};
 
+	/**
+	 * Runs one move and says it for a screen reader: "Moved <app> to <group>."
+	 *
+	 * @param app - The app moved.
+	 * @param move - The edit, giving the new layout (and a new group to name, if one was made).
+	 */
+	const runMove = (app: DesktopApp, move: (d: LayoutDoc) => { doc: LayoutDoc; renaming?: string } | { error: string }): void => {
+		let to = '';
+		let renamingId: string | undefined;
+		const result = apply((d): EditResult => {
+			const next = move(d);
+			if ('doc' in next && next.doc !== d) {
+				to = next.doc.groups.find((group) => group.apps.some((entry) => entry.id === app.id))?.name ?? '';
+				renamingId = next.renaming;
+			}
+			return next;
+		});
+		if (!result || !('doc' in result) || !to) return;
+		setMoved(`Moved ${app.name} to ${to}.`);
+		if (renamingId) setRenaming(renamingId);
+	};
+
+	/**
+	 * A tile's Move to and drag, on a Desktop with groups.
+	 *
+	 * @param layoutDoc - The layout on screen.
+	 * @param app - The tile's app.
+	 * @param gid - The group it is in.
+	 * @returns The card's moveTo, drag and editing props.
+	 */
+	const moveProps = (layoutDoc: LayoutDoc, app: DesktopApp, gid: string) => {
+		const here: DropTarget = { gid, before: app.id };
+		return {
+			editing,
+			moveTo: {
+				groups: layoutDoc.groups.map((group) => ({ id: group.id, name: group.name })),
+				current: gid,
+				onMove: (to: string) => runMove(app, (d) => moveApp(d, app.id, to)),
+				onNew: () => {
+					const id = newGroupId();
+					runMove(app, (d) => {
+						const made = createGroup(d, id, app.id);
+						return 'doc' in made ? { doc: made.doc, renaming: id } : made;
+					});
+				},
+			},
+			drag: {
+				onDragStart: (e: React.DragEvent) => {
+					e.dataTransfer.setData(TILE_DND_MIME, app.id);
+					// Some browsers start no drag without plain text
+					e.dataTransfer.setData('text/plain', app.id);
+					e.dataTransfer.effectAllowed = 'move';
+					setDrag({ appId: app.id, over: null });
+				},
+				onDragEnd: () => setDrag(null),
+				// Over a tile: the drop lands before it (and not also at the end of its group)
+				onDragOver: (e: React.DragEvent) => dragOver(e, here),
+				onDrop: (e: React.DragEvent) => dropOn(e, here),
+				dragging: drag?.appId === app.id,
+				dropBefore: !!drag && drag.appId !== app.id && sameTarget(drag.over, here),
+			},
+		};
+	};
+
+	/**
+	 * A tile drag over a place it can land.
+	 *
+	 * @param e - The drag event.
+	 * @param target - Where a drop would land.
+	 */
+	const dragOver = (e: React.DragEvent, target: DropTarget): void => {
+		if (!drag || !isTileDrag(e)) return;
+		e.preventDefault();
+		e.stopPropagation();
+		e.dataTransfer.dropEffect = 'move';
+		if (!sameTarget(drag.over, target)) setDrag({ ...drag, over: target });
+	};
+
+	/**
+	 * A tile dropped: one move, as the drop rules say.
+	 *
+	 * @param e - The drop event.
+	 * @param target - Where it landed.
+	 */
+	const dropOn = (e: React.DragEvent, target: DropTarget): void => {
+		if (!drag || !isTileDrag(e)) return;
+		e.preventDefault();
+		e.stopPropagation();
+		const app = apps.find((a) => a.id === drag.appId);
+		setDrag(null);
+		if (app) runMove(app, (d) => dropResult(d, app.id, target));
+	};
+
 	/** Makes a new group at the end and opens its name for typing. */
 	const newGroup = (): void => {
 		const id = newGroupId();
@@ -661,7 +784,9 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	 * @returns The groups' column.
 	 */
 	const renderGroups = (layoutDoc: LayoutDoc): React.ReactElement => {
-		const drawn = drawnGroups(showGroups(layoutDoc, apps), { editing, dragging: null });
+		const dragging = drag?.appId ?? null;
+		const drawn = drawnGroups(showGroups(layoutDoc, apps), { editing, dragging });
+		const well: DropTarget = { well: true };
 		const heading = showHeadings(drawn.length, editing);
 		const drawnIds = drawn.map((group) => group.id);
 		let index = 0;
@@ -683,18 +808,31 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 						onToggle: () => apply((d) => setCollapsed(d, group.id, !collapsed)),
 						onRename: (name: string | null) => finishRename(group.id, name, group.name),
 						onMenu,
+						drop: dragging
+							? {
+									onDragOver: (e: React.DragEvent) => dragOver(e, { gid: group.id, before: null }),
+									onDrop: (e: React.DragEvent) => dropOn(e, { gid: group.id, before: null }),
+									over: !!drag?.over && !('well' in drag.over) && drag.over.gid === group.id && drag.over.before === null,
+								}
+							: undefined,
 					};
 					return (
 						<DesktopGroup key={group.id} group={group} heading={heading} collapsed={collapsed} gridStyle={gridStyle} style={g > 0 ? S.groupAfter : undefined} controls={controls}>
-							{group.apps.filter(shownTile).map((app) => renderCard(app, index++))}
+							{group.apps.filter(shownTile).map((app) => renderCard(app, index++, group.id))}
 							{group.mine && addTile}
 						</DesktopGroup>
 					);
 				})}
-				{editing && (
-					<button type="button" style={S.newGroup} onClick={newGroup}>
+				{(editing || dragging) && (
+					<button
+						type="button"
+						style={sameTarget(drag?.over ?? null, well) ? { ...S.newGroup, borderColor: 'var(--rr-text-primary)' } : S.newGroup}
+						onClick={newGroup}
+						onDragOver={(e) => dragOver(e, well)}
+						onDrop={(e) => dropOn(e, well)}
+					>
 						<Plus size={16} style={S.newGroupIcon} aria-hidden="true" />
-						{COPY.newGroup}
+						{dragging ? COPY.dropNew : COPY.newGroup}
 					</button>
 				)}
 			</div>
@@ -821,7 +959,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 					renderGroups(doc)
 				) : (
 					<div key={reveal.revealKey} style={gridStyle}>
-						{apps.filter(shownTile).map(renderCard)}
+						{apps.filter(shownTile).map((app, i) => renderCard(app, i))}
 						{addTile}
 					</div>
 				)
@@ -850,6 +988,12 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 
 			{/* The Desktop's one toast host: drawn into the page body, so where it sits here does not matter */}
 			<ToastHost />
+			{/* After a move, what moved where, for a screen reader */}
+			{doc && (
+				<div role="status" style={SR_ONLY}>
+					{moved}
+				</div>
+			)}
 		</>
 	);
 

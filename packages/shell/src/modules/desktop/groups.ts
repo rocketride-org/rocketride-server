@@ -301,15 +301,18 @@ export function newGroupId(): string {
 }
 
 /**
- * Adds an empty group named "New group" at the end, so never above My apps.
+ * Adds a group named "New group" at the end, so never above My apps; with
+ * an app, moves that app into it.
  *
  * @param doc - The document.
  * @param id - The new group's id (from {@link newGroupId}).
+ * @param appId - An app to move into it, if any.
  * @returns The new document; the same one when the id is taken.
  */
-export function createGroup(doc: LayoutDoc, id: string): EditResult {
+export function createGroup(doc: LayoutDoc, id: string, appId?: string): EditResult {
 	if (doc.groups.some((group) => group.id === id)) return { doc };
-	return { doc: withGroups(doc, [...doc.groups, { id, name: COPY.newGroup, collapsed: false, apps: [] }]) };
+	const made = withGroups(doc, [...doc.groups, { id, name: COPY.newGroup, collapsed: false, apps: [] }]);
+	return appId ? moveApp(made, appId, id) : { doc: made };
 }
 
 /**
@@ -415,4 +418,60 @@ export function deleteGroup(doc: LayoutDoc, gid: string): EditResult {
 	rest[0] = { ...first, apps: [...first.apps, ...gone.apps.filter((app) => !held.has(app.id))] };
 	const text = gone.apps.length > 0 ? `Deleted ${gone.name}. Its apps are in ${first.name}.` : `Deleted ${gone.name}.`;
 	return { doc: withGroups(doc, rest), text };
+}
+
+// =============================================================================
+// MOVE AN APP
+// =============================================================================
+
+/**
+ * Moves an app to another group (or another place in its own): before
+ * `beforeId` there, or at the end (before itself: it stays). Its marks (`by`) go with it. An app the
+ * document does not hold yet (a push still on its way) is placed with no
+ * marks. The target's collapsed flag never changes.
+ *
+ * @param doc - The document.
+ * @param appId - The app.
+ * @param toGid - The group it goes to.
+ * @param beforeId - The app it goes before, or null for the end.
+ * @returns The new document; the same one when it is already there.
+ */
+export function moveApp(doc: LayoutDoc, appId: string, toGid: string, beforeId: string | null = null): EditResult {
+	const to = doc.groups.findIndex((group) => group.id === toGid);
+	// Dropped on itself: it stays where it is
+	if (to < 0 || beforeId === appId) return { doc };
+	const entry = doc.groups.flatMap((group) => group.apps).find((app) => app.id === appId) ?? { id: appId, by: [] };
+
+	const groups = doc.groups.map((group) => (group.apps.some((app) => app.id === appId) ? { ...group, apps: group.apps.filter((app) => app.id !== appId) } : group));
+	const apps = [...groups[to].apps];
+	const before = beforeId === null ? -1 : apps.findIndex((app) => app.id === beforeId);
+	apps.splice(before < 0 ? apps.length : before, 0, entry);
+
+	// Already there: nothing changes
+	const was = doc.groups[to].apps;
+	if (was.length === apps.length && was.every((app, i) => app.id === apps[i].id)) return { doc };
+	groups[to] = { ...groups[to], apps };
+	return { doc: withGroups(doc, groups) };
+}
+
+/** Where a dragged tile is dropped: before a tile (or at the end) of a group, or on the "New group" well. */
+export type DropTarget = { gid: string; before: string | null } | { well: true };
+
+/**
+ * What a drop does. On a group: the app goes there (a collapsed group stays
+ * collapsed). On the well: a new group holding the app, whose name opens
+ * for typing.
+ *
+ * @param doc - The document.
+ * @param dragId - The dragged app.
+ * @param target - Where it was dropped.
+ * @returns The new document, and the new group to rename when one was made.
+ */
+export function dropResult(doc: LayoutDoc, dragId: string, target: DropTarget): { doc: LayoutDoc; renaming?: string } | { error: string } {
+	if ('well' in target) {
+		const id = newGroupId();
+		const made = createGroup(doc, id, dragId);
+		return 'doc' in made ? { doc: made.doc, renaming: id } : made;
+	}
+	return moveApp(doc, dragId, target.gid, target.before);
 }
