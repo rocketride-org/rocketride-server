@@ -39,8 +39,8 @@ disable/remove/pointer-move or schedule pause between ticks always wins, a
 version whose deploy failed never runs (the deployment is marked errored), and
 the artifact is sha256-verified before it runs. Its source must still take a
 schedule (``interfaces.schedule_refusal``: no request source, a listener only
-with a run window); one that no longer does is paused, the publication left
-serving.
+with a run window, nothing that is no source); one that no longer does is
+paused, the publication left serving.
 
 Caller responsibilities:
   • Call scheduler.sync(org_id, deployment) after every mutation
@@ -444,8 +444,8 @@ class TaskScheduler:
 
             # The version the pointer names now may have changed the source:
             # a schedule it no longer takes (a non-endpoint filter such as
-            # tool_pipe, a request source, or a listener with no run window)
-            # is paused, and the publication keeps serving.
+            # tool_pipe, a request source, a listener with no run window, a
+            # component that is no source) is paused, and the publication keeps serving.
             # The source's node as the rail serves it with no caller (the run has none): the public binding
             from . import node_store
             from .component_checks import source_endpoint_problems

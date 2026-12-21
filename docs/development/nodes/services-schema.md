@@ -28,7 +28,7 @@ trailing commas are allowed, so they cannot be read with a strict JSON parser.
 | `classType`           |    ✓     | What the node is — free-form tags that drive catalog grouping and behavior. In use: `agent`, `audio`, `crewai`, `data`, `database`, `deepagent`, `embedding`, `graph`, `image`, `infrastructure`, `llm`, `memory`, `other`, `preprocessor`, `rerank`, `search`, `source`, `store`, `target`, `text`, `tool`, `video`. May be `[]`. |
 | `capabilities`        |    ✓     | Engine behavior flags, validated against a fixed set: `security`, `filesystem`, `substream`, `network`, `datanet`, `sync`, `internal`, `catalog`, `nomonitor`, `noinclude`, `invoke`, `gpu`, `nosaas`, `focus`, `noremote`, `deprecated`, `experimental`, `debug`. An unknown value is a load error. |
 | `register`            |          | `filter`, `endpoint`, or omitted. Registers a factory of that type.      |
-| `sourceKind`          |          | Sources only: how work reaches the source. `request` (every unit of work arrives as a caller's request: webhook, chat, dropper, tools), `listener` (it listens on an outside channel for as long as it runs: Telegram, Discord) or `scan` (it reads a store on its own: S3, Azure, SharePoint, the file system). A source that declares none is a `scan`. Any other value is a load error. It reaches clients in the services catalog. |
+| `sourceKind`          |          | Sources only: how work reaches the source. `request` (every unit of work arrives as a caller's request: webhook, chat, dropper, tools), `listener` (it listens on an outside channel for as long as it runs: Telegram, Discord) or `scan` (it reads a store on its own: S3, Azure, SharePoint, the file system). A source that declares none is a `scan`. The Pipeline Tool declares `request`, but it cannot be a pipeline's top-level source: validate, publish, start and a schedule refuse it. A node that declares neither this, nor the class `source`, nor a `_source` lane is no source: a schedule or a run-now of it is refused (a node with a `mode` setting may also be marked `"mode": "Source"` in the pipeline). Any other value is a load error. It reaches clients in the services catalog. |
 | `path`                |          | Module path of the implementation, e.g. `nodes.llm_openai`.             |
 | `prefix`              |          | Path segment, `source`-mode nodes only. |
 | `description`         |          | A string, or an array of strings concatenated as-is (embed `\n` where a line break is wanted). |
@@ -116,6 +116,20 @@ Each entry is one of:
   `hidden`, `secret`, `readonly`, `required`. Standard constraints also apply:
   `minLength`/`maxLength` for strings, `minimum`/`maximum` and
   `exclusiveMinimum`/`exclusiveMaximum` for numbers, and `pattern` for strings.
+- **Empty text** — the `default` stands in for a field left out, outside a list
+  only, and never for empty text. A field stored under a branch that is not
+  selected is not checked and does not reach the node (in a row of a list, storing
+  such a branch is an error, but `null` in its place counts as not stored and the
+  row is left as it is). Elsewhere empty text is an error in:
+  - a `required` field, unless its type is one the engine does not check, such as
+    `upload`;
+  - a selector outside a list: its value must name a branch;
+  - a `string` field outside a list, with no `enum`, whose `default` is not empty
+    and whose `minLength` or `pattern` refuses empty text.
+
+  In any other field it reaches the node as written, even past a `minLength`. A
+  `constant` outside a list always holds its `default`. A group of fields is
+  not a field: outside a list, any text in its place is a type error.
 - **`pattern` and `patternDescription`** — `pattern` is the form a string value
   must have, and it is enforced: the engine refuses a value its leaf's pattern
   refuses while the config resolves, and the node panel refuses it before the
