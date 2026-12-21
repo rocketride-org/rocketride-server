@@ -46,7 +46,7 @@ import { useShellConnection } from '../../../connection/ConnectionContext';
 import { Minus } from 'lucide-react';
 import { useAuthUser } from '../../../hooks/useAuthUser';
 import { formatCount, TOKEN_RESOURCE } from '../../account/components/billingReads';
-import { alertWords, allowanceCaption, PLAN_ACTION_LABEL, planActions, planAlert, planName, planSummary, ringPercent } from '../planBox';
+import { alertWords, allowanceCaption, PLAN_ACTION_LABEL, planActions, planAlert, planName, planSummary, ringPercent, tokensLeft } from '../planBox';
 import type { PlanAction } from '../planBox';
 import { holdsPlatformPlan, PLATFORM_APP_ID, PLATFORM_APP_NAME, shownPlan } from '../platform';
 import type { PlatformPlan } from '../platform';
@@ -55,6 +55,7 @@ import type { CheckoutPlan } from '../../checkout';
 import { purchaseTopupPack } from '../topupPurchase';
 import { PlanRing } from './PlanRing';
 import { injectPlanBoxStyles, PB } from './planBoxStyles';
+import { settleProductPrices } from './billingLoad';
 import { TopUpModal } from './TopUpModal';
 
 // =============================================================================
@@ -70,7 +71,7 @@ export const BILLING_SECTION_ID = 'account:billing';
 /** The word and the badge's tone for a held plan that is not plainly active. */
 const STATUS_WORDS: Record<string, { word: string; tone: string }> = {
 	trialing: { word: 'Trial', tone: PB.info },
-	past_due: { word: 'Payment past due', tone: PB.warning },
+	past_due: { word: alertWords('due'), tone: PB.warning },
 };
 
 /** The box's element id, which its fold button controls. */
@@ -156,7 +157,6 @@ export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpen
 	const sentence = !held && isAdmin;
 	const more = lowLine || sentence || !!big || links.length > 0;
 	const classes = [PB.box, folded ? PB.folded : '', alert ? PB.alerted : '', instant ? PB.instant : ''].filter(Boolean).join(' ');
-	const leftWords = `${formatCount(Math.max(0, tokens))} tokens left${allowance ? ` of ${formatCount(allowance)}` : ''}`;
 	const link = (action: PlanAction): React.ReactElement => (
 		<button key={action} type="button" className={PB.link} onClick={handlers[action]}>
 			{PLAN_ACTION_LABEL[action]}
@@ -194,7 +194,7 @@ export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpen
 				{minimisable && (
 					<span className={PB.tip} aria-hidden="true">
 						<b>{name}</b>
-						<span>{leftWords}</span>
+						<span>{tokensLeft(tokens, allowance)}</span>
 						{alert && <span className={PB.tipAlert}>{alertWords(alert)}</span>}
 					</span>
 				)}
@@ -352,11 +352,9 @@ export function PlanBox({ minimised = false, onMinimise, instant = false, foldRe
 	/** Opens the token purchase dialog with the platform app's packs. */
 	const buyTokens = useCallback(async () => {
 		if (!client) return;
-		try {
-			setPacks((await client.billing.getProductPrices(PLATFORM_APP_ID)) as unknown as CheckoutPlan[]);
-		} catch (err) {
-			ConnectionManager.getInstance().emit('shell:statusMessage', { message: err instanceof Error && err.message ? err.message : 'The token packs could not be loaded.' });
-		}
+		const { plans, error } = await settleProductPrices(client.billing.getProductPrices(PLATFORM_APP_ID));
+		if (error) ConnectionManager.getInstance().emit('shell:statusMessage', { message: error });
+		else setPacks(plans as unknown as CheckoutPlan[]);
 	}, [client]);
 
 	/** Buys the chosen pack: by the card on file, or on Stripe's Checkout page when there is none. */

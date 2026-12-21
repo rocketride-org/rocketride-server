@@ -159,6 +159,17 @@ export function ringValueText(tokens: number, allowance: number | null, alert: P
 }
 
 /**
+ * The tokens left, and of how many when the plan gives an allowance.
+ *
+ * @param tokens - The org's token balance.
+ * @param allowance - The tokens the plan gives each period, or null.
+ * @returns E.g. "880 tokens left of 1,000".
+ */
+export function tokensLeft(tokens: number, allowance: number | null): string {
+	return `${formatCount(Math.max(0, tokens))} tokens left${allowance ? ` of ${formatCount(allowance)}` : ''}`;
+}
+
+/**
  * The minimised ring's summary: the plan, the tokens left and the alert.
  *
  * @param name - The plan's name.
@@ -168,6 +179,6 @@ export function ringValueText(tokens: number, allowance: number | null, alert: P
  * @returns E.g. "Free plan, 880 tokens left of 1,000. Running low."
  */
 export function planSummary(name: string, tokens: number, allowance: number | null, alert: PlanAlert): string {
-	const left = `${name}, ${formatCount(Math.max(0, tokens))} tokens left${allowance ? ` of ${formatCount(allowance)}` : ''}.`;
+	const left = `${name}, ${tokensLeft(tokens, allowance)}.`;
 	return alert ? `${left} ${alertWords(alert)}.` : left;
 }
