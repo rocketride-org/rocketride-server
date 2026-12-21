@@ -26,6 +26,7 @@ export type { HistoryEntryBase, HistoryOutcome } from './history/types';
 export { DEFAULT_HISTORY_LIMITS, MAX_HISTORY_BAG_CHARS } from './history/trim';
 export { createRunEvents } from './history/runEvents';
 export { createHistoryStore } from './history/historyStore';
+export type { IHistoryStore } from './history/historyStore';
 export { announce } from './a11y/announce';
 export { LiveRegion } from './a11y/LiveRegion';
 export { StatementStrip } from './StatementStrip';
