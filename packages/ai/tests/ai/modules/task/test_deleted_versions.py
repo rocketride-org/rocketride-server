@@ -976,28 +976,43 @@ async def test_a_request_waits_for_history_reads_no_longer_than_the_read_timeout
     """Before, each gap that read the version again began a new wait: gaps that kept coming held the request for ever."""
     from ai.modules.task import task_server as task_server_module
 
-    monkeypatch.setattr(task_server_module, 'CONST_VERSION_READ_TIMEOUT', 0.1)
     monkeypatch.setattr(task_server_module, 'warning', lambda *_: None)
     other = await _other_process(rungs)
     token = await _run_on_1(other)
-    _, read = _history_held_back(monkeypatch)
+    reads = []
+
+    async def read_version_deleted(*version):
+        """Each read is held until the test answers it, never by a timer: a read gives up only when told."""
+        reads.append(asyncio.get_running_loop().create_future())
+        return await asyncio.shield(reads[-1])
+
+    monkeypatch.setattr(deploy_events, 'read_version_deleted', read_version_deleted)
+    # The reads are given a minute: none of them ends by itself during the test
+    monkeypatch.setattr(task_server_module, 'CONST_VERSION_READ_TIMEOUT', 60)
     bus._subscribers.gap()
     await _turns()
+    assert len(reads) == 1
+
+    # The request's own wait is given 0.05 s in all: the one deadline this test is about
+    monkeypatch.setattr(task_server_module, 'CONST_VERSION_READ_TIMEOUT', 0.05)
     request = asyncio.ensure_future(_call(other, name=token))
-
-    async def gaps():
-        """The bus goes away again and again: each gap reads the version again before the last read gives up."""
-        while not request.done():
-            bus._subscribers.gap()
-            await asyncio.sleep(0.04)
-
-    going = asyncio.ensure_future(gaps())
+    await _turns()
+    assert not request.done()
+    monkeypatch.setattr(task_server_module, 'CONST_VERSION_READ_TIMEOUT', 60)
     try:
+        # The bus goes away again and again: each gap reads the version again, and the read before it then answers.
+        # A request that began a new wait on each read would wait on the newest for its whole minute.
+        for _ in range(3):
+            bus._subscribers.gap()
+            await _turns()
+            reads[-2].set_result(False)
+            await _turns()
         assert (await asyncio.wait_for(asyncio.shield(request), 5))['version'] == 1
     finally:
         request.cancel()
-        await going
-        read(None)
+        for held in reads:
+            if not held.done():
+                held.set_result(None)
         await _settle(other.ts)
         if other.ts._versions_retry is not None:
             other.ts._versions_retry.cancel()
