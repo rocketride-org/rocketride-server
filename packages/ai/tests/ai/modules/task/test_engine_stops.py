@@ -26,16 +26,23 @@ An engine that ends under its callers: what a cut request is told, and where the
 The server, its doors and the engine's own teardown are the real ones. Only the process is not: ``_Process`` stands for
 it behind the engine's data connection, and the test says when it loses the connection, when it is gone, and what it
 answers. ``world.ran`` lists every request a node ran, so a request that ran twice shows.
+
+Each test runs on an event loop with a made-up clock (``Loop``), which is the server's clock too: no test waits for
+real time. A test lets the calls go as far as they can (``_quiet``), then looks; a wait of the server's own runs out at
+once, when nothing else can happen.
 """
 
 import asyncio
+import contextlib
 import functools
 import inspect
 import os
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+import uvicorn
 
 from ai.constants import CONST_STOP_WAIT_TIMEOUT
 from ai.modules.task import caller_stamp, task_control, task_engine, task_server
@@ -43,6 +50,7 @@ from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.task_conn import TaskConn
 from ai.modules.task.task_engine import SHARED_EXIT_CRASHED, TaskEngine
 from ai.modules.task.types import EngineEnding, EngineState, SessionChanged, TaskError, TaskPermissionDenied
+from ai.web import server as web_server
 from rocketride.types.task import TASK_STATE
 
 from . import test_resolve_target as by_name
@@ -68,11 +76,17 @@ ENDS = ['crash', 'unseen', 'idle']
 
 
 class Loop(asyncio.SelectorEventLoop):
-    """An event loop on a made-up clock: when only timers are left, the clock is moved to the next one."""
+    """
+    An event loop on a made-up clock: when nothing else can happen, the clock is moved to the next timer.
+
+    Nothing else can happen when no callback is ready and no timer is due. ``quiet()`` is that moment, before the clock
+    moves: every task has gone as far as it can without time.
+    """
 
     def __init__(self, now: float = 1000.0) -> None:
         super().__init__()
         self._now = now
+        self._quiet = []
 
     def time(self) -> float:
         """No two reads are of the same instant, as the server's own clock is taken to be."""
@@ -81,9 +95,21 @@ class Loop(asyncio.SelectorEventLoop):
 
     def _run_once(self) -> None:
         waiting = [timer.when() for timer in self._scheduled if not timer.cancelled()]
-        if not self._ready and waiting:
-            self._now = max(self._now, min(waiting))
+        if not self._ready and not (waiting and min(waiting) <= self._now):
+            if self._quiet:
+                for quiet in self._quiet:
+                    if not quiet.done():
+                        quiet.set_result(None)
+                self._quiet.clear()
+            elif waiting:
+                self._now = min(waiting)
         super()._run_once()
+
+    async def quiet(self) -> None:
+        """Wait until nothing can happen without the clock."""
+        quiet = self.create_future()
+        self._quiet.append(quiet)
+        await quiet
 
     def run_in_executor(self, executor, func, *args):
         """Run ``func`` here and now: the clock would not wait for a thread."""
@@ -108,6 +134,11 @@ def on_the_made_up_clock(test):
 
 def _now() -> float:
     return asyncio.get_running_loop().time()
+
+
+async def _quiet() -> None:
+    """Let every call go as far as it can without the clock: each is then done, or waits for something."""
+    await asyncio.get_running_loop().quiet()
 
 
 class _Clock(by_name._Ticking):
@@ -258,12 +289,10 @@ def _pipe(opened):
     return {'pipeId': opened['pipeId'], 'traceId': opened['traceId']}
 
 
-async def _until(condition, what, seconds=5.0):
-    """Wait for ``condition``, never for ever."""
-    end = _now() + seconds
-    while not condition():
-        assert _now() < end, f'never happened: {what}'
-        await asyncio.sleep(0.005)
+async def _until(condition, what):
+    """Let every call go as far as it can without the clock: ``condition`` holds then."""
+    await _quiet()
+    assert condition(), f'never happened: {what}'
 
 
 @pytest.fixture
@@ -294,10 +323,10 @@ def world(rungs, monkeypatch):
             await made.exit(self, 0)
         elif self.state is EngineState.STOPPING:
             # The real one gives up after so long, and the engine stays stopping
-            for _ in range(int(CONST_STOP_WAIT_TIMEOUT / 0.1)):
-                if self.is_task_complete():
-                    break
-                await asyncio.sleep(0.1)
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(CONST_STOP_WAIT_TIMEOUT):
+                    while not self.is_task_complete():
+                        await task_engine.END_WAITS.change()
         elif not self.is_task_complete():
             self.state = EngineState.STOPPED
 
@@ -366,11 +395,11 @@ async def test_a_cut_request_waits_to_learn_how_the_engine_ended(world):
     call = asyncio.ensure_future(_call(world.rungs))
     await _until(lambda: world.ran, 'the request runs')
     world.lose(old)
-    await asyncio.sleep(0.15)
+    await _quiet()
     assert not call.done()
     old._crash = 'SIGSEGV (code 11)'
     world.exit(old, -11, until=gone)
-    await asyncio.sleep(0.1)
+    await _quiet()
     assert not call.done()
     gone.set()
     with pytest.raises(TaskError) as cut:
@@ -417,7 +446,7 @@ async def test_the_next_frame_of_a_pipe_whose_engine_ended_is_told_so(world, fra
         await _call(world.rungs)
     ran = len(world.ran)
     call = asyncio.ensure_future(_call(world.rungs, frame, control.key, **pipe, data=b'x'))
-    await asyncio.sleep(0.05)
+    await _quiet()
     gone.set()
     with pytest.raises(TaskError) as cut:
         await asyncio.wait_for(call, 5)
@@ -447,10 +476,13 @@ async def test_a_call_that_meets_an_ending_engine_is_answered_by_a_fresh_one(wor
     old, gone = world.engine, asyncio.Event()
     world.exit(old, until=gone)
     calls = [asyncio.ensure_future(_call(world.rungs, door, name)) for _ in range(3)]
-    await asyncio.sleep(0.1)
+    await _quiet()
     assert not any(call.done() for call in calls) and world.made == [old]
     gone.set()
-    await asyncio.wait_for(asyncio.gather(*calls), 5)
+    # The end itself wakes the calls: they are answered before the clock moves
+    await _quiet()
+    assert all(call.done() for call in calls), 'a call still waits'
+    await asyncio.gather(*calls)
     assert len(world.made) == 2 and [engine for engine, _ in world.ran] == [world.engine] * 3
     assert world.rungs.control('me') is control and control.task is world.engine
 
@@ -469,7 +501,7 @@ async def test_an_end_that_begins_during_a_calls_checks_is_waited_for_once(world
 
     monkeypatch.setattr(DataCommands, '_require_credit', checked)
     call = asyncio.ensure_future(_call(world.rungs, door, name))
-    await asyncio.sleep(0.2)
+    await _quiet()
     assert world.ends and not call.done() and world.made == [old]
     gone.set()
     await asyncio.wait_for(call, 5)
@@ -485,7 +517,7 @@ async def test_the_second_look_is_the_whole_request_again(world, monkeypatch, do
     monkeypatch.setattr(caller_stamp, 'admit_params', lambda control, params: checked.append(params) or {})
     world.process[world.engine].ending = True
     call = asyncio.ensure_future(_call(world.rungs, door, name, params={'tone': 'dry'}))
-    await asyncio.sleep(0.05)
+    await _quiet()
     world.exit(world.engine)
     await asyncio.wait_for(call, 5)
     assert checked == [{'tone': 'dry'}] * 2
@@ -502,7 +534,7 @@ async def test_a_connection_that_signs_in_as_another_during_the_wait_gets_no_sec
     old, gone = world.engine, asyncio.Event()
     world.exit(old, until=gone)
     call = asyncio.ensure_future(_call(world.rungs, door, name))
-    await asyncio.sleep(0.1)
+    await _quiet()
     conns[0]._session_epoch += 1
     gone.set()
     with pytest.raises(SessionChanged):
@@ -529,14 +561,13 @@ async def test_a_connection_that_signs_in_as_another_is_never_told_how_the_wait_
         monkeypatch.setattr(task_engine, 'CONST_ENGINE_END_WAIT', 0.3)
         world.exit(world.engine, until=gone)
         call = asyncio.ensure_future(_call(world.rungs, door, name))
-        await asyncio.sleep(0.1)
+        await _quiet()
     else:
         await world.exit(world.engine)
         call = asyncio.ensure_future(_call(world.rungs, door, name))
-        await asyncio.sleep(0.1)
+        await _quiet()
         await world.exit(world.engine)
         await _until(lambda: len(world.made) == 3, 'the second look')
-        await asyncio.sleep(0.1)
         world.exit(world.engine, until=gone)
     assert not call.done()
     conns[0]._session_epoch += 1
@@ -555,7 +586,7 @@ async def test_a_request_the_engines_door_refused_goes_to_a_fresh_engine_and_cou
     world.process[old].ending = True
     total = control.stats.totalCount
     call = asyncio.ensure_future(_call(world.rungs, door, name))
-    await asyncio.sleep(0.05)
+    await _quiet()
     world.exit(old, until=gone)
     gone.set()
     await asyncio.wait_for(call, 5)
@@ -574,7 +605,7 @@ async def test_a_one_frame_request_by_name_whose_engine_ends_in_the_wait_counts_
     total, failed = control.stats.totalCount, control.stats.failedCount
     world.exit(old, until=gone)
     call = asyncio.ensure_future(_call(world.rungs, 'process', name))
-    await asyncio.sleep(0.05)
+    await _quiet()
     gone.set()
     await asyncio.wait_for(call, 5)
     assert [engine for engine, _ in world.ran] == [world.engine] and len(world.made) == 2
@@ -590,7 +621,7 @@ async def test_a_call_that_waits_for_a_connection_does_not_wait_past_the_end(wor
     old._channel_signalled = True
     world.lose(old)
     call = asyncio.ensure_future(_call(world.rungs))
-    await asyncio.sleep(0.05)
+    await _quiet()
     world.exit(old)
     await asyncio.wait_for(call, 5)
     assert [engine for engine, _ in world.ran] == [world.engine] and len(world.made) == 2
@@ -602,7 +633,7 @@ async def test_use_of_a_pipeline_whose_engine_is_ending_waits_and_keeps_the_run_
     old, gone = world.engine, asyncio.Event()
     world.exit(old, until=gone)
     again = asyncio.ensure_future(sharing._start(world.ts, _pipeline(), useExisting=True))
-    await asyncio.sleep(0.1)
+    await _quiet()
     assert not again.done() and world.made == [old]
     gone.set()
     assert await asyncio.wait_for(again, 5) is control
@@ -632,7 +663,8 @@ async def test_an_engine_that_does_not_finish_ending_is_waited_for_so_long_and_n
         call = asyncio.ensure_future(_call(world.rungs))
     with pytest.raises(TaskError) as told:
         await asyncio.wait_for(call, 5)
-    assert 0.25 < _now() - began < 2
+    took = _now() - began
+    assert 0.3 <= took < 0.301, took  # fake-clock: the 0.3 s of the wait, and no more
     if held == 'a running request':
         assert _cut(told.value, 'The shared engine stopped')
     else:
@@ -655,14 +687,55 @@ async def test_the_wait_is_for_the_whole_call_however_often_it_looks(world, monk
     world.exit(world.engine, until=gone)
     began = _now()
     call = asyncio.ensure_future(_call(world.rungs, 'process', name))
-    await asyncio.sleep(0.4)
+    await asyncio.sleep(0.4)  # fake-clock: the first engine takes 0.4 of the call's 0.6 s to end
     gone.set()
     await _until(lambda: world.ran, 'the fresh engine runs it')
     world.exit(world.engine, until=asyncio.Event())
     with pytest.raises(TaskError) as told:
         await asyncio.wait_for(call, 5)
     assert _cut(told.value)
-    assert _now() - began < 0.85 and len(world.made) == 2
+    took = _now() - began
+    assert 0.6 <= took < 0.601 and len(world.made) == 2, took  # fake-clock: the call's one 0.6 s, not 0.4 more
+
+
+@pytest.mark.parametrize(
+    'change',
+    [
+        'its end',
+        'a stop asked for',
+        'the stop its end settled',
+        'an inactivity stop taken back',
+        'a new connection',
+        'the end of a teardown',
+    ],
+)
+async def test_the_wait_for_an_end_is_woken_by_each_change_it_reads(world, change):
+    """E5. Each thing the wait reads wakes it when it changes: the wait is over before the clock moves, never at a poll."""
+    await _started(world)
+    engine = world.engine
+    lost = engine._data_client
+    if change == 'an inactivity stop taken back':
+        engine._stop_reason = engine.dormant_reason = 'ttl'
+    if change == 'the end of a teardown':
+        engine._is_terminating, engine._data_client = True, _Process(engine, world)
+    waiting = asyncio.ensure_future(engine.settled(gone=(None, lost)))
+    await _quiet()
+    assert not waiting.done(), 'the wait is over before the change'
+    if change == 'its end':
+        engine.state = EngineState.STOPPED
+    elif change == 'a stop asked for':
+        engine._stop_reason = 'user'
+    elif change == 'the stop its end settled':
+        engine._ended_stop = ('user',)
+    elif change == 'an inactivity stop taken back':
+        engine.dormant_reason = None
+    elif change == 'a new connection':
+        engine._data_client = _Process(engine, world)
+    else:
+        engine._is_terminating = False
+    await _quiet()
+    assert waiting.done(), 'the wait still waits'
+    assert waiting.result() is (change == 'its end')
 
 
 @pytest.mark.parametrize('how', ['name', 'run id'])
@@ -696,11 +769,13 @@ async def test_a_connection_that_breaks_while_its_engine_lives_keeps_todays_erro
         return _Process(self, world)
 
     monkeypatch.setattr(TaskEngine, '_dial', dial)
-    began = _now()
     world.lose(engine)
+    # Told before the clock moves: the new connection itself ends the wait
+    await _quiet()
+    assert call.done(), 'it waited'
     with pytest.raises(ConnectionError, match='Connection lost'):
-        await asyncio.wait_for(call, 5)
-    assert _now() - began < 1 and len(world.ran) == 1
+        await call
+    assert len(world.ran) == 1
     await _call(world.rungs)
     assert world.made == [engine]
 
@@ -744,11 +819,13 @@ async def test_an_error_of_the_pipeline_is_never_taken_for_the_engines_end(world
     world.answers[subcommand] = {'success': False, 'message': 'the pipeline the node calls stopped'}
     if code:
         world.answers[subcommand]['code'] = code
-    began = _now()
+    call = asyncio.ensure_future(_call(world.rungs, door, name))
+    await _quiet()
+    assert call.done(), 'it waited'
     with pytest.raises(Exception, match='the pipeline the node calls stopped') as told:
-        await asyncio.wait_for(_call(world.rungs, door, name), 5)
+        await call
     assert getattr(told.value, 'code', None) == code and not getattr(told.value, 'wire_fields', dict)()
-    assert _now() - began < 1 and len(world.made) == 1 and world.engine.is_live
+    assert len(world.made) == 1 and world.engine.is_live
 
 
 async def test_a_send_that_fails_on_a_standing_connection_is_told_at_once(world, monkeypatch):
@@ -756,10 +833,12 @@ async def test_a_send_that_fails_on_a_standing_connection_is_told_at_once(world,
     await _started(world)
     process = world.process[world.engine]
     process.dap_request = AsyncMock(side_effect=ValueError('the message is too large'))
-    began = _now()
+    call = asyncio.ensure_future(_call(world.rungs))
+    await _quiet()
+    assert call.done(), 'it waited'
     with pytest.raises(ValueError, match='too large'):
-        await asyncio.wait_for(_call(world.rungs), 5)
-    assert _now() - began < 1 and len(world.made) == 1
+        await call
+    assert len(world.made) == 1
 
 
 @pytest.mark.parametrize('dies', [True, False])
@@ -771,7 +850,6 @@ async def test_a_send_into_a_connection_that_just_broke_waits_to_learn_why(world
     process.dap_request = AsyncMock(side_effect=ConnectionError('Could not send request'))
     call = asyncio.ensure_future(_call(world.rungs))
     await _until(lambda: process.dap_request.await_count, 'the send fails')
-    await asyncio.sleep(0.06)
     assert not call.done() and process.is_connected()
     if dies:
         world.exit(engine)
@@ -800,12 +878,10 @@ async def test_a_run_stopped_while_a_call_waits_gets_no_new_engine(world, door, 
     old, gone = world.engine, asyncio.Event()
     world.exit(old, until=gone, how=end)
     call = asyncio.ensure_future(_call(world.rungs, door, name))
-    await asyncio.sleep(0.1)
+    await _quiet()
     stopping = asyncio.ensure_future(world.ts.stop_task(control.key))
-    await asyncio.sleep(0.1)
+    await _quiet()
     # A stop that came before the server knew how the engine ended is the reason of that end: told at once
-    if end != 'crash':
-        await _until(call.done, 'the call is told')
     assert call.done() is (end != 'crash')
     gone.set()
     with pytest.raises(TaskError, match='was stopped while this request waited; nothing of it ran') as told:
@@ -893,21 +969,35 @@ async def test_a_call_that_needs_an_engine_while_the_server_stops_gets_none(worl
     """E6. Before: an engine started that the stop then had to end."""
     _, name = await _started(world, how)
     await world.exit(world.engine)
-    world.ts._restarts_stopped = True
+    world.ts.stop_listener_restarts()
     with pytest.raises(TaskError, match='The server is stopping') as told:
         await asyncio.wait_for(_call(world.rungs, door, name), 5)
     assert told.value.code == TaskError.ENGINE_UNAVAILABLE and len(world.made) == 1
 
 
-async def test_a_call_waiting_when_the_server_stops_is_let_go(world):
-    """E5, E6. The stop does not wait for a call that waits for an engine's end."""
+@pytest.mark.parametrize('stop', ['the seal of the stop', 'the web server, from another thread'])
+async def test_a_call_waiting_when_the_server_stops_is_let_go(world, monkeypatch, stop):
+    """E5, E6. The stop does not wait for a call that waits for an engine's end: the call is let go at once."""
     await _started(world)
+    if stop != 'the seal of the stop':
+        uvicorn_server = web_server._Server(uvicorn.Config(app=None, log_config=None))
+        monkeypatch.setattr(world.ts, '_server', SimpleNamespace(server=uvicorn_server))
+        world.ts._hear_web_server_stop()
     world.exit(world.engine, until=asyncio.Event())
     call = asyncio.ensure_future(_call(world.rungs))
-    await asyncio.sleep(0.1)
-    world.ts._restarts_stopped = True
+    await _quiet()
+    assert not call.done()
+    if stop == 'the seal of the stop':
+        world.ts.stop_listener_restarts()
+    else:
+        # As a signal handler or another thread begins it: uvicorn's flag, and nothing else
+        stopping = threading.Thread(target=setattr, args=(uvicorn_server, 'should_exit', True))
+        stopping.start()
+        stopping.join()
+    await _quiet()
+    assert call.done(), 'the call still waits'
     with pytest.raises(TaskError) as told:
-        await asyncio.wait_for(call, 2)
+        await call
     assert told.value.code == TaskError.ENGINE_UNAVAILABLE and len(world.made) == 1
 
 
@@ -918,7 +1008,7 @@ async def test_a_call_that_meets_an_inactivity_stop_under_way_waits_and_is_answe
     old._stop_reason, old.dormant_reason = 'ttl', 'ttl'
     world.exit(old, 0, until=gone)
     call = asyncio.ensure_future(_call(world.rungs))
-    await asyncio.sleep(0.1)
+    await _quiet()
     assert not call.done()
     gone.set()
     await asyncio.wait_for(call, 5)
@@ -929,9 +1019,10 @@ async def test_a_new_start_of_a_deployment_run_does_not_wait_for_an_engine_that_
     """E6. As before: only a person's own pipeline, played again, waits; a scheduled run gets an engine of its own."""
     first = await sharing._start(world.ts, _pipeline(), run_kind='deploy')
     world.exit(world.engine, until=asyncio.Event())
-    began = _now()
-    second = await asyncio.wait_for(sharing._start(world.ts, _pipeline(), run_kind='deploy'), 5)
-    assert _now() - began < 1 and second is not first and len(world.made) == 2
+    second = asyncio.ensure_future(sharing._start(world.ts, _pipeline(), run_kind='deploy'))
+    await _quiet()
+    assert second.done(), 'it waited'
+    assert second.result() is not first and len(world.made) == 2
 
 
 @pytest.mark.parametrize('end', ENDS)
@@ -941,10 +1032,10 @@ async def test_use_that_waits_for_a_run_somebody_stops_begins_a_new_one(world, e
     old, gone = world.engine, asyncio.Event()
     world.exit(old, until=gone, how=end)
     again = asyncio.ensure_future(sharing._start(world.ts, _pipeline()))
-    await asyncio.sleep(0.1)
+    await _quiet()
     assert not again.done()
     stopping = asyncio.ensure_future(world.ts.stop_task(first.key))
-    await asyncio.sleep(0.1)
+    await _quiet()
     gone.set()
     second = await asyncio.wait_for(again, 5)
     await asyncio.wait_for(stopping, 5)
@@ -964,9 +1055,9 @@ async def test_an_operators_stop_of_the_engine_is_never_told_as_still_stopping(w
     old, gone = world.engine, asyncio.Event()
     world.exit(old, until=gone, how=end)
     call = asyncio.ensure_future(again())
-    await asyncio.sleep(0.1)
+    await _quiet()
     stopping = asyncio.ensure_future(world.ts.stop_engine(old.engine_key))
-    await asyncio.sleep(0.1)
+    await _quiet()
     gone.set()
     if how == 'run id' or (how == 'name' and end != 'unseen'):
         with pytest.raises(TaskError) as told:
@@ -1012,7 +1103,7 @@ async def test_use_that_wakes_after_another_call_started_the_engine_again_keeps_
             leaves = asyncio.Event()
             world.exit(world.engine, until=leaves)
             asyncio.get_running_loop().call_later(0.1, leaves.set)
-            await asyncio.sleep(0.01)
+            await _quiet()
             assert first.ending
         return True
 
@@ -1030,7 +1121,7 @@ async def test_use_beside_a_live_run_returns_it_and_never_stops_an_ending_one(wo
     old.stop_task = AsyncMock()
     world.exit(old, until=gone)
     again = asyncio.ensure_future(sharing._start(world.ts, _pipeline()))
-    await asyncio.sleep(0.1)
+    await _quiet()
     gone.set()
     await asyncio.wait_for(again, 5)
     old.stop_task.assert_not_awaited()
@@ -1079,15 +1170,14 @@ async def test_a_request_in_line_for_the_start_gate_looks_again_at_its_run(world
         if end == 'completed':
             engine._exit_event_seen, engine._status.exitCode = True, 0
         ended = world.exit(engine, 0 if end == 'completed' else CRASH, until=gone if end == 'still ending' else None)
-        await (asyncio.sleep(0.01) if end == 'still ending' else ended)
+        await (_quiet() if end == 'still ending' else ended)
 
     monkeypatch.setattr(TaskEngine, 'start_task', starts)
     async with world.ts._engines.start_lock(world.engine.engine_key):
         calls = [asyncio.ensure_future(_call(world.rungs, door, name)) for _ in range(2)]
-        await asyncio.sleep(0.05)
+        await _quiet()
         assert len(world.made) == 1 and control.engine_starting == 2
     await _until(lambda: len(world.made) > 1, 'the first starts an engine')
-    await asyncio.sleep(0.1)
     assert end != 'still ending' or len(world.made) == 2
     gone.set()
     told = await asyncio.wait_for(asyncio.gather(*calls, return_exceptions=True), 5)
@@ -1164,7 +1254,7 @@ async def test_a_request_waiting_for_a_connection_when_its_run_goes(world, monke
     world.lose(world.engine)
     more = {**pipe, 'data': b'x'} if frame else {}
     call = asyncio.ensure_future(_call(world.rungs, 'write' if frame else 'process', control.key, **more))
-    await asyncio.sleep(0.05)
+    await _quiet()
     assert not call.done()
     await world.rungs.unpublish(ME)
     with pytest.raises(TaskError) as told:
@@ -1298,7 +1388,7 @@ async def test_a_request_a_stop_somebody_asked_for_cut_is_told_so_with_the_code(
         if says:
             world.process[self].cut_running()
             world.process[self].gate.set()
-            await asyncio.sleep(0.05)
+            await _quiet()
         elif first == 'the engine is killed':
             await world.exit(self, CRASH)
         await asked(self, reason, **kwargs)
@@ -1408,9 +1498,9 @@ async def test_a_request_a_crash_cut_before_the_unpublish_is_told_of_the_crash(w
     call = asyncio.ensure_future(_call(world.rungs))
     await _until(lambda: world.ran, 'the request runs')
     world.exit(old, until=gone, how=end)
-    await asyncio.sleep(0.1)
+    await _quiet()
     withdrawing = asyncio.ensure_future(world.rungs.unpublish(ME))
-    await asyncio.sleep(0.1)
+    await _quiet()
     gone.set()
     with pytest.raises(TaskError) as told:
         await asyncio.wait_for(call, 5)
@@ -1426,9 +1516,9 @@ async def test_a_frame_that_waits_for_a_stop_when_its_run_is_withdrawn_may_have_
     old._stop_reason = 'ops'
     world.exit(old, 0, until=gone, how='unseen')
     call = asyncio.ensure_future(_call(world.rungs, 'write', control.key, **pipe, data=b'x'))
-    await asyncio.sleep(0.05)
+    await _quiet()
     withdrawing = asyncio.ensure_future(world.rungs.unpublish(ME))
-    await asyncio.sleep(0.05)
+    await _quiet()
     assert not call.done()
     gone.set()
     for frame in (call, _call(world.rungs, 'write', control.key, **pipe, data=b'x')):
@@ -1447,7 +1537,7 @@ async def test_a_call_by_id_waiting_when_its_run_is_withdrawn_is_told_so(world, 
     old, gone = world.engine, asyncio.Event()
     world.exit(old, until=gone, how=end)
     call = asyncio.ensure_future(_call(world.rungs, door, name))
-    await asyncio.sleep(0.1)
+    await _quiet()
     withdrawing = asyncio.ensure_future(_withdraw(world, by))
     await asyncio.sleep(0)
     gone.set()
@@ -1486,7 +1576,7 @@ async def test_a_call_that_waits_for_an_engine_another_starts_is_told_of_the_wit
     calls = [asyncio.ensure_future(_call(world.rungs, 'process', name))]
     await _until(lambda: len(world.made) == 2, 'its engine starts')
     calls.append(asyncio.ensure_future(_call(world.rungs, door, name)))
-    await asyncio.sleep(0.05)
+    await _quiet()
     withdrawing = asyncio.ensure_future(world.rungs.unpublish(ME))
     await asyncio.sleep(0)
     go.set()
@@ -1502,7 +1592,7 @@ async def test_a_call_waiting_by_id_whose_caller_lost_access_learns_nothing(worl
     old, gone = world.engine, asyncio.Event()
     world.exit(old, until=gone)
     call = asyncio.ensure_future(_call(world.rungs, 'process', name))
-    await asyncio.sleep(0.1)
+    await _quiet()
 
     def denied(*_):
         raise TaskPermissionDenied('no permissions for this task')
@@ -1526,9 +1616,9 @@ async def test_a_call_by_name_waiting_when_its_copy_is_withdrawn_goes_to_the_nex
     old, gone = world.engine, asyncio.Event()
     world.exit(old, until=gone, how=end)
     call = asyncio.ensure_future(_call(world.rungs, door))
-    await asyncio.sleep(0.1)
+    await _quiet()
     withdrawing = asyncio.ensure_future(world.rungs.unpublish(ME))
-    await asyncio.sleep(0.1)
+    await _quiet()
     gone.set()
     await asyncio.wait_for(call, 5)
     await withdrawing
@@ -1544,10 +1634,10 @@ async def test_a_call_by_name_goes_on_when_its_copy_is_stopped_and_withdrawn_at_
     old, gone = world.engine, asyncio.Event()
     world.exit(old, until=gone, how=end)
     call = asyncio.ensure_future(_call(world.rungs))
-    await asyncio.sleep(0.1)
+    await _quiet()
     stopping = asyncio.ensure_future(world.ts.stop_task(control.key))
     withdrawing = asyncio.ensure_future(world.rungs.unpublish(ME))
-    await asyncio.sleep(0.1)
+    await _quiet()
     gone.set()
     await asyncio.wait_for(call, 5)
     await asyncio.gather(stopping, withdrawing)
@@ -1562,7 +1652,7 @@ async def test_a_version_published_during_the_wait_changes_calls_by_name_only(wo
     old, gone = world.engine, asyncio.Event()
     world.exit(old, until=gone)
     call = asyncio.ensure_future(_call(world.rungs, door, name))
-    await asyncio.sleep(0.1)
+    await _quiet()
     world.rungs.publish(ME, 2, pipeline=_pipeline(extra=by_name._PROMPT_2))
     gone.set()
     await asyncio.wait_for(call, 5)
@@ -1578,7 +1668,7 @@ async def test_data_for_one_version_keeps_its_version_across_the_wait(world, doo
     old, gone = world.engine, asyncio.Event()
     world.exit(old, until=gone)
     call = asyncio.ensure_future(_call(world.rungs, door, control.key, version=1))
-    await asyncio.sleep(0.1)
+    await _quiet()
     if moved:
         world.rungs.publish(ME, 2, pipeline=_pipeline(extra=by_name._PROMPT_2))
         control.version = 2
@@ -1670,7 +1760,7 @@ async def test_a_request_the_engines_door_refused_is_no_failure_of_that_engine(w
     control, engine = await _private(world)
     world.process[engine].ending = True
     call = asyncio.ensure_future(_call(world.rungs, 'open', control.key))
-    await asyncio.sleep(0.05)
+    await _quiet()
     world.exit(engine)
     await asyncio.wait_for(call, 5)
     assert world.engine is not engine and _counts(engine) == (0, 0, 0)

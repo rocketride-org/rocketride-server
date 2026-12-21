@@ -21,6 +21,9 @@ from ai.modules.task import task_engine
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import EngineState
 
+from .test_engine_stops import _Clock as _LoopClock
+from .test_engine_stops import _quiet, on_the_made_up_clock
+
 
 def _engine(client=None):
     """A ``Task`` with what the channel code consults, ``__init__`` bypassed."""
@@ -412,7 +415,7 @@ def _slow_dial(monkeypatch, seconds):
 
         async def connect(self):
             attempts.append(self.channel_id)
-            await asyncio.sleep(seconds)
+            await asyncio.sleep(seconds)  # fake-clock: the handshake takes so long
 
         def build_event(self, name, body=None):
             return body
@@ -435,6 +438,7 @@ async def _write(t, waited):
         return str(error)
 
 
+@on_the_made_up_clock
 async def test_a_dial_the_calls_wait_cuts_is_not_tried_again(monkeypatch):
     """E5. The call's own dial is cut where its wait ends: a connection error, nothing sent, one attempt.
 
@@ -442,20 +446,24 @@ async def test_a_dial_the_calls_wait_cuts_is_not_tried_again(monkeypatch):
     after its wait was over.
     """
     monkeypatch.setattr(task_engine, 'CONST_ENGINE_END_WAIT', 2.0)
+    monkeypatch.setattr(task_engine, 'time', _LoopClock())
     attempts, sent = _slow_dial(monkeypatch, 1.0)
     t = _engine()
     assert await _write(t, 1.8) == 'The engine took no connection in time'
-    await asyncio.sleep(1.2)
+    await asyncio.sleep(1.2)  # fake-clock: past the end the cut dial would have had, and a dial tried again
     assert not sent and len(attempts) == 1 and t._data_client is None
 
 
+@on_the_made_up_clock
 async def test_a_dial_one_call_gives_up_does_not_hold_back_another(monkeypatch):
     """E5. A's wait ends while it dials; B, with time left, then dials itself and sends. Before: A's dial went on and A sent late."""
     monkeypatch.setattr(task_engine, 'CONST_ENGINE_END_WAIT', 2.0)
+    monkeypatch.setattr(task_engine, 'time', _LoopClock())
     attempts, sent = _slow_dial(monkeypatch, 0.6)
     t = _engine()
     first = asyncio.ensure_future(_write(t, 1.7))
-    await asyncio.sleep(0.01)
+    await _quiet()
+    assert attempts, 'A dials first'
     second = asyncio.ensure_future(_write(t, 0.0))
     assert (await first, await second) == ('The engine took no connection in time', 'sent')
     assert len(sent) == 1 and len(attempts) == 2
