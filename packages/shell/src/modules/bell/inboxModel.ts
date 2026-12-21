@@ -29,7 +29,7 @@ import { dayOf } from '../requests/requestRule';
  * @returns True for a standing line.
  */
 function isStanding(l: InboxLine): boolean {
-	return (l.kind === 'tokens' && l.state === 'out') || (l.kind === 'asked' && l.status === 'open');
+	return (l.kind === 'tokens' && l.state === 'out') || l.kind === 'asked';
 }
 
 /**

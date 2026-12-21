@@ -128,10 +128,15 @@ export function Bell(): React.ReactElement | null {
 		};
 	}, [open]);
 
-	// Lines the opening's own read brings in are on screen too, so they are seen as well
+	// Lines the opening's own read brings in are on screen too, so they are seen as well (markSeen follows the lines)
 	useEffect(() => {
 		if (open) markSeen();
-	}, [open, lines, markSeen]);
+	}, [open, markSeen]);
+
+	// A failed read hides the bell; the panel closes with it, so it never comes back open on its own
+	useEffect(() => {
+		if (failed) setOpen(false);
+	}, [failed]);
 
 	const onLine = useCallback((l: InboxLine) => {
 		openLine(l);

@@ -13,7 +13,7 @@
 // no live push of their own. A server without the inbox (or one that refuses
 // it) sets `failed`, and the bell then draws nothing.
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { InboxLine } from 'rocketride';
 
 import { ConnectionManager } from '../../connection/connection';
@@ -64,10 +64,17 @@ export function useInbox(): IInbox {
 	const [orgId, setOrgId] = useState<string | null>(() => activeOrgId(cm));
 	const [lines, setLines] = useState<InboxLine[] | null>(null);
 	const [failed, setFailed] = useState(false);
+	// The workspace the lines are for: another one starts from nothing, so its lines are never marked with the old ones
+	const linesOrg = useRef(orgId);
 
 	const refresh = useCallback(() => {
 		const id = activeOrgId(cm);
 		setOrgId(id);
+		if (id !== linesOrg.current) {
+			linesOrg.current = id;
+			setLines(null);
+			setFailed(false);
+		}
 		if (!id) {
 			setLines(null);
 			return;
@@ -81,7 +88,9 @@ export function useInbox(): IInbox {
 				setLines(Array.isArray(body?.lines) ? body.lines : []);
 				setFailed(false);
 			},
-			() => setFailed(true)
+			() => {
+				if (activeOrgId(cm) === id) setFailed(true);
+			}
 		);
 	}, [cm]);
 

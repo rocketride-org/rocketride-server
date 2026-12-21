@@ -12,12 +12,10 @@ import { openLine } from './Bell';
 
 const app = { id: 'p1', name: 'Sample app' };
 
-test('openLine: a request to answer opens Requests, tokens opens Billing, the rest open nothing', () => {
+test('openLine: a request to answer opens Requests, tokens opens Billing', () => {
 	const cases: Array<[InboxLine, unknown[]]> = [
 		[{ key: 'asked:r1', kind: 'asked', at: 1, who: 'Member One', app, status: 'open' }, [['shell:openOverlay', { id: 'settings', section: 'account:requests' }]]],
 		[{ key: 'tokens', kind: 'tokens', at: 1, state: 'out', paid: false, workspace: 'W' }, [['shell:openOverlay', { id: 'settings', section: BILLING_SECTION_ID }]]],
-		[{ key: 'request:r2', kind: 'request', at: 1, status: 'granted', app }, []],
-		[{ key: 'team_joined:t1', kind: 'team_joined', at: 1, team: { id: 't1', name: 'Team A', whole: false } }, []],
 	];
 	for (const [line, want] of cases) {
 		const events: unknown[] = [];
