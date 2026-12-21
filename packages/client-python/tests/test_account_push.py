@@ -86,6 +86,14 @@ async def test_a_blank_token_keeps_the_signed_in_one_in_the_account():
     assert client.get_account_info()['userToken'] == KEY
 
 
+async def test_an_edit_of_the_answered_account_never_becomes_the_key():
+    """The account a caller is given is not where the key comes from: a blank push keeps the key."""
+    client = _client()
+    client.get_account_info()['userToken'] = 'rr_edited'
+    await client.on_event(_push())
+    assert client.get_apikey() == KEY
+
+
 async def test_a_token_that_is_sent_is_kept():
     """As the TypeScript client does."""
     client = _client()

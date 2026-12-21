@@ -3230,8 +3230,9 @@ export class RocketRideClient extends DAPClient {
 			const signedIn = this._connectResult;
 			this._connectResult = { ...pushed, serverFeatures: signedIn?.serverFeatures };
 			if (!pushed.userToken && signedIn?.userToken !== undefined) this._connectResult.userToken = signedIn.userToken;
-			if (this._connectResult?.userToken) {
-				this._apikey = this._connectResult.userToken;
+			// The key comes from the push itself, never from the account a caller was given
+			if (pushed.userToken) {
+				this._apikey = pushed.userToken;
 			}
 		}
 

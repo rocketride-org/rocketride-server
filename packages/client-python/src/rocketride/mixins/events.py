@@ -414,8 +414,9 @@ class EventMixin(DAPClient):
         if not updated.get('userToken') and 'userToken' in signed_in:
             updated['userToken'] = signed_in['userToken']
         self._connect_result = updated
-        if updated.get('userToken'):
-            self._apikey = updated['userToken']
+        # The key comes from the push itself, never from the account a caller was given
+        if account.get('userToken'):
+            self._apikey = account['userToken']
 
     async def on_event(self, message: Dict[str, Any]) -> None:
         """
