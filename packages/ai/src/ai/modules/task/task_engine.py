@@ -202,6 +202,11 @@ ENGINE_ENDS = (CONST_ENGINE_ENDING_CODE, CONST_ENGINE_CUT_CODE)
 # open one (data_server.require_credit). Nothing of the request ran, so it is no request the engine's end cut
 NO_PIPE_TAKEN = (CONST_ENGINE_ENDING_CODE, OutOfCreditsError.code, SubscriptionRequiredError.code)
 
+
+class _NoConnectionInTime(ConnectionError):
+    """No data connection within what was left of the call's one wait: the request was not sent."""
+
+
 # What a holder of a shared engine reads of the engine's end (TaskEngine.holder_exit_text), by how it ended: the
 # engine's own exit text names whatever it did last, which may be another holder's work or the internals of a pipe
 # the holder does not own, so it goes to the ops stream only
@@ -3325,6 +3330,8 @@ class TaskEngine(DAPBase):
             EngineEnding: The engine ended before it took the request, which may be sent to a fresh one.
             TaskError: TASK_STOPPED with ``mayHaveRun``: the engine ended and may have had it, or a stop somebody asked
                 for cut it (the engine says so, or the connection closes first). It is never sent again.
+            TaskError: TASK_ENGINE_UNAVAILABLE without ``mayHaveRun``: no connection came within what was left of the
+                call's one wait from an engine that is not ending. Nothing was sent; it may be sent again.
             Exception: As :meth:`_exchange_data`, for an engine that lives on or was asked to stop.
         """
         progress: List[Any] = []
@@ -3333,6 +3340,14 @@ class TaskEngine(DAPBase):
         except Exception as error:
             args = data.get('arguments') or {}
             told = await self._end_told(error, args, progress)
+            if told is error and isinstance(error, _NoConnectionInTime):
+                # An engine that lives on, or has not run yet, had no connection for the call in time: nothing was
+                # sent, so the call may send it again
+                told = TaskError(
+                    TaskError.ENGINE_UNAVAILABLE,
+                    'The engine took no connection in time; send the request again',
+                    engineKey=self.engine_key,
+                )
             # For who tells the caller of an unpublish (TaskServer.told_cut): whether the request may have run, or None
             # when the engine answered it
             code = getattr(error, 'code', None)
@@ -3520,8 +3535,9 @@ class TaskEngine(DAPBase):
                     self._connection(), max(0.0, CONST_ENGINE_END_WAIT - END_WAITED.get())
                 )
             except asyncio.TimeoutError:
-                # What that is to the caller is _end_told's: an engine that is ending is still stopping
-                raise ConnectionError('The engine took no connection in time') from None
+                # What that is to the caller is _end_told's: an engine that is ending is still stopping, any other is
+                # asked for the request again (_send_data)
+                raise _NoConnectionInTime('The engine took no connection in time') from None
         finally:
             END_WAITED.set(END_WAITED.get() + time.monotonic() - acquiring)
 
