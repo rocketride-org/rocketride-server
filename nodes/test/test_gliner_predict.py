@@ -345,6 +345,25 @@ def test_without_the_models_splitter_each_character_counts_as_a_word(monkeypatch
     assert [(r['start'], r['end']) for r in results] == [(position, position + 4)]
 
 
+class _SpacyLikeModel(_TruncatingModel):
+    """spaCy's splitter also yields whitespace runs as words."""
+
+    def __init__(self):
+        super().__init__(splitter_type='spacy')
+        self.word = re.compile(r'\s+|[A-Za-z]+|\S')
+
+
+def test_without_the_models_splitter_whitespace_words_are_counted_too(monkeypatch):
+    """'.  ' is two spaCy words in three characters; counting only non-space characters packs ACME past max_len."""
+    monkeypatch.setitem(sys.modules, 'gliner', None)
+    text = '.  ' * 300 + 'ACME'
+    position = text.index('ACME')
+
+    results = make_recognizer(_SpacyLikeModel()).predict(text, ['organization'])
+
+    assert [(r['start'], r['end']) for r in results] == [(position, position + 4)]
+
+
 def test_a_model_reading_no_more_than_the_overlap_is_rejected():
     """Chunks of 128 one-character words would never move past the overlap."""
     with pytest.raises(RuntimeError, match='reads 128 words'):
