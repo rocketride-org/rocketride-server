@@ -304,7 +304,11 @@ Add to `.cursor/mcp.json` in your workspace:
 claude mcp add rocketride -- rocketride-mcp
 ```
 
-Set `ROCKETRIDE_URI` and `ROCKETRIDE_AUTH` in your environment before running.
+Set `ROCKETRIDE_URI` and `ROCKETRIDE_AUTH` in your environment before running, or pass them to the server with `-e`:
+
+```bash
+claude mcp add rocketride -e ROCKETRIDE_URI=ws://localhost:5565 -e ROCKETRIDE_AUTH=your-api-key -- rocketride-mcp
+```
 
 #### Command line
 
