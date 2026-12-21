@@ -19,6 +19,8 @@ import { ShellIdentityContext } from '../../hooks/useAuthUser';
 import { find, findAll, shallow } from '../../util/testShallow';
 import { SHELL_PARTITION } from '../../workspace/workspaceStore';
 import { DesktopAppCard, type DesktopAppCardProps } from './DesktopAppCard';
+import { TileMenu } from './TileMenu';
+import { TileStatus } from './TileStatus';
 import { DesktopView } from './DesktopView';
 import type { DesktopViewProps } from './types';
 
@@ -77,23 +79,24 @@ const gridOf = (tree: React.ReactElement): React.ReactElement => {
 	return all[0];
 };
 
-test('an Icons tile drops the description but keeps its launch control and past-due badge', () => {
-	const tree = drawTile({ look: 'icons', status: 'past_due' });
+test('an Icons tile drops the description; a past-due one says Plan ended and does not open', () => {
+	const onLaunch = mock.fn();
+	const tree = drawTile({ look: 'icons', status: 'past_due', onLaunch });
 	assert.ok(!hasText(tree, 'Write things down.'), 'the description is drawn');
-	const launch = find(tree, (element) => element.type === 'button' && (element.props as AnyProps)['aria-label'] === 'Open Notes');
-	assert.equal((launch?.props as AnyProps).disabled, true);
-	assert.ok(hasText(tree, 'Payment Required'), 'no past-due badge');
+	assert.equal((find(tree, (element) => element.type === TileStatus)?.props as AnyProps).status.words, 'Plan ended');
+	(find(tree, (element) => element.type === 'button' && (element.props as AnyProps)['aria-label'] === 'Notes, Plan ended')?.props as AnyProps).onClick({ detail: 1 });
+	assert.equal(onLaunch.mock.callCount(), 0);
 });
 
-test('while editing, pressing a tile (even a past-due one) opens Move to and never the app', () => {
+test('while editing, a press selects a tile and Enter opens its menu, never the app', () => {
 	const onLaunch = mock.fn();
-	const moveTo = { groups: [{ id: 'mine', name: 'My apps' }], current: 'mine', onMove: () => {}, onNew: () => {} };
-	const view = shallow(DesktopAppCard as (p: DesktopAppCardProps) => React.ReactElement, { app: APP, onLaunch, adapter: {}, allowRemove: false, status: 'past_due', editing: true, moveTo });
-	const launch = (tree: React.ReactElement) => find(tree, (element) => element.type === 'button' && (element.props as AnyProps)['aria-label'] === 'Move Notes')?.props as AnyProps;
-	const before = launch(view.render());
-	assert.equal(before.disabled, false);
-	before.onClick();
-	assert.equal(launch(view.render())['aria-expanded'], true);
+	const view = shallow(DesktopAppCard as (p: DesktopAppCardProps) => React.ReactElement, { app: APP, onLaunch, adapter: {}, allowRemove: false, editing: true });
+	const hit = (tree: React.ReactElement) => find(tree, (element) => element.type === 'button' && (element.props as AnyProps)['aria-label'] === 'Notes')?.props as AnyProps;
+	const menuOpen = () => (find(view.render(), (element) => element.type === TileMenu)?.props as AnyProps).open;
+	hit(view.render()).onClick({ detail: 1, currentTarget: { focus: () => {} } });
+	assert.equal(menuOpen(), false);
+	hit(view.render()).onClick({ detail: 0, currentTarget: { focus: () => {} } });
+	assert.equal(menuOpen(), true);
 	assert.equal(onLaunch.mock.callCount(), 0);
 });
 

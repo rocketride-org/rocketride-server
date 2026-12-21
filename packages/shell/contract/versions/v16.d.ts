@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T09:09:28.087Z
-// Source commit: ed55afb97f4a64f284a931373bc71cdfa9123128
+// Generated:     2026-12-21T09:24:57.453Z
+// Source commit: 23028789b42ca76fb2536ea7dc2ec9e12ff96c22
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -19976,18 +19976,15 @@ export interface DesktopViewProps {
      */
     showHeader?: boolean;
     /**
-     * Allow the hover X + remove/unsubscribe popover (default true; the
-     * popover also needs the adapter's removeApp/unsubscribeApp members).
+     * Allow Remove in the tile menu (default true; it also needs the
+     * adapter's removeApp or unsubscribeApp member).
      */
     allowRemove?: boolean;
     /** Theme-adaptive icon override; default is each app's manifest icon. */
     resolveIcon?: (app: DesktopApp) => string | undefined;
     /** Server adapter override; omit to use the built-in shell-runtime one. */
     adapter?: DesktopAdapter;
-    /**
-     * CSS selector of the host's sticky header, used as the top boundary when
-     * placing the version drop list (absent → the viewport top).
-     */
+    /** CSS selector of the host's top bar: the upper edge for popups the Desktop places (absent: the viewport top). */
     popoverBoundarySelector?: string;
     /** No longer drawn; accepted so older hosts still compile. */
     subtitle?: string;
@@ -20035,6 +20032,30 @@ export interface DesktopViewProps {
  * @param props - {@link DesktopViewProps}.
  */
 export declare const DesktopView: React$1.FC<DesktopViewProps>;
+/** The two looks of a tile icon. */
+export type TileIconTone = "ink" | "paper";
+/** Props for {@link TileIcon}. */
+export interface TileIconProps {
+    /** The icon's size in px (width and height). */
+    size: number;
+    /** The image to draw; absent, the glyph. */
+    src?: string;
+    /** Ink or paper (default paper). */
+    tone?: TileIconTone;
+    /** An agent (a published pipeline) gets the agent glyph. */
+    agent?: boolean;
+    /** Dimmed and grey (a paid app whose plan ended). */
+    dim?: boolean;
+    /** Extra styles on the square. */
+    style?: React$1.CSSProperties;
+}
+/**
+ * An app's or agent's icon.
+ *
+ * @param props - See {@link TileIconProps}.
+ * @returns The icon.
+ */
+export declare function TileIcon({ size, src, tone, agent, dim, style }: TileIconProps): React$1.ReactElement;
 /** Possible environment scope levels. */
 export type EnvironmentScope = "org" | "team" | "user";
 /** Connection state and permissions for a single connection slot. */
@@ -20534,6 +20555,7 @@ export declare const shellApi: {
     readonly BxFolderOpen: IconComponent;
     readonly AppLayout: import("react").FC<AppLayoutProps>;
     readonly DesktopView: import("react").FC<DesktopViewProps>;
+    readonly TileIcon: typeof TileIcon;
     readonly PlanTokensCard: typeof PlanTokensCard;
     readonly PLATFORM_APP_ID: string;
     readonly PLATFORM_APP_NAME: string;

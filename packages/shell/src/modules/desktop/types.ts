@@ -197,18 +197,15 @@ export interface DesktopViewProps {
 	 */
 	showHeader?: boolean;
 	/**
-	 * Allow the hover X + remove/unsubscribe popover (default true; the
-	 * popover also needs the adapter's removeApp/unsubscribeApp members).
+	 * Allow Remove in the tile menu (default true; it also needs the
+	 * adapter's removeApp or unsubscribeApp member).
 	 */
 	allowRemove?: boolean;
 	/** Theme-adaptive icon override; default is each app's manifest icon. */
 	resolveIcon?: (app: DesktopApp) => string | undefined;
 	/** Server adapter override; omit to use the built-in shell-runtime one. */
 	adapter?: DesktopAdapter;
-	/**
-	 * CSS selector of the host's sticky header, used as the top boundary when
-	 * placing the version drop list (absent → the viewport top).
-	 */
+	/** CSS selector of the host's top bar: the upper edge for popups the Desktop places (absent: the viewport top). */
 	popoverBoundarySelector?: string;
 	/** No longer drawn; accepted so older hosts still compile. */
 	subtitle?: string;

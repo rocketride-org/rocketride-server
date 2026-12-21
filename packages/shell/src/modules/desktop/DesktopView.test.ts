@@ -364,7 +364,7 @@ test('beside a narrow desktop the plan box stacks, so the app tiles never run in
 	// Before the fix the row never wrapped: at 500px the box kept 260px and the gap 32, leaving the
 	// grid 208px for a 300px track, and the tiles spilled under the box
 	assert.equal(stacksAt(layout, 500), true, 'the box stays beside the desktop at 500px');
-	assert.equal(stacksAt(layout, 591), true, 'the box stays beside the desktop at 591px');
+	assert.equal(stacksAt(layout, 611), true, 'the box stays beside the desktop at 611px');
 	// Side by side, the desktop's column is never narrower than one track of the grid
 	assert.ok(basis(layout.main) >= trackMin(layout.grid), `the desktop column's basis ${basis(layout.main)} is under the grid's track ${trackMin(layout.grid)}`);
 });
@@ -372,7 +372,7 @@ test('beside a narrow desktop the plan box stacks, so the app tiles never run in
 test('at a wide desktop the box keeps its column, 260px, level with the greeting', () => {
 	const layout = planRow();
 
-	for (const width of [592, 900, 1372]) assert.equal(stacksAt(layout, width), false, `the box stacks at ${width}px`);
+	for (const width of [612, 900, 1372]) assert.equal(stacksAt(layout, width), false, `the box stacks at ${width}px`);
 	assert.equal(basis(layout.side), 260);
 	assert.equal(Number(layout.main.margin) + Number(layout.side.margin), 32);
 	// The columns' tops line up: the cross axis's start is the top for 'wrap', its end for 'wrap-reverse'

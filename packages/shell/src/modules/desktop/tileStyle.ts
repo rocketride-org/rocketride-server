@@ -20,13 +20,13 @@ import type { CSSProperties } from 'react';
 export type TileStyle = 'cards' | 'icons';
 
 /** The least width of a Details grid track: a card is never drawn narrower. */
-export const APP_TRACK_MIN = 300;
+export const APP_TRACK_MIN = 320;
 
 /** The width of one Icons grid cell. */
 const ICON_CELL = 112;
 
-/** The widest either grid gets. */
-const GRID_MAX_WIDTH = 1080;
+/** The widest the Desktop's column gets. */
+export const DESK_COLUMN_MAX = 944;
 
 /**
  * A stored value read as a tile style: only 'icons' is Icons, anything else
@@ -43,9 +43,17 @@ export function tileStyleOf(v: unknown): TileStyle {
  * The app grid's style for a tile style.
  *
  * @param s - The style.
- * @returns Details: responsive columns of at least {@link APP_TRACK_MIN}px, up to three a row. Icons: fixed {@link ICON_CELL}px cells from the left.
+ * @param phone - A phone-sized window: one Details column, or four Icons across.
+ * @returns Details: columns of at least {@link APP_TRACK_MIN}px, 4px between rows and 16px between columns. Icons: fixed {@link ICON_CELL}px cells from the left, 8px apart.
  */
-export function tileGridStyle(s: TileStyle): CSSProperties {
-	const base: CSSProperties = { display: 'grid', width: '100%', maxWidth: GRID_MAX_WIDTH };
-	return s === 'icons' ? { ...base, gridTemplateColumns: `repeat(auto-fill, ${ICON_CELL}px)`, gap: 8, justifyContent: 'start' } : { ...base, gridTemplateColumns: `repeat(auto-fill, minmax(${APP_TRACK_MIN}px, 1fr))`, gap: 24 };
+export function tileGridStyle(s: TileStyle, phone = false): CSSProperties {
+	const base: CSSProperties = { display: 'grid', width: '100%', maxWidth: DESK_COLUMN_MAX };
+	if (s === 'icons') {
+		return phone
+			? { ...base, gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '16px 8px' }
+			: { ...base, gridTemplateColumns: `repeat(auto-fill, ${ICON_CELL}px)`, gap: 8, justifyContent: 'start', minHeight: 108 };
+	}
+	return phone
+		? { ...base, gridTemplateColumns: 'minmax(0, 1fr)', gap: 2 }
+		: { ...base, gridTemplateColumns: `repeat(auto-fill, minmax(${APP_TRACK_MIN}px, 1fr))`, gap: '4px 16px', minHeight: 88 };
 }

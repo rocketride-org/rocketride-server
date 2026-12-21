@@ -44,7 +44,7 @@ import { startAppName, startChanges } from './firstUseApps';
 import { COPY, canMoveGroup, createGroup, deleteGroup, drawnGroups, dropResult, moveApp, moveGroup, newGroupId, readLayout, renameGroup, setCollapsed, showGroups, type DropTarget, type EditResult, type LayoutDoc } from './groups';
 import { useDesktopLayout } from './useDesktopLayout';
 import { useStaggerReveal } from './useStaggerReveal';
-import { APP_TRACK_MIN, tileGridStyle } from './tileStyle';
+import { APP_TRACK_MIN, DESK_COLUMN_MAX, tileGridStyle } from './tileStyle';
 import { useTileStyle } from './useTileStyle';
 import { createShellDesktopAdapter, defaultLaunch, launchAgent } from './adapter';
 import { isAgent } from './launch';
@@ -92,7 +92,7 @@ const S = {
 		alignItems: 'center',
 		minHeight: 40,
 		width: '100%',
-		maxWidth: 1080,
+		maxWidth: DESK_COLUMN_MAX,
 	} as CSSProperties,
 
 	/** On a phone the header wraps, and sits 24px above the groups (the root's row gap is 32). */
@@ -154,13 +154,13 @@ const S = {
 	/** The open plan box on its own line under the greeting (16px under it; the root's row gap is 32). */
 	planLine: {
 		width: '100%',
-		maxWidth: 1080,
+		maxWidth: DESK_COLUMN_MAX,
 		marginTop: -16,
 	} as CSSProperties,
 
 	/**
 	 * With the plan box: the desktop on the left, the box in a column of its own on the right.
-	 * Narrower than the two columns' least widths (one grid track, the gap and the box: 592px), the box wraps onto
+	 * Narrower than the two columns' least widths (one grid track, the gap and the box: 612px), the box wraps onto
 	 * a line of its own: by the view's own width, not the window's, as hosts embed it at any
 	 * width. wrap-reverse stacks that line ABOVE the desktop, so the plan and its buttons are
 	 * not pushed below a long grid; it also swaps the cross axis, so 'flex-end' is the top,
@@ -173,7 +173,7 @@ const S = {
 		// The space between the two columns, and between them stacked: half on each column, taken back at the edges
 		margin: -DESKTOP_GAP / 2,
 		width: `calc(100% + ${DESKTOP_GAP}px)`,
-		maxWidth: 1080 + 2 * DESKTOP_GAP + PLAN_COLUMN_WIDTH,
+		maxWidth: DESK_COLUMN_MAX + 2 * DESKTOP_GAP + PLAN_COLUMN_WIDTH,
 	} as CSSProperties,
 
 	/** The desktop's own column beside the plan box: the greeting, then the cards. Its basis is the grid's least track, so the row wraps before the grid would spill into the box. */
@@ -206,7 +206,7 @@ const S = {
 		display: 'flex',
 		flexDirection: 'column' as const,
 		width: '100%',
-		maxWidth: 1080,
+		maxWidth: DESK_COLUMN_MAX,
 	} as CSSProperties,
 
 	/** Each group after the first, spaced from the one above (margins, not flexbox gap). */
@@ -266,7 +266,7 @@ const S = {
 	/** The failed-starter-adds notice — as wide as the grid it sits above. */
 	notice: {
 		width: '100%',
-		maxWidth: 1080,
+		maxWidth: DESK_COLUMN_MAX,
 	} as CSSProperties,
 
 	/** The notice's message and its Dismiss, on one row. */
@@ -286,7 +286,7 @@ const S = {
 	/** The host's content above the cards — the grid's width, so a card passed in lines up with the cards below. */
 	aboveApps: {
 		width: '100%',
-		maxWidth: 1080,
+		maxWidth: DESK_COLUMN_MAX,
 	} as CSSProperties,
 };
 
@@ -306,7 +306,7 @@ const FIND_S = {
 		flexWrap: 'wrap' as const,
 		alignItems: 'center',
 		width: '100%',
-		maxWidth: 1080,
+		maxWidth: DESK_COLUMN_MAX,
 	} as CSSProperties,
 
 	noneText: {
@@ -461,7 +461,6 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	resolveIcon,
 	adapter: adapterProp,
 	greetingAttrs,
-	popoverBoundarySelector,
 	emptyMessage = 'No apps installed. Build and deploy an app to see it here.',
 	onAddApps,
 	firstUse,
@@ -522,6 +521,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// Editing (the pencil): every group drawn, headings always, the "New group" well; and the group being renamed
 	const [editing, setEditing] = useState(false);
 	const [renaming, setRenaming] = useState<string | null>(null);
+	// The one tile whose menu is open
+	const [menuFor, setMenuFor] = useState<string | null>(null);
 	// A tile drag between groups: the app, and where a drop would land now
 	const [drag, setDrag] = useState<{ appId: string; over: DropTarget | null } | null>(null);
 	// The line a screen reader hears after a move
@@ -608,7 +609,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const record = useFirstUse();
 	// Tile style: Details (cards) or Icons, the person's choice in Settings > Appearance
 	const [tileStyle] = useTileStyle();
-	const gridStyle = useMemo(() => tileGridStyle(tileStyle), [tileStyle]);
+	const phoneGrid = windowWidth <= 600;
+	const gridStyle = useMemo(() => tileGridStyle(tileStyle, phoneGrid), [tileStyle, phoneGrid]);
 
 	// Day 1: one group of up to six apps draws centred, the greeting sized to
 	// the window. Derived, never stored: it holds while the Desktop is searched
@@ -637,7 +639,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const asking = !!firstUse?.askMode && record.ready && !!hostAppId && !record.mode;
 	const appTour = useAppTour(firstUse ? hostAppId : '', asking);
 	const touring = appTour.open;
-	// The stop the tour is on: the tile-menu stop holds one tile's hover card open.
+	// The stop the tour is on: the tile-menu stop shows one tile's dots.
 	const [tourStop, setTourStop] = useState<string | null>(null);
 
 	// The starter apps the first-use answer could not add: shown until dismissed,
@@ -687,11 +689,16 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			status={statusOf(app.id)}
 			allowRemove={allowRemove}
 			resolveIcon={resolveIcon}
-			popoverBoundarySelector={popoverBoundarySelector}
 			animStyle={day1Size ? undefined : reveal.getItemStyle(i)}
-			menuOpen={tourStop === TILE_MENU_STOP && app.id === menuAppId}
+			tourDots={tourStop === TILE_MENU_STOP && app.id === menuAppId}
+			menuOpen={menuFor === app.id}
+			onMenu={(on) => setMenuFor(on ? app.id : null)}
 			look={tileStyle}
 			day1={day1Size}
+			first={found.active && found.firstId === app.id}
+			phone={phoneGrid}
+			editing={editing}
+			onEdit={doc ? () => setEditing((on) => !on) : undefined}
 			{...(doc && gid !== undefined ? moveProps(doc, app, gid) : null)}
 		/>
 	);
@@ -892,7 +899,19 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const onRootKey = (e: React.KeyboardEvent<HTMLDivElement>): void => {
 		if (e.key !== 'Escape' || !editing || renaming !== null) return;
 		const target = e.target as Element | null;
-		if (target?.closest?.('input, textarea, [role="menu"]')) return;
+		if (target?.closest?.('input, textarea, [role="menu"], [role="dialog"]')) return;
+		setEditing(false);
+	};
+
+	/**
+	 * While editing, a press on the Desktop's empty background ends it (not on a tile, a control, a menu or a sheet).
+	 *
+	 * @param e - The press.
+	 */
+	const onRootClick = (e: React.MouseEvent<HTMLDivElement>): void => {
+		if (!editing || renaming !== null) return;
+		const target = e.target as Element | null;
+		if (target?.closest?.('button, input, textarea, a, label, h2, [role="menu"], [role="dialog"], [data-rr-desktop-tile]')) return;
 		setEditing(false);
 	};
 
@@ -1061,7 +1080,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	);
 
 	return (
-		<div ref={rootRef} onKeyDown={onRootKey} style={rail && !day1.composed ? { ...S.root, ...style, paddingRight: reserve } : { ...S.root, ...style }}>
+		<div ref={rootRef} onKeyDown={onRootKey} onClick={onRootClick} style={rail && !day1.composed ? { ...S.root, ...style, paddingRight: reserve } : { ...S.root, ...style }}>
 			{/* The org's plan and tokens (subscribe, manage, top up), the same on every host's desktop. Only where
 			    the server sells plans (the sign-in reply carries one) and the greeting row is shown. Hung at the
 			    window's right edge when the host says where its account button is; else a column of its own at

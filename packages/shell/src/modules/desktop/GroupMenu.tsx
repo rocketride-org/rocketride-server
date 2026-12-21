@@ -10,13 +10,13 @@
  *
  * Keyboard: focus goes to the first item on open; Arrow Up and Down, Home
  * and End move it; Escape (AnchoredPopup) closes the menu, and focus goes
- * back to the three dots.
+ * back to the three dots; Tab closes it and goes on from there.
  */
 
-import React, { useRef, type CSSProperties } from 'react';
+import React, { useRef } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, Pencil, Trash2, type LucideIcon } from 'lucide-react';
-import { AnchoredPopup } from '../../components/AnchoredPopup';
-import { moveMenuFocus, useMenuFocus } from './menuKeys';
+import { DeskMenu, MENU } from './menuStyles';
+import { useMenuFocus } from './menuKeys';
 
 // =============================================================================
 // TYPES
@@ -50,71 +50,6 @@ export interface GroupMenuProps {
 }
 
 // =============================================================================
-// STYLES
-// =============================================================================
-
-/** The row's surface under the pointer or focus. */
-const MENU_ITEM_HOVER = 'var(--rr-bg-list-hover, var(--rr-bg-surface-alt))';
-
-/** The look of the Desktop's small menus. */
-export const MENU_S: Record<string, CSSProperties> = {
-	menu: {
-		minWidth: 200,
-		maxWidth: 320,
-		padding: '6px 0',
-		borderRadius: 10,
-		backgroundColor: 'var(--rr-bg-paper)',
-		border: '1px solid var(--rr-border)',
-		boxShadow: '0 8px 24px var(--rr-shadow-widget)',
-		fontFamily: 'var(--rr-font-family)',
-	},
-	header: {
-		padding: '6px 14px 4px',
-		fontSize: 11,
-		fontWeight: 600,
-		color: 'var(--rr-text-secondary)',
-		whiteSpace: 'nowrap',
-		overflow: 'hidden',
-		textOverflow: 'ellipsis',
-	},
-	item: {
-		display: 'flex',
-		alignItems: 'center',
-		width: '100%',
-		padding: '7px 14px',
-		border: 'none',
-		backgroundColor: 'transparent',
-		color: 'var(--rr-text-primary)',
-		fontSize: 13,
-		fontWeight: 600,
-		fontFamily: 'inherit',
-		textAlign: 'left',
-		cursor: 'pointer',
-		boxSizing: 'border-box',
-	},
-	disabled: { opacity: 0.4, cursor: 'default' },
-	icon: { flexShrink: 0, marginRight: 8, color: 'var(--rr-text-secondary)' },
-	name: { minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
-	separator: { height: 1, margin: '6px 0', backgroundColor: 'var(--rr-border)' },
-};
-
-/** Hover and focus paint an enabled row. */
-export const ITEM_PAINT = {
-	onMouseEnter: (e: React.MouseEvent<HTMLButtonElement>) => {
-		if (!e.currentTarget.disabled) e.currentTarget.style.backgroundColor = MENU_ITEM_HOVER;
-	},
-	onMouseLeave: (e: React.MouseEvent<HTMLButtonElement>) => {
-		e.currentTarget.style.backgroundColor = 'transparent';
-	},
-	onFocus: (e: React.FocusEvent<HTMLButtonElement>) => {
-		e.currentTarget.style.backgroundColor = MENU_ITEM_HOVER;
-	},
-	onBlur: (e: React.FocusEvent<HTMLButtonElement>) => {
-		e.currentTarget.style.backgroundColor = 'transparent';
-	},
-};
-
-// =============================================================================
 // COMPONENT
 // =============================================================================
 
@@ -126,7 +61,7 @@ export const ITEM_PAINT = {
  */
 export function GroupMenu({ anchorRef, open, onClose, name, mine, canCollapse, collapsed, canUp, canDown, onAct }: GroupMenuProps): React.ReactElement {
 	const listRef = useRef<HTMLDivElement>(null);
-	useMenuFocus(open, listRef, anchorRef);
+	const onKeyDown = useMenuFocus(open, listRef, anchorRef, onClose);
 
 	/** One menu item. */
 	const item = (act: GroupAct, label: string, Icon: LucideIcon, disabled = false): React.ReactElement => (
@@ -134,36 +69,33 @@ export function GroupMenu({ anchorRef, open, onClose, name, mine, canCollapse, c
 			key={act}
 			type="button"
 			role="menuitem"
+			className={MENU.row}
 			disabled={disabled}
-			style={disabled ? { ...MENU_S.item, ...MENU_S.disabled } : MENU_S.item}
-			{...ITEM_PAINT}
 			onClick={() => {
 				onClose();
 				onAct(act);
 			}}
 		>
-			<Icon size={14} style={MENU_S.icon} aria-hidden="true" />
-			<span style={MENU_S.name}>{label}</span>
+			<Icon size={15} aria-hidden="true" />
+			<span>{label}</span>
 		</button>
 	);
 
 	return (
-		<AnchoredPopup anchorRef={anchorRef} open={open} onClose={onClose} align="end" style={MENU_S.menu}>
-			<div ref={listRef} role="menu" aria-label={name} onKeyDown={moveMenuFocus}>
-				<div style={MENU_S.header} aria-hidden="true">
-					{name}
-				</div>
-				{item('rename', 'Rename', Pencil)}
-				{canCollapse && item('collapse', collapsed ? 'Expand' : 'Collapse', collapsed ? ChevronDown : ChevronUp)}
-				{!mine && (
-					<>
-						{item('up', 'Move up', ArrowUp, !canUp)}
-						{item('down', 'Move down', ArrowDown, !canDown)}
-						<div role="separator" style={MENU_S.separator} />
-						{item('delete', 'Delete group', Trash2)}
-					</>
-				)}
+		<DeskMenu anchorRef={anchorRef} open={open} onClose={onClose} label={name} listRef={listRef} onKeyDown={onKeyDown}>
+			<div className={MENU.head} aria-hidden="true">
+				{name}
 			</div>
-		</AnchoredPopup>
+			{item('rename', 'Rename', Pencil)}
+			{canCollapse && item('collapse', collapsed ? 'Expand' : 'Collapse', collapsed ? ChevronDown : ChevronUp)}
+			{!mine && (
+				<>
+					{item('up', 'Move up', ArrowUp, !canUp)}
+					{item('down', 'Move down', ArrowDown, !canDown)}
+					<div role="separator" className={MENU.sep} />
+					{item('delete', 'Delete group', Trash2)}
+				</>
+			)}
+		</DeskMenu>
 	);
 }

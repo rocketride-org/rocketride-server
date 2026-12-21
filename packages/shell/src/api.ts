@@ -605,7 +605,7 @@ export type { IConfigProblem } from './components/node-config/validate';
 
 import { formatNumber, formatTime, formatUptime, formatTimeAgo, formatDayTime } from './util/formatters';
 import AccountView from './modules/account';
-import { DesktopView } from './modules/desktop';
+import { DesktopView, TileIcon } from './modules/desktop';
 import { EnvironmentView } from './modules/environment';
 import { CheckoutModal, PlanPicker } from './modules/checkout';
 import { UpgradeModal, PlanTokensCard, PLATFORM_APP_ID, PLATFORM_APP_NAME, holdsPlatformPlan, isPlatformAppId } from './modules/billing';
@@ -613,7 +613,7 @@ import { Bell } from './modules/bell';
 
 export {
 	formatNumber, formatTime, formatUptime, formatTimeAgo, formatDayTime,
-	AccountView, DesktopView, EnvironmentView,
+	AccountView, DesktopView, TileIcon, EnvironmentView,
 	CheckoutModal, PlanPicker, UpgradeModal,
 	PlanTokensCard, PLATFORM_APP_ID, PLATFORM_APP_NAME, holdsPlatformPlan, isPlatformAppId,
 	Bell,
@@ -624,7 +624,7 @@ export type { PlanAllowance, PlanTokensCardProps, PlatformPlan } from './modules
 
 // The shared desktop page's type surface (the component itself is exported
 // above and on shellApi; its default server adapter stays internal).
-export type { DesktopApp, DesktopViewProps, DesktopAdapter, DesktopFirstUse, DesktopQuote, DesktopVersionRow, DesktopVersionOverride } from './modules/desktop';
+export type { DesktopApp, DesktopViewProps, DesktopAdapter, DesktopFirstUse, DesktopQuote, DesktopVersionRow, DesktopVersionOverride, TileIconProps, TileIconTone } from './modules/desktop';
 
 export type { CheckoutPlan, PlanAction, PromoRedemption, PromoValidation } from './modules/checkout/types';
 export type { EnvironmentSlotConfig, EnvironmentScope } from './modules/environment';
@@ -856,6 +856,8 @@ export const shellApi = {
 	// The shared desktop page (greeting + quote + app-card grid) — consumed
 	// by every launcher host (hello, home, rocket-ui's Desktop page).
 	get DesktopView() { return DesktopView; },
+	// An app's or agent's icon as the Desktop draws it, for every surface that shows one.
+	get TileIcon() { return TileIcon; },
 	// The org's plan and tokens, which a cloud desktop host places above its
 	// apps (DesktopView's aboveApps), and the platform app's id, name and
 	// "holds a plan" test for a host that gates on the plan.

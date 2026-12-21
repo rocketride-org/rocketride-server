@@ -7,4 +7,6 @@
 // internal (DesktopView builds it when no override is passed).
 
 export { DesktopView } from './DesktopView';
+export { TileIcon } from './TileIcon';
+export type { TileIconProps, TileIconTone } from './TileIcon';
 export type { DesktopApp, DesktopViewProps, DesktopAdapter, DesktopFirstUse, DesktopQuote, DesktopVersionRow, DesktopVersionOverride } from './types';

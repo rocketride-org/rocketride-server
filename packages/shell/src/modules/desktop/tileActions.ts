@@ -4,13 +4,14 @@
 // =============================================================================
 
 // =============================================================================
-// TILE ACTIONS — what a desktop tile's ✕ offers
+// TILE ACTIONS — what a desktop tile's "Remove from my Desktop" does
 // =============================================================================
 //
-// "Remove from Desktop" is offered only where removing the user's desktop row
-// takes the tile away; "Cancel Subscription" on a paid app the org holds. The
-// ✕ shows while either remains. Pure (one import, itself pure), so node:test
-// drives it directly.
+// A Remove takes the tile off where removing the user's desktop row takes it
+// away; where it cannot (a paid app past due, or one the server lists by pin)
+// and the org holds a subscription, the same row cancels that subscription,
+// after a confirm. The row shows while either remains. Pure (one import,
+// itself pure), so node:test drives it directly.
 
 import { isAgent } from './launch';
 
@@ -26,13 +27,13 @@ export interface TileEntry {
 	public?: boolean;
 }
 
-/** What a tile's ✕ offers. */
+/** What a tile's Remove can do. */
 export interface TileActions {
 	/** "Remove from Desktop". */
 	remove: boolean;
 	/** "Cancel Subscription". */
 	unsubscribe: boolean;
-	/** Whether the ✕ shows: some action remains. */
+	/** Whether the Remove row shows: some action remains. */
 	any: boolean;
 }
 
@@ -56,14 +57,14 @@ export function listedByPin(entry: TileEntry): boolean {
 }
 
 /**
- * The actions a tile's ✕ offers.
+ * The actions a tile's Remove can take.
  *
  * @param entry - The desktop entry.
  * @param status - Its subscription status (`'subscribed'`, `'trialing'`, `'past_due'`, `'free'`, ...).
  * @param can - Which actions the host's adapter supports.
- * @param allowRemove - Whether the host allows the ✕ at all.
+ * @param allowRemove - Whether the host allows Remove at all.
  * @param removeSticks - Whether a Remove on this tile sticks even though the server lists it by pin (see `removeSticks` in tileFrom.ts).
- * @returns What the ✕ offers, and whether it shows.
+ * @returns What Remove can do, and whether it shows.
  */
 export function tileActions(
 	entry: TileEntry,
@@ -79,4 +80,16 @@ export function tileActions(
 	// Cancel: a subscription the org holds, past due included
 	const unsubscribe = allowRemove && can.unsubscribe && (subscribed || pastDue);
 	return { remove, unsubscribe, any: remove || unsubscribe };
+}
+
+/**
+ * Whether the Remove row asks first: only when it would cancel a paid
+ * subscription (the tile itself cannot be taken off). A plain Remove runs at
+ * once.
+ *
+ * @param actions - The tile's actions ({@link tileActions}).
+ * @returns True for a paid unsubscribe.
+ */
+export function removeNeedsConfirm(actions: TileActions): boolean {
+	return !actions.remove && actions.unsubscribe;
 }

@@ -1,0 +1,96 @@
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+// =============================================================================
+
+// =============================================================================
+// TILE ICON: an app's or agent's icon, as every Desktop surface draws it
+// =============================================================================
+//
+// One shape everywhere (the Desktop, the Catalog, a listing, Find, the bell):
+// a square with corners a quarter of its size. Ink for an app made inside the
+// workspace (ink tile, light glyph, no ring); paper for everything else
+// (light tile, dark glyph, a hairline ring and a small shadow). The app's own
+// image is drawn when it has one; otherwise a neutral glyph at 44% of the
+// size, never a coloured letter.
+
+import React, { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { AppWindow, Workflow } from 'lucide-react';
+
+/** The two looks of a tile icon. */
+export type TileIconTone = 'ink' | 'paper';
+
+/** Props for {@link TileIcon}. */
+export interface TileIconProps {
+	/** The icon's size in px (width and height). */
+	size: number;
+	/** The image to draw; absent, the glyph. */
+	src?: string;
+	/** Ink or paper (default paper). */
+	tone?: TileIconTone;
+	/** An agent (a published pipeline) gets the agent glyph. */
+	agent?: boolean;
+	/** Dimmed and grey (a paid app whose plan ended). */
+	dim?: boolean;
+	/** Extra styles on the square. */
+	style?: CSSProperties;
+}
+
+/** Honor the OS "reduce motion" setting, read once. */
+const REDUCE_MOTION = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/**
+ * An app's or agent's icon.
+ *
+ * @param props - See {@link TileIconProps}.
+ * @returns The icon.
+ */
+export function TileIcon({ size, src, tone = 'paper', agent = false, dim = false, style }: TileIconProps): React.ReactElement {
+	const [loaded, setLoaded] = useState(false);
+	const imgRef = useRef<HTMLImageElement | null>(null);
+	// A cached image may not fire onLoad
+	useEffect(() => {
+		const el = imgRef.current;
+		if (el && el.complete && el.naturalWidth > 0) setLoaded(true);
+	}, [src]);
+
+	const ink = tone === 'ink';
+	const Glyph = agent ? Workflow : AppWindow;
+	return (
+		<span
+			aria-hidden="true"
+			style={{
+				display: 'inline-flex',
+				alignItems: 'center',
+				justifyContent: 'center',
+				flex: 'none',
+				width: size,
+				height: size,
+				borderRadius: size * 0.25,
+				overflow: 'hidden',
+				boxSizing: 'border-box',
+				backgroundColor: ink ? 'var(--k-ink, #0a0a0a)' : 'var(--k-tile, #ffffff)',
+				color: ink ? 'var(--k-on-ink, #f0efe9)' : 'var(--rr-text-primary)',
+				boxShadow: ink ? 'none' : '0 0 0 1px var(--k-line, rgba(10,10,10,.1)), 0 1px 2px rgba(0,0,0,.06)',
+				transition: REDUCE_MOTION ? 'none' : 'opacity .25s cubic-bezier(.2,.8,.2,1)',
+				...(dim ? { opacity: 0.42, filter: 'grayscale(1)', WebkitFilter: 'grayscale(1)' } : null),
+				...style,
+			}}
+		>
+			{src ? (
+				<img
+					ref={imgRef}
+					src={src}
+					alt=""
+					loading="lazy"
+					decoding="async"
+					onLoad={() => setLoaded(true)}
+					onError={() => setLoaded(true)}
+					style={{ width: '100%', height: '100%', objectFit: 'cover', opacity: loaded ? 1 : 0, transition: REDUCE_MOTION ? 'none' : 'opacity .3s ease' }}
+				/>
+			) : (
+				<Glyph size={Math.round(size * 0.44)} />
+			)}
+		</span>
+	);
+}

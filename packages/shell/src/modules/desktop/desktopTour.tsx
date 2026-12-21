@@ -34,7 +34,7 @@
 // tour already under way.
 
 import React from 'react';
-import { Activity, Check, Home, LayoutGrid, MousePointer2, PlusCircle } from 'lucide-react';
+import { Activity, Check, Home, LayoutGrid, MoreHorizontal, PlusCircle } from 'lucide-react';
 import { RocketRideMark } from '../../components/RocketRideMark';
 import type { IGuidedTourCard, IGuidedTourStop } from '../../components/guided-tour/GuidedTour';
 import type { FirstUseMode } from '../../components/workspace/firstUse';
@@ -45,7 +45,7 @@ import type { DesktopApp } from './types';
 // CONSTANTS
 // =============================================================================
 
-/** The stop that points at a tile's hover card; the view holds that card open while it shows. */
+/** The stop that points at a tile's dots; the view shows them while it does. */
 export const TILE_MENU_STOP = 'tile-menu';
 
 /** Marks the greeting block (set by DesktopView). */
@@ -79,7 +79,7 @@ export interface IDesktopTourInput {
 	mode: FirstUseMode | undefined;
 	/** The tiles on the desktop (names only are read, for the stops' headings). */
 	apps: readonly DesktopApp[];
-	/** The tile whose hover card the tour opens, or null when the desktop has none. */
+	/** The tile whose dots the tour points at, or null when the desktop has none. */
 	menuAppId: string | null;
 	/** True when the desktop ends with the "Add apps and agents" tile. */
 	canAdd: boolean;
@@ -111,7 +111,7 @@ function tileSelector(appId: string): string {
 }
 
 /**
- * The first tile a desktop's tour opens the hover card of: the first app the
+ * The first tile whose dots a desktop's tour points at: the first app the
  * answer started the desktop with, when it is there, else the first tile.
  *
  * @param mode - The first-use answer.
@@ -164,10 +164,10 @@ export function desktopTour({ mode, apps, menuAppId, canAdd, name, hostStops }: 
 	if (menuAppId) {
 		stops.push({
 			id: TILE_MENU_STOP,
-			selector: `${tileSelector(menuAppId)} [data-rr-desktop-tile-menu]`,
-			title: 'Point at a tile for more',
-			text: 'Pointing at a tile shows the version you are running. Remove takes the tile off your desktop.',
-			icon: <MousePointer2 size={ICON} />,
+			selector: `${tileSelector(menuAppId)} [data-rr-tile-dots]`,
+			title: 'The tile menu',
+			text: 'Each tile has a menu: open, move, share or remove it.',
+			icon: <MoreHorizontal size={ICON} />,
 		});
 	}
 	if (canAdd) {
