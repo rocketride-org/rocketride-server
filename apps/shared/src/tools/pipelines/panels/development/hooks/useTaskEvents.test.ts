@@ -27,7 +27,7 @@
 
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import React from 'react';
 
 import type { TaskEventMessage, TaskEventSession, TaskShowItem, TaskTimeline, UseTaskEventsResult } from './useTaskEvents';
@@ -50,17 +50,22 @@ const TIMELINE: TaskTimeline = {
 	completed: false,
 };
 
+/** The hook's transport tick (PLAYBACK_TICK_MS in useTaskEvents.ts): each one moves the position. */
+const TICK_MS = 120;
+
 /**
  * A session that shows the events it holds now, all at once.
  *
  * @param held - Returns the events the session holds at the time of a show.
+ * @param shown - Called once a show has handed over all it holds.
  * @returns The session.
  */
-function sessionOf(held: () => TaskEventMessage[]): TaskEventSession {
+function sessionOf(held: () => TaskEventMessage[], shown: () => void): TaskEventSession {
 	return {
 		show: async (position: number | 'live', _speed: number, cb: (item: TaskShowItem) => void) => {
 			cb({ snapshot: { position: typeof position === 'number' ? position : 0, status: null } });
 			for (const message of held()) cb({ event: message });
+			shown();
 		},
 		seek: async () => {},
 		getStatus: async () => null,
@@ -95,7 +100,9 @@ function installDom(): { container: unknown; uninstall: () => void } {
 	};
 }
 
-test("a request trimmed from the panes' events still raises its run, until a seek starts the events again", async () => {
+test("a request trimmed from the panes' events still raises its run, until a seek starts the events again", async (t: TestContext) => {
+	// The ticker that moves the position runs on the test's clock
+	t.mock.timers.enable({ apis: ['setInterval'] });
 	const dom = installDom();
 	// step: loaded only now, so react-dom sees the stand-in document from its first line
 	const { createRoot } = load('react-dom/client') as typeof import('react-dom/client');
@@ -106,7 +113,13 @@ test("a request trimmed from the panes' events still raises its run, until a see
 		const request = event('apaevt_flow', { eventTime: 1000.5, logSeq: 2, traceId: '1.0.1', traceLevel: 'full' });
 		const filler = Array.from({ length: 50_000 }, (_, i) => event('output', { eventTime: 1001 + i / 100, logSeq: 3 + i }));
 		let held = [BEGIN, request, ...filler];
-		const session = sessionOf(() => held);
+		let shown = () => {};
+		/** Resolves when the session's next show has handed over all it holds. */
+		const nextShow = () => new Promise<void>((resolve) => (shown = resolve));
+		const session = sessionOf(
+			() => held,
+			() => shown()
+		);
 
 		let hook: UseTaskEventsResult | null = null;
 		/** Draws nothing; keeps what the hook returned. */
@@ -115,9 +128,12 @@ test("a request trimmed from the panes' events still raises its run, until a see
 			return null;
 		}
 
-		// step: mounted live, the hook shows the open run from its begin; the ticker puts the position at now
+		// step: mounted live, the hook shows the open run from its begin; one tick of the ticker puts the position at now
+		let showing = nextShow();
 		await React.act(async () => root.render(React.createElement(Probe)));
-		await React.act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+		await React.act(() => showing);
+		// fake-clock: the ticker alone moves the position, so the test moves it by one tick
+		await React.act(async () => t.mock.timers.tick(TICK_MS));
 		const live = hook as unknown as UseTaskEventsResult;
 		assert.equal(live.player.mode, 'live');
 		assert.deepEqual(live.rangeEvents(0, 1000.99), [], 'the begin and the request were trimmed');
@@ -127,9 +143,11 @@ test("a request trimmed from the panes' events still raises its run, until a see
 		// step: a seek behind what the panes hold starts their events again from the session, which now holds a
 		// history in which the run's request was not traced: what was trimmed before counts no more
 		held = [BEGIN, event('apaevt_flow', { eventTime: 1000.5, logSeq: 2, traceId: '1.0.1', traceLevel: 'none' })];
+		showing = nextShow();
 		await React.act(async () => {
 			live.controller.seekToTime(1000.6);
 		});
+		await React.act(() => showing);
 		const sought = hook as unknown as UseTaskEventsResult;
 		assert.equal(sought.player.cursorTime, 1000.6);
 		assert.equal(sought.rangeEvents(0, Number.POSITIVE_INFINITY).length, 2, 'the seek started the events again');
