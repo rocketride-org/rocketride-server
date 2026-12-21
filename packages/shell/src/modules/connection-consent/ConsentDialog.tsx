@@ -187,7 +187,7 @@ export interface IConsentDialogOverProps extends Omit<IConsentDialogProps, 'ques
  * @returns The dialog.
  */
 export function ConsentDialog({ question, ...props }: IConsentDialogProps): ReactElement {
-	const { context, connections } = useConnections();
+	const { context, connections, types } = useConnections();
 	// Once a request waits, an admin's answer refreshes the person's account (the server pushes it to the
 	// one who asked): the host starts the refused run again, and the server's start says whether it runs
 	const waiting = useRef(false);
@@ -215,7 +215,7 @@ export function ConsentDialog({ question, ...props }: IConsentDialogProps): Reac
 		waiting.current = true;
 		props.onWaiting?.(words);
 	};
-	return <ConsentDialogOver {...props} onAsking={onAsking} onWaiting={onWaiting} ask={{ question }} api={realmConsentApi()} reader={{ context, connections }} />;
+	return <ConsentDialogOver {...props} onAsking={onAsking} onWaiting={onWaiting} ask={{ question }} api={realmConsentApi()} reader={{ context, connections, types }} />;
 }
 
 /**

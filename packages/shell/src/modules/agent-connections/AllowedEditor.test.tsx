@@ -666,9 +666,28 @@ test('a number setting is a range, from and to, held to its declared range', () 
 	ends()[0].onChange({ target: { value: '' } });
 	assert.equal(changes.length, 1);
 	assert.equal(ends()[0].value, '');
+	ends()[0].onChange({ target: { value: '2' } });
 	// Outside the declared range: said under the field
 	ends()[1].onChange({ target: { value: '20' } });
 	assert.equal(frame(tree(), 'Allowed: Size').error, 'Size runs from 1 to 16.');
+});
+
+test('a range with one end cleared says so under the range and tells the pane it cannot be saved, until both ends are numbers in range', () => {
+	const valid: boolean[] = [];
+	const { tree } = editor([SIZE], { size: { min: 2, max: 8 } }, { onValidChange: (next: boolean) => valid.push(next) } as Partial<IAllowedEditorProps>);
+	const ends = (): AnyProps[] => findAll(tree(), (element) => element.type === InputField).map((element) => element.props as AnyProps);
+	assert.equal(frame(tree(), 'Allowed: Size').error, null);
+	// One end cleared: the saved number is not kept silently
+	ends()[0].onChange({ target: { value: '' } });
+	assert.equal(frame(tree(), 'Allowed: Size').error, 'Enter both ends of the range.');
+	assert.equal(valid.at(-1), false);
+	// A number again, in range: savable
+	ends()[0].onChange({ target: { value: '3' } });
+	assert.equal(frame(tree(), 'Allowed: Size').error, null);
+	assert.equal(valid.at(-1), true);
+	// Outside the declared range: not savable
+	ends()[1].onChange({ target: { value: '20' } });
+	assert.equal(valid.at(-1), false);
 });
 
 test('a text setting is rows with Add and Remove (the settings form array control); a row that cannot be saved says why', () => {

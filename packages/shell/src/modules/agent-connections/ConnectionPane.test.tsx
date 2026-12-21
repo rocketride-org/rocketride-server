@@ -1024,6 +1024,17 @@ test('an edit of what the connection allows makes the pane dirty, and Save sends
 	assert.equal(calls.saved.length, 1);
 });
 
+test('while the allowed editor says a range cannot be saved, Save is held; once it can, Save is offered again', async () => {
+	const { store } = await loadedOver(sampleFor('workspaceAdmin'), () => ({}));
+	const { tree } = pane(store, { mode: 'edit', connectionId: 'c7' });
+	allowedOf(tree())!.onChange({ database: ['sales', 'inventory'] });
+	assert.equal(button(tree(), 'Save')!.disabled, false);
+	allowedOf(tree())!.onValidChange?.(false);
+	assert.equal(button(tree(), 'Save')!.disabled, true);
+	allowedOf(tree())!.onValidChange?.(true);
+	assert.equal(button(tree(), 'Save')!.disabled, false);
+});
+
 test('the allowed part is handed what the connection allows as saved, so a deprecated choice unticked goes once saved', async () => {
 	const seeded = sampleFor('member');
 	const { store } = await loadedOver({ ...seeded, connections: seeded.connections!.map((row) => (row.id === 'c1' ? { ...row, scopes: { model: ['claude-sonnet-4-6', 'claude-3-opus'] } } : row)) });

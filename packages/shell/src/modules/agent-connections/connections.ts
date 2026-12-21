@@ -36,7 +36,7 @@
 // =============================================================================
 
 import type { ServiceCredentials, ServiceProperty } from 'rocketride';
-import { CONNECTION_KEY, defaultOf, dottedNames, flattenLeaves, getAtPath, leafOfSetting } from '../../components/node-config/model';
+import { CONNECTION_KEY, defaultOf, dottedNames, flattenLeaves, getAtPath, leafOfSetting, selectorBranches } from '../../components/node-config/model';
 import type { IAllowedValues, IConfigTree } from '../../components/node-config/model';
 import { allows, allowsSome } from '../../components/node-config/scopes';
 
@@ -64,7 +64,7 @@ interface IScopeDecl {
 interface ILack {
 	/** The setting. */
 	field: string;
-	/** The value the node takes, or null when it takes none. */
+	/** The value the node stores, or null when it stores none. */
 	value: unknown;
 }
 
@@ -259,13 +259,29 @@ function lackingWords(lacks: readonly ILack[]): string {
 }
 
 /**
- * The values a node takes for the settings its connection narrows that the
- * connection does not allow, as the server's start judges them: the stored
- * value, else the setting's declared default; with neither, the value may
- * still arrive with a call, where the node checks it, so it fails only when
- * the connection allows nothing. Without the node's schema (a catalog summary) a value is read
- * at the config's root, and a setting with nothing stored is left to the
- * server, which knows its default.
+ * The field a selector's branch takes a typed value from, as the server reads
+ * it: a required text field with no choices of its own among the branch's
+ * properties. The node uses what is typed there in place of the branch's value.
+ *
+ * @param property - The scoped setting's leaf.
+ * @param value - The value stored for it.
+ * @returns The typed field's leaf, or undefined when the value names no such branch.
+ */
+function typedLeafOf(property: ServiceProperty, value: unknown): { path: string } | undefined {
+	if (typeof value !== 'string') return undefined;
+	const branch = selectorBranches(property).find(([branchValue]) => branchValue === value)?.[1];
+	const leaf = flattenLeaves(branch?.properties).find(({ property: field }) => field.type === 'string' && field.required === true && !field.enum);
+	return leaf && leaf.path ? { path: leaf.path } : undefined;
+}
+
+/**
+ * The values a node stores for the settings its connection narrows that the
+ * connection does not allow, as the server's start judges them. Only a stored
+ * value is judged. With nothing stored the node checks the value it uses on
+ * each use, so the setting fails only when the connection allows nothing for
+ * it. A selector branch that takes a typed value (a model id typed by hand)
+ * is judged by what is typed in it ({@link typedLeafOf}). Without the node's
+ * schema (a catalog summary) a value is read at the config's root.
  *
  * @param service - The node's service.
  * @param config - The node's config.
@@ -279,10 +295,10 @@ function notAllowed(service: ServiceWithCredentials, config: IConfigTree, connec
 	for (const scope of scopesOf(service?.credentials)) {
 		const entry = connection.scopes[scope.field];
 		const leaf = properties ? leafOfSetting(properties, scope.field) : undefined;
-		let value = leaf ? getAtPath(config, leaf.path, dotted) : config[scope.field];
-		if (noValue(value) && leaf) value = defaultOf(leaf.property);
+		const held = leaf ? getAtPath(config, leaf.path, dotted) : config[scope.field];
+		const typed = leaf ? typedLeafOf(leaf.property, held) : undefined;
+		const value = typed ? getAtPath(config, typed.path, dotted) : held;
 		if (noValue(value)) {
-			if (!properties) continue;
 			if (!allowsSome(entry)) lacks.push({ field: scope.field, value: null });
 			continue;
 		}

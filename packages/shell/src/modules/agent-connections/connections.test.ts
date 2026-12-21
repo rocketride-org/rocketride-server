@@ -203,9 +203,12 @@ test('connectionProblem: a stored value the connection does not allow is not_all
 	assert.equal(connectionProblem(CHAT, { connection: 'Claude', model: 'haiku' }, [{ ...CLAUDE, scopes: {} }])?.reason, 'not_allowed');
 });
 
-test('connectionProblem: nothing stored is judged as the declared default the node takes', () => {
-	assert.equal(connectionProblem(CHAT, { connection: 'Claude' }, [CLAUDE])?.text, 'Claude (yours) does not allow model sonnet.');
-	assert.equal(connectionProblem(CHAT, { connection: 'Claude' }, [{ ...CLAUDE, scopes: { model: ['sonnet'] } }]), null);
+test('connectionProblem: nothing stored is not judged as the declared default; the node checks the value it uses', () => {
+	// The declared default sonnet is not allowed, but nothing is stored: no problem
+	assert.equal(connectionProblem(CHAT, { connection: 'Claude' }, [CLAUDE]), null);
+	assert.equal(connectionProblem(CHAT, { connection: 'Claude' }, [{ ...CLAUDE, scopes: { model: ['haiku', 'opus'] } }]), null);
+	// A connection that allows no model refuses still
+	assert.equal(connectionProblem(CHAT, { connection: 'Claude' }, [{ ...CLAUDE, scopes: { model: [] } }])?.text, 'Claude (yours) does not allow any model.');
 });
 
 test('connectionProblem: nothing stored and no default fails only when the connection allows nothing', () => {
@@ -219,6 +222,18 @@ test('connectionProblem: nothing stored and no default fails only when the conne
 	assert.equal(connectionProblem(DB, { connection: 'Sales DB', target: { database: 'logs-1' } }, [{ ...sales, scopes: { database: ['logs-*'] } }]), null);
 });
 
+test('connectionProblem: a selector branch that takes a typed value is judged by what is typed, as the server resolves it', () => {
+	const typed: ServiceWithCredentials = {
+		credentials: CHAT!.credentials,
+		properties: [{ name: 'model', type: 'string', title: 'Model', path: 'model', enum: { haiku: { title: 'Haiku', properties: [] }, custom: { title: 'Custom', properties: [{ name: 'customModel', type: 'string', required: true, path: 'customModel' }] } } } as unknown as ServiceProperty],
+	};
+	// A typed id the connection lists, or a pattern admits, is allowed
+	assert.equal(connectionProblem(typed, { connection: 'Claude', model: 'custom', customModel: 'haiku' }, [CLAUDE]), null);
+	assert.equal(connectionProblem(typed, { connection: 'Claude', model: 'custom', customModel: 'claude-x' }, [{ ...CLAUDE, scopes: { model: ['claude-*'] } }]), null);
+	// One it does not is named as typed
+	assert.equal(connectionProblem(typed, { connection: 'Claude', model: 'custom', customModel: 'gpt-9' }, [CLAUDE])?.text, 'Claude (yours) does not allow model gpt-9.');
+});
+
 test('connectionProblem: a pattern matches across "/" only where the service does not declare the setting one path segment', () => {
 	const chatText: ServiceWithCredentials = { credentials: { type: 'anthropic', scopes: [{ field: 'model' }] } as ServiceCredentials, properties: [{ name: 'model', type: 'string', path: 'model' } as ServiceProperty] };
 	const family = { ...CLAUDE, scopes: { model: ['meta-llama/*'] } };
@@ -227,10 +242,11 @@ test('connectionProblem: a pattern matches across "/" only where the service doe
 	assert.equal(connectionProblem(segment, { connection: 'Claude', model: 'meta-llama/llama-3' }, [family])?.reason, 'not_allowed');
 });
 
-test('connectionProblem: without the node’s schema a value at the root is judged, and nothing stored is left to the server', () => {
+test('connectionProblem: without the node’s schema a value at the root is judged, and nothing stored fails only when the connection allows nothing', () => {
 	const summary: ServiceWithCredentials = { credentials: CHAT!.credentials };
 	assert.equal(connectionProblem(summary, { connection: 'Claude', model: 'opus' }, [CLAUDE])?.reason, 'not_allowed');
 	assert.equal(connectionProblem(summary, { connection: 'Claude' }, [CLAUDE]), null);
+	assert.equal(connectionProblem(summary, { connection: 'Claude' }, [{ ...CLAUDE, scopes: {} }])?.text, 'Claude (yours) does not allow any model.');
 });
 
 test('allowedValuesOf: the form’s allowed values, by the setting’s path, from the connection the name finds (new)', () => {

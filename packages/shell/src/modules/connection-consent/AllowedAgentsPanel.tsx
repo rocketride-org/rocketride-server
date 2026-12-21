@@ -124,8 +124,8 @@ const styles = {
  * @returns The panel.
  */
 export function AllowedAgentsPanel(): ReactElement {
-	const { context, connections } = useConnections();
-	return <AllowedAgentsPanelOver store={realmConsentStore()} api={realmConsentApi()} reader={{ context, connections }} />;
+	const { context, connections, types } = useConnections();
+	return <AllowedAgentsPanelOver store={realmConsentStore()} api={realmConsentApi()} reader={{ context, connections, types }} />;
 }
 
 /** Props for {@link AllowedAgentsPanelOver}. */

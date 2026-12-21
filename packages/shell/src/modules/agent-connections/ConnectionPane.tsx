@@ -450,6 +450,8 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 	const [disabling, setDisabling] = useState(false);
 	// The text setting whose "All" was ticked over listed values: the footer asks before the list is discarded
 	const [askingAll, setAskingAll] = useState<string | null>(null);
+	// Whether every range the allowed editor holds can be saved: Save waits while one cannot
+	const [allowedValid, setAllowedValid] = useState(true);
 	// A save was refused: someone else saved the connection since this form loaded it
 	const [stale, setStale] = useState(false);
 	// Nothing changes while a save waits for its question's answer: "Save anyway" saves what was asked about
@@ -882,7 +884,7 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 				</span>
 			)}
 			{primary && (
-				<Button variant="primary" small disabled={busy !== null || needsSignIn || (adding && !fields)} onClick={handleSave}>
+				<Button variant="primary" small disabled={busy !== null || needsSignIn || (adding && !fields) || !allowedValid} onClick={handleSave}>
 					{busy === 'saving' ? 'Saving…' : primary}
 				</Button>
 			)}
@@ -925,7 +927,7 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 	);
 
 	// What it allows, one field per setting its type narrows; for a sign-in, what the grant asks for and covers
-	const allowedBlock = type.scopes && type.scopes.length > 0 && <AllowedEditor scopes={type.scopes} value={allowed} saved={baseline.allowed} from={request.service} onChange={setAllowed} onAskAll={setAskingAll} readOnly={viewing} disabled={locked || askingAll !== null} />;
+	const allowedBlock = type.scopes && type.scopes.length > 0 && <AllowedEditor scopes={type.scopes} value={allowed} saved={baseline.allowed} from={request.service} onChange={setAllowed} onAskAll={setAskingAll} onValidChange={setAllowedValid} readOnly={viewing} disabled={locked || askingAll !== null} />;
 
 	return (
 		<>

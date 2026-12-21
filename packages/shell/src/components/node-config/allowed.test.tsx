@@ -31,7 +31,8 @@
  * pattern; exactly one allowed value is shown, fixed by the connection;
  * nothing stored where the declared default is not allowed asks the person to
  * choose; a branch that takes a
- * value typed by hand is offered only when the connection allows all. Run via
+ * value typed by hand is offered while the connection allows some value, and
+ * what is typed is checked as typed. Run via
  * `./builder shell:test`.
  */
 
@@ -177,12 +178,12 @@ const BUCKETS: ServiceProperty = { name: 'buckets', type: 'array', title: 'Bucke
 
 test('a choice offers only what the connection allows and is not deprecated', () => {
 	const tree = draw([MODEL], {}, { model: allowing(['haiku-4-5', 'opus-4-6', 'opus-4-1']) });
-	assert.deepEqual(valuesAt(tree, 'model'), ['opus-4-6', 'haiku-4-5']);
-	// The one rule: offered is allowed and not deprecated
+	assert.deepEqual(valuesAt(tree, 'model'), ['opus-4-6', 'haiku-4-5', 'custom']);
+	// The one rule: offered is allowed and not deprecated; a typed branch is checked as typed
 	const choices = enumChoices(MODEL);
 	assert.deepEqual(
 		choices.filter((choice) => isOffered(choice, allowing(['haiku-4-5', 'opus-4-1']))).map((choice) => choice.value),
-		['haiku-4-5'],
+		['haiku-4-5', 'custom'],
 	);
 });
 
@@ -195,11 +196,11 @@ test('a choice’s default is the declared default when allowed, otherwise the f
 	assert.equal(frameAt(draw([MODEL], {}, { model: allowing('*') }), 'model')?.error, null);
 });
 
-test('nothing stored and a declared default the connection does not allow: the field asks the person to choose, and a submit is refused until they do', () => {
-	// A choice: no value shown, required, and the field says what to do
+test('nothing stored and a declared default the connection does not allow: the field asks the person to choose, and a submit passes, as the node checks the value it uses', () => {
+	// A choice: no value shown, not required, and the field says what to do
 	const tree = draw([MODEL], {}, { model: allowing(['haiku-4-5', 'opus-4-6']) });
 	const select = selectAt(tree, 'model');
-	assert.deepEqual([select?.value, select?.ghost, select?.required], [undefined, false, true]);
+	assert.deepEqual([select?.value, select?.ghost, select?.required], [undefined, false, false]);
 	assert.equal(frameAt(tree, 'model')?.error, 'Choose a model: Claude allows more than one.');
 	assert.equal(frameAt(tree, 'model')?.ghost, false);
 	// Text with no default: the dropdown of listed values, or the text box, asks the same, worded from the setting's own title
@@ -210,13 +211,13 @@ test('nothing stored and a declared default the connection does not allow: the f
 	// A number whose declared default is outside the allowed range
 	assert.equal(textAt(draw([SIZE], {}, { size: allowing({ min: 2, max: 8 }, 'Pool') }), 'size')?.defaultValue, undefined);
 	assert.equal(frameAt(draw([SIZE], {}, { size: allowing({ min: 2, max: 8 }, 'Pool') }), 'size')?.error, 'Choose a size: Pool allows more than one.');
-	// A submit is refused with the field's sentence
-	const refused: string[] = [];
+	// A submit passes: a start does not judge a value the node does not store
+	const seen: string[] = [];
 	const handle: { current: INodeConfigFormHandle | null } = { current: null };
-	const form = shallow((given: INodeConfigFormProps) => renderForm(given, handle), { schema: { properties: [MODEL] }, config: {}, nodeId: 'n1', onChange: () => undefined, onSubmit: () => refused.push('submitted'), onError: (problems) => refused.push(...problems.map((problem) => problem.message)), allowed: { model: allowing(['haiku-4-5', 'opus-4-6']) } } as INodeConfigFormProps);
+	const form = shallow((given: INodeConfigFormProps) => renderForm(given, handle), { schema: { properties: [MODEL] }, config: {}, nodeId: 'n1', onChange: () => undefined, onSubmit: () => seen.push('submitted'), onError: (problems) => seen.push(...problems.map((problem) => problem.message)), allowed: { model: allowing(['haiku-4-5', 'opus-4-6']) } } as INodeConfigFormProps);
 	form.render();
-	assert.equal(handle.current?.submit(), false);
-	assert.deepEqual(refused, ['Choose a model: Claude allows more than one.']);
+	handle.current?.submit();
+	assert.deepEqual(seen, ['submitted']);
 	// Chosen: the value is the person's, and nothing more is asked
 	assert.equal(frameAt(draw([MODEL], { model: 'haiku-4-5' }, { model: allowing(['haiku-4-5', 'opus-4-6']) }), 'model')?.error, null);
 });
@@ -243,11 +244,13 @@ test('a stored value that is not allowed stays, marked; a deprecated one that is
 		['sonnet-4-6', 'Sonnet 4.6 (not allowed by Claude)'],
 		['opus-4-6', 'Opus 4.6'],
 		['haiku-4-5', 'Haiku 4.5'],
+		['custom', 'Custom'],
 	]);
 	const deprecated = choicesFor(MODEL, ['opus-4-1'], allowing(['haiku-4-5', 'opus-4-1']));
 	assert.deepEqual(deprecated, [
 		['haiku-4-5', 'Haiku 4.5'],
 		['opus-4-1', 'Opus 4.1 (deprecated)'],
+		['custom', 'Custom'],
 	]);
 	// Drawn: the stored value is the select's value, listed with its mark
 	const select = selectAt(draw([MODEL], { model: 'sonnet-4-6' }, { model: allowing(['haiku-4-5', 'opus-4-6']) }), 'model');
@@ -255,13 +258,15 @@ test('a stored value that is not allowed stays, marked; a deprecated one that is
 	assert.deepEqual(select?.options[0], ['sonnet-4-6', 'Sonnet 4.6 (not allowed by Claude)']);
 });
 
-test('a branch that takes a value typed by hand is offered only when the connection allows all', () => {
+test('a branch that takes a value typed by hand is offered while the connection allows some value: what is typed is checked as typed', () => {
 	assert.ok(valuesAt(draw([MODEL], {}, { model: allowing('*') }), 'model').includes('custom'));
-	// Listing the branch's own value is not allowing what is typed in it
-	assert.ok(!valuesAt(draw([MODEL], {}, { model: allowing(['custom', 'haiku-4-5']) }), 'model').includes('custom'));
-	// Stored, it stays and is marked
-	assert.deepEqual(choicesFor(MODEL, ['custom'], allowing(['haiku-4-5']))[0], ['haiku-4-5', 'Haiku 4.5']);
-	assert.deepEqual(choicesFor(MODEL, ['custom'], allowing(['haiku-4-5']))[1], ['custom', 'Custom (not allowed by Claude)']);
+	// A connection that lists values or a pattern: a typed value it lists is allowed, so the branch is offered
+	assert.ok(valuesAt(draw([MODEL], {}, { model: allowing(['haiku-4-5', 'opus-4-6']) }), 'model').includes('custom'));
+	assert.ok(valuesAt(draw([MODEL], {}, { model: allowing(['claude-*']) }), 'model').includes('custom'));
+	// Stored, it is not marked
+	assert.deepEqual(choicesFor(MODEL, ['custom'], allowing(['haiku-4-5'])).find(([value]) => value === 'custom'), ['custom', 'Custom']);
+	// A connection that allows nothing does not offer it
+	assert.ok(!isOffered({ value: 'custom', title: 'Custom', deprecated: false, typed: true }, allowing([])));
 });
 
 test('an array of choices lists only the allowed ones, and keeps a stored one marked', () => {
@@ -352,6 +357,28 @@ test('exactly one allowed value: the field shows it, fixed by the connection, fo
 	assert.notEqual(selectAt(draw([DATABASE], { database: 'hr' }, { database: allowing(['sales'], 'Sales DB') }), 'database')?.disabled, true);
 	// One pattern is no one value
 	assert.ok(textAt(draw([DATABASE], {}, { database: allowing(['logs-*'], 'Sales DB') }), 'database'));
+});
+
+test('exactly one allowed value: a save writes it into the config, and the form checks the branch it draws', () => {
+	/** Submits the form once: what it saved, or the messages it refused with. */
+	const submit = (properties: ServiceProperty[], config: IConfigTree, allowed: IAllowedValues): unknown[] => {
+		const seen: unknown[] = [];
+		const handle: { current: INodeConfigFormHandle | null } = { current: null };
+		const form = shallow((given: INodeConfigFormProps) => renderForm(given, handle), { schema: { properties }, config, nodeId: 'n1', onChange: () => undefined, onSubmit: (saved) => seen.push(saved), onError: (problems) => seen.push(...problems.map((problem) => `${problem.path} ${problem.message}`)), allowed } as INodeConfigFormProps);
+		form.render();
+		handle.current?.submit();
+		return seen;
+	};
+	// Text, a choice and a number: the one value is saved, whatever the declared default
+	assert.deepEqual(submit([DATABASE], {}, { database: allowing(['sales'], 'Sales DB') }), [{ database: 'sales' }]);
+	assert.deepEqual(submit([MODEL], {}, { model: allowing(['haiku-4-5']) }), [{ model: 'haiku-4-5' }]);
+	assert.deepEqual(submit([SIZE], {}, { size: allowing({ min: 4, max: 4 }, 'Pool') }), [{ size: 4 }]);
+	// A selector: the branch of the one value is the one checked, not the declared default's
+	const pick = { name: 'pick', type: 'string', title: 'Pick', default: 'plain', path: 'pick', enum: { plain: { title: 'Plain', properties: [] }, keyed: { title: 'Keyed', properties: [{ name: 'key', type: 'string', title: 'Key', path: 'key', required: true }] } } } as ServiceProperty;
+	assert.deepEqual(submit([pick], {}, { pick: allowing(['keyed'], 'Vault') }), ['key is required']);
+	assert.deepEqual(submit([pick], { key: 'k1' }, { pick: allowing(['keyed'], 'Vault') }), [{ pick: 'keyed', key: 'k1' }]);
+	// Once stored, the value is the node's own: a connection that allows more later keeps it
+	assert.deepEqual(submit([DATABASE], { database: 'sales' }, { database: allowing(['sales', 'hr'], 'Sales DB') }), [{ database: 'sales' }]);
 });
 
 test('a setting the connection does not narrow is drawn as before', () => {

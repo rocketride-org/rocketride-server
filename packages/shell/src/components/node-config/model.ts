@@ -40,7 +40,7 @@
 import type { CredentialScopeValue, ServiceParamDescriptor, ServiceProperty } from 'rocketride';
 
 import type { ICredentialsDecl } from './credentialFields';
-import { ALL, allows, exactValues, only, rangeOf } from './scopes';
+import { allows, allowsSome, exactValues, only, rangeOf } from './scopes';
 
 // =============================================================================
 // Types
@@ -442,15 +442,16 @@ function takesTypedValue(branch: ISelectorBranch | undefined): boolean {
 /**
  * Whether a node's connection allows a choice: by the one comparison
  * ({@link allows}), except that a branch taking a value typed by hand is
- * allowed only when the connection allows every value (`'*'`): what is typed
- * there is no choice the connection could list.
+ * allowed while the connection allows some value ({@link allowsSome}): what
+ * is typed there is checked as typed, as the server's start checks it, so a
+ * typed value the connection lists or a pattern admits is allowed.
  *
  * @param choice - The choice.
  * @param allowance - What the connection allows for the setting.
  * @returns True when allowed.
  */
 export function allowsChoice(choice: IEnumChoice, allowance: IAllowance): boolean {
-	return choice.typed ? allowance.entry === ALL : allows(allowance.entry, choice.value, allowance);
+	return choice.typed ? allowsSome(allowance.entry) : allows(allowance.entry, choice.value, allowance);
 }
 
 /**
@@ -563,8 +564,8 @@ function sameValue(a: unknown, b: unknown): boolean {
  * connection allows more than one value (a setting it allows exactly one for
  * is {@link usesOnlyValue}), and what the node would take by itself is not
  * allowed (its declared default, or none). The form shows no default for
- * it; the server refuses such a node when it declares a default, and warns
- * when it declares none. An array is not judged here.
+ * it. The server's start judges no value the node does not store: the node
+ * checks the value it uses, on each use. An array is not judged here.
  *
  * @param stored - The value stored for the setting.
  * @param property - The setting's leaf.

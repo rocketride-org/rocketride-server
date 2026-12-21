@@ -53,6 +53,8 @@
  *     narrows now is one line with Remove, after the fields. Neither blocks
  *     a save: the server drops them, and says so.
  *   - number: a range, from and to, inside the setting's declared range.
+ *     While an end is not a number, or the range is outside the declared
+ *     one, a line under it says why and the pane holds Save (`onValidChange`).
  *   - text: the same first line, "All, including ones added later" (the
  *     entry `['*']`, every value the setting's text rule keeps), ticked for a
  *     new connection; while it is ticked no row is drawn. Unticked, rows of
@@ -68,7 +70,7 @@
  * Read only, the same fields are drawn and nothing can be changed.
  */
 
-import { CSSProperties, ReactElement, useState } from 'react';
+import { CSSProperties, ReactElement, useEffect, useState } from 'react';
 import type { CredentialScopeChoice, CredentialScopes, CredentialScopeValue, CredentialTypeScope, ServiceProperty } from 'rocketride';
 import { Checkbox } from '../../components/checkbox/Checkbox';
 import { Disclosure } from '../../components/disclosure/Disclosure';
@@ -93,6 +95,9 @@ export const ALL_CHOICES_LABEL = 'All, including ones added later';
 
 /** The line a choice setting shows while nothing is ticked. */
 export const NONE_ALLOWED_LINE = 'This connection allows none of these.';
+
+/** The line under a range while one of its ends is not a number. */
+const RANGE_ENDS_LINE = 'Enter both ends of the range.';
 
 /** What an empty text row offers to be typed. */
 const TEXT_PLACEHOLDER = 'name, or a pattern such as logs-*';
@@ -200,6 +205,11 @@ export interface IAllowedEditorProps {
 	readOnly?: boolean;
 	/** Disables the fields while the pane is busy. */
 	disabled?: boolean;
+	/**
+	 * Called when whether every range can be saved changes, and once to start:
+	 * false while an end is not a number or a range is outside its declared range.
+	 */
+	onValidChange?(valid: boolean): void;
 }
 
 // =============================================================================
@@ -236,9 +246,14 @@ function rangeEntry(entry: CredentialScopeValue | undefined): { min: number; max
  * @param props - {@link IAllowedEditorProps}.
  * @returns The fields.
  */
-export function AllowedEditor({ scopes, value, saved, onChange, onAskAll, from, readOnly, disabled }: IAllowedEditorProps): ReactElement {
+export function AllowedEditor({ scopes, value, saved, onChange, onAskAll, from, readOnly, disabled, onValidChange }: IAllowedEditorProps): ReactElement {
 	// What is typed in a range's end that is not a number yet, by setting and end
 	const [drafts, setDrafts] = useState<Record<string, string>>({});
+	/** A number setting's problem: an end that is not a number, else what the range itself breaks. */
+	const numberProblem = (scope: CredentialTypeScope): string | null => (`${scope.field}:min` in drafts || `${scope.field}:max` in drafts ? RANGE_ENDS_LINE : rangeProblem(scope, value[scope.field]));
+	const rangesValid = readOnly === true || scopes.every((scope) => scope.kind !== 'number' || numberProblem(scope) === null);
+	// The pane holds Save while a range cannot be saved
+	useEffect(() => onValidChange?.(rangesValid), [rangesValid, onValidChange]);
 	// The text settings whose "All" the person unticked here: their rows stay rows, a lone "*" typed included
 	const [listing, setListing] = useState<ReadonlySet<string>>(() => new Set());
 	// The open groups of choices, by setting and service: the group of the service the screen was opened from, to start
@@ -428,7 +443,7 @@ export function AllowedEditor({ scopes, value, saved, onChange, onAskAll, from, 
 		<>
 			{scopes.map((scope) => {
 				const entry = value[scope.field];
-				const problem = scope.kind === 'text' ? textValueProblems(Array.isArray(entry) ? entry : [], { segment: scope.segment === true }).join(' ') : scope.kind === 'number' ? rangeProblem(scope, entry) : null;
+				const problem = scope.kind === 'text' ? textValueProblems(Array.isArray(entry) ? entry : [], { segment: scope.segment === true }).join(' ') : scope.kind === 'number' ? numberProblem(scope) : null;
 				return (
 					<PropertyField key={scope.field} id={fieldId(scope.field)} title={allowedHeading(scope)} error={readOnly ? null : problem || null}>
 						{scope.kind === 'choice' ? choiceControl(scope) : scope.kind === 'number' ? numberControl(scope) : textControl(scope)}

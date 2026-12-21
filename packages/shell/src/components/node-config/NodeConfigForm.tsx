@@ -82,12 +82,14 @@
  * connection lists exactly is a dropdown of those values, and text it lists
  * with a pattern stays a text box whose value is checked as typed. A setting
  * the connection allows exactly one value for is drawn fixed at that value,
- * "Set by <connection>". A setting with nothing stored whose declared default
+ * "Set by <connection>"; a submit writes that value into the config and the
+ * form checks the config with it, so a selector's branch is the one drawn.
+ * Once stored it is the node's own value. A setting with nothing stored whose declared default
  * the connection does not allow (or that declares none) shows no default: it
- * asks "Choose a <setting>". A submit is refused until the person chooses,
- * as the server refuses the run, when the setting declares a default or the
- * connection allows nothing there; a setting that declares none may take its
- * value with each call, so it is only asked. A stored value that is not allowed is
+ * asks "Choose a <setting>". A submit is refused until the person chooses
+ * only when the connection allows nothing there, as the server refuses the
+ * run; otherwise it is only asked, as a start judges no value the node does
+ * not store and the node checks the value it uses. A stored value that is not allowed is
  * kept and marked "not allowed by <connection>". The comparison is the one
  * every side makes (scopes.ts, `allows`).
  */
@@ -301,17 +303,28 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 	// validator leaves them out by the same rule. A secret held securely
 	// satisfies its requirement without a value in the config
 	const ownSchema = useMemo(() => withoutCredentialFields(schema), [schema]);
-	// `provider` rides the check so the resolver's tolerated root `type` echo is not a problem
-	// this form refuses the save for (validate.ts, step 1)
-	const problems = useMemo(
-		() => validateConfig(schema, config, provider).filter((problem) => !isStoredSecurely(held, problem.path)),
-		[schema, config, held, provider]
-	);
-	const problemAt = useMemo(() => new Map(problems.map((problem) => [problem.path, problem.message])), [problems]);
 	// Declared names holding a dot ("gpt-5.2") segment as one key
 	const dotted = useMemo(() => dottedNames(ownSchema.properties), [ownSchema.properties]);
-	// The settings whose connection allows exactly one value the node uses: a fixed field, and nothing to require
+	// The settings whose connection allows exactly one value the node uses: a fixed field
 	const onlyPaths = useMemo(() => new Set(Object.keys(allowed ?? {}).filter((path) => usesOnlyValue(getAtPath(config, path, dotted), allowed?.[path]))), [allowed, config, dotted]);
+	// The config a submit saves: each reachable fixed setting with nothing stored holds the connection's one value,
+	// so what the form draws, what it checks and what the server reads are the same
+	const saving = useMemo(() => {
+		const byPath = new Map(flattenLeaves(ownSchema.properties).map((entry) => [entry.path, entry]));
+		let next = config;
+		for (const path of onlyPaths) {
+			const entry = byPath.get(path);
+			const one = only(allowed?.[path]?.entry);
+			const stored = getAtPath(config, path, dotted);
+			if (!entry || one === null || (stored !== undefined && stored !== null && stored !== '') || !isReachable(config, entry, byPath, dotted)) continue;
+			next = setAtPath(next, path, leafKind(entry.property) === 'array' ? [one] : one, dotted);
+		}
+		return next;
+	}, [allowed, config, dotted, onlyPaths, ownSchema.properties]);
+	// `provider` rides the check so the resolver's tolerated root `type` echo is not a problem
+	// this form refuses the save for (validate.ts, step 1)
+	const problems = useMemo(() => validateConfig(schema, saving, provider).filter((problem) => !isStoredSecurely(held, problem.path)), [schema, saving, held, provider]);
+	const problemAt = useMemo(() => new Map(problems.map((problem) => [problem.path, problem.message])), [problems]);
 	// The reachable settings the person must choose a value for (mustChoose), each with the sentence its field shows
 	const unchosen = useMemo(() => {
 		const leaves = flattenLeaves(ownSchema.properties);
@@ -324,21 +337,12 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 		}
 		return found;
 	}, [allowed, config, dotted, ownSchema.properties]);
-	// The settings left to choose that a start refuses: one whose declared default the connection does not
-	// allow, or one it allows nothing for. One that declares no default may take its value with each call
-	const refusing = useMemo(() => {
-		const byPath = new Map(flattenLeaves(ownSchema.properties).map((entry) => [entry.path, entry]));
-		return new Set(
-			[...unchosen.keys()].filter((path) => {
-				const own = defaultOf(byPath.get(path)?.property ?? {});
-				return (own !== undefined && own !== null && own !== '') || !allowsSome(allowed?.[path]?.entry);
-			})
-		);
-	}, [allowed, unchosen, ownSchema.properties]);
+	// The settings left to choose that a start refuses: one the connection allows nothing for. A start
+	// judges no value the node does not store; the node checks the value it uses on each use
+	const refusing = useMemo(() => new Set([...unchosen.keys()].filter((path) => !allowsSome(allowed?.[path]?.entry))), [allowed, unchosen]);
 	// What keeps a submit from passing: every problem but a value left under a
-	// credential's field, which has no field here to fix it in, and an empty
-	// setting the connection's one value fills; and every setting left to choose that a start refuses
-	const blocking = useMemo(() => [...problems.filter((problem) => !isStaleCredentialValue(schema, problem) && !(onlyPaths.has(problem.path) && problem.message === 'is required') && !refusing.has(problem.path)), ...[...unchosen].filter(([path]) => refusing.has(path)).map(([path, message]): IConfigProblem => ({ path, message }))], [schema, problems, onlyPaths, unchosen, refusing]);
+	// credential's field, which has no field here to fix it in; and every setting left to choose that a start refuses
+	const blocking = useMemo(() => [...problems.filter((problem) => !isStaleCredentialValue(schema, problem) && !refusing.has(problem.path)), ...[...unchosen].filter(([path]) => refusing.has(path)).map(([path, message]): IConfigProblem => ({ path, message }))], [schema, problems, unchosen, refusing]);
 	// Every path the schema declares a leaf at, whether or not a field renders
 	// for it. It decides which sentence a problem with no field gets: a path
 	// the schema does not declare is a key the node has no setting for, and one
@@ -361,11 +365,11 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 					onError?.(blocking);
 					return false;
 				}
-				onSubmit(config);
+				onSubmit(saving);
 				return true;
 			},
 		}),
-		[blocking, config, onSubmit, onError]
+		[blocking, saving, onSubmit, onError]
 	);
 
 	// --- The three primitives ----------------------------------------------
