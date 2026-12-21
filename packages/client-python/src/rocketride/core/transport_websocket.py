@@ -193,6 +193,18 @@ def _headers_keyword() -> str:
     return 'additional_headers' if major >= 14 else 'extra_headers'
 
 
+# Per-connection concurrency bounds on server-side (FastAPI) WebSockets so a
+# single client cannot pipeline unbounded concurrent tasks or 60–250 MB frames
+# in RAM at once (R09-C07-05-b2).
+CONST_WS_MAX_CONCURRENT_MESSAGES = 64
+CONST_WS_MAX_CONCURRENT_LARGE_FRAMES = 2
+CONST_WS_LARGE_FRAME_BYTES = 4 * 1024 * 1024  # 4 MiB
+
+# Binary commands whose handlers accept a zero-copy memoryview slice of the
+# frame payload, eliminating the 2x payload copy before size-cap checks.
+_ZERO_COPY_BINARY_COMMANDS = frozenset({'rrext_deploy', 'rrext_submit'})
+
+
 class TransportWebSocket(TransportBase):
     """
     WebSocket transport implementation for DAP protocol communication.
@@ -241,6 +253,8 @@ class TransportWebSocket(TransportBase):
         uri: str = CONST_DEFAULT_SERVICE,
         *,
         headers: Optional[Dict[str, str]] = None,
+        max_concurrent_messages: Optional[int] = None,
+        max_concurrent_large_frames: Optional[int] = None,
         **kwargs,
     ) -> None:
         """
@@ -249,6 +263,11 @@ class TransportWebSocket(TransportBase):
         Args:
             uri: WebSocket URI for client connections (e.g., "http://localhost:8080")
             headers: Extra HTTP headers sent on the client handshake, e.g. ``Authorization``
+            max_concurrent_messages: Optional per-connection limit on concurrent in-flight
+                message handler tasks (enabled on client-facing server sockets; left
+                ``None`` on client sockets and internal reverse-RPC servers like DataServer).
+            max_concurrent_large_frames: Optional per-connection limit on concurrent
+                large frames (>= ``CONST_WS_LARGE_FRAME_BYTES``).
             **kwargs: Additional configuration including authentication
         """
         super().__init__()
@@ -259,6 +278,12 @@ class TransportWebSocket(TransportBase):
         self._headers = headers
         self._message_tasks: set = set()
         self._draining: bool = False
+        self._aborted: bool = False
+        self._abort_event: Optional[asyncio.Event] = None
+        self._max_concurrent_messages: Optional[int] = max_concurrent_messages
+        self._max_concurrent_large_frames: Optional[int] = max_concurrent_large_frames
+        self._msg_sem: Optional[asyncio.Semaphore] = None
+        self._large_frame_sem: Optional[asyncio.Semaphore] = None
 
     def get_connection_info(self) -> Optional[str]:
         """Return connection info for the "connected" callback (URI)."""
@@ -369,17 +394,27 @@ class TransportWebSocket(TransportBase):
                     # Parse JSON header
                     json_message = json.loads(json_header.decode('utf-8'))
 
-                    # A stream frame's data goes on as a view of the message, never a copy of it:
-                    # a write_stream event (its fields, DAP's way, are in ``body``) and the
-                    # acknowledged write of a stream (it names its ``streamSeq``). Any other
-                    # message's data is cut out of it, as before
+                    # A stream frame's data and zero-copy upload commands go on as a
+                    # view of the message, never a 2x copy of it (R09-C07-05-b2):
+                    # a write_stream event (its fields, DAP's way, are in ``body``),
+                    # an acknowledged stream write (``streamSeq``), and deploy/submit
+                    # commands whose handlers validate size on the memoryview before
+                    # touching the bytes. Any other message's data is sliced once and
+                    # the outer frame reference dropped immediately.
                     holder = 'body' if json_message.get('event') == STREAM_EVENT else 'arguments'
                     if holder not in json_message:
                         json_message[holder] = {}
-                    if holder == 'body' or 'streamSeq' in json_message[holder]:
+                    if (
+                        holder == 'body'
+                        or 'streamSeq' in json_message[holder]
+                        or json_message.get('command') in _ZERO_COPY_BINARY_COMMANDS
+                    ):
                         binary_data = memoryview(data)[newline_pos + 1 :]
                     else:
                         binary_data = data[newline_pos + 1 :]
+                    # Release the outer raw frame reference before awaiting the handler
+                    # (note: memoryview keeps the underlying buffer alive without copying).
+                    data = None
 
                     # Add binary data to the message's arguments (a stream event's body)
                     json_message[holder]['data'] = binary_data
@@ -479,6 +514,35 @@ class TransportWebSocket(TransportBase):
             # A socket closing meanwhile: logged like any failure of a message task, never raised out of it
             self._debug_message(f'Error answering a WebSocket message nested too deeply: {e}')
 
+    async def _acquire_sem_or_abort(self, sem: asyncio.Semaphore, abort_event: asyncio.Event) -> bool:
+        """Acquire ``sem`` unless ``abort_event`` fires first; never leaks a permit."""
+        if abort_event.is_set():
+            return False
+        if not sem.locked():
+            await sem.acquire()
+            return True
+        acq = asyncio.create_task(sem.acquire())
+        ab = asyncio.create_task(abort_event.wait())
+        try:
+            done, pending = await asyncio.wait((acq, ab), return_when=asyncio.FIRST_COMPLETED)
+            for t in pending:
+                t.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            if ab in done and abort_event.is_set():
+                if acq.done() and not acq.cancelled() and acq.exception() is None:
+                    sem.release()
+                return False
+            return True
+        except BaseException:
+            if not acq.done():
+                acq.cancel()
+            elif not acq.cancelled() and acq.exception() is None:
+                sem.release()
+            if not ab.done():
+                ab.cancel()
+            raise
+
     async def _receive_loop(self) -> None:
         """
         Message receiving loop. Purely reads and dispatches — no cleanup.
@@ -490,47 +554,117 @@ class TransportWebSocket(TransportBase):
         Exceptions propagate to the caller (accept or _run_receive_task)
         which owns cleanup; on the way out it reports ``on_closing``.
         """
+        is_server = self._is_fastapi_websocket()
+        abort_event = self._abort_event
+        if abort_event is None:
+            abort_event = asyncio.Event()
+            self._abort_event = abort_event
+        if self._aborted:
+            abort_event.set()
+
+        msg_sem: Optional[asyncio.Semaphore] = None
+        large_sem: Optional[asyncio.Semaphore] = None
+        if self._max_concurrent_messages is not None and self._max_concurrent_messages > 0:
+            if self._msg_sem is None:
+                self._msg_sem = asyncio.Semaphore(self._max_concurrent_messages)
+            msg_sem = self._msg_sem
+        if self._max_concurrent_large_frames is not None and self._max_concurrent_large_frames > 0:
+            if self._large_frame_sem is None:
+                self._large_frame_sem = asyncio.Semaphore(self._max_concurrent_large_frames)
+            large_sem = self._large_frame_sem
+
         try:
-            while self._connected:
-                if self._is_fastapi_websocket():
-                    # FastAPI WebSocket receiving
-                    message = await self._websocket.receive()
+            while self._connected and not abort_event.is_set():
+                held_msg_sem = False
+                held_large_sem = False
+                data = None
+                message = None
+                try:
+                    if msg_sem is not None:
+                        if not await self._acquire_sem_or_abort(msg_sem, abort_event):
+                            break
+                        held_msg_sem = True
 
-                    if message['type'] == 'websocket.disconnect':
-                        if fastapi and WebSocketDisconnect:
-                            raise WebSocketDisconnect('Connection closed')
-                        else:
-                            raise ConnectionError('Connection closed')
+                    if is_server:
+                        # FastAPI WebSocket receiving
+                        message = await self._websocket.receive()
 
-                    elif message['type'] == 'websocket.ping':
-                        await self._websocket.pong(message.get('bytes', b''))
-                        self._debug_message('Responded to client ping')
-                        continue
+                        if message['type'] == 'websocket.disconnect':
+                            if fastapi and WebSocketDisconnect:
+                                raise WebSocketDisconnect('Connection closed')
+                            else:
+                                raise ConnectionError('Connection closed')
 
-                    elif message['type'] == 'websocket.pong':
-                        self._debug_message('Received pong from client')
-                        continue
-
-                    elif message['type'] == 'websocket.receive':
-                        if 'text' in message:
-                            data = message['text']
-                        elif 'bytes' in message:
-                            data = message['bytes']
-                        else:
+                        elif message['type'] == 'websocket.ping':
+                            await self._websocket.pong(message.get('bytes', b''))
+                            self._debug_message('Responded to client ping')
                             continue
 
-                else:
-                    # websockets library receiving
-                    data = await self._websocket.recv()
+                        elif message['type'] == 'websocket.pong':
+                            self._debug_message('Received pong from client')
+                            continue
 
-                # While draining, discard incoming packets — don't create new tasks
-                if self._draining:
-                    continue
+                        elif message['type'] == 'websocket.receive':
+                            if 'text' in message:
+                                data = message['text']
+                            elif 'bytes' in message:
+                                data = message['bytes']
+                            else:
+                                continue
+                        else:
+                            continue
+                        # Drop the ASGI envelope dict so it does not pin large byte payloads
+                        message = None
+                    else:
+                        # websockets library receiving
+                        data = await self._websocket.recv()
 
-                # Dispatch each message in its own task for concurrent processing
-                task = asyncio.create_task(self._receive_data(data))
-                self._message_tasks.add(task)
-                task.add_done_callback(self._on_message_task_done)
+                    # While draining, discard incoming packets — don't create new tasks
+                    if self._draining or abort_event.is_set():
+                        continue
+
+                    if (
+                        large_sem is not None
+                        and isinstance(data, (bytes, bytearray, str))
+                        and len(data) >= CONST_WS_LARGE_FRAME_BYTES
+                    ):
+                        if not await self._acquire_sem_or_abort(large_sem, abort_event):
+                            break
+                        held_large_sem = True
+                        if self._draining or abort_event.is_set():
+                            continue
+
+                    # Dispatch each message in its own task for concurrent processing
+                    task = asyncio.create_task(self._receive_data(data))
+                    # Release local reference immediately so the loop does not pin a large
+                    # payload while parked in the next receive() call.
+                    data = None
+                    self._message_tasks.add(task)
+
+                    release_msg = msg_sem if held_msg_sem else None
+                    release_large = large_sem if held_large_sem else None
+
+                    def _on_done(
+                        t: asyncio.Task,
+                        _msg_s: Optional[asyncio.Semaphore] = release_msg,
+                        _large_s: Optional[asyncio.Semaphore] = release_large,
+                    ) -> None:
+                        self._on_message_task_done(t)
+                        if _large_s is not None:
+                            _large_s.release()
+                        if _msg_s is not None:
+                            _msg_s.release()
+
+                    task.add_done_callback(_on_done)
+                    held_msg_sem = False
+                    held_large_sem = False
+                finally:
+                    data = None
+                    message = None
+                    if held_large_sem and large_sem is not None:
+                        large_sem.release()
+                    if held_msg_sem and msg_sem is not None:
+                        msg_sem.release()
         finally:
             # Before the caller drains in-flight handlers, which can take as long as they run
             await self._transport_closing()
@@ -570,8 +704,12 @@ class TransportWebSocket(TransportBase):
         finally:
             self._connected = False
             self._draining = False
-            await self._drain_message_tasks()
-            await self._close_websocket()
+            if self._aborted:
+                await self._close_websocket()
+                await self._drain_message_tasks()
+            else:
+                await self._drain_message_tasks()
+                await self._close_websocket()
             await self._transport_disconnected(reason, has_error)
 
     async def connect(self, timeout: Optional[float] = None) -> None:
@@ -619,6 +757,8 @@ class TransportWebSocket(TransportBase):
 
             self._connected = True
             self._draining = False
+            self._aborted = False
+            self._abort_event = None
             self._debug_message(f'Successfully connected to {self._uri}')
 
             # Start background receive task — _run_receive_task owns its cleanup
@@ -675,6 +815,8 @@ class TransportWebSocket(TransportBase):
             self._websocket = websocket
             self._connected = True
             self._draining = False
+            self._aborted = False
+            self._abort_event = None
 
             client_info = (
                 f'ws://{websocket.client.host}:{websocket.client.port}' if websocket.client else 'ws://unknown'
@@ -698,12 +840,16 @@ class TransportWebSocket(TransportBase):
         finally:
             # _receive_loop has exited — socket is already closed (disconnect()
             # closed it) or needs closing now (peer disconnect / error).
-            # Await any in-flight message tasks so they can finish sending
-            # responses before we tear down and notify disconnection.
+            # If aborted on a wedged socket, close first so any handler blocked
+            # on send() unblocks before draining message tasks.
             self._connected = False
             self._draining = False
-            await self._drain_message_tasks()
-            await self._close_websocket()
+            if self._aborted:
+                await self._close_websocket()
+                await self._drain_message_tasks()
+            else:
+                await self._drain_message_tasks()
+                await self._close_websocket()
             await self._transport_disconnected(reason, has_error)
 
     async def _do_disconnect(self) -> None:
@@ -757,6 +903,9 @@ class TransportWebSocket(TransportBase):
         """
         self._connected = False
         self._draining = True
+        self._aborted = True
+        if self._abort_event is not None:
+            self._abort_event.set()
         if self._receive_task and not self._receive_task.done():
             self._receive_task.cancel()
         existing = getattr(self, '_abort_task', None)

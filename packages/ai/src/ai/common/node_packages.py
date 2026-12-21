@@ -120,8 +120,24 @@ def is_requirement_file(path: str) -> bool:
 
 
 def _zip_digest(package: zipfile.ZipFile, name: str) -> str:
-    """content_digest of <name>/ in a zip: the same files read_package packs."""
-    return content_digest(node_files(package, name))
+    """content_digest of <name>/ in a zip, streamed per entry so large archives never materialize in RAM."""
+    prefix = f'{name}/'
+    entries = {
+        entry.filename[len(prefix) :]: entry
+        for entry in package.infolist()
+        if entry.filename.startswith(prefix) and not entry.is_dir()
+    }
+    digest = hashlib.sha256()
+    for path in sorted(entries):
+        file_hash = hashlib.sha256()
+        with package.open(entries[path], 'r') as fp:
+            while True:
+                chunk = fp.read(65536)
+                if not chunk:
+                    break
+                file_hash.update(chunk)
+        digest.update(f'{path}\0{file_hash.hexdigest()}\n'.encode('utf-8'))
+    return digest.hexdigest()
 
 
 def node_files(archive: zipfile.ZipFile, name: str) -> dict:

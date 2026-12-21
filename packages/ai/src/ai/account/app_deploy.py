@@ -63,8 +63,10 @@ Shared platform infrastructure: works on the OSS local engine (single implicit
 org/user 'local') and SaaS alike — no marketplace dependency.
 """
 
+import asyncio
 import hashlib
 import time
+import weakref
 from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional
 from urllib.parse import quote
 
@@ -673,8 +675,6 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
     (the version, its content, its build), since a stored version with no
     content is worse; its answer goes only to the session that asked.
     """
-    from ai.account import account
-
     info = getattr(conn, '_account_info', None)
     if not info or not getattr(info, 'userId', None):
         return conn.build_error(request, 'deploying an app requires an authenticated connection')
@@ -683,28 +683,61 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
 
     args = request.get('arguments', {}) or {}
     org_id = _org_of(conn)
+    developer_id = _developer_id_of(conn)
     comment = str(args.get('comment', '') or '')
     data = args.get('data')
-    if not data:
-        return conn.build_error(request, 'data (the app source zip) is required')
     # data MUST be a binary frame — a str (or anything non-bytes-like) makes
     # io.BytesIO / bytes() raise TypeError, which escapes as an unhandled 500
-    # instead of a clean DAP error. Normalise bytes-like inputs, reject the rest.
-    if isinstance(data, (bytearray, memoryview)):
-        data = bytes(data)
-    elif not isinstance(data, bytes):
+    # instead of a clean DAP error. Check type and size BEFORE any bytes() copy
+    # or upload semaphore acquisition (R09-C07-05-b2); note bool(memoryview(b''))
+    # is True in Python, so measure explicit byte length.
+    if data is None:
+        return conn.build_error(request, 'data (the app source zip) is required')
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        if not data:
+            return conn.build_error(request, 'data (the app source zip) is required')
         return conn.build_error(request, 'data must be a binary zip frame (bytes), not text')
+    data_len = data.nbytes if isinstance(data, memoryview) else len(data)
+    if data_len == 0:
+        return conn.build_error(request, 'data (the app source zip) is required')
     # The upload cap, measured on the ZIPPED byte count and refused before
-    # any parsing or decompression — a legitimate source pack is far smaller
-    # (dist/, node_modules, and .git never pack). The unpacked-size and
-    # file-count guards below still apply: a small zip can inflate large.
-    if len(data) > _ZIP_MAX_ZIPPED:
+    # any copying, parsing, decompression, or upload-concurrency slot wait.
+    if data_len > _ZIP_MAX_ZIPPED:
         return conn.build_error(
             request,
-            f'app source zip is {len(data) // (1024 * 1024)} MB — the upload cap is '
+            f'app source zip is {data_len // (1024 * 1024)} MB — the upload cap is '
             f'{_ZIP_MAX_ZIPPED // (1024 * 1024)} MB zipped; narrow appManifest.include '
             '(a shared source root, a build output, or large assets) and redeploy',
         )
+
+    from ai.modules.task.types import SessionChanged
+
+    async with deploy_upload_semaphore():
+        if session.changed():
+            raise SessionChanged('The session changed while waiting to upload the app: nothing was added; deploy it again')
+        # Normalise memoryview/bytearray to bytes ONCE inside the upload semaphore:
+        # CPython's io.BytesIO(bytes) shares the buffer zero-copy COW (whereas
+        # io.BytesIO(memoryview) copies eagerly) and fs.write reuses the same bytes.
+        payload = data if isinstance(data, bytes) else bytes(data)
+        return await _handle_app_add_bounded(
+            conn, request, info, session, actor, args, org_id, developer_id, comment, payload
+        )
+
+
+async def _handle_app_add_bounded(
+    conn: Any,
+    request: Dict[str, Any],
+    info: Any,
+    session: Any,
+    actor: Dict[str, str],
+    args: Dict[str, Any],
+    org_id: str,
+    developer_id: str,
+    comment: str,
+    data: bytes,
+) -> Dict[str, Any]:
+    """Bounded upload body of :func:`handle_app_add` (runs under ``deploy_upload_semaphore``)."""
+    from ai.account import account
 
     # ── Parse the zip in memory: manifest first, files after allocation ───
     import io
@@ -758,7 +791,6 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
         validate_segment(slug, 'appManifest.id')
     except TaskError as exc:
         return conn.build_error(request, str(exc))
-    developer_id = _developer_id_of(conn)
     if not developer_id:
         return conn.build_error(request, developer_id_required('Deploying or publishing an app'))
     app_id = f'{developer_id}.{slug}'
@@ -840,7 +872,7 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
         # bundle write that fails partway still leaves bytes on disk, and
         # the compensation loop only deletes recorded paths.
         written.append(path)
-        await fs.write(path, bytes(data))
+        await fs.write(path, data if isinstance(data, bytes) else bytes(data))
         for item in archive.infolist():
             if item.is_dir():
                 continue
@@ -985,6 +1017,24 @@ _ZIP_MAX_FILES = 2000
 _ZIP_MAX_ZIPPED = 50 * 1024 * 1024  # 50 MB zipped — the upload cap, checked before parsing
 _ZIP_MAX_UNPACKED = 100 * 1024 * 1024  # 100 MB unpacked
 _ZIP_MAX_MANIFEST = 1 * 1024 * 1024  # 1 MB — package.json read before the guard runs
+
+# Maximum simultaneous binary deploy uploads (app, node, pipe bundle) processed
+# in RAM at once across the server process (R09-C07-05-b2).
+CONST_DEPLOY_MAX_CONCURRENT_UPLOADS = 4
+
+_DEPLOY_UPLOAD_SEMAPHORES: 'weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]' = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def deploy_upload_semaphore() -> asyncio.Semaphore:
+    """Return the running event loop's bounded deploy-upload concurrency semaphore."""
+    loop = asyncio.get_running_loop()
+    sem = _DEPLOY_UPLOAD_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(CONST_DEPLOY_MAX_CONCURRENT_UPLOADS)
+        _DEPLOY_UPLOAD_SEMAPHORES[loop] = sem
+    return sem
 
 
 def env_file_refusal(entry: str) -> str:

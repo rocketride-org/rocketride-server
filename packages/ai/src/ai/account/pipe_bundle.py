@@ -335,7 +335,7 @@ def _role_key(name: str) -> str:
 # ==== Read ====================================================================
 
 
-def read_pipe_bundle(data: bytes) -> PipeBundle:
+def read_pipe_bundle(data: 'bytes | bytearray | memoryview') -> PipeBundle:
     """Parse and guard a bundle zip.
 
     The caps are per role: the file the block names as ``readme`` may hold
@@ -348,7 +348,7 @@ def read_pipe_bundle(data: bytes) -> PipeBundle:
     instead of refusing the deploy.
 
     Args:
-        data: The zip bytes (the ``data`` frame).
+        data: The zip bytes (or memoryview) from the ``data`` frame.
 
     Returns:
         The bundle: the pipe's JSON, its stem and the content entry names.
@@ -360,7 +360,14 @@ def read_pipe_bundle(data: bytes) -> PipeBundle:
     """
     # Deferred: the zip guard has one home on the app door; app_deploy
     # imports this package's siblings
-    from ai.account.app_deploy import _zip_guard
+    from ai.account import app_deploy
+
+    data_len = data.nbytes if isinstance(data, memoryview) else len(data)
+    if data_len > app_deploy._ZIP_MAX_ZIPPED:
+        raise ValueError(
+            f'pipeline bundle is over the {app_deploy._ZIP_MAX_ZIPPED // (1024 * 1024)} MB limit'
+        )
+    _zip_guard = app_deploy._zip_guard
 
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))

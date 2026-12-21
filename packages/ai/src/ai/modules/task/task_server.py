@@ -8297,7 +8297,17 @@ class TaskServer(DAPBase):
             self._unauthed_by_ip[client_ip] = current_unauthed + 1
 
         # Create DAP transport layer for WebSocket communication
-        transport = TransportWebSocket()
+        from rocketride.core.transport_websocket import (
+            CONST_WS_MAX_CONCURRENT_LARGE_FRAMES,
+            CONST_WS_MAX_CONCURRENT_MESSAGES,
+        )
+
+        # Bound per-connection concurrent tasks and large binary/text frames on
+        # client-facing TaskServer sockets (DataServer keeps reverse-RPC unbounded).
+        transport = TransportWebSocket(
+            max_concurrent_messages=CONST_WS_MAX_CONCURRENT_MESSAGES,
+            max_concurrent_large_frames=CONST_WS_MAX_CONCURRENT_LARGE_FRAMES,
+        )
 
         # Create unified DAP connection handler; account_info set when client sends auth as first message
         conn = TaskConn(

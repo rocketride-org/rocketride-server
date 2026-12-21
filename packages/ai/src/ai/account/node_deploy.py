@@ -37,12 +37,12 @@ import stat
 import zipfile
 from collections import OrderedDict
 from xml.etree import ElementTree
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 import json5
 from rocketlib import warning
 
-from ai.common.node_packages import NodePackageInvalid, content_digest, is_requirement_file, node_files
+from ai.common.node_packages import NodePackageInvalid, _zip_digest, is_requirement_file
 from ai.constants import CONST_NODES_CONTRACT
 
 from .app_deploy import _ZIP_MAX_ZIPPED, _zip_guard
@@ -129,12 +129,12 @@ def module_of(node_id: str) -> str:
     return node_id.replace('.', '__')
 
 
-def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
+def inspect_package(data: Union[bytes, bytearray, memoryview], developer_id: Optional[str]) -> Dict[str, Any]:
     """
     Check an uploaded ``.rrnode`` and return what the rail records about it.
 
     Args:
-        data: The package bytes.
+        data: The package bytes (or memoryview).
         developer_id: The caller org's developer id; a node id must start with it.
 
     Returns:
@@ -144,7 +144,8 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
     Raises:
         NodePackageInvalid: The package breaks a rule; the message names it.
     """
-    if len(data) > _ZIP_MAX_ZIPPED:
+    data_len = data.nbytes if isinstance(data, memoryview) else len(data)
+    if data_len > _ZIP_MAX_ZIPPED:
         raise NodePackageInvalid(f'The package is over the {_ZIP_MAX_ZIPPED // (1024 * 1024)} MB limit')
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
@@ -240,8 +241,8 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
     return {
         'nodeId': node_id,
         'module': module,
-        # The digest of the node's files, the one an unpacked copy records
-        'sha256': content_digest(node_files(archive, module)),
+        # Streamed digest of the node's files (avoids materializing all unpacked bytes in RAM)
+        'sha256': _zip_digest(archive, module),
         'services': services,
         'icons': icons,
     }
@@ -424,16 +425,20 @@ def package_path(org_id: str, entry: Dict[str, Any]) -> str:
     return format_root(KIND_ORG, org_id, by_id=True, rest=f'{content_root[len(org_prefix) :]}/{PACKAGE_FILE}')
 
 
-async def write_package(org_id: str, user_id: str, entry: Dict[str, Any], data: bytes) -> None:
+async def write_package(
+    org_id: str, user_id: str, entry: Dict[str, Any], data: Union[bytes, bytearray, memoryview]
+) -> None:
     """Store a node version's package; a failure raises for the door to flip the version 'failed'."""
     from ai.account.models import RequestContext
     from ai.account.store import Store
 
     fs = Store.file_store(RequestContext.internal('node-deploy'), client_id=user_id)
-    await fs.write(package_path(org_id, entry), data)
+    await fs.write(package_path(org_id, entry), data if isinstance(data, bytes) else bytes(data))
 
 
-async def write_requirement_files(entry: Dict[str, Any], module: str, data: bytes) -> None:
+async def write_requirement_files(
+    entry: Dict[str, Any], module: str, data: Union[bytes, bytearray, memoryview]
+) -> None:
     """
     Store an uploaded node version's requirement and override files apart from its package.
 
@@ -444,20 +449,26 @@ async def write_requirement_files(entry: Dict[str, Any], module: str, data: byte
     Args:
         entry: The version's registry entry (its ``artifactPath`` names where).
         module: The node's folder name, the root of the package (``inspect_package``).
-        data: The package bytes, already checked by ``inspect_package``.
+        data: The package bytes (or memoryview), already checked by ``inspect_package``.
 
     Raises:
         Exception: The store refuses a write: the door flips the version 'failed', as for the package.
     """
     from ai.account.store import Store
 
+    prefix = f'{module}/'
+    req_files: Dict[str, bytes] = {}
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        files = node_files(archive, module)
+        for item in archive.infolist():
+            if item.is_dir() or not item.filename.startswith(prefix):
+                continue
+            rel = item.filename[len(prefix) :]
+            if is_requirement_file(rel):
+                req_files[rel] = archive.read(item)
     dest_root = f'{artifact_content_dir(str(entry.get("artifactPath") or ""))}/dist'
     store = Store.instance()._store
-    for rel in sorted(files):
-        if is_requirement_file(rel):
-            await store.write_bytes(f'{dest_root}/{rel}', files[rel])
+    for rel in sorted(req_files):
+        await store.write_bytes(f'{dest_root}/{rel}', req_files[rel])
 
 
 async def read_package(node: Dict[str, Any]) -> bytes:

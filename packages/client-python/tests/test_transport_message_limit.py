@@ -129,3 +129,125 @@ async def test_a_request_the_transport_refuses_for_its_size_raises_that_refusal(
         await client.request({'type': 'request', 'command': 'rrext_store', 'seq': 5})
 
     assert client._pending_requests == {}
+
+
+async def test_deploy_and_submit_binary_frames_arrive_as_zero_copy_memoryview():
+    """R09-C07-05-b2: rrext_deploy and rrext_submit payloads are zero-copy memoryview slices (no 2x bytes copy)."""
+    received = []
+
+    async def on_receive(msg):
+        received.append(msg)
+
+    transport = transport_module.TransportWebSocket('ws://localhost:1')
+    transport.bind(on_receive=on_receive)
+    transport._connected = True
+
+    for cmd in ('rrext_deploy', 'rrext_submit'):
+        raw = json.dumps({'type': 'request', 'seq': 1, 'command': cmd, 'arguments': {}}).encode('utf-8') + b'\n' + b'ABCD' * 64
+        await transport._receive_data(raw)
+        data = received[-1]['arguments']['data']
+        assert isinstance(data, memoryview)
+        assert data.obj is raw
+        assert bytes(data) == b'ABCD' * 64
+
+
+async def test_server_receive_loop_bounds_concurrent_messages_and_large_frames(monkeypatch):
+    """R09-C07-05-b2: opt-in per-connection limits bound concurrent messages and large binary/text frames."""
+    monkeypatch.setattr(transport_module, 'CONST_WS_LARGE_FRAME_BYTES', 128)
+
+    # Mix of ping, pong, large binary frames, and large text frames arriving back-to-back
+    header = json.dumps({'type': 'request', 'seq': 1, 'command': 'rrext_deploy', 'arguments': {}}).encode('utf-8')
+    large_frame = header + b'\n' + b'X' * 256
+    large_text = json.dumps({'type': 'request', 'seq': 2, 'command': 'rrext_ping', 'arguments': {'pad': 'Y' * 256}})
+    frames = [
+        {'type': 'websocket.ping', 'bytes': b''},
+        {'type': 'websocket.pong'},
+        {'type': 'websocket.receive', 'bytes': large_frame},
+        {'type': 'websocket.receive', 'text': large_text},
+        {'type': 'websocket.receive', 'bytes': large_frame},
+        {'type': 'websocket.receive', 'text': large_text},
+        {'type': 'websocket.receive', 'bytes': large_frame},
+        {'type': 'websocket.receive', 'bytes': large_frame},
+        {'type': 'websocket.disconnect'},
+    ]
+
+    class _FakeServerWS:
+        async def receive(self):
+            await asyncio.sleep(0)
+            return frames.pop(0)
+
+        async def pong(self, _data):
+            pass
+
+    active = 0
+    peak_active = 0
+    handled = 0
+
+    async def on_receive(msg):
+        nonlocal active, peak_active, handled
+        active += 1
+        peak_active = max(peak_active, active)
+        try:
+            await asyncio.sleep(0.02)
+            handled += 1
+        finally:
+            active -= 1
+
+    transport = transport_module.TransportWebSocket(
+        'ws://localhost:1',
+        max_concurrent_messages=3,
+        max_concurrent_large_frames=2,
+    )
+    transport.bind(on_receive=on_receive)
+    transport._websocket = _FakeServerWS()
+    transport._connected = True
+    monkeypatch.setattr(transport, '_is_fastapi_websocket', lambda: True)
+
+    with pytest.raises(Exception):
+        await asyncio.wait_for(transport._receive_loop(), 5)
+    await asyncio.wait_for(transport._drain_message_tasks(), 5)
+
+    assert handled == 6
+    assert peak_active <= 2, f'Expected <= 2 concurrent large frames, saw {peak_active}'
+    assert transport._large_frame_sem._value == 2
+    assert transport._msg_sem._value == 3
+
+
+async def test_abort_wakes_receive_loop_blocked_on_semaphore(monkeypatch):
+    """R09-C07-05-b2: abort() unblocks a server _receive_loop parked on _msg_sem so accept() tears down cleanly."""
+    monkeypatch.setattr(transport_module, 'CONST_WS_LARGE_FRAME_BYTES', 128)
+    gate = asyncio.Event()
+    entered = asyncio.Event()
+    frames = [
+        {'type': 'websocket.receive', 'text': json.dumps({'type': 'request', 'seq': 1, 'command': 'x'})},
+        {'type': 'websocket.receive', 'text': json.dumps({'type': 'request', 'seq': 2, 'command': 'y'})},
+    ]
+
+    class _FakeServerWS:
+        async def receive(self):
+            await asyncio.sleep(0)
+            return frames.pop(0)
+
+        async def close(self):
+            pass
+
+    async def blocked_handler(msg):
+        entered.set()
+        await gate.wait()
+
+    transport = transport_module.TransportWebSocket('ws://localhost:1', max_concurrent_messages=1)
+    transport.bind(on_receive=blocked_handler)
+    transport._websocket = _FakeServerWS()
+    transport._connected = True
+    monkeypatch.setattr(transport, '_is_fastapi_websocket', lambda: True)
+
+    loop_task = asyncio.create_task(transport._receive_loop())
+    await asyncio.wait_for(entered.wait(), 2)
+    for _ in range(5):
+        await asyncio.sleep(0)
+    # _receive_loop is now blocked waiting for the 1 message permit; abort() must wake it promptly
+    transport.abort()
+    await asyncio.wait_for(loop_task, 2)
+    gate.set()
+    await asyncio.wait_for(transport._drain_message_tasks(), 2)
+    assert transport._msg_sem._value == 1

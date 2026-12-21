@@ -1270,3 +1270,165 @@ async def test_an_approved_node_on_the_store_serves_callers_of_every_org(engine,
     # The list holds it too: a SaaS store lists the public rung of every org under ''
     _saas_store(monkeypatch)
     assert list(await node_deploy.list_nodes(stranger)) == ['acme.echo']
+
+
+@pytest.mark.asyncio
+async def test_deploy_upload_concurrency_is_bounded_and_oversized_rejected_without_slot(rail, monkeypatch):
+    """R09-C07-05-b2: concurrent uploads are bounded by deploy_upload_semaphore and oversized payloads reject immediately."""
+    import asyncio
+    import threading
+    from ai.account import app_deploy
+    from ai.account.pipe_bundle import read_pipe_bundle
+
+    # Use a 2-slot upload semaphore on this loop
+    sem = asyncio.Semaphore(2)
+    monkeypatch.setattr(app_deploy, 'deploy_upload_semaphore', lambda: sem)
+
+    # Part 1: 6 parallel valid node uploads (via memoryview) never exceed 2 concurrent inspect_package calls
+    in_flight = 0
+    peak = 0
+    lock = threading.Lock()
+    orig_inspect = node_deploy.inspect_package
+
+    def tracked_inspect(data, dev_id):
+        nonlocal in_flight, peak
+        with lock:
+            in_flight += 1
+            peak = max(peak, in_flight)
+        try:
+            import time as _t
+
+            _t.sleep(0.03)
+            return orig_inspect(data, dev_id)
+        finally:
+            with lock:
+                in_flight -= 1
+
+    monkeypatch.setattr(node_deploy, 'inspect_package', tracked_inspect)
+    pkg = _package()
+    results = await asyncio.wait_for(
+        asyncio.gather(*(_add(_conn(), memoryview(pkg)) for _ in range(6))),
+        5,
+    )
+    assert len(results) == 6
+    assert peak <= 2, f'Expected <= 2 concurrent uploads, saw {peak}'
+    assert sem._value == 2
+
+    # Part 2: Exhaust all upload slots; oversized memoryview frames still reject immediately without waiting
+    await sem.acquire()
+    await sem.acquire()
+    try:
+        monkeypatch.setattr(node_deploy, '_ZIP_MAX_ZIPPED', 16)
+        monkeypatch.setattr(app_deploy, '_ZIP_MAX_ZIPPED', 16)
+        oversized = memoryview(b'X' * 32)
+
+        with pytest.raises(node_deploy.NodePackageInvalid, match='over the'):
+            await asyncio.wait_for(_add(_conn(), oversized), 1)
+
+        conn_app = _conn()
+        conn_app.build_error = lambda request, message: {'success': False, 'message': message}
+        res_app = await asyncio.wait_for(
+            app_deploy.handle_app_add(conn_app, {'arguments': {'data': oversized}}), 1
+        )
+        assert res_app['success'] is False and 'upload cap' in res_app['message']
+
+        with pytest.raises(ValueError, match='over the'):
+            read_pipe_bundle(oversized)
+
+        conn_pipe = _conn(teams=[{'id': 't1', 'name': 'research', 'permissions': ['task.control']}])
+        with pytest.raises(ValueError, match='over the'):
+            await asyncio.wait_for(
+                conn_pipe._deploy_add_pipe({'arguments': {'data': oversized}}, {'data': oversized}),
+                1,
+            )
+
+        # Oversized memoryview on on_rrext_submit also rejects immediately without copying
+        from ai.modules.task.commands.cmd_submit import SubmitCommands
+        from ai.modules.task.types import TaskError
+
+        sub_conn = SubmitCommands.__new__(SubmitCommands)
+        sub_conn._account_info = _caller('u1', ['task.data'])
+        sub_conn._session_epoch = 1
+        big_submit = memoryview(b'S' * 64)
+        monkeypatch.setattr('ai.modules.task.commands.cmd_submit.CONST_SUBMIT_INLINE_MAX', 16)
+        with pytest.raises(TaskError) as exc_info:
+            await sub_conn.on_rrext_submit(
+                {'seq': 1, 'arguments': {'name': 'acme.p', 'data': big_submit}}
+            )
+        assert exc_info.value.code == TaskError.PAYLOAD_TOO_LARGE
+    finally:
+        sem.release()
+        sem.release()
+
+
+@pytest.mark.asyncio
+async def test_session_changed_while_waiting_on_upload_semaphore_refuses_app_node_and_pipe(rail, monkeypatch):
+    """R09-C07-05-b2 (R314): a session swap while waiting for an upload slot raises SessionChanged before any write."""
+    import asyncio
+    from ai.account import app_deploy
+    from ai.modules.task.types import SessionChanged
+
+    sem = asyncio.Semaphore(1)
+    monkeypatch.setattr(app_deploy, 'deploy_upload_semaphore', lambda: sem)
+    await sem.acquire()  # block all upload waiters
+
+    # 1. App door
+    conn_app = _conn()
+    conn_app._session_epoch = 1
+    conn_app.build_error = lambda req, msg: {'success': False, 'message': msg}
+    app_task = asyncio.create_task(
+        app_deploy.handle_app_add(conn_app, {'arguments': {'data': memoryview(b'PK\x05\x06' + b'\x00' * 18)}})
+    )
+    # 2. Node door
+    conn_node = _conn()
+    conn_node._session_epoch = 1
+    node_task = asyncio.create_task(_add(conn_node, memoryview(_package())))
+    # 3. Pipe door
+    conn_pipe = _conn(teams=[{'id': 't1', 'name': 'research', 'permissions': ['task.control']}])
+    conn_pipe._session_epoch = 1
+    pipe_task = asyncio.create_task(
+        conn_pipe._deploy_add_pipe(
+            {'arguments': {'data': memoryview(b'PK\x05\x06' + b'\x00' * 18)}},
+            {'data': memoryview(b'PK\x05\x06' + b'\x00' * 18)},
+        )
+    )
+
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not app_task.done() and not node_task.done() and not pipe_task.done()
+
+    # Replace sessions on all three connections before releasing the upload slot
+    for c in (conn_app, conn_node, conn_pipe):
+        c._account_info = _caller('other-user', [])
+        c._session_epoch = 2
+    sem.release()
+
+    for t in (app_task, node_task, pipe_task):
+        with pytest.raises(SessionChanged):
+            await asyncio.wait_for(t, 2)
+    assert sem._value == 1
+
+
+@pytest.mark.asyncio
+async def test_streamed_zip_digest_matches_content_digest_and_requirement_extract_skips_other_files(rail, monkeypatch):
+    """R09-C07-05-b2: streamed _zip_digest matches content_digest(node_files), and write_requirement_files reads only reqs."""
+    import io
+    import zipfile
+    from ai.common.node_packages import _zip_digest, content_digest, node_files
+
+    pkg = _package(files={'big_asset.bin': 'Z' * 10000, 'requirements.txt': 'requests\n'})
+    with zipfile.ZipFile(io.BytesIO(pkg)) as zf:
+        assert _zip_digest(zf, 'acme__echo') == content_digest(node_files(zf, 'acme__echo'))
+
+    # Verify write_requirement_files never calls archive.read() on non-requirement files
+    read_names = []
+    orig_read = zipfile.ZipFile.read
+
+    def spy_read(self, name, *args, **kwargs):
+        read_names.append(name.filename if isinstance(name, zipfile.ZipInfo) else name)
+        return orig_read(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, 'read', spy_read)
+    entry = {'artifactPath': 'orgs/org-1/files/.deployments/acme.echo/v1-abc/artifact.json'}
+    await node_deploy.write_requirement_files(entry, 'acme__echo', memoryview(pkg))
+    assert read_names == ['acme__echo/requirements.txt']
