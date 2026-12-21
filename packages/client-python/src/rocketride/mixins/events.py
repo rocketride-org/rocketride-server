@@ -398,8 +398,9 @@ class EventMixin(DAPClient):
 
         What the server does (``serverFeatures``) is said once, at login: an
         update keeps it. The pushed ``userToken`` is blank by design, and a
-        blank one never replaces the key a reconnect signs in with. While
-        signed out there is no account to update, and the push makes none.
+        blank one never replaces the signed-in ``userToken`` or the key a
+        reconnect signs in with. While signed out there is no account to
+        update, and the push makes none.
 
         Args:
             account: The ``apaext_account`` body, a whole ConnectResult.
@@ -410,6 +411,8 @@ class EventMixin(DAPClient):
         updated = dict(account)
         if 'serverFeatures' in signed_in:
             updated['serverFeatures'] = signed_in['serverFeatures']
+        if not updated.get('userToken') and 'userToken' in signed_in:
+            updated['userToken'] = signed_in['userToken']
         self._connect_result = updated
         if updated.get('userToken'):
             self._apikey = updated['userToken']

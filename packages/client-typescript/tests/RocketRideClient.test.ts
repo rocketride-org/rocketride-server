@@ -2402,6 +2402,17 @@ describe('RocketRideClient SSE dispatch', () => {
 		expect(client._oneFrame).toBe(true);
 	});
 
+	it('keeps the signed-in userToken when the refreshed account blanks it', async () => {
+		const client = loggedIn(true);
+		(client as unknown as { _connectResult: Record<string, unknown> })._connectResult.userToken = 'rr_real_key';
+
+		await client.onEvent({ type: 'event', seq: 1, event: 'apaext_account', body: { userId: 'u', userToken: '' } });
+		expect(client.getAccountInfo()?.userToken).toBe('rr_real_key');
+
+		await client.onEvent({ type: 'event', seq: 2, event: 'apaext_account', body: { userId: 'u', userToken: 'rr_rotated' } });
+		expect(client.getAccountInfo()?.userToken).toBe('rr_rotated');
+	});
+
 	it('fails a one-frame request the server refuses', async () => {
 		const client = loggedIn(true);
 		jest.spyOn(client, 'request').mockImplementation(async () => ({ type: 'response', seq: 0, success: false, message: 'the parser refused it' }));

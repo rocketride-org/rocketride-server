@@ -79,11 +79,19 @@ async def test_a_blank_token_never_replaces_the_key():
     assert client.get_apikey() == KEY
 
 
+async def test_a_blank_token_keeps_the_signed_in_one_in_the_account():
+    """A caller reading the account's token after a push reads the one it signed in with, as before the push."""
+    client = _client()
+    await client.on_event(_push())
+    assert client.get_account_info()['userToken'] == KEY
+
+
 async def test_a_token_that_is_sent_is_kept():
     """As the TypeScript client does."""
     client = _client()
     await client.on_event(_push({**PUSHED, 'userToken': 'rr_rotated'}))
     assert client.get_apikey() == 'rr_rotated'
+    assert client.get_account_info()['userToken'] == 'rr_rotated'
 
 
 async def test_a_push_while_signed_out_brings_no_account_back():

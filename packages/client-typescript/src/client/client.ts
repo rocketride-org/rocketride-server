@@ -3224,8 +3224,12 @@ export class RocketRideClient extends DAPClient {
 
 		// Update cached ConnectResult when the server pushes a full account refresh
 		if (eventType === 'apaext_account') {
-			// What the server does is said once, at login: a refresh of the account keeps it
-			this._connectResult = { ...(eventBody as unknown as ConnectResult), serverFeatures: this._connectResult?.serverFeatures };
+			// What the server does is said once, at login: a refresh of the account keeps it. The pushed
+			// userToken is blank by design, and a blank one never replaces the signed-in one
+			const pushed = eventBody as unknown as ConnectResult;
+			const signedIn = this._connectResult;
+			this._connectResult = { ...pushed, serverFeatures: signedIn?.serverFeatures };
+			if (!pushed.userToken && signedIn?.userToken !== undefined) this._connectResult.userToken = signedIn.userToken;
 			if (this._connectResult?.userToken) {
 				this._apikey = this._connectResult.userToken;
 			}
