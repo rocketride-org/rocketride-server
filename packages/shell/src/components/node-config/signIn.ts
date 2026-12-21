@@ -171,17 +171,19 @@ function scopeGranted(type: SignInType, required: string, granted: ReadonlySet<s
  * The accesses a grant covers, of those the connection allows.
  *
  * A grant that names no scope (Microsoft's broker may leave it out) is taken
- * to cover what was asked: the node checks the real grant again on each call.
+ * to cover the scopes the sign-in asked for: the node checks the real grant
+ * again on each call.
  *
  * @param type - The sign-in type.
  * @param allowed - What the connection allows, by access setting.
  * @param grantedScope - The grant's `scope`: space-separated provider scopes.
+ * @param requested - The scopes the sign-in asked for.
  * @returns The covered levels by access setting.
  */
-export function coveredAccesses(type: SignInType, allowed: SignInAllowed, grantedScope: string | undefined): Record<string, string[]> {
+export function coveredAccesses(type: SignInType, allowed: SignInAllowed, grantedScope: string | undefined, requested: readonly string[]): Record<string, string[]> {
 	const levels = allowedLevels(type, allowed);
-	const granted = new Set((grantedScope ?? '').split(/\s+/).filter(Boolean).map((scope) => normalScope(type, scope)));
-	if (granted.size === 0) return levels;
+	const named = (grantedScope ?? '').split(/\s+/).filter(Boolean);
+	const granted = new Set((named.length ? named : requested).map((scope) => normalScope(type, scope)));
 	const covered: Record<string, string[]> = {};
 	for (const [setting, names] of Object.entries(levels)) {
 		const kept = names.filter((level) =>
@@ -307,13 +309,14 @@ export function grantFromReturn(params: SignInReturn, oauth2RootUrl: string): st
  * @param type - The sign-in type.
  * @param allowed - What the connection allows, by access setting.
  * @param oauth2RootUrl - The broker's root.
+ * @param requested - The scopes the sign-in asked for.
  * @returns The result.
  * @throws Error The broker returned an error, or nothing a grant is made of.
  */
-export function signInResult(params: SignInReturn, type: SignInType, allowed: SignInAllowed, oauth2RootUrl: string): ISignInResult {
+export function signInResult(params: SignInReturn, type: SignInType, allowed: SignInAllowed, oauth2RootUrl: string, requested: readonly string[]): ISignInResult {
 	const grant = grantFromReturn(params, oauth2RootUrl);
 	const scope = (JSON.parse(grant) as { scope?: unknown }).scope;
-	return { grant, allowed: coveredAccesses(type, allowed, typeof scope === 'string' ? scope : undefined) };
+	return { grant, allowed: coveredAccesses(type, allowed, typeof scope === 'string' ? scope : undefined, requested) };
 }
 
 // =============================================================================

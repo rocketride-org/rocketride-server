@@ -177,9 +177,11 @@ export default function SignInControl({ type, allowed, signedIn, onSignedIn, dis
 	const [waiting, setWaiting] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
-	// The sign-in in progress: its state, its window, its poll, its deadline, and its listener for a host's delivery
+	// The sign-in in progress: its state, the scopes it asked for, its window, its poll, its deadline, and its
+	// listener for a host's delivery
 	const pending = useRef<{
 		state: string;
+		scopes: readonly string[];
 		popup: Window | null;
 		timer: ReturnType<typeof setInterval> | null;
 		deadline: ReturnType<typeof setTimeout>;
@@ -213,9 +215,10 @@ export default function SignInControl({ type, allowed, signedIn, onSignedIn, dis
 		(params: SignInReturn) => {
 			// A return that does not echo this sign-in's state is not its own: dropped, and the sign-in waits on
 			if (!pending.current || !isReturnFor(params, pending.current.state)) return;
+			const { scopes } = pending.current;
 			finish();
 			try {
-				onSignedIn(signInResult(params, type, allowedNow.current, oauth2RootUrl));
+				onSignedIn(signInResult(params, type, allowedNow.current, oauth2RootUrl, scopes));
 				setError(null);
 			} catch (failure) {
 				setError(failure instanceof Error ? failure.message : String(failure));
@@ -248,7 +251,7 @@ export default function SignInControl({ type, allowed, signedIn, onSignedIn, dis
 		const stop = onSignInReturn(receive);
 		if (onOpenExternal) {
 			// The system browser: the host hands the return over (deliverSignInReturn)
-			pending.current = { state, popup: null, timer: null, deadline: setTimeout(expire, WAIT_MS), stop };
+			pending.current = { state, scopes, popup: null, timer: null, deadline: setTimeout(expire, WAIT_MS), stop };
 			setWaiting(true);
 			onOpenExternal(target);
 			return;
@@ -281,7 +284,7 @@ export default function SignInControl({ type, allowed, signedIn, onSignedIn, dis
 				setError(NOT_THIS_SIGN_IN);
 			}
 		}, POLL_MS);
-		pending.current = { state, popup, timer, deadline: setTimeout(expire, WAIT_MS), stop };
+		pending.current = { state, scopes, popup, timer, deadline: setTimeout(expire, WAIT_MS), stop };
 		setWaiting(true);
 	}, [allowed, finish, oauth2RootUrl, oauthReturnUrl, onOpenExternal, receive, type]);
 

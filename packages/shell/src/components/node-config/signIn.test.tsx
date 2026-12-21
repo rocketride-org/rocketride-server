@@ -92,7 +92,8 @@ test('only a return whose broker state echoes the sign-in state is that sign-inâ
 
 test('the sign-in control returns the grant and the accesses it covers to its caller', () => {
 	const params = googleReturn({ access_token: 'at', refresh_token: 'rt', expiry_date: 4102444800000, scope: `${G}/drive.readonly ${G}/spreadsheets`, hd: 'example.com' });
-	const result = signInResult(params, 'google', { driveAccess: ['readonly', 'write'], sheetsAccess: ['readonly', 'write'] }, ROOT);
+	const asked = { driveAccess: ['readonly', 'write'], sheetsAccess: ['readonly', 'write'] };
+	const result = signInResult(params, 'google', asked, ROOT, requestedScopes('google', asked));
 	const grant = JSON.parse(result.grant) as Record<string, unknown>;
 	assert.deepEqual(grant, { access_token: 'at', refresh_token: 'rt', scope: `${G}/drive.readonly ${G}/spreadsheets`, token_type: 'Bearer', expiry_date: 4102444800000, hd: 'example.com', oauth_server_url: `${ROOT}/refresh` });
 	// Drive write was asked for and not granted; Sheets write covers Sheets read
@@ -100,12 +101,21 @@ test('the sign-in control returns the grant and the accesses it covers to its ca
 });
 
 test('a grant covers by the providers own implications', () => {
-	assert.deepEqual(coveredAccesses('google', { gmailAccess: '*' }, 'https://mail.google.com/'), { gmailAccess: ['readonly', 'modify', 'send', 'settings', 'settings_sharing', 'full'] });
-	assert.deepEqual(coveredAccesses('google', { gmailAccess: ['readonly', 'send'] }, `${G}/gmail.modify`), { gmailAccess: ['readonly'] });
+	assert.deepEqual(coveredAccesses('google', { gmailAccess: '*' }, 'https://mail.google.com/', []), { gmailAccess: ['readonly', 'modify', 'send', 'settings', 'settings_sharing', 'full'] });
+	assert.deepEqual(coveredAccesses('google', { gmailAccess: ['readonly', 'send'] }, `${G}/gmail.modify`, []), { gmailAccess: ['readonly'] });
 	// Microsoft names scopes under Graph's resource URL, in any case; ReadWrite covers Read
-	assert.deepEqual(coveredAccesses('microsoft', { wordAccess: '*', onedriveAccess: ['write'] }, 'https://graph.microsoft.com/files.readwrite openid'), { wordAccess: ['readonly', 'write'], onedriveAccess: ['write'] });
+	assert.deepEqual(coveredAccesses('microsoft', { wordAccess: '*', onedriveAccess: ['write'] }, 'https://graph.microsoft.com/files.readwrite openid', []), { wordAccess: ['readonly', 'write'], onedriveAccess: ['write'] });
 	// A grant naming no scope is taken to cover what was asked
-	assert.deepEqual(coveredAccesses('microsoft', { excelAccess: ['write'] }, undefined), { excelAccess: ['write'] });
+	assert.deepEqual(coveredAccesses('microsoft', { excelAccess: ['write'] }, undefined, requestedScopes('microsoft', { excelAccess: ['write'] })), { excelAccess: ['write'] });
+});
+
+test('a grant naming no scope covers only what the sign-in asked for, of what the connection allows now', () => {
+	const asked = requestedScopes('microsoft', { wordAccess: ['readonly'], outlookCalendarAccess: ['readonly'] });
+	// Word write was allowed while the sign-in waited, and the calendar taken away: neither is covered
+	assert.deepEqual(coveredAccesses('microsoft', { wordAccess: ['readonly', 'write'] }, undefined, asked), { wordAccess: ['readonly'] });
+	assert.deepEqual(coveredAccesses('microsoft', { wordAccess: ['readonly', 'write'] }, '', asked), { wordAccess: ['readonly'] });
+	const params = googleReturn({ access_token: 'at', refresh_token: 'rt' });
+	assert.deepEqual(signInResult(params, 'microsoft', { wordAccess: ['readonly', 'write'] }, ROOT, asked).allowed, { wordAccess: ['readonly'] });
 });
 
 test('a broker error, or a return with no token, is refused with a sentence', () => {
