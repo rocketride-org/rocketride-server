@@ -156,7 +156,12 @@ keeps named query text per connection in workspace prefs. SQL passes
 
 `SavedQueriesPanel` is the drawer over a store (`store`, `endpoint`,
 `editorText`, `onOpen`, `persistKey`, `privacyNotice`); the view decides
-whether opening one over unrun text asks first.
+whether opening one over unrun text asks first. `AskBar` takes
+`ask(question, current)`: the app calls its node and hands usable text on
+itself while `current()` holds, and returns any other reply
+(`refused`, `answer`, `failed`) for the bar to show with `wording`'s label.
+`refusal` disables the bar with its reason; a change of `scope`, or unmount
+when a `scope` is given, drops a pending answer.
 
 ## Announcer
 

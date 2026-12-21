@@ -37,6 +37,8 @@ export { createSavedQueriesStore } from './savedQueries';
 export type { ISavedQueriesStore, SavedQueriesOptions, SavedQuery, SavedQueryEdit } from './savedQueries';
 export { SavedQueriesPanel } from './SavedQueriesPanel';
 export type { SavedQueriesPanelProps } from './SavedQueriesPanel';
+export { AskBar } from './AskBar';
+export type { AskBarProps, AskBarWording, AskReply } from './AskBar';
 export { createExplorerBridge } from './bridge';
 export type {
 	ExplorerBridgeOptions,
