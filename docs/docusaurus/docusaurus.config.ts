@@ -1,4 +1,3 @@
-import fs from 'fs';
 import path from 'path';
 import { themes as prismThemes } from 'prism-react-renderer';
 import type { Config } from '@docusaurus/types';
@@ -25,12 +24,6 @@ function isPartial(filePath: unknown): boolean {
 	if (typeof filePath !== 'string') return false;
 	return path.relative(contentPath, filePath).split(/[\\/]/).some((part) => part.startsWith('_'));
 }
-
-// Release versions shown in the trust block, read from the files that define them so they cannot drift.
-const repoRoot = path.resolve(__dirname, '..', '..');
-const engineVersion = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version as string;
-const tsClientVersion = JSON.parse(fs.readFileSync(path.join(repoRoot, 'packages/client-typescript/package.json'), 'utf8')).version as string;
-const pyClientVersion = /^version\s*=\s*"([^"]+)"/m.exec(fs.readFileSync(path.join(repoRoot, 'packages/client-python/pyproject.toml'), 'utf8'))?.[1] ?? '';
 
 const config: Config = {
 	title: 'RocketRide Documentation',
@@ -136,9 +129,6 @@ const config: Config = {
 		hash: process.env.DOCS_HASH || '',
 		stamp: process.env.DOCS_STAMP || '',
 		saas: process.env.DOCS_SAAS === '1',
-		engineVersion,
-		tsClientVersion,
-		pyClientVersion,
 	},
 
 	presets: [

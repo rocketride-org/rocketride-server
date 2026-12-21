@@ -256,6 +256,7 @@ describe('gather — top-level docs/ root mounts', () => {
 		await mkdir(path.join(projectRoot, 'docs/public/typescript'), { recursive: true });
 		await writeFile(path.join(projectRoot, 'docs/public/typescript/index.md'), '# TypeScript SDK\n\nThe TypeScript client library.\n');
 		await writeFile(path.join(projectRoot, 'docs/public/typescript/README.md'), '# Package README\n\nExport source for docs:export, never a site page.\n');
+		await writeFile(path.join(projectRoot, 'server.json'), '{"name":"io.example/server","version":"1.2.3"}\n');
 		manifest = await gather({ projectRoot, contentStaticDir: path.join(root, 'no-such-static-dir'), contentDir, staticDir });
 	});
 
@@ -269,6 +270,12 @@ describe('gather — top-level docs/ root mounts', () => {
 		const entry = manifest.find((m) => m.id === 'clients/typescript');
 		assert.ok(entry, 'manifest entry for clients/typescript');
 		assert.equal(entry.route, '/clients/typescript');
+	});
+
+	it('writes the MCP server card as a copy of the root server.json', async () => {
+		const card = await readFile(path.join(root, 'static', '.well-known', 'mcp', 'server-card.json'), 'utf8');
+		const serverJson = await readFile(path.join(projectRoot, 'server.json'), 'utf8');
+		assert.equal(card, serverJson);
 	});
 
 	it('stages no page or route for README.md', async () => {

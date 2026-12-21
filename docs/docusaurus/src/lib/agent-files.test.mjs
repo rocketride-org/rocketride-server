@@ -43,16 +43,3 @@ describe('agent skills index', () => {
 		}
 	});
 });
-
-describe('MCP server card', () => {
-	it('points at the hosted MCP server', async () => {
-		const card = await readJson('.well-known/mcp/server-card.json');
-		assert.equal(card.remotes[0].url, 'https://api.rocketride.ai/mcp');
-		const serverJson = JSON.parse(await readFile(path.join(ROOT, '..', '..', '..', 'server.json'), 'utf8'));
-		assert.equal(card.version, serverJson.version, 'keep the card version in step with server.json');
-		for (const field of ['$schema', 'name', 'title', 'description', 'websiteUrl', 'repository']) {
-			assert.deepEqual(card[field], serverJson[field], `keep the card ${field} in step with server.json`);
-		}
-		assert.deepEqual(card.remotes, serverJson.remotes, 'keep the card remotes in step with server.json');
-	});
-});
