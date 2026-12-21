@@ -62,6 +62,21 @@ test('a call that arrives before its op is served is held, then answered once se
 	assert.equal(runs, 1);
 });
 
+test('a controller that starts serving and then stops keeps a held call for its next serve', async () => {
+	const { frame, controller } = channelPair();
+	const answer = frame.call('test.echo', 'early', { timeoutMs: 500 });
+	await settle();
+
+	let stoppedRuns = 0;
+	const stop = controller.serveOp('test.echo', () => ++stoppedRuns);
+	stop();
+	await settle();
+
+	controller.serveOp('test.echo', (text) => `echo:${text}`);
+	assert.equal(await answer, 'echo:early');
+	assert.equal(stoppedRuns, 0);
+});
+
 test('a caller gives up only once the wall clock passes its deadline, and its held call is then not run', async (t) => {
 	t.after(() => mock.timers.reset());
 	mock.timers.enable({ apis: ['Date'], now: 1_000 });

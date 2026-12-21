@@ -10,13 +10,12 @@ import type { RememberedRowFocus } from './rowKeyboardWiring';
 import { fakeElement, fakeRows } from './testRowFakes';
 import type { FakeRow } from './testRowFakes';
 
-/** A grid showing `initial` (of `all`) with the row at `focusedIndex` focused. */
-function keeperHost(initial: FakeRow[], focusedIndex: number, all: FakeRow[] = initial) {
+/** A grid showing `initial` with the row at `focusedIndex` focused. */
+function keeperHost(initial: FakeRow[], focusedIndex: number) {
 	const focused = initial[focusedIndex];
 	const state = {
 		rows: initial,
-		all,
-		remembered: { el: focused.el, index: focusedIndex, key: focused.key, order: all.indexOf(focused) } as RememberedRowFocus,
+		remembered: { el: focused.el, index: focusedIndex, key: focused.key } as RememberedRowFocus,
 		active: focused.el as unknown,
 		calls: [] as string[],
 		focusOptions: [] as unknown[],
@@ -27,13 +26,13 @@ function keeperHost(initial: FakeRow[], focusedIndex: number, all: FakeRow[] = i
 		hasFocus: (el: unknown) => state.active === el,
 		focusIsFree: () => state.active === null,
 		rows: () => state.rows,
-		activeRows: () => state.all,
 		focusRow: (row: FakeRow, options?: { scroll?: boolean }) => {
 			state.calls.push(`row:${String(row.key)}`);
 			state.focusOptions.push(options);
 			if (!state.undrawn.includes(row)) state.active = row.el;
 		},
 		focusHolder: () => state.calls.push('holder'),
+		isDrawn: (el: unknown) => !state.undrawn.some((row) => row.el === el),
 	};
 	return { state, keeper: createRowFocusKeeper(host) };
 }
@@ -43,7 +42,6 @@ function redraw(h: ReturnType<typeof keeperHost>, rows: FakeRow[]): void {
 	h.keeper.capture();
 	h.keeper.renderStarted();
 	h.state.rows = rows;
-	h.state.all = rows;
 	h.state.active = null;
 	h.keeper.renderComplete();
 }
@@ -64,22 +62,31 @@ test('the keeper refocuses the neighbour of a removed row, unscrolled, or the ho
 	assert.deepEqual(only.state.calls, ['holder']);
 });
 
-test("deleting the last page's only row waits one render for the page fallback, then the holder if it stays empty", () => {
-	for (const fallsBack of [true, false]) {
-		// 21 rows, 10 a page, page 3 shown: row 21 alone, focused.
-		const all = fakeRows(...Array.from({ length: 21 }, (_, i) => i + 1));
-		const h = keeperHost([all[20]], 0, all);
-		h.state.all = all.slice(0, 20);
-		h.keeper.renderStarted();
-		h.state.rows = [];
-		h.state.active = null;
-		h.keeper.renderComplete();
-		assert.deepEqual(h.state.calls, []);
-		h.keeper.renderStarted();
-		if (fallsBack) h.state.rows = all.slice(10, 20);
-		h.keeper.renderComplete();
-		assert.deepEqual(h.state.calls, [fallsBack ? 'row:20' : 'holder']);
-	}
+test('a row that survives the redraw keeps focus itself, even when another row repeats its id', () => {
+	const rows = fakeRows(1, 7, 7, 3);
+	const removed = keeperHost(rows, 2);
+	redraw(removed, rows.slice(1));
+	assert.equal(removed.state.active, rows[2].el);
+	const sorted = keeperHost(rows, 1);
+	redraw(sorted, [rows[3], rows[2], rows[1]]);
+	assert.equal(sorted.state.active, rows[1].el);
+});
+
+test('the remembered row follows a redraw while the holder has focus, so a later data replace finds the same record', () => {
+	const rows = fakeRows(1, 7, 7, 3);
+	const h = keeperHost(rows, 2);
+	h.state.remembered.rank = 1;
+	h.state.active = fakeElement();
+	h.keeper.renderStarted();
+	h.state.rows = [rows[2], rows[1], rows[0], rows[3]];
+	h.keeper.renderComplete();
+	const replaced = fakeRows(7, 7, 1, 3);
+	h.keeper.capture();
+	h.keeper.renderStarted();
+	h.state.rows = replaced;
+	h.keeper.renderComplete();
+	assert.equal(h.state.remembered.el, replaced[0].el);
+	assert.deepEqual(h.state.calls, []);
 });
 
 test('nested renders refocus once, when the outermost completes', () => {
@@ -107,4 +114,24 @@ test('the keeper leaves focus alone when no row had it or it moved elsewhere dur
 	left.state.active = fakeElement();
 	left.keeper.renderComplete();
 	assert.deepEqual(left.state.calls, []);
+});
+
+test('scrolling the focused row out of the drawn rows moves focus to the holder, and only then, never during a redraw', () => {
+	const rows = fakeRows(1, 2, 3);
+	const h = keeperHost(rows, 1);
+	h.state.active = null;
+	h.keeper.scrolled();
+	h.state.undrawn = [rows[1]];
+	h.state.active = fakeElement();
+	h.keeper.scrolled();
+	assert.deepEqual(h.state.calls, []);
+	h.state.active = null;
+	h.keeper.scrolled();
+	assert.deepEqual(h.state.calls, ['holder']);
+	const redrawing = keeperHost(rows, 1);
+	redrawing.keeper.capture();
+	redrawing.state.undrawn = [rows[1]];
+	redrawing.state.active = null;
+	redrawing.keeper.scrolled();
+	assert.deepEqual(redrawing.state.calls, []);
 });
