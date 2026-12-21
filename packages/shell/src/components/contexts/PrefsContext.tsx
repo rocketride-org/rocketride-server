@@ -57,19 +57,19 @@ const PrefsContext = createContext<IPrefsApi | null>(null);
 /**
  * A host's accessor over the prefs snapshot it rendered with. A read after a
  * write through it sees that write before the store's next snapshot renders,
- * so a caller can read its write back (as the mirrored hosts allow). A write
- * the store refused is not read back.
+ * so a caller can read its write back (as the mirrored hosts allow).
  *
  * @param prefs - The snapshot this render holds.
- * @param update - Persists a one-key patch into the host's store; false when it refused the write.
+ * @param update - Persists a one-key patch into the host's store.
  * @returns The accessor.
  */
-export function snapshotPrefsApi(prefs: Record<string, unknown>, update: (patch: Record<string, unknown>) => boolean | void): IPrefsApi {
+export function snapshotPrefsApi(prefs: Record<string, unknown>, update: (patch: Record<string, unknown>) => void): IPrefsApi {
 	let current = prefs;
 	return {
 		getPref: (key) => current[key],
 		setPref: (key, value) => {
-			if (update({ [key]: value }) !== false) current = { ...current, [key]: value };
+			update({ [key]: value });
+			current = { ...current, [key]: value };
 		},
 	};
 }
