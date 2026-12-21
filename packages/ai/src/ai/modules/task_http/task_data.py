@@ -328,8 +328,14 @@ class RequestProcessing:
 
             self._client.debug_message(f'Starting stream for {filename} with MIME type: {mime_type}')
 
+            # A kept body has been read to its end, so a caller who disconnects
+            # is watched for from here: through the open, the write and the close.
+            # A body still arriving is watched for once it has arrived
+            kept = self._abort_on_disconnect(request) if spool is not None else contextlib.nullcontext()
+            arrived = contextlib.nullcontext() if spool is not None else self._abort_on_disconnect(request)
+
             # Allocate a pipe with context manager
-            async with self._pipe(obj_metadata, mime_type) as pipe:
+            async with kept, self._pipe(obj_metadata, mime_type) as pipe:
                 self._client.debug_message(f'Opened pipe {pipe.pipe_id} for stream {filename}')
 
                 # Stream the request body directly through the pipe. A caller
@@ -344,7 +350,7 @@ class RequestProcessing:
                 # Get result before context manager closes. A text body's
                 # pipeline work runs inside this close, so a caller who
                 # disconnects while it runs aborts it
-                async with self._abort_on_disconnect(request):
+                async with arrived:
                     results = await pipe.close()
 
                 self._client.debug_message(

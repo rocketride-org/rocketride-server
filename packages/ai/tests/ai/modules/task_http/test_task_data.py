@@ -79,6 +79,31 @@ class _FakePipe:
         self.calls.append('cancel')
 
 
+class _SlowPipe(_FakePipe):
+    """A pipe whose engine takes its time over each write: a write ends when the request is cancelled, or after 5 seconds."""
+
+    def __init__(self):
+        """Start with nothing written and the request not cancelled."""
+        # `writing` tells the test a write is in flight; `_cancelled` ends it
+        super().__init__()
+        self.writing = asyncio.Event()
+        self._cancelled = asyncio.Event()
+
+    async def write(self, chunk):
+        """Record the chunk, then wait for the cancel, at most 5 seconds."""
+        await super().write(chunk)
+        self.writing.set()
+        try:
+            await asyncio.wait_for(self._cancelled.wait(), 5)
+        except asyncio.TimeoutError:
+            pass
+
+    async def cancel(self):
+        """Record the cancel and end the write in flight."""
+        await super().cancel()
+        self._cancelled.set()
+
+
 class _FakePipeCM:
     """An async context-manager wrapper around a ``_FakePipe`` instance."""
 
@@ -917,6 +942,23 @@ async def test_a_caller_who_leaves_while_a_body_without_a_length_arrives_opens_n
     client.pipe.assert_not_called()
     assert results.objectsCompleted == 0
     assert results.objects['body']['status'] == 'Error'
+
+
+@pytest.mark.asyncio
+async def test_a_caller_who_leaves_while_a_kept_body_is_written_cancels_the_object(monkeypatch):
+    """A body without a length is kept until it ends, then written from where it was kept: a caller who leaves meanwhile cancels it."""
+    _stub_objects(monkeypatch)
+    pipe = _SlowPipe()
+    proc = RequestProcessing(_make_client(pipe), 'acme.docBrain.parsePDF')
+
+    # The body arrives in chunks, whole; the caller leaves while it is written to the pipe
+    request = _Request([b'a body ', b'in chunks'], leaves=pipe.writing.wait)
+    request.headers['Transfer-Encoding'] = 'chunked'
+    await asyncio.wait_for(proc._processSingle(request), 15)
+
+    # Cancelled while it was written, before the close
+    assert pipe.writes == [b'a body in chunks']
+    assert pipe.calls == ['write', 'cancel', 'close']
 
 
 @pytest.mark.asyncio
