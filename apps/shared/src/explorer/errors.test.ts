@@ -5,13 +5,13 @@
 
 /**
  * Explorer errors — each failure maps to one kind and one sentence, and
- * failureOf keeps its message and code.
+ * describeError keeps its message and code.
  */
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { CommandException } from 'rocketride';
-import { ExplorerToolError, checkValidFlag, describeError, failureOf } from './errors';
+import { ExplorerToolError, checkValidFlag, describeError } from './errors';
 
 /** A thrown SDK exception: an Error carrying the server's code. */
 const coded = (code: string, message = `${code} happened`): Error => Object.assign(new Error(message), { code });
@@ -36,19 +36,19 @@ describe('describeError', () => {
 	}
 });
 
-describe('failureOf', () => {
+describe('describeError, as Playground shows a failure', () => {
 	it('keeps the message and code, and adds the kind and sentence', () => {
-		assert.deepEqual(failureOf(coded('TASK_STOPPED', 'The task is stopping')), {
+		assert.deepEqual(describeError(coded('TASK_STOPPED', 'The task is stopping')), {
 			message: 'The task is stopping',
 			code: 'TASK_STOPPED',
 			kind: 'unavailable',
 			sentence: 'The pipeline is not running, so the node cannot answer.',
 		});
 		// The SDK's own transport failures are bare Errors (DAPClient.ts, DAPBase.ts).
-		assert.deepEqual(failureOf(new Error('Disconnected')), { message: 'Disconnected', kind: 'timeout', sentence: 'The server did not answer: the connection failed or the wait ran out.' });
-		assert.equal(failureOf(new Error('Connection closed unexpectedly')).kind, 'timeout');
+		assert.deepEqual(describeError(new Error('Disconnected')), { message: 'Disconnected', kind: 'timeout', sentence: 'The server did not answer: the connection failed or the wait ran out.' });
+		assert.equal(describeError(new Error('Connection closed unexpectedly')).kind, 'timeout');
 		// Any other bare Error is the call's own failure, not a lost connection.
-		assert.equal(failureOf(new Error('Server info request failed')).kind, 'raised');
+		assert.equal(describeError(new Error('Server info request failed')).kind, 'raised');
 	});
 });
 

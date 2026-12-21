@@ -22,7 +22,7 @@ import type { AgentSession, AgentSessionMeta } from './history';
 import { BODY_ANSWER, BODY_REFUSAL, BODY_UPLOAD } from './model';
 import type { AgentInfo, AgentSource, AnswerBodyData, AnswerFile, RefusalBodyData, ResultBody, UploadBodyData, UploadFile } from './model';
 import { plainTextOf } from './results';
-import { failureOf } from 'shared/explorer/errors';
+import { describeError } from 'shared/explorer/errors';
 import { FILE_CONCURRENCY, runLimited, sendFile, sendTyped } from './send';
 import type { HistoryTurn } from './send';
 import { mediaNoun, mediaWords, takesFile } from './sources';
@@ -211,7 +211,7 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 			})
 			.catch((err: unknown) => {
 				if (cancelled) return;
-				setLoadError(failureOf(err).message);
+				setLoadError(describeError(err).message);
 				setLoading(false);
 			});
 		return () => {
@@ -231,7 +231,7 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 			setSavedId(session.sessionId);
 			latest.current.onSaved(session.meta(), alive.current);
 		} catch (err) {
-			console.log('[playground] save failed:', failureOf(err).message);
+			console.log('[playground] save failed:', describeError(err).message);
 		}
 	}, []);
 
@@ -259,7 +259,7 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 					setRows((cur) => cur.map((m) => (m.id === answerId ? { ...m, text: plainTextOf(result) } : m)));
 				})
 				.catch((err: unknown) => {
-					const failure = failureOf(err);
+					const failure = describeError(err);
 					updateBody<AnswerBodyData>(answerId, (d) => ({ ...d, state: 'failed', endedAt: Date.now(), error: failure.message, code: failure.code }));
 				})
 				.finally(() => void save(titleFromQuestion(text)));
@@ -330,7 +330,7 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 					setUpload(i, { state: 'done', sent: file.size });
 					setFile(i, { state: 'done', result });
 				} catch (err) {
-					const failure = failureOf(err);
+					const failure = describeError(err);
 					setUpload(i, { state: 'failed', reason: failure.message });
 					setFile(i, { state: 'failed', error: failure.message });
 					updateBody<AnswerBodyData>(answerId, (d) => (d.code ? d : { ...d, code: failure.code }));

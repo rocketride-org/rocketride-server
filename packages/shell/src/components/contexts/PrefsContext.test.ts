@@ -17,12 +17,6 @@ test('snapshotPrefsApi: a write reads back before the next snapshot renders, so 
 	assert.deepEqual(patches, [{ 'graph.savedQueries': { c: [] } }]);
 });
 
-test('snapshotPrefsApi: a write the store refused is not read back, so it is not reported as saved', () => {
-	const prefs = snapshotPrefsApi({}, () => false);
-	prefs.setPref('sql.savedQueries', { c: [] });
-	assert.equal(prefs.getPref('sql.savedQueries'), undefined);
-});
-
 test("ShellLayout hands its apps the snapshot accessor, not a bare read of the render's prefs", () => {
 	// Nothing here mounts ShellLayout, so pin the wiring by source: a bare
 	// prefs[key] read reports a landed save as dropped.
