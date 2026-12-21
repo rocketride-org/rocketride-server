@@ -30,7 +30,8 @@ block-based Markdown this node reconstructs.
 Simple mode is the default (**Advanced Mode** off). Use it for the three
 built-in enhancement choices; switch to Advanced Mode only when you need to
 send raw Reducto `enhance` dictionaries. The simple and advanced settings are
-mutually exclusive in the implementation.
+mutually exclusive in the implementation. The node panel keeps the Advanced
+Mode switch and its three dictionaries under a closed **More options** line.
 
 ### Advanced Mode
 
