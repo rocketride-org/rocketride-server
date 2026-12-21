@@ -129,6 +129,7 @@ def _install_stubs() -> None:
     utils.parse_bool = config_utils.parse_bool
     utils.config_int = config_utils.config_int
     utils.json_number = _load_from_path('ai.common.json_numbers', _UTILS_DIR / 'json_numbers.py').json_number
+    _load_from_path('ai.common.utils.open_tool', _UTILS_DIR / 'open_tool.py')
 
     neo4j = types.ModuleType('neo4j')
     neo4j.READ_ACCESS = 'READ'
@@ -1048,3 +1049,30 @@ def test_read_query_reads_in_a_read_session_with_element_ids_and_direction():
         {'id': '5:db:9', 'type': 'KNOWS', 'start': '4:db:2', 'end': '4:db:1', 'properties': {'w': 1}}
     ]
     assert out['nodes'][0] == {'id': '4:db:1', 'labels': ['P'], 'properties': {'name': 'Ann'}}
+
+
+class _Duration(tuple):
+    """neo4j.time.Duration: a tuple of months, days, seconds and nanoseconds, with iso_format() and no isoformat()."""
+
+    def iso_format(self):
+        return 'P1Y2M3DT4S'
+
+
+class _Point(tuple):
+    """neo4j.spatial.Point: a tuple of coordinates, with the srid that says what they mean."""
+
+    srid = 4326
+
+
+def test_a_duration_and_a_point_keep_their_meaning_in_every_tool():
+    took, at = _Duration((14, 3, 4, 0)), _Point((12.5, 55.5))
+    node = _Entity('4:db:1', {'took': took, 'at': at}, labels=frozenset({'P'}))
+    plain = {'took': 'P1Y2M3DT4S', 'at': {'srid': 4326, 'x': 12.5, 'y': 55.5}}
+    driver = _FakeDriver(_FakeResult(records=[{'n': node, 'took': took, 'at': at, 'list': [at]}]))
+    inst = _instance(_FakeGlobal(driver))
+
+    out = inst.read_query({'query': 'MATCH (n) RETURN n, n.took AS took, n.at AS at, [n.at] AS list'})
+    assert out['rows'] == [{'n': {'kind': 'node', 'id': '4:db:1'}, **plain, 'list': [plain['at']]}]
+    assert out['nodes'][0]['properties'] == plain
+    # execute and get_data read through _serialize_value alone
+    assert _glb_mod._serialize_value({'took': took, 'at': at}) == plain

@@ -120,7 +120,9 @@ function asText(value: unknown): string {
  * @param what - What was copied, for the announcement.
  */
 function copy(text: string, what: string): void {
-	// A missing Clipboard API is a failure to copy like any other.
+	// An absent Clipboard API (an insecure context, an old browser) took the
+	// optional chain and skipped BOTH callbacks, so the button did nothing and
+	// said nothing. A missing API is a failure to copy like any other.
 	if (!navigator.clipboard) {
 		announce(`Could not copy ${what}`);
 		return;

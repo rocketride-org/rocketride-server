@@ -25,7 +25,8 @@
  * Card, ContentHeader and EmptyState as their text; Section and LabelValue
  * as their label and content; DropZone as an empty region; MiniContainer and
  * MiniCard as their text; useAuthUser as the identity a test installs, none
- * by default; TabControl as nothing and TabPanel as its active panel;
+ * by default; useOptionalWorkspace as the workspace a test installs, none by
+ * default; TabControl as nothing and TabPanel as its active panel;
  * SidebarMenu as its labels),
  * serves the shell's own category formatter (a pure module, loaded from its
  * source on first use, so the catalog's tests read the labels the shell
@@ -224,6 +225,9 @@ const stub = {
 	// The shell's signed-in identity: the one a test installs on globalThis.__shellTestAuthUser,
 	// none by default (a host outside the shell's identity context, as the VS Code sidebar is).
 	useAuthUser: () => globalThis.__shellTestAuthUser ?? null,
+	// The workspace context: the one a test installs on globalThis.__shellTestWorkspace,
+	// none by default (a host without a workspace).
+	useOptionalWorkspace: () => globalThis.__shellTestWorkspace ?? null,
 	// The tab strip draws nothing; the panel stack draws the active panel's content only.
 	TabControl: () => null,
 	TabPanel: ({ activeId, panels }) => React.createElement('div', null, panels?.[activeId]?.content ?? null),
