@@ -805,7 +805,7 @@ async def test_a_run_that_drives_itself_is_not_repointed_to_a_version_where_its_
 
     # Version 2 keeps the id prompt_1, its provider now one that takes requests
     answers_requests = _pipeline(instructions=['v2'])
-    answers_requests['components'][1]['provider'] = 'webhook'
+    answers_requests['components'][1]['provider'] = 'rocketride.webhook'
     answers_requests['components'][1].pop('input')
     deployments.deploy('=team/team-1', version=2, pipeline=answers_requests)
     with pytest.raises(TaskError) as excinfo:
@@ -962,7 +962,9 @@ async def _answer(ts, target, account, mode):
 
 def _two_webhooks(default, instructions):
     """webhook_1 and webhook_2 both feed the prompt; ``default`` is the artifact's ``source``."""
-    pipeline = _pipeline(instructions=[instructions], extra={'id': 'webhook_2', 'provider': 'webhook', 'config': {}})
+    pipeline = _pipeline(
+        instructions=[instructions], extra={'id': 'webhook_2', 'provider': 'rocketride.webhook', 'config': {}}
+    )
     pipeline['components'][1]['input'].append({'lane': 'questions', 'from': 'webhook_2'})
     pipeline['source'] = default
     return pipeline

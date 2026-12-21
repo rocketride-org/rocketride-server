@@ -823,7 +823,7 @@ async def test_a_moved_self_driven_control_joins_a_live_engine_of_its_key_only_o
 
 def _unknown_node() -> Dict[str, Any]:
     """A pipeline with a component no catalog knows: it cannot be keyed."""
-    return _pipeline(extra={'id': 'x_1', 'provider': 'no_such_node', 'config': {}})
+    return _pipeline(extra={'id': 'x_1', 'provider': 'rocketride.no_such_node', 'config': {}})
 
 
 def _dotted_id() -> Dict[str, Any]:
@@ -2377,7 +2377,7 @@ def _one_more_node() -> Dict[str, Any]:
     return _pipeline(
         extra={
             'id': 'prompt_2',
-            'provider': 'prompt',
+            'provider': 'rocketride.prompt',
             'config': {},
             'input': [{'lane': 'questions', 'from': 'webhook_1'}],
         }
@@ -2419,12 +2419,12 @@ async def test_another_person_restarting_with_another_source_provider_is_refused
     control = await _team_run(ts, _pipeline())
     before = _snapshot(control)
     swapped = _pipeline()
-    swapped['components'][0]['provider'] = 'tool_pipe'
+    swapped['components'][0]['provider'] = 'rocketride.tool_pipe'
 
     with pytest.raises(PermissionError):
         await _restart_as(ts, control, swapped, _person('user-b'))
 
-    assert _snapshot(control) == before and control.provider == 'webhook'
+    assert _snapshot(control) == before and control.provider == 'rocketride.webhook'
 
 
 @pytest.mark.asyncio
@@ -2814,30 +2814,6 @@ async def test_another_persons_restart_keeps_the_nodes_its_person_was_served(cat
     # The person's own restart resolves through their rungs, as before
     await _restart_as(ts, control, _pipeline(), _person('user-a'))
     assert asked == ['user-a']
-
-
-@pytest.mark.asyncio
-async def test_another_person_restarting_with_a_platform_node_named_by_its_rail_id_is_accepted(catalog, engines):
-    """``rocketride.prompt`` and ``prompt`` name one node: the body in the other spelling is the same pipeline."""
-    ts = _server()
-    control = await _team_run(ts, _pipeline(instructions=['Be brief.']))
-    stored = copy.deepcopy(control.pipeline)
-    spelled = _pipeline(instructions=['Be brief.'])
-    spelled['components'][1]['provider'] = 'rocketride.prompt'
-
-    refused = None
-    try:
-        await _restart_as(ts, control, spelled, _person('user-b'))
-    except PermissionError as e:
-        refused = str(e)
-    assert refused is None
-    assert _by_component_id(control.pipeline) == _by_component_id(stored)
-
-    # A change in that spelling is still a change
-    spelled['components'][1]['config'] = {'instructions': ['Be thorough.']}
-    with pytest.raises(PermissionError):
-        await _restart_as(ts, control, spelled, _person('user-b'))
-    assert _by_component_id(control.pipeline) == _by_component_id(stored)
 
 
 @pytest.mark.asyncio

@@ -4,17 +4,17 @@
 		{
 			"file": "apps/aparavi-ui/src/aparavi.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "apps/aparavi-ui/src/aparavi.pipe",
 			"id": "agent_crewai_1",
-			"provider": "agent_crewai",
+			"provider": "rocketride.agent_crewai",
 			"ran": {
 				"agent_description": "",
 				"backstory": "You are a data analyst with deep expertise in the Aparavi data governance platform. You help users explore their file metadata — sizes, types, dates, classifications, paths, and more — by translating natural-language questions into queries against the Aparavi STORE table.",
@@ -39,7 +39,7 @@
 		{
 			"file": "apps/aparavi-ui/src/aparavi.pipe",
 			"id": "llm_openai_1",
-			"provider": "llm_openai",
+			"provider": "rocketride.llm_openai",
 			"ran": {
 				"model": "gpt-4o",
 				"modelOutputTokens": 16384,
@@ -49,7 +49,7 @@
 		{
 			"file": "apps/aparavi-ui/src/aparavi.pipe",
 			"id": "aparavi_aql_1",
-			"provider": "aparavi_aql",
+			"provider": "rocketride.aparavi_aql",
 			"ran": {
 				"db_description": "Enterprise file metadata — documents, emails, images, and other files from connected data sources."
 			},
@@ -62,17 +62,17 @@
 		{
 			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/agentic-chat.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/agentic-chat.pipe",
 			"id": "agent_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "",
 				"instructions": [],
@@ -86,7 +86,7 @@
 		{
 			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/agentic-chat.pipe",
 			"id": "llm_1",
-			"provider": "llm_openai",
+			"provider": "rocketride.llm_openai",
 			"ran": {
 				"model": "gpt-4o",
 				"modelOutputTokens": 16384,
@@ -96,7 +96,7 @@
 		{
 			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/agentic-chat.pipe",
 			"id": "memory_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"ran": {},
 			"notASettingNow": [
 				"type"
@@ -105,23 +105,23 @@
 		{
 			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/document-ingestion.pipe",
 			"id": "webhook_1",
-			"provider": "webhook",
+			"provider": "rocketride.webhook",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "webhook"
+				"type": "rocketride.webhook"
 			}
 		},
 		{
 			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/document-ingestion.pipe",
 			"id": "parse_1",
-			"provider": "parse",
+			"provider": "rocketride.parse",
 			"ran": {}
 		},
 		{
 			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/document-ingestion.pipe",
 			"id": "preprocessor_1",
-			"provider": "preprocessor_langchain",
+			"provider": "rocketride.preprocessor_langchain",
 			"ran": {
 				"mode": "strlen",
 				"splitter": "RecursiveCharacterTextSplitter",
@@ -138,7 +138,7 @@
 		{
 			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/document-ingestion.pipe",
 			"id": "embedding_1",
-			"provider": "embedding_transformer",
+			"provider": "rocketride.embedding_transformer",
 			"ran": {
 				"model": "sentence-transformers/all-MiniLM-L6-v2",
 				"profile": "miniAll"
@@ -147,17 +147,17 @@
 		{
 			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/simple-chat-rag.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/simple-chat-rag.pipe",
 			"id": "embedding_1",
-			"provider": "embedding_transformer",
+			"provider": "rocketride.embedding_transformer",
 			"ran": {
 				"model": "sentence-transformers/all-MiniLM-L6-v2",
 				"profile": "miniAll"
@@ -166,7 +166,7 @@
 		{
 			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/simple-chat-rag.pipe",
 			"id": "llm_1",
-			"provider": "llm_openai",
+			"provider": "rocketride.llm_openai",
 			"ran": {
 				"model": "gpt-4o",
 				"modelOutputTokens": 16384,
@@ -176,17 +176,17 @@
 		{
 			"file": "examples/agent-llamaindex.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/agent-llamaindex.pipe",
 			"id": "agent_llamaindex_1",
-			"provider": "agent_llamaindex",
+			"provider": "rocketride.agent_llamaindex",
 			"ran": {
 				"agent_description": "General-purpose assistant that can call tools to answer questions.",
 				"instructions": [
@@ -198,7 +198,7 @@
 		{
 			"file": "examples/agent-llamaindex.pipe",
 			"id": "llm_anthropic_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
@@ -208,17 +208,17 @@
 		{
 			"file": "examples/agent-templates/booking.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/agent-templates/booking.pipe",
 			"id": "booking_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "",
 				"instructions": [
@@ -237,7 +237,7 @@
 		{
 			"file": "examples/agent-templates/booking.pipe",
 			"id": "llm_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-haiku-4-5",
 				"modelOutputTokens": 64000,
@@ -247,7 +247,7 @@
 		{
 			"file": "examples/agent-templates/booking.pipe",
 			"id": "memory_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"ran": {},
 			"notASettingNow": [
 				"type"
@@ -256,17 +256,17 @@
 		{
 			"file": "examples/agent-templates/lead-qualification.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/agent-templates/lead-qualification.pipe",
 			"id": "qualifier_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "",
 				"instructions": [
@@ -283,7 +283,7 @@
 		{
 			"file": "examples/agent-templates/lead-qualification.pipe",
 			"id": "llm_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-haiku-4-5",
 				"modelOutputTokens": 64000,
@@ -293,7 +293,7 @@
 		{
 			"file": "examples/agent-templates/lead-qualification.pipe",
 			"id": "memory_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"ran": {},
 			"notASettingNow": [
 				"type"
@@ -302,17 +302,17 @@
 		{
 			"file": "examples/agent-templates/nightly-report.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/agent-templates/nightly-report.pipe",
 			"id": "reporter_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "",
 				"instructions": [
@@ -329,7 +329,7 @@
 		{
 			"file": "examples/agent-templates/nightly-report.pipe",
 			"id": "llm_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-haiku-4-5",
 				"modelOutputTokens": 64000,
@@ -339,7 +339,7 @@
 		{
 			"file": "examples/agent-templates/nightly-report.pipe",
 			"id": "memory_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"ran": {},
 			"notASettingNow": [
 				"type"
@@ -348,17 +348,17 @@
 		{
 			"file": "examples/agent-templates/research-assistant.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/agent-templates/research-assistant.pipe",
 			"id": "lead_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "",
 				"instructions": [
@@ -375,7 +375,7 @@
 		{
 			"file": "examples/agent-templates/research-assistant.pipe",
 			"id": "researcher_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "Researcher. Give it a question and a URL; it reads the page over HTTP and reports what it says.",
 				"instructions": [
@@ -391,7 +391,7 @@
 		{
 			"file": "examples/agent-templates/research-assistant.pipe",
 			"id": "llm_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-haiku-4-5",
 				"modelOutputTokens": 64000,
@@ -401,7 +401,7 @@
 		{
 			"file": "examples/agent-templates/research-assistant.pipe",
 			"id": "memory_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"ran": {},
 			"notASettingNow": [
 				"type"
@@ -410,17 +410,17 @@
 		{
 			"file": "examples/agent-templates/review-loop.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/agent-templates/review-loop.pipe",
 			"id": "editor_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "",
 				"instructions": [
@@ -438,7 +438,7 @@
 		{
 			"file": "examples/agent-templates/review-loop.pipe",
 			"id": "writer_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "Writer. Give it a brief, or a previous draft plus reviewer feedback, and it returns a draft.",
 				"instructions": [
@@ -454,7 +454,7 @@
 		{
 			"file": "examples/agent-templates/review-loop.pipe",
 			"id": "reviewer_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "Reviewer. Give it a draft; it replies ACCEPT or REVISE with feedback.",
 				"instructions": [
@@ -470,7 +470,7 @@
 		{
 			"file": "examples/agent-templates/review-loop.pipe",
 			"id": "llm_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-haiku-4-5",
 				"modelOutputTokens": 64000,
@@ -480,7 +480,7 @@
 		{
 			"file": "examples/agent-templates/review-loop.pipe",
 			"id": "memory_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"ran": {},
 			"notASettingNow": [
 				"type"
@@ -489,17 +489,17 @@
 		{
 			"file": "examples/agent-templates/support-triage.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/agent-templates/support-triage.pipe",
 			"id": "manager_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "",
 				"instructions": [
@@ -517,7 +517,7 @@
 		{
 			"file": "examples/agent-templates/support-triage.pipe",
 			"id": "billing_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "Billing specialist. Handles charges, double charges, refunds, invoices and plan changes.",
 				"instructions": [
@@ -533,7 +533,7 @@
 		{
 			"file": "examples/agent-templates/support-triage.pipe",
 			"id": "technical_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "Technical specialist. Handles errors, bugs, outages, crashes and setup or how-to problems.",
 				"instructions": [
@@ -549,7 +549,7 @@
 		{
 			"file": "examples/agent-templates/support-triage.pipe",
 			"id": "llm_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-haiku-4-5",
 				"modelOutputTokens": 64000,
@@ -559,7 +559,7 @@
 		{
 			"file": "examples/agent-templates/support-triage.pipe",
 			"id": "memory_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"ran": {},
 			"notASettingNow": [
 				"type"
@@ -568,17 +568,17 @@
 		{
 			"file": "examples/agent-workflow.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/agent-workflow.pipe",
 			"id": "agent_rocketride_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "",
 				"instructions": [
@@ -594,7 +594,7 @@
 		{
 			"file": "examples/agent-workflow.pipe",
 			"id": "llm_openai_1",
-			"provider": "llm_openai",
+			"provider": "rocketride.llm_openai",
 			"ran": {
 				"model": "gpt-4o",
 				"modelOutputTokens": 16384,
@@ -604,7 +604,7 @@
 		{
 			"file": "examples/agent-workflow.pipe",
 			"id": "memory_internal_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"ran": {},
 			"notASettingNow": [
 				"type"
@@ -613,7 +613,7 @@
 		{
 			"file": "examples/agent-workflow.pipe",
 			"id": "agent_rocketride_2",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "",
 				"instructions": [
@@ -629,7 +629,7 @@
 		{
 			"file": "examples/agent-workflow.pipe",
 			"id": "llm_anthropic_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
@@ -639,7 +639,7 @@
 		{
 			"file": "examples/agent-workflow.pipe",
 			"id": "memory_internal_2",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"ran": {},
 			"notASettingNow": [
 				"type"
@@ -648,17 +648,17 @@
 		{
 			"file": "examples/butterbase-agent.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/butterbase-agent.pipe",
 			"id": "agent_rocketride_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "",
 				"instructions": [
@@ -678,7 +678,7 @@
 		{
 			"file": "examples/butterbase-agent.pipe",
 			"id": "memory_internal_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"ran": {},
 			"notASettingNow": [
 				"type"
@@ -687,7 +687,7 @@
 		{
 			"file": "examples/butterbase-agent.pipe",
 			"id": "llm_anthropic_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
@@ -697,17 +697,17 @@
 		{
 			"file": "examples/cognee-shared-memory-agents.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/cognee-shared-memory-agents.pipe",
 			"id": "agent_writer_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "Primary chat agent that delegates durable fact storage and answers from shared Cognee memory.",
 				"instructions": [
@@ -726,7 +726,7 @@
 		{
 			"file": "examples/cognee-shared-memory-agents.pipe",
 			"id": "llm_anthropic_writer_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
@@ -736,7 +736,7 @@
 		{
 			"file": "examples/cognee-shared-memory-agents.pipe",
 			"id": "memory_internal_writer_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"ran": {},
 			"notASettingNow": [
 				"type"
@@ -745,7 +745,7 @@
 		{
 			"file": "examples/cognee-shared-memory-agents.pipe",
 			"id": "agent_researcher_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "Researches facts requested by the writer and stores them in shared Cognee memory.",
 				"instructions": [
@@ -762,7 +762,7 @@
 		{
 			"file": "examples/cognee-shared-memory-agents.pipe",
 			"id": "llm_anthropic_researcher_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
@@ -772,7 +772,7 @@
 		{
 			"file": "examples/cognee-shared-memory-agents.pipe",
 			"id": "memory_internal_researcher_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"ran": {},
 			"notASettingNow": [
 				"type"
@@ -781,14 +781,14 @@
 		{
 			"file": "examples/cognee-shared-memory-agents.pipe",
 			"id": "tool_cognee_1",
-			"provider": "tool_cognee",
+			"provider": "rocketride.tool_cognee",
 			"ran": {
 				"allow_dataset_override": false,
 				"dataset": "shared-research",
 				"request_timeout": 120,
 				"search_type": "GRAPH_COMPLETION_DECOMPOSITION",
 				"top_k": 15,
-				"type": "tool_cognee"
+				"type": "rocketride.tool_cognee"
 			},
 			"notASettingNow": [
 				"api_key",
@@ -800,17 +800,17 @@
 		{
 			"file": "examples/db_arango.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/db_arango.pipe",
 			"id": "db_arango_1",
-			"provider": "db_arango",
+			"provider": "rocketride.db_arango",
 			"ran": {
 				"allow_execute": false,
 				"auth_method": "connection",
@@ -823,7 +823,7 @@
 		{
 			"file": "examples/db_arango.pipe",
 			"id": "llm_anthropic_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
@@ -833,17 +833,17 @@
 		{
 			"file": "examples/db_hotdata.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/db_hotdata.pipe",
 			"id": "db_hotdata_1",
-			"provider": "db_hotdata",
+			"provider": "rocketride.db_hotdata",
 			"ran": {
 				"allow_execute": false,
 				"async_after_ms": 5000,
@@ -863,7 +863,7 @@
 		{
 			"file": "examples/db_hotdata.pipe",
 			"id": "llm_anthropic_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
@@ -873,27 +873,27 @@
 		{
 			"file": "examples/document-processor.pipe",
 			"id": "webhook_1",
-			"provider": "webhook",
+			"provider": "rocketride.webhook",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "webhook"
+				"type": "rocketride.webhook"
 			}
 		},
 		{
 			"file": "examples/graph_falkordb.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/graph_falkordb.pipe",
 			"id": "graph_falkordb_1",
-			"provider": "graph_falkordb",
+			"provider": "rocketride.graph_falkordb",
 			"ran": {
 				"allow_execute": false,
 				"allow_writes": false,
@@ -910,7 +910,7 @@
 		{
 			"file": "examples/graph_falkordb.pipe",
 			"id": "llm_anthropic_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
@@ -920,17 +920,17 @@
 		{
 			"file": "examples/guild-agent.pipe",
 			"id": "webhook_1",
-			"provider": "webhook",
+			"provider": "rocketride.webhook",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "webhook"
+				"type": "rocketride.webhook"
 			}
 		},
 		{
 			"file": "examples/guild-agent.pipe",
 			"id": "tool_guild_1",
-			"provider": "tool_guild",
+			"provider": "rocketride.tool_guild",
 			"ran": {
 				"agent": "your-agent",
 				"baseUrl": "https://app.guild.ai",
@@ -938,7 +938,7 @@
 				"owner": "your-guild-owner",
 				"resultMode": "wait",
 				"timeout": 300,
-				"type": "tool_guild",
+				"type": "rocketride.tool_guild",
 				"verifyTls": true,
 				"workspace": "your-workspace"
 			}
@@ -946,17 +946,17 @@
 		{
 			"file": "examples/guild-delegate-agent.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/guild-delegate-agent.pipe",
 			"id": "agent_rocketride_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "",
 				"instructions": [
@@ -976,7 +976,7 @@
 		{
 			"file": "examples/guild-delegate-agent.pipe",
 			"id": "llm_anthropic_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
@@ -986,7 +986,7 @@
 		{
 			"file": "examples/guild-delegate-agent.pipe",
 			"id": "tool_guild_1",
-			"provider": "tool_guild",
+			"provider": "rocketride.tool_guild",
 			"ran": {
 				"agent": "your-agent",
 				"baseUrl": "https://app.guild.ai",
@@ -994,7 +994,7 @@
 				"owner": "your-guild-owner",
 				"resultMode": "wait",
 				"timeout": 300,
-				"type": "tool_guild",
+				"type": "rocketride.tool_guild",
 				"verifyTls": true,
 				"workspace": "your-workspace"
 			}
@@ -1002,7 +1002,7 @@
 		{
 			"file": "examples/guild-delegate-agent.pipe",
 			"id": "memory_internal_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"ran": {},
 			"notASettingNow": [
 				"type"
@@ -1011,7 +1011,7 @@
 		{
 			"file": "examples/incorrect/incorrect-data-fed-tool-pipe.pipe",
 			"id": "agent_1",
-			"provider": "agent_crewai",
+			"provider": "rocketride.agent_crewai",
 			"ran": {
 				"agent_description": "",
 				"backstory": "",
@@ -1031,7 +1031,7 @@
 		{
 			"file": "examples/incorrect/incorrect-data-fed-tool-pipe.pipe",
 			"id": "agent_1_llm",
-			"provider": "llm_openai_api",
+			"provider": "rocketride.llm_openai_api",
 			"ran": {
 				"model": "llama3.1",
 				"modelTotalTokens": 32768
@@ -1040,7 +1040,7 @@
 		{
 			"file": "examples/incorrect/incorrect-data-fed-tool-pipe.pipe",
 			"id": "pipe_tool_1",
-			"provider": "tool_pipe",
+			"provider": "rocketride.tool_pipe",
 			"ran": {
 				"return_type": "answers",
 				"tool_description": "Runs a sub-pipeline."
@@ -1049,7 +1049,7 @@
 		{
 			"file": "examples/incorrect/incorrect-data-fed-tool-pipe.pipe",
 			"id": "sub_llm",
-			"provider": "llm_openai_api",
+			"provider": "rocketride.llm_openai_api",
 			"ran": {
 				"model": "llama3.1",
 				"modelTotalTokens": 32768
@@ -1058,7 +1058,7 @@
 		{
 			"file": "examples/incorrect/incorrect-second-start-feeds-subpipe-node.pipe",
 			"id": "agent_1_llm",
-			"provider": "llm_openai_api",
+			"provider": "rocketride.llm_openai_api",
 			"ran": {
 				"model": "llama3.1",
 				"modelTotalTokens": 32768
@@ -1067,7 +1067,7 @@
 		{
 			"file": "examples/incorrect/incorrect-second-start-feeds-subpipe-node.pipe",
 			"id": "pipe_tool_1",
-			"provider": "tool_pipe",
+			"provider": "rocketride.tool_pipe",
 			"ran": {
 				"return_type": "answers",
 				"tool_description": "Runs a sub-pipeline."
@@ -1076,7 +1076,7 @@
 		{
 			"file": "examples/incorrect/incorrect-second-start-feeds-subpipe-node.pipe",
 			"id": "sub_llm",
-			"provider": "llm_openai_api",
+			"provider": "rocketride.llm_openai_api",
 			"ran": {
 				"model": "llama3.1",
 				"modelTotalTokens": 32768
@@ -1085,7 +1085,7 @@
 		{
 			"file": "examples/incorrect/incorrect-second-start-feeds-subpipe.pipe",
 			"id": "agent_1_llm",
-			"provider": "llm_openai_api",
+			"provider": "rocketride.llm_openai_api",
 			"ran": {
 				"model": "llama3.1",
 				"modelTotalTokens": 32768
@@ -1094,7 +1094,7 @@
 		{
 			"file": "examples/incorrect/incorrect-second-start-feeds-subpipe.pipe",
 			"id": "pipe_tool_1",
-			"provider": "tool_pipe",
+			"provider": "rocketride.tool_pipe",
 			"ran": {
 				"return_type": "answers",
 				"tool_description": "Runs a sub-pipeline."
@@ -1103,7 +1103,7 @@
 		{
 			"file": "examples/incorrect/incorrect-second-start-feeds-subpipe.pipe",
 			"id": "sub_llm",
-			"provider": "llm_openai_api",
+			"provider": "rocketride.llm_openai_api",
 			"ran": {
 				"model": "llama3.1",
 				"modelTotalTokens": 32768
@@ -1112,7 +1112,7 @@
 		{
 			"file": "examples/incorrect/incorrect-shared-subpipe-node.pipe",
 			"id": "agent_1_llm",
-			"provider": "llm_openai_api",
+			"provider": "rocketride.llm_openai_api",
 			"ran": {
 				"model": "llama3.1",
 				"modelTotalTokens": 32768
@@ -1121,7 +1121,7 @@
 		{
 			"file": "examples/incorrect/incorrect-shared-subpipe-node.pipe",
 			"id": "pipe_tool_1",
-			"provider": "tool_pipe",
+			"provider": "rocketride.tool_pipe",
 			"ran": {
 				"return_type": "answers",
 				"tool_description": "Tool 1."
@@ -1130,7 +1130,7 @@
 		{
 			"file": "examples/incorrect/incorrect-shared-subpipe-node.pipe",
 			"id": "pipe_tool_2",
-			"provider": "tool_pipe",
+			"provider": "rocketride.tool_pipe",
 			"ran": {
 				"return_type": "answers",
 				"tool_description": "Tool 2."
@@ -1139,7 +1139,7 @@
 		{
 			"file": "examples/incorrect/incorrect-shared-subpipe-node.pipe",
 			"id": "sub_llm",
-			"provider": "llm_openai_api",
+			"provider": "rocketride.llm_openai_api",
 			"ran": {
 				"model": "llama3.1",
 				"modelTotalTokens": 32768
@@ -1148,7 +1148,7 @@
 		{
 			"file": "examples/incorrect/incorrect-subpipe-merges-into-main.pipe",
 			"id": "agent_1_llm",
-			"provider": "llm_openai_api",
+			"provider": "rocketride.llm_openai_api",
 			"ran": {
 				"model": "llama3.1",
 				"modelTotalTokens": 32768
@@ -1157,7 +1157,7 @@
 		{
 			"file": "examples/incorrect/incorrect-subpipe-merges-into-main.pipe",
 			"id": "pipe_tool_1",
-			"provider": "tool_pipe",
+			"provider": "rocketride.tool_pipe",
 			"ran": {
 				"return_type": "answers",
 				"tool_description": "Runs a sub-pipeline."
@@ -1166,7 +1166,7 @@
 		{
 			"file": "examples/incorrect/incorrect-subpipe-merges-into-main.pipe",
 			"id": "main_llm",
-			"provider": "llm_openai_api",
+			"provider": "rocketride.llm_openai_api",
 			"ran": {
 				"model": "llama3.1",
 				"modelTotalTokens": 32768
@@ -1175,17 +1175,17 @@
 		{
 			"file": "examples/landing_ai/landing_ai_extract.pipe",
 			"id": "dropper_1",
-			"provider": "dropper",
+			"provider": "rocketride.dropper",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "dropper"
+				"type": "rocketride.dropper"
 			}
 		},
 		{
 			"file": "examples/landing_ai/landing_ai_extract.pipe",
 			"id": "landing_ai_parse_1",
-			"provider": "landing_ai_parse",
+			"provider": "rocketride.landing_ai_parse",
 			"ran": {
 				"model": "dpt-2-latest"
 			},
@@ -1196,7 +1196,7 @@
 		{
 			"file": "examples/landing_ai/landing_ai_extract.pipe",
 			"id": "landing_ai_extract_1",
-			"provider": "landing_ai_extract",
+			"provider": "rocketride.landing_ai_extract",
 			"ran": {
 				"schema_file": "data:application/json;name=landing_ai_invoice_schema.json;base64,ewoJInR5cGUiOiAib2JqZWN0IiwKCSJwcm9wZXJ0aWVzIjogewoJCSJpbnZvaWNlX251bWJlciI6IHsKCQkJInR5cGUiOiAic3RyaW5nIiwKCQkJImRlc2NyaXB0aW9uIjogIlRoZSB1bmlxdWUgaWRlbnRpZmllciBvZiB0aGUgaW52b2ljZS4iLAoJCQkieC1hbHRlcm5hdGl2ZU5hbWVzIjogWyJJbnZvaWNlIE5vIiwgIkludm9pY2UgIyIsICJJbnYgTnVtYmVyIl0KCQl9LAoJCSJpbnZvaWNlX2RhdGUiOiB7CgkJCSJ0eXBlIjogInN0cmluZyIsCgkJCSJkZXNjcmlwdGlvbiI6ICJUaGUgZGF0ZSB0aGUgaW52b2ljZSB3YXMgaXNzdWVkLiIsCgkJCSJmb3JtYXQiOiAiWVlZWS1NTS1ERCIsCgkJCSJ4LWFsdGVybmF0aXZlTmFtZXMiOiBbIkRhdGUiLCAiSXNzdWVkIE9uIiwgIkludm9pY2UgRGF0ZSJdCgkJfSwKCQkiZHVlX2RhdGUiOiB7CgkJCSJ0eXBlIjogInN0cmluZyIsCgkJCSJkZXNjcmlwdGlvbiI6ICJUaGUgZGF0ZSB0aGUgcGF5bWVudCBpcyBkdWUuIiwKCQkJImZvcm1hdCI6ICJZWVlZLU1NLUREIiwKCQkJIngtYWx0ZXJuYXRpdmVOYW1lcyI6IFsiUGF5bWVudCBEdWUiLCAiRHVlIEJ5Il0KCQl9LAoJCSJ2ZW5kb3JfbmFtZSI6IHsKCQkJInR5cGUiOiAic3RyaW5nIiwKCQkJImRlc2NyaXB0aW9uIjogIlRoZSBuYW1lIG9mIHRoZSBjb21wYW55IHRoYXQgaXNzdWVkIHRoZSBpbnZvaWNlLiIsCgkJCSJ4LWFsdGVybmF0aXZlTmFtZXMiOiBbIlNlbGxlciIsICJTdXBwbGllciIsICJGcm9tIiwgIkJpbGxlZCBCeSJdCgkJfSwKCQkiYmlsbF90byI6IHsKCQkJInR5cGUiOiAib2JqZWN0IiwKCQkJImRlc2NyaXB0aW9uIjogIlRoZSBjdXN0b21lciBiZWluZyBiaWxsZWQuIiwKCQkJInByb3BlcnRpZXMiOiB7CgkJCQkibmFtZSI6IHsKCQkJCQkidHlwZSI6ICJzdHJpbmciLAoJCQkJCSJ4LWFsdGVybmF0aXZlTmFtZXMiOiBbIkN1c3RvbWVyIiwgIkJpbGwgVG8iLCAiU29sZCBUbyJdCgkJCQl9LAoJCQkJImFkZHJlc3MiOiB7CgkJCQkJInR5cGUiOiAic3RyaW5nIiwKCQkJCQkiZGVzY3JpcHRpb24iOiAiRnVsbCBiaWxsaW5nIGFkZHJlc3MuIgoJCQkJfSwKCQkJCSJlbWFpbCI6IHsKCQkJCQkidHlwZSI6ICJzdHJpbmciLAoJCQkJCSJmb3JtYXQiOiAiZW1haWwiCgkJCQl9CgkJCX0KCQl9LAoJCSJsaW5lX2l0ZW1zIjogewoJCQkidHlwZSI6ICJhcnJheSIsCgkJCSJkZXNjcmlwdGlvbiI6ICJFYWNoIHByb2R1Y3Qgb3Igc2VydmljZSBsaW5lIG9uIHRoZSBpbnZvaWNlLiIsCgkJCSJpdGVtcyI6IHsKCQkJCSJ0eXBlIjogIm9iamVjdCIsCgkJCQkicHJvcGVydGllcyI6IHsKCQkJCQkiZGVzY3JpcHRpb24iOiB7CgkJCQkJCSJ0eXBlIjogInN0cmluZyIsCgkJCQkJCSJkZXNjcmlwdGlvbiI6ICJJdGVtIG9yIHNlcnZpY2UgZGVzY3JpcHRpb24uIgoJCQkJCX0sCgkJCQkJInF1YW50aXR5IjogewoJCQkJCQkidHlwZSI6ICJudW1iZXIiLAoJCQkJCQkieC1hbHRlcm5hdGl2ZU5hbWVzIjogWyJRdHkiLCAiVW5pdHMiXQoJCQkJCX0sCgkJCQkJInVuaXRfcHJpY2UiOiB7CgkJCQkJCSJ0eXBlIjogIm51bWJlciIsCgkJCQkJCSJ4LWFsdGVybmF0aXZlTmFtZXMiOiBbIlByaWNlIiwgIlJhdGUiLCAiVW5pdCBDb3N0Il0KCQkJCQl9LAoJCQkJCSJhbW91bnQiOiB7CgkJCQkJCSJ0eXBlIjogIm51bWJlciIsCgkJCQkJCSJ4LWFsdGVybmF0aXZlTmFtZXMiOiBbIkxpbmUgVG90YWwiLCAiQW1vdW50Il0KCQkJCQl9CgkJCQl9CgkJCX0KCQl9LAoJCSJzdWJ0b3RhbCI6IHsKCQkJInR5cGUiOiAibnVtYmVyIiwKCQkJImRlc2NyaXB0aW9uIjogIlN1bSBvZiBhbGwgbGluZSBpdGVtcyBiZWZvcmUgdGF4LiIsCgkJCSJ4LWFsdGVybmF0aXZlTmFtZXMiOiBbIlN1YiBUb3RhbCIsICJOZXQgQW1vdW50Il0KCQl9LAoJCSJ0YXgiOiB7CgkJCSJ0eXBlIjogIm51bWJlciIsCgkJCSJkZXNjcmlwdGlvbiI6ICJUb3RhbCB0YXggYXBwbGllZCB0byB0aGUgaW52b2ljZS4iLAoJCQkieC1hbHRlcm5hdGl2ZU5hbWVzIjogWyJWQVQiLCAiR1NUIiwgIlNhbGVzIFRheCJdCgkJfSwKCQkidG90YWxfaW52b2ljZV9hbW91bnQiOiB7CgkJCSJ0eXBlIjogIm51bWJlciIsCgkJCSJkZXNjcmlwdGlvbiI6ICJUaGUgdG90YWwgbW9uZXRhcnkgdmFsdWUgb2YgdGhlIGludm9pY2UsIGluY2x1ZGluZyBhbGwgY2hhcmdlcyBhbmQgdGF4ZXMuIiwKCQkJIngtYWx0ZXJuYXRpdmVOYW1lcyI6IFsiVG90YWwiLCAiR3JhbmQgVG90YWwiLCAiQW1vdW50IER1ZSIsICJCYWxhbmNlIER1ZSJdCgkJfSwKCQkiY3VycmVuY3kiOiB7CgkJCSJ0eXBlIjogInN0cmluZyIsCgkJCSJkZXNjcmlwdGlvbiI6ICJUaGUgMy1sZXR0ZXIgSVNPIDQyMTcgY3VycmVuY3kgY29kZSAoZS5nLiBVU0QsIEVVUikuIiwKCQkJIngtYWx0ZXJuYXRpdmVOYW1lcyI6IFsiQ3VycmVuY3kgQ29kZSJdCgkJfQoJfQp9Cg==",
 				"strict": false
@@ -1208,17 +1208,17 @@
 		{
 			"file": "examples/landing_ai/landing_ai_parse.pipe",
 			"id": "dropper_1",
-			"provider": "dropper",
+			"provider": "rocketride.dropper",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "dropper"
+				"type": "rocketride.dropper"
 			}
 		},
 		{
 			"file": "examples/landing_ai/landing_ai_parse.pipe",
 			"id": "landing_ai_parse_1",
-			"provider": "landing_ai_parse",
+			"provider": "rocketride.landing_ai_parse",
 			"ran": {
 				"model": "dpt-2-latest"
 			},
@@ -1229,17 +1229,17 @@
 		{
 			"file": "examples/llm-benchmark.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/llm-benchmark.pipe",
 			"id": "agent_rocketride_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "",
 				"instructions": [
@@ -1255,7 +1255,7 @@
 		{
 			"file": "examples/llm-benchmark.pipe",
 			"id": "agent_crewai_1",
-			"provider": "agent_crewai",
+			"provider": "rocketride.agent_crewai",
 			"ran": {
 				"agent_description": "",
 				"backstory": "",
@@ -1275,7 +1275,7 @@
 		{
 			"file": "examples/llm-benchmark.pipe",
 			"id": "agent_langchain_1",
-			"provider": "agent_langchain",
+			"provider": "rocketride.agent_langchain",
 			"ran": {
 				"agent_description": "",
 				"instructions": [
@@ -1287,7 +1287,7 @@
 		{
 			"file": "examples/llm-benchmark.pipe",
 			"id": "llm_openai_1",
-			"provider": "llm_openai",
+			"provider": "rocketride.llm_openai",
 			"ran": {
 				"model": "gpt-4o",
 				"modelOutputTokens": 16384,
@@ -1297,7 +1297,7 @@
 		{
 			"file": "examples/llm-benchmark.pipe",
 			"id": "llm_anthropic_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
@@ -1307,7 +1307,7 @@
 		{
 			"file": "examples/llm-benchmark.pipe",
 			"id": "llm_gemini_1",
-			"provider": "llm_gemini",
+			"provider": "rocketride.llm_gemini",
 			"ran": {
 				"model": "models/gemini-3.1-pro-preview",
 				"modelOutputTokens": 65536,
@@ -1317,7 +1317,7 @@
 		{
 			"file": "examples/llm-benchmark.pipe",
 			"id": "memory_internal_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"ran": {},
 			"notASettingNow": [
 				"type"
@@ -1326,24 +1326,24 @@
 		{
 			"file": "examples/n8n-roundtrip.pipe",
 			"id": "webhook_1",
-			"provider": "webhook",
+			"provider": "rocketride.webhook",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "webhook"
+				"type": "rocketride.webhook"
 			}
 		},
 		{
 			"file": "examples/n8n-roundtrip.pipe",
 			"id": "tool_n8n_1",
-			"provider": "tool_n8n",
+			"provider": "rocketride.tool_n8n",
 			"ran": {
 				"authMode": "connection",
 				"mode": "sync",
 				"payloadMode": "simple",
 				"readOnly": true,
 				"syncTimeout": 30,
-				"type": "tool_n8n",
+				"type": "rocketride.tool_n8n",
 				"verifyTls": true,
 				"webhookAuth": "none",
 				"workflow": "rocketride-demo"
@@ -1356,17 +1356,17 @@
 		{
 			"file": "examples/n8n/n8n-agent.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/n8n/n8n-agent.pipe",
 			"id": "agent_rocketride_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "",
 				"instructions": [
@@ -1382,7 +1382,7 @@
 		{
 			"file": "examples/n8n/n8n-agent.pipe",
 			"id": "llm_openai_1",
-			"provider": "llm_openai",
+			"provider": "rocketride.llm_openai",
 			"ran": {
 				"model": "gpt-4o",
 				"modelOutputTokens": 16384,
@@ -1392,7 +1392,7 @@
 		{
 			"file": "examples/n8n/n8n-agent.pipe",
 			"id": "memory_internal_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"ran": {},
 			"notASettingNow": [
 				"type"
@@ -1401,7 +1401,7 @@
 		{
 			"file": "examples/n8n/n8n-agent.pipe",
 			"id": "tool_n8n_1",
-			"provider": "tool_n8n",
+			"provider": "rocketride.tool_n8n",
 			"ran": {
 				"authMode": "connection",
 				"mode": "sync",
@@ -1420,17 +1420,17 @@
 		{
 			"file": "examples/n8n/n8n-fanout.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/n8n/n8n-fanout.pipe",
 			"id": "n8n_sync",
-			"provider": "tool_n8n",
+			"provider": "rocketride.tool_n8n",
 			"ran": {
 				"authMode": "connection",
 				"mode": "sync",
@@ -1449,7 +1449,7 @@
 		{
 			"file": "examples/n8n/n8n-fanout.pipe",
 			"id": "n8n_async",
-			"provider": "tool_n8n",
+			"provider": "rocketride.tool_n8n",
 			"ran": {
 				"asyncTimeout": 120,
 				"authMode": "connection",
@@ -1468,7 +1468,7 @@
 		{
 			"file": "examples/n8n/n8n-fanout.pipe",
 			"id": "n8n_seq1",
-			"provider": "tool_n8n",
+			"provider": "rocketride.tool_n8n",
 			"ran": {
 				"authMode": "connection",
 				"mode": "sync",
@@ -1487,7 +1487,7 @@
 		{
 			"file": "examples/n8n/n8n-fanout.pipe",
 			"id": "n8n_seq2",
-			"provider": "tool_n8n",
+			"provider": "rocketride.tool_n8n",
 			"ran": {
 				"authMode": "connection",
 				"mode": "sync",
@@ -1506,27 +1506,27 @@
 		{
 			"file": "examples/n8n/n8n-roundtrip-target.pipe",
 			"id": "webhook_1",
-			"provider": "webhook",
+			"provider": "rocketride.webhook",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "webhook"
+				"type": "rocketride.webhook"
 			}
 		},
 		{
 			"file": "examples/n8n/n8n-roundtrip.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/n8n/n8n-roundtrip.pipe",
 			"id": "tool_n8n_1",
-			"provider": "tool_n8n",
+			"provider": "rocketride.tool_n8n",
 			"ran": {
 				"authMode": "connection",
 				"mode": "sync",
@@ -1545,17 +1545,17 @@
 		{
 			"file": "examples/rag-pipeline.pipe",
 			"id": "webhook_1",
-			"provider": "webhook",
+			"provider": "rocketride.webhook",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "webhook"
+				"type": "rocketride.webhook"
 			}
 		},
 		{
 			"file": "examples/rag-pipeline.pipe",
 			"id": "preprocessor_langchain_1",
-			"provider": "preprocessor_langchain",
+			"provider": "rocketride.preprocessor_langchain",
 			"ran": {
 				"mode": "strlen",
 				"splitter": "RecursiveCharacterTextSplitter",
@@ -1565,7 +1565,7 @@
 		{
 			"file": "examples/rag-pipeline.pipe",
 			"id": "embedding_transformer_1",
-			"provider": "embedding_transformer",
+			"provider": "rocketride.embedding_transformer",
 			"ran": {
 				"model": "sentence-transformers/multi-qa-MiniLM-L6-cos-v1",
 				"profile": "miniLM"
@@ -1574,17 +1574,17 @@
 		{
 			"file": "examples/rag-pipeline.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/rag-pipeline.pipe",
 			"id": "embedding_transformer_2",
-			"provider": "embedding_transformer",
+			"provider": "rocketride.embedding_transformer",
 			"ran": {
 				"model": "sentence-transformers/multi-qa-MiniLM-L6-cos-v1",
 				"profile": "miniLM"
@@ -1593,7 +1593,7 @@
 		{
 			"file": "examples/rag-pipeline.pipe",
 			"id": "prompt_1",
-			"provider": "prompt",
+			"provider": "rocketride.prompt",
 			"ran": {
 				"instructions": [
 					"Use the provided context to answer the question accurately. If the context does not contain relevant information, say so."
@@ -1603,7 +1603,7 @@
 		{
 			"file": "examples/rag-pipeline.pipe",
 			"id": "llm_openai_1",
-			"provider": "llm_openai",
+			"provider": "rocketride.llm_openai",
 			"ran": {
 				"model": "gpt-4o",
 				"modelOutputTokens": 16384,
@@ -1613,17 +1613,17 @@
 		{
 			"file": "examples/rag-rerank-pipeline.pipe",
 			"id": "webhook_1",
-			"provider": "webhook",
+			"provider": "rocketride.webhook",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "webhook"
+				"type": "rocketride.webhook"
 			}
 		},
 		{
 			"file": "examples/rag-rerank-pipeline.pipe",
 			"id": "preprocessor_langchain_1",
-			"provider": "preprocessor_langchain",
+			"provider": "rocketride.preprocessor_langchain",
 			"ran": {
 				"mode": "strlen",
 				"splitter": "RecursiveCharacterTextSplitter",
@@ -1633,7 +1633,7 @@
 		{
 			"file": "examples/rag-rerank-pipeline.pipe",
 			"id": "embedding_transformer_1",
-			"provider": "embedding_transformer",
+			"provider": "rocketride.embedding_transformer",
 			"ran": {
 				"model": "sentence-transformers/multi-qa-MiniLM-L6-cos-v1",
 				"profile": "miniLM"
@@ -1642,7 +1642,7 @@
 		{
 			"file": "examples/rag-rerank-pipeline.pipe",
 			"id": "chroma_1",
-			"provider": "chroma",
+			"provider": "rocketride.chroma",
 			"ran": {
 				"collection": "documents",
 				"serverName": "chroma"
@@ -1656,17 +1656,17 @@
 		{
 			"file": "examples/rag-rerank-pipeline.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/rag-rerank-pipeline.pipe",
 			"id": "embedding_transformer_2",
-			"provider": "embedding_transformer",
+			"provider": "rocketride.embedding_transformer",
 			"ran": {
 				"model": "sentence-transformers/multi-qa-MiniLM-L6-cos-v1",
 				"profile": "miniLM"
@@ -1675,7 +1675,7 @@
 		{
 			"file": "examples/rag-rerank-pipeline.pipe",
 			"id": "chroma_2",
-			"provider": "chroma",
+			"provider": "rocketride.chroma",
 			"ran": {
 				"collection": "documents",
 				"serverName": "chroma",
@@ -1690,7 +1690,7 @@
 		{
 			"file": "examples/rag-rerank-pipeline.pipe",
 			"id": "rerank_cohere_1",
-			"provider": "rerank_cohere",
+			"provider": "rocketride.rerank_cohere",
 			"ran": {
 				"min_score": 0.0,
 				"model": "rerank-english-v3.0",
@@ -1701,7 +1701,7 @@
 		{
 			"file": "examples/rag-rerank-pipeline.pipe",
 			"id": "prompt_1",
-			"provider": "prompt",
+			"provider": "rocketride.prompt",
 			"ran": {
 				"instructions": [
 					"Use the provided context to answer the question accurately. If the context does not contain relevant information, say so."
@@ -1711,7 +1711,7 @@
 		{
 			"file": "examples/rag-rerank-pipeline.pipe",
 			"id": "llm_openai_1",
-			"provider": "llm_openai",
+			"provider": "rocketride.llm_openai",
 			"ran": {
 				"model": "gpt-4o",
 				"modelOutputTokens": 16384,
@@ -1721,17 +1721,17 @@
 		{
 			"file": "examples/rocketride-vector-agent.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/rocketride-vector-agent.pipe",
 			"id": "agent_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "",
 				"instructions": [
@@ -1750,7 +1750,7 @@
 		{
 			"file": "examples/rocketride-vector-agent.pipe",
 			"id": "llm_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-haiku-4-5",
 				"modelOutputTokens": 64000,
@@ -1760,7 +1760,7 @@
 		{
 			"file": "examples/rocketride-vector-agent.pipe",
 			"id": "memory_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"ran": {},
 			"notASettingNow": [
 				"type"
@@ -1769,7 +1769,7 @@
 		{
 			"file": "examples/rocketride-vector-agent.pipe",
 			"id": "rrvector_1",
-			"provider": "rocketride_vector",
+			"provider": "rocketride.rocketride_vector",
 			"ran": {
 				"allow_write": false,
 				"collection": "knowledge_base",
@@ -1789,17 +1789,17 @@
 		{
 			"file": "examples/slack-agent.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/slack-agent.pipe",
 			"id": "agent_rocketride_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "",
 				"instructions": [
@@ -1818,7 +1818,7 @@
 		{
 			"file": "examples/slack-agent.pipe",
 			"id": "memory_internal_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"ran": {},
 			"notASettingNow": [
 				"type"
@@ -1827,7 +1827,7 @@
 		{
 			"file": "examples/slack-agent.pipe",
 			"id": "llm_anthropic_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
@@ -1837,7 +1837,7 @@
 		{
 			"file": "examples/tool-pipe-diamond.pipe",
 			"id": "agent_llm_1",
-			"provider": "llm_openai_api",
+			"provider": "rocketride.llm_openai_api",
 			"ran": {
 				"model": "llama3.1",
 				"modelTotalTokens": 32768
@@ -1846,7 +1846,7 @@
 		{
 			"file": "examples/tool-pipe-diamond.pipe",
 			"id": "pipe_tool_1",
-			"provider": "tool_pipe",
+			"provider": "rocketride.tool_pipe",
 			"ran": {
 				"return_type": "answers",
 				"tool_description": "Runs the user's text through a two-branch (diamond) sub-pipeline and returns a single merged answer. Call this for every user message."
@@ -1855,7 +1855,7 @@
 		{
 			"file": "examples/tool-pipe-diamond.pipe",
 			"id": "sub_llm_1",
-			"provider": "llm_openai_api",
+			"provider": "rocketride.llm_openai_api",
 			"ran": {
 				"model": "llama3.1",
 				"modelTotalTokens": 32768
@@ -1864,7 +1864,7 @@
 		{
 			"file": "examples/tool-pipe-nested.pipe",
 			"id": "agent_1_llm",
-			"provider": "llm_openai_api",
+			"provider": "rocketride.llm_openai_api",
 			"ran": {
 				"model": "llama3.1",
 				"modelTotalTokens": 32768
@@ -1873,7 +1873,7 @@
 		{
 			"file": "examples/tool-pipe-nested.pipe",
 			"id": "tp1",
-			"provider": "tool_pipe",
+			"provider": "rocketride.tool_pipe",
 			"ran": {
 				"return_type": "answers",
 				"tool_description": "Runs the input through an inner agent pipeline and returns its answer. Call this for every message."
@@ -1882,7 +1882,7 @@
 		{
 			"file": "examples/tool-pipe-nested.pipe",
 			"id": "agent_2_llm",
-			"provider": "llm_openai_api",
+			"provider": "rocketride.llm_openai_api",
 			"ran": {
 				"model": "llama3.1",
 				"modelTotalTokens": 32768
@@ -1891,7 +1891,7 @@
 		{
 			"file": "examples/tool-pipe-nested.pipe",
 			"id": "tp2",
-			"provider": "tool_pipe",
+			"provider": "rocketride.tool_pipe",
 			"ran": {
 				"return_type": "answers",
 				"tool_description": "Runs the input through a two-branch (diamond) sub-pipeline and returns a merged answer. Call this for every message."
@@ -1900,7 +1900,7 @@
 		{
 			"file": "examples/tool-pipe-nested.pipe",
 			"id": "sub_llm2",
-			"provider": "llm_openai_api",
+			"provider": "rocketride.llm_openai_api",
 			"ran": {
 				"model": "llama3.1",
 				"modelTotalTokens": 32768
@@ -1909,17 +1909,17 @@
 		{
 			"file": "examples/tool_sheets_agent.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/tool_sheets_agent.pipe",
 			"id": "agent_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "",
 				"instructions": [
@@ -1937,7 +1937,7 @@
 		{
 			"file": "examples/tool_sheets_agent.pipe",
 			"id": "llm_1",
-			"provider": "llm_openai",
+			"provider": "rocketride.llm_openai",
 			"ran": {
 				"model": "gpt-4o",
 				"modelOutputTokens": 16384,
@@ -1947,7 +1947,7 @@
 		{
 			"file": "examples/tool_sheets_agent.pipe",
 			"id": "memory_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"ran": {},
 			"notASettingNow": [
 				"type"
@@ -1956,7 +1956,7 @@
 		{
 			"file": "examples/tool_sheets_agent.pipe",
 			"id": "sheets_1",
-			"provider": "tool_sheets",
+			"provider": "rocketride.tool_sheets",
 			"ran": {
 				"access": "write",
 				"authType": "connection"
@@ -1970,17 +1970,17 @@
 		{
 			"file": "examples/xtrace-memory-agent.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "examples/xtrace-memory-agent.pipe",
 			"id": "agent_rocketride_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "",
 				"instructions": [
@@ -1999,7 +1999,7 @@
 		{
 			"file": "examples/xtrace-memory-agent.pipe",
 			"id": "memory_internal_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"ran": {},
 			"notASettingNow": [
 				"type"
@@ -2008,7 +2008,7 @@
 		{
 			"file": "examples/xtrace-memory-agent.pipe",
 			"id": "tool_xtrace_memory_1",
-			"provider": "tool_xtrace_memory",
+			"provider": "rocketride.tool_xtrace_memory",
 			"ran": {
 				"agent_id": "assistant",
 				"app_id": "",
@@ -2017,7 +2017,7 @@
 				"ingest_timeout": 30,
 				"search_limit": 10,
 				"search_mode": "compose",
-				"type": "tool_xtrace_memory",
+				"type": "rocketride.tool_xtrace_memory",
 				"wait": true
 			},
 			"notASettingNow": [
@@ -2028,7 +2028,7 @@
 		{
 			"file": "examples/xtrace-memory-agent.pipe",
 			"id": "llm_anthropic_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
@@ -2041,17 +2041,17 @@
 		{
 			"file": "nodes/src/nodes/agent_deepagent/example.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "nodes/src/nodes/agent_deepagent/example.pipe",
 			"id": "agent_deepagent_1",
-			"provider": "agent_deepagent",
+			"provider": "rocketride.agent_deepagent",
 			"ran": {
 				"agent_description": "Researches a question across the web and reports back with sources.",
 				"instructions": [
@@ -2067,7 +2067,7 @@
 		{
 			"file": "nodes/src/nodes/agent_deepagent/example.pipe",
 			"id": "llm_anthropic_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
@@ -2077,17 +2077,17 @@
 		{
 			"file": "nodes/src/nodes/agent_llamaindex/example.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "nodes/src/nodes/agent_llamaindex/example.pipe",
 			"id": "agent_llamaindex_1",
-			"provider": "agent_llamaindex",
+			"provider": "rocketride.agent_llamaindex",
 			"ran": {
 				"agent_description": "General-purpose assistant that can call tools to answer questions.",
 				"instructions": [
@@ -2099,7 +2099,7 @@
 		{
 			"file": "nodes/src/nodes/agent_llamaindex/example.pipe",
 			"id": "llm_anthropic_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
@@ -2109,17 +2109,17 @@
 		{
 			"file": "nodes/src/nodes/db_postgres/example.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "nodes/src/nodes/db_postgres/example.pipe",
 			"id": "llm_anthropic_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
@@ -2129,17 +2129,17 @@
 		{
 			"file": "nodes/src/nodes/llm_anthropic/example.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "nodes/src/nodes/llm_anthropic/example.pipe",
 			"id": "llm_anthropic_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
@@ -2149,7 +2149,7 @@
 		{
 			"file": "nodes/src/nodes/media_inspect/example.pipe",
 			"id": "media",
-			"provider": "media_inspect",
+			"provider": "rocketride.media_inspect",
 			"ran": {
 				"chunk_kb": 1024,
 				"event_type": "media_inspect",
@@ -2164,7 +2164,7 @@
 		{
 			"file": "nodes/src/nodes/media_inspect/example.pipe",
 			"id": "save_image",
-			"provider": "filestore",
+			"provider": "rocketride.filestore",
 			"ran": {
 				"onConflict": "unique",
 				"targetDir": "media-results/image"
@@ -2173,27 +2173,27 @@
 		{
 			"file": "nodes/src/nodes/ocr/example.pipe",
 			"id": "webhook_1",
-			"provider": "webhook",
+			"provider": "rocketride.webhook",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "webhook"
+				"type": "rocketride.webhook"
 			}
 		},
 		{
 			"file": "nodes/src/nodes/store_qdrant/example.pipe",
 			"id": "webhook_1",
-			"provider": "webhook",
+			"provider": "rocketride.webhook",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "webhook"
+				"type": "rocketride.webhook"
 			}
 		},
 		{
 			"file": "nodes/src/nodes/store_qdrant/example.pipe",
 			"id": "preprocessor_langchain_1",
-			"provider": "preprocessor_langchain",
+			"provider": "rocketride.preprocessor_langchain",
 			"ran": {
 				"mode": "strlen",
 				"splitter": "RecursiveCharacterTextSplitter",
@@ -2203,7 +2203,7 @@
 		{
 			"file": "nodes/src/nodes/store_qdrant/example.pipe",
 			"id": "embedding_transformer_1",
-			"provider": "embedding_transformer",
+			"provider": "rocketride.embedding_transformer",
 			"ran": {
 				"model": "sentence-transformers/multi-qa-MiniLM-L6-cos-v1",
 				"profile": "miniLM"
@@ -2212,17 +2212,17 @@
 		{
 			"file": "nodes/src/nodes/store_qdrant/example.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "nodes/src/nodes/store_qdrant/example.pipe",
 			"id": "embedding_transformer_2",
-			"provider": "embedding_transformer",
+			"provider": "rocketride.embedding_transformer",
 			"ran": {
 				"model": "sentence-transformers/multi-qa-MiniLM-L6-cos-v1",
 				"profile": "miniLM"
@@ -2231,7 +2231,7 @@
 		{
 			"file": "nodes/src/nodes/store_qdrant/example.pipe",
 			"id": "prompt_1",
-			"provider": "prompt",
+			"provider": "rocketride.prompt",
 			"ran": {
 				"instructions": [
 					"Use the provided context to answer the question accurately. If the context does not contain relevant information, say so."
@@ -2241,7 +2241,7 @@
 		{
 			"file": "nodes/src/nodes/store_qdrant/example.pipe",
 			"id": "llm_openai_1",
-			"provider": "llm_openai",
+			"provider": "rocketride.llm_openai",
 			"ran": {
 				"model": "gpt-4o",
 				"modelOutputTokens": 16384,
@@ -2251,17 +2251,17 @@
 		{
 			"file": "nodes/src/nodes/tool_github/example.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "nodes/src/nodes/tool_github/example.pipe",
 			"id": "agent_rocketride_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "Repository assistant that can read code, issues and pull requests.",
 				"instructions": [],
@@ -2275,7 +2275,7 @@
 		{
 			"file": "nodes/src/nodes/tool_github/example.pipe",
 			"id": "llm_anthropic_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
@@ -2285,17 +2285,17 @@
 		{
 			"file": "nodes/src/nodes/tool_redis/agent-example.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "nodes/src/nodes/tool_redis/agent-example.pipe",
 			"id": "llm_gemini_1",
-			"provider": "llm_gemini",
+			"provider": "rocketride.llm_gemini",
 			"ran": {
 				"model": "models/gemini-3.6-flash",
 				"modelOutputTokens": 65536,
@@ -2305,17 +2305,17 @@
 		{
 			"file": "nodes/src/nodes/tool_tenki/example.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "nodes/src/nodes/tool_tenki/example.pipe",
 			"id": "agent_rocketride_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "Writes code, runs it in a disposable Linux sandbox, and reports what actually happened.",
 				"instructions": [
@@ -2333,7 +2333,7 @@
 		{
 			"file": "nodes/src/nodes/tool_tenki/example.pipe",
 			"id": "llm_anthropic_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"ran": {
 				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
@@ -2343,7 +2343,7 @@
 		{
 			"file": "nodes/src/nodes/tool_tenki/example.pipe",
 			"id": "memory_internal_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"ran": {},
 			"notASettingNow": [
 				"type"
@@ -2352,7 +2352,7 @@
 		{
 			"file": "nodes/test/discord/live/engine_min.pipe",
 			"id": "discord_1",
-			"provider": "discord",
+			"provider": "rocketride.discord",
 			"ran": {
 				"allowedBotIds": [],
 				"allowedMentionRoleIds": [
@@ -2373,7 +2373,7 @@
 				"threadAutoArchiveMinutes": 1440,
 				"threadName": "{content}",
 				"threadNameMaxLength": 90,
-				"type": "discord"
+				"type": "rocketride.discord"
 			},
 			"notASettingNow": [
 				"hideForm",
@@ -2383,7 +2383,7 @@
 		{
 			"file": "nodes/test/discord/live/engine_min.pipe",
 			"id": "prompt_1",
-			"provider": "prompt",
+			"provider": "rocketride.prompt",
 			"ran": {
 				"instructions": [
 					"You are a helpful assistant answering questions in a Discord channel.",
@@ -2394,7 +2394,7 @@
 		{
 			"file": "nodes/test/discord/live/engine_min.pipe",
 			"id": "llm_openai_1",
-			"provider": "llm_openai",
+			"provider": "rocketride.llm_openai",
 			"ran": {
 				"model": "gpt-5.2",
 				"modelOutputTokens": 128000,
@@ -2404,47 +2404,47 @@
 		{
 			"file": "packages/client-mcp/src/rocketride_mcp/pipelines/simpleparser.json",
 			"id": "webhook_1",
-			"provider": "webhook",
+			"provider": "rocketride.webhook",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "webhook"
+				"type": "rocketride.webhook"
 			}
 		},
 		{
 			"file": "packages/n8n-nodes/examples/rocketride-webhook.pipe",
 			"id": "webhook_1",
-			"provider": "webhook",
+			"provider": "rocketride.webhook",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "webhook"
+				"type": "rocketride.webhook"
 			}
 		},
 		{
 			"file": "pipelines/exa-search-working.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "pipelines/git_agent_example.pipe",
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"file": "pipelines/git_agent_example.pipe",
 			"id": "agent_langchain_1",
-			"provider": "agent_langchain",
+			"provider": "rocketride.agent_langchain",
 			"ran": {
 				"agent_description": "",
 				"instructions": [
@@ -2466,7 +2466,7 @@
 		{
 			"file": "pipelines/git_agent_example.pipe",
 			"id": "llm_gemini_1",
-			"provider": "llm_gemini",
+			"provider": "rocketride.llm_gemini",
 			"ran": {
 				"customModel": "gemini-3.1-flash-lite-preview",
 				"modelOutputTokens": 65536,
@@ -2486,13 +2486,13 @@
 		{
 			"file": "pipelines/git_agent_example.pipe",
 			"id": "tool_git_1",
-			"provider": "tool_git",
+			"provider": "rocketride.tool_git",
 			"ran": {
 				"authType": "connection",
 				"readOnlyMode": true,
 				"repoPath": "/path/to/your/repository",
 				"safeMode": true,
-				"type": "tool_git"
+				"type": "rocketride.tool_git"
 			},
 			"notASettingNow": [
 				"sshKey",
@@ -2502,17 +2502,17 @@
 		{
 			"file": "pipelines/text_file_to_audio.pipe",
 			"id": "dropper_1",
-			"provider": "dropper",
+			"provider": "rocketride.dropper",
 			"ran": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "dropper"
+				"type": "rocketride.dropper"
 			}
 		},
 		{
 			"file": "pipelines/text_file_to_audio.pipe",
 			"id": "audio_tts_1",
-			"provider": "audio_tts",
+			"provider": "rocketride.audio_tts",
 			"ran": {
 				"kokoro_voice": "am_fenrir"
 			},

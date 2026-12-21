@@ -35,7 +35,7 @@ _MACRO = '$ENV[ROCKETRIDE_OPENAI_KEY]'
 
 def _pipeline(config):
     """One component holding ``config``."""
-    return {'schema': 2, 'components': [{'id': 'llm_1', 'provider': 'llm_openai', 'config': config}]}
+    return {'schema': 2, 'components': [{'id': 'llm_1', 'provider': 'rocketride.llm_openai', 'config': config}]}
 
 
 @pytest.mark.parametrize(

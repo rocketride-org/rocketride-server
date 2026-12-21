@@ -174,8 +174,8 @@ pipeline starts:
 ```json
 {
 	"id": "webhook_1",
-	"provider": "webhook",
-	"config": { "hideForm": true, "mode": "Source", "type": "webhook" }
+	"provider": "rocketride.webhook",
+	"config": { "hideForm": true, "mode": "Source", "type": "rocketride.webhook" }
 }
 ```
 
@@ -336,9 +336,9 @@ As a pipeline step (adapted from the shipped round-trip template):
 ```json
 {
 	"id": "tool_n8n_1",
-	"provider": "tool_n8n",
+	"provider": "rocketride.tool_n8n",
 	"config": {
-		"type": "tool_n8n",
+		"type": "rocketride.tool_n8n",
 		"authMode": "connection",
 		"workflow": "my-workflow-path",
 		"mode": "sync"
@@ -442,9 +442,9 @@ A complete minimal Q&A bot (`telegram -> question -> llm -> response_answers`; t
 	"components": [
 		{
 			"id": "telegram_1",
-			"provider": "telegram",
+			"provider": "rocketride.telegram",
 			"config": {
-				"type": "telegram",
+				"type": "rocketride.telegram",
 				"authMode": "connection",
 				"parameters": {
 					"mode": "polling"
@@ -453,19 +453,19 @@ A complete minimal Q&A bot (`telegram -> question -> llm -> response_answers`; t
 		},
 		{
 			"id": "question_1",
-			"provider": "question",
+			"provider": "rocketride.question",
 			"config": {},
 			"input": [{ "lane": "text", "from": "telegram_1" }]
 		},
 		{
 			"id": "llm_openai_1",
-			"provider": "llm_openai",
+			"provider": "rocketride.llm_openai",
 			"config": { "model": "gpt-4o" },
 			"input": [{ "lane": "questions", "from": "question_1" }]
 		},
 		{
 			"id": "response_answers_1",
-			"provider": "response_answers",
+			"provider": "rocketride.response_answers",
 			"config": { "laneName": "answers" },
 			"input": [{ "lane": "answers", "from": "llm_openai_1" }]
 		}
@@ -501,9 +501,8 @@ The **first answer** in the pipeline response is sent back to the originating ch
 automatically; additional answers are discarded, and no reply is sent if the pipeline
 produces none — so wire `response_*` nodes so the pipeline actually produces a response.
 Replies beyond Telegram's 4096-character limit are truncated with `...`; files above
-Telegram's 20 MB bot-API download limit are skipped. The task monitor shows the last 6
-characters of the bot token so you can verify which bot is connected without exposing the
-secret.
+Telegram's 20 MB bot-API download limit are skipped. The task monitor shows that a bot
+token is set and nothing of the token itself.
 
 ### Polling vs webhook mode
 
@@ -535,8 +534,8 @@ to any agent it is attached to. It has no data lanes — attach it on the contro
 ```json
 {
 	"id": "tool_http_request_1",
-	"provider": "tool_http_request",
-	"config": { "type": "tool_http_request" },
+	"provider": "rocketride.tool_http_request",
+	"config": { "type": "rocketride.tool_http_request" },
 	"control": [{ "classType": "tool", "from": "agent_rocketride_1" }]
 }
 ```
@@ -566,7 +565,7 @@ content_type}` — `json` is auto-parsed when the response is JSON, otherwise `n
 | `maxConcurrentRequests` | `5` | In-flight cap |
 
 These live directly in the node's `config`, e.g.
-`"config": { "type": "tool_http_request", "urlWhitelist": [{ "whitelistPattern": "^https://api\\.example\\.com/" }] }`.
+`"config": { "type": "rocketride.tool_http_request", "urlWhitelist": [{ "whitelistPattern": "^https://api\\.example\\.com/" }] }`.
 For production, always set `urlWhitelist`; an invalid regex fails config validation
 rather than widening the restriction. When a rate limit is hit the call fails immediately
 with a retry hint rather than queueing; set all three limits to `0` to disable rate
@@ -583,9 +582,9 @@ returned to the agent as it is. The whitelist is optional there and only narrows
 ```json
 {
 	"id": "tool_http_request_1",
-	"provider": "tool_http_request",
+	"provider": "rocketride.tool_http_request",
 	"config": {
-		"type": "tool_http_request",
+		"type": "rocketride.tool_http_request",
 		"authType": "connection",
 		"urlWhitelist": [{ "whitelistPattern": "^https://api\\.github\\.com(?:/|$)" }],
 		"defaultHeaders": [{ "headerName": "Accept", "headerValue": "application/vnd.github+json" }]

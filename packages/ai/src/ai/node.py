@@ -499,6 +499,10 @@ def _prepare_environment() -> None:
 
     # First on the path: a package a node brought at another version is the one this run imports
     sys.path.insert(0, site_libs)
+    # A run that holds its nodes imports them as nodes.<name> from <env>/nodes. The engine puts <env> on the
+    # path only if it exists as the engine starts, resolved; a container's is made above
+    if holds_nodes and not any(p and _same_folder(p, env_dir) for p in sys.path):
+        sys.path.insert(1, env_dir)
 
     from depends import install_nodes, use_environment, use_node_folders
 

@@ -394,7 +394,7 @@ def test_node_credential_is_the_services_declaration_only_where_it_applies(moded
     assert node_credential(STORE, {}) is None
     assert node_credential(STORE, {'auth': 'connection'}) == service_credential(STORE)
     # A service with no block, or none known: none either way
-    assert node_credential('webhook', {'auth': 'connection'}) is None
+    assert node_credential('rocketride.webhook', {'auth': 'connection'}) is None
 
 
 def test_a_bad_when_is_refused_where_a_bad_block_always_was(moded, monkeypatch):
@@ -447,7 +447,10 @@ def test_the_requirements_say_a_bad_declaration_rather_than_skip_it_in_silence(m
     monkeypatch.setitem(BLOCK, 'when', {'auth': ['vault']})
 
     assert pipeline_requirements(_stored(_node('store_1'))) == []
-    said = 'The services.json of store_q declares its credential wrongly: "credentials.when" gives "auth" \'vault\''
+    said = (
+        'The services.json of rocketride.store_q declares its credential wrongly: '
+        '"credentials.when" gives "auth" \'vault\''
+    )
     assert len(warned) == 1 and warned[0].startswith(said)
 
 
@@ -545,7 +548,7 @@ async def test_every_per_node_reader_goes_through_node_credential(catalog, engin
 # =============================================================================
 
 #: tool_slack's shape: a secret webhook URL; with one the node posts to it, with none it needs a connection.
-SLACK = 'slack_fx'
+SLACK = 'rocketride.slack_fx'
 SLACK_SCHEMA = {
     'capabilities': 0,
     'params': [],
@@ -556,7 +559,7 @@ SLACK_SCHEMA = {
 }
 
 #: tool_github's shape: a PAT under pat, a secret credential map; a PAT with no map needs a connection.
-GITHUB = 'github_fx'
+GITHUB = 'rocketride.github_fx'
 GITHUB_SCHEMA = {
     'capabilities': 0,
     'params': [],
@@ -664,7 +667,7 @@ def saved(catalog, monkeypatch):
     schemas = {SLACK: SLACK_SCHEMA, GITHUB: GITHUB_SCHEMA}
     for provider in (SLACK, GITHUB):
         monkeypatch.setitem(sharing.DEFAULTS, provider, defaults[provider])
-        monkeypatch.setitem(sharing.PATHS, provider, f'nodes.{provider}')
+        monkeypatch.setitem(sharing.PATHS, provider, f'nodes.{provider.rpartition(".")[2]}')
         monkeypatch.setitem(sharing.CLASSES, provider, ['tool'])
     base = rocketlib.getServiceDefinition
 

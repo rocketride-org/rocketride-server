@@ -1183,10 +1183,11 @@ def unmarked_pipe(archive: Any, pipes: List[Dict[str, Any]]) -> Optional[str]:
     """
     Why the first of a version's listed pipes that carries no format marker cannot run, or None when each carries it.
 
-    A run of an app's own pipe is refused without the root ``schema: 2``; a deploy refuses the version instead, in
-    the same words, after the file's path. Only entries named by a pipe ``pipes_of_zip`` listed are read, each entry
-    once through its own ``ZipInfo``, never again by name: a zip holding one name many times would otherwise have
-    its last (largest) entry decompressed once per record. So the bytes read here are bounded by what
+    A run of an app's own pipe is refused without the root ``schema: 2``, or for a node or a source's type not
+    named in full; a deploy refuses the version instead, in the same words, after the file's path. Only entries
+    named by a pipe ``pipes_of_zip`` listed are read, each entry once through its own ``ZipInfo``, never again by
+    name: a zip holding one name many times would otherwise have its last (largest) entry decompressed once per
+    record. So the bytes read here are bounded by what
     ``_zip_guard`` already let through, its decompressed-size cap (``_ZIP_MAX_UNPACKED``). An entry that does not
     parse to a pipeline object is no runnable pipe (``pipe_record`` would not have listed it) and is passed over.
 
@@ -1200,6 +1201,7 @@ def unmarked_pipe(archive: Any, pipes: List[Dict[str, Any]]) -> Optional[str]:
     import json as _json
 
     # Deferred, as the backends import it: the task package's init pulls the task server
+    from ai.modules.task.component_checks import source_type_problem
     from ai.modules.task.pipeline import format_marker_problem
 
     listed = {record['path'] for record in pipes}
@@ -1213,7 +1215,10 @@ def unmarked_pipe(archive: Any, pipes: List[Dict[str, Any]]) -> Optional[str]:
         pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
         if not isinstance(pipeline, dict):
             continue
-        problem = format_marker_problem(pipeline)
+        # A run of the pipe may start from any of its sources, each refused for a type that is not its node's name.
+        # A source node the engine does not hold (one served from the rail) is not known as a source here, so
+        # its type is checked only when it is the default or marked; a start from it refuses in the same words
+        problem = format_marker_problem(pipeline) or source_type_problem(pipeline)
         if problem is not None:
             return f'{item.filename}: {problem}'
     return None
@@ -2165,15 +2170,16 @@ async def resolve_app_pins(
         mode = snapshot.get('mode') or 'free'
         # Internal-pin serving status. A public (store) entry gets its real
         # status from the account layer. An internal (@me/@team) pin serves
-        # free UNLESS it is a cross-org PAID app (published by ANOTHER org): a
-        # subscription app must NOT be served free just because someone pinned
-        # it, so it safe-defaults to 'unsubscribed' and the SaaS account layer
-        # upgrades it to 'subscribed' only with an active subscription. An
+        # free UNLESS it is a cross-org subscription app or dev tool (published
+        # by ANOTHER org, app_rows.needs_subscription): such an app must NOT be
+        # served free just because someone pinned it, so it safe-defaults to
+        # 'unsubscribed' and the SaaS account layer upgrades it to
+        # 'subscribed' only with an active subscription. An
         # owner-org pin of its OWN paid app keeps 'deployed' — you do not
         # subscribe to your own app.
         if audience_type == 'public':
             app_status = 'free'
-        elif needs_subscription({**row, 'orgId': row_org}, org_id):
+        elif needs_subscription({**row, 'orgId': row_org}, org_id, account.platform_org_id()):
             app_status = 'unsubscribed'
         else:
             app_status = 'deployed'
@@ -2332,14 +2338,14 @@ async def entitled_serving(info: Optional[Any], artifact_id: str, kind: str = 'a
       catalog's own gate (``_catalog_entries``); without it here the catalog
       hid such an app while this route served its bytes to anyone.
 
-    - A binding of a SUBSCRIPTION app published by another org
+    - A binding of a SUBSCRIPTION app or a DEV TOOL published by another org
       (``app_rows.needs_subscription``, the inventory's own rule for
       ``unsubscribed``) entitles its version only to a subscriber. Such a
       version is listed in ``subscription`` unless another binding, or the
-      caller org's own rail, serves it without one. ``paywall`` and ``free``
-      apps are never listed: a paywall app's paid features are the app's own
-      check, made inside it. A pipe is not served under a subscription here
-      (its calls are gated by ``store_gate``).
+      caller org's own rail, serves it without one. Other ``paywall`` and
+      ``free`` apps are never listed: a paywall app's paid features are the
+      app's own check, made inside it. A pipe is not served under a
+      subscription here (its calls are gated by ``store_gate``).
 
     ``info`` None = anonymous: public rows only (the pre-auth landing), in
     nobody's org, so a subscription app's bytes are not served to them.
@@ -2399,7 +2405,9 @@ async def entitled_serving(info: Optional[Any], artifact_id: str, kind: str = 'a
             dirs[version] = serving_dir_of(kind, artifact_path)
             # The publisher is the row's org (the caller's own for a row
             # that names none, as the inventory reads it)
-            if kind == 'app' and needs_subscription({**row, 'orgId': row.get('orgId') or org_id}, org_id):
+            if kind == 'app' and needs_subscription(
+                {**row, 'orgId': row.get('orgId') or org_id}, org_id, account.platform_org_id()
+            ):
                 gated.add(version)
                 # The same files the catalog links (resolve_app_pins): what a
                 # caller weighing the subscription is shown

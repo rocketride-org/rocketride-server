@@ -191,7 +191,7 @@ async def test_a_running_engine_passes_either_wait(self_driven, start):
 def _control_for_data():
     """A live control whose refusal can name its source and address."""
     return SimpleNamespace(
-        dormant=False, teamId='team-1', source='listen_1', provider='telegram', address='acme.bot.listen_1'
+        dormant=False, teamId='team-1', source='listen_1', provider='rocketride.telegram', address='acme.bot.listen_1'
     )
 
 

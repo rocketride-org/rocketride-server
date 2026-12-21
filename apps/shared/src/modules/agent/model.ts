@@ -39,7 +39,7 @@ import type { QuestionSpec } from './wave/plan';
 // THE CHOICE
 // =============================================================================
 
-/** A provider: its chat node's name after `llm_` (`anthropic` for `llm_anthropic`). */
+/** A provider: its chat node's name after `rocketride.llm_` (`anthropic` for `rocketride.llm_anthropic`). */
 export type ProviderId = string;
 
 /**

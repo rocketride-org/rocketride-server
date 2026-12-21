@@ -287,7 +287,9 @@ def _named_error(e: BaseException) -> RuntimeError:
     """
     reason = _first_use_reason(e)
     if reason == 'refused the key':
-        return RuntimeError("Pinecone: Pinecone refused the key: check the node's API key")
+        return RuntimeError(
+            'Pinecone: Pinecone refused the key: check the connection chosen for this node in Agent Connections'
+        )
     if reason is not None:
         return RuntimeError(
             f"Pinecone: could not reach Pinecone ({reason}): check this server's network access to Pinecone"

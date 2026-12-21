@@ -52,7 +52,7 @@ Flags are never abbreviated: write `--uri`, not `--ur`.
 | Step | Do this |
 |---|---|
 | Set up or refresh the workspace | `rocketride init` (first time and whenever the server changes); `rocketride login --apikey ""` when development credentials are rejected, `rocketride login --deploy --uri <uri> --apikey ""` for deployment ones (see `login` below) |
-| Find components and their config fields | Read `.rocketride/services-catalog.json` and `.rocketride/schema/` — synced by `init`; there is no lookup command (ROCKETRIDE_COMPONENT_REFERENCE.md explains the shapes) |
+| Find components and their config fields | Read `.rocketride/services-catalog.json` and `.rocketride/schema/` — synced by `init` (and by the editor on connect); each schema file is the node's full definition as the server serves it to the workspace's connection, fetched only when the node has no file or its digest or the server's version changed, and the folder holds exactly the nodes the server serves. A failed fetch leaves the previous file (or none) and `init` reports the catalog as incomplete (exit 1, `catalog` in its `--json` result); a linked `.rocketride` or `.rocketride/schema` is refused. Restart a local server after editing a node's definition before syncing. There is no lookup command (ROCKETRIDE_COMPONENT_REFERENCE.md explains the shapes) |
 | Validate a pipeline | `rocketride validate path/to/pipeline.pipe` (globs allowed) |
 | Run a pipeline | `rocketride start --pipeline file.pipe` prints the task token; `rocketride upload files/* --pipeline file.pipe` starts, uploads, and terminates in one go |
 | See what is running, stop it | `rocketride list`, `rocketride stop --token TOKEN` |
@@ -79,6 +79,17 @@ loop is a command.
   into a `.env` with no development pair; a `.env` holding another pair is
   left as it is (`login` replaces it). Neither `init` nor `login` writes a
   key into a `.env` that git tracks.
+  The catalog step fetches each node's full definition with
+  `getService(name)`, only for a node with no file, a changed digest or
+  server version, or a file that is not the one the sync wrote. A node that
+  could not be fetched makes the run degraded: the other steps still run,
+  `init` exits 1, and the `--json` result carries `initialized: false` and
+  `catalog` (`{fetched, kept, removed, failed, skipped}`). Run `init` again
+  to retry. A `.rocketride` or `.rocketride/schema` that is a link, is not a
+  folder, or resolves outside the workspace stops `init` (at its start, or
+  when the catalog step or the check before the package and docs writes
+  finds it) before it writes anything more, with the same exit code and
+  `catalog: {refused}` with the reason.
 - `rocketride login [--deploy] [--apikey <key>]` — (re)authenticate and
   save credentials to `.env` (and make `.env` git-ignored in the same
   step). OSS servers take an API key; saas servers open the browser to
@@ -315,11 +326,11 @@ team order decide. Output shows each row's handle (`@me`, `@<team>`,
 pipeline deploys under its file name.
 
 ```bash
-rocketride deploy add pipelines/ingest/ingest.pipe --comment "v2 parse" [--deploy-to <team>]   # next registry version from ONE .pipe: the pipe plus the readme, icon and README-referenced files its store block names; a folder argument is refused (--kind pipe|node; --deploy-to also points a team at it in the same call)
+rocketride deploy add pipelines/ingest/ingest.pipe --comment "v2 parse" [--deploy-to <team>]   # next registry version from ONE .pipe: the pipe plus the readme, icon and README-referenced files its store block names; a folder argument is refused (--kind pipe|node; --deploy-to also points a team at it in the same call, says whether it is live there, and adds the `deployment` to --json)
 rocketride deploy publish <projectId> 3 --team <team>             # point the team at version 3
 rocketride deploy list                                              # deployments overview
 rocketride deploy get <projectId> --team <team>                   # one deployment's state + schedules
-rocketride deploy versions <projectId>                              # registry versions
+rocketride deploy versions <projectId>                              # registry versions, each with its state (private, submit, ready, rejected, failed; none on a version stored before versions had one)
 rocketride deploy artifact <projectId> <version>                    # fetch one registry version's artifact JSON
 rocketride deploy interfaces <address>                              # the callable nodes of the publication that answers the address (a rooted one, @<team>/..., reads one rung), by classType (no engine started)
 rocketride deploy history <projectId>                               # deploy/publish audit trail, every row (list, versions, history and failures read the server's pages in turn)

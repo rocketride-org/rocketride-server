@@ -167,7 +167,7 @@ def _pipeline(*components: str, source='parsePDF', project_id='docBrain'):
         'schema': 2,
         'project_id': project_id,
         'source': source,
-        'components': [{'id': cid, 'provider': 'webhook', 'config': {}} for cid in components],
+        'components': [{'id': cid, 'provider': 'rocketride.webhook', 'config': {}} for cid in components],
     }
 
 

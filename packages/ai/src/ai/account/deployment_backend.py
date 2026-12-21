@@ -793,8 +793,11 @@ class FileDeploymentBackend:
                 dep['version'] = version
                 # A pointer move revives a removed/errored deployment — and
                 # RE-STAMPS the billing team: each pointer move re-decides.
+                # A disabled one stays disabled: it is the owner's kill switch,
+                # and only enable lifts it, whatever version it points at
                 dep['billingTeamId'] = billing_team_id
-                dep['state'] = 'enabled'
+                if dep.get('state') != 'disabled':
+                    dep['state'] = 'enabled'
             dep['updatedAt'] = now
             dep['updatedBy'] = who
             # The pointer-move stamp: "published on". Only deploy() writes it —

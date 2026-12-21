@@ -57,7 +57,7 @@ PIPELINE = {
     'schema': 2,
     'project_id': 'proj-tk',
     'source': 'src',
-    'components': [{'id': 'src', 'provider': 'webhook', 'config': {}}],
+    'components': [{'id': 'src', 'provider': 'rocketride.webhook', 'config': {}}],
 }
 
 
@@ -139,7 +139,7 @@ def _live_run(user_id='user-1', complete=False):
     control.developer_id = 'acme'
     control.pipeline = json.loads(json.dumps(PIPELINE))
     control.source = 'src'
-    control.provider = 'webhook'
+    control.provider = 'rocketride.webhook'
     control.project_id = 'proj-tk'
     control.address = ADDRESS
     control.id = ADDRESS

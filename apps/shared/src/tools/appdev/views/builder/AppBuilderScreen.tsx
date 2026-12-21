@@ -84,6 +84,13 @@ export interface IAppBuilderScreenProps {
 	app: AppSummary;
 	/** Host-rendered live preview surface (iframe wrapper). */
 	previewPane?: React.ReactNode;
+	/**
+	 * Show only the preview panel: its toolbar and frame, no tab strip, no
+	 * Preview/Components row, no console. The stored tab, pane and console
+	 * choices are left as they are, so turning it off shows them again.
+	 * Default false.
+	 */
+	previewOnly?: boolean;
 }
 
 // =============================================================================
@@ -105,6 +112,13 @@ const styles: Record<string, React.CSSProperties> = {
 		display: 'flex',
 		flexDirection: 'column',
 	},
+	// One stage view's layer: fills the body as the view did when it was the
+	// body's only child; `display` is set per render (flex shown, none hidden).
+	layer: {
+		flex: 1,
+		minHeight: 0,
+		flexDirection: 'column',
+	},
 	trailing: {
 		fontSize: 11,
 		fontFamily: 'var(--rr-font-mono, Consolas, monospace)',
@@ -124,7 +138,7 @@ const styles: Record<string, React.CSSProperties> = {
  * @param props - See {@link IAppBuilderScreenProps}.
  */
 export const AppBuilderScreen: React.FC<IAppBuilderScreenProps> = ({
-	host, app, previewPane,
+	host, app, previewPane, previewOnly = false,
 }) => {
 	// ── Stage — the active activity view ─────────────────────────────────
 	// Persisted HERE, not by the host: it is a pref like every other App
@@ -157,29 +171,75 @@ export const AppBuilderScreen: React.FC<IAppBuilderScreenProps> = ({
 		host.setPref?.(STAGE_PREF_KEY, next);
 	};
 
+	// Preview-only shows DESIGN without selecting it: the stored stage stays
+	// what the strip last chose, so turning preview-only off lands there again.
+	const shown: AppBuilderStage = previewOnly ? 'design' : stage;
+
+	// ── Stage lifetime — a view mounts on its first showing, then stays ──
+	// Hiding a view must not drop it: an unsaved Package or Deploy draft
+	// would be reloaded from disk on its next mount, and the preview (its
+	// iframe and dev session) rebooted, by a tab switch or a Coder/Builder
+	// switch, neither of which asks to discard anything. A view never shown
+	// is never mounted. Adjusted during render (React's derived-state
+	// pattern) so the newly shown view mounts in this same pass.
+	const [visited, setVisited] = useState<ReadonlySet<AppBuilderStage>>(() => new Set([shown]));
+	if (!visited.has(shown)) setVisited(new Set(visited).add(shown));
+
+	/**
+	 * The style of a stage view's layer: laid out like the body while shown,
+	 * display:none while hidden. A hidden layer measures 0x0; DesignView
+	 * keeps its last real size through that and re-measures when shown.
+	 *
+	 * @param id - The stage the layer holds.
+	 * @returns The layer's style.
+	 */
+	const layer = (id: AppBuilderStage): React.CSSProperties => ({ ...styles.layer, display: shown === id ? 'flex' : 'none' });
+
+	// Each retained view is told whether it is the one shown (`active`).
+	// Hiding is not enough on its own: a hidden view's open dialog keeps the
+	// keyboard and a portalled menu stays on screen, so an inactive view
+	// closes them; and a hidden view sees no package.json edit, so a view
+	// shown again re-reads the file, carrying only the fields its user
+	// changed in an unsaved draft.
+
+	// Every child below keeps its slot whether preview-only is on or off (a
+	// hidden piece renders `false` in its place), so DesignView, and the
+	// preview iframe inside it, is the same instance across a switch.
 	return (
 		<div style={styles.wrap}>
 			{/* Top strip — the stock TabControl with the id·version note */}
-			<TabControl
-				menu={viewMenu}
-				activeId={stage}
-				onSelect={selectStage}
-				trailing={
-					<span style={styles.trailing}>
-						{app.id}{app.version ? ` · v${app.version}` : ''}
-					</span>
-				}
-			/>
+			{!previewOnly && (
+				<TabControl
+					menu={viewMenu}
+					activeId={stage}
+					onSelect={selectStage}
+					trailing={
+						<span style={styles.trailing}>
+							{app.id}{app.version ? ` · v${app.version}` : ''}
+						</span>
+					}
+				/>
+			)}
 
-			{/* Active view body */}
+			{/* View body — every visited view, the shown one visible */}
 			<div style={styles.body}>
-				{stage === 'design' && (
-					<DesignView host={host} previewPane={previewPane} />
+				{visited.has('design') && (
+					<div style={layer('design')}>
+						<DesignView host={host} previewPane={previewPane} previewOnly={previewOnly} active={shown === 'design'} />
+					</div>
 				)}
 				{/* The files carry the app's SLUG; the organization that deploys
 				    attaches its developer id, so there is no namespace to gate. */}
-				{stage === 'package' && <PackageView host={host} app={app} onNavigate={selectStage} />}
-				{stage === 'deploy' && <DeployView host={host} app={app} />}
+				{visited.has('package') && (
+					<div style={layer('package')}>
+						<PackageView host={host} app={app} onNavigate={selectStage} active={shown === 'package'} />
+					</div>
+				)}
+				{visited.has('deploy') && (
+					<div style={layer('deploy')}>
+						<DeployView host={host} app={app} active={shown === 'deploy'} />
+					</div>
+				)}
 			</div>
 		</div>
 	);

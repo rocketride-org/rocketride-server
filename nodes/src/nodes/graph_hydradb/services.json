@@ -7,7 +7,7 @@
 	//
 	// Required: The protocol is the endpoint protocol
 	//
-	"protocol": "db_hydradb://",
+	"protocol": "rocketride.db_hydradb://",
 	//
 	// Required: Class type of the node - a database that is also an agent-callable tool
 	//

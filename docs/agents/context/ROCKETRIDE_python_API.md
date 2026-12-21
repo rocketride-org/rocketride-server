@@ -101,7 +101,7 @@ A Qdrant node with its collection written in; the service's server and key are t
 ```json
 {
 	"id": "qdrant_1",
-	"provider": "qdrant",
+	"provider": "rocketride.qdrant",
 	"config": { "collection": "my_documents" },
 	"input": [{ "lane": "documents", "from": "embedding_transformer_1" }]
 }
@@ -213,7 +213,7 @@ Deauthenticate: sends a `deauth` request to the server and clears client-side au
 
 #### `def get_account_info() -> Optional[ConnectResult]`
 
-Return the `ConnectResult` from the last successful `login()`, or `None` if not authenticated. `ConnectResult` includes (all optional): `userToken` (durable `rr_` token the SDK reuses for reconnects), `userId`, `displayName`, `email`, `devTeam`, `organization` (with `id`, `name`, `permissions`, `teams`), `apps`, and `serverVersion`.
+Return the `ConnectResult` from the last successful `login()`, or `None` if not authenticated. `ConnectResult` includes (all optional): `userToken` (durable `rr_` token the SDK reuses for reconnects), `userId`, `displayName`, `email`, `devTeam`, `organization` (with `id`, `name`, `permissions`, `teams`), `apps`, `serverVersion`, and `platformPlan` (`{'appId', 'status', 'plan'}`: the organization's RocketRide plan, `status` `''` and `plan` `None` when it has none; absent on an open-source server, which sells no plans).
 
 #### `def get_apikey() -> Optional[str]`
 
@@ -347,11 +347,20 @@ A spec call addresses your own `@spec` rung: the server reuses your live control
 # A document pipeline: webhook source -> parse -> text response
 pipeline = {
     'components': [
-        {'id': 'webhook_1', 'provider': 'webhook', 'config': {'mode': 'Source', 'type': 'webhook'}},
-        {'id': 'parse_1', 'provider': 'parse', 'config': {}, 'input': [{'lane': 'tags', 'from': 'webhook_1'}]},
+        {
+            'id': 'webhook_1',
+            'provider': 'rocketride.webhook',
+            'config': {'mode': 'Source', 'type': 'rocketride.webhook'},
+        },
+        {
+            'id': 'parse_1',
+            'provider': 'rocketride.parse',
+            'config': {},
+            'input': [{'lane': 'tags', 'from': 'webhook_1'}],
+        },
         {
             'id': 'response_text_1',
-            'provider': 'response_text',
+            'provider': 'rocketride.response_text',
             'config': {'laneName': 'text'},
             'input': [{'lane': 'text', 'from': 'parse_1'}],
         },
@@ -482,11 +491,11 @@ Retrieve all service (component/connector) summaries from the server. Returns a 
 
 ### `async get_service(service: str) -> SERVICE_DEFINITION`
 
-Retrieve one service's FULL definition by name (e.g. `'ocr'`, `'parse'`, `'chat'`) including the configuration schema sections. Raises `ValueError` for an empty name and `RuntimeError` for an unknown service.
+Retrieve one service's FULL definition by name (e.g. `'rocketride.ocr'`, `'rocketride.parse'`, `'rocketride.chat'`) including the configuration schema sections. Raises `ValueError` for an empty name and `RuntimeError` for an unknown service.
 
 ```python
 services = await client.get_services()
-ocr = await client.get_service('ocr')
+ocr = await client.get_service('rocketride.ocr')
 ```
 
 ### `async tool(*, token: str, tool: str, node_id: str = '', input: dict = None, timeout: float = None) -> Any`
@@ -1133,6 +1142,8 @@ Billing and subscription operations: plans, checkout, portal, and compute credit
 
 **Subscriptions:**
 
+A call that takes an `app_id` takes `'rocketride.platform'` for RocketRide's own plans (Builder, Pro, Team), and an app's registry name for that app's plans.
+
 - `async get_details(org_id: str) -> list[BillingDetail]` — per-app subscription rows for the org.
 - `async get_product_prices(app_id: str) -> list[AppPrice]` — active plans for an app, month-first, formatted for a plan picker.
 - `async create_checkout_session(org_id: str, app_id: str, price_id: str, promotion_code: str | None = None) -> SubscribeResult` — create a Stripe subscription; returns `{'clientSecret', 'subscriptionId', 'status', 'intentType', 'trialDays'}`. `clientSecret` is `None` when the first invoice is $0 — the subscription is already active. `intentType` is `'payment'`, or `'setup'` for a plan with a free trial (the card is saved, nothing is charged yet: confirm a SETUP); `trialDays` is the plan's trial length (0 = none); with a trial and a card on file `clientSecret` is `None` and the trial has started.
@@ -1149,6 +1160,7 @@ Billing and subscription operations: plans, checkout, portal, and compute credit
 - `async list_credit_packs() -> list[CreditPack]` — purchasable credit packs from the catalog.
 - `async purchase_topup(org_id: str, price_id: str) -> dict` — charge the card on file for a top-up pack; returns `{'status'}` (`'succeeded'` or `'requires_action'`) plus `clientSecret` for 3DS when needed.
 - `async create_credit_checkout(org_id: str, pack_id: str, return_url: str) -> dict` — one-off Stripe Checkout for a credit pack; returns `{'url'}`.
+- `async create_topup_checkout(org_id: str, price_id: str, return_url: str) -> dict` — hosted Stripe Checkout for a token top-up pack, named by its Stripe price id; unlike `purchase_topup` it needs no card on file and no subscription (the tokens are credited when Stripe confirms the payment); org admins only; returns `{'url'}`.
 
 **Transactions and usage:**
 
@@ -1292,7 +1304,7 @@ pipeline = {
     'components': [
         {
             'id': str,  # Unique component identifier
-            'provider': str,  # Component type (e.g., 'webhook', 'parse', 'response_text')
+            'provider': str,  # Component type (e.g., 'rocketride.webhook', 'rocketride.parse', 'rocketride.response_text')
             'name': str,  # Human-readable name (optional)
             'description': str,  # Component description (optional)
             'config': dict,  # Component-specific configuration

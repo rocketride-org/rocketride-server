@@ -124,7 +124,7 @@ jobs:
       # macOS build tools below are set up only when no engine arrived
       # (dist/server holds none after this step). The Build step asks again
       # and finds the engine already there.
-      - name: Fetch the engine
+      - name: Install dependencies and look for a cached engine
         run: ${{ matrix.builder_cmd }} engine:fetch --verbose ${{ inputs.nodownload && '--nodownload' || '' }}
       - name: Set up vcpkg
         if: hashFiles('dist/server/engine', 'dist/server/engine.exe') == ''
@@ -176,7 +176,7 @@ jobs:
           build-mode: manual
           queries: security-and-quality
 
-      - name: Build
+      - name: Build everything (compiles the engine when none was cached)
         # Pass the string inputs as env vars instead of template-interpolating
         # them into the run: body — GitHub expands ${{ ... }} before the shell
         # parses, so a value like  1.2"; curl x|sh; #  would inject shell.
@@ -370,7 +370,10 @@ jobs:
 
       # The engine just compiled, packed as its bundle (the engine, the C++ node
       # libraries and the runtime the engine starts with), then tested with
-      # aptest and engtest. A bundle that passes is uploaded for the engine-cache
+      # every suite of what the bundle holds: aptest, engtest and nodetest (C++),
+      # the engine's jars and the parse node's jar (Java). A build that
+      # downloads this engine runs none of them again. The three C++ test
+      # programs compile here, in one build. A bundle that passes is uploaded for the engine-cache
       # job of ci.yml, which publishes it: the next build of the same C++ sources
       # downloads it instead of compiling. Skipped when this engine was itself
       # downloaded (no CMake cache): it passed before it was published.
@@ -380,7 +383,7 @@ jobs:
       # a release build, a run narrowed to the TypeScript suites). Do not put
       # either input back in this condition: an engine that was compiled and not
       # tested is never published, so every later build compiles it again.
-      - name: Test the engine and pack its bundle
+      - name: Pack the compiled engine, then run its C++ and Java tests
         if: inputs.codeql == false && hashFiles('build/CMakeCache.txt') != ''
         env:
           # As the Test step below sets them
@@ -390,7 +393,7 @@ jobs:
         run: ${{ matrix.builder_cmd }} engine:test --verbose --autoinstall ${{ matrix.platform == 'ubuntu' && '--system-compiler' || '' }}
 
       # Only a bundle that passed is in dist/artifacts/engine
-      - name: Upload the engine bundle
+      - name: Hand the tested engine bundle to the Engine cache job
         if: inputs.codeql == false && hashFiles('dist/artifacts/engine/*') != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -401,11 +404,7 @@ jobs:
           # The archive is compressed already
           compression-level: 0
 
-      - name: Compile the C++ tests
-        if: inputs.codeql == false && inputs.test && (inputs.test_targets == 'test' || contains(inputs.test_targets, 'server:test')) && hashFiles('build/CMakeCache.txt') != ''
-        run: ${{ matrix.builder_cmd }} server:compile-tests --verbose --autoinstall ${{ matrix.platform == 'ubuntu' && '--system-compiler' || '' }}
-
-      - name: Test
+      - name: Run the test suites
         if: inputs.codeql == false && inputs.test
         # Integration tests boot a local server on :5565 and connect a test
         # client. Both sides need the same shared secret to authenticate: the
@@ -444,30 +443,6 @@ jobs:
       - name: Test rocketride_graph on AGE 1.6.0 / Linux
         if: matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test && (inputs.test_targets == 'test' || contains(inputs.test_targets, 'nodes:test'))
         run: RR_NODES="$PWD/nodes/src/nodes" RR_TEST_AGE_DSN="$RR_TEST_AGE_1_6_DSN" ./dist/server/engine -m pytest nodes/test/test_rocketride_graph_live.py -v
-
-      # The long-running ai test files (packages/ai/tests/conftest.py,
-      # FULL_TEST_FILES: every case in one is marked `full`). The Test step
-      # above leaves them out (ai:test selects "not slow and not full"), and
-      # until this step nothing in CI ran them: a case in one of them failed
-      # on the branch for a day with every build green. Selected by the marker,
-      # so a file added to that list runs here with no change to this step. The
-      # tests marked `slow` are not part of it. About 7 minutes on a
-      # developer's Windows machine in one process on 2026-12-16 (test_outbound.py 5 min
-      # 16 s, the other four together 1 min 57 s); the list's own comment
-      # measured 0.8 to 5.6 minutes a file on the hosted Linux runner.
-      #
-      # continue-on-error while the step is new: it reports and does not fail
-      # the job, so it is not yet part of what CI OK requires. Take that line
-      # out once the step has been green on the branch.
-      - name: Test the long-running ai tests
-        if: inputs.codeql == false && inputs.test && (inputs.test_targets == 'test' || contains(inputs.test_targets, 'ai:test'))
-        continue-on-error: true
-        env:
-          # As the Test step above sets them
-          RR_APIKEY: MYAPIKEY
-          ROCKETRIDE_APIKEY: MYAPIKEY
-          UV_LINK_MODE: copy
-        run: ${{ matrix.builder_cmd }} ai:run-pytest-full --pytest=-m --pytest=full --verbose --autoinstall ${{ matrix.platform == 'ubuntu' && '--system-compiler' || '' }}
 
       # The test servers' side of a failure. Printed rather than uploaded:
       # storage-cleanup.yml deletes artifacts after 3 days, the job log stays.

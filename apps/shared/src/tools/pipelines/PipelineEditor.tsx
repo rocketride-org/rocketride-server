@@ -17,10 +17,10 @@
 //
 // What a HOST still owns is the DOCUMENT and its policy, expressed as
 // {@link IPipelineEditorHost}: where the bytes live (save/publish snapshot),
-// how a run is launched (settings resolution, dirty-save choreography), how
-// a subscription is sold, and where links open. VS Code implements it over
-// its TextDocument and host.pipeline.* ops; the cloud implements it over the
-// Documents store. Neither reimplements anything above.
+// how a run is launched (settings resolution, dirty-save choreography), and
+// where links open. VS Code implements it over its TextDocument and
+// host.pipeline.* ops; the cloud implements it over the Documents store.
+// Neither reimplements anything above.
 // =============================================================================
 
 import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react';
@@ -36,7 +36,7 @@ import type { IProject } from 'shell';
 import { createMirroredPrefsStore, ConnectionManager, ConnectionState, PrefsProvider, useAuthUser, useConnectionStatus } from 'shell';
 import ProjectView from './ProjectView';
 import type { IAssetsHost } from '../../components/assets';
-import { parseServerEvent, isDevLiveEvent, isTeamLiveEvent } from './hostEvents';
+import { changesDeploymentRecord, parseServerEvent, isDevLiveEvent, isTeamLiveEvent } from './hostEvents';
 import { foldRunningControls } from './runningControls';
 import type { RunningBySource } from './runningControls';
 import { registerServiceIcons } from './panels/design/canvas';
@@ -124,10 +124,6 @@ export interface IPipelineEditorHost {
 	 *  pressed Play for its front end then stops waiting for it). A host that
 	 *  cannot tell returns nothing. */
 	runAction(action: 'run' | 'stop' | 'restart', source?: string): void | Promise<boolean>;
-	/** Whether running is paid for; gates run affordances. */
-	isSubscribed: boolean;
-	/** Opens the host's subscription/checkout flow (the lock icon's click). */
-	promptSubscribe(): void;
 	/** Opens a docs URL in the host's browser (node documentation, the
 	 *  endpoint modal's links). Never a node's front end: that is `openTool`. */
 	openLink(url: string, displayName?: string): void;
@@ -465,9 +461,9 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 			// lifecycle events schedule a coalesced record re-fetch, and the
 			// team's stamped events feed the record's live report cards.
 			const open = openDeploymentRef.current;
-			const ev = raw as { event?: string; body?: { projectId?: string; teamId?: string; audience?: string; action?: string; runKind?: string } };
+			const ev = raw as { event?: string; body?: { audience?: string; runKind?: string } };
 			if (open) {
-				if (ev.event === 'apaevt_deploy' && ev.body && ev.body.projectId === registryIdOf(pid, developerId) && (ev.body.teamId === open.teamId || ev.body.action === 'publish')) {
+				if (changesDeploymentRecord(raw, registryIdOf(pid, developerId), open.teamId)) {
 					scheduleDeploymentRefetch();
 				} else if (ev.event === 'apaevt_task' && ev.body?.runKind === 'deploy' && ev.body.audience === open.teamId) {
 					scheduleDeploymentRefetch();
@@ -785,7 +781,6 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 				canvasGate={canvasGate}
 				isConnected={isConnected}
 				{...(host.cloudConnectionConfigured !== undefined ? { cloudConnectionConfigured: host.cloudConnectionConfigured } : {})}
-				isSubscribed={host.isSubscribed}
 				statusMap={statusMap}
 				serverHost={serverHost}
 				isDirty={host.isDirty}

@@ -152,7 +152,7 @@ def test_adc_is_not_looked_up_at_save_time(validator):
 def test_a_config_that_does_not_fit_the_schema_still_raises(offline):
     module = _load_validator()
     instance = module.IValidator()
-    instance.glb = types.SimpleNamespace(logicalType=_PKG, connConfig={'bogus': 1})
+    instance.glb = types.SimpleNamespace(logicalType='rocketride.tool_vertex_search', connConfig={'bogus': 1})
     with pytest.raises(ConfigError):
         instance.validateConfig(syntaxOnly=False)
 

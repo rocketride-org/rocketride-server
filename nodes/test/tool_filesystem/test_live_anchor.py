@@ -73,10 +73,10 @@ _PIPELINE = {
     'project_id': f'pr_e2e_anchor_{_RUN_ID}',
     'source': 'tools_1',
     'components': [
-        {'id': 'tools_1', 'provider': 'tools', 'config': {}, 'input': []},
+        {'id': 'tools_1', 'provider': 'rocketride.tools', 'config': {}, 'input': []},
         {
             'id': 'toolfs_1',
-            'provider': 'tool_filesystem',
+            'provider': 'rocketride.tool_filesystem',
             # Delete is off by default; the cleanup step needs it.
             'config': {'allowDelete': True},
             'input': [],

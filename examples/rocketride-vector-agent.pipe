@@ -2,16 +2,16 @@
   "components": [
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "type": "chat"
+        "type": "rocketride.chat"
       }
     },
     {
       "id": "agent_1",
-      "provider": "agent_rocketride",
+      "provider": "rocketride.agent_rocketride",
       "config": {
         "instructions": [
           "You answer questions about a document knowledge base kept in the team's RocketRide vector store, attached to you as tools.",
@@ -30,7 +30,7 @@
     },
     {
       "id": "llm_1",
-      "provider": "llm_anthropic",
+      "provider": "rocketride.llm_anthropic",
       "config": {
         "model": "claude-haiku-4-5"
       },
@@ -43,7 +43,7 @@
     },
     {
       "id": "memory_1",
-      "provider": "memory_internal",
+      "provider": "rocketride.memory_internal",
       "config": {},
       "control": [
         {
@@ -54,7 +54,7 @@
     },
     {
       "id": "rrvector_1",
-      "provider": "rocketride_vector",
+      "provider": "rocketride.rocketride_vector",
       "config": {
         "collection": "knowledge_base",
         "expose_tools": true,
@@ -69,7 +69,7 @@
     },
     {
       "id": "response_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "config": {
         "laneName": "answers"
       },

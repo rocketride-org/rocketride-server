@@ -221,5 +221,5 @@ def test_the_declaration_applies_to_the_app_mode_only():
     decl = credential_decl(raw, schema)
     assert decl.type == 'microsoft_users' and [scope.field for scope in decl.scopes] == ['userPrincipalName']
     assert decl.when == (('authType', ('service',)),)
-    assert applies(decl, 'tool_outlook_mail', {'authType': 'service', 'service': {'userPrincipalName': UPN}})
-    assert not applies(decl, 'tool_outlook_mail', {'authType': 'user'})
+    assert applies(decl, 'rocketride.tool_outlook_mail', {'authType': 'service', 'service': {'userPrincipalName': UPN}})
+    assert not applies(decl, 'rocketride.tool_outlook_mail', {'authType': 'user'})

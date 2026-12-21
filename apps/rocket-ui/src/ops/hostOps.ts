@@ -42,8 +42,15 @@ async function probeStripeKey(): Promise<StripeKeyInfo> {
  */
 export function registerRocketHostOps(): () => void {
 	const impls: OpImplTable<HostOpMap> = {
+		// The shell's default (shell ops/hostOps.ts), kept the same here.
 		'host.openExternal': (p) => {
-			window.open(assertExternalUrl(p.url), '_blank', 'noopener');
+			// No 'noopener' feature: with it window.open always returns null,
+			// so a blocked popup would look like a successful open (and a token
+			// checkout would close its dialog with no payment page open).
+			const tab = window.open(assertExternalUrl(p.url), '_blank');
+			if (!tab) throw new Error('The browser blocked the new tab. Allow pop-ups for this site and try again.');
+			// What noopener did: the opened page gets no handle on this one.
+			tab.opener = null;
 		},
 		'host.stripeKey': () => probeStripeKey(),
 		// This host's framework pages render as shell OVERLAYS (the modal

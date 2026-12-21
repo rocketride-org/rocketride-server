@@ -324,7 +324,7 @@ def test_check_connection_reports_missing_user_auth_scopes(monkeypatch):
 def test_services_json_shape():
     data = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))
     assert data['title'] == 'Google Docs'
-    assert data['protocol'] == 'tool_docs://'
+    assert data['protocol'] == 'rocketride.tool_docs://'
     assert data['classType'] == ['tool']
     assert data['capabilities'] == ['invoke']
     assert data['lanes'] == {}  # tool node: no data lanes
