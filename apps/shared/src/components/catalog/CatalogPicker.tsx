@@ -292,6 +292,8 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 
 	/** The action's label for an entry (catalogActionLabel). */
 	const getCtaLabel = useCallback((app: AppManifestEntry): string => catalogActionLabel(app, identity, requests.get(app.id)?.createdAt), [identity, requests]);
+	// An open request: the action is done and waits on the workspace, so its button is drawn quiet
+	const isWaiting = useCallback((app: AppManifestEntry): boolean => !!requests.get(app.id)?.createdAt && catalogActionRoute(app, identity, requests.get(app.id)?.createdAt) === 'none', [identity, requests]);
 
 	/**
 	 * Opens an entry. An agent this host cannot open is not sent: its detail
@@ -383,6 +385,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 						ctaLabel={parts ? partsLabel(getCtaLabel(listingShown.entry)) : getCtaLabel(listingShown.entry)}
 						justAdded={justAddedId === listingShown.entry.id}
 						onCta={parts ? partsCta : handleCta}
+						ctaQuiet={isWaiting(listingShown.entry)}
 						onCancelRequest={requests.has(listingShown.entry.id) ? () => void cancel(listingShown.entry.id).catch((err: unknown) => console.log('[CatalogPicker] cancel failed:', err)) : undefined}
 						notice={!canLaunchEntry(shellApi, listingShown.entry) ? AGENT_HOST_NOTICE : undefined}
 						isMobile={isMobile}
@@ -494,6 +497,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 				ctaLabel={detailApp ? (parts ? partsLabel(getCtaLabel(detailApp)) : getCtaLabel(detailApp)) : ''}
 				justAdded={detailApp ? justAddedId === detailApp.id : false}
 				onCta={parts ? partsCta : handleCta}
+				ctaQuiet={detailApp ? isWaiting(detailApp) : false}
 				onCancelRequest={detailApp && requests.has(detailApp.id) ? () => void cancel(detailApp.id).catch((err: unknown) => console.log('[CatalogPicker] cancel failed:', err)) : undefined}
 				notice={detailApp && !canLaunchEntry(shellApi, detailApp) ? AGENT_HOST_NOTICE : undefined}
 				isMobile={isMobile}

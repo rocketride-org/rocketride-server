@@ -61,6 +61,8 @@ interface AppDetailPanelProps {
 	ctaLabel: string;
 	/** Called when the CTA button is clicked. */
 	onCta: (app: AppManifestEntry) => void;
+	/** The action is done and waits on someone else (an open request): the button is drawn quiet, with a check, and does nothing. */
+	ctaQuiet?: boolean;
 	/** Cancels the viewer's open request for the app; set only while one is open. */
 	onCancelRequest?: () => void;
 	/** A warning shown under the CTA (an agent this host cannot open says so); absent = none. */
@@ -186,7 +188,7 @@ const ApiGroup: React.FC<ApiGroupProps> = ({ s, title, hint, rows, idOf, onEndpo
  * an agent's panel ends with its API (its address, its sources, its other nodes).
  */
 export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
-	app, t, open, onClose, ctaLabel, onCta, onCancelRequest, notice, isMobile = false, justAdded = false, variant = 'drawer', workspaceName, reportTo, viewerDeveloperId,
+	app, t, open, onClose, ctaLabel, onCta, ctaQuiet = false, onCancelRequest, notice, isMobile = false, justAdded = false, variant = 'drawer', workspaceName, reportTo, viewerDeveloperId,
 }) => {
 	const apiS = useMemo(() => apiStyles(t), [t]);
 	const page = variant === 'page';
@@ -386,11 +388,12 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 
 				{/* Hero header */}
 				<div style={{
-					margin: '20px 24px', padding: '32px 28px',
+					margin: isMobile ? '16px' : '20px 24px',
 					borderRadius: 6,
 					background: `linear-gradient(135deg, ${t.bgSurface} 0%, ${t.bgSurfaceHover} 100%)`,
 					border: `1px solid ${t.border}`,
-					display: 'flex', alignItems: 'center', gap: 24,
+					display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 24,
+					padding: isMobile ? '24px 20px' : '32px 28px',
 				}}>
 					{/* Large icon */}
 					<div style={{
@@ -405,8 +408,8 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 							: <span style={{ fontSize: 40, fontWeight: 800, color: t.accent }}>{app.name[0]}</span>}
 					</div>
 
-					{/* App info */}
-					<div style={{ flex: 1 }}>
+					{/* App info: takes the rest of the line, or a line of its own under the icon when narrow */}
+					<div style={{ flex: '1 1 220px', minWidth: 0, overflowWrap: 'anywhere' }}>
 						<h1 ref={titleRef} tabIndex={page ? -1 : undefined} style={{ margin: 0, fontSize: 24, fontWeight: 800, color: t.textPri, letterSpacing: -0.5, outline: page ? 'none' : undefined }}>
 							{app.name}
 						</h1>
@@ -431,11 +434,14 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 
 						{/* CTA button */}
 						<button
-							onClick={() => onCta(app)}
+							type="button"
+							onClick={ctaQuiet ? undefined : () => onCta(app)}
+							disabled={ctaQuiet}
+							aria-disabled={ctaQuiet || undefined}
 							style={{
-								marginTop: 14, padding: '8px 28px', borderRadius: 4,
-								border: 'none', backgroundColor: t.accent, color: '#fff',
-								fontSize: 14, fontWeight: 600, cursor: 'pointer',
+								marginTop: 14, padding: '8px 28px', borderRadius: 4, maxWidth: '100%',
+								border: 'none', backgroundColor: ctaQuiet ? t.bgSurfaceHover : t.accent, color: ctaQuiet ? t.textMuted : '#fff',
+								fontSize: 14, fontWeight: 600, cursor: ctaQuiet ? 'default' : 'pointer',
 								fontFamily: t.font, letterSpacing: 0.2,
 								display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6,
 								transition: REDUCE_MOTION ? 'none' : 'background-color 0.25s ease, transform 0.2s ease',
@@ -444,7 +450,9 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 						>
 							{showAdded
 								? <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Check size={15} /> Added</span>
-								: ctaLabel}
+								: ctaQuiet
+									? <><Check size={15} aria-hidden="true" /> {ctaLabel}</>
+									: ctaLabel}
 						</button>
 
 						{/* The viewer's open request can be taken back */}

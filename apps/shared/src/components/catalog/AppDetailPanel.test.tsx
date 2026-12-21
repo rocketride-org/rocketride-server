@@ -90,6 +90,28 @@ test('an open request offers Cancel request under the action; without one it is 
 	assert.doesNotMatch(panel(), /Cancel request/);
 });
 
+test('an open request draws its action quiet and disabled, with a check; a live action stays a pointer', () => {
+	const app = { id: 'pub.paid', moduleId: 'pub_paid', name: 'Paid App', description: '' } as AppManifestEntry;
+	const cta = (quiet: boolean) => {
+		const html = renderToStaticMarkup(<AppDetailPanel t={SHELL_PALETTE} app={app} open onClose={() => {}} ctaLabel={quiet ? 'Requested · 20 Dec' : 'Request permission'} onCta={() => {}} ctaQuiet={quiet} />);
+		const at = html.indexOf(quiet ? 'Requested' : 'Request permission');
+		return html.slice(html.lastIndexOf('<button', at), at);
+	};
+	assert.match(cta(true), /disabled=""/);
+	assert.match(cta(true), /aria-disabled="true"/);
+	assert.match(cta(true), /cursor:default/);
+	assert.match(cta(true), /<svg/);
+	assert.doesNotMatch(cta(false), /disabled/);
+	assert.match(cta(false), /cursor:pointer/);
+});
+
+test('the listing hero wraps, so its text can take a line under the icon on a phone', () => {
+	const app = { id: 'pub.paid', moduleId: 'pub_paid', name: 'Paid App', description: '' } as AppManifestEntry;
+	const html = renderToStaticMarkup(<AppDetailPanel variant="page" isMobile t={SHELL_PALETTE} app={app} open onClose={() => {}} ctaLabel="Add" onCta={() => {}} />);
+	assert.match(html, /flex-wrap:wrap/);
+	assert.match(html, /flex:1 1 220px;min-width:0/);
+});
+
 /** The whole panel, open on a neutral entry with `fields` over it. */
 function panelHtml(fields: Partial<AppManifestEntry> & { publisherName?: string }): string {
 	const app = { id: 'acme.brandy', moduleId: 'acme_brandy', name: 'Brandy', description: 'Notes.', ...fields } as AppManifestEntry;
