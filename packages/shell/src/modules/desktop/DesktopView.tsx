@@ -65,9 +65,9 @@ import { ComposedGrid, ComposedHeader, day1GridStyle } from './ComposedDesktop';
 import { endsDay1, markFirstDay, useArrivals, useComposed } from './useComposed';
 import { useFlip } from './useFlip';
 import type { Day1Layout, Day1TileSize } from './day1Layout';
-import { PlanTokensCard } from '../billing/components/PlanTokensCard';
-import { usePlanBoxMinimised } from '../billing/usePlanBoxMinimised';
-import { isMinimised, MINIMISED_BELOW, PLAN_COLUMN_WIDTH, railOn } from './planLayout';
+import { PlanBox } from '../billing/components/PlanTokensCard';
+import { usePlanBox } from './usePlanBox';
+import { MINIMISED_BELOW, PLAN_COLUMN_WIDTH, railOn } from './planLayout';
 import { shownPlan } from '../billing/platform';
 import { PlanRail, useRailRoom } from './PlanRail';
 import { useViewportSize } from '../../hooks/useViewportSize';
@@ -529,8 +529,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const viewport = useViewportSize();
 	const windowWidth = viewport.w;
 	const railRoomy = hasPlanBox && railOn(planRail, windowWidth);
-	const [minPref] = usePlanBoxMinimised();
-	const open = !isMinimised(minPref, windowWidth);
+	const fold = usePlanBox(windowWidth);
+	const open = !fold.minimised;
 	const rootRef = useRef<HTMLDivElement>(null);
 
 	// The person's groups, where the sign-in reply carries them (read
@@ -830,14 +830,17 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// sides, so the open card takes its own line under the greeting there; minimised, the ring keeps its spot
 	const rail = railRoomy && !(day1.layout && open && windowWidth < DAY1_RAIL_MIN);
 	const inFlow = hasPlanBox && !rail && (!!planRail || windowWidth < MINIMISED_BELOW);
-	const sideColumn = hasPlanBox && !rail && !inFlow;
+	// Where the box is drawn: the rail; without room for it, its own line under the greeting, or minimised, its ring at
+	// the right of the greeting row; else the column beside the Desktop, which keeps it open
+	const planAt = rail ? 'rail' : inFlow ? (open ? 'line' : 'head') : hasPlanBox ? 'side' : null;
+	const planBox = planAt === 'side' ? <PlanBox /> : <PlanBox minimised={fold.minimised} onMinimise={fold.onMinimise} instant={fold.instant} foldRef={fold.foldRef} />;
 	const planOpen = rail && open;
 	const room = useRailRoom(rootRef, rail ? planRail : undefined, open, windowWidth);
 
 	// Motion: the Day 1 look ending or coming back, a tile style swap and the plan box opening or minimising glide;
 	// a remove, a move or a group folding slides what moved; reduced motion is instant
 	const order = useMemo(() => (ownGroups ? ownGroups.map((group) => `${group.id}:${group.apps.map((app) => app.id).join(',')}`).join('|') : apps.map((app) => app.id).join(',')), [ownGroups, apps]);
-	useFlip(rootRef, { composed: day1.composed, style: tileStyle, planOpen, planPref: minPref, moves, order });
+	useFlip(rootRef, { composed: day1.composed, style: tileStyle, planOpen, planPref: fold.pref, moves, order });
 	const appTour = useAppTour(firstUse ? hostAppId : '', !!steps);
 	const touring = appTour.open;
 	// The stop the tour is on: the tile-menu stop shows one tile's dots.
@@ -1417,8 +1420,6 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// The pencil and the Find field: one element each, in the header row or in the Day 1 header.
 	// The pencil turns into a check while editing (a press ends it); the tip says what a press does.
 	const isPhone = windowWidth <= 600;
-	// Without room for the plan box's rail, its minimised ring sits at the right of the greeting row
-	const ringInHead = inFlow && !open;
 	const planLineClass = isPhone ? `${PLAN_LINE} ${PLAN_LINE_PHONE}` : day1.layout ? `${PLAN_LINE} ${PLAN_LINE_CENTRE}` : PLAN_LINE;
 	const editIconPx = isPhone ? 18 : 16;
 	const editWords = editing ? COPY.doneEditing : COPY.editDesktop;
@@ -1452,14 +1453,14 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 					afterGreeting={pencil}
 					headerEnd={findElsewhere ? undefined : findField}
 					layout={day1.layout}
-					ring={ringInHead ? <PlanTokensCard minimisable windowWidth={windowWidth} /> : undefined}
+					ring={planAt === 'head' ? planBox : undefined}
 				/>
 			)}
 
 			{/* The header: the greeting on one line, the pencil after it, Find at the right */}
 			{showHeader && !day1.layout && (
-				<div className={entering ? HEAD_ENTER : undefined} style={{ ...S.head, ...(isPhone ? S.headPhone : null), ...(isPhone && inFlow && !ringInHead ? S.headPhoneTop : null), ...(isPhone && editing ? S.headPhoneEditing : null), ...(rail && !open && room.ring ? { paddingRight: room.ring } : null) }} {...{ [HEADER_ATTR]: '' }}>
-					<div style={{ ...S.hello, ...(isPhone ? { flexBasis: '100%' } : null), ...(ringInHead ? { paddingRight: 56 } : null) }}>
+				<div className={entering ? HEAD_ENTER : undefined} style={{ ...S.head, ...(isPhone ? S.headPhone : null), ...(isPhone && planAt === 'line' ? S.headPhoneTop : null), ...(isPhone && editing ? S.headPhoneEditing : null), ...(rail && !open && room.ring ? { paddingRight: room.ring } : null) }} {...{ [HEADER_ATTR]: '' }}>
+					<div style={{ ...S.hello, ...(isPhone ? { flexBasis: '100%' } : null), ...(planAt === 'head' ? { paddingRight: 56 } : null) }}>
 						{/* data-rr-private: the greeting carries the user's real first name —
 						    session replay masks it and click capture ignores it (home-ui
 						    telemetry selectors; see replay.ts maskTextSelector). Hosts add
@@ -1475,23 +1476,23 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 							{findField}
 						</div>
 					)}
-					{ringInHead && (
+					{planAt === 'head' && (
 						<div className={PLAN_LINE} style={S.ring} data-flip-key="plan" data-flip-kind="lt">
-							<PlanTokensCard minimisable windowWidth={windowWidth} />
+							{planBox}
 						</div>
 					)}
 				</div>
 			)}
 
 			{/* The open plan box on its own line under the greeting, when the window is too narrow to hang it */}
-			{inFlow && !ringInHead && (
+			{planAt === 'line' && (
 				<div
 					className={planLineClass}
 					style={day1.layout ? { ...S.planLine, marginTop: 16 - day1.layout.headGap, marginBottom: day1.layout.headGap - DESK_ROW_GAP } : isPhone ? { ...S.planLine, ...S.planLinePhone } : S.planLine}
 					data-flip-key="plan"
 					data-flip-kind="lt"
 				>
-					<PlanTokensCard minimisable windowWidth={windowWidth} />
+					{planBox}
 				</div>
 			)}
 
@@ -1591,17 +1592,13 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			{/* The rail comes first in the page, so the keyboard reaches it where it shows, at the top; it is fixed, so
 			    where it sits here does not move it. The content keeps its place in the tree whether the rail is drawn
 			    or not, so the box moving between the rail and its own line never draws the Desktop anew. */}
-			{rail && planRail && (
-				<PlanRail anchor={planRail}>
-					<PlanTokensCard minimisable windowWidth={windowWidth} />
-				</PlanRail>
+			{planAt === 'rail' && planRail && (
+				<PlanRail anchor={planRail}>{planBox}</PlanRail>
 			)}
-			{sideColumn ? (
+			{planAt === 'side' ? (
 				<div style={S.withSide}>
 					<div style={S.main}>{content}</div>
-					<div style={S.side}>
-						<PlanTokensCard />
-					</div>
+					<div style={S.side}>{planBox}</div>
 				</div>
 			) : (
 				content

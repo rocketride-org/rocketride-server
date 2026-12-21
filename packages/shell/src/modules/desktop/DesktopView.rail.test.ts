@@ -38,7 +38,7 @@ import test, { afterEach } from 'node:test';
 import React, { Children, isValidElement, type CSSProperties } from 'react';
 import { ShellIdentityContext } from '../../hooks/useAuthUser';
 import { find, findAll, shallow } from '../../util/testShallow';
-import { PlanTokensCard } from '../billing/components/PlanTokensCard';
+import { PlanBox } from '../billing/components/PlanTokensCard';
 import { DesktopView } from './DesktopView';
 import { PlanRail } from './PlanRail';
 import type { DesktopViewProps } from './types';
@@ -81,7 +81,7 @@ function draw(innerWidth: number, props: Partial<DesktopViewProps>): React.React
  * @returns True when the two-column row is drawn.
  */
 function hasTwoColumnRow(tree: React.ReactElement): boolean {
-	const holdsCard = (node: React.ReactElement): boolean => !!find(node, (element) => element.type === PlanTokensCard);
+	const holdsCard = (node: React.ReactElement): boolean => !!find(node, (element) => element.type === PlanBox);
 	return !!find(tree, (element) => {
 		if (element.type !== 'div' || ((element.props as AnyProps).style as CSSProperties | undefined)?.flexWrap !== 'wrap-reverse') return false;
 		const columns = Children.toArray((element.props as AnyProps).children).filter(isValidElement) as React.ReactElement[];
@@ -109,23 +109,23 @@ test('with an anchor on a wide window the box hangs in the rail, minimisable, an
 
 	assert.equal(rails.length, 1);
 	assert.deepEqual((rails[0].props as AnyProps).anchor, ANCHOR);
-	const cards = findAll(rails[0], (element) => element.type === PlanTokensCard);
+	const cards = findAll(rails[0], (element) => element.type === PlanBox);
 	assert.equal(cards.length, 1);
-	assert.equal((cards[0].props as AnyProps).minimisable, true);
-	assert.equal(findAll(tree, (element) => element.type === PlanTokensCard).length, 1);
+	assert.equal(!!(cards[0].props as AnyProps).onMinimise, true);
+	assert.equal(findAll(tree, (element) => element.type === PlanBox).length, 1);
 	assert.equal(hasTwoColumnRow(tree), false);
 	assert.equal(((tree.props as AnyProps).style as CSSProperties).paddingRight, 0);
 });
 
 test('with an anchor on a window under 760px the box takes its own line above the apps', () => {
 	const tree = draw(600, { planRail: ANCHOR });
-	const cardAt = orderOf(tree, (element) => element.type === PlanTokensCard);
+	const cardAt = orderOf(tree, (element) => element.type === PlanBox);
 
 	assert.equal(findAll(tree, (element) => element.type === PlanRail).length, 0);
 	assert.equal(hasTwoColumnRow(tree), false);
 	assert.ok(cardAt >= 0, 'no plan box');
 	assert.ok(cardAt < orderOf(tree, isGrid), 'the box is not before the grid');
-	assert.equal((find(tree, (element) => element.type === PlanTokensCard)!.props as AnyProps).minimisable, true);
+	assert.equal(!!(find(tree, (element) => element.type === PlanBox)!.props as AnyProps).onMinimise, true);
 });
 
 test('without an anchor the box keeps its column beside the desktop on a wide window', () => {
@@ -142,16 +142,16 @@ test('without an anchor on a window under 1280px the box takes its own line, min
 		const tree = draw(width, {});
 		assert.equal(findAll(tree, (element) => element.type === PlanRail).length, 0, String(width));
 		assert.equal(hasTwoColumnRow(tree), false, String(width));
-		const card = find(tree, (element) => element.type === PlanTokensCard);
+		const card = find(tree, (element) => element.type === PlanBox);
 		assert.ok(card, String(width));
-		assert.equal((card.props as AnyProps).minimisable, true, String(width));
-		assert.ok(orderOf(tree, (element) => element.type === PlanTokensCard) < orderOf(tree, isGrid), String(width));
+		assert.equal(!!(card.props as AnyProps).onMinimise, true, String(width));
+		assert.ok(orderOf(tree, (element) => element.type === PlanBox) < orderOf(tree, isGrid), String(width));
 	}
 });
 
 test('without the header there is no plan box, anchor or not', () => {
 	const tree = draw(1440, { planRail: ANCHOR, showHeader: false });
 
-	assert.equal(findAll(tree, (element) => element.type === PlanTokensCard).length, 0);
+	assert.equal(findAll(tree, (element) => element.type === PlanBox).length, 0);
 	assert.equal(findAll(tree, (element) => element.type === PlanRail).length, 0);
 });

@@ -1091,8 +1091,6 @@ import type { ShareTarget as Frozen_ShareTarget } from '../contract/versions/v16
 import type { ShareTarget as Current_ShareTarget } from './api';
 import type { ShareConfirmProps as Frozen_ShareConfirmProps } from '../contract/versions/v16';
 import type { ShareConfirmProps as Current_ShareConfirmProps } from './api';
-import type { PlanTokensCardProps as Frozen_PlanTokensCardProps } from '../contract/versions/v16';
-import type { PlanTokensCardProps as Current_PlanTokensCardProps } from './api';
 import type { BellPanelProps as Frozen_BellPanelProps } from '../contract/versions/v16';
 import type { BellPanelProps as Current_BellPanelProps } from './api';
 import type { BellProps as Frozen_BellProps } from '../contract/versions/v16';
@@ -2207,8 +2205,6 @@ const _t_ShareTarget: Frozen_ShareTarget = {} as Current_ShareTarget;
 void _t_ShareTarget;
 const _t_ShareConfirmProps: Frozen_ShareConfirmProps = {} as Current_ShareConfirmProps;
 void _t_ShareConfirmProps;
-const _t_PlanTokensCardProps: Frozen_PlanTokensCardProps = {} as Current_PlanTokensCardProps;
-void _t_PlanTokensCardProps;
 const _t_BellPanelProps: Frozen_BellPanelProps = {} as Current_BellPanelProps;
 void _t_BellPanelProps;
 const _t_BellProps: Frozen_BellProps = {} as Current_BellProps;

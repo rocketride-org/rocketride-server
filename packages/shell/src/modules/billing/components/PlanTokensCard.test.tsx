@@ -44,10 +44,9 @@ import { findAll, shallow } from '../../../util/testShallow';
 import { PLAN_UNREAD, PLATFORM_APP_ID, PLATFORM_APP_NAME } from '../platform';
 import type { PlatformPlan } from '../platform';
 import { NO_PLAN } from '../planBox';
-import { BILLING_SECTION_ID, NO_PLAN_SENTENCE, PlanTokensCard, PlanTokensCardView, tokenBalance } from './PlanTokensCard';
+import { BILLING_SECTION_ID, NO_PLAN_SENTENCE, PlanBox, PlanTokensCardView, tokenBalance } from './PlanTokensCard';
 import { PlanRing } from './PlanRing';
 import { PB } from './planBoxStyles';
-import { PLAN_BOX_SESSION_KEY } from '../usePlanBoxMinimised';
 import type { PlanTokensCardViewProps } from './PlanTokensCard';
 
 /** The identity context's value slot, which the shallow render's useContext reads. */
@@ -89,7 +88,7 @@ function user(plan: PlatformPlan | undefined, admin: boolean, tokens = 12500): u
  */
 function card(value: unknown): React.ReactElement | null {
 	identity._currentValue = value;
-	return shallow(PlanTokensCard as unknown as (props: object) => React.ReactElement, {}).render() as React.ReactElement | null;
+	return shallow(PlanBox as unknown as (props: object) => React.ReactElement, {}).render() as React.ReactElement | null;
 }
 
 /**
@@ -342,32 +341,6 @@ test('the minus button minimises the box; a box that cannot be minimised has non
 
 	const fixed = PlanTokensCardView(props({}));
 	assert.deepEqual(findAll(fixed, (element) => (element.props as AnyProps)['aria-label'] === 'Minimise plan'), []);
-});
-
-test('the card starts minimised only when minimisable and on a narrow window', () => {
-	identity._currentValue = user(NONE, true);
-	for (const [minimisable, windowWidth, minimised] of [
-		[false, 390, false],
-		[true, 390, true],
-		[true, 1440, false],
-	] as const) {
-		const element = shallow(PlanTokensCard as unknown as (props: object) => React.ReactElement, { minimisable, windowWidth }).render() as React.ReactElement;
-		const first = React.Children.toArray((element.props as { children?: React.ReactNode }).children)[0] as React.ReactElement;
-		assert.equal((first.props as AnyProps).minimised, minimised, `${minimisable} ${windowWidth}`);
-	}
-});
-
-test("this session's choice wins over the width's default", () => {
-	identity._currentValue = user(NONE, true);
-	const g = globalThis as { sessionStorage?: Pick<Storage, 'getItem'> };
-	g.sessionStorage = { getItem: (key) => (key === PLAN_BOX_SESSION_KEY ? 'false' : null) };
-	try {
-		const element = shallow(PlanTokensCard as unknown as (props: object) => React.ReactElement, { minimisable: true, windowWidth: 390 }).render() as React.ReactElement;
-		const first = React.Children.toArray((element.props as { children?: React.ReactNode }).children)[0] as React.ReactElement;
-		assert.equal((first.props as AnyProps).minimised, false);
-	} finally {
-		delete g.sessionStorage;
-	}
 });
 
 test("a reply whose wallet could not be read keeps the org's last balance; with none known it is 0", () => {

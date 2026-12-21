@@ -28,16 +28,16 @@
  * and buying tokens are an org admin's, so only an admin is given the
  * buttons: one big button for the choice to make, the other action as a
  * quiet link (`planActions`). A member gets nothing to press. The tokens
- * left show as a ring (`PlanRing`). Where the host lets it, anyone can
- * minimise the box to its ring and open it again; the choice lasts for
- * the browser session (`usePlanBoxMinimised`). A server that sells no plans
+ * left show as a ring (`PlanRing`). On the Desktop anyone can minimise the
+ * box to its ring and open it again; the Desktop decides the fold
+ * (desktop/usePlanBox.ts) and passes it to `PlanBox`. A server that sells no plans
  * (open source) sends no platformPlan with its sign-in reply, and the card
  * draws nothing there; nor while the server could not read the org's plan
  * (`shownPlan`).
  *
  * Two parts: `PlanTokensCardView` is props in, callbacks out (what the tests
- * draw), and `PlanTokensCard` reads the signed-in user and wires the shell's
- * events to the view.
+ * draw), and `PlanBox` reads the signed-in user and wires the shell's
+ * events to the view. `PlanTokensCard` is the box a host places with no fold.
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -46,10 +46,8 @@ import { useShellConnection } from '../../../connection/ConnectionContext';
 import { Minus } from 'lucide-react';
 import { useAuthUser } from '../../../hooks/useAuthUser';
 import { formatCount, TOKEN_RESOURCE } from '../../account/components/billingReads';
-import { isMinimised, MINIMISED_BELOW } from '../../desktop/planLayout';
 import { alertWords, allowanceCaption, PLAN_ACTION_LABEL, planActions, planAlert, planName, planSummary, ringPercent } from '../planBox';
 import type { PlanAction } from '../planBox';
-import { usePlanBoxMinimised } from '../usePlanBoxMinimised';
 import { holdsPlatformPlan, PLATFORM_APP_ID, PLATFORM_APP_NAME, shownPlan } from '../platform';
 import type { PlatformPlan } from '../platform';
 import type { CreditBalance } from '../types';
@@ -132,6 +130,8 @@ export interface PlanTokensCardViewProps {
 	instant?: boolean;
 	/** Takes the box's element, for its motion. */
 	boxRef?: React.Ref<HTMLElement>;
+	/** Takes the fold button. */
+	foldRef?: React.Ref<HTMLButtonElement>;
 }
 
 /**
@@ -143,7 +143,7 @@ export interface PlanTokensCardViewProps {
  * @param props - The plan, the balance, whether to offer the actions, and the actions.
  * @returns The box.
  */
-export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpenBilling, onBuyTokens, minimised = false, minimisable = false, onMinimise, popAlert = false, instant = false, boxRef }: PlanTokensCardViewProps): React.ReactElement {
+export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpenBilling, onBuyTokens, minimised = false, minimisable = false, onMinimise, popAlert = false, instant = false, boxRef, foldRef }: PlanTokensCardViewProps): React.ReactElement {
 	const held = holdsPlatformPlan(plan);
 	const status = held ? STATUS_WORDS[plan.status] : undefined;
 	const allowance = plan.allowance?.tokens ?? null;
@@ -179,6 +179,7 @@ export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpen
 				</div>
 				{minimisable && (
 					<button
+						ref={foldRef}
 						type="button"
 						className={PB.fold}
 						data-rr-plan-fold=""
@@ -230,17 +231,14 @@ export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpen
 // MOTION
 // =============================================================================
 
-/** The balances whose ring has swept in, and when, so a redraw (or a move of the box) does not sweep again. */
+// The ring's last sweep and the "!"s that have popped in. They outlive the box: the Desktop draws it anew when the
+// box moves to another place and each time the person comes back from the Catalog, and neither shows again then
+
+/** The balance whose ring swept in last, and when, so a redraw part way through picks the sweep up. */
 let swept = { key: '', at: 0 };
 
 /** The alerts whose "!" has popped in, per person and reason. */
 const popped = new Set<string>();
-
-/** When the person last pressed the fold button (ms since the epoch), so focus can follow the box to a new place. */
-let pressedAt = 0;
-
-/** How long after a press a box drawn anew takes the focus, in ms. */
-const PRESS_FOCUS_MS = 1000;
 
 /** How long the ring's arrival takes, in ms. */
 const ARRIVE_MS = 700;
@@ -311,25 +309,27 @@ export function openBillingSettings(): void {
 	ConnectionManager.getInstance().emit('shell:openOverlay', { id: 'settings', section: BILLING_SECTION_ID });
 }
 
-/** Props for {@link PlanTokensCard}. */
-export interface PlanTokensCardProps {
-	/** True to let the person minimise the box to its ring (default false: always open). */
-	minimisable?: boolean;
-	/** The window's width in px, for the default when no minimise choice is saved (default 1280: open). */
-	windowWidth?: number;
+/** What the Desktop decides for the box it places: {@link PlanTokensCardView}'s fold. */
+export interface PlanBoxProps {
+	/** True to fold the box to its ring (default false). */
+	minimised?: boolean;
+	/** Saves the minimise choice; without it the box cannot be minimised. */
+	onMinimise?: (next: boolean) => void;
+	/** True to fold or open at once, without the morph (default false). */
+	instant?: boolean;
+	/** Takes the fold button. */
+	foldRef?: React.Ref<HTMLButtonElement>;
 }
 
 /**
- * The org's plan and tokens, for a desktop host to place above its apps.
- * Draws nothing when nobody is signed in or the server sells no plans.
+ * The org's plan and tokens, folded as the Desktop says. Draws nothing when
+ * nobody is signed in or the server sells no plans.
  *
- * @param props - {@link PlanTokensCardProps}.
- * @returns The card, or null.
+ * @param props - {@link PlanBoxProps}.
+ * @returns The box, or null.
  */
-export function PlanTokensCard({ minimisable = false, windowWidth = MINIMISED_BELOW }: PlanTokensCardProps = {}): React.ReactElement | null {
+export function PlanBox({ minimised = false, onMinimise, instant = false, foldRef }: PlanBoxProps): React.ReactElement | null {
 	const user = useAuthUser();
-	const [minimisedPref, setMinimised] = usePlanBoxMinimised();
-	const minimised = minimisable && isMinimised(minimisedPref, windowWidth);
 	const { client: shellClient, isConnected } = useShellConnection();
 	const client = isConnected ? shellClient : null;
 	// The token packs on sale, loaded when the purchase dialog is asked for; null while it is closed
@@ -339,50 +339,9 @@ export function PlanTokensCard({ minimisable = false, windowWidth = MINIMISED_BE
 	const held = holdsPlatformPlan(plan);
 	injectPlanBoxStyles();
 
-	// Where the box moves to another place on the page as it folds (a narrow
-	// window), it is drawn anew there; focus follows to its fold button when
-	// the person did it (the press is kept outside this drawing of the box)
-	const onMinimise = useCallback(
-		(next: boolean) => {
-			pressedAt = Date.now();
-			setMinimised(next);
-		},
-		[setMinimised]
-	);
-	useEffect(() => {
-		if (Date.now() - pressedAt > PRESS_FOCUS_MS) return;
-		pressedAt = 0;
-		const tick = setTimeout(() => {
-			const fold = document.querySelector<HTMLElement>('[data-rr-plan-fold]');
-			if (fold && document.activeElement !== fold) fold.focus();
-		}, 0);
-		return () => clearTimeout(tick);
-	}, [minimised]);
-
 	// The fold and open morph is the stylesheet's; the ring's arrival is drawn here
 	const boxRef = useRef<HTMLElement>(null);
 	const poppedNow = useRef('');
-	// A fold or open the window's width made (no choice this session, the window crossed the default's edge)
-	// happens at once; the next one the person makes moves again. Only a press records a choice, so a change
-	// with the same choice is the width's. The flag holds until a frame has drawn the new state, then goes.
-	const shown = useRef({ minimised, pref: minimisedPref, instant: false });
-	if (shown.current.minimised !== minimised) shown.current = { minimised, pref: minimisedPref, instant: shown.current.pref === minimisedPref };
-	else shown.current.pref = minimisedPref;
-	const [, redraw] = useState(0);
-	useEffect(() => {
-		if (!shown.current.instant || typeof requestAnimationFrame !== 'function') return;
-		let next = 0;
-		const first = requestAnimationFrame(() => {
-			next = requestAnimationFrame(() => {
-				shown.current.instant = false;
-				redraw((n) => n + 1);
-			});
-		});
-		return () => {
-			cancelAnimationFrame(first);
-			cancelAnimationFrame(next);
-		};
-	}, [minimised]);
 
 	// The ring sweeps in once per balance
 	const tokens = tokenBalance((user as { credits?: CreditBalance } | null)?.credits, orgId);
@@ -430,13 +389,24 @@ export function PlanTokensCard({ minimisable = false, windowWidth = MINIMISED_BE
 				onOpenBilling={openBillingSettings}
 				onBuyTokens={buyTokens}
 				minimised={minimised}
-				minimisable={minimisable}
+				minimisable={!!onMinimise}
 				onMinimise={onMinimise}
 				popAlert={popAlert}
-				instant={shown.current.instant}
+				instant={instant}
 				boxRef={boxRef}
+				foldRef={foldRef}
 			/>
 			{packs && <TopUpModal plans={packs} onPurchase={purchase} onClose={() => setPacks(null)} />}
 		</>
 	);
+}
+
+/**
+ * The org's plan and tokens, for a host to place above its apps: always
+ * open. Draws nothing when nobody is signed in or the server sells no plans.
+ *
+ * @returns The card, or null.
+ */
+export function PlanTokensCard(): React.ReactElement | null {
+	return <PlanBox />;
 }

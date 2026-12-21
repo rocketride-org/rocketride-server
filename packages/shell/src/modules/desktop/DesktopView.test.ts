@@ -36,7 +36,7 @@ import type { FirstUseMode } from '../../components/workspace/firstUse';
 import { ConnectionManager } from '../../connection/connection';
 import { ShellIdentityContext } from '../../hooks/useAuthUser';
 import { find, findAll, shallow } from '../../util/testShallow';
-import { PlanTokensCard } from '../billing/components/PlanTokensCard';
+import { PlanBox } from '../billing/components/PlanTokensCard';
 import { createShellDesktopAdapter } from './adapter';
 import { DesktopAppCard } from './DesktopAppCard';
 import { DesktopGroup } from './DesktopGroup';
@@ -303,7 +303,7 @@ function planRow(): IPlanRow {
 	Reflect.set(globalThis, 'document', { getElementById: () => ({}) });
 	try {
 		const tree = shallow(DesktopView as (p: DesktopViewProps) => React.ReactElement, { apps: [{ id: 'acme.one', moduleId: 'acme_one', name: 'One' }], showQuote: false, onAddApps: () => {} }).render();
-		const holdsCard = (node: React.ReactElement): boolean => !!find(node, (element) => element.type === PlanTokensCard);
+		const holdsCard = (node: React.ReactElement): boolean => !!find(node, (element) => element.type === PlanBox);
 		// The row: two columns, the box's being the one that holds the card
 		const row = find(tree, (element) => {
 			const columns = Children.toArray((element.props as AnyProps).children).filter(isValidElement);

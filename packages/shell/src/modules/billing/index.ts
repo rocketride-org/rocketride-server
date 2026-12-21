@@ -22,7 +22,6 @@ export type { UpgradeModalProps } from './components/UpgradeModal';
 export { PlanTokensCard } from './components/PlanTokensCard';
 export { PLATFORM_APP_ID, PLATFORM_APP_NAME, holdsPlatformPlan, isPlatformAppId } from './platform';
 export type { PlanAllowance, PlatformPlan } from './platform';
-export type { PlanTokensCardProps } from './components/PlanTokensCard';
 
 // ── Types ───────────────────────────────────────────────────────────────────
 export type { AppPrice, BillingDetail, StripePlan, CreditBalance, CreditPack, LedgerTransaction, PublicationUsage, TransactionsResult, UsageRollup } from './types';
