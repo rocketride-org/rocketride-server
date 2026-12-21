@@ -54,6 +54,11 @@ pid_t g_listenerPid{};
 // Held outside the nonblocking self-pipe so a full pipe cannot drop it.
 std::atomic<int> g_fatalSignal{0};
 
+// Set by listener() once drainOutputForCrash() and signal logging finish and
+// dev::fatality() is about to run, so signalHandler() can allow slow backtrace
+// symbolization (e.g. under ASan) or Crashpad minidump capture to complete.
+std::atomic<bool> g_fatalInProgress{false};
+
 // Listener thread context
 std::optional<async::Thread> g_listener;
 
@@ -163,18 +168,24 @@ void signalHandler(int sig) noexcept {
     // Hold the crashing thread so abort() does not immediately reset SIGABRT
     // to SIG_DFL and kill the process before listener() drains OutputSink and
     // emits >EXIT (and so a faulting thread does not spin re-faulting).
-    // Bounded in case listener() deadlocks on a lock held by this thread.
+    // Bounded to 5 s if listener() deadlocks before entering dev::fatality(),
+    // and extended to 20 s once g_fatalInProgress is set so slow Backtrace()
+    // symbolization (e.g. under ASan) or Crashpad dump capture can complete.
     struct timespec start {}, now {};
     ::clock_gettime(CLOCK_MONOTONIC, &start);
-    constexpr int64_t MaxWaitMs = 5000;
+    constexpr int64_t EntryWaitMs = 5000;
+    constexpr int64_t FatalityWaitMs = 20000;
     for (;;) {
         if (dev::fatalityFinished().load(std::memory_order_acquire)) break;
         ::clock_gettime(CLOCK_MONOTONIC, &now);
         const int64_t elapsedMs =
             (now.tv_sec - start.tv_sec) * 1000 +
             (now.tv_nsec - start.tv_nsec) / 1'000'000;
-        if (elapsedMs >= MaxWaitMs) break;
-        const int64_t remainingMs = MaxWaitMs - elapsedMs;
+        const int64_t limitMs =
+            g_fatalInProgress.load(std::memory_order_acquire) ? FatalityWaitMs
+                                                              : EntryWaitMs;
+        if (elapsedMs >= limitMs) break;
+        const int64_t remainingMs = limitMs - elapsedMs;
         const int64_t sliceMs = remainingMs < 10 ? remainingMs : 10;
         struct timespec req {
             0, static_cast<long>(sliceMs * 1'000'000)
@@ -233,6 +244,7 @@ void processSignal(int signal) noexcept {
     }
 
     // Finally, exit
+    g_fatalInProgress.store(true, std::memory_order_release);
     dev::fatality(_location, APERR(Ec::Crash, errorStr));
 }
 
@@ -289,6 +301,7 @@ void init() noexcept {
     if (!sigPipeOk) return;
     g_listenerPid = ::getpid();
     g_fatalSignal.store(0, std::memory_order_relaxed);
+    g_fatalInProgress.store(false, std::memory_order_relaxed);
     dev::fatalityFinished().store(false, std::memory_order_relaxed);
 
     // Install synchronously (not on the listener thread) so any handler layered
