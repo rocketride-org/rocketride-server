@@ -216,7 +216,7 @@ configuration (pipeline, threads or roots) differs from the one you passed
 the call fails with a `BadRequest` saying the live run has a different
 configuration and naming its address, sends nothing and leaves that run as it is: call again
 without `use_existing` to run your pipeline, or `terminate` the other run
-first.
+first. The error includes the engine’s `ignored` list naming `pipeline`.
 
 ### run_pipeline
 
@@ -226,8 +226,10 @@ get the result back synchronously.
 
 - **Parameters:** `pipeline` (object, required); `inputs` (string, optional:
   data to send immediately after start); plus the shared start parameters.
-- **Returns:** `{ok, address, reused, projectId, source, result?, terminated?,
-  terminate_error?}`: `result` only when `inputs` was passed. A run this
+- **Returns:** `{ok, address, reused, projectId, source, ignored?, result?,
+  terminated?, terminate_error?}`. When reported by the engine, `ignored`
+  lists the settings it did not apply. The response includes `result` only
+  when `inputs` was passed. A run this
   call started is then ended: `terminated: true` says it was; `terminated:
   false` with `terminate_error` says the terminate failed and the task may
   still be running until its ttl (call `terminate` yourself). Keep

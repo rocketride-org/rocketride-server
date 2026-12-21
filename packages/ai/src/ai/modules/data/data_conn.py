@@ -44,6 +44,7 @@ from ai.constants import (
 from ai.common.dap import DAPConn
 from ai.common.cprofile_manager import profiler
 from ai.common.schema import Question, Doc, Answer
+from ai.common.tool_result import reports_failure
 
 # The lanes a stream's frames are written to one by one: the ones whose data is a run of bytes, and the
 # text lane, which puts its own writes together into one text (_write_text). Every other lane takes one
@@ -3259,10 +3260,11 @@ class DataConn(DAPConn):
                 try:
                     py_instance.invoke(param)
                     returned: Dict[str, Any] = {'durationMs': round((time.perf_counter() - started) * 1000, 1)}
+                    outcome = 'error' if reports_failure(param.output) else 'continue'
                     if payloads:
                         returned['output'] = _trim_tool_data(param.output)
                     self._emit_tool_trace(
-                        'LEAVE', pipe, component, {'lane': 'tool', 'result': 'continue', 'data': returned}
+                        'LEAVE', pipe, component, {'lane': 'tool', 'result': outcome, 'data': returned}
                     )
                     # The result and the tree it ran in
                     return param.output, pipe.traceId

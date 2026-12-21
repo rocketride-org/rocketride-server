@@ -927,6 +927,19 @@ async def test_run_dropper_pipe_frees_a_runs_link_slot_at_the_runs_own_ttl(fake_
     assert second['ok'] is True
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('ignored', [[], ['env']])
+async def test_run_pipeline_reports_ignored_start_options(fake_engine, ignored):
+    _answering_use(fake_engine, ignored=ignored)
+    registry = ToolRegistry()
+    execution.register(registry)
+
+    result = await registry.handler('run_pipeline')(fake_engine, TaskRegistry(), {'pipeline': PIPE})
+
+    assert result['ok'] is True
+    assert result['ignored'] == ignored
+
+
 # --- use_existing: the run answering is another pipeline ---------------------
 
 
@@ -945,6 +958,7 @@ async def test_a_start_tool_refuses_an_attach_to_a_different_pipeline(fake_engin
 
     assert result['ok'] is False
     assert result['error_type'] == 'BadRequest'
+    assert result['ignored'] == ['pipeline']
     assert FAKE_ADDRESS in result['message']
     # The server compares the whole configuration, so the message names all of it, not the pipeline alone
     assert 'different configuration (pipeline, threads or roots)' in result['message']
