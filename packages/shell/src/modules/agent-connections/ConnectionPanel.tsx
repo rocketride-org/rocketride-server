@@ -74,7 +74,7 @@ import { commonStyles } from '../../themes/styles';
 import { ConnectionTestView } from './ConnectionTestView';
 import { CREDENTIAL_NAME_HINT, credentialNamePlaceholder, credentialNameProblem, errorMessage, signInRequired } from './connectionForm';
 import type { ConnectionTestTarget, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, LevelRef } from './api';
-import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, destinationRefusal, everyScopeHelp, everyScopeLabel, footerVerbs, formFieldsFor, keptScopes, keyAgainNotes, keyAgainRefusal, levelHeading, levelObject, pointsToWords, removableSecretPaths, savedWithWarnings, scopeChoiceOf, scopeWordsOf, shownVerdict, testVerb, withoutTypedSecrets, withScopeChoice } from './model';
+import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, destinationRefusal, everyScopeHelp, everyScopeLabel, footerVerbs, formFieldsFor, keptScopes, keyAgainNotes, keyAgainRefusal, levelObject, pointsToWords, removableSecretPaths, savedWithWarnings, scopeChoiceOf, scopeWordsOf, shownVerdict, testVerb, withoutTypedSecrets, withScopeChoice } from './model';
 import type { IKeyAgainRefusal, ITestRun, ScopeChoice } from './model';
 import { TypeTile } from './TypeTile';
 
@@ -593,9 +593,9 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 				open
 				contained
 				onClose={added ? handleDone : onClose}
-				avatar={<TypeTile label={type?.label ?? NEW_CONNECTION_LABEL} size={28} />}
+				avatar={<TypeTile label={type?.label ?? NEW_CONNECTION_LABEL} type={type?.type} size={28} />}
 				title={type ? connectionPanelTitle(type.label, current) : 'New connection'}
-				subtitle={type ? `${type.label} · for ${levelHeading(level, ctx)}` : `for ${levelHeading(level, ctx)}`}
+				subtitle={type ? `${type.label} · for ${levelObject(level, ctx)}` : `for ${levelObject(level, ctx)}`}
 				width={RECORD_PANEL_WIDTH}
 				dirty={dirty && !added}
 				busy={busy !== null}

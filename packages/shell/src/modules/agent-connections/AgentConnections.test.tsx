@@ -35,19 +35,21 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DetailPanel } from '../../components/detail-panel/DetailPanel';
 
+import { SettingsLead } from '../../components/settings/SettingsParts';
 import type { IConnection } from './api';
 import { AgentConnectionsPage, agentConnectionsSource, identityKey, onIdentityEvents, onSignOutEvent } from './AgentConnectionsSettings';
 import type { IIdentityAccount, IIdentityEvents } from './AgentConnectionsSettings';
 import { AgentPageView } from './AgentPage';
 import { ConnectionPanel } from './ConnectionPanel';
 import type { IConnectionActions } from './ConnectionPanel';
-import { ADD_CONNECTION, LandingPageView, NO_CONNECTIONS, OTHER_SERVICES, connectionCountWords } from './LandingPage';
+import { ADD_CONNECTION, LandingPageView, OTHER_SERVICES, connectionCountWords } from './LandingPage';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
 import { NodePanel } from './NodePanel';
 import type { INodePanelActions } from './NodePanel';
 import { OpenableRow } from './OpenableRow';
 import type { IOpenableRowProps } from './OpenableRow';
 import { ServicePageView } from './ServicePage';
+import { logosByType } from './serviceLogos';
 import { createAgentConnectionsStore, otherServiceRows, serviceRows } from './store';
 import { AGENTS, CALLERS, DEV, TYPES, seedFor } from './testSeed';
 
@@ -172,7 +174,6 @@ function agent(name: string) {
 test('an agent page lists each node, its service and the connection the person will use', async () => {
 	const connections = await connectionsFor('admin');
 	const email = text(renderToStaticMarkup(<AgentPageView agent={agent('Email pipeline')} ctx={CALLERS.admin} connections={connections} types={TYPES} onEdit={() => undefined} />));
-	assert.match(email, /Email pipeline/);
 	assert.match(email, /1 node needs attention/);
 	assert.match(email, /Send mail Google rod-gmail · yours/);
 	assert.match(email, /rod-gmail: needs access \(Sheets: edit\)/);
@@ -294,7 +295,7 @@ test('the connection panel edits: secrets saved securely with Replace, Delete on
 	const prod = (await connectionsFor('admin')).find((connection) => connection.id === 'c3')!;
 	const raw = renderToStaticMarkup(<InPlace panel={<ConnectionPanel type={qdrant} level={prod.level} connection={prod} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />} />);
 	const markup = text(raw);
-	assert.match(markup, /prod-vectors Qdrant · for Me/);
+	assert.match(markup, /prod-vectors Qdrant · for you/);
 	assert.match(markup, /Saved securely/);
 	assert.match(markup, /Replace/);
 	assert.match(markup, /Used by 1 node choice\(s\)\./);
@@ -373,13 +374,13 @@ test('an agent page does not count a choice of another type as ready', async () 
 // THE GROUP: THE LANDING, THE PAGES, THE SOURCE
 // =============================================================================
 
-test('the landing has Add Connection in its header, a row per service the person has, with how many, then Other services', async () => {
+test('the landing has Add Connection in its lead line, a row per service the person has, with how many, then Other services', async () => {
 	const connections = await connectionsFor('admin');
 	const opened: string[] = [];
 	const element = LandingPageView({ rows: serviceRows(TYPES, connections), others: otherServiceRows(TYPES, connections), onAdd: () => undefined, onOpen: (type) => opened.push(type.type) });
 	const markup = renderToStaticMarkup(element);
-	// The header, its primary action, then the services: by label, each with its count and Open
-	assert.match(text(markup), /^ Connections Add Connection /);
+	// The lead line, its primary action, then the services: by label, each with its count and Open
+	assert.match(text(markup), /^ The services your apps and agents connect to\..* Add Connection Services /);
 	assert.match(text(markup), /SERVICES|Services/);
 	assert.match(text(markup), /Google 2 connections Open .*OpenAI 3 connections Open .*Qdrant 4 connections Open/);
 	// The service the person has no connection to is under Other services, after them, with Open and no count
@@ -393,19 +394,17 @@ test('the landing has Add Connection in its header, a row per service the person
 	assert.deepEqual(opened, ['postgres']);
 });
 
-test('with no connections the landing is an empty state, whose action is Add Connection, over every service in Other services', () => {
+test('with no connections the landing says so, under its one Add Connection, over every service in Other services', () => {
 	const added: string[] = [];
 	const element = LandingPageView({ rows: [], others: otherServiceRows(TYPES, []), onAdd: () => added.push('add'), onOpen: () => undefined });
 	const markup = text(renderToStaticMarkup(element));
-	assert.match(markup, /No connections yet/);
 	assert.doesNotMatch(markup, /connections Open/);
-	// Every served type, by label, under Other services below the empty state
-	assert.match(markup, /No connections yet .* Add Connection Other services G Google Open OA OpenAI Open PS PostgreSQL Open Q Qdrant Open $/);
-	// The empty state's own action is Add Connection, and it opens the panel as the header's does
-	const empty = findElement(element.props.children, (candidate) => (candidate.props as { title?: unknown }).title === NO_CONNECTIONS);
-	assert.ok(empty);
-	const action = (empty.props as { action: React.ReactElement }).action;
-	assert.equal((action.props as { children: unknown }).children, ADD_CONNECTION);
+	// Every served type, by label, under Other services below the calm card; Add Connection once, in the lead line
+	assert.match(markup, /Add Connection No connections yet .* Other services G Google Open OA OpenAI Open PS PostgreSQL Open Q Qdrant Open $/);
+	assert.equal(occurrences(renderToStaticMarkup(element), ADD_CONNECTION), 1);
+	const lead = findElement(element.props.children, (candidate) => candidate.type === SettingsLead);
+	const action = (lead?.props as { right?: React.ReactElement } | undefined)?.right;
+	assert.ok(action);
 	(action.props as { onClick: () => void }).onClick();
 	assert.deepEqual(added, ['add']);
 });
@@ -421,10 +420,11 @@ test('with a connection to every service the landing draws no Other services', a
 test('a page is the landing or an agent’s page, with no pill bar; the states while there is neither', async () => {
 	const store = createAgentConnectionsStore({ getApi: () => createMemoryAgentConnectionsApi(seedFor('admin')) });
 	await store.reload();
-	// The landing: no pill bar (no pressed-state buttons), its header and rows
+	// The landing: no pill bar (no pressed-state buttons), its lead line and rows
 	const landing = renderToStaticMarkup(<AgentConnectionsPage store={store} entry={store.entries()[0]} />);
 	assert.doesNotMatch(landing, /aria-pressed/);
-	assert.match(text(landing), /Connections Add Connection .* Qdrant 4 connections/);
+	// Each service says how many apps use it; one an app uses is under Services with no connection yet
+	assert.match(text(landing), /Add Connection Services .* PostgreSQL 1 app Open Q Qdrant 3 apps 4 connections Open $/);
 	// An agent's page
 	const entry = store.entries().find((candidate) => candidate.title === 'My Rag')!;
 	const page = renderToStaticMarkup(<AgentConnectionsPage store={store} entry={entry} />);
@@ -596,4 +596,11 @@ test('a service page’s Edit opens its connection once', async () => {
 	assert.ok(edit);
 	click([row, edit]);
 	assert.deepEqual(edited, ['c3']);
+});
+
+test('a type takes the shell mark, else the icon most of its services carry, and none when that icon is not one colour', () => {
+	// anthropic: two services carry i2, one i1; postgres's own icon is multi-colour, so no other service's icon stands in; slack's mark wins over its icon
+	const services = { llm_c: { icon: 'i2', credentials: { type: 'anthropic' } }, llm_b: { icon: 'i1', credentials: { type: 'anthropic' } }, llm_d: { icon: 'i2', credentials: { type: 'anthropic' } }, db_a: { icon: 'i3', credentials: { type: 'postgres' } }, db_a_hosted: { icon: 'i1', credentials: { type: 'postgres' } }, db_b: { icon: 'i3', credentials: { type: 'postgres' } }, tool_x: { icon: 'i1' }, tool_slack: { icon: 'i1', credentials: { type: 'slack' } } };
+	const logos = logosByType(services, { i1: 'one', i2: 'two', i3: 'multi' }, (svg) => (svg === 'multi' ? null : `<${svg}>`), { slack: 'mark' });
+	assert.deepEqual(logos, { slack: '<mark>', anthropic: '<two>' });
 });

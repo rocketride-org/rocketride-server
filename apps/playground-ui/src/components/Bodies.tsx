@@ -16,7 +16,8 @@ import React, { useEffect, useState, type CSSProperties } from 'react';
 import { Button, formatBytes } from 'shell';
 import type { ChatMessage, ChatMessageBodyRenderer } from 'shell';
 import { JsonTree } from 'shared/components/json-tree/JsonTree';
-import { elapsedWords } from '../core/friendly';
+import { elapsedWords, failureSentence } from '../core/friendly';
+import type { FailureViewer } from '../core/friendly';
 import { BODY_ANSWER, BODY_REFUSAL, BODY_UPLOAD } from '../core/model';
 import type { AnswerBodyData, RefusalBodyData, UploadBodyData, UploadFile } from '../core/model';
 import { plainTextOf } from '../core/results';
@@ -249,20 +250,6 @@ export const UploadBody: React.FC<{ data: UploadBodyData }> = ({ data }) => {
 // =============================================================================
 
 /**
- * The plain-words sentence for a failed request (Simple shows only this).
- *
- * @param data - The answer.
- * @param agentName - The agent's name.
- * @returns The sentence.
- */
-function failureSentence(data: AnswerBodyData, agentName: string): string {
-	if (data.code === 'SUBSCRIPTION_REQUIRED') return `${agentName} needs a subscription. Subscribe in the store, then send again.`;
-	if (data.code === 'OUT_OF_CREDITS') return `Your organization is out of credits, so ${agentName} couldn't run. An organization admin can add credits.`;
-	if (data.code === 'TASK_NOT_REGISTERED' || data.code === 'permission_denied') return "This agent isn't available to you. It may have been removed, or it isn't shared with you.";
-	return `${agentName} couldn't answer: ${data.error ?? 'the request failed'}`;
-}
-
-/**
  * Copies text to the clipboard (best effort).
  *
  * @param text - The text.
@@ -291,6 +278,8 @@ export interface IAnswerBodyProps {
 	data: AnswerBodyData;
 	simple: boolean;
 	agentName: string;
+	/** Who is reading, for the out-of-tokens sentence (default: a member). */
+	who?: FailureViewer;
 }
 
 /**
@@ -299,7 +288,7 @@ export interface IAnswerBodyProps {
  * @param props - {@link IAnswerBodyProps}.
  * @returns The body.
  */
-export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName }) => {
+export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName, who }) => {
 	const [now, setNow] = useState(Date.now());
 	const [showThinking, setShowThinking] = useState(false);
 	const [showRaw, setShowRaw] = useState(false);
@@ -356,6 +345,10 @@ export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName
 	}
 
 	// ── Settled ───────────────────────────────────────────────────────────
+	// A refusal of the whole request (tokens, subscription) reads as its sentence even when files were sent:
+	// every file failed with the server's line, which stays in Raw
+	const refusedWhole = data.state === 'failed' && (data.code === 'OUT_OF_CREDITS' || data.code === 'SUBSCRIPTION_REQUIRED') && files.every((f) => f.state === 'failed');
+	const failedWhole = data.state === 'failed' && (files.length === 0 || refusedWhole);
 	const seconds = data.endedAt ? Math.max(1, Math.round((data.endedAt - data.startedAt) / 1000)) : null;
 	const rawBody = files.length > 0 ? files.map((f) => ({ file: f.name, ...(f.result ? { result: f.result } : { error: f.error }) })) : (data.result ?? { error: data.error });
 	const text =
@@ -384,13 +377,13 @@ export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName
 			)}
 
 			{data.state === 'interrupted' && <div style={styles.sentence}>This request was interrupted before it finished.</div>}
-			{data.state === 'failed' && files.length === 0 && (
+			{failedWhole && (
 				<div>
-					<div style={styles.sentence}>{failureSentence(data, agentName)}</div>
-					{!simple && data.code && <div style={styles.code}>{data.code}</div>}
+					<div style={styles.sentence}>{failureSentence(data.code, agentName, data.error, who)}</div>
+					{!simple && data.code && data.code !== 'OUT_OF_CREDITS' && <div style={styles.code}>{data.code}</div>}
 				</div>
 			)}
-			{data.state !== 'interrupted' && !(data.state === 'failed' && files.length === 0) && <ResultView result={data.result} files={files.length > 0 ? files : undefined} simple={simple} agentName={agentName} />}
+			{data.state !== 'interrupted' && !failedWhole && <ResultView result={data.result} files={files.length > 0 ? files : undefined} simple={simple} agentName={agentName} />}
 
 			{data.state !== 'interrupted' && (
 				<div style={styles.actions}>
@@ -399,9 +392,11 @@ export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName
 							Copy
 						</Button>
 					)}
-					<Button variant="ghost" mini onClick={() => download(`${agentName.replace(/\W+/g, '-').toLowerCase() || 'answer'}.json`, JSON.stringify(rawBody, null, 2))}>
-						Download
-					</Button>
+					{!failedWhole && (
+						<Button variant="ghost" mini onClick={() => download(`${agentName.replace(/\W+/g, '-').toLowerCase() || 'answer'}.json`, JSON.stringify(rawBody, null, 2))}>
+							Download
+						</Button>
+					)}
 					{!simple && (
 						<Button variant="ghost" mini pressed={showRaw} onClick={() => setShowRaw((s) => !s)}>
 							Raw
@@ -427,14 +422,15 @@ export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName
  *
  * @param simple - Simple view.
  * @param agentName - The agent's name.
+ * @param who - Who is reading, for the out-of-tokens sentence.
  * @returns The renderer.
  */
-export function playgroundBodies(simple: boolean, agentName: string): ChatMessageBodyRenderer {
+export function playgroundBodies(simple: boolean, agentName: string, who?: FailureViewer): ChatMessageBodyRenderer {
 	return (message: ChatMessage) => {
 		const body = message.body;
 		if (!body) return null;
 		if (body.kind === BODY_UPLOAD) return <UploadBody data={body.data as UploadBodyData} />;
-		if (body.kind === BODY_ANSWER) return <AnswerBody data={body.data as AnswerBodyData} simple={simple} agentName={agentName} />;
+		if (body.kind === BODY_ANSWER) return <AnswerBody data={body.data as AnswerBodyData} simple={simple} agentName={agentName} who={who} />;
 		if (body.kind === BODY_REFUSAL) return <div style={styles.sentence}>{(body.data as RefusalBodyData).text}</div>;
 		return null;
 	};

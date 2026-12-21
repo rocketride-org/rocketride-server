@@ -80,3 +80,34 @@ test("a raw <img> whose path hides another host behind a tab is refused, not fet
 	assert.doesNotMatch(html, /tracker\.example/);
 	assert.match(html, />tab<\/span>/);
 });
+
+/** The panel open on a neutral entry with `fields` over it, as the drawer unless `more` says otherwise. */
+function panelHtml(fields: Partial<AppManifestEntry> & { publisherName?: string } = {}, more: Record<string, unknown> = {}): string {
+	const app = { id: 'acme.chat', moduleId: 'acme_chat', name: 'Chat', description: 'Talk.', publisher: 'acme', ...fields } as AppManifestEntry;
+	return renderToStaticMarkup(<AppDetailPanel t={SHELL_PALETTE} app={app} open onClose={() => {}} ctaLabel="Add" onCta={() => {}} {...more} />);
+}
+
+test('an open request draws its action disabled with Cancel request under it; a live action has neither', () => {
+	const open = panelHtml({}, { ctaLabel: 'Requested · 20 Dec', ctaQuiet: true, onCancelRequest: () => {} });
+	assert.match(open, /<button\b[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*Requested · 20 Dec/);
+	assert.match(open, />Cancel request<\/button>/);
+	const live = panelHtml({}, { ctaLabel: 'Request permission' });
+	assert.doesNotMatch(live, /disabled=""|Cancel request/);
+});
+
+test('the publisher line shows the public name and the developer id, or the id once', () => {
+	assert.match(panelHtml({ publisherName: 'Acme Tools' }), />Acme Tools<\/span> <span\b[^>]*>acme<\/span>/);
+	assert.equal((panelHtml({ id: 'zeta.notes', publisher: 'zeta' }).match(/>zeta</g) ?? []).length, 1);
+});
+
+test('the listing page has no cost stat and ends with About the publisher; the drawer is the reverse', () => {
+	const fields = { costPer1k: { tokens: 1200, cents: 3, period: 202611 }, publisherName: 'Acme Tools' } as Partial<AppManifestEntry>;
+	const more = { reportTo: 'reports@example.com', viewerDeveloperId: 'zeta' };
+	const page = panelHtml(fields, { ...more, variant: 'page' });
+	assert.doesNotMatch(page, /Cost per 1,000 requests/);
+	assert.match(page, />About the publisher</);
+	assert.match(page, />Report this listing<\/a>/);
+	const drawer = panelHtml(fields, { ...more, variant: 'drawer' });
+	assert.match(drawer, /Cost per 1,000 requests/);
+	assert.doesNotMatch(drawer, /About the publisher|Report this listing/);
+});

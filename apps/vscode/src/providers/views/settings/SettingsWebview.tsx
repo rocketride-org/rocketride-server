@@ -201,21 +201,8 @@ export const settingsStyles = {
 		marginBottom: 8,
 		lineHeight: 1.4,
 	} as CSSProperties,
-	// Per-page header — names the page the user is on (matches the browser
-	// settings page's section head). Sits at the top of each flat page body.
-	pageHeader: {
-		display: 'flex',
-		alignItems: 'baseline',
-		gap: 8,
-	} as CSSProperties,
-	pageTitle: {
-		margin: 0,
-		fontSize: 17,
-		fontWeight: 500,
-		color: 'var(--rr-text-primary)',
-	} as CSSProperties,
-	// Flat page column — stacks header, description, and controls with a uniform
-	// gap (replaces the old card body now that pages are card-less).
+	// Flat page column — stacks description and controls with a uniform
+	// gap (the page names the section above it).
 	pageBody: {
 		display: 'flex',
 		flexDirection: 'column',

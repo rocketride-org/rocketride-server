@@ -22,9 +22,9 @@
 
 /**
  * LandingPage — the Agent Connections group's landing (its "Connections"
- * entry): a header with Add Connection, then one row per service the person
- * has a connection to (its tile, its name, how many), each opening that
- * service's page; with none, one empty state whose action is Add Connection.
+ * entry): a lead line with Add Connection, then one row per service the
+ * person has a connection to (its tile, its name, how many), each opening
+ * that service's page; with none, a calm card saying so.
  * Under it, "Other services": one row per credential type the server
  * serves that the person has no connection to (its tile, its name), each
  * opening that service's page too; not drawn when every type has one.
@@ -39,14 +39,10 @@
  * starts serving shows with no change here.
  */
 
-import { CSSProperties, ReactElement, useState } from 'react';
-import { Button } from '../../components/button/Button';
-import { Card } from '../../components/card/Card';
-import { ContentHeader } from '../../components/content-header/ContentHeader';
-import { EmptyState } from '../../components/empty-state/EmptyState';
-import { commonStyles } from '../../themes/styles';
+import { ReactElement, useState } from 'react';
 
-import type { IAgentConnectionsContext, IConnection, IConnectionType } from './api';
+import { SettingsButton, SettingsCard, SettingsLead } from '../../components/settings/SettingsParts';
+import type { IAgent, IAgentConnectionsContext, IConnection, IConnectionType } from './api';
 import { ConnectionPanel } from './ConnectionPanel';
 import type { IConnectionActions } from './ConnectionPanel';
 import { OpenableRow } from './OpenableRow';
@@ -69,42 +65,6 @@ export const NO_CONNECTIONS = 'No connections yet';
 export const OTHER_SERVICES = 'Other services';
 
 // =============================================================================
-// STYLES
-// =============================================================================
-
-const styles = {
-	// The card body's own padding (rows run edge to edge of it).
-	body: {
-		padding: '8px 18px 12px',
-	} as CSSProperties,
-
-	name: {
-		...commonStyles.textEllipsis,
-		flex: 1,
-		minWidth: 0,
-		fontSize: 12.5,
-		fontWeight: 500,
-		color: 'var(--rr-text-primary)',
-	} as CSSProperties,
-
-	count: {
-		flex: 'none',
-		fontSize: 11.5,
-		color: 'var(--rr-text-secondary)',
-	} as CSSProperties,
-
-	// The space between the Services card (or the empty state) and Other services.
-	gap: {
-		marginBottom: 14,
-	} as CSSProperties,
-
-	// The page's content gutter under the header.
-	content: {
-		...commonStyles.tabContent,
-	} as CSSProperties,
-};
-
-// =============================================================================
 // VIEW
 // =============================================================================
 
@@ -118,6 +78,8 @@ export interface ILandingPageViewProps {
 	onAdd: () => void;
 	/** Opens a service's page. */
 	onOpen: (type: IConnectionType) => void;
+	/** How many of the person's apps use each service, by type; a service an app uses shows under Services. */
+	appsByType?: Record<string, number>;
 }
 
 /**
@@ -131,55 +93,78 @@ export function connectionCountWords(count: number): string {
 }
 
 /**
+ * How many apps, in words.
+ *
+ * @param count - The count.
+ * @returns `1 app` / `N apps`.
+ */
+function appCountWords(count: number): string {
+	return count === 1 ? '1 app' : `${count} apps`;
+}
+
+/**
+ * How many of the agents use each service: each agent once per type.
+ *
+ * @param agents - The person's agents.
+ * @returns The count by type.
+ */
+export function appsByType(agents: readonly IAgent[]): Record<string, number> {
+	const out: Record<string, number> = {};
+	for (const agent of agents) for (const type of new Set(agent.nodes.map((node) => node.type))) out[type] = (out[type] ?? 0) + 1;
+	return out;
+}
+
+/**
  * Draws the landing (no state of its own).
  *
  * @param props - {@link ILandingPageViewProps}.
  * @returns The page.
  */
-export function LandingPageView({ rows, others, onAdd, onOpen }: ILandingPageViewProps): ReactElement {
+export function LandingPageView({ rows: owned, others: unowned, onAdd, onOpen, appsByType: apps = {} }: ILandingPageViewProps): ReactElement {
+	// A service one of the person's apps uses is under Services, with or without a connection
+	const rows = [...owned, ...unowned.filter((type) => apps[type.type]).map((type): IServiceRow => ({ type, count: 0 }))].sort((a, b) => a.type.label.localeCompare(b.type.label));
+	const others = unowned.filter((type) => !apps[type.type]);
+
 	const add = (
-		<Button variant="primary" onClick={onAdd}>
+		<SettingsButton variant="primary" onClick={onAdd}>
 			{ADD_CONNECTION}
-		</Button>
+		</SettingsButton>
 	);
 
 	return (
-		<>
-			<ContentHeader title="Connections" subtitle="The services your agents connect to, and your connections to each. Select a service to manage its connections." actions={add} />
-			<div style={styles.content}>
-				{/* The services the person has connections to, or the empty state */}
-				<div style={others.length > 0 ? styles.gap : undefined}>
-					{rows.length === 0 ? (
-						<EmptyState title={NO_CONNECTIONS} description="Add a connection to a service (Qdrant, OpenAI…) so your agents can reach it." action={add} />
-					) : (
-						<Card header={<span style={commonStyles.labelUppercase}>Services</span>} noBodyPadding>
-							<div style={styles.body}>
-								{rows.map((row) => (
-									<OpenableRow key={row.type.type} actionLabel="Open" onOpen={() => onOpen(row.type)}>
-										<TypeTile label={row.type.label} size={20} />
-										<span style={styles.name}>{row.type.label}</span>
-										<span style={styles.count}>{connectionCountWords(row.count)}</span>
-									</OpenableRow>
-								))}
-							</div>
-						</Card>
-					)}
-				</div>
-				{/* The served types with no connection yet, each opening its page; none when every type has one */}
-				{others.length > 0 && (
-					<Card header={<span style={commonStyles.labelUppercase}>{OTHER_SERVICES}</span>} noBodyPadding>
-						<div style={styles.body}>
-							{others.map((type) => (
-								<OpenableRow key={type.type} actionLabel="Open" onOpen={() => onOpen(type)}>
-									<TypeTile label={type.label} size={20} />
-									<span style={styles.name}>{type.label}</span>
-								</OpenableRow>
-							))}
-						</div>
-					</Card>
-				)}
-			</div>
-		</>
+		<div className="rr-set-stack">
+			<SettingsLead text="The services your apps and agents connect to. Select a service to see your connections to it." right={add} />
+			{/* The services the person has connections to, or a calm card saying there are none */}
+			{rows.length === 0 ? (
+				<SettingsCard className="rr-set-acempty">
+					<b>{NO_CONNECTIONS}</b>
+					<p className="rr-set-note">Add a connection to a service (Qdrant, OpenAI…) so your agents can reach it.</p>
+				</SettingsCard>
+			) : (
+				<SettingsCard header="Services" caption className="rr-set-accard">
+					{rows.map((row) => (
+						<OpenableRow key={row.type.type} actionLabel="Open" onOpen={() => onOpen(row.type)}>
+							<TypeTile label={row.type.label} type={row.type.type} size={20} />
+							<b className="rr-set-acname">{row.type.label}</b>
+							<span className="rr-set-acmeta">{apps[row.type.type] ? appCountWords(apps[row.type.type]) : ''}</span>
+							{row.count > 0 && <span className="rr-set-acmeta is-used">{connectionCountWords(row.count)}</span>}
+						</OpenableRow>
+					))}
+				</SettingsCard>
+			)}
+			{/* The served types with no connection yet, each opening its page; none when every type has one */}
+			{others.length > 0 && (
+				<SettingsCard header={OTHER_SERVICES} caption className="rr-set-accard">
+					{others.map((type) => (
+						<OpenableRow key={type.type} actionLabel="Open" onOpen={() => onOpen(type)}>
+							<TypeTile label={type.label} type={type.type} size={20} />
+							<b className="rr-set-acname">{type.label}</b>
+							<span className="rr-set-acmeta" />
+						</OpenableRow>
+					))}
+				</SettingsCard>
+			)}
+		</div>
 	);
 }
 
@@ -197,6 +182,8 @@ export interface ILandingPageProps {
 	connections: IConnection[];
 	/** The keyring operations. */
 	actions: IConnectionActions;
+	/** The person's agents, for how many use each service. */
+	agents?: IAgent[];
 }
 
 /**
@@ -205,7 +192,7 @@ export interface ILandingPageProps {
  * @param props - {@link ILandingPageProps}.
  * @returns The page.
  */
-export function LandingPage({ ctx, types, connections, actions }: ILandingPageProps): ReactElement {
+export function LandingPage({ ctx, types, connections, actions, agents }: ILandingPageProps): ReactElement {
 	// The service a row opened, and whether Add Connection is open
 	const [opened, setOpened] = useState<IConnectionType | null>(null);
 	const [adding, setAdding] = useState(false);
@@ -220,7 +207,7 @@ export function LandingPage({ ctx, types, connections, actions }: ILandingPagePr
 
 	return (
 		<>
-			<LandingPageView rows={rows} others={others} onAdd={() => setAdding(true)} onOpen={setOpened} />
+			<LandingPageView rows={rows} others={others} onAdd={() => setAdding(true)} onOpen={setOpened} {...(agents ? { appsByType: appsByType(agents) } : {})} />
 			{/* Add Connection: the Service field first, at the person's own level */}
 			{adding && <ConnectionPanel services={types} level={{ kind: 'user' }} ctx={ctx} actions={actions} onCreated={() => setAdding(false)} onClose={() => setAdding(false)} />}
 		</>

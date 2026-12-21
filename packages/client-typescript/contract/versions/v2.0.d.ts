@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 405095547208815e294b06b7b33eb34461422703
+// Source commit: 2d211244ade226483d8de9f6d7af8c53e562fa96
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -1056,6 +1056,64 @@ export interface TeamMemberRecord {
  * Controls which tab panel is active and which data is fetched.
  */
 export type AccountSection = "profile" | "billing" | "api-keys" | "organization" | "teams" | "members";
+/** An app named on an inbox line. */
+export interface InboxApp {
+    /** The app's project id. */
+    id: string;
+    /** The app's display name. */
+    name: string;
+}
+/** A team named on an inbox line; `whole` means the whole workspace, and `name` is then the workspace's name. */
+export interface InboxTeam {
+    /** The team's id. */
+    id: string;
+    /** The team's name, or the workspace's name when `whole` is true. */
+    name: string;
+    /** True when the line is about the whole workspace rather than one team. */
+    whole: boolean;
+}
+/**
+ * One line of the signed-in person's inbox in the active workspace.
+ * `key` is stable across reads; `at` is epoch seconds (server time).
+ * `asked` is a member's open request for an app (admins only; `who` is the
+ * asker's display name); `request` is the asker's own request once answered.
+ */
+export type InboxLine = {
+    key: string;
+    kind: "tokens";
+    at: number;
+    state: "out" | "low";
+    paid: boolean;
+    workspace: string;
+} | {
+    key: string;
+    kind: "team_added";
+    at: number;
+    app: InboxApp;
+    team: InboxTeam;
+} | {
+    key: string;
+    kind: "team_joined";
+    at: number;
+    team: InboxTeam;
+} | {
+    key: string;
+    kind: "asked";
+    at: number;
+    who: string;
+    app: InboxApp;
+    status: "open";
+} | {
+    key: string;
+    kind: "request";
+    at: number;
+    status: "granted" | "declined";
+    app: InboxApp;
+};
+/** The reply of `getInbox`: the lines, standing ones first, then newest first. */
+export interface InboxReply {
+    lines: InboxLine[];
+}
 /**
  * The set of mutable profile fields submitted when saving profile edits.
  * All fields are strings; an empty string means no change.
@@ -1144,6 +1202,33 @@ export interface TeamMemberParams {
     userId: string;
     /** Permissions to grant within the team. */
     permissions: string[];
+}
+/** One member's request for a paid app, as the workspace's admins and the asker see it. */
+export interface AppRequestRecord {
+    /** The request's id. */
+    id: string;
+    /** The organization the request was made in. */
+    orgId: string;
+    /** The asker's user ID. */
+    userId: string;
+    /** The asker's display name. */
+    displayName: string;
+    /** The requested app's id. */
+    appId: string;
+    /** The app's public listing name, else its id. */
+    appName: string;
+    /** The asker's team at ask time, or null when they were on no team. */
+    teamId: string | null;
+    /** That team's name, or null when the team is gone. */
+    teamName: string | null;
+    /** "open" until it is granted (the app reaches the asker) or declined. */
+    status: "open" | "granted" | "declined";
+    /** Whether the workspace has an active subscription to the app. */
+    subscribed: boolean;
+    /** When the request was made (ISO 8601, UTC). */
+    createdAt: string;
+    /** When it was granted or declined (ISO 8601, UTC), else null. */
+    answeredAt: string | null;
 }
 /**
  * MIT License
@@ -1617,7 +1702,7 @@ export interface PromoValidation {
     durationInMonths?: number | null;
     /** Credits granted on redemption ({resource: amount}) — grant codes only. */
     creditsGranted?: Record<string, number> | null;
-    /** Target app for a grant code (e.g. "rocketride.pipeBuilder"). */
+    /** Target app for a grant code (e.g. "rocketride.platform"). */
     appId?: string | null;
     /** List price in cents of the plan passed as priceId (if any). */
     amountCents?: number;
@@ -3111,6 +3196,26 @@ export interface OrgInfo {
      */
     isLastAdmin?: boolean;
 }
+/** One app in a Desktop group. `by`: who put it there ('me', 'team:<id>', 'org'); an app can carry several. */
+export interface DesktopGroupApp {
+    id: string;
+    by: string[];
+}
+/** One Desktop group. The first group of a layout has id 'mine'. */
+export interface DesktopGroup {
+    id: string;
+    name: string;
+    collapsed: boolean;
+    apps: DesktopGroupApp[];
+}
+/** The person's Desktop groups in the active organization. Pass `rev` back to `account.setDesktop()`. */
+export interface DesktopLayout {
+    version: 1;
+    rev: number;
+    groups: DesktopGroup[];
+    /** Set when team and workspace apps arrive by push; a Remove on their tiles then sticks. */
+    push?: boolean;
+}
 /**
  * Full identity and authorisation payload returned by the server after a
  * successful authentication handshake (`auth` command).
@@ -3202,6 +3307,28 @@ export interface ConnectResult {
     serverFeatures?: string[];
     /** Credit wallet balance snapshot — resource→balance pairs. */
     credits?: Record<string, unknown>;
+    /**
+     * The org's platform plan: `appId` is the app that sells the plans, `status`
+     * the subscription's status or `''` when the org has no plan, `plan` the
+     * plan's name or null. Absent from a server that sells no plans (open
+     * source): nothing is gated on a plan there.
+     */
+    platformPlan?: {
+        appId: string;
+        status: string;
+        plan: string | null;
+        /** The plan's token allowance for the current period, when the plan has one. */
+        allowance?: {
+            tokens: number;
+            periodStart: string | null;
+            periodDays: number;
+        } | null;
+    };
+    /**
+     * The person's Desktop groups. Absent from a server that does not store
+     * groups (open source): draw today's grid.
+     */
+    desktopLayout?: DesktopLayout;
     /**
      * True when the user is authenticated but not yet granted full app access.
      * The shell should show a waitlist page instead of the main workspace.
@@ -5185,6 +5312,16 @@ declare class AccountApi {
      */
     setTeamOrder(order: string[]): Promise<void>;
     /**
+     * Saves the person's Desktop groups for the active organization.
+     *
+     * @param layout - The groups to store (`rev` inside it is ignored).
+     * @param rev - The `rev` this layout was built from; a stale one is refused with an error starting `desktop_stale`.
+     * @returns The new `rev`.
+     */
+    setDesktop(layout: Pick<DesktopLayout, "version" | "groups">, rev: number): Promise<{
+        rev: number;
+    }>;
+    /**
      * Makes a team the user's HOME team: moves it to the front of their team order.
      *
      * @param teamId - The team ID to put first.
@@ -5331,6 +5468,44 @@ declare class AccountApi {
      */
     resendInvite(orgId: string, userId: string): Promise<void>;
     /**
+     * Asks the workspace for a paid app that does not reach the caller yet.
+     * Asking again while a request is open returns that request.
+     *
+     * @param orgId - Organisation UUID.
+     * @param appId - The app's id.
+     * @returns The open request.
+     */
+    askForApp(orgId: string, appId: string): Promise<AppRequestRecord>;
+    /**
+     * Cancels one of the caller's own open app requests.
+     *
+     * @param orgId     - Organisation UUID.
+     * @param requestId - The request's id.
+     */
+    cancelAppRequest(orgId: string, requestId: string): Promise<void>;
+    /**
+     * Fetches the caller's own open app requests in an organization.
+     *
+     * @param orgId - Organisation UUID.
+     * @returns The caller's open requests (empty when requests are off).
+     */
+    listMyAppRequests(orgId: string): Promise<AppRequestRecord[]>;
+    /**
+     * Fetches every open app request in an organization. Only org admins can list them.
+     *
+     * @param orgId - Organisation UUID.
+     * @returns The open requests, newest first (empty when requests are off).
+     */
+    listAppRequests(orgId: string): Promise<AppRequestRecord[]>;
+    /**
+     * Declines an open app request. Only org admins can decline.
+     *
+     * @param orgId     - Organisation UUID.
+     * @param requestId - The request's id.
+     * @returns The closed request.
+     */
+    declineAppRequest(orgId: string, requestId: string): Promise<AppRequestRecord>;
+    /**
      * Fetches the flat list of teams in the organization.
      *
      * @param orgId - Organisation UUID.
@@ -5420,6 +5595,14 @@ declare class AccountApi {
      * @param scopeId - For org: orgId. For team: teamId (unused).
      */
     setEnv(scope: "org" | "team" | "user", env: Record<string, string | null>, scopeId?: string): Promise<void>;
+    /**
+     * Read the signed-in person's inbox for one workspace: the lines the
+     * bell shows. The server builds them when read; nothing is stored.
+     *
+     * @param orgId - The workspace to read lines for.
+     * @returns The lines, standing ones first, then newest first.
+     */
+    getInbox(orgId: string): Promise<InboxReply>;
 }
 declare class BillingApi {
     /** @param client - The parent RocketRideClient that owns this namespace. */
@@ -5439,7 +5622,7 @@ declare class BillingApi {
      * Stripe product internally and calls `stripe.Price.list()` so pricing
      * changes in the Stripe dashboard are reflected immediately.
      *
-     * @param appId - App identifier (e.g. "rocketride.pipeBuilder").
+     * @param appId - App identifier ("rocketride.platform" for RocketRide's own plans).
      * @returns Array of AppPrice rows from the local database.
      */
     getProductPrices(appId: string): Promise<AppPrice[]>;
@@ -5543,7 +5726,7 @@ declare class BillingApi {
      * before the response is returned.
      *
      * @param orgId      - Organisation UUID that owns the subscription.
-     * @param appId      - App whose plan is changing (e.g. "rocketride.pipeBuilder").
+     * @param appId      - App whose plan is changing ("rocketride.platform" for RocketRide's own plans).
      * @param newPriceId - Stripe price_* identifier for the target plan.
      * @returns Object with status, new plan details, and subscription ID.
      */
@@ -5747,6 +5930,21 @@ declare class BillingApi {
      * @returns Object with the Stripe checkout URL.
      */
     createCreditCheckout(orgId: string, packId: string, returnUrl: string): Promise<{
+        url: string;
+    }>;
+    /**
+     * Starts a hosted Stripe Checkout session for a token top-up pack, named by
+     * its Stripe price id. Unlike {@link purchaseTopup} it needs no card on file
+     * and no subscription: the buyer pays in Checkout and is sent back to
+     * `returnUrl`; the tokens are credited when Stripe confirms the payment.
+     * Org admins only.
+     *
+     * @param orgId     - Organisation UUID that the tokens belong to.
+     * @param priceId   - Stripe price_* identifier of the top-up pack.
+     * @param returnUrl - Where Stripe sends the buyer after payment.
+     * @returns Object with the Stripe checkout URL.
+     */
+    createTopupCheckout(orgId: string, priceId: string, returnUrl: string): Promise<{
         url: string;
     }>;
 }

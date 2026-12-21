@@ -65,6 +65,7 @@ def _app_entry() -> dict:
         'authenticated': True,
         'requiredPermissions': ['sys.view'],
         'rung': 'team',
+        'teamId': 'team-1',
         'public': False,
         'appStatus': 'unsubscribed',
         'onDesktop': True,

@@ -271,6 +271,7 @@ const SHELL_PURE = {
 	'components/chat/turns/turnController.ts': ['TurnController'],
 	'modules/explorer/CachedVfs.ts': ['CachedVfs'],
 	'modules/billing/platform.ts': ['PLATFORM_APP_ID', 'PLATFORM_APP_NAME', 'holdsPlatformPlan', 'isPlatformAppId'],
+	'modules/desktop/teamShare.ts': ['shareTargets'],
 	'util/appServing.ts': ['awaitsSubscription', 'checkoutAppOf'],
 	'workspace/devToolPins.ts': [
 		'BUILTIN_PIN_PREFIX',

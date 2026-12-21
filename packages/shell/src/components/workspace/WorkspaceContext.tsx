@@ -31,7 +31,7 @@ import { buildSettingsRegistry, effectiveSettings, settingStoreOf, SHELL_SECTION
 import type { RegistryEntry, SettingsRegistry } from './settingsRegistry';
 import { getSettingsContributions, onSettingsContributionsChanged } from './settingsContributions';
 import { appPartition, SHELL_PARTITION } from '../../workspace/workspaceStore';
-import type { WorkspacePrefs, AppDescriptor, AppManifestEntry, SettingValue } from './types';
+import type { WorkspacePrefs, AppDescriptor, AppManifestEntry, SettingValue, ShellLook } from './types';
 import type { ShellConnectionEventMap } from '../../types/shell';
 import { GRID_CONFIG_GET, GRID_CONFIG_SET, GRID_CONFIG_CLEAR } from '../data-grid/gridConfigChannel';
 import type { IGridConfigGetDetail, IGridConfigSetDetail, IGridConfigClearDetail } from '../data-grid/gridConfigChannel';
@@ -848,4 +848,15 @@ export function useWorkspace(): IWorkspaceContext {
  */
 export function useOptionalWorkspace(): IWorkspaceContext | null {
 	return useContext(WorkspaceContext);
+}
+
+/**
+ * How the shell draws its own windows right now: the active app's `look`,
+ * 'vscode' when it asks for none or where there is no workspace.
+ *
+ * @returns The look of Settings, the checkout and buying tokens.
+ */
+export function useShellLook(): ShellLook {
+	const ws = useContext(WorkspaceContext);
+	return (ws && ws.loadedApps[ws.activeAppId]?.look) || 'vscode';
 }

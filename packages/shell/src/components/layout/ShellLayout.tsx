@@ -60,6 +60,7 @@ import { ConsentBannerHost } from '../../telemetry/ConsentBannerHost';
 import { TelemetryProvider } from '../../telemetry/TelemetryContext';
 import { appReporter } from '../../telemetry/host';
 import { ConnectionErrorBanner } from './ConnectionErrorBanner';
+import { ToastHost } from '../toast/Toast';
 import { SignedOutScreen } from './SignedOutScreen';
 import { AuthPhase } from '../../types/connection';
 import { isFramedShell, tabSession, updateTabSession } from '../../util/devGate';
@@ -813,6 +814,8 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 		<CompactNavProvider value={compactNav}>
 		<div style={styles.shell}>
 			<ConnectionErrorBanner />
+			{/* The home app hosts its own toasts; any other app (and Settings over it) uses this one */}
+			{activeAppId !== defaultAppId && <ToastHost />}
 			{/* The consent banner, shell-owned: renders nothing with no key (no
 			    probe key) or when the embedding host owns the switch (VS Code,
 			    where the editor's telemetry setting governs), and waits for the
@@ -1100,9 +1103,10 @@ const SidebarWithOverlay: React.FC<{
  * accessibility tree.
  */
 const FullScreenWatermark: React.FC = () => {
-	const { sidebarContent, statusBarContent } = useHostChromeState();
+	const { sidebarContent, statusBarContent, hideWatermark } = useHostChromeState();
 	// Any registered chrome zone means shell branding is on screen — no mark.
-	if (sidebarContent != null || statusBarContent != null) return null;
+	// A host that draws its own frame asks for none either (useHideWatermark).
+	if (hideWatermark || sidebarContent != null || statusBarContent != null) return null;
 	return (
 		<div style={styles.fullScreenWatermark} aria-hidden="true">
 			{/* currentColor fills from the wrapper's --rr-text-primary */}

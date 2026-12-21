@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T18:43:47.509Z
-// Source commit: 021a04ed16ad0642086dea1f662f188d992e467b
+// Generated:     2026-12-21T20:56:54.111Z
+// Source commit: 3cf65815fb641c875b92effe73fb18817075df98
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -1110,6 +1110,67 @@ export interface TeamMemberRecord {
  * Controls which tab panel is active and which data is fetched.
  */
 export type AccountSection = "profile" | "billing" | "api-keys" | "organization" | "teams" | "members";
+/** An app named on an inbox line. */
+export interface InboxApp {
+    /** The app's project id. */
+    id: string;
+    /** The app's display name. */
+    name: string;
+}
+/** A team named on an inbox line; `whole` means the whole workspace, and `name` is then the workspace's name. */
+export interface InboxTeam {
+    /** The team's id. */
+    id: string;
+    /** The team's name, or the workspace's name when `whole` is true. */
+    name: string;
+    /** True when the line is about the whole workspace rather than one team. */
+    whole: boolean;
+}
+/**
+ * One line of the signed-in person's inbox in the active workspace.
+ * `key` is stable across reads; `at` is epoch seconds (server time).
+ * `asked` is a member's open request for an app (admins only; `who` is the
+ * asker's display name, `givenName` their first name when the server sends
+ * it); `request` is the asker's own request once answered. A newer server
+ * may send kinds not listed here; a reader skips a kind it does not know.
+ */
+export type InboxLine = {
+    key: string;
+    kind: "tokens";
+    at: number;
+    state: "out" | "low";
+    paid: boolean;
+    workspace: string;
+} | {
+    key: string;
+    kind: "team_added";
+    at: number;
+    app: InboxApp;
+    team: InboxTeam;
+} | {
+    key: string;
+    kind: "team_joined";
+    at: number;
+    team: InboxTeam;
+} | {
+    key: string;
+    kind: "asked";
+    at: number;
+    who: string;
+    givenName?: string | null;
+    app: InboxApp;
+    status: "open";
+} | {
+    key: string;
+    kind: "request";
+    at: number;
+    status: "granted" | "declined";
+    app: InboxApp;
+};
+/** The reply of `getInbox`: the lines, standing ones first, then newest first. */
+export interface InboxReply {
+    lines: InboxLine[];
+}
 /**
  * The set of mutable profile fields submitted when saving profile edits.
  * All fields are strings; an empty string means no change.
@@ -1198,6 +1259,35 @@ export interface TeamMemberParams {
     userId: string;
     /** Permissions to grant within the team. */
     permissions: string[];
+}
+/** One member's request for a paid app, as the workspace's admins and the asker see it. */
+export interface AppRequestRecord {
+    /** The request's id. */
+    id: string;
+    /** The organization the request was made in. */
+    orgId: string;
+    /** The asker's user ID. */
+    userId: string;
+    /** The asker's display name. */
+    displayName: string;
+    /** The asker's first name, when the account has one. */
+    givenName?: string | null;
+    /** The requested app's id. */
+    appId: string;
+    /** The app's public listing name, else its id. */
+    appName: string;
+    /** The asker's team at ask time, or null when they were on no team. */
+    teamId: string | null;
+    /** That team's name, or null when the team is gone. */
+    teamName: string | null;
+    /** "open" until it is granted (the app reaches the asker) or declined. */
+    status: "open" | "granted" | "declined";
+    /** Whether the workspace has an active subscription to the app. */
+    subscribed: boolean;
+    /** When the request was made (ISO 8601, UTC). */
+    createdAt: string;
+    /** When it was granted or declined (ISO 8601, UTC), else null. */
+    answeredAt: string | null;
 }
 /**
  * MIT License
@@ -3142,6 +3232,26 @@ export interface OrgInfo {
      */
     isLastAdmin?: boolean;
 }
+/** One app in a Desktop group. `by`: who put it there ('me', 'team:<id>', 'org'); an app can carry several. */
+export interface DesktopGroupApp {
+    id: string;
+    by: string[];
+}
+/** One Desktop group. The first group of a layout has id 'mine'. */
+export interface DesktopGroup {
+    id: string;
+    name: string;
+    collapsed: boolean;
+    apps: DesktopGroupApp[];
+}
+/** The person's Desktop groups in the active organization. Pass `rev` back to `account.setDesktop()`. */
+export interface DesktopLayout {
+    version: 1;
+    rev: number;
+    groups: DesktopGroup[];
+    /** Set when team and workspace apps arrive by push; a Remove on their tiles then sticks. */
+    push?: boolean;
+}
 /**
  * Full identity and authorisation payload returned by the server after a
  * successful authentication handshake (`auth` command).
@@ -3243,7 +3353,19 @@ export interface ConnectResult {
         appId: string;
         status: string;
         plan: string | null;
+        /** The plan's token allowance for the current period, when the plan has one; `interval` says how often a held plan's tokens come. */
+        allowance?: {
+            tokens: number;
+            periodStart: string | null;
+            periodDays: number;
+            interval?: "month" | "year" | null;
+        } | null;
     };
+    /**
+     * The person's Desktop groups. Absent from a server that does not store
+     * groups (open source): draw today's grid.
+     */
+    desktopLayout?: DesktopLayout;
     /**
      * True when the user is authenticated but not yet granted full app access.
      * The shell should show a waitlist page instead of the main workspace.
@@ -3350,6 +3472,8 @@ interface AppManifestEntry {
     requiredPermissions?: string[];
     /** The rung whose publication answers the caller: `'personal'`, `'team'`, `'org'` or `'public'`. */
     rung?: string;
+    /** The answering team's id on a `'team'` rung entry. Absent on every other rung. */
+    teamId?: string;
     /** An agent entry's one-line pitch from its store block. Absent on an app. */
     tagline?: string;
     /** An agent entry's search tags from its store block. Absent on an app. */
@@ -5257,6 +5381,16 @@ declare class AccountApi {
      */
     setTeamOrder(order: string[]): Promise<void>;
     /**
+     * Saves the person's Desktop groups for the active organization.
+     *
+     * @param layout - The groups to store (`rev` inside it is ignored).
+     * @param rev - The `rev` this layout was built from; a stale one is refused with an error starting `desktop_stale`.
+     * @returns The new `rev`.
+     */
+    setDesktop(layout: Pick<DesktopLayout, "version" | "groups">, rev: number): Promise<{
+        rev: number;
+    }>;
+    /**
      * Makes a team the user's HOME team: moves it to the front of their team order.
      *
      * @param teamId - The team ID to put first.
@@ -5403,6 +5537,44 @@ declare class AccountApi {
      */
     resendInvite(orgId: string, userId: string): Promise<void>;
     /**
+     * Asks the workspace for a paid app that does not reach the caller yet.
+     * Asking again while a request is open returns that request.
+     *
+     * @param orgId - Organisation UUID.
+     * @param appId - The app's id.
+     * @returns The open request.
+     */
+    askForApp(orgId: string, appId: string): Promise<AppRequestRecord>;
+    /**
+     * Cancels one of the caller's own open app requests.
+     *
+     * @param orgId     - Organisation UUID.
+     * @param requestId - The request's id.
+     */
+    cancelAppRequest(orgId: string, requestId: string): Promise<void>;
+    /**
+     * Fetches the caller's own open app requests in an organization.
+     *
+     * @param orgId - Organisation UUID.
+     * @returns The caller's open requests (empty when requests are off).
+     */
+    listMyAppRequests(orgId: string): Promise<AppRequestRecord[]>;
+    /**
+     * Fetches every open app request in an organization. Only org admins can list them.
+     *
+     * @param orgId - Organisation UUID.
+     * @returns The open requests, newest first (empty when requests are off).
+     */
+    listAppRequests(orgId: string): Promise<AppRequestRecord[]>;
+    /**
+     * Declines an open app request. Only org admins can decline.
+     *
+     * @param orgId     - Organisation UUID.
+     * @param requestId - The request's id.
+     * @returns The closed request.
+     */
+    declineAppRequest(orgId: string, requestId: string): Promise<AppRequestRecord>;
+    /**
      * Fetches the flat list of teams in the organization.
      *
      * @param orgId - Organisation UUID.
@@ -5492,6 +5664,14 @@ declare class AccountApi {
      * @param scopeId - For org: orgId. For team: teamId (unused).
      */
     setEnv(scope: "org" | "team" | "user", env: Record<string, string | null>, scopeId?: string): Promise<void>;
+    /**
+     * Read the signed-in person's inbox for one workspace: the lines the
+     * bell shows. The server builds them when read; nothing is stored.
+     *
+     * @param orgId - The workspace to read lines for.
+     * @returns The lines, standing ones first, then newest first.
+     */
+    getInbox(orgId: string): Promise<InboxReply>;
 }
 declare class BillingApi {
     /** @param client - The parent RocketRideClient that owns this namespace. */
@@ -9893,6 +10073,15 @@ export interface AppConfiguration {
  * The `load` function is the only non-JSON field — it is synthesised at
  * runtime by `bootstrap.tsx` to trigger the dynamic MF import.
  */
+/** A list on an older version of an app than the newest: see {@link AppManifestEntry.updateReady}. */
+export interface TileUpdateReady {
+    /** The list's publish target (`=team/<id>`, `=org/<id>`, or the server's audience for it). */
+    audience: string;
+    /** The version the list is on. */
+    from: number;
+    /** The newest version it can be pointed at. */
+    to: number;
+}
 interface AppManifestEntry$1 {
     /** Stable unique identifier — matches the AppDescriptor id. */
     id: string;
@@ -9959,6 +10148,14 @@ interface AppManifestEntry$1 {
     /** Whether this app is on the user's desktop. */
     onDesktop?: boolean;
     /**
+     * A team or workspace list this person may update that is on an older
+     * version of the app than the newest it can be pointed at: its publish
+     * target (`audience`, as the share list names it), the version it is on
+     * (`from`) and the newest (`to`). Absent when every such list is current.
+     * The desktop tile then reads "Update ready".
+     */
+    updateReady?: TileUpdateReady;
+    /**
      * `'pipe'` on an AGENT entry: a published pipeline in the catalog or on
      * the desktop (plan 9.1). It is no app of its own: it opens `hostAppId`
      * bound to `pipe`. Absent on an app.
@@ -9989,6 +10186,11 @@ interface AppManifestEntry$1 {
     /** Async loader — dynamically imports and returns the full AppDescriptor. */
     load: () => Promise<AppDescriptor>;
 }
+/** How the shell's own windows are drawn (Settings, the checkout, buying
+ *  tokens): 'vscode', a settings editor's square corners, borders and accent
+ *  buttons, or 'desktop', the Desktop's floating windows with round corners,
+ *  white cards and ink buttons. */
+export type ShellLook = "vscode" | "desktop";
 /**
  * Full descriptor contributed by each app plugin bundle.
  *
@@ -10038,6 +10240,12 @@ export interface AppDescriptor {
      * "collapsed" has no meaning.
      */
     sidebar?: "expanded" | "collapsed";
+    /**
+     * How the shell draws its own windows (Settings, the checkout, buying
+     * tokens) while this app is active (default 'vscode'). The Desktop asks
+     * for 'desktop'.
+     */
+    look?: ShellLook;
     /**
      * Optional cross-app component catalog. Never mounted by the shell —
      * entries are loadable by other apps via `useAppComponent()`.
@@ -10698,6 +10906,8 @@ interface CheckoutModalBaseProps {
     appName: string;
     /** Short description shown below the app name. */
     appDescription?: string;
+    /** The team the app goes to once paid (an admin approving a member's request); the checkout says so. */
+    team?: string;
     /**
      * Id of the app being subscribed to. Optional. It picks the label of the
      * button shown after a grant or hackathon code is redeemed: the platform
@@ -11007,11 +11217,14 @@ interface ShellConnectionEventMap {
      * to payment (used by the web pricing page); omit it to show the picker.
      * The optional `promo` carries a discount code already validated on the
      * pricing page, so the skipped-picker checkout still applies the discount.
+     * The optional `team` names the team the app goes to once paid (an admin
+     * approving a member's request), so the checkout can say so.
      */
     "shell:subscribe": {
         app: ShellAppEntry;
         plan?: CheckoutPlan;
         promo?: PromoValidation$1 | null;
+        team?: string;
     };
     /**
      * The user closed the CheckoutModal for `appId` without subscribing.
@@ -11034,6 +11247,11 @@ interface ShellConnectionEventMap {
     };
     /** Navigate back to the My Apps launcher screen. */
     "shell:myApps": Record<string, never>;
+    /**
+     * A request for an app was sent, cancelled, approved or declined. The
+     * bell reads its lines again, so its dot follows at once.
+     */
+    "shell:requestsChanged": Record<string, never>;
     /**
      * A product-telemetry fact the shell observed (`auth:complete`). The shell
      * has no analytics transport; the active app forwards these to its own.
@@ -11402,6 +11620,14 @@ on(event: 'shell:myApps', handler: (payload: ShellConnectionEventMap['shell:myAp
  * @param handler - Callback invoked when the event fires.
  * @returns An unsubscribe function — call it to remove the handler.
  */
+on(event: 'shell:requestsChanged', handler: (payload: ShellConnectionEventMap['shell:requestsChanged']) => void): () => void;
+/**
+ * Registers a handler for a typed shell event.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function — call it to remove the handler.
+ */
 on(event: 'shell:telemetry', handler: (payload: ShellConnectionEventMap['shell:telemetry']) => void): () => void;
 /**
  * Registers a handler for a typed shell event.
@@ -11733,6 +11959,16 @@ emit(event: 'shell:myApps', payload: ShellConnectionEventMap['shell:myApps']): v
  * @param event   - The event name from `ShellConnectionEventMap`.
  * @param payload - The payload matching the event's type.
  */
+emit(event: 'shell:requestsChanged', payload: ShellConnectionEventMap['shell:requestsChanged']): void;
+/**
+ * Emits a typed shell event, dispatching to all registered handlers.
+ *
+ * Public so that any code (sidebar, home app, plugins) can fire UI
+ * coordination events through the connection manager.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param payload - The payload matching the event's type.
+ */
 emit(event: 'shell:telemetry', payload: ShellConnectionEventMap['shell:telemetry']): void;
 /**
  * Emits a typed shell event, dispatching to all registered handlers.
@@ -11927,7 +12163,7 @@ export interface IWorkspaceContext {
     }) => void;
     /** Emit a named event to all subscribers. Does NOT mutate workspace state. */
     /** Emit a named event to all subscribers. Does NOT mutate workspace state. */
-emit: ((event: 'shell:connected', payload: ShellConnectionEventMap['shell:connected']) => void) & ((event: 'shell:disconnected', payload: ShellConnectionEventMap['shell:disconnected']) => void) & ((event: 'shell:statusMessage', payload: ShellConnectionEventMap['shell:statusMessage']) => void) & ((event: 'shell:statusChange', payload: ShellConnectionEventMap['shell:statusChange']) => void) & ((event: 'shell:error', payload: ShellConnectionEventMap['shell:error']) => void) & ((event: 'shell:event', payload: ShellConnectionEventMap['shell:event']) => void) & ((event: 'shell:accountUpdate', payload: ShellConnectionEventMap['shell:accountUpdate']) => void) & ((event: 'shell:orgChanged', payload: ShellConnectionEventMap['shell:orgChanged']) => void) & ((event: 'shell:workspaceWillChange', payload: ShellConnectionEventMap['shell:workspaceWillChange']) => void) & ((event: 'shell:workspaceChanged', payload: ShellConnectionEventMap['shell:workspaceChanged']) => void) & ((event: 'shell:servicesUpdated', payload: ShellConnectionEventMap['shell:servicesUpdated']) => void) & ((event: 'shell:appsUpdated', payload: ShellConnectionEventMap['shell:appsUpdated']) => void) & ((event: 'shell:notify', payload: ShellConnectionEventMap['shell:notify']) => void) & ((event: 'shell:toolSidebarActivated', payload: ShellConnectionEventMap['shell:toolSidebarActivated']) => void) & ((event: 'shell:toolSidebarDeactivated', payload: ShellConnectionEventMap['shell:toolSidebarDeactivated']) => void) & ((event: 'shell:login', payload: ShellConnectionEventMap['shell:login']) => void) & ((event: 'shell:logout', payload: ShellConnectionEventMap['shell:logout']) => void) & ((event: 'shell:loginRequest', payload: ShellConnectionEventMap['shell:loginRequest']) => void) & ((event: 'shell:logoutRequest', payload: ShellConnectionEventMap['shell:logoutRequest']) => void) & ((event: 'shell:switchApp', payload: ShellConnectionEventMap['shell:switchApp']) => void) & ((event: 'shell:subscribe', payload: ShellConnectionEventMap['shell:subscribe']) => void) & ((event: 'shell:checkoutDismissed', payload: ShellConnectionEventMap['shell:checkoutDismissed']) => void) & ((event: 'shell:unsubscribe', payload: ShellConnectionEventMap['shell:unsubscribe']) => void) & ((event: 'shell:myApps', payload: ShellConnectionEventMap['shell:myApps']) => void) & ((event: 'shell:telemetry', payload: ShellConnectionEventMap['shell:telemetry']) => void) & ((event: 'shell:consentChange', payload: ShellConnectionEventMap['shell:consentChange']) => void) & ((event: 'shell:openOverlay', payload: ShellConnectionEventMap['shell:openOverlay']) => void) & ((event: 'shell:sidebarCollapsing', payload: ShellConnectionEventMap['shell:sidebarCollapsing']) => void) & ((event: 'shell:setSidebarCollapsed', payload: ShellConnectionEventMap['shell:setSidebarCollapsed']) => void) & ((event: 'shell:themeChange', payload: ShellConnectionEventMap['shell:themeChange']) => void) & ((event: 'shell:viewActivated', payload: ShellConnectionEventMap['shell:viewActivated']) => void) & ((event: 'shell:manifestRefresh', payload: ShellConnectionEventMap['shell:manifestRefresh']) => void) & ((event: 'app:statusChanged', payload: ShellConnectionEventMap['app:statusChanged']) => void) & ((event: 'store:changed', payload: ShellConnectionEventMap['store:changed']) => void);
+emit: ((event: 'shell:connected', payload: ShellConnectionEventMap['shell:connected']) => void) & ((event: 'shell:disconnected', payload: ShellConnectionEventMap['shell:disconnected']) => void) & ((event: 'shell:statusMessage', payload: ShellConnectionEventMap['shell:statusMessage']) => void) & ((event: 'shell:statusChange', payload: ShellConnectionEventMap['shell:statusChange']) => void) & ((event: 'shell:error', payload: ShellConnectionEventMap['shell:error']) => void) & ((event: 'shell:event', payload: ShellConnectionEventMap['shell:event']) => void) & ((event: 'shell:accountUpdate', payload: ShellConnectionEventMap['shell:accountUpdate']) => void) & ((event: 'shell:orgChanged', payload: ShellConnectionEventMap['shell:orgChanged']) => void) & ((event: 'shell:workspaceWillChange', payload: ShellConnectionEventMap['shell:workspaceWillChange']) => void) & ((event: 'shell:workspaceChanged', payload: ShellConnectionEventMap['shell:workspaceChanged']) => void) & ((event: 'shell:servicesUpdated', payload: ShellConnectionEventMap['shell:servicesUpdated']) => void) & ((event: 'shell:appsUpdated', payload: ShellConnectionEventMap['shell:appsUpdated']) => void) & ((event: 'shell:notify', payload: ShellConnectionEventMap['shell:notify']) => void) & ((event: 'shell:toolSidebarActivated', payload: ShellConnectionEventMap['shell:toolSidebarActivated']) => void) & ((event: 'shell:toolSidebarDeactivated', payload: ShellConnectionEventMap['shell:toolSidebarDeactivated']) => void) & ((event: 'shell:login', payload: ShellConnectionEventMap['shell:login']) => void) & ((event: 'shell:logout', payload: ShellConnectionEventMap['shell:logout']) => void) & ((event: 'shell:loginRequest', payload: ShellConnectionEventMap['shell:loginRequest']) => void) & ((event: 'shell:logoutRequest', payload: ShellConnectionEventMap['shell:logoutRequest']) => void) & ((event: 'shell:switchApp', payload: ShellConnectionEventMap['shell:switchApp']) => void) & ((event: 'shell:subscribe', payload: ShellConnectionEventMap['shell:subscribe']) => void) & ((event: 'shell:checkoutDismissed', payload: ShellConnectionEventMap['shell:checkoutDismissed']) => void) & ((event: 'shell:unsubscribe', payload: ShellConnectionEventMap['shell:unsubscribe']) => void) & ((event: 'shell:myApps', payload: ShellConnectionEventMap['shell:myApps']) => void) & ((event: 'shell:requestsChanged', payload: ShellConnectionEventMap['shell:requestsChanged']) => void) & ((event: 'shell:telemetry', payload: ShellConnectionEventMap['shell:telemetry']) => void) & ((event: 'shell:consentChange', payload: ShellConnectionEventMap['shell:consentChange']) => void) & ((event: 'shell:openOverlay', payload: ShellConnectionEventMap['shell:openOverlay']) => void) & ((event: 'shell:sidebarCollapsing', payload: ShellConnectionEventMap['shell:sidebarCollapsing']) => void) & ((event: 'shell:setSidebarCollapsed', payload: ShellConnectionEventMap['shell:setSidebarCollapsed']) => void) & ((event: 'shell:themeChange', payload: ShellConnectionEventMap['shell:themeChange']) => void) & ((event: 'shell:viewActivated', payload: ShellConnectionEventMap['shell:viewActivated']) => void) & ((event: 'shell:manifestRefresh', payload: ShellConnectionEventMap['shell:manifestRefresh']) => void) & ((event: 'app:statusChanged', payload: ShellConnectionEventMap['app:statusChanged']) => void) & ((event: 'store:changed', payload: ShellConnectionEventMap['store:changed']) => void);
     /** Subscribe to a named event. Returns an unsubscribe function. */
     /** Subscribe to a named event. Returns an unsubscribe function. */
 on(event: 'shell:connected', handler: (payload: ShellConnectionEventMap['shell:connected']) => void): () => void;
@@ -11977,6 +12213,8 @@ on(event: 'shell:checkoutDismissed', handler: (payload: ShellConnectionEventMap[
 on(event: 'shell:unsubscribe', handler: (payload: ShellConnectionEventMap['shell:unsubscribe']) => void): () => void;
 /** Subscribe to a named event. Returns an unsubscribe function. */
 on(event: 'shell:myApps', handler: (payload: ShellConnectionEventMap['shell:myApps']) => void): () => void;
+/** Subscribe to a named event. Returns an unsubscribe function. */
+on(event: 'shell:requestsChanged', handler: (payload: ShellConnectionEventMap['shell:requestsChanged']) => void): () => void;
 /** Subscribe to a named event. Returns an unsubscribe function. */
 on(event: 'shell:telemetry', handler: (payload: ShellConnectionEventMap['shell:telemetry']) => void): () => void;
 /** Subscribe to a named event. Returns an unsubscribe function. */
@@ -12916,6 +13154,14 @@ emit(event: 'shell:myApps', payload: ShellConnectionEventMap['shell:myApps']): v
  * @param event   - The event name from ShellConnectionEventMap.
  * @param payload - The payload matching the event's type.
  */
+emit(event: 'shell:requestsChanged', payload: ShellConnectionEventMap['shell:requestsChanged']): void;
+/**
+ * Emit a typed shell event, dispatching to all registered handlers.
+ * Also pushes to the debug log for the ALT+D panel.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param payload - The payload matching the event's type.
+ */
 emit(event: 'shell:telemetry', payload: ShellConnectionEventMap['shell:telemetry']): void;
 /**
  * Emit a typed shell event, dispatching to all registered handlers.
@@ -13188,6 +13434,14 @@ on(event: 'shell:unsubscribe', handler: (payload: ShellConnectionEventMap['shell
  * @returns An unsubscribe function.
  */
 on(event: 'shell:myApps', handler: (payload: ShellConnectionEventMap['shell:myApps']) => void): () => void;
+/**
+ * Register a typed handler for a shell event.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function.
+ */
+on(event: 'shell:requestsChanged', handler: (payload: ShellConnectionEventMap['shell:requestsChanged']) => void): () => void;
 /**
  * Register a typed handler for a shell event.
  *
@@ -13622,6 +13876,16 @@ export interface ShellPrefsMap {
     tableLayouts?: Record<string, Record<string, unknown>>;
     /** What this workspace remembers about first use (see {@link FirstUseRecord}). */
     firstUse?: FirstUseRecord;
+    /** How the Desktop draws its tiles: 'cards' (Details, the default) or 'icons'. */
+    desktopTiles?: "cards" | "icons";
+    /** The Desktop's wallpaper, by id (modules/desktop/wallpapers.ts); absent or unknown means Plain. */
+    desktopWallpaper?: string;
+    /** When the bell was last opened, per workspace: org id -> epoch seconds. */
+    bellSeenAt?: Record<string, number>;
+    /** True once the line under the Catalog's title was closed. */
+    catalogIntroClosed?: boolean;
+    /** True while the Catalog's Made here shows all its rows, not only the first three. */
+    catalogMadeHereOpen?: boolean;
 }
 /**
  * The first-use record of one workspace: how its owner said they use
@@ -13636,6 +13900,8 @@ export interface ShellPrefsMap {
 export interface FirstUseRecord {
     /** The answer to the desktop's first-use question; absent until it is answered. */
     mode?: "builder" | "user";
+    /** True once the person has given their name on the desktop's first-use name step. */
+    named?: boolean;
     /** True once the named app's first-run introduction has been finished or skipped. */
     [appId: string]: boolean | "builder" | "user" | undefined;
 }
@@ -15910,6 +16176,8 @@ export interface SettingsPageProps {
     /** Host notice rendered under the page heading (the cloud passes its
      *  signed-out warning here; absent = no banner row). */
     banner?: React$1.ReactNode;
+    /** How the page is drawn (default 'vscode'). */
+    look?: ShellLook;
 }
 /**
  * The one settings surface, VSCode-style, rendered from the registry — the
@@ -15921,6 +16189,8 @@ export declare const SettingsPage: React$1.FC<SettingsPageProps>;
 export interface ISettingsProviderProps {
     /** The nav section to open at (from shell:openOverlay's `section`). */
     initialSectionId?: string;
+    /** How the page is drawn (default 'vscode'). */
+    look?: ShellLook;
 }
 export declare const SettingsProvider: React$1.FC<ISettingsProviderProps>;
 interface CheckoutFlowProps {
@@ -16234,6 +16504,8 @@ export interface IButtonProps {
      * `aria-expanded` so assistive tech knows the popup's open state.
      */
     ariaExpanded?: boolean;
+    /** The kind of popup the button opens, rendered as `aria-haspopup` (a menu). */
+    ariaHasPopup?: "menu";
     /**
      * Accessible name for an icon-only button (rendered as `aria-label`): a
      * glyph such as a close mark is not a name. Omit when the children are the
@@ -16255,7 +16527,7 @@ export interface IButtonProps {
  * @param props - {@link IButtonProps}.
  * @returns The button element.
  */
-export declare function Button({ variant, small, mini, disabled, onClick, children, title, pressed, ariaExpanded, ariaLabel, wrap }: IButtonProps): React$1.ReactElement;
+export declare function Button({ variant, small, mini, disabled, onClick, children, title, pressed, ariaExpanded, ariaHasPopup, ariaLabel, wrap }: IButtonProps): React$1.ReactElement;
 /** Semantic state variant shared by {@link StatusBadge} and {@link StatusDot}. */
 export type StatusVariant = "success" | "info" | "warning" | "error" | "muted";
 /** Props for the {@link StatusBadge} component. */
@@ -16898,6 +17170,8 @@ export interface IModalProps {
     noBodyPadding?: boolean;
     /** Accessible label when `title` is not a plain string. */
     ariaLabel?: string;
+    /** Classes on the box, for a window that draws its own frame over the stock one (the checkout's Desktop look). */
+    className?: string;
 }
 /**
  * Renders a dialog box over a dimmed, inert backdrop.
@@ -16905,7 +17179,7 @@ export interface IModalProps {
  * @param props - {@link IModalProps}.
  * @returns The modal element.
  */
-export declare function Modal({ title, onClose, children, footer, showClose, closeOnEscape, width, noBodyPadding, ariaLabel, }: IModalProps): React$1.ReactElement;
+export declare function Modal({ title, onClose, children, footer, showClose, closeOnEscape, width, noBodyPadding, ariaLabel, className, }: IModalProps): React$1.ReactElement;
 /** One selectable file type — the OS Save-dialog "Save as type" vocabulary. */
 export interface ISaveFileType {
     /** Human-readable type label, e.g. "RocketRide Pipeline". */
@@ -18398,6 +18672,23 @@ export type ThemeTokens = {
  */
 export declare function applyTheme(tokens: ThemeTokens): void;
 /**
+ * The theme id for a plain light or dark choice: the Desktop's own Light and
+ * Dark controls pick between the two RocketRide themes.
+ *
+ * @param mode - 'light' or 'dark'.
+ * @returns The theme id to pass to the shell's theme switch.
+ */
+export declare function themeIdForMode(mode: "dark" | "light"): string;
+/**
+ * Hide the shell's corner watermark while the calling component is mounted.
+ *
+ * For a host that draws its own full frame over the client area: the mark
+ * is the shell's identity for chrome-less apps, and a frame of the host's
+ * own already carries it. Unmounting brings the mark back (unless another
+ * mounted view still asks).
+ */
+export declare function useHideWatermark(): void;
+/**
  * VSCode integration utilities
  */
 /**
@@ -19560,6 +19851,7 @@ interface IAccountViewProps {
         permissions: string[];
         expiresAt?: string;
         teamId?: string;
+        endpoints?: string[];
     }) => Promise<{
         key: string;
     }>;
@@ -19615,6 +19907,51 @@ interface IAccountViewProps {
  */
 export declare const AccountView: React$1.FC<IAccountViewProps>;
 /**
+ * The app that sells RocketRide's own plans and token packs. Only billing staff
+ * (sys.billing) can open it; customers buy its plans by id.
+ */
+export declare const PLATFORM_APP_ID = "rocketride.platform";
+/** The name a checkout of the platform's plans shows. */
+export declare const PLATFORM_APP_NAME = "RocketRide";
+/**
+ * Whether an app is one RocketRide publishes itself. An app's id is
+ * `<developer id>.<name>`, and the server gives an org its developer id, so
+ * the id's first part says who published it.
+ *
+ * @param appId - The app's id.
+ * @returns True when the id is under RocketRide's developer id.
+ */
+export declare function isPlatformAppId(appId: string | undefined | null): boolean;
+/** What the ring measures against; absent where the server does not send it. */
+export interface PlanAllowance {
+    /** The tokens the plan gives each period. */
+    tokens: number;
+    /** When the current period started (ISO), or null when no grant is on record. */
+    periodStart: string | null;
+    /** The period's length in days. */
+    periodDays: number;
+    /** How often a held plan's tokens come: 'month' or 'year'; absent for the Free plan, whose period is {@link periodDays}. */
+    interval?: "month" | "year" | null;
+}
+/** The org's platform plan as the sign-in reply carries it; undefined on a server that sells no plans. */
+export interface PlatformPlan {
+    /** The app that sells the plans. */
+    appId: string;
+    /** The subscription's status, or '' when the org has no plan. */
+    status: string;
+    /** The plan's name, or null. */
+    plan: string | null;
+    /** What the plan gives each period, where the server sends it. */
+    allowance?: PlanAllowance | null;
+}
+/**
+ * Whether an org holds a platform plan.
+ *
+ * @param plan - The sign-in reply's platformPlan.
+ * @returns True when the plan's subscription is active, trialing or past due.
+ */
+export declare function holdsPlatformPlan(plan: PlatformPlan | undefined | null): boolean;
+/**
  * The app facts the desktop renders — a structural subset of BOTH manifest
  * entry shapes in play (the workspace's `AppManifestEntry` and the SDK's
  * ConnectResult entry), so `useWorkspace().appManifest` and
@@ -19650,7 +19987,7 @@ export interface DesktopApp {
     /** The app an agent tile opens. */
     hostAppId?: string;
 }
-/** One rotating header quote with its attribution. */
+/** A header quote with its attribution. No longer drawn; the type stays for older hosts. */
 export interface DesktopQuote {
     /** The quote text (rendered inside typographic quotes). */
     quote: string;
@@ -19726,13 +20063,49 @@ export interface DesktopAdapter {
  */
 export interface DesktopFirstUse {
     /**
-     * Ask "How will you use RocketRide?" before the tour and start the
-     * desktop from the answer (firstUseApps.ts). A host whose server already
-     * fills a new desktop with everything it has leaves this off.
+     * Ask "Where do you want to start?" before the tour and start the
+     * desktop from the answer (firstUseApps.ts). Off (the default), a person
+     * in their own workspace on a host with `welcome` starts with
+     * START_APPS.builder (RocketRide and Playground) right after the name
+     * step, as if they had answered "Build your own".
      */
     askMode?: boolean;
-    /** Tour stops for the HOST's own chrome (its nav, its account menu), shown after the desktop's own. */
+    /**
+     * Open the first visit with "What should we call you?", prefilled with
+     * the name the sign-in has; Continue saves it to the person's profile.
+     * Then a person in their own workspace gets the question (with
+     * `askMode`) or starts with the builder's apps (without it), and a person
+     * invited into someone else's workspace hears what was set up for them,
+     * with a choice of the tour or the Desktop.
+     */
+    welcome?: boolean;
+    /**
+     * Told true when the name step opens, and false (with the name) once the
+     * person confirms one or the step goes. A host draws its avatar without
+     * initials while it is true.
+     */
+    onNameWaiting?: (waiting: boolean, name?: string) => void;
+    /**
+     * Tour stops for the HOST's own chrome (its nav, its account menu). A
+     * stop with the id 'account', and any after it, come last; the others
+     * come before the Desktop's "Make it yours" stop.
+     */
     tourStops?: readonly IGuidedTourStop[];
+    /** The same stops, worded for who the tour is for; when given, used in place of `tourStops`. */
+    tourStopsFor?: (who: DesktopTourWho) => readonly IGuidedTourStop[];
+}
+/** Who a first-visit tour is for (the host's tour stops can fit their words to it). */
+export interface DesktopTourWho {
+    /** 'invite' for a person invited into someone else's workspace, else their first-use answer. */
+    kind: "invite" | "builder" | "user" | undefined;
+    /** True for an admin of the workspace. */
+    admin: boolean;
+    /** True on a phone-sized window. */
+    phone: boolean;
+    /** True on the first tour, false when it is shown again from the account menu. */
+    first: boolean;
+    /** The workspace's name. */
+    workspace: string;
 }
 /** Props for the shared DesktopView component. */
 export interface DesktopViewProps {
@@ -19746,34 +20119,37 @@ export interface DesktopViewProps {
      * carry the binding.
      */
     onLaunch?: (appId: string) => void;
-    /** First name for the greeting; omitted → the nameless greeting pools. */
+    /** First name for the greeting ("Good morning, Ada"); omitted, the greeting alone ("Good morning"). */
     greetingName?: string;
     /** Fixed header text replacing the greeting (e.g. a logged-out welcome). */
     greetingOverride?: string;
-    /** Show the rotating quote column (default true). */
+    /**
+     * The host is still asking the person what to call them: the greeting
+     * leaves the name out and the edit pencil is hidden. When it turns false
+     * the name and the pencil fade in. Default false.
+     */
+    nameWaiting?: boolean;
+    /** No longer drawn; accepted so older hosts still compile. */
     showQuote?: boolean;
     /**
-     * Show the header row entirely (greeting + subtitle + quote; default
-     * true). False renders just the card grid — picker/compact surfaces.
+     * Show the header row entirely (greeting and pencil; default true).
+     * False renders just the card grid — picker/compact surfaces.
      */
     showHeader?: boolean;
     /**
-     * Allow the hover X + remove/unsubscribe popover (default true; the
-     * popover also needs the adapter's removeApp/unsubscribeApp members).
+     * Allow Remove in the tile menu (default true; it also needs the
+     * adapter's removeApp or unsubscribeApp member).
      */
     allowRemove?: boolean;
     /** Theme-adaptive icon override; default is each app's manifest icon. */
     resolveIcon?: (app: DesktopApp) => string | undefined;
     /** Server adapter override; omit to use the built-in shell-runtime one. */
     adapter?: DesktopAdapter;
-    /**
-     * CSS selector of the host's sticky header, used as the top boundary when
-     * placing the version drop list (absent → the viewport top).
-     */
+    /** CSS selector of the host's top bar: the upper edge for popups the Desktop places (absent: the viewport top). */
     popoverBoundarySelector?: string;
-    /** The line under the greeting while the desktop has tiles (default: "What do you want to do today?"). */
+    /** No longer drawn; accepted so older hosts still compile. */
     subtitle?: string;
-    /** Message for the zero-apps state. */
+    /** Message for a Desktop with no apps and no way to add one. */
     emptyMessage?: string;
     /**
      * Opens the host's Catalog. Given, the grid ends with an "Add apps and
@@ -19795,6 +20171,21 @@ export interface DesktopViewProps {
     style?: React$1.CSSProperties;
     /** Content the host shows above the app cards, at the page's width: for example the org's plan and token balance. Nothing is rendered when it is absent. */
     aboveApps?: React$1.ReactNode;
+    /** Where the host's account button is, for the plan box: given, the box hangs under it at the window's right edge (from 760px wide). Absent: the box sits in the desktop's own column, as before. */
+    planRail?: {
+        right: number;
+        top: number;
+    };
+    /** Opt in to the Day 1 look (one group of up to six apps, centred, the greeting sized to the window). Off by default. */
+    composed?: boolean;
+    /** Show Find in the header row: filters tiles by name and lists team and workspace apps not on the Desktop. Default false. */
+    find?: boolean;
+    /** Find's "Search the Catalog": open the Catalog with this text in its search field. Absent: the button falls back to onAddApps. */
+    onSearchCatalog?: (text: string) => void;
+    /** Where the host wants the Find field drawn (for example its own top bar). Absent: the field stays in the header row. */
+    findTarget?: HTMLElement | null;
+    /** Told when the Desktop goes into edit mode and when it leaves it (also when it unmounts mid-edit). */
+    onEditingChange?: (editing: boolean) => void;
 }
 /**
  * The shared desktop page content: greeting, rotating quote, app-card grid.
@@ -19802,6 +20193,106 @@ export interface DesktopViewProps {
  * @param props - {@link DesktopViewProps}.
  */
 export declare const DesktopView: React$1.FC<DesktopViewProps>;
+/** The two looks of a tile icon. */
+export type TileIconTone = "ink" | "paper";
+/** Props for {@link TileIcon}. */
+export interface TileIconProps {
+    /** The icon's size in px (width and height). */
+    size: number;
+    /** The image to draw; absent, the glyph. */
+    src?: string;
+    /** Ink or paper (default paper). */
+    tone?: TileIconTone;
+    /** An agent (a published pipeline) gets the agent glyph. */
+    agent?: boolean;
+    /** Dimmed and grey (a paid app whose plan ended). */
+    dim?: boolean;
+    /** Extra styles on the square. */
+    style?: React$1.CSSProperties;
+}
+/**
+ * An app's or agent's icon.
+ *
+ * @param props - See {@link TileIconProps}.
+ * @returns The icon.
+ */
+export declare function TileIcon({ size, src, tone, agent, dim, style }: TileIconProps): React$1.ReactElement;
+/**
+ * The Desktop's Appearance cards: Theme, Desktop wallpaper, then Desktop tiles.
+ *
+ * @returns The cards.
+ */
+export declare function DesktopAppearanceCards(): React$1.ReactElement;
+/** The parts of the sign-in reply the rules read (structural: the reply assigns unchanged). */
+export interface ShareIdentity {
+    organization?: {
+        id?: string;
+        name?: string;
+        permissions?: readonly string[];
+        audience?: string;
+        defaultDevTeamId?: string | null;
+        teams?: ReadonlyArray<{
+            id: string;
+            name: string;
+            permissions?: readonly string[];
+            audience?: string;
+        }>;
+    } | null;
+}
+/** One list an app can be shared with: the whole workspace, or a team. */
+export interface ShareTarget {
+    /** The team's id, or 'org' for the whole workspace. */
+    id: string;
+    /** The team's name, or the workspace's. */
+    name: string;
+    /** The publish target, passed to `publishApp` unchanged. */
+    audience: string;
+    /** The whole workspace. */
+    everyone: boolean;
+    /** The workspace's default team. */
+    isDefault: boolean;
+}
+/**
+ * The lists the person may share an app with: for an org admin first the
+ * whole workspace, then every one of her teams; for anyone else their teams
+ * where they hold 'app.publish'. Teams in the workspace's order.
+ *
+ * @param identity - The sign-in reply, if any.
+ * @returns The lists, each with its publish target (the server's audience, else `=team/<id>` or `=org/<id>`).
+ */
+export declare function shareTargets(identity: ShareIdentity | null | undefined): ShareTarget[];
+/** Props for {@link ShareConfirm}. */
+export interface ShareConfirmProps {
+    /** The app: its id, name and icon, and what the box reads (publisher, model, the version the person runs). */
+    app: {
+        id: string;
+        name: string;
+        icon?: string;
+        publisher?: string;
+        mode?: string;
+        registryVersion?: number;
+    };
+    /** Its icon's tone. */
+    tone?: TileIconTone;
+    /** The list it goes to. */
+    target: ShareTarget;
+    /** Moving the list to a newer version: the one it has and the one it gets. */
+    update?: {
+        was: number;
+        to: number;
+    };
+    /** The app is on the person's own Desktop. */
+    onDesktop?: boolean;
+    /** Closes the box. */
+    onClose: () => void;
+}
+/**
+ * The share confirm box.
+ *
+ * @param props - See {@link ShareConfirmProps}.
+ * @returns The box, drawn into the page body.
+ */
+export declare function ShareConfirm({ app, tone, target, update, onDesktop, onClose }: ShareConfirmProps): React$1.ReactElement;
 /** Possible environment scope levels. */
 export type EnvironmentScope = "org" | "team" | "user";
 /** Connection state and permissions for a single connection slot. */
@@ -19979,44 +20470,139 @@ interface UpgradeModalProps {
  */
 export declare const UpgradeModal: React$1.FC<UpgradeModalProps>;
 /**
- * The app that sells RocketRide's own plans and token packs. Only billing staff
- * (sys.billing) can open it; customers buy its plans by id.
- */
-export declare const PLATFORM_APP_ID = "rocketride.platform";
-/** The name a checkout of the platform's plans shows. */
-export declare const PLATFORM_APP_NAME = "RocketRide";
-/**
- * Whether an app is one RocketRide publishes itself. An app's id is
- * `<developer id>.<name>`, and the server gives an org its developer id, so
- * the id's first part says who published it.
- *
- * @param appId - The app's id.
- * @returns True when the id is under RocketRide's developer id.
- */
-export declare function isPlatformAppId(appId: string | undefined | null): boolean;
-/** The org's platform plan as the sign-in reply carries it; undefined on a server that sells no plans. */
-export interface PlatformPlan {
-    /** The app that sells the plans. */
-    appId: string;
-    /** The subscription's status, or '' when the org has no plan. */
-    status: string;
-    /** The plan's name, or null. */
-    plan: string | null;
-}
-/**
- * Whether an org holds a platform plan.
- *
- * @param plan - The sign-in reply's platformPlan.
- * @returns True when the plan's subscription is active, trialing or past due.
- */
-export declare function holdsPlatformPlan(plan: PlatformPlan | undefined | null): boolean;
-/**
- * The org's plan and tokens, for a desktop host to place above its apps.
- * Draws nothing when nobody is signed in or the server sells no plans.
+ * The org's plan and tokens, for a host to place above its apps: always
+ * open. Draws nothing when nobody is signed in or the server sells no plans.
  *
  * @returns The card, or null.
  */
 export declare function PlanTokensCard(): React$1.ReactElement | null;
+/**
+ * One line of the bell: the kinds the client names, plus the ones a newer
+ * server sends. `payment_failed` stands while the workspace's last payment
+ * is unpaid (admins); `team_version` is a team (or the workspace) moved to a
+ * newer version of an app on the person's Desktop; `team_removed` is a team
+ * (or the workspace) taking an app off it.
+ */
+type InboxLine$1 = InboxLine | {
+    key: string;
+    kind: "payment_failed";
+    at: number;
+} | {
+    key: string;
+    kind: "team_version";
+    at: number;
+    app: InboxApp;
+    team: InboxTeam;
+    version: number;
+} | {
+    key: string;
+    kind: "team_removed";
+    at: number;
+    app: InboxApp;
+    team: InboxTeam;
+};
+/** Props for {@link BellPanel}. */
+export interface BellPanelProps {
+    /** Called after a line was opened: the host closes its box. */
+    onClose(): void;
+    /** A phone: the panel sits in a bottom sheet, and each line's time ends its meta line. */
+    compact?: boolean;
+}
+/**
+ * The bell's panel: "Waiting on you" and "Earlier", each only when it has
+ * lines, or "You're all caught up". Opening it marks every line seen.
+ *
+ * @param props - {@link BellPanelProps}.
+ * @returns The panel.
+ */
+export declare function BellPanel({ onClose, compact }: BellPanelProps): React$1.ReactElement;
+/** Props for {@link Bell}. */
+export interface BellProps {
+    /** 'desktop': the Desktop's top bar look (a soft 36px square, 40px on a phone). Absent: the plain button. */
+    variant?: "desktop";
+    /**
+     * The host owns the panel: a press calls this with the button (to place
+     * the host's box) and the bell draws no popup of its own.
+     */
+    onToggle?: (anchor: HTMLButtonElement) => void;
+    /** Whether the host's panel is open, for a host that passes `onToggle`. */
+    open?: boolean;
+}
+/**
+ * The bell: a dot while something is new or stands, and "Notifications"
+ * on press. Opening it marks everything seen.
+ *
+ * @param props - {@link BellProps}.
+ * @returns The button (and its own panel without `onToggle`), or null with nobody signed in.
+ */
+export declare function Bell({ variant, onToggle, open: hostOpen }?: BellProps): React$1.ReactElement | null;
+/** What {@link useInbox} returns. */
+export interface IInbox {
+    /** The active workspace, or null with nobody signed in. */
+    orgId: string | null;
+    /** The lines, or null before the first read. */
+    lines: InboxLine$1[] | null;
+    /** How many lines light the dot. */
+    count: number;
+    /** True once a read was refused. */
+    failed: boolean;
+    /** Reads the lines again. */
+    refresh(): void;
+    /** Records that the lines on screen were seen. */
+    markSeen(): void;
+}
+/**
+ * The bell's lines for the active workspace, and what has been seen.
+ *
+ * @returns The lines, the dot count and the actions.
+ */
+export declare function useInbox(): IInbox;
+declare function shareWithTeam(client: RocketRideClient, r: AppRequestRecord): Promise<string | null>;
+/** What an Approve did. */
+export type ApproveResult = {
+    state: "checkout";
+} | {
+    state: "shared";
+} | {
+    state: "failed";
+    error: string;
+};
+declare function approve(r: AppRequestRecord): Promise<ApproveResult>;
+declare function decline(r: AppRequestRecord): Promise<string | null>;
+/** Approve, Decline and the share, for every screen that answers a request. */
+export declare const requestsActions: {
+    approve: typeof approve;
+    decline: typeof decline;
+    shareWithTeam: typeof shareWithTeam;
+};
+/** A toast's one button. */
+export interface ToastAction {
+    /** The button's words, e.g. "Open". */
+    label: string;
+    /** Runs on press; the toast closes first. */
+    onAction(): void;
+}
+/**
+ * Shows a toast, replacing the one showing.
+ *
+ * @param text - The message.
+ * @param action - Its one button, if any (5 seconds instead of 3.2).
+ */
+export declare function showToast(text: string, action?: ToastAction): void;
+/** Props for {@link ToastHost}. */
+export interface ToastHostProps {
+    /** True while the host has a sheet open: the toast fades out under it. */
+    hidden?: boolean;
+}
+/**
+ * Draws the toast showing now into `document.body`. The live region stays
+ * mounted while no toast shows, so a screen reader hears each new message.
+ * When several hosts are mounted, only the one rendered first draws.
+ *
+ * @param props - {@link ToastHostProps}.
+ * @returns The live region, holding the toast when one is showing.
+ */
+export declare function ToastHost({ hidden }?: ToastHostProps): React$1.ReactElement | null;
 /**
  * The curated set of value symbols shell exposes to remote apps.
  *
@@ -20275,11 +20861,25 @@ export declare const shellApi: {
     readonly BxFolderOpen: IconComponent;
     readonly AppLayout: import("react").FC<AppLayoutProps>;
     readonly DesktopView: import("react").FC<DesktopViewProps>;
+    readonly TileIcon: typeof TileIcon;
+    readonly DesktopAppearanceCards: typeof DesktopAppearanceCards;
     readonly PlanTokensCard: typeof PlanTokensCard;
     readonly PLATFORM_APP_ID: string;
     readonly PLATFORM_APP_NAME: string;
     readonly holdsPlatformPlan: typeof holdsPlatformPlan;
     readonly isPlatformAppId: typeof isPlatformAppId;
+    readonly Bell: typeof Bell;
+    readonly BellPanel: typeof BellPanel;
+    readonly useInbox: typeof useInbox;
+    readonly showToast: typeof showToast;
+    readonly ToastHost: typeof ToastHost;
+    readonly requestsActions: {
+        approve: typeof approve;
+        decline: typeof decline;
+        shareWithTeam: typeof shareWithTeam;
+    };
+    readonly shareTargets: typeof shareTargets;
+    readonly ShareConfirm: typeof ShareConfirm;
     readonly getAppVersionOverride: typeof getAppVersionOverride;
     readonly applyAppVersionOverride: typeof applyAppVersionOverride;
     readonly versionedEntryUrl: typeof versionedEntryUrl;
@@ -20368,7 +20968,7 @@ export type ShellApiShape = typeof shellApi;
  * @returns The frozen `shellApi` object.
  */
 export declare function getShellApi(): ShellApiShape;
-export { AppManifestEntry$1 as AppManifestEntry, ConnectResult as AuthUser, Document$1 as Document, Explorer as DocExplorer, ExplorerChild as DocEntryChild, ExplorerConfig as DocExplorerConfig, ExplorerEntry as DocEntry, ExplorerStatus as DocEntryStatus, IConfirmDialogProps as ConfirmDialogProps, IExplorerProps as DocExplorerProps, PipelineControlConnection as IControlConnection, PipelineInputConnection as IInputConnection, PromoRedemption$1 as PromoRedemption, PromoValidation$1 as PromoValidation, ShellConnectionEventMap as ShellEventMap, TASK_STATE as ITaskState, TASK_STATUS as ITaskStatus, TASK_STATUS_FLOW as IFlowData, };
+export { AppManifestEntry$1 as AppManifestEntry, ConnectResult as AuthUser, Document$1 as Document, Explorer as DocExplorer, ExplorerChild as DocEntryChild, ExplorerConfig as DocExplorerConfig, ExplorerEntry as DocEntry, ExplorerStatus as DocEntryStatus, IConfirmDialogProps as ConfirmDialogProps, IExplorerProps as DocExplorerProps, InboxLine$1 as BellLine, PipelineControlConnection as IControlConnection, PipelineInputConnection as IInputConnection, PromoRedemption$1 as PromoRedemption, PromoValidation$1 as PromoValidation, ShellConnectionEventMap as ShellEventMap, TASK_STATE as ITaskState, TASK_STATUS as ITaskStatus, TASK_STATUS_FLOW as IFlowData, };
 export {};
 // ===== END FROZEN BUNDLE =====
 export type ShellApiV16 = ShellApiShape;

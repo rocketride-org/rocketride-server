@@ -12,17 +12,22 @@
  */
 
 import React, { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Button, EmptyState, MessageList, useShellConnection } from 'shell';
+import { Button, EmptyState, MessageList, getShellApi, useAuthUser, useShellConnection } from 'shell';
 import { AgentHeader } from './AgentHeader';
 import { AgentTile } from './AgentTile';
 import { BottomBar } from './BottomBar';
 import { playgroundBodies } from './Bodies';
 import { OnItsOwnPage } from './OnItsOwnPage';
 import { loadAgent } from '../core/agentInfo';
+import { planHeld } from '../core/friendly';
+import type { FailureViewer } from '../core/friendly';
 import type { AgentSessionMeta } from '../core/history';
 import type { AgentInfo, AgentSource } from '../core/model';
 import { failureOf } from '../core/send';
 import { useConversation } from '../core/useConversation';
+
+// The shell's plan test, probed: an older host may not carry it
+const holdsPlan = (getShellApi() as { holdsPlatformPlan?: (plan: unknown) => boolean }).holdsPlatformPlan;
 
 // =============================================================================
 // STYLES
@@ -139,7 +144,17 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ connectionI
 	}, [client, isConnected, connectionId]);
 
 	const conversation = useConversation({ client, agent, connectionId, sessionId, onSaved });
-	const renderBody = useMemo(() => playgroundBodies(simple, agent?.listing.name ?? 'The agent'), [simple, agent]);
+	// Who reads a failure: an admin is told where to buy tokens, a member is not.
+	// No platformPlan means a server that sells no plans: never offer one there.
+	const authUser = useAuthUser();
+	const who = useMemo<FailureViewer>(
+		() => ({
+			admin: authUser?.organization?.permissions?.includes('org.admin') ?? false,
+			held: planHeld(authUser?.platformPlan, holdsPlan),
+		}),
+		[authUser]
+	);
+	const renderBody = useMemo(() => playgroundBodies(simple, agent?.listing.name ?? 'The agent', who), [simple, agent, who]);
 
 	// ── Not yet read ──────────────────────────────────────────────────────
 	if (agentError) {
