@@ -497,14 +497,18 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate,
 
 //-------------------------------------------------------------------------
 /// @details
-///		The server's outbound CA, from the launch line's egress section
-///		(launch.egress().outboundCaPem); empty when it carries none
+///		The operator's outbound CA: the text of the PEM file the engine's
+///		environment names (RR_OUTBOUND_CA_FILE). Empty when the variable
+///		is unset or the file cannot be read: the server checked the file
+///		before it started, and a task in a container has it mounted at
+///		the same path
 //-------------------------------------------------------------------------
 Text operatorCertificates() noexcept {
-    const auto section = launch::egress();
-    if (!section.isObject() || !section.isMember("outboundCaPem")) return {};
-    const auto &value = section["outboundCaPem"];
-    return value.isString() ? Text{value.asString()} : Text{};
+    const Text path = ap::plat::env("RR_OUTBOUND_CA_FILE");
+    if (path.empty()) return {};
+    auto text = file::fetchString(file::Path{path});
+    if (!text) return {};
+    return _mv(*text);
 }
 
 //-------------------------------------------------------------------------

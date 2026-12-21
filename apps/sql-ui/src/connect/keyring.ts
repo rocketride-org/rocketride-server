@@ -131,7 +131,7 @@ export interface SqlKeyring {
 	/**
 	 * The credential type a database node declares in the services catalog.
 	 *
-	 * @param provider - The node's provider (`db_postgres`).
+	 * @param provider - The node's provider (`rocketride.db_postgres`).
 	 * @returns The type, or undefined when the node declares none.
 	 */
 	credentialType(provider: string): Promise<string | undefined>;

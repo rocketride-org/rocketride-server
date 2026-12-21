@@ -154,7 +154,7 @@ Error setPaths() {
             }
 
             // Add the normal dev paths, in the submodule when there is one
-            paths.push_back(serverDir / "packages/server/engine-lib/rocketlib-python/lib");
+            paths.push_back(serverDir / "packages/rocketlib/lib");
             paths.push_back(serverDir / "packages/client-python/src");
             paths.push_back(serverDir / "packages/ai/src");
 

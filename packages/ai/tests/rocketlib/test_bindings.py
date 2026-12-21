@@ -23,8 +23,13 @@ PIPELINE = {
         'schema': 2,
         'source': 'prompt_1',
         'components': [
-            {'id': 'prompt_1', 'provider': 'prompt', 'config': {}},
-            {'id': 'response_1', 'provider': 'response', 'config': {}, 'input': [{'lane': 'text', 'from': 'prompt_1'}]},
+            {'id': 'prompt_1', 'provider': 'rocketride.prompt', 'config': {}},
+            {
+                'id': 'response_1',
+                'provider': 'rocketride.response',
+                'config': {},
+                'input': [{'lane': 'text', 'from': 'prompt_1'}],
+            },
         ],
     }
 }
@@ -631,6 +636,7 @@ def _probe_per_construction(cls, probes=1):
     return original, probing, len(names)
 
 
+@pytest.mark.full
 def test_binding_construction_stays_cheap(endpoint, monkeypatch):
     """Constructing a node's instance costs a small fraction of what a per-construction method probe would."""
     # What this test is for. A pipe slot is pooled and a node's instance is
@@ -690,6 +696,7 @@ def test_binding_construction_stays_cheap(endpoint, monkeypatch):
     )
 
 
+@pytest.mark.full
 def test_the_cheap_construction_guard_catches_an_expensive_one(endpoint, monkeypatch):
     """The guard above is not vacuous: with the probe moved into every construction, its ratio no longer holds."""
     # A ratio test can pass because the thing it compares is cheap, or

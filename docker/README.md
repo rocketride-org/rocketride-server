@@ -31,14 +31,34 @@ docker compose up -d
 
 ## Services
 
-| Service  | Default Port | Description                       |
-| -------- | ------------ | --------------------------------- |
-| engine   | 5565         | RocketRide processing engine      |
-| postgres | 5432         | PostgreSQL 16 with pgvector       |
-| milvus   | 19530        | Milvus vector database            |
-| minio    | 9000 / 9001  | MinIO object storage (for Milvus) |
-| etcd     | 2379         | etcd key-value store (for Milvus) |
-| chroma   | 8000         | ChromaDB vector database          |
+| Service  | Default Port | Bind variable   | Description                       |
+| -------- | ------------ | --------------- | --------------------------------- |
+| engine   | 5565         | `ENGINE_BIND`   | RocketRide processing engine      |
+| postgres | 5432         | `POSTGRES_BIND` | PostgreSQL 16 with pgvector       |
+| milvus   | 19530 / 9091 | `MILVUS_BIND`   | Milvus vector database            |
+| minio    | 9000 / 9001  | `MINIO_BIND`    | MinIO object storage (for Milvus) |
+| etcd     | 2379         | `ETCD_BIND`     | etcd key-value store (for Milvus) |
+| chroma   | 8000         | `CHROMA_BIND`   | ChromaDB vector database          |
+
+Every port is published on `127.0.0.1` only, so nothing in the stack is
+reachable from other machines by default. The databases run with the
+placeholder passwords from `.env.example` (`changeme`, `minioadmin`), and
+Chroma and etcd have no authentication at all.
+
+To expose one service deliberately, set its bind variable in `.env` to the
+host address to publish on: `0.0.0.0` for every interface, or one
+interface's address. For example, to reach Postgres from another machine on
+the LAN:
+
+```bash
+# .env
+POSTGRES_PASSWORD=<a strong password>
+POSTGRES_BIND=0.0.0.0
+```
+
+Change the service's password first, and never expose Chroma or etcd beyond a
+network you trust. The engine's `ENGINE_BIND` belongs behind TLS (see the
+self-hosting security docs).
 
 ## Common Commands
 
@@ -99,6 +119,8 @@ for the full list. Copy it to `.env` and customise as needed.
 **Security note**: Default passwords in `.env.example` are placeholder values.
 Change all passwords before any non-local deployment. Set `RR_APIKEY` to a random
 value (`openssl rand -hex 32`); clients send the same value as `ROCKETRIDE_APIKEY`.
+Each service's ports are published on its `*_BIND` address, `127.0.0.1` by
+default (see [Services](#services)).
 
 ## Volumes
 
@@ -111,6 +133,16 @@ Named volumes persist data between restarts:
 | miniodata  | minio    | Object storage       |
 | milvusdata | milvus   | Vector index data    |
 | chromadata | chroma   | ChromaDB persistence |
+
+The engine has no named volume in this stack. The account file store
+(`/home/rocketride/.rocketlib/store`) and the saved connections
+(`/home/rocketride/.rocketlib/credentials.json` and `credentials.key`) are in
+the container's home folder, and go with it whenever it is replaced: `docker compose down`, or
+an `up` that recreates it after a rebuild. The task data (`/opt/data`) is an
+anonymous volume: an `up` that recreates the container keeps it, but after a
+`down` the next container starts with a new, empty one. That is fine for
+development; to keep them, see Persistence in
+`docs/public/product/operate/self-hosting/docker.md`.
 
 ## Images
 

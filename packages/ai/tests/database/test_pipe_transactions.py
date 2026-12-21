@@ -186,7 +186,7 @@ def test_the_failure_path_rolls_back_when_the_pipe_ends(glb):
 
 
 def test_a_lost_connection_is_reported_and_replaced(glb):
-    """A connection SQLAlchemy invalidated mid-transaction is reported as lost; the pipe's next call connects anew."""
+    """A connection SQLAlchemy invalidated mid-transaction is reported as lost; once acknowledged, the pipe connects anew."""
     pipe = _pipe(glb)
     pipe.begin({})
     pipe.execute({'sql': "INSERT INTO t (v) VALUES ('lost')"})
@@ -196,14 +196,21 @@ def test_a_lost_connection_is_reported_and_replaced(glb):
     with pytest.raises(RuntimeError, match='connection to the database was lost'):
         pipe.execute({'sql': 'SELECT 1'})
 
-    # Nothing of it was committed, no transaction is left, and the next statement runs on a fresh connection
+    # Nothing of it was committed and no transaction is left; the rest of the batch is refused, never run alone
     assert not pipe._session.in_transaction
+    with pytest.raises(TransactionAbortedError, match='ended in a failure and was rolled back'):
+        pipe.execute({'sql': "INSERT INTO t (v) VALUES ('after the loss')"})
+    assert _committed(glb) == []
+
+    # A rollback acknowledges the loss, and the next statement runs on a fresh connection
+    assert pipe.rollback({}) == {'ok': True}
     assert pipe.execute({'sql': 'SELECT 1 AS one'})['rows'] == [{'one': 1}]
     assert _committed(glb) == []
     pipe.endInstance()
     assert glb.connections.open == 0
 
 
+@pytest.mark.full
 def test_end_instance_waits_for_a_statement_in_flight(glb, monkeypatch):
     """The pipe's close waits for its connection's statement in flight instead of closing it underneath."""
     pipe = _pipe(glb)
@@ -1773,8 +1780,10 @@ def test_after_a_transaction_that_wrote_ends_a_commit_without_begin_carries_no_c
             pipe.execute({'sql': 'SELECT 1'})
         assert getattr(lost.value, 'code', None) is None
 
-    # A commit sent with no transaction open is refused without the code
-    with pytest.raises(ValueError, match='may be in the database') as again:
+    # A commit sent with no transaction open is refused without the code: as no transaction open, or, of the
+    # transaction the loss ended, as a commit of one already rolled back
+    refusal = TransactionAbortedError if ended == 'lost' else ValueError
+    with pytest.raises(refusal, match='may be in the database') as again:
         pipe.commit({})
     assert getattr(again.value, 'code', None) is None
 

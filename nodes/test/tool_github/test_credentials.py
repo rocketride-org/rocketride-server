@@ -750,7 +750,7 @@ def test_tokens_are_cached_and_refreshed_per_installation(rsa_private_key_pem):
 
         glb = IGlobal()
         glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(openMode='open'))
-        glb.glb = types.SimpleNamespace(logicalType='tool_github', connConfig=conn_config())
+        glb.glb = types.SimpleNamespace(logicalType='rocketride.tool_github', connConfig=conn_config())
         glb.beginGlobal()
         installations = {'acme/api': '11', 'beta/web': '22'}
         expiries = {'11': [2000.0, 5000.0], '22': [3000.0]}
@@ -791,7 +791,7 @@ def test_two_refreshes_keep_every_token_a_secret(rsa_private_key_pem):
 
         glb = IGlobal()
         glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(openMode='open'))
-        glb.glb = types.SimpleNamespace(logicalType='tool_github', connConfig=conn_config())
+        glb.glb = types.SimpleNamespace(logicalType='rocketride.tool_github', connConfig=conn_config())
         glb.beginGlobal()
         expiries = iter([2000.0, 3000.0, 4000.0])
         minted = []
@@ -847,6 +847,7 @@ def test_secrets_cover_every_credential_and_minted_token(github, rsa_private_key
     assert '' not in secrets
 
 
+@pytest.mark.full
 def test_dropping_one_installations_token_does_not_wait_for_another_slots_mint(github, rsa_private_key_pem):
     github.installations = {'acme/api': 11, 'beta/api': 22}
     with real_node(app_config(rsa_private_key_pem)) as inst:

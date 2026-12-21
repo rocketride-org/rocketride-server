@@ -101,7 +101,7 @@ A Qdrant node with its collection written in; the service's server and key are t
 ```json
 {
 	"id": "qdrant_1",
-	"provider": "qdrant",
+	"provider": "rocketride.qdrant",
 	"config": { "collection": "my_documents" },
 	"input": [{ "lane": "documents", "from": "embedding_transformer_1" }]
 }
@@ -149,9 +149,9 @@ RocketRideClient(uri: str = '', auth: str = '', **kwargs)
 
 - `uri` (str): Server URI (default: `ROCKETRIDE_URI` from env/`.env`, else `https://api.rocketride.ai`). Accepts bare `host:port`, `http(s)://`, or `ws(s)://` forms; non-cloud hosts without a port default to port 5565.
 - `auth` (str): API key or access token (default: `ROCKETRIDE_APIKEY` from env/`.env`)
-- `on_event` (callable, optional): Async handler for server events (see [Events & Monitoring](#8-events--monitoring))
-- `on_connected` / `on_disconnected` (callable, optional): Async callbacks `on_connected(info: str)` / `on_disconnected(reason: str, has_error: bool)`
-- `on_connect_error` (callable, optional): Async callback `on_connect_error(message: str)` on each failed connection attempt in persist mode
+- `on_event` (callable, optional): Handler (plain or async) for server events (see [Events & Monitoring](#8-events--monitoring))
+- `on_connected` / `on_disconnected` (callable, optional): Callbacks (plain or async) `on_connected(info: str)` / `on_disconnected(reason: str, has_error: bool)`
+- `on_connect_error` (callable, optional): Callback (plain or async) `on_connect_error(message: str)` on each failed connection attempt in persist mode
 - `persist` (bool, optional): Enable automatic reconnection (default: False)
 - `max_retry_time` (float, optional): **Deprecated** — accepted but ignored. Reconnection uses linear backoff and never gives up (see below).
 - `env` (dict, optional): Environment dict to use instead of process env + `.env`, read only for the client's own connection; nothing from it is sent to a run
@@ -213,7 +213,7 @@ Deauthenticate: sends a `deauth` request to the server and clears client-side au
 
 #### `def get_account_info() -> Optional[ConnectResult]`
 
-Return the `ConnectResult` from the last successful `login()`, or `None` if not authenticated. `ConnectResult` includes (all optional): `userToken` (durable `rr_` token the SDK reuses for reconnects), `userId`, `displayName`, `email`, `devTeam`, `organization` (with `id`, `name`, `permissions`, `teams`), `apps`, and `serverVersion`.
+Return the `ConnectResult` from the last successful `login()`, or `None` if not authenticated. `ConnectResult` includes (all optional): `userToken` (durable `rr_` token the SDK reuses for reconnects), `userId`, `displayName`, `email`, `devTeam`, `organization` (with `id`, `name`, `permissions`, `teams`), `apps`, `serverVersion`, and `platformPlan` (`{'appId', 'status', 'plan'}`: the organization's RocketRide plan, `status` `''` and `plan` `None` when it has none; absent on an open-source server, which sells no plans).
 
 #### `def get_apikey() -> Optional[str]`
 
@@ -347,11 +347,20 @@ A spec call addresses your own `@spec` rung: the server reuses your live control
 # A document pipeline: webhook source -> parse -> text response
 pipeline = {
     'components': [
-        {'id': 'webhook_1', 'provider': 'webhook', 'config': {'mode': 'Source', 'type': 'webhook'}},
-        {'id': 'parse_1', 'provider': 'parse', 'config': {}, 'input': [{'lane': 'tags', 'from': 'webhook_1'}]},
+        {
+            'id': 'webhook_1',
+            'provider': 'rocketride.webhook',
+            'config': {'mode': 'Source', 'type': 'rocketride.webhook'},
+        },
+        {
+            'id': 'parse_1',
+            'provider': 'rocketride.parse',
+            'config': {},
+            'input': [{'lane': 'tags', 'from': 'webhook_1'}],
+        },
         {
             'id': 'response_text_1',
-            'provider': 'response_text',
+            'provider': 'rocketride.response_text',
             'config': {'laneName': 'text'},
             'input': [{'lane': 'text', 'from': 'parse_1'}],
         },
@@ -389,7 +398,7 @@ result = await client.use(pipeline=pipeline, args=['--trace=debugOut'])
 
 One request through a named or inline pipeline: `use()` plus one `send()`, sharing one resolver. Pass exactly one of `name`, `pipeline`, `filepath` or `app` (an app's own pipe by reference, as on `use()`). `app_id` names the app a spec is run for, as on `use()` (spec calls only; a name call lists `appId` in `ignored`).
 
-- **`name`** is the address `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through fixed rungs and the first that answers wins: your live `@spec` control (attach only; a name never starts a spec run), your `@me` deployment, the first team in your team order that publishes it (a key scoped to endpoints uses its own team), then your active organization's `@org` publication, then `@public`. A rooted address walks only its root's rung and never falls through: `@me/acme.docBrain`, `@spec/...`, `@public/...`, `@Production/...` (a team by name, any case) or `=team/<tid>/...` (by id; a scoped key's frozen team refuses any other), and `@org/...` or `=org/<oid>/...` (your active organization only); nothing there is `TASK_NOT_REGISTERED` naming that one rung. `=user/<uid>/...` is refused, and `@team/...` and `@user/...` are retired. A `:<version>` suffix (`acme.docBrain:12`) runs that registry version on the rung that answers (`@spec` refuses one): the rung's published version is an ordinary call, any other version needs `task.control` on that rung (an org admin on `@org`), and `@public` serves only `ready` versions; a pinned run is a control of its own. The per-call `team` option is gone: write the root instead. A published rung starts from its artifact when nothing is live. On a team rung, a pipe whose source runs on its own (a listener or a scan, not a webhook or other request source) is started by name only for a caller holding `task.control` on that team; with `task.data` alone the call is refused. A request source starts on `task.data`. `threads`/`args`/`ttl` are ignored on a name call and listed in `ignored`.
+- **`name`** is the address `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through fixed rungs and the first that answers wins: your live `@spec` control (attach only; a name never starts a spec run), your `@me` deployment, the first team in your team order that publishes it (a key scoped to endpoints uses its own team), then your active organization's `@org` publication, then `@public`. A rooted address walks only its root's rung and never falls through: `@me/acme.docBrain`, `@spec/...`, `@public/...`, `@Production/...` (a team by name, any case) or `=team/<tid>/...` (by id; a scoped key's frozen team refuses any other), and `@org/...` or `=org/<oid>/...` (your active organization only); nothing there is `TASK_NOT_REGISTERED` naming that one rung. `=user/<uid>/...` is refused, and `@team/...` and `@user/...` are retired. A `:<version>` suffix (`acme.docBrain:12`) runs that registry version on the rung that answers (`@spec` refuses one): the rung's published version is an ordinary call, any other version needs `task.control` on that rung (an org admin on `@org`), and `@public` serves only `ready` versions; a version whose deploy failed is `TASK_NOT_REGISTERED` on every rung; a pinned run is a control of its own. The per-call `team` option is gone: write the root instead. A published rung starts from its artifact when nothing is live. An address without a source (`acme.docBrain`) means the pipe's default source (the `source` of the version the rung publishes, or its one marked source): your live run of that source answers, or the publication starts it; another live source answers only by its full address, for every call that takes a name, monitoring included. A pipe with several sources and no default needs the source named (`TASK_SOURCE_REQUIRED` lists the live ones); so do several of your own live `@spec` runs, which keep no default. On a team rung, a pipe whose source runs on its own (a listener or a scan, not a webhook or other request source) is started by name only for a caller holding `task.control` on that team; with `task.data` alone the call is refused. A request source starts on `task.data`. `threads`/`args`/`ttl` are ignored on a name call and listed in `ignored`.
 - **`pipeline` / `filepath`** address your own `@spec` rung. `project_id` is REQUIRED (`invalid_argument`, `field: 'project_id'`). The control with the same `project_id` and the same resolved configuration is reused (`converged: 'none'`); otherwise one is created (`converged: 'started'`). A different configuration under the same `project_id` is a new control on the same engine; nothing is stopped for anyone.
 - Data up to `SUBMIT_INLINE_MAX` (1 MiB) travels inline in the one request; larger data streams through a pipe on the control the server answered with (a call with `on_sse` goes inline to a server whose login answer names `process` in `serverFeatures`; to any other it streams). Same result either way.
 - No timeout of its own, on either side: the request runs until the pipeline answers or fails (a request timeout configured on the client still applies, as your own bound). To stop a request, stream it through your own `pipe()` and call `cancel()` on it. The pipeline stays up afterwards and expires on its idle ttl.
@@ -448,7 +457,7 @@ databases = answer['interfaces'].get('acme.docBrain', {}).get('database', [])
 dialect = await client.tool(address='acme.docBrain', node_id=databases[0]['nodeId'], tool='dialect')
 ```
 
-The answer also carries `parameters`: the pipeline's per-call parameters as a caller sees them, in the publisher's order. Each is `{'name', 'default', 'type'?, 'title'?, 'description'?, 'enum'?, 'minimum'?, 'maximum'?}`: `name` is the key a call sets in `params`, `default` is what a call gets when it omits it (the publisher's configured value, else the node's default). The node and field behind a name are not told.
+The answer also carries `parameters`: the pipeline's per-call parameters as a caller sees them, in the publisher's order. Each is `{'name', 'default', 'type'?, 'title'?, 'description'?, 'enum'?, 'minimum'?, 'maximum'?, 'items'?}`: `name` is the key a call sets in `params`, `default` is what a call gets when it omits it (the publisher's configured value, else the node's default), and `items` (`{'type'}`) is the item type of a list parameter whose items are single values. The node and field behind a name are not told.
 
 ```python
 parameters = (await client.interfaces('acme.docBrain')).get('parameters', [])
@@ -474,7 +483,7 @@ Validate a pipeline configuration server-side without starting it. It checks wha
 result = await client.validate(pipeline, source='webhook_1')
 ```
 
-A whole pipeline without its format marker (`"schema": 2` at its root) is refused: the call fails with `This pipeline was saved without its format marker: add "schema": 2 to the pipeline`. Nothing converts a pipeline saved in the old node-config format any more; the single-component form carries no marker.
+A whole pipeline without its format marker (`"schema": 2` at its root: a number with an integer value of at least 2, so `2.0` is the same marker; a fraction, a number below 2, a boolean, a string and `null` do not count) is refused: the call fails with `This pipeline was saved without its format marker: add "schema": 2 to the pipeline`. Nothing converts a pipeline saved in the old node-config format any more; the single-component form carries no marker.
 
 ### `async get_services() -> SERVICES_RESPONSE`
 
@@ -482,11 +491,11 @@ Retrieve all service (component/connector) summaries from the server. Returns a 
 
 ### `async get_service(service: str) -> SERVICE_DEFINITION`
 
-Retrieve one service's FULL definition by name (e.g. `'ocr'`, `'parse'`, `'chat'`) including the configuration schema sections. Raises `ValueError` for an empty name and `RuntimeError` for an unknown service.
+Retrieve one service's FULL definition by name (e.g. `'rocketride.ocr'`, `'rocketride.parse'`, `'rocketride.chat'`) including the configuration schema sections. Raises `ValueError` for an empty name and `RuntimeError` for an unknown service.
 
 ```python
 services = await client.get_services()
-ocr = await client.get_service('ocr')
+ocr = await client.get_service('rocketride.ocr')
 ```
 
 ### `async tool(*, token: str, tool: str, node_id: str = '', input: dict = None, timeout: float = None) -> Any`
@@ -509,9 +518,9 @@ Send data directly to a pipeline. `token` is the control id, or an address (`[<r
 
 **Important:** Use this method with pipelines that have `webhook` or `dropper` as the source component. For chat/Q&A systems, use `chat()` instead with a `chat` source component.
 
-### `async send_files(files: List, token: str) -> List[Dict[str, Any]]`
+### `async send_files(files: List, token: str, max_concurrent: int = 5) -> List[Dict[str, Any]]`
 
-Upload multiple files in parallel (all files concurrently; the server handles queuing). Each entry can be a file path `'report.pdf'`, a tuple `(filepath, objinfo)`, or `(filepath, objinfo, mimetype)`. MIME types are auto-detected from the extension when not given; `objinfo` defaults to `{'name': <basename>}`.
+Upload multiple files in parallel, at most `max_concurrent` at once (default 5; a positive integer, or `ValueError`). Each entry can be a file path `'report.pdf'`, a tuple `(filepath, objinfo)`, or `(filepath, objinfo, mimetype)`. MIME types are auto-detected from the extension when not given; `objinfo` defaults to `{'name': <basename>}`.
 
 Returns a list of upload result dictionaries (one per file, in input order) — see [Upload Result](#upload-result). Raises `ValueError` (empty list, missing file, bad entry shape, missing token) or `RuntimeError` (no API key configured). Per-file failures do NOT raise — they come back as result entries with `action: 'error'`.
 
@@ -538,6 +547,7 @@ Created via `client.pipe()`. Properties: `is_opened` (bool), `pipe_id` (the serv
 
 - `async open() -> DataPipe` — open the pipe for data transmission; must be called before any `write()`. Raises `RuntimeError` if already opened, `PipeException` if the server rejects the open (common causes: the pipeline is not running, the source is not `chat`/`webhook`/`dropper`, or the MIME type does not match a source lane).
 - `async write(buffer: bytes) -> None` — write a chunk. `buffer` must be `bytes` (`ValueError` otherwise); raises `RuntimeError` if the pipe is not open, `PipeException` on server-side write failure.
+- `async write_streamed(buffer: bytes) -> None` — write one buffer as a stream of frames (`rrext_write_stream` events, an acknowledged `write` per window of 32, the last frame a `write` with `streamEnd`). One call is one write to the pipeline. Only for a server that names `stream` in `serverFeatures`; `send()` checks that and uses it by itself for a payload it streams through a pipe. One write of a pipe runs at a time, so overlapping calls never mix their frames. A `close()` on a streamed write the server did not take whole fails and finishes no object. After a stream fails the SDK also asks the server to cancel the pipe's request, as a best effort: a refusal is ignored, and when the caller's own task is cancelled the cancel is sent without being waited for.
 - `async close() -> Optional[Dict[str, Any]]` — close the pipe and get the processing results. Raises `PipeException` on a server-side failure while finalizing. After an accepted `cancel()`, `close()` raises `PipeException` code `TASK_CANCELLED` instead of returning a result (the object counts as failed); it still releases the pipe. Closing a never-opened or already-closed pipe returns `{}`.
 - `async cancel() -> None` — cancel the request in flight. The pending `write()` (or `tool()`) fails at the next node boundary with a `PipeException` whose `code` is `TASK_CANCELLED`. The pipe stays open: call `close()` afterwards to release it. After an accepted cancel, `close()` finishes nothing (what the pipe still held is dropped, and no node's close-time work completes the object) and raises a `PipeException` whose `code` is `TASK_CANCELLED`. A cancel is accepted until the engine's close pass begins: while `close()` frames the end of the object and while the nodes' flush pass runs (where a text body is worked on and the nodes finish their output), it still lands. A cancel sent once the close pass has begun is refused with a `PipeException` saying it is too late, because a node may already have committed the object, and `close()` then returns the object's result as usual. Work a node finished before the cancel landed is not undone. Raises `RuntimeError` if the pipe is not open. Cancellation is cooperative: a node in the middle of its step finishes it first, and a cancel that arrives while the last node runs lets that write complete. Neither the SDK nor the server adds a deadline of its own: this is how a caller stops a request.
 - `async tool(*, tool: str, node_id: str = '', input: dict = None) -> Any` — invoke a `@tool_function` on a pipeline node using this pipe's already-borrowed pipeline instance (cheaper than `client.tool()` when you hold an open pipe). Raises `RuntimeError` if the pipe is not open.
@@ -555,9 +565,9 @@ async with await client.pipe(token, mime_type='application/json') as pipe:
 
 ### Streaming Callback (`on_sse`)
 
-`send()`, `pipe()`, and `chat()` each accept an optional `on_sse` keyword argument: an async callback invoked for every Server-Sent Event emitted by the pipeline node for that specific call. Use it to stream incremental output (e.g. token-by-token LLM responses) before the final result resolves.
+`send()`, `pipe()`, and `chat()` each accept an optional `on_sse` keyword argument: a callback (plain or async) invoked for every Server-Sent Event emitted by the pipeline node for that specific call. Use it to stream incremental output (e.g. token-by-token LLM responses) before the final result resolves.
 
-**Callback signature:** `async def on_sse(type: str, data: dict) -> None` — `type` is the SSE event type, `data` the event payload.
+**Callback signature:** `[async] def on_sse(type: str, data: dict) -> None` — `type` is the SSE event type, `data` the event payload.
 
 ```python
 async def handle_sse(type: str, data: dict) -> None:
@@ -824,7 +834,7 @@ await session.show('live', 0, on_item)  # or an epoch-seconds float
 
 ### Receiving Events
 
-Provide an `on_event` async callback at construction. Every server event arrives as a dict: `{'event': <type>, 'body': <event data>, 'seq': <int>, 'type': 'event'}`. Common event types include `apaevt_status_upload` (file upload progress), `apaevt_status_update` (task status), `apaevt_task` (task lifecycle), `output` (console output), `apaevt_flow` (trace/flow begin-end), and `apaevt_sse` (per-pipe SSE, dispatched automatically to `on_sse` callbacks). Errors raised inside your handler are logged and do not break the connection.
+Provide an `on_event` callback (plain or async) at construction. Every server event arrives as a dict: `{'event': <type>, 'body': <event data>, 'seq': <int>, 'type': 'event'}`. Common event types include `apaevt_status_upload` (file upload progress), `apaevt_status_update` (task status), `apaevt_task` (task lifecycle), `output` (console output), `apaevt_flow` (trace/flow begin-end), and `apaevt_sse` (per-pipe SSE, dispatched automatically to `on_sse` callbacks). Errors raised inside your handler are logged and do not break the connection.
 
 `apaevt_task` (the `task` event class; `TASK_EVENT` in `rocketride.types`) carries a `running` snapshot when you subscribe, then a `begin` when a control's run begins and an `end` when it ends, each with `name`, `projectId`, `source` and `controlId`, the control it is about (`controlId` is optional in `TASK_EVENT`: a server that predates it sends none). A `restart` says a restart put a new spec on a control that runs on, on the engine it was running on: its run goes on, so a list of running pipelines keeps its entry; a restart that moves the control to another engine sends an `end` instead, and a restart of a control whose run already ended sends nothing. An `end` carries `reason` when the run ended for one: `'restart'` when a restart moved the control off its engine (no run of it is live until its next request, which sends `begin`) or let an engine go, otherwise the stop's reason, such as `'user'` or `'ttl'` (a control terminated, expired or unpublished while its engine goes on serving other controls gets its own `end` with that reason). Key a list of running pipelines by `controlId`, since several controls of one `projectId` + `source` can run at once: add the entry on `begin` and drop the one whose `controlId` an `end` names, whatever its reason. The `running` snapshot lists each active task by `id` (the control's address) with `projectId`, `source` and `controlId`, so a list seeded from it keeps up with later events; a server that predates the row's `controlId` sends none, and then the way to bring the list up to date is to remove the `task` monitor and add it again, which sends a new snapshot.
 
@@ -1016,10 +1026,12 @@ Python parity.
 the App Builder does — workspace-rooted zip layout, `appManifest.include`
 honored, hierarchical gitignore filtering with the hard baseline
 (node_modules/, dist/, .git/), symlink containment, and the 50MB zipped /
-512MB uncompressed caps — then ships it through the registry rail. Every
+100MB uncompressed caps — then ships it through the registry rail. Every
 step can narrate through `on_progress`, and `deploy.verify_app` runs the
 same checks as a purely local dry run first (no server call): manifest
-shape, id grammar, declared assets, include entries, pack size.
+shape, id grammar, the listing fields' types and `mode`, declared assets,
+include entries, pipe format markers, and the pack against the server's file
+and size caps.
 
 ```python
 # Run from the workspace root (or pass workspace_root=...); use the
@@ -1071,7 +1083,7 @@ else:
 
 ### `client.account`
 
-Account management: profile, API keys, organization, members, teams, and server-side environment layers.
+Account management: profile, API keys, organization, members, and teams.
 
 **Profile:**
 
@@ -1079,6 +1091,7 @@ Account management: profile, API keys, organization, members, teams, and server-
 - `async update_profile(**fields: str) -> None` — persist profile fields (`displayName`, `givenName`, etc.; all values strings, empty string = no change).
 - `async set_team_order(order: list[str]) -> None` — set the user's team order in the active org: the first team publishing a name answers `@team` calls; the first team overall is the HOME team (dev-mode runs bill to it) and must carry `task.control`. Teams left out follow in membership order.
 - `async set_dev_team(team_id: str) -> None` — make a team the HOME team: move it to the front of the team order.
+- `async set_default_org(org_id: str) -> None` — switch the active org; the server tells all your connections (`apaext_org_changed`), and each keeps its current org until it reconnects.
 - `async delete_account() -> None` — permanently delete the current user's account.
 
 **Organization:**
@@ -1098,6 +1111,7 @@ Account management: profile, API keys, organization, members, teams, and server-
 - `async invite(org_id: str, *, email: str, given_name: str, family_name: str, role: str, team_assignments: list[TeamAssignment] | None = None, dev_team_id: str | None = None) -> InvitedMember`: returns `{userId, displayName, email, role, status, devTeamId, teamOrder}` (`devTeamId` is the invitee's HOME team, the first of their team order). `dev_team_id` must be one of the `team_assignments` teams that grants `task.control`; when the invitee's `role` is `'admin'` any org team qualifies, a `'member'` invitee still needs that grant on the chosen team. `invite_member` takes the same arguments, returns `None`, and is deprecated.
 - `async update_member_role(org_id: str, user_id: str, role: str) -> None`
 - `async remove_member(org_id: str, user_id: str) -> None`
+- `async resend_invite(org_id: str, user_id: str) -> None` — resend the invite email to a pending member.
 
 **Teams:**
 
@@ -1108,31 +1122,27 @@ Account management: profile, API keys, organization, members, teams, and server-
 - `async update_team_member_perms(org_id: str, *, team_id: str, user_id: str, permissions: list[str]) -> None`
 - `async remove_team_member(org_id: str, *, team_id: str, user_id: str) -> None`
 
-**Server-side environment layers** (`ROCKETRIDE_*` values stored per scope and merged org -> team -> user; the server fills nothing in a pipeline from them):
-
-- `async get_environment_keys() -> list[str]` — merged list of key NAMES across all scopes (no values).
-- `async get_env(scope: str, scope_id: str | None = None) -> dict[str, str]` — the names stored at one scope, each mapped to the mask `CONST_ENV_MASK` (exported by `rocketride`); values are never returned. `scope` is `'org'`, `'team'`, or `'user'`; `scope_id` is the orgId/teamId (omit for user).
-- `async set_env(scope: str, env: dict[str, str | None], scope_id: str | None = None) -> None` — merge into one scope: a value sets, `None` deletes, the mask keeps the stored value; names not sent are untouched.
-
 ```python
 new_key = await client.account.create_key(name='ci-runner')
 ```
 
-No pipeline reads a value from these layers: nothing fills a `${...}` placeholder in a pipeline. A node's key is its connection, chosen in Settings > Agent Connections.
+**Stored environment variables (removed):** `get_environment_keys()`, `get_env(scope, scope_id=None)` and `set_env(scope, env, scope_id=None)` keep their signatures but always raise `CommandException` (`rocketride.core.exceptions`): "Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections)." They send nothing to the server. Do not call them. Nothing fills a `${...}` placeholder in a pipeline: a node's key is its connection, chosen in Settings > Agent Connections. `client.set_env(env)` on the client itself is a different call and still works (section 2).
 
 #### What members can do vs admins
 
 Every operation above is role-checked server-side; an unauthorized call is refused with an explicit error (`'Admin role required ...'`) — nothing fails silently. The split for the documented operations:
 
-- **Any org member**: their own profile (`get_profile`, `update_profile`, `set_team_order`, `set_dev_team`, `set_default_org`); their OWN API keys (`list_keys`, `create_key`, revoking their own); reading the org (`get_org`); listing members and teams and reading a team's detail; USER-scope environment (`get_env('user')` / `set_env('user')`) and the merged key names (`get_environment_keys`); billing reads (`get_details`, `get_credit_balance`, `get_product_prices`) and promo codes (`validate_promo_code`, `redeem_promo_code`).
-- **Org admin only**: renaming the org (`update_org_name`); member management (`invite`, `invite_member`, `update_member_role`, `remove_member`); revoking ANOTHER member's key (own-org keys only); creating teams (`create_team`); ORG-scope environment — both `get_env('org', ...)` and `set_env('org', ...)` (reads too: the org layer holds shared secrets); and every billing operation that moves money or reads the org's ledger — checkout/subscribe, portal, cancel, upgrade, credit purchases and top-ups, `get_usage_by_user`/`get_usage_by_team`/`get_usage_by_publication`, `get_transactions`, `get_transaction_distinct`.
-- **Team admin** (the `team.admin` permission on that team; org admins pass implicitly): `delete_team`, `add_team_member`, `update_team_member_perms`, `remove_team_member`, and TEAM-scope `get_env`/`set_env` — both read and write.
+- **Any org member**: their own profile (`get_profile`, `update_profile`, `set_team_order`, `set_dev_team`, `set_default_org`); their OWN API keys (`list_keys`, `create_key`, revoking their own); reading the org (`get_org`); listing members and teams and reading a team's detail; billing reads (`get_details`, `get_credit_balance`, `get_product_prices`) and promo codes (`validate_promo_code`, `redeem_promo_code`).
+- **Org admin only**: renaming the org (`update_org_name`); member management (`invite`, `invite_member`, `update_member_role`, `remove_member`, `resend_invite`); revoking ANOTHER member's key (own-org keys only); creating teams (`create_team`); and every billing operation that moves money or reads the org's ledger — checkout/subscribe, portal, cancel, upgrade, credit purchases and top-ups, `get_usage_by_user`/`get_usage_by_team`/`get_usage_by_publication`, `get_transactions`, `get_transaction_distinct`.
+- **Team admin** (the `team.admin` permission on that team; org admins pass implicitly): `delete_team`, `add_team_member`, `update_team_member_perms` and `remove_team_member`.
 
 ### `client.billing`
 
 Billing and subscription operations: plans, checkout, portal, and compute credit wallets.
 
 **Subscriptions:**
+
+A call that takes an `app_id` takes `'rocketride.platform'` for RocketRide's own plans (Builder, Pro, Team), and an app's registry name for that app's plans.
 
 - `async get_details(org_id: str) -> list[BillingDetail]` — per-app subscription rows for the org.
 - `async get_product_prices(app_id: str) -> list[AppPrice]` — active plans for an app, month-first, formatted for a plan picker.
@@ -1150,10 +1160,11 @@ Billing and subscription operations: plans, checkout, portal, and compute credit
 - `async list_credit_packs() -> list[CreditPack]` — purchasable credit packs from the catalog.
 - `async purchase_topup(org_id: str, price_id: str) -> dict` — charge the card on file for a top-up pack; returns `{'status'}` (`'succeeded'` or `'requires_action'`) plus `clientSecret` for 3DS when needed.
 - `async create_credit_checkout(org_id: str, pack_id: str, return_url: str) -> dict` — one-off Stripe Checkout for a credit pack; returns `{'url'}`.
+- `async create_topup_checkout(org_id: str, price_id: str, return_url: str) -> dict` — hosted Stripe Checkout for a token top-up pack, named by its Stripe price id; unlike `purchase_topup` it needs no card on file and no subscription (the tokens are credited when Stripe confirms the payment); org admins only; returns `{'url'}`.
 
 **Transactions and usage:**
 
-- `async get_transactions(org_id, scope='org', scope_id=None, page=1, page_size=50, since=None, sort=None, filters=None, search=None) -> TransactionsResult` — paginated credit-ledger detail. `scope` is `'org'`, `'team'`, or `'user'` (with `scope_id` for the latter two); `since` is an ISO datetime; `sort`/`filters`/`search` follow the platform list convention (`field__gte`/`field__lte` for ranges).
+- `async get_transactions(org_id, scope=None, scope_id=None, page=None, page_size=None, since=None, sort=None, filters=None, search=None) -> TransactionsResult` — paginated credit-ledger detail. `scope` is `'org'`, `'team'`, or `'user'` (with `scope_id` for the latter two); an option left as None is not sent and the server's default applies (scope `'org'`, page 1, 50 rows); `since` is an ISO datetime; `sort`/`filters`/`search` follow the platform list convention (`field__gte`/`field__lte` for ranges).
 - `async get_transaction_distinct(org_id: str, field: str) -> list` — distinct values of one ledger column (e.g. `'type'`) for checklist filters.
 - `async get_usage_by_user(org_id: str)` / `async get_usage_by_team(org_id: str) -> list[UsageRollup]` — per-user / per-team consumption rollups, descending.
 - `async get_lots(org_id: str, resource: str | None = None) -> list[TokenLot]` — the org's token lots (any member): the open ones in the order they are used (`order` 1 is used next), then the ones used up or expired in the last 180 days; each `{id, grantedAt, source, resource, units, remaining, paidCents, expiresAt, order}` (a lot holds ONE resource: `units` and `remaining` are amounts of `resource`, tokens only when it is `"tokens"`; `paidCents` is `None` for a free lot).
@@ -1168,7 +1179,7 @@ Billing and subscription operations: plans, checkout, portal, and compute credit
 
 ### `client.credentials` (Agent Connections)
 
-The person's keyring, as Settings > Agent Connections uses it; no call ever returns a secret. `async types() -> list[CredentialTypeInfo]` (each `{type, label, description, fields, sendingFields}`: `sendingFields` names the fields that decide where the type's key goes: every non-secret field but `scopes`, `[]` for a type whose only other fields are secret) · `async list(*, type=None, scope=None, status=None) -> list[CredentialRecord]` (each with `id`, `type`, `fields`, `canEdit`, ...) · `async create(*, type, scope, name, secret_fields, fields=None, team_id=None)` · `async get(credential_id) -> CredentialRecord` (one connection, with `secretFieldsHeld`: the names of the secret fields it holds; or `heldUnknown` and `heldUnknownReason` when not known) · `async update(credential_id, *, name=None, fields=None, secret_fields=None, destination=None, status=None, scopes_loaded=None, clear_secret_fields=None) -> CredentialRecord` · `async delete(credential_id)` · `async allow(credential_id, scopes)` · `async test(credential_id, scopes=None, node=None)` · `async choose(agent_key, node_id, changes)` · `async agents()` · `async context()`. `create` needs no `destination`. `test` answers "not available" (`available: False`) for every type: a node reaches its provider itself, so a wrong key shows on the node's first call.
+The person's keyring, as Settings > Agent Connections uses it; no call ever returns a secret. `async types() -> list[CredentialTypeInfo]` (each `{type, label, description, fields, sendingFields}`: `sendingFields` names the fields that decide where the type's key goes: every non-secret field but `scopes`, `[]` for a type whose only other fields are secret) · `async list(*, type=None, scope=None, status=None) -> list[CredentialRecord]` (each with `id`, `type`, `fields`, `canEdit`, ...) · `async create(*, type, scope, name, secret_fields, fields=None, team_id=None)` · `async get(credential_id) -> CredentialRecord` (one connection, with `secretFieldsHeld`: the names of the secret fields it holds; or `heldUnknown` and `heldUnknownReason` when not known) · `async update(credential_id, *, name=None, fields=None, secret_fields=None, destination=None, status=None, scopes_loaded=None, clear_secret_fields=None) -> CredentialRecord` · `async delete(credential_id)` · `async allow(credential_id, scopes)` · `async test(credential_id, scopes=None, node=None)` · `async choose(agent_key, node_id, changes)` · `async agents()` · `async context()`. `create` needs no `destination`. `test` answers "not available" (`available: False`) for every type: a node reaches its provider itself, so a wrong key shows on the node's first call. `*`, `?`, `[` and `]` are pattern characters in a connection's scopes: a scope holding one is always a pattern (`logs-*`), never the name it spells, and a database, bucket, collection or user whose name contains one cannot be reached through a connection (a node naming one is refused at validation and at start).
 
 #### Updating a connection's key
 
@@ -1293,7 +1304,7 @@ pipeline = {
     'components': [
         {
             'id': str,  # Unique component identifier
-            'provider': str,  # Component type (e.g., 'webhook', 'parse', 'response_text')
+            'provider': str,  # Component type (e.g., 'rocketride.webhook', 'rocketride.parse', 'rocketride.response_text')
             'name': str,  # Human-readable name (optional)
             'description': str,  # Component description (optional)
             'config': dict,  # Component-specific configuration
@@ -1381,8 +1392,9 @@ tree = await client.cprofile_report_tree(target=token)  # call tree
 - `cprofile_status(target=None)` — active/inactive, owner, runtime.
 - `cprofile_report(target=None)` — the full pstats text report of the last
   completed session.
-- `cprofile_report_tree(target=None, max_depth=50, min_pct=0.1,
-  include_system=True, thread=None)` — the call tree with `total_time`,
+- `cprofile_report_tree(target=None, max_depth=None, min_pct=None,
+  include_system=None, thread=None)` — the call tree (an option left as
+  None is not sent; the server's defaults are 50, 0.1 and True) with `total_time`,
   `total_calls` and `functions` (exact per-function totals, as the text
   report prints them; a function under several callers splits its numbers
   between its copies in the tree); raise `min_pct` or lower `max_depth` to
@@ -1438,7 +1450,7 @@ except CommandException as e:
 ### What Actually Raises What
 
 - `connect()` / `login()`: `AuthenticationException` on rejected credentials; transport failures surface as connection errors.
-- `use()`: `ValueError` (neither `pipeline` nor `filepath` given), `FileNotFoundError` (bad `filepath`), `RuntimeError` (server refused to start or returned no token).
+- `use()`: `ValueError` (neither `pipeline` nor `filepath` given, or both), `FileNotFoundError` (bad `filepath`), `RuntimeError` (server refused to start or returned no token).
 - `send()` / `send_files()` / `chat()` / pipe `open()`/`write()`/`close()`: `PipeException` on transfer failure. `PipeException` also inherits `RuntimeError`, so legacy `except RuntimeError` handlers still catch it.
 - Every other typed API — `terminate()`, `restart()`, `validate()`, `get_services()`, all `fs_*` methods, and the `deploy`, `log`, `account`, `billing`, `database`, dashboard, and app methods — raises **`RuntimeError`** carrying the server's error message when the server signals failure; client-side argument problems raise `ValueError`.
 - `ConnectionException`, `ExecutionException`, and `ValidationException` complete the importable hierarchy; current SDK code paths predominantly raise the types listed above.

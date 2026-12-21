@@ -622,7 +622,7 @@ steps: [
         condition: (ctx) => ctx.downloaded,
         then: [
             // Only runs if download failed
-            'server:configure',
+            'engine:configure',
             'server:compile'
         ]
     })
@@ -639,10 +639,10 @@ steps: [
 ```javascript
 // Pattern 1: Fallback compilation
 steps: [
-    'server:download',  // Sets ctx.downloaded = true/false
+    'engine:fetch',  // Sets ctx.serverReady = true/false
     whenNot({
-        name: 'downloaded',
-        condition: (ctx) => ctx.downloaded,
+        name: 'ready',
+        condition: (ctx) => ctx.serverReady,
         then: ['server:compile-from-source']
     })
 ]
@@ -1185,7 +1185,7 @@ This section covers common patterns and **when** to use them based on the proble
         when({
             name: 'has-prebuilt',
             condition: (ctx) => ctx.hasPrebuilt,
-            then: ['server:download-prebuilt'],
+            then: ['engine:fetch'],
             else: ['server:compile-from-source']
         })
     ]

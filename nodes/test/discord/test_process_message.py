@@ -729,10 +729,10 @@ class TestMetadataAndEvents:
             endpoint._run_binary_pipeline(b'pdf', 'application/pdf', 66, 44, 55, 1, dict(meta, groupIndex=1))
 
         assert get_object.call_args_list[0].kwargs['obj'] == {
-            'url': 'discord://44/55',
+            'url': 'rocketride.discord://44/55',
             'name': '55',
         }
-        assert get_object.call_args_list[1].kwargs['obj']['url'] == 'discord://44/55/66'
+        assert get_object.call_args_list[1].kwargs['obj']['url'] == 'rocketride.discord://44/55/66'
         assert get_object.call_args_list[1].kwargs['obj']['name'] == '55:1'
         # Metadata is attached via the pipe's sendTagMetadata (contract API),
         # not by mutating the entry; both objects share the one pipe mock.
@@ -3059,6 +3059,7 @@ class TestReactionsDuringShutdown:
 
         endpoint._emit_event_pipeline.assert_not_called()
 
+    @pytest.mark.full
     def test_shutdown_waits_for_a_reaction_emit_already_under_way(self):
         endpoint = self._endpoint()
         endpoint._inflight = set()
@@ -4847,6 +4848,7 @@ class TestPipelineTimeout:
 
         assert _sent_reply(endpoint) == 'late answer'
 
+    @pytest.mark.full
     def test_a_slow_pipeline_is_given_up_with_timeout(self):
         endpoint = self._endpoint(0.2, 0.8)
 
@@ -4865,6 +4867,7 @@ class TestPipelineTimeout:
         with pytest.raises(_ENDPOINT_MODULE.PipelineTimeout):
             asyncio.run(endpoint._process_attachment(_make_message(), attachment, {}, 0))
 
+    @pytest.mark.full
     def test_hung_runs_do_not_block_events_or_new_messages(self):
         """A full pipeline pool must not starve event emits, and a new message times out."""
         import concurrent.futures
@@ -4907,6 +4910,7 @@ class TestPipelineTimeout:
 
         assert endpoint._send_response.await_count == 0
 
+    @pytest.mark.full
     def test_a_timed_out_run_keeps_its_slot_until_it_returns(self):
         release = threading.Event()
         entered = threading.Event()
@@ -4962,6 +4966,7 @@ class TestPipelineTimeout:
         executor.shutdown.assert_called_once_with(wait=False)
         assert endpoint._pipeline_executor is None
 
+    @pytest.mark.full
     def test_shutdown_does_not_wait_forever_for_a_hung_handler(self):
         # A run that never returns (pipelineTimeoutSeconds is off by default)
         # must not keep shutdown from closing the bot: the wait is bounded and

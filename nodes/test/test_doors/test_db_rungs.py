@@ -542,7 +542,7 @@ def _source_pipeline(project_id: str, kind: str, script: str) -> Dict[str, Any]:
     Returns:
         The pipeline; the probe leaves its report in the script's ``reportTo``.
     """
-    provider = f'test_doors_{kind}'
+    provider = f'rocketride.test_doors_{kind}'
     return {
         'schema': 2,
         'name': f'Doors probe, {kind} with no caller',
@@ -556,7 +556,7 @@ def _source_pipeline(project_id: str, kind: str, script: str) -> Dict[str, Any]:
             },
             {
                 'id': NODE_ID,
-                'provider': 'test_doors',
+                'provider': 'rocketride.test_doors',
                 'config': {'label': 'doors'},
                 'input': [{'lane': 'text', 'from': SOURCE_ID}],
             },
@@ -989,6 +989,7 @@ async def test_a_callerless_engine_holds_no_database_name(rig, kind, rung):
 # ==== A bucket store with no broker ===============================================
 
 
+@pytest.mark.requires_server  # connects by itself, through no fixture: --tasks-only keeps it by this marker
 async def test_a_bucket_store_without_a_broker_refuses_the_database_door():
     """§7.7: on an s3:// or azure:// store with no broker, the database door is refused, naming why."""
     # Only on a server whose store is a bucket: the launcher gives this process the same settings

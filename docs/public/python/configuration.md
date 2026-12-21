@@ -24,7 +24,7 @@ client = RocketRideClient(
 | --- | --- | --- | --- |
 | `uri` | `str` | RocketRide Cloud (`https://api.rocketride.ai`) | Server URI. Falls back to `ROCKETRIDE_URI` from the environment, then to the Cloud endpoint. See [URI scheme](/clients/python/connection#uri-scheme). |
 | `auth` | `str` | `None` | API key. Falls back to `ROCKETRIDE_APIKEY`. Omitting it leaves the client unauthenticated until [`connect(credential)`](/clients/python/connection) or `login()` supplies one. |
-| `env` | `dict` | — | Override the environment map the client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from, for its own connection only; nothing from it is sent to a run. If omitted, the client copies `os.environ` and then merges `.env` underneath it — **process environment wins** over `.env` values. |
+| `env` | `dict` | — | Override the environment map the client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from, for its own connection only; nothing from it is sent to a run. If omitted, the client copies `os.environ` and then merges `.env` underneath it — **process environment wins** over `.env` values, even when empty, except that a connection setting (`ROCKETRIDE_URI`, `ROCKETRIDE_APIKEY`, `ROCKETRIDE_DEPLOY_URI`, `ROCKETRIDE_DEPLOY_APIKEY`) set to nothing (or whitespace alone) counts as unset, so `.env` fills it. Whitespace around the key is never sent. |
 | `module` | `str` | `CLIENT-0`, `CLIENT-1`, … | Client name for logging. |
 | `request_timeout` | `float` | — | Default timeout in **ms** for DAP requests. Prevents a single call from hanging. |
 | `max_retry_time` | `float` | — | Deprecated: accepted but **ignored** — reconnection never gives up. See [Reconnection](#reconnection). |
@@ -40,15 +40,16 @@ RocketRide Cloud and an empty `auth` stays `None`. The only constructor-time
 
 ## Callbacks
 
-All lifecycle callbacks are **awaited** — pass `async` functions (a plain `lambda`
-raises `TypeError` when the client awaits it).
+Lifecycle and event callbacks (`on_event`, `on_connected`, `on_disconnected`,
+`on_connect_error`) may be plain functions or `async` functions; the client awaits
+the result only when the callback returns an awaitable.
 
 | Argument | Called | Description |
 | --- | --- | --- |
 | `on_event` | per server event | Receives each event `dict`. Subscribe per-task with [`add_monitor`](/clients/python/pipelines#events). |
-| `on_connected` | connection established | Receives connection info. |
-| `on_disconnected` | connection lost **after** being connected | Args: `reason`, `has_error`. Do not call `disconnect()` here if you want auto-reconnect. |
-| `on_connect_error` | each failed **reconnect** attempt (persist mode) | Args: `message: str`. An initial `connect()` failure raises to the caller instead. On auth failure the client stops retrying. |
+| `on_connected` | connection established | Receives connection info. An exception in the handler is logged and the connection goes on. |
+| `on_disconnected` | connection lost **after** being connected | Args: `reason`, `has_error`. Do not call `disconnect()` here if you want auto-reconnect. An exception in the handler is logged and cleanup continues. |
+| `on_connect_error` | each failed **reconnect** attempt (persist mode) | Args: `message: str`. An initial `connect()` failure raises to the caller instead. On auth failure the client stops retrying. An exception in the handler is logged and the next reconnect is still scheduled. |
 | `on_protocol_message` | per raw DAP message | Plain callable; for protocol debugging. |
 | `on_debug_message` | per debug line | Plain callable; for debug output. |
 | `on_trace` | around high-level SDK requests | Plain callable (NOT awaited): `(type, message)`. Unlike the TypeScript `onTrace`, the message is not credential-redacted. |

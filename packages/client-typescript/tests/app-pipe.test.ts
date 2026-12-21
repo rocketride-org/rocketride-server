@@ -113,6 +113,13 @@ describe('an app pipe by reference', () => {
 		expect(calls).toEqual([]);
 	});
 
+	it('refuses a pipeline beside a file, before any request', async () => {
+		const { client, calls } = makeClientShell();
+		const pipeline = { schema: 2, components: [], project_id: 'p' };
+		await expect(client.use({ pipeline, filepath: 'x.pipe' })).rejects.toThrow('exactly one of pipeline, filepath or app');
+		expect(calls).toEqual([]);
+	});
+
 	it('says what is missing when appId or version is not given', async () => {
 		const { client, calls } = makeClientShell();
 		await expect(client.use({ app: { pipe: APP.pipe } })).rejects.toThrow('app needs appId and version');

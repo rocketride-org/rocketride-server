@@ -172,6 +172,7 @@ def test_validate_public_url_rejects_invalid_resolver_address(monkeypatch):
         http_client._validate_public_url('https://service.example/data')
 
 
+@pytest.mark.full
 def test_execute_plain_http_request_through_pinned_transport(monkeypatch):
     """A real HTTP exchange uses the pinned address and keeps the URL hostname."""
 

@@ -40,7 +40,7 @@ from typing import Any, Dict, List
 import pytest
 
 from ai.account.store import Store
-from ai.egress.keyring import set_keyring_backend
+from ai.credentials.keyring import set_keyring_backend
 from ai.modules.task import served_requirements as served
 from ai.modules.task.task_credentials import record_requirements
 from tests.ai.account.test_app_build import _TextBlobStore
@@ -101,6 +101,10 @@ class _Registry:
         self.artifacts: Dict[int, Dict[str, Any]] = {}
         self.review_ladder = True
         self.fail = False
+
+    def platform_org_id(self) -> str:
+        # No platform org here: the dev-tool rule (app_rows.needs_subscription) applies to none of these apps
+        return ''
 
     async def deployments_kinds(self, org_id, names):
         return {name: self.kinds[name] for name in names if name in self.kinds}
@@ -235,6 +239,7 @@ async def test_a_registry_that_cannot_be_read_leaves_the_rows_and_never_raises(w
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_serve_change_during_a_recompute_runs_it_again_so_the_newer_set_stands(world, monkeypatch):
     ring, registry = world
     registry.artifacts[1] = {'needs': [_need('store_1')]}
@@ -292,6 +297,7 @@ async def test_a_dev_runs_rows_are_still_its_persons(world):
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_runs_wait_for_the_first_recompute_is_bounded_and_the_recompute_goes_on(world, monkeypatch):
     ring, registry = world
     registry.artifacts[1] = {'needs': [_need('store_1')]}
@@ -589,6 +595,7 @@ async def test_a_publishers_serve_change_makes_another_orgs_next_run_recompute(w
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_publishers_serve_change_during_another_orgs_first_run_leaves_that_run_to_recompute_again(
     world, monkeypatch
 ):
@@ -834,6 +841,7 @@ async def test_one_served_version_that_cannot_be_read_leaves_the_others_and_neve
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_first_runs_recompute_outliving_the_bound_is_held_until_it_ends(world, monkeypatch):
     # Review M5: after the bound only the loop's weak reference held the shielded task
     ring, registry = world
@@ -879,6 +887,7 @@ async def test_an_app_version_the_registry_cannot_read_keeps_its_rows(world, mon
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_scheduled_recompute_never_holds_its_caller_and_still_runs(world, monkeypatch):
     # CodeRabbit on #3711: the deploy broadcast waited on the registry read
     ring, registry = world
@@ -919,18 +928,18 @@ async def test_a_version_whose_platform_nodes_definition_cannot_be_read_is_unkno
     from ai.modules.task import node_store
 
     ring, registry = world
-    registry.artifacts[1] = {'schema': 2, 'components': [{'id': 'store_1', 'provider': 'seeded_store'}]}
+    registry.artifacts[1] = {'schema': 2, 'components': [{'id': 'store_1', 'provider': 'rocketride.seeded_store'}]}
     _serve(registry, 1, _row(1, TEAM))
     ring.needs[(ORG, PIPE, None)] = [_need('store_1')]
 
     async def rows_served(account_info, providers):
-        return {provider: {'nodeId': f'rocketride.{provider}', 'sha256': 'd1'} for provider in providers}
+        return {provider: {'nodeId': provider, 'sha256': 'd1'} for provider in providers}
 
     async def unreadable(node):
         raise OSError('the store is down')
 
     monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda provider: None)
-    monkeypatch.setattr(node_deploy, 'resolve_platform_nodes', rows_served)
+    monkeypatch.setattr(node_deploy, 'resolve_nodes', rows_served)
     monkeypatch.setattr(node_store, 'expanded', unreadable)
 
     await served.on_serve_change(ORG, PIPE, 'deploy')

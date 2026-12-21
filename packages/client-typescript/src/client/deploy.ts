@@ -46,6 +46,7 @@ import type { DeployDeleteResult, DeployFailure, DeployHistoryEntry, DeployListE
 import type { PipelineTraceLevel } from './types/pipeline.js';
 import { getRegisteredAppPack } from './app-pack-registry.js';
 import type { AppPackModule } from './app-pack-registry.js';
+import { refuseNonFinite } from './json-integers.js';
 import type { AppVerifyReport, CreatedApp, CreatedPipe } from '../app-pack/index.js';
 
 // =============================================================================
@@ -123,8 +124,12 @@ export class DeployApi {
 	 * @param options.deployTo - The target to deploy the new version to (`'@me'`, `'@<team>'`, `'=team/<tid>'`, `'@public'`)
 	 *   immediately (one-step add+deploy; pipes only).
 	 * @returns The artifact entry, plus the deployment when `deployTo` was given.
+	 * @throws Error naming the path of a `NaN` or `Infinity` in `pipeline`, before anything is sent
+	 *   (JSON would carry it as `null`)
 	 */
 	async add(options: { kind?: 'pipe' | 'app' | 'node'; pipeline?: PipelineConfig & { name: string }; data?: Uint8Array; metadata?: Record<string, unknown>; comment?: string; deployTo?: string }): Promise<PublishResult> {
+		// A non-finite setting would be deployed as null: refused, by where it is, before the call
+		if (options.pipeline !== undefined) refuseNonFinite(options.pipeline, 'the pipeline');
 		return this.client.call<PublishResult>('rrext_deploy', {
 			subcommand: 'add',
 			kind: options.kind ?? 'pipe',
@@ -162,7 +167,7 @@ export class DeployApi {
 	 * Verify → pack → send: the pack applies the canonical rules
 	 * (workspace-rooted zip layout, `appManifest.include` honored,
 	 * hierarchical gitignore filtering with the hard baseline
-	 * node_modules/dist/.git, symlink containment, 50MB zipped / 512MB
+	 * node_modules/dist/.git, symlink containment, 50MB zipped / 100MB
 	 * uncompressed caps) and every step can narrate through `onProgress`.
 	 * Deploying never activates anything — bind an audience with
 	 * `publishApp` afterwards. Run `verifyApp` first for a no-side-effect
@@ -300,7 +305,7 @@ export class DeployApi {
 	 *   that deploys the pipe attaches its developer id.
 	 * @param options.workspaceRoot - The workspace folder (default
 	 *   `process.cwd()`).
-	 * @param options.name - Display name (default: the id).
+	 * @param options.name - Display name (default, and when empty: the id).
 	 * @param options.dir - The pipelines directory, workspace-relative
 	 *   (default `pipelines`).
 	 * @returns The created folder, pipe path and files, workspace-relative.

@@ -138,6 +138,7 @@ def _follow(query):
     )
 
 
+@pytest.mark.full
 def test_loopback_holds_the_browser_until_the_outcome_is_known():
     box, run = _follow('code=abc')
     grant, finish = run()

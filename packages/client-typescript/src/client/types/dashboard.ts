@@ -119,6 +119,8 @@ export interface DashboardTask {
 	rateCount: number;
 	/** Current processing rate (bytes/sec). */
 	rateSize: number;
+	/** Requests sent to the task's engine process that it has not answered yet (absent from an older server). */
+	requestsInFlight?: number;
 }
 
 /** Complete response from the rrext_dashboard command. */

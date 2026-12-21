@@ -31,17 +31,26 @@
  * client -- reading the same file with Python's arbitrary-precision ints -- gets
  * the value that was written. One file, two clients, two answers.
  *
- * `packPipe` is the caller, and it reads a file someone else owns, so it may not
+ * `packPipe` is the first caller, and it reads a file someone else owns, so it may not
  * round it: it ships the pipe's own bytes in the zip while sending a dict parsed
  * from those same bytes beside it, so a rounded literal makes the artifact and the
  * dict disagree about the pipeline they describe -- and the zip, which carries the
  * exact digits, is the one the server snapshots.
+ * The CLI's two pipeline loaders (`validate`, and `start`/`upload --pipeline`) call it too, and so
+ * does the SDK's own file reader behind `use({ filepath })` and `submit({ filepath })`.
+ *
+ * `refuseNonFinite` is the same policy for a value built in code rather than read from text:
+ * `use`, `submit`, `validate`, `restart` and `deploy.add` refuse a pipeline holding `NaN` or
+ * `Infinity` before sending it.
  *
  * Lives in `src/client` because that is the one directory both the CLI's tsconfig
  * and the package's own tsconfig compile.
  *
  * @module
  */
+
+/** One number literal, read whole from `lastIndex` (sticky). */
+const NUMBER = /-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
 
 /**
  * Refuse a number literal this client cannot read back as the file wrote it.
@@ -86,8 +95,9 @@ export function refuseUnsafeIntegers(text: string, subject: string): void {
 			i += 1;
 			continue;
 		}
-		// One number literal, whatever its shape: digits, a fraction, an exponent
-		const match = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(text.slice(i, i + 400));
+		// One whole number literal, whatever its shape or length: digits, a fraction, an exponent
+		NUMBER.lastIndex = i;
+		const match = NUMBER.exec(text);
 		if (match && (i === 0 || !/[\w.]/.test(text[i - 1]))) {
 			const literal = match[0];
 			const value = Number(literal);
@@ -108,4 +118,46 @@ export function refuseUnsafeIntegers(text: string, subject: string): void {
 		}
 		i += 1;
 	}
+}
+
+/**
+ * Refuse a non-finite number (`NaN`, `Infinity`, `-Infinity`) anywhere in a value about to be sent.
+ *
+ * `JSON.stringify` writes each of the three as `null` and says nothing, so a pipeline built in
+ * code with such a setting would validate and run with `null` in its place. The same refusal as
+ * the Python client's `refuse_nonfinite`, for a value that never was text: the path names where
+ * the number sits, inside the value (`components[0].config.threshold`).
+ *
+ * @param value - The value about to be sent (a pipeline configuration, or any part of one).
+ * @param subject - What the value is, named first in the message (for example `the pipeline`).
+ * @throws Error naming the path of the first non-finite number in the value.
+ */
+export function refuseNonFinite(value: unknown, subject: string): void {
+	// Each container is walked once: a cycle is JSON.stringify's to refuse, not a reason to recurse forever
+	const seen = new WeakSet<object>();
+
+	const walk = (item: unknown, path: string): void => {
+		// A number is judged: a non-finite one is what JSON.stringify turns into null
+		if (typeof item === 'number') {
+			if (!Number.isFinite(item)) {
+				throw new Error(`${subject} holds the non-finite number ${item} at ${path || 'its root'}, which JSON cannot carry (it would be sent as null); write a finite value, or carry it as a string`);
+			}
+			return;
+		}
+
+		// Only an object or an array holds more numbers
+		if (typeof item !== 'object' || item === null || seen.has(item)) return;
+		seen.add(item);
+
+		// An array's entries by index, an object's by key, as the path a reader looks them up by
+		if (Array.isArray(item)) {
+			item.forEach((entry, index) => walk(entry, `${path}[${index}]`));
+			return;
+		}
+		for (const [key, entry] of Object.entries(item)) {
+			walk(entry, path ? `${path}.${key}` : key);
+		}
+	};
+
+	walk(value, '');
 }

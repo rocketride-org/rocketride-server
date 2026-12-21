@@ -9,7 +9,7 @@ needs both MySQL query tools and an `answers`-lane destination for rows.
 MySQL is the database product this node connects to. This implementation uses
 SQLAlchemy with the PyMySQL driver to connect and reflect MySQL table schemas.
 The same implementation also ships as a MariaDB entry (`services.mariadb.json`,
-protocol `db_mariadb://`; see Notes), so it is a node of its own, not separate
+protocol `rocketride.db_mariadb://`; see Notes), so it is a node of its own, not separate
 code.
 
 ## What it does
@@ -331,7 +331,7 @@ closed after it.
 
 ### MariaDB
 
-`services.mariadb.json` registers the same node as MariaDB (`db_mariadb://`);
+`services.mariadb.json` registers the same node as MariaDB (`rocketride.db_mariadb://`);
 its tools carry the same bare names and its fields are MySQL's. It takes a
 `mariadb` connection instead of a `mysql` one, and SQLAlchemy uses its
 `mariadb` dialect (`mariadb+pymysql`) and the MariaDB names of the session

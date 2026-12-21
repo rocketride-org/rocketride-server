@@ -41,7 +41,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Explorer, NOOP_VFS, ConfirmDialog } from 'shell';
 import type { ExplorerEntry, ExplorerConfig } from 'shell';
 import { getWorkspaceVfs, getStagedWorkspace } from './vfs/workspace';
-import { openWorkspaceFile, renameWithTabs } from './vfs/openWorkspaceFile';
+import { discardPipelineDocuments, openWorkspaceFile, renameWithTabs } from './vfs/openWorkspaceFile';
 import { getDocs } from '../../docs';
 import type { ChangeKind } from 'shared/modules/vfs/stagedFileSystem';
 
@@ -148,7 +148,8 @@ const WorkspaceExplorerProvider: React.FC = () => {
 						const confirmed = await showConfirm('Delete', `Are you sure you want to delete "${leaf}"?`);
 						if (!confirmed) break;
 						await view.delete(path);
-						if (path.startsWith('pipelines/')) getDocs()?.discardDocument(path.slice('pipelines/'.length));
+						// A deleted pipe's canvas goes wherever the pipe was (an app's own included)
+						discardPipelineDocuments(getDocs(), path);
 						break;
 					}
 					case 'createFolder':

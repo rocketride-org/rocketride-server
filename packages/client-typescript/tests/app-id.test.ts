@@ -30,6 +30,9 @@
  * names no app sends exactly what it sent before. The id is attribution only:
  * the client does not check it, the server's refusal of a malformed one keeps
  * its code, and the stamp the server answers with (`appId`) reaches the caller.
+ *
+ * The last block covers how both calls read the pipeline they are given: a
+ * wrapped object is unwrapped, and a missing file gets the Python message.
  */
 
 import { RocketRideClient } from '../src/client/client';
@@ -138,5 +141,60 @@ describe('submit() names the app a spec is run for', () => {
 
 		expect(refused).toBeInstanceOf(PipeException);
 		expect((refused as PipeException).code).toBe('TASK_INVALID_ARGUMENT');
+	});
+});
+
+describe.each([
+	['use', (c: RocketRideClient, input: object) => c.use(input)],
+	['submit', (c: RocketRideClient, input: object) => c.submit({ ...input, data: 'x' })],
+])('%s() reads a pipeline as the Python client does', (_name, call) => {
+	it('unwraps a { pipeline: { ... } } object', async () => {
+		const { client, sent } = recordingClient();
+
+		await call(client, { pipeline: { pipeline: PIPELINE } });
+
+		expect(sent[0].arguments.pipeline).toEqual(PIPELINE);
+	});
+
+	it("keeps Node's not-found error for a missing file and gives it the Python message", async () => {
+		const { client, sent } = recordingClient();
+		const enoent = Object.assign(new Error("ENOENT: no such file or directory, open 'nope.pipe'"), { code: 'ENOENT', path: 'nope.pipe' });
+		(client as unknown as Record<string, unknown>)._loadNodeFsPromises = async () => ({ readFile: async () => Promise.reject(enoent) });
+
+		const err = await call(client, { filepath: 'nope.pipe' }).catch((e: unknown) => e);
+
+		expect(err).toBe(enoent);
+		expect(enoent).toMatchObject({ code: 'ENOENT', path: 'nope.pipe', message: "Pipeline file not found: 'nope.pipe'. Please provide a valid file path or use inline pipeline configuration." });
+		expect(sent).toEqual([]);
+	});
+
+	// The numbers in a pipeline file follow the policy every other .pipe reader applies (the
+	// Python client's _json_numbers, this client's refuseUnsafeIntegers): a literal JSON.parse
+	// cannot hold as written is refused, naming the file, before anything is sent.
+	it.each([
+		['1e400', 'outside the range'],
+		['1e-400', 'underflows to zero'],
+	])('refuses a pipeline file holding %s before any request', async (literal, words) => {
+		const { client, sent } = recordingClient();
+		const text = `{"schema": 2, "components": [{"id": "a", "config": {"n": ${literal}}}]}`;
+		(client as unknown as Record<string, unknown>)._loadNodeFsPromises = async () => ({ readFile: async () => text });
+
+		const err = await call(client, { filepath: 'odd.pipe' }).catch((e: unknown) => e);
+
+		expect(err).toBeInstanceOf(Error);
+		expect((err as Error).message).toContain("Invalid pipeline file 'odd.pipe'");
+		expect((err as Error).message).toContain(literal);
+		expect((err as Error).message).toContain(words);
+		expect(sent).toEqual([]);
+	});
+
+	it('reads an ordinary pipeline file and sends it unwrapped', async () => {
+		const { client, sent } = recordingClient();
+		const text = JSON.stringify({ pipeline: { ...PIPELINE, components: [{ id: 'a', config: { ratio: 0.5, zero: 0 } }] } });
+		(client as unknown as Record<string, unknown>)._loadNodeFsPromises = async () => ({ readFile: async () => text });
+
+		await call(client, { filepath: 'ok.pipe' });
+
+		expect(sent[0].arguments.pipeline).toEqual({ ...PIPELINE, components: [{ id: 'a', config: { ratio: 0.5, zero: 0 } }] });
 	});
 });

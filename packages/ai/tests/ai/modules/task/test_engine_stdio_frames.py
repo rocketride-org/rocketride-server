@@ -147,7 +147,6 @@ async def _shared_engine():
     ts.trace_owners.claim(engine.trace_ref(B_TRACE), b.key, B_CONN)
     ts.broadcast_task_event = AsyncMock()
     ts.broadcast_server_event = AsyncMock()
-    ts.egress_revoke = MagicMock()
     ts.engine_crashed = MagicMock(wraps=ts.engine_crashed)
     # No run-log store in this harness: every holder is marked unlogged
     engine._run_log_failed = set(engine.holds)
@@ -243,6 +242,7 @@ async def _stop_child(engine, proc):
 
 @pytest.mark.parametrize('line', ['>EXIT*0*bye', '>EXIT*Crash*boom*x'], ids=['clean', 'crash'])
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_forged_exit_line_from_a_live_engine_is_ignored_after_the_bound(
     catalog, engines, tmp_path, quick_bound, line
 ):
@@ -271,7 +271,6 @@ async def test_a_forged_exit_line_from_a_live_engine_is_ignored_after_the_bound(
         data_client.disconnect.assert_not_awaited()
         assert not engine._exit_event_seen and engine._crash is None
         assert engine.state is EngineState.RUNNING and engine._status.state == TASK_STATE.RUNNING.value
-        ts.egress_revoke.assert_not_called()
         ts.engine_crashed.assert_not_called()
 
         # The holders: live, not dormant, told nothing, and a next request runs on the same engine
@@ -291,6 +290,7 @@ async def test_a_forged_exit_line_from_a_live_engine_is_ignored_after_the_bound(
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_genuine_clean_exit_is_recorded_completed_once(catalog, engines, tmp_path):
     """The engine writes its exit line and exits 0: completed, one teardown, each holder told once."""
     ts, a, b, engine, teardowns = await _shared_engine()
@@ -341,6 +341,7 @@ async def test_a_genuine_clean_exit_is_recorded_completed_once(catalog, engines,
     ids=['exit-line-claims-success', 'exit-line-crash', 'no-exit-line', 'node-os-exit'],
 )
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_genuine_crash_leaves_the_holders_dormant_and_restarts(catalog, engines, tmp_path, body, code):
     """The process exits non-zero, with or without an exit line: a crash, the holders dormant, a restart."""
     ts, a, b, engine, teardowns = await _shared_engine()
@@ -370,6 +371,7 @@ async def test_a_genuine_crash_leaves_the_holders_dormant_and_restarts(catalog, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_crash_whose_exit_line_comes_through_a_cli_that_exits_0_is_a_crash(catalog, engines, tmp_path):
     """Under k8s, kubectl attach carries the pod's stdio and exits 0 whatever the pod did: the pod's code decides.
 
@@ -417,6 +419,7 @@ async def _late_pod_code_run(engine, tmp_path, monkeypatch, line, code, lost=Non
     ids=['clean', 'crash'],
 )
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_an_exit_line_whose_pod_code_comes_after_the_bound_is_told_with_that_code(
     catalog, engines, tmp_path, monkeypatch, line, code, state
 ):
@@ -437,6 +440,7 @@ async def test_an_exit_line_whose_pod_code_comes_after_the_bound_is_told_with_th
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_kept_exit_line_of_a_task_its_runtime_lost_tells_nothing(catalog, engines, tmp_path, monkeypatch):
     """The runtime lost the pod after the line: the line did not tell that end, the loss does."""
     ts, a, b, engine, teardowns = await _shared_engine()
@@ -449,6 +453,7 @@ async def test_a_kept_exit_line_of_a_task_its_runtime_lost_tells_nothing(catalog
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_stop_asked_for_while_the_teardown_runs_never_drops_a_kept_crash_lines_code(
     catalog, engines, tmp_path, monkeypatch
 ):
@@ -492,6 +497,7 @@ async def test_a_stop_asked_for_while_the_teardown_runs_never_drops_a_kept_crash
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_string_trace_id_is_dropped_and_an_integer_one_routes(catalog, engines, tmp_path, monkeypatch):
     """A node prints '>SSE*' with a wire-string traceId: dropped, ops told; with the bare counter it reaches its owner."""
     # A short reporting window, so the second refusal's summary arrives within the test
@@ -553,6 +559,7 @@ class _ReportingEngine:
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_flood_of_refused_lines_gives_a_bounded_number_of_reports_whose_counts_add_up(monkeypatch):
     """1,000 forged lines: the first is reported at once, then one summary per window; the counts sum to 1,000."""
     from ai.modules.task import task_engine as module
@@ -580,6 +587,7 @@ async def test_a_flood_of_refused_lines_gives_a_bounded_number_of_reports_whose_
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_teardown_inside_the_window_reports_nothing_more_and_leaves_no_task(catalog, engines, tmp_path):
     """Two forged lines, then a genuine exit within the window: the summary never goes out, and no task is left."""
     ts, a, b, engine, _teardowns = await _shared_engine()
@@ -654,6 +662,7 @@ async def test_a_summary_that_already_failed_never_stops_the_teardown_cancelling
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_summary_in_flight_stays_cancellable_and_lines_refused_meanwhile_are_reported_next(monkeypatch):
     """A summary whose ops write is still pending is found and cancelled by a teardown; while it runs, counts go on."""
     from ai.modules.task import task_engine as module
@@ -702,6 +711,7 @@ async def test_a_summary_in_flight_stays_cancellable_and_lines_refused_meanwhile
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_summary_writing_past_the_next_window_keeps_its_place_until_the_teardown(monkeypatch):
     """A refusal after the window, while a summary's write still hangs, never replaces that summary (#3670, 4781752008)."""
     from ai.modules.task import task_engine as module
@@ -743,6 +753,7 @@ async def test_a_summary_writing_past_the_next_window_keeps_its_place_until_the_
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_lines_refused_after_the_teardown_cancelled_the_summaries_start_no_summary(monkeypatch):
     """The reader can still deliver lines while the teardown waits for the exit: none of them starts a summary (#3670, 4781751998)."""
     from ai.modules.task import task_engine as module
@@ -769,6 +780,7 @@ async def test_lines_refused_after_the_teardown_cancelled_the_summaries_start_no
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_stop_asked_for_while_the_teardown_waits_on_a_summary_never_turns_a_crash_into_a_stop(
     catalog, engines, tmp_path
 ):

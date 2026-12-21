@@ -45,7 +45,7 @@ from typing import Dict, Any, List
 # user's home (~/.rocketlib/store), the developer's own. The same lines sit in the conftest.py
 # of every pytest root, since no module is importable from all of them: packages/ai/tests,
 # nodes/test, packages/client-python/tests, packages/client-mcp/tests,
-# packages/server/engine-lib/rocketlib-python/tests, tools/contract_checks/test,
+# packages/rocketlib/tests, tools/contract_checks/test,
 # tools/sync_models/test and tests/.
 def _own_store() -> str:
     """Name a fresh, empty store for the run when the runner named none; return it, or '' when the runner did.
@@ -192,25 +192,23 @@ def test_config():
 
 
 @pytest.fixture(autouse=True)
-def _reset_egress_gateway():
-    """Start every test with no egress gateway installed.
+def _reset_node_channel():
+    """Start and end every test with no node channel installed.
 
-    ``setNodeGateway`` is the engine's one call: the first in a process is
-    the only one. Each test is a fresh start, so its own first call is the
-    one taken; a test that stands in a gateway of its own installs it with
-    ``rocketlib.gateway._test_gateway``, the tests' way in, which the node
-    engine closes at its start.
+    A node's doors (``self.state``, ``self.files``, ``self.database``, ``self.vector`` and ``self.graph``) send
+    over the one channel the engine's data server installs (``rocketlib.setNodeChannel``). A test that stands in
+    a channel of its own installs it the same way; none is left for the next test.
     """
     try:
-        from rocketlib.gateway import _test_gateway
+        from rocketlib import setNodeChannel
     except ImportError:
-        # Outside the engine environment there is no gateway to reset
+        # Outside the engine environment there is no rocketlib to reset
         yield
         return
 
-    _test_gateway(None, unset=True)
+    setNodeChannel(None)
     yield
-    _test_gateway(None, unset=True)
+    setNodeChannel(None)
 
 
 # =============================================================================
@@ -366,6 +364,32 @@ def pytest_addoption(parser):
         default=None,
         help='Also write the --warmup-models / --list-skipped report to PATH (the builder prints it at the end).',
     )
+    group.addoption(
+        '--tasks-only',
+        action='store_true',
+        default=False,
+        help='Run only the tests that reach the test server, the ones that can start a task; deselect the rest.',
+    )
+
+
+# The fixtures a test reaches the test server through: this file's ``client`` (named by the ``server_available``
+# it depends on, since several test files have a ``client`` of their own that is no server client) and all built
+# on it; ``rig``, the doors' and the vector tools' own connection; ``engine``, the live Discord tests' session.
+_SERVER_FIXTURES = frozenset({'server_available', 'rig', 'engine'})
+
+
+def _reaches_the_server(item) -> bool:
+    """Whether a test can start a task: it uses a server fixture, or is marked ``requires_server``."""
+    if _SERVER_FIXTURES.intersection(getattr(item, 'fixturenames', ())):
+        return True
+    return item.get_closest_marker('requires_server') is not None
+
+
+def _needs_the_test_doors_node(item) -> bool:
+    """Whether a test builds its pipeline from the ``test_doors`` node: one under ``test_doors`` with a ``rig``."""
+    if 'rig' not in getattr(item, 'fixturenames', ()):
+        return False
+    return 'test_doors' in Path(str(item.path)).parts
 
 
 def _worker_count(config) -> int:
@@ -654,23 +678,36 @@ class _WarmupMode(_CollectMode):
 
 
 def pytest_collection_modifyitems(config, items):
-    """Skip the database-door tests, and the cases of nodes that work on the server's files, when nodes:test runs
-    its tasks in containers or pods.
+    """Leave the door tests out, and skip the cases of nodes that work on the server's files, when nodes:test runs its
+    tasks in containers or pods.
 
-    A docker or k8s task gets no doors yet: its engine refuses the first call with "this engine has no doors"
-    (docs/public/product/operate/self-hosting/task-containers.md). Every door test runs through a ``rig`` fixture.
-    A node with the ``filesystem`` capability (local_text_output) is refused before such a task starts.
+    Every door test under ``test_doors`` runs through a ``rig`` fixture, which builds its pipeline from the
+    ``test_doors`` node (a ``rig`` elsewhere, the vector tools' one, builds from nodes the image holds). A test
+    node (a folder named ``test_*``) is left out of the node image, so a task in a container answers "The service
+    test_doors was not found". They are deselected, not skipped: no such test can run there, so the run's counts
+    are of tests a container can run. The doors themselves work there: they go over the task's connection to the
+    engine. A node with the ``filesystem`` capability (local_text_output) is refused before such a task starts.
+
+    With ``--tasks-only``, first deselect every test that does not reach the test server: where the tasks run
+    cannot change the result of a test that starts none (container:test, after nodes:test ran them all).
     """
+    if config.getoption('tasks_only', False):
+        dropped = [item for item in items if not _reaches_the_server(item)]
+        if dropped:
+            items[:] = [item for item in items if _reaches_the_server(item)]
+            config.hook.pytest_deselected(items=dropped)
+
     runtime = os.environ.get('RR_TEST_TASK_RUNTIME', '')
     if runtime not in ('docker', 'k8s'):
         return
-    skip = pytest.mark.skip(reason=f'--runtime={runtime}: a task in a container or a pod has no database doors yet')
     refused = pytest.mark.skip(
         reason=f"--runtime={runtime}: a node that works on the server's files is refused in a container or a pod"
     )
+    absent = [item for item in items if _needs_the_test_doors_node(item)]
+    if absent:
+        items[:] = [item for item in items if not _needs_the_test_doors_node(item)]
+        config.hook.pytest_deselected(items=absent)
     for item in items:
-        if 'rig' in getattr(item, 'fixturenames', ()):
-            item.add_marker(skip)
         params = getattr(getattr(item, 'callspec', None), 'params', {})
         node = params.get('node_test_config') or params.get('node_fulltest_config')
         if node and 'filesystem' in node[0].capabilities:

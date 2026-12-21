@@ -594,7 +594,7 @@ def _global(monkeypatch, cfg, client=None):
     monkeypatch.setattr(mod, 'control_plane_rpc', lambda **kwargs: _ControlPlane(**kwargs), raising=False)
     glb = mod.IGlobal()
     # The stored config; self.config resolves it through the engine's schema for tool_tenki.
-    glb.glb = SimpleNamespace(logicalType='tool_tenki', connConfig=dict(cfg))
+    glb.glb = SimpleNamespace(logicalType='rocketride.tool_tenki', connConfig=dict(cfg))
     return glb, built
 
 
@@ -828,7 +828,7 @@ def test_the_control_plane_channel_follows_no_environment_proxy_and_keeps_the_sd
     # The real SDK client in place of the stub this module loads the node with; the node's own code builds the rest
     monkeypatch.setattr(mod, 'Client', sdk.Client)
     glb = mod.IGlobal()
-    glb.glb = SimpleNamespace(logicalType='tool_tenki', connConfig={'apikey': _KEY, 'base_url': base_url})
+    glb.glb = SimpleNamespace(logicalType='rocketride.tool_tenki', connConfig={'apikey': _KEY, 'base_url': base_url})
     glb.beginGlobal()
 
     assert [name for name, _ in built] == [constructor]  # one channel: the control plane's
@@ -1007,7 +1007,7 @@ def _editor_warnings(monkeypatch, cfg):
     told = []
     monkeypatch.setattr(validator_mod, 'warning', lambda message, *a, **kw: told.append(str(message)))
     validator = validator_mod.IValidator()
-    validator.glb = SimpleNamespace(logicalType='tool_tenki', connConfig={'apikey': _KEY, **cfg})
+    validator.glb = SimpleNamespace(logicalType='rocketride.tool_tenki', connConfig={'apikey': _KEY, **cfg})
     validator.validateConfig()
     return told
 
@@ -1494,6 +1494,7 @@ def test_a_refused_resume_is_asked_again_while_the_session_still_waits(monkeypat
     assert inst.read_file({'path': 'a'})['session'] == 'resumed' and session.calls.count('resume') == 3
 
 
+@pytest.mark.full
 def test_a_resume_refused_for_the_whole_budget_is_reported_and_the_session_kept(monkeypatch, logs):
     monkeypatch.setattr(mod, '_RESUME_RETRY_SECS', 0.1)
     session = _Session()
@@ -1504,6 +1505,7 @@ def test_a_resume_refused_for_the_whole_budget_is_reported_and_the_session_kept(
     assert any('still being torn down' in line and 'not asked again' in line for line in logs)
 
 
+@pytest.mark.full
 def test_calls_queued_behind_a_resume_refused_for_the_whole_budget_ask_once_each(monkeypatch, logs):
     # Found in review of the rework: each queued call waited out a budget of its own, one after another under the
     # lock (four calls, eight minutes at the real 120 s).
@@ -1525,6 +1527,7 @@ def test_calls_queued_behind_a_resume_refused_for_the_whole_budget_ask_once_each
     assert session.calls.count('resume') <= 1.0 / 0.01 + 4
 
 
+@pytest.mark.full
 def test_calls_queued_behind_a_given_up_resume_that_tenki_carried_out_are_resumed(monkeypatch, logs):
     # Found in the second review: the last refused ask was carried out (the session went on to RESUMING), and the calls
     # queued behind it failed with the pause instead of waiting for the resume.
@@ -1544,6 +1547,7 @@ def test_calls_queued_behind_a_given_up_resume_that_tenki_carried_out_are_resume
     assert sorted(result.get('session', 'error') for result in results) == ['error', 'resumed', 'resumed']
 
 
+@pytest.mark.full
 def test_a_pause_after_one_whose_resume_was_given_up_gets_a_budget_of_its_own(monkeypatch, logs):
     # Found in the second review: the give-up mark outlived a session that came back without the node's resume.
     monkeypatch.setattr(mod, '_RESUME_RETRY_SECS', 0.1)
@@ -1798,6 +1802,7 @@ def test_a_call_that_failed_while_another_request_resumes_the_session_waits_for_
     assert 'resume' not in session.calls
 
 
+@pytest.mark.full
 def test_a_parallel_call_waits_while_its_request_recovers_the_session_it_reconnected_to(monkeypatch, logs):
     """A call that comes in while its request recovers the reconnected session waits until the session runs."""
     # Step 1: the caller's session, which another request of the caller is resuming as this request reconnects
@@ -2170,7 +2175,20 @@ def test_every_file_call_is_sent_with_the_deadline(monkeypatch, logs):
     # A change made under its file's lock ends before the lock's lease does, which is shorter than the deadline
     locked = [timeout for name, timeout in session.deadlines if name in ('write_file', 'remove')]
     assert {timeout for name, timeout in session.deadlines if name not in ('write_file', 'remove')} == {90}
-    assert locked and all(0 < timeout <= mod.STATE_LOCK_LEASE - mod._LEASE_MARGIN_SECS for timeout in locked)
+    # The 0.1 allows for rounding: the timeout is a deadline minus the clock, which can come out a hair over
+    cap = mod.STATE_LOCK_LEASE - mod._LEASE_MARGIN_SECS + 0.1
+    assert locked and all(0 < timeout <= cap for timeout in locked)
+
+
+def test_a_locked_call_on_a_clock_that_has_not_moved_gets_the_lease_bound_and_no_more(monkeypatch, logs):
+    # A coarse clock (Windows) reads the same value at the lock and at the call; at this reading
+    # ``now + lease - margin - now`` rounds above the bound, so the time left is counted from the start
+    monkeypatch.setattr(time, 'monotonic', lambda: 131068.679244633)
+    session = _Session()
+    inst, _ = _instance(monkeypatch, session, cfg={'exec_timeout_secs': 90})
+    inst.write_file({'path': 'b', 'content': 'y'})
+    locked = [timeout for name, timeout in session.deadlines if name == 'write_file']
+    assert locked == [mod.STATE_LOCK_LEASE - mod._LEASE_MARGIN_SECS]
 
 
 def test_a_session_whose_file_calls_cannot_be_bounded_is_closed_instead_of_used(monkeypatch, logs):
@@ -2351,6 +2369,7 @@ def test_a_command_cut_off_by_an_ended_session_is_not_run_again_and_nothing_is_c
     assert len(client.created) == 1
 
 
+@pytest.mark.full
 def test_a_started_command_whose_recovery_fails_says_part_of_its_work_may_be_done(monkeypatch, logs):
     monkeypatch.setattr(mod, '_RESUME_RETRY_SECS', 0.05)
     session = _pause_on_first_run(_Session(), run_error=mod.SessionTerminatedError(_CUT))
@@ -2396,6 +2415,7 @@ def test_a_finite_command_just_past_the_limit_is_cut_not_reported_killed(monkeyp
     assert 'could not confirm that it stopped the command' in stderr and 'killed before it finished' not in stderr
 
 
+@pytest.mark.full
 def test_a_flood_out_of_the_kills_reach_is_cut_and_logged_not_reported_killed(monkeypatch, logs, small_limit):
     monkeypatch.setattr(inst_mod, '_KILL_SETTLE_SECS', 0.05)
     # About 0.5 s of flood after the cut, so a kill that a busy runner slows still lands well before it ends.

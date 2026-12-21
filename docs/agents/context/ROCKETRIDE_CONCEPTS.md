@@ -22,7 +22,12 @@ person ──> app (React, shell UI) ──> pipeline (.pipe, runs on the server
   `.pipe` names a `provider` from the server's catalog (`getServices()`), its
   config obeys that provider's schema (`getService(provider)`), and
   connections are typed lane matches. A local checkout also keeps copies in
-  `.rocketride/services-catalog.json` and `.rocketride/schema/<provider>.json`.
+  `.rocketride/services-catalog.json` and `.rocketride/schema/<provider>.json`:
+  a cache of what the server serves the workspace's connection, each schema
+  file the node's full definition. `rocketride init` and the editor (on
+  connect) fetch only the nodes that are missing or whose digest changed,
+  and leave the folder holding exactly the nodes the server serves;
+  `getService(provider)` is the live source.
 - The **app ↔ platform seam** is the shell: apps import UI components, hooks,
   and the connection from the `'shell'` package and render inside an
   `AppLayout`.
@@ -75,6 +80,13 @@ connection the editor manages:
 
 The rules:
 
+- **A key you pass in code wins over `ROCKETRIDE_APIKEY`.** Both SDKs send
+  the `login()`/`connect()` credential, else a key given later with
+  `set_env()`/`setEnv()`, else the credential the client holds
+  (seeded by the constructor `auth`, updated after each successful login),
+  else `ROCKETRIDE_APIKEY` from the environment; an empty value counts as not
+  given. So a client built with the deploy key sends the deploy key even
+  when `.env` also holds the development key.
 - **Build clients from the pair that matches the verb family** — the two
   servers can be different machines (local dev engine, cloud deploy target).
 - **Deploy only to a configured target.** A client your host hands you

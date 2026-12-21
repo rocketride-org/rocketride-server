@@ -35,7 +35,7 @@ cmarkgfm>=2024.1.14
 # without this line they skip here while running on any developer machine that has
 # json5 from something else. Nothing else this step installs declares it: none of
 # build-requirements.txt, the engine's baseline
-# (packages/server/engine-lib/rocketlib-python/requirements.txt), ai/requirements.txt
+# (packages/rocketlib/requirements.txt), ai/requirements.txt
 # or ai/web/requirements.txt names it, and the one requirements file in the tree that
 # does (packages/ai/src/ai/common/requirements.txt) belongs to a module this step
 # never loads. Test-only and scoped to this step, like cmarkgfm above: it is not a

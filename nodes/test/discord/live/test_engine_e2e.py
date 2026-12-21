@@ -96,6 +96,7 @@ def _is_reply_to(posted):
 
 
 @requires_engine
+@pytest.mark.full
 def test_e01_engine_spawns_node(engine, engine_config):
     """``use(ttl=0)`` spawns the node: it logs in within 30 s and stays RUNNING."""
     _running(engine, engine_config, 'reply')

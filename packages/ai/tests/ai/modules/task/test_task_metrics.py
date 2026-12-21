@@ -1,10 +1,11 @@
 """
 Unit tests for ai.modules.task.task_metrics.TaskMetrics.
 
-TaskMetrics samples CPU / memory / GPU usage of a process tree at a regular
+TaskMetrics samples CPU / memory usage of a process tree at a regular
 interval and aggregates the data into a Pydantic TASK_STATUS object plus
 internal billing accumulators. The class is mostly pure arithmetic on top
-of psutil and (optional) pynvml; tests mock those two external surfaces.
+of psutil; tests mock that external surface. It reads no GPU: the
+status fields for GPU memory and utilization are deprecated and never set.
 
 Test strategy:
 
@@ -12,8 +13,6 @@ Test strategy:
   monkeypatch. Construction is then safe and ``Process(pid)`` returns a
   controllable mock with ``.cpu_percent`` / ``.memory_info`` / ``.children``
   attributes set per test.
-- ``pynvml`` is registered in ``sys.modules`` so the ``import pynvml`` inside
-  ``_detect_gpu`` and ``_sample_gpu`` resolves to a fake.
 - ``TASK_STATUS`` is faked with a ``SimpleNamespace`` carrying nested
   ``metrics`` and ``tokens`` namespaces — the only attributes TaskMetrics
   actually reads or writes.
@@ -26,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -102,18 +102,6 @@ def fake_psutil(monkeypatch):
     return fake
 
 
-@pytest.fixture
-def no_gpu(monkeypatch):
-    """
-    Make ``import pynvml`` raise ImportError so GPU detection falls into the
-    no-GPU branch — the simplest setup for tests that do not care about GPU.
-
-    Args:
-        monkeypatch: pytest's monkeypatch fixture.
-    """
-    monkeypatch.setitem(sys.modules, 'pynvml', None)  # importing None raises
-
-
 # Default billing rates matching the DB seed defaults (all time units in ms).
 _TEST_BILLING_RATES = {
     'cpu_compute': 0.001,  # tokens per ms
@@ -163,57 +151,15 @@ def _make_metrics(fake_psutil, pid=1234, sample_interval=1.0, callback=None):
 
 
 # ---------------------------------------------------------------------------
-# __init__ — happy path and GPU detection branches
+# __init__ — happy path
 # ---------------------------------------------------------------------------
 
 
-def test_init_defaults_use_sample_interval_constant(fake_psutil, no_gpu):
+def test_init_defaults_use_sample_interval_constant(fake_psutil):
     """When ``sample_interval=None``, the constant default is used."""
     status = make_status()
     tm = task_metrics.TaskMetrics(pid=1, task_status=status, sample_interval=None)
     assert tm.sample_interval == task_metrics.CONST_METRICS_SAMPLE_INTERVAL
-
-
-def test_init_no_pynvml_disables_gpu_billing(fake_psutil, no_gpu):
-    """ImportError on pynvml is caught and GPU tracking is disabled cleanly."""
-    tm, _ = _make_metrics(fake_psutil)
-    assert tm._gpu_available is False
-    assert tm._pynvml_available is False
-    assert tm._gpu_count == 0
-
-
-def test_init_gpu_available_records_count_and_baseline(monkeypatch, fake_psutil):
-    """When pynvml reports GPUs, the count and per-GPU baseline are captured."""
-    pynvml = MagicMock()
-    pynvml.nvmlDeviceGetCount.return_value = 2
-    pynvml.nvmlSystemGetDriverVersion.return_value = '535.171.04'
-
-    handle_0, handle_1 = MagicMock(name='h0'), MagicMock(name='h1')
-    pynvml.nvmlDeviceGetHandleByIndex.side_effect = [handle_0, handle_1]
-
-    # Two GPUs with different baseline usage.
-    pynvml.nvmlDeviceGetMemoryInfo.side_effect = [
-        SimpleNamespace(used=1024 * 1024 * 200),  # 200 MB
-        SimpleNamespace(used=1024 * 1024 * 400),  # 400 MB
-    ]
-    monkeypatch.setitem(sys.modules, 'pynvml', pynvml)
-
-    tm, _ = _make_metrics(fake_psutil)
-    assert tm._gpu_count == 2
-    assert tm._gpu_available is True
-    assert tm._pynvml_available is True
-    assert tm._gpu_baseline_memory_mb == [200.0, 400.0]
-
-
-def test_init_gpu_nvml_init_failure_disables_gpu(monkeypatch, fake_psutil):
-    """If pynvml.nvmlInit() raises, GPU tracking is disabled (no crash)."""
-    pynvml = MagicMock()
-    pynvml.nvmlInit.side_effect = RuntimeError('NVML init failed')
-    monkeypatch.setitem(sys.modules, 'pynvml', pynvml)
-
-    tm, _ = _make_metrics(fake_psutil)
-    assert tm._gpu_available is False
-    assert tm._gpu_count == 0
 
 
 # ---------------------------------------------------------------------------
@@ -255,7 +201,7 @@ def _root_cpu(proc, *totals):
     proc.cpu_times.side_effect = [SimpleNamespace(user=user, system=system) for user, system in totals]
 
 
-def test_sample_cpu_memory_measures_the_whole_tree_for_billing(monkeypatch, fake_psutil, no_gpu):
+def test_sample_cpu_memory_measures_the_whole_tree_for_billing(monkeypatch, fake_psutil):
     """The main process's CPU delta plus its children's is what billing takes; the dashboard shows the tree too.
 
     Converted: billing used to take the main process's percentage alone
@@ -286,7 +232,7 @@ def test_sample_cpu_memory_measures_the_whole_tree_for_billing(monkeypatch, fake
     assert tm._sample_cpu_ms == pytest.approx(2000.0)
 
 
-def test_a_grandchild_reaped_by_its_parent_is_billed_once(monkeypatch, fake_psutil, no_gpu):
+def test_a_grandchild_reaped_by_its_parent_is_billed_once(monkeypatch, fake_psutil):
     """A grandchild is measured live; when its parent reaps it, the parent's children_* total is never billed again.
 
     ``sh -c 'ffmpeg …'``: ffmpeg's 3 s are billed while it runs, by its own
@@ -321,7 +267,7 @@ def test_a_grandchild_reaped_by_its_parent_is_billed_once(monkeypatch, fake_psut
     assert tm._sample_cpu_ms == pytest.approx(3000.0)  # sh's reap adds nothing
 
 
-def test_sample_cpu_memory_counts_a_child_started_since_the_last_sample(monkeypatch, fake_psutil, no_gpu):
+def test_sample_cpu_memory_counts_a_child_started_since_the_last_sample(monkeypatch, fake_psutil):
     """A child that started after the last sample counts in full; one that was only unseen counts from now on."""
     proc = MagicMock(name='proc')
     proc.cpu_percent.return_value = 0.0
@@ -341,7 +287,7 @@ def test_sample_cpu_memory_counts_a_child_started_since_the_last_sample(monkeypa
     assert tm._sample_cpu_ms == pytest.approx(500.0)
 
 
-def test_sample_cpu_memory_counts_a_new_child_on_a_reused_pid_as_new(monkeypatch, fake_psutil, no_gpu):
+def test_sample_cpu_memory_counts_a_new_child_on_a_reused_pid_as_new(monkeypatch, fake_psutil):
     """A child exits and a new one takes its pid between samples: the new one's CPU is not measured against the old's."""
     proc = MagicMock(name='proc')
     proc.cpu_percent.return_value = 0.0
@@ -360,7 +306,7 @@ def test_sample_cpu_memory_counts_a_new_child_on_a_reused_pid_as_new(monkeypatch
     assert status.metrics.cpu_percent == pytest.approx(10.0)
 
 
-def test_sample_cpu_memory_skips_dead_children(monkeypatch, fake_psutil, no_gpu):
+def test_sample_cpu_memory_skips_dead_children(monkeypatch, fake_psutil):
     """A NoSuchProcess from a child is swallowed and the rest are still summed."""
     proc = MagicMock()
     proc.cpu_percent.return_value = 10.0
@@ -383,7 +329,7 @@ def test_sample_cpu_memory_skips_dead_children(monkeypatch, fake_psutil, no_gpu)
     assert status.metrics.cpu_memory_mb == pytest.approx(25.0)
 
 
-def test_sample_cpu_memory_silently_handles_dead_parent(fake_psutil, no_gpu):
+def test_sample_cpu_memory_silently_handles_dead_parent(fake_psutil):
     """A NoSuchProcess on the parent leaves status fields untouched, and the sample says it read nothing."""
     proc = MagicMock()
     proc.cpu_percent.side_effect = _NoSuchProcess('gone')
@@ -398,207 +344,29 @@ def test_sample_cpu_memory_silently_handles_dead_parent(fake_psutil, no_gpu):
 
 
 # ---------------------------------------------------------------------------
-# _sample_gpu
+# The GPU is not read
 # ---------------------------------------------------------------------------
 
 
-def test_sample_gpu_no_pynvml_sets_zero(fake_psutil, no_gpu):
-    """Without pynvml, gpu_memory_mb is forced to 0.0 (billing disabled)."""
+def test_the_gpu_is_never_read_and_its_status_fields_keep_their_defaults(monkeypatch, fake_psutil):
+    """Deprecated: no NVML call at creation or on a sample; GPU memory, its peak and utilization stay 0, 0 and absent."""
+    pynvml = MagicMock()
+    monkeypatch.setitem(sys.modules, 'pynvml', pynvml)
+    proc = MagicMock(name='proc')
+    proc.cpu_percent.return_value = 40.0
+    proc.memory_info.return_value = SimpleNamespace(rss=64 * 1024 * 1024)
+    _root_cpu(proc, (1.0, 0.0))
+    proc.children.return_value = []
+    fake_psutil.Process.return_value = proc
+
     tm, status = _make_metrics(fake_psutil)
-    status.metrics.gpu_memory_mb = 999.0  # poison: must be cleared
-    tm._sample_gpu()
-    assert status.metrics.gpu_memory_mb == 0.0
+    tm.set_service_up(True)
+    # One sample as the monitoring loop takes it: the read of the process tree, then the totals
+    assert tm._sample_cpu_memory() is True
+    tm._accumulate_sample(interval=1.0)
 
-
-def test_sample_gpu_uses_per_process_memory_when_available(monkeypatch, fake_psutil):
-    """Driver reports per-process usedGpuMemory; sum across our pid set."""
-    pynvml = MagicMock()
-    pynvml.nvmlDeviceGetCount.return_value = 1
-    handle = MagicMock()
-    pynvml.nvmlDeviceGetHandleByIndex.return_value = handle
-    pynvml.nvmlDeviceGetMemoryInfo.return_value = SimpleNamespace(used=0)
-    pynvml.nvmlSystemGetDriverVersion.return_value = '535.0'
-
-    # Our pid is 1234. Some processes belong to us, others don't.
-    our_proc = SimpleNamespace(pid=1234, usedGpuMemory=300 * 1024 * 1024)  # 300 MB
-    other = SimpleNamespace(pid=9999, usedGpuMemory=500 * 1024 * 1024)
-    pynvml.nvmlDeviceGetComputeRunningProcesses.return_value = [our_proc, other]
-
-    monkeypatch.setitem(sys.modules, 'pynvml', pynvml)
-
-    proc = MagicMock()
-    proc.children.return_value = []
-    fake_psutil.Process.return_value = proc
-
-    tm, status = _make_metrics(fake_psutil, pid=1234)
-    tm._sample_gpu()
-    assert status.metrics.gpu_memory_mb == pytest.approx(300.0)
-
-
-def test_sample_gpu_falls_back_when_driver_reports_none(monkeypatch, fake_psutil):
-    """
-    WDDM driver reports usedGpuMemory=None for every process. Fallback:
-    total GPU memory minus the baseline captured at init.
-    """
-    pynvml = MagicMock()
-    pynvml.nvmlDeviceGetCount.return_value = 1
-    handle = MagicMock()
-    pynvml.nvmlDeviceGetHandleByIndex.return_value = handle
-    # Baseline captured at __init__ time:
-    baseline = SimpleNamespace(used=200 * 1024 * 1024)  # 200 MB
-    # Current usage at sample time:
-    sample_now = SimpleNamespace(used=800 * 1024 * 1024)  # 800 MB total
-    pynvml.nvmlDeviceGetMemoryInfo.side_effect = [baseline, sample_now]
-    pynvml.nvmlSystemGetDriverVersion.return_value = '535.0'
-
-    our_proc = SimpleNamespace(pid=1234, usedGpuMemory=None)
-    pynvml.nvmlDeviceGetComputeRunningProcesses.return_value = [our_proc]
-
-    monkeypatch.setitem(sys.modules, 'pynvml', pynvml)
-
-    proc = MagicMock()
-    proc.children.return_value = []
-    fake_psutil.Process.return_value = proc
-
-    tm, status = _make_metrics(fake_psutil, pid=1234)
-    tm._sample_gpu()
-    # 800 (current) - 200 (baseline) = 600 MB
-    assert status.metrics.gpu_memory_mb == pytest.approx(600.0)
-
-
-def test_sample_gpu_swallows_sampling_errors(monkeypatch, fake_psutil):
-    """If pynvml raises mid-sample, the error is logged once and value reset to 0."""
-    pynvml = MagicMock()
-    pynvml.nvmlDeviceGetCount.return_value = 1
-    pynvml.nvmlDeviceGetHandleByIndex.side_effect = RuntimeError('nvml dead')
-    pynvml.nvmlDeviceGetMemoryInfo.return_value = SimpleNamespace(used=0)
-    pynvml.nvmlSystemGetDriverVersion.return_value = '535.0'
-
-    monkeypatch.setitem(sys.modules, 'pynvml', pynvml)
-
-    proc = MagicMock()
-    proc.children.return_value = []
-    fake_psutil.Process.return_value = proc
-
-    tm, status = _make_metrics(fake_psutil, pid=1234)
-    status.metrics.gpu_memory_mb = 123.0  # poison
-    tm._sample_gpu()
-    # The per-GPU loop swallows the exception (continue), so total stays 0.0.
-    assert status.metrics.gpu_memory_mb == pytest.approx(0.0)
-
-
-def _one_gpu(monkeypatch, fake_psutil, *, rate=None, raises=False, pid=1234, our_memory=300):
-    """
-    One NVIDIA GPU with our process on it, a controllable utilization reading, and a TaskMetrics.
-
-    Args:
-        monkeypatch: pytest's monkeypatch fixture.
-        fake_psutil: the fake_psutil fixture.
-        rate: what ``nvmlDeviceGetUtilizationRates`` reports as ``gpu``, or None for no object.
-        raises: when True that call raises, as a driver that does not answer.
-        pid: our pid, which the fake GPU process carries too.
-        our_memory: the per-process GPU memory to report, in megabytes.
-
-    Returns:
-        tuple: the TaskMetrics and the status namespace.
-    """
-    pynvml = MagicMock()
-    pynvml.nvmlDeviceGetCount.return_value = 1
-    pynvml.nvmlDeviceGetHandleByIndex.return_value = MagicMock()
-    pynvml.nvmlDeviceGetMemoryInfo.return_value = SimpleNamespace(used=0)
-    pynvml.nvmlSystemGetDriverVersion.return_value = '535.0'
-    pynvml.nvmlDeviceGetComputeRunningProcesses.return_value = [
-        SimpleNamespace(pid=pid, usedGpuMemory=our_memory * 1024 * 1024)
-    ]
-    if raises:
-        pynvml.nvmlDeviceGetUtilizationRates.side_effect = RuntimeError('not supported')
-    elif rate is None:
-        pynvml.nvmlDeviceGetUtilizationRates.side_effect = RuntimeError('no rates')
-    else:
-        pynvml.nvmlDeviceGetUtilizationRates.return_value = SimpleNamespace(gpu=rate, memory=0)
-    monkeypatch.setitem(sys.modules, 'pynvml', pynvml)
-
-    proc = MagicMock()
-    proc.children.return_value = []
-    fake_psutil.Process.return_value = proc
-    return _make_metrics(fake_psutil, pid=pid)
-
-
-def test_sample_gpu_reports_the_utilisation_of_the_gpu_our_tree_runs_on(monkeypatch, fake_psutil):
-    """The device percent of a GPU our process was found on is what the status carries."""
-    tm, status = _one_gpu(monkeypatch, fake_psutil, rate=42)
-    tm._sample_gpu()
-    assert status.metrics.gpu_percent == pytest.approx(42.0)
-
-
-def test_sample_gpu_reports_a_busy_gpus_zero_as_zero(monkeypatch, fake_psutil):
-    """0% is a reading, not an absence: an idle GPU our task holds reports 0.0, never None."""
-    tm, status = _one_gpu(monkeypatch, fake_psutil, rate=0)
-    tm._sample_gpu()
-    assert status.metrics.gpu_percent == pytest.approx(0.0)
-
-
-def test_sample_gpu_takes_the_highest_utilisation_of_the_gpus_our_tree_is_on(monkeypatch, fake_psutil):
-    """Two GPUs, our tree on both: one figure stands for the task, and it is the higher."""
-    pynvml = MagicMock()
-    pynvml.nvmlDeviceGetCount.return_value = 2
-    handles = [MagicMock(), MagicMock()]
-    pynvml.nvmlDeviceGetHandleByIndex.side_effect = lambda index: handles[index]
-    pynvml.nvmlDeviceGetMemoryInfo.return_value = SimpleNamespace(used=0)
-    pynvml.nvmlSystemGetDriverVersion.return_value = '535.0'
-    pynvml.nvmlDeviceGetComputeRunningProcesses.return_value = [
-        SimpleNamespace(pid=1234, usedGpuMemory=100 * 1024 * 1024)
-    ]
-    rates = {id(handles[0]): 17, id(handles[1]): 63}
-    pynvml.nvmlDeviceGetUtilizationRates.side_effect = lambda handle: SimpleNamespace(gpu=rates[id(handle)], memory=0)
-    monkeypatch.setitem(sys.modules, 'pynvml', pynvml)
-
-    proc = MagicMock()
-    proc.children.return_value = []
-    fake_psutil.Process.return_value = proc
-
-    tm, status = _make_metrics(fake_psutil, pid=1234)
-    tm._sample_gpu()
-    assert status.metrics.gpu_percent == pytest.approx(63.0)
-
-
-def test_sample_gpu_leaves_the_utilisation_absent_when_our_tree_is_on_no_gpu(monkeypatch, fake_psutil):
-    """A GPU that runs nothing of ours says nothing about this task: the field is absent."""
-    pynvml = MagicMock()
-    pynvml.nvmlDeviceGetCount.return_value = 1
-    pynvml.nvmlDeviceGetHandleByIndex.return_value = MagicMock()
-    pynvml.nvmlDeviceGetMemoryInfo.return_value = SimpleNamespace(used=0)
-    pynvml.nvmlSystemGetDriverVersion.return_value = '535.0'
-    pynvml.nvmlDeviceGetComputeRunningProcesses.return_value = [
-        SimpleNamespace(pid=9999, usedGpuMemory=500 * 1024 * 1024)
-    ]
-    pynvml.nvmlDeviceGetUtilizationRates.return_value = SimpleNamespace(gpu=88, memory=0)
-    monkeypatch.setitem(sys.modules, 'pynvml', pynvml)
-
-    proc = MagicMock()
-    proc.children.return_value = []
-    fake_psutil.Process.return_value = proc
-
-    tm, status = _make_metrics(fake_psutil, pid=1234)
-    status.metrics.gpu_percent = 99.0  # poison: the sample must clear it
-    tm._sample_gpu()
-    assert status.metrics.gpu_percent is None
-
-
-def test_sample_gpu_leaves_the_utilisation_absent_when_the_driver_does_not_answer(monkeypatch, fake_psutil):
-    """A driver without utilization reporting leaves the field absent, and the memory still lands."""
-    tm, status = _one_gpu(monkeypatch, fake_psutil, raises=True)
-    status.metrics.gpu_percent = 99.0  # poison
-    tm._sample_gpu()
-    assert status.metrics.gpu_percent is None
-    assert status.metrics.gpu_memory_mb == pytest.approx(300.0)
-
-
-def test_sample_gpu_leaves_the_utilisation_absent_without_pynvml(fake_psutil, no_gpu):
-    """No pynvml at all: nothing is known about a GPU, so the field is absent and not 0."""
-    tm, status = _make_metrics(fake_psutil)
-    status.metrics.gpu_percent = 99.0  # poison
-    tm._sample_gpu()
+    assert pynvml.mock_calls == [], 'the GPU driver was called'
+    assert (status.metrics.gpu_memory_mb, status.metrics.peak_gpu_memory_mb) == (0.0, 0.0)
     assert status.metrics.gpu_percent is None
 
 
@@ -607,7 +375,7 @@ def test_sample_gpu_leaves_the_utilisation_absent_without_pynvml(fake_psutil, no
 # ---------------------------------------------------------------------------
 
 
-def test_accumulate_sample_updates_internal_counters(fake_psutil, no_gpu):
+def test_accumulate_sample_updates_internal_counters(fake_psutil):
     """Internal cpu_seconds, memory_mb_seconds, duration_seconds increase as expected.
 
     Converted: the sample's CPU is the tree's measured milliseconds, no
@@ -618,7 +386,6 @@ def test_accumulate_sample_updates_internal_counters(fake_psutil, no_gpu):
     tm.set_service_up(True)  # ungate billing accumulators
     tm._sample_cpu_ms = 4000.0  # what the tree used since the last sample
     status.metrics.cpu_memory_mb = 150.0
-    status.metrics.gpu_memory_mb = 0.0  # gpu not available anyway
 
     tm._accumulate_sample(interval=2.0)
 
@@ -630,7 +397,7 @@ def test_accumulate_sample_updates_internal_counters(fake_psutil, no_gpu):
     assert tm._memory_mb_seconds == pytest.approx(300.0)
 
 
-def test_accumulate_sample_tracks_peaks(fake_psutil, no_gpu):
+def test_accumulate_sample_tracks_peaks(fake_psutil):
     """Peak fields move only upward across samples."""
     tm, status = _make_metrics(fake_psutil)
 
@@ -660,7 +427,7 @@ def test_accumulate_sample_tracks_peaks(fake_psutil, no_gpu):
     assert status.metrics.peak_cpu_memory_mb == 250.0
 
 
-def test_accumulate_sample_keeps_totals_and_computes_no_averages(fake_psutil, no_gpu):
+def test_accumulate_sample_keeps_totals_and_computes_no_averages(fake_psutil):
     """The status is summable: totals accumulate, avg_* stay at 0 (plan 7.5, ALB seam 3)."""
     tm, status = _make_metrics(fake_psutil)
     tm.set_service_up(True)  # ungate billing accumulators
@@ -678,7 +445,7 @@ def test_accumulate_sample_keeps_totals_and_computes_no_averages(fake_psutil, no
 # ---------------------------------------------------------------------------
 
 
-def test_update_tokens_prices_the_server_cpu_and_the_gpu_and_no_memory(fake_psutil, no_gpu):
+def test_update_tokens_prices_the_server_cpu_and_the_gpu_and_no_memory(fake_psutil):
     """A private engine's tokens: the owner's billed CPU plus the window's busy CPU so far, and the GPU; memory 0.
 
     Converted: the CPU tokens used to come from the sampled ``_cpu_seconds``
@@ -710,7 +477,7 @@ def test_update_tokens_prices_the_server_cpu_and_the_gpu_and_no_memory(fake_psut
 # ---------------------------------------------------------------------------
 
 
-def test_report_to_billing_system_advances_last_report_state(fake_psutil, no_gpu):
+def test_report_to_billing_system_advances_last_report_state(fake_psutil):
     """After a report, the _last_report_* tracking matches the current accumulators.
 
     Converted: every report brings the tokens up to what it billed, so they
@@ -720,7 +487,6 @@ def test_report_to_billing_system_advances_last_report_state(fake_psutil, no_gpu
     tm, status = _make_metrics(fake_psutil)
     tm._cpu_seconds = 100.0
     tm._memory_mb_seconds = 200.0
-    tm._gpu_memory_mb_seconds = 50.0
     tm._owner_cpu_ms = 10000.0  # 10 tokens
     tm._subprocess_timers['gpu_memory'] = 2.5  # 5 tokens
 
@@ -729,13 +495,12 @@ def test_report_to_billing_system_advances_last_report_state(fake_psutil, no_gpu
     # State advanced — the next report's delta starts from these.
     assert tm._last_report_cpu_seconds == 100.0
     assert tm._last_report_memory_mb_seconds == 200.0
-    assert tm._last_report_gpu_memory_mb_seconds == 50.0
     assert tm._last_report_tokens_cpu == 10.0
     assert tm._last_report_tokens_memory == 0.0
     assert tm._last_report_tokens_gpu == 5.0
 
 
-def test_report_to_billing_system_handles_consecutive_reports(fake_psutil, no_gpu):
+def test_report_to_billing_system_handles_consecutive_reports(fake_psutil):
     """Second report sees only the delta accrued since the first."""
     tm, _ = _make_metrics(fake_psutil)
 
@@ -759,7 +524,7 @@ def test_report_to_billing_system_handles_consecutive_reports(fake_psutil, no_gp
 # ---------------------------------------------------------------------------
 
 
-def test_start_monitoring_resets_state(fake_psutil, no_gpu):
+def test_start_monitoring_resets_state(fake_psutil):
     """start_monitoring zeroes the per-session tracking before the loop runs."""
     tm, status = _make_metrics(fake_psutil)
     # Poison: simulate state left over from a prior session.
@@ -781,7 +546,7 @@ def test_start_monitoring_resets_state(fake_psutil, no_gpu):
     assert status.tokens.total == 0.0
 
 
-def test_start_monitoring_is_idempotent(fake_psutil, no_gpu):
+def test_start_monitoring_is_idempotent(fake_psutil):
     """Calling start_monitoring twice does not spawn a second task."""
     tm, _ = _make_metrics(fake_psutil)
 
@@ -798,7 +563,7 @@ def test_start_monitoring_is_idempotent(fake_psutil, no_gpu):
     assert first is second
 
 
-def test_stop_monitoring_on_idle_is_a_noop(fake_psutil, no_gpu):
+def test_stop_monitoring_on_idle_is_a_noop(fake_psutil):
     """Stopping when no task was ever started does not raise."""
     tm, _ = _make_metrics(fake_psutil)
 
@@ -838,7 +603,7 @@ def _usage(trace_id, control_key='team.team-1.acme.docBrain.chat', billing=None,
     )
 
 
-def test_a_closed_trees_gpu_becomes_an_increment_of_its_paying_unit(fake_psutil, no_gpu, mock_billing_rates):
+def test_a_closed_trees_gpu_becomes_an_increment_of_its_paying_unit(fake_psutil, mock_billing_rates):
     """The engine's final bucket for a tree: its GPU converted at the rates, queued under the caller's row.
 
     Converted: the tree's hold (which has a rate row) used to be priced and
@@ -873,7 +638,7 @@ def test_a_closed_trees_gpu_becomes_an_increment_of_its_paying_unit(fake_psutil,
     assert (context['rung'], context['team'], context['version']) == ('team', 'team-1', 5) and 7 not in tm.traces
 
 
-def test_two_publications_used_by_one_caller_are_two_rows(fake_psutil, no_gpu, mock_billing_rates):
+def test_two_publications_used_by_one_caller_are_two_rows(fake_psutil, mock_billing_rates):
     """The publication that answered is in the key: Staging and Production never share a row (plan 8.2)."""
     sink = task_metrics.UsageSink(post=None)
     sink.post(_usage(1, team='staging', version=5), {'hold_time': 0.5}, requests=1)
@@ -884,7 +649,7 @@ def test_two_publications_used_by_one_caller_are_two_rows(fake_psutil, no_gpu, m
     assert production['request_count'] == 2 and production['row']['context']['team'] == 'production'
 
 
-def test_a_dev_run_serves_through_no_publication(fake_psutil, no_gpu, mock_billing_rates):
+def test_a_dev_run_serves_through_no_publication(fake_psutil, mock_billing_rates):
     """A dev run names no publication: its key hashes none and its context carries None for slot and version."""
     sink = task_metrics.UsageSink(post=None)
     usage = task_metrics.TraceUsage(
@@ -929,7 +694,7 @@ def test_usage_on_two_days_adds_into_one_row(monkeypatch):
     assert 'day' not in sink.pending[_key()]['row']['context']
 
 
-def test_an_open_tree_is_tracked_and_an_unclaimed_tree_stays_engine_level(fake_psutil, no_gpu, mock_billing_rates):
+def test_an_open_tree_is_tracked_and_an_unclaimed_tree_stays_engine_level(fake_psutil, mock_billing_rates):
     tm, _ = _make_metrics(fake_psutil)
     tm._attribute = lambda trace_id: _usage(trace_id) if trace_id == 1 else None
     tm.usage_sink = task_metrics.UsageSink(post=None)
@@ -947,7 +712,7 @@ def test_an_open_tree_is_tracked_and_an_unclaimed_tree_stays_engine_level(fake_p
     assert tm.usage_sink.pending == {}
 
 
-def test_tokens_for_bills_a_trees_gpu_alone_under_tokens(fake_psutil, no_gpu, mock_billing_rates):
+def test_tokens_for_bills_a_trees_gpu_alone_under_tokens(fake_psutil, mock_billing_rates):
     """Converted: the tree's hold (rate row 0.001) used to bill under its own name; only its GPU bills now."""
     tm, _ = _make_metrics(fake_psutil)
     usage = _usage(1)
@@ -1116,7 +881,7 @@ def test_an_outage_merges_per_row_backs_off_logs_once_and_recovers_with_nothing_
     assert len(warnings) == 1 and 'recovered' in warnings[0]
 
 
-def test_a_refused_increment_is_dropped_once_logged_and_named_on_the_ops_stream(fake_psutil, no_gpu, monkeypatch):
+def test_a_refused_increment_is_dropped_once_logged_and_named_on_the_ops_stream(fake_psutil, monkeypatch):
     """R190 (23:22): the ledger refuses an increment for good (its validation): it is logged once, named, and dropped.
 
     The other row's write goes through; the refused one is never retried.
@@ -1167,9 +932,7 @@ def test_a_refused_increment_is_dropped_once_logged_and_named_on_the_ops_stream(
     ],
     ids=['json', 'unicode', 'plain'],
 )
-def test_a_value_error_that_is_not_the_ledgers_refusal_is_retried_never_dropped(
-    fake_psutil, no_gpu, monkeypatch, failure
-):
+def test_a_value_error_that_is_not_the_ledgers_refusal_is_retried_never_dropped(fake_psutil, monkeypatch, failure):
     """Review item 3: a ValueError other than UsageRefusedError may come from a transient path: it is retried, not dropped.
 
     The first write raises it; the next flush writes the same increment
@@ -1205,7 +968,7 @@ def test_a_value_error_that_is_not_the_ledgers_refusal_is_retried_never_dropped(
     assert lines == [] and not tm.usage_sink.waiting
 
 
-def test_usage_unwritten_at_the_engines_end_is_carried_on_and_written_later(fake_psutil, no_gpu, monkeypatch):
+def test_usage_unwritten_at_the_engines_end_is_carried_on_and_written_later(fake_psutil, monkeypatch):
     """R308, review #6: the ledger is down when the engine ends; its usage is handed to the carrier, which writes it once up.
 
     On the code before, the unconfirmed increment went with the engine's metrics.
@@ -1240,7 +1003,7 @@ def test_usage_unwritten_at_the_engines_end_is_carried_on_and_written_later(fake
     assert not task_metrics._CARRIED.waiting
 
 
-def test_unwritten_usage_is_carried_on_before_a_stalled_ops_stream_names_the_refused(fake_psutil, no_gpu, monkeypatch):
+def test_unwritten_usage_is_carried_on_before_a_stalled_ops_stream_names_the_refused(fake_psutil, monkeypatch):
     """CodeRabbit (#3750): the ops stream stalls while the last flush's refusal is named; the unwritten usage is carried on first.
 
     One row is refused for good, the other's write fails. On the code
@@ -1275,7 +1038,7 @@ def test_unwritten_usage_is_carried_on_before_a_stalled_ops_stream_names_the_ref
     assert task_metrics._CARRIED is not None and len(task_metrics._CARRIED.unconfirmed) == 1
 
 
-def test_the_last_usage_is_written_when_the_final_report_cannot_read_the_rates(fake_psutil, no_gpu, monkeypatch):
+def test_the_last_usage_is_written_when_the_final_report_cannot_read_the_rates(fake_psutil, monkeypatch):
     """Review item 9: the rates cannot be read at the engine's end; the waiting increment is still written.
 
     On the code before, ``get_billing_rates`` raised out of the final report
@@ -1461,7 +1224,7 @@ def test_a_ledger_that_predates_app_attribution_takes_the_write_without_an_app()
     assert writes == ['hold_time'] and not sink._unconfirmed
 
 
-def test_the_engine_debit_names_the_app_its_run_was_started_for(fake_psutil, no_gpu, monkeypatch):
+def test_the_engine_debit_names_the_app_its_run_was_started_for(fake_psutil, monkeypatch):
     """A private engine's owner debit carries the app, as an argument and in its context; None for no app."""
     import sys
 
@@ -1496,7 +1259,7 @@ def test_the_metrics_take_the_app_from_the_engines_identity(fake_psutil):
     assert plain.app_id == ''
 
 
-def test_the_engine_debit_of_a_run_with_no_user_names_its_team(fake_psutil, no_gpu, monkeypatch):
+def test_the_engine_debit_of_a_run_with_no_user_names_its_team(fake_psutil, monkeypatch):
     """A team-owned run's engine line is written with the team and no user (plan 8.3)."""
     import sys
 
@@ -1515,7 +1278,7 @@ def test_the_engine_debit_of_a_run_with_no_user_names_its_team(fake_psutil, no_g
     assert [(row['org_id'], row['user_id'], row['team_id']) for row in rows] == [('org-1', None, 'team-1')]
 
 
-def test_a_shared_engine_writes_no_remainder_debit(fake_psutil, no_gpu, monkeypatch):
+def test_a_shared_engine_writes_no_remainder_debit(fake_psutil, monkeypatch):
     """A shared engine has no owner: its callers' cost rides their usage rows, its CPU split across them."""
     import sys
 
@@ -1531,7 +1294,7 @@ def test_a_shared_engine_writes_no_remainder_debit(fake_psutil, no_gpu, monkeypa
     apply_debit.assert_not_awaited()
 
 
-def test_a_failed_engine_debit_is_logged_as_an_error(fake_psutil, no_gpu, monkeypatch):
+def test_a_failed_engine_debit_is_logged_as_an_error(fake_psutil, monkeypatch):
     import sys
 
     tm, status = _make_metrics(fake_psutil)
@@ -1550,7 +1313,7 @@ def test_a_failed_engine_debit_is_logged_as_an_error(fake_psutil, no_gpu, monkey
 
 
 def test_a_positive_debit_the_ledger_committed_before_its_cancel_still_gets_its_zero_replacement(
-    fake_psutil, no_gpu, monkeypatch
+    fake_psutil, monkeypatch
 ):
     """CodeRabbit (#3750, APKhi): the stop cancels a report while its first positive owner line is written.
 
@@ -1586,7 +1349,7 @@ def test_a_positive_debit_the_ledger_committed_before_its_cancel_still_gets_its_
     assert ledger['gpu_inference'] == 0.0
 
 
-def test_a_zero_replacement_stays_eligible_until_its_write_succeeds(fake_psutil, no_gpu, monkeypatch):
+def test_a_zero_replacement_stays_eligible_until_its_write_succeeds(fake_psutil, monkeypatch):
     """A line an earlier report charged is written as ZERO once attribution empties it; a failed zero write is
     retried by the next report, so the owner's old debit never outlives the callers' charge.
 
@@ -1628,7 +1391,7 @@ def test_a_zero_replacement_stays_eligible_until_its_write_succeeds(fake_psutil,
     assert debits[-1] == ('gpu_inference', 0.0) and len([d for d in debits if d == ('gpu_inference', 0.0)]) == 1
 
 
-def test_gpu_no_org_can_be_charged_for_stays_on_the_private_owners_line(fake_psutil, no_gpu, monkeypatch):
+def test_gpu_no_org_can_be_charged_for_stays_on_the_private_owners_line(fake_psutil, monkeypatch):
     """Review item 7: the sink drops a tree's 3 GPU tokens for want of an org; the owner's gpu_inference line keeps them.
 
     Only usage actually posted comes off the owner's lines. On the code
@@ -1701,8 +1464,8 @@ def _engine_metrics(fake_psutil, owners, shared=True, start=True, seeded=True):
     With ``start``, the pipeline is up and the first object's starting
     snapshot has arrived with no CPU before it; without, the test brings the
     pipeline up itself. Every control a tree is claimed for gets ample
-    in-flight time (``_unbounded``), and a control whose tree's thread CPU
-    rises in a snapshot had a request in flight in that window
+    in-flight time (``_unbounded``), and a control whose tree's measured CPU
+    (thread plus child) rises in a snapshot had a request in flight in that window
     (``_in_flight_for``): these tests are about the split, not the gate,
     which has its own tests driven through ``request_began`` /
     ``request_ended`` with the bound on: with ``seeded`` False nothing is
@@ -1725,13 +1488,14 @@ def _engine_metrics(fake_psutil, owners, shared=True, start=True, seeded=True):
         # token 1 ms per window (_in_flight_for), and these tests are about the split
         tm._window_room = lambda key, in_flight_ms: float('inf')
     merge = tm.merge_subprocess_metrics
-    thread_seen = {}
+    cpu_seen = {}
 
     def merge_in_flight(snapshot):
         for raw_id, bucket in (snapshot.get('traces') or {}).items():
-            thread = float((bucket.get('timers') or {}).get('cpu_thread', 0.0))
-            if thread > thread_seen.get(raw_id, 0.0):
-                thread_seen[raw_id] = thread
+            # What the tree measured as the split weighs it: its thread and child figures, the valid ones
+            cpu = task_metrics._cpu_weight(task_metrics._finite_figures(bucket.get('timers')))
+            if cpu > cpu_seen.get(raw_id, 0.0):
+                cpu_seen[raw_id] = cpu
                 usage = tm._attribute(int(raw_id)) if tm._attribute is not None else None
                 if usage is not None:
                     _in_flight_for(tm, **{usage.control_key: 1.0})
@@ -1835,7 +1599,7 @@ def _report(tm, monkeypatch):
     return debit
 
 
-def test_a_shared_engines_cpu_is_split_by_its_requests_thread_cpu(fake_psutil, no_gpu, monkeypatch):
+def test_a_shared_engines_cpu_is_split_by_its_requests_thread_cpu(fake_psutil, monkeypatch):
     """3 s of engine CPU, 0.2 s and 1.8 s measured on the requests' threads: 0.3 s and 2.7 s charged."""
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
     _window(tm, 3000.0, 0.0, t1=(200.0, 0.0, 12000.0, False), t2=(1800.0, 0.0, 6000.0, False))
@@ -1847,7 +1611,7 @@ def test_a_shared_engines_cpu_is_split_by_its_requests_thread_cpu(fake_psutil, n
     debit.assert_not_awaited()
 
 
-def test_a_window_whose_split_fails_is_split_by_the_same_thread_cpu_when_retried(fake_psutil, no_gpu, monkeypatch):
+def test_a_window_whose_split_fails_is_split_by_the_same_thread_cpu_when_retried(fake_psutil, monkeypatch):
     """CodeRabbit (#3750, R516's AMWDU): the split fails once after each control's thread CPU was read; the retry splits 0.3 / 2.7.
 
     On the code before, each control's ``seen`` was committed as its
@@ -1876,20 +1640,22 @@ def test_a_window_whose_split_fails_is_split_by_the_same_thread_cpu_when_retried
     assert _cpu_shares(posts) == pytest.approx({'a': 0.3, 'b': 2.7})
 
 
-def test_a_requests_own_children_are_split_with_the_rest_not_charged_to_it(fake_psutil, no_gpu, monkeypatch):
-    """A's 0.5 s child is split with the 0.6 s busy CPU by equal thread CPU: 0.55 s each, not 0.8 s to A.
+def test_a_requests_own_children_are_charged_to_it_not_split_with_the_rest(fake_psutil, monkeypatch):
+    """A and B each measure 100 ms on their threads and A's child 500 ms more, of a 700 ms engine: A pays 0.6 s, B 0.1 s.
 
-    A's child figure comes from inside the engine process, where node code can
-    forge it: it charges nothing. The window's total is still busy + children.
+    A's child figure weighs with its thread CPU: by thread CPU alone the two
+    would pay 0.35 s each, B half of the program A's request started. The
+    figures are weights only: the window's total is still the server's own
+    busy + children.
     """
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
-    _window(tm, 600.0, 500.0, t1=(100.0, 500.0, 0.0, False), t2=(100.0, 0.0, 0.0, False))
+    _window(tm, 200.0, 500.0, t1=(100.0, 500.0, 0.0, False), t2=(100.0, 0.0, 0.0, False))
     _report(tm, monkeypatch)
 
-    assert _cpu_shares(posts) == pytest.approx({'a': 0.55, 'b': 0.55})
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.6, 'b': 0.1})
 
 
-def test_a_control_with_no_work_in_the_window_is_charged_nothing(fake_psutil, no_gpu, monkeypatch):
+def test_a_control_with_no_work_in_the_window_is_charged_nothing(fake_psutil, monkeypatch):
     """A worked in the first window only: the second window's CPU is all B's."""
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
     _window(tm, 1000.0, 0.0, t1=(100.0, 0.0, 0.0, True))
@@ -1902,7 +1668,7 @@ def test_a_control_with_no_work_in_the_window_is_charged_nothing(fake_psutil, no
     assert _cpu_shares(posts) == pytest.approx({'b': 1.0})
 
 
-def test_in_flight_time_splits_when_no_request_measured_thread_cpu(fake_psutil, no_gpu, monkeypatch):
+def test_in_flight_time_splits_when_no_request_measured_thread_cpu(fake_psutil, monkeypatch):
     """No thread CPU in the window: the server's in-flight ms, 1000 and 3000, split it 1:3.
 
     Converted: the fallback weight used to be the trees' in-process hold
@@ -1918,7 +1684,7 @@ def test_in_flight_time_splits_when_no_request_measured_thread_cpu(fake_psutil, 
     assert _cpu_shares(posts) == pytest.approx({'a': 0.1, 'b': 0.3})
 
 
-def test_cpu_in_a_window_no_request_ran_in_is_charged_to_nobody(fake_psutil, no_gpu, monkeypatch):
+def test_cpu_in_a_window_no_request_ran_in_is_charged_to_nobody(fake_psutil, monkeypatch):
     tm, _, posts = _engine_metrics(fake_psutil, {})
     _window(tm, 5000.0, 0.0)
     debit = _report(tm, monkeypatch)
@@ -1928,14 +1694,12 @@ def test_cpu_in_a_window_no_request_ran_in_is_charged_to_nobody(fake_psutil, no_
 
 
 def test_child_cpu_in_a_window_with_no_thread_cpu_is_paid_by_the_control_with_a_request_in_flight(
-    fake_psutil, no_gpu, monkeypatch
+    fake_psutil, monkeypatch
 ):
     """A's request only ran a child process (0.5 s): no thread CPU, but A's request was in flight, so A pays the 0.5 s.
 
-    Converted: with no split weight the window used to be charged to
-    nobody, an undercount until the server's own records could name the
-    payer; its in-flight time does now. The child figure itself still names nobody,
-    and a later window's callers never pay the earlier one.
+    A's child figure is its weight in the window, and A had a request in
+    flight in it; a later window's callers never pay the earlier one.
     """
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
     _window(tm, 0.0, 500.0, t1=(0.0, 500.0, 0.0, False))
@@ -1951,7 +1715,7 @@ def test_child_cpu_in_a_window_with_no_thread_cpu_is_paid_by_the_control_with_a_
     assert _cpu_shares(posts) == pytest.approx({'b': 0.3})
 
 
-def test_a_private_engines_cpu_is_its_owners_and_memory_is_not_charged(fake_psutil, no_gpu, monkeypatch):
+def test_a_private_engines_cpu_is_its_owners_and_memory_is_not_charged(fake_psutil, monkeypatch):
     """Busy 2 s + children 0.5 s on a private engine: 2.5 tokens on the owner's line; no memory line."""
     tm, status, posts = _engine_metrics(fake_psutil, {}, shared=False)
     status.tokens.cpu_utilization = 99.0  # the sampled figure: not what is billed
@@ -1965,7 +1729,7 @@ def test_a_private_engines_cpu_is_its_owners_and_memory_is_not_charged(fake_psut
     assert _cpu_shares(posts) == {}
 
 
-def test_an_engine_without_the_engine_block_is_billed_from_the_server_cpu(fake_psutil, no_gpu, monkeypatch):
+def test_an_engine_without_the_engine_block_is_billed_from_the_server_cpu(fake_psutil, monkeypatch):
     """Converted: an engine that sends no engine block used to keep the sampled figure; every engine is billed the same way now.
 
     The owner pays the 4 s of busy samples the server measured.
@@ -1980,7 +1744,7 @@ def test_an_engine_without_the_engine_block_is_billed_from_the_server_cpu(fake_p
     assert lines['cpu_utilization'] == 4.0
 
 
-def test_the_tasks_tokens_show_what_the_reports_bill(fake_psutil, no_gpu, monkeypatch):
+def test_the_tasks_tokens_show_what_the_reports_bill(fake_psutil, monkeypatch):
     """Private: the owner's engine CPU; shared: the callers' shares; no memory tokens either way.
 
     The report itself brings the tokens up to what it billed: the final report
@@ -2000,7 +1764,7 @@ def test_the_tasks_tokens_show_what_the_reports_bill(fake_psutil, no_gpu, monkey
     assert status.tokens.cpu_utilization == pytest.approx(3.0)
 
 
-def test_a_requests_gpu_comes_off_the_owners_gpu_lines_not_its_cpu(fake_psutil, no_gpu, monkeypatch):
+def test_a_requests_gpu_comes_off_the_owners_gpu_lines_not_its_cpu(fake_psutil, monkeypatch):
     """A request's GPU tokens come off the owner's GPU lines, never off its CPU line.
 
     Private engine, 2.5 s of CPU, and a request whose 600 ms of GPU (3 tokens)
@@ -2021,7 +1785,7 @@ def test_a_requests_gpu_comes_off_the_owners_gpu_lines_not_its_cpu(fake_psutil, 
     assert lines == {'cpu_utilization': pytest.approx(2.5)}
 
 
-def test_an_older_snapshot_never_takes_a_requests_figures_back(fake_psutil, no_gpu, monkeypatch):
+def test_an_older_snapshot_never_takes_a_requests_figures_back(fake_psutil, monkeypatch):
     """Snapshots can arrive out of order: the split counts each ms of thread CPU once.
 
     A report runs between the older snapshot and the newer one: had the older
@@ -2046,7 +1810,7 @@ def test_an_older_snapshot_never_takes_a_requests_figures_back(fake_psutil, no_g
 
 
 @pytest.mark.parametrize('block', [(0.0, 0.0), (1e9, 1e9), (50.0, 0.0)], ids=['none', 'huge', 'low'])
-def test_the_engine_block_charges_nothing_whatever_it_says(fake_psutil, no_gpu, monkeypatch, block):
+def test_the_engine_block_charges_nothing_whatever_it_says(fake_psutil, monkeypatch, block):
     """The server measured 1 s of busy CPU, then 1 s more: A and then B pay exactly that, whatever the engine block says.
 
     Converted: this pinned that an older snapshot never took the engine
@@ -2068,12 +1832,13 @@ def test_the_engine_block_charges_nothing_whatever_it_says(fake_psutil, no_gpu, 
     assert _cpu_shares(posts) == pytest.approx({'b': 1.0})
 
 
-def test_a_childs_cpu_is_split_in_the_window_the_engines_children_total_shows_it(fake_psutil, no_gpu, monkeypatch):
-    """A's child's 500 ms reaches A's figures before the engine's children total (read at most once a second).
+def test_a_childs_cpu_is_split_in_the_window_the_server_measured_it_in(fake_psutil, monkeypatch):
+    """A's child's 500 ms reaches A's figures a window before the server's own samples show the CPU.
 
-    A's figure charges nothing: A pays its 200 ms of busy CPU. The 500 ms is
-    charged when the engine's total shows it, split by that window's weights:
-    B, the only request with thread CPU there, pays it with its own 400 ms.
+    A's figure is a weight in the window it arrives in and charges nothing
+    itself: A, alone there, pays that window's 200 ms. The 500 ms is charged
+    in the window the server measured it in, split by that window's weights:
+    B, the only request with measured CPU there, pays it with its own 400 ms.
     Nothing is carried between the windows; together they charge the
     engine's 1.1 s, once.
     """
@@ -2089,57 +1854,63 @@ def test_a_childs_cpu_is_split_in_the_window_the_engines_children_total_shows_it
     assert _cpu_shares(posts) == pytest.approx({'b': 0.9})
 
 
-def test_a_child_figure_on_a_tree_not_yet_claimed_holds_nothing_for_its_claim(fake_psutil, no_gpu, monkeypatch):
-    """X's tree 3 closes with a 500 ms child figure before its claim lands; the engine's total already shows the child.
+def test_a_child_figure_on_a_tree_not_yet_claimed_holds_its_share_for_its_claim(fake_psutil, monkeypatch):
+    """X's tree 3 closes with a 500 ms child figure before its claim lands; the server measured the child's CPU too.
 
-    The 500 ms is split with the busy CPU by the window's weights: X's tree
-    measured no thread CPU, so A, the only weight, pays it. Nothing is held
-    for X, and its claim lands with nothing reserved.
+    X's tree weighs by its child CPU beside A's 200 ms of thread CPU: A pays
+    its own 200 ms, and the 500 ms is reserved for X and posted when its
+    claim lands. A's next window is its own 400 ms.
     """
     owners = {2: 'a'}
     tm, _, posts = _engine_metrics(fake_psutil, owners)
     _window(tm, 200.0, 500.0, t2=(200.0, 0.0, 0.0, False), t3=(0.0, 500.0, 0.0, True))
     _report(tm, monkeypatch)
-    assert _cpu_shares(posts) == pytest.approx({'a': 0.7})
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.2})
+    assert tm._reserved == pytest.approx({3: 500.0})
     posts.clear()
 
     owners[3] = 'x'  # the claim lands
     _window(tm, 600.0, 500.0, t2=(600.0, 0.0, 0.0, False))
     _report(tm, monkeypatch)
-    assert _cpu_shares(posts) == pytest.approx({'a': 0.4})
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.4, 'x': 0.5})
     assert tm._reserved == {} and tm._weighed == {}
 
 
-def test_an_open_trees_child_figure_holds_nothing_for_its_claim(fake_psutil, no_gpu, monkeypatch):
-    """The same while the tree is still open: its child's 500 ms, then 300 ms more, is split, not held for X.
+def test_an_open_trees_child_figure_holds_its_share_for_its_claim(fake_psutil, monkeypatch):
+    """The same while the tree is still open: its child's 500 ms is held for X, and the 300 ms more is X's own.
 
-    X's tree measured no thread CPU in either window, so A, the only weight,
-    pays each window's busy and children's CPU.
+    The first window: A pays its 200 ms, 500 ms is reserved for X's tree. The
+    claim lands with the tree's last copy: X is posted the 500 ms, and in
+    that window weighs by the 300 ms its child added beside A's 400 ms, of
+    the 700 ms the server measured. What was weighed before the claim is
+    never weighed again.
     """
     owners = {2: 'a'}
     tm, _, posts = _engine_metrics(fake_psutil, owners)
     _window(tm, 200.0, 500.0, t2=(200.0, 0.0, 0.0, False), t3=(0.0, 500.0, 0.0, False))
     _report(tm, monkeypatch)
-    assert _cpu_shares(posts) == pytest.approx({'a': 0.7})
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.2})
+    assert tm._reserved == pytest.approx({3: 500.0})
     posts.clear()
 
     owners[3] = 'x'
     _window(tm, 600.0, 800.0, t2=(600.0, 0.0, 0.0, False), t3=(0.0, 800.0, 0.0, True))
     _report(tm, monkeypatch)
-    assert _cpu_shares(posts) == pytest.approx({'a': 0.7})
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.4, 'x': 0.8})
     assert tm._reserved == {} and tm._weighed == {}
 
 
-def test_the_child_cpu_of_a_tree_given_up_is_split_in_its_own_window(fake_psutil, no_gpu, monkeypatch):
-    """The orphan's 500 ms child is split in the window the engine's total shows it (A's, the only weight), not held.
+def test_the_child_cpu_of_a_tree_given_up_is_charged_to_nobody(fake_psutil, monkeypatch):
+    """The orphan's 500 ms child weighs in its own window beside A's 100 ms: A pays its 100 ms, 500 ms is held.
 
-    Its grace lapsing later moves nothing more: A pays the engine's 600 ms,
-    then its own 100 ms.
+    Its grace lapsing gives the held 500 ms up to nobody: A pays its own
+    100 ms of the next window and nothing of the orphan's child.
     """
     tm, _, posts = _engine_metrics(fake_psutil, {2: 'a'})
     _window(tm, 100.0, 500.0, t2=(100.0, 0.0, 0.0, False), t3=(0.0, 500.0, 0.0, True))
     _report(tm, monkeypatch)
-    assert _cpu_shares(posts) == pytest.approx({'a': 0.6})
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.1})
+    assert tm._reserved == pytest.approx({3: 500.0})
     posts.clear()
 
     bucket, arrived = tm._orphans[3]
@@ -2147,26 +1918,28 @@ def test_the_child_cpu_of_a_tree_given_up_is_split_in_its_own_window(fake_psutil
     _window(tm, 200.0, 500.0, t2=(200.0, 0.0, 0.0, False))
     _report(tm, monkeypatch)
     assert _cpu_shares(posts) == pytest.approx({'a': 0.1})
+    assert tm._reserved == {}
 
 
-def test_the_final_report_holds_no_child_cpu_for_trees_still_unclaimed(fake_psutil, no_gpu, monkeypatch):
-    """No claim can land after the engine's last report; the unclaimed tree's child was split in its own window.
+def test_the_final_report_charges_nobody_the_child_cpu_of_a_tree_still_unclaimed(fake_psutil, monkeypatch):
+    """No claim can land after the engine's last report; the unclaimed tree's child CPU was held in its own window.
 
-    A pays that window's 600 ms, then the final report's 100 ms: nothing is
-    left held to split at the end.
+    A pays that window's 100 ms of its own, then the final report's 100 ms:
+    the 500 ms held for the tree is charged to nobody at the end, never to A.
     """
     tm, _, posts = _engine_metrics(fake_psutil, {2: 'a'})
     _window(tm, 100.0, 500.0, t2=(100.0, 0.0, 0.0, False), t3=(0.0, 500.0, 0.0, True))
     _report(tm, monkeypatch)
-    assert _cpu_shares(posts) == pytest.approx({'a': 0.6})
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.1})
     posts.clear()
 
     _window(tm, 200.0, 500.0, t2=(200.0, 0.0, 0.0, True))
     asyncio.run(tm.stop_monitoring())
     assert _cpu_shares(posts) == pytest.approx({'a': 0.1})
+    assert tm._reserved == {}
 
 
-def test_the_busy_cpu_of_a_tree_not_yet_claimed_waits_for_its_claim(fake_psutil, no_gpu, monkeypatch):
+def test_the_busy_cpu_of_a_tree_not_yet_claimed_waits_for_its_claim(fake_psutil, monkeypatch):
     """A measures 200 ms and X's unclaimed closed tree 500 ms of a 700 ms engine: A pays its 200 ms, X its 500 ms.
 
     X's busy CPU is held out of A's share until X's claim lands, then split
@@ -2186,7 +1959,7 @@ def test_the_busy_cpu_of_a_tree_not_yet_claimed_waits_for_its_claim(fake_psutil,
     assert tm._reserved == {} and tm._weighed == {}
 
 
-def test_an_unclaimed_tree_weighs_in_the_split_of_the_window_it_ran_in(fake_psutil, no_gpu, monkeypatch):
+def test_an_unclaimed_tree_weighs_in_the_split_of_the_window_it_ran_in(fake_psutil, monkeypatch):
     """1 s of busy CPU, 100 ms measured by A and 100 ms by X's unclaimed tree: each pays 500 ms.
 
     X's share is reserved in the window it ran in and posted when its claim
@@ -2205,7 +1978,7 @@ def test_an_unclaimed_tree_weighs_in_the_split_of_the_window_it_ran_in(fake_psut
     assert _cpu_shares(posts) == pytest.approx({'x': 0.5})
 
 
-def test_a_delayed_copy_claimed_late_never_lowers_what_was_weighed(fake_psutil, no_gpu, monkeypatch):
+def test_a_delayed_copy_claimed_late_never_lowers_what_was_weighed(fake_psutil, monkeypatch):
     """X's open tree is weighed at 500 ms unclaimed; a delayed copy showing 100 ms is the one its claim lands with.
 
     The 500 ms stays X's: A pays its own 400 ms, and when the newer copy
@@ -2228,7 +2001,34 @@ def test_a_delayed_copy_claimed_late_never_lowers_what_was_weighed(fake_psutil, 
     assert _cpu_shares(posts) == pytest.approx({'a': 0.3})
 
 
-def test_an_open_trees_busy_cpu_waits_for_its_claim(fake_psutil, no_gpu, monkeypatch):
+def test_a_delayed_closed_copy_of_an_unclaimed_tree_never_lowers_what_it_holds(fake_psutil, monkeypatch):
+    """X's closed tree is weighed at 500 ms unclaimed; a delayed closed copy showing 100 ms arrives before the claim.
+
+    The tree's hold keeps its 500 ms, so its control's closed figures count
+    the 500 ms its claim marked as seen: X's next tree's 400 ms weighs for
+    X, and A pays only its own 400 ms of the 800 ms window.
+    """
+    owners = {1: 'a'}
+    tm, _, posts = _engine_metrics(fake_psutil, owners)
+    _window(tm, 600.0, 0.0, t1=(100.0, 0.0, 0.0, False), t2=(500.0, 0.0, 0.0, True))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.1})
+    posts.clear()
+
+    # The delayed copy, built before the one above and sent after it
+    _window(tm, 700.0, 0.0, t1=(200.0, 0.0, 0.0, False), t2=(100.0, 0.0, 0.0, True))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.1})
+    posts.clear()
+
+    # The claim lands, with X's reserved 0.5; X's next tree and A each measure 400 ms more
+    owners.update({2: 'x', 3: 'x'})
+    _window(tm, 1500.0, 0.0, t1=(600.0, 0.0, 0.0, False), t3=(400.0, 0.0, 0.0, False))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'x': 0.9, 'a': 0.4})
+
+
+def test_an_open_trees_busy_cpu_waits_for_its_claim(fake_psutil, monkeypatch):
     """The same while X's tree is open: its 500 ms, then 800 ms, of thread CPU is X's alone once claimed."""
     owners = {1: 'a'}
     tm, _, posts = _engine_metrics(fake_psutil, owners)
@@ -2243,7 +2043,7 @@ def test_an_open_trees_busy_cpu_waits_for_its_claim(fake_psutil, no_gpu, monkeyp
     assert _cpu_shares(posts) == pytest.approx({'x': 0.8})
 
 
-def test_the_busy_cpu_held_for_a_tree_given_up_is_charged_to_nobody(fake_psutil, no_gpu, monkeypatch):
+def test_the_busy_cpu_held_for_a_tree_given_up_is_charged_to_nobody(fake_psutil, monkeypatch):
     """An orphan past its grace: the 500 ms of busy CPU held for it is charged to nobody, A pays only its own.
 
     Converted (review item 6): it used to go to the window's caller, A,
@@ -2264,7 +2064,7 @@ def test_the_busy_cpu_held_for_a_tree_given_up_is_charged_to_nobody(fake_psutil,
     assert tm._reserved == {}
 
 
-def test_the_final_report_charges_nobody_the_busy_cpu_held_for_trees_still_unclaimed(fake_psutil, no_gpu, monkeypatch):
+def test_the_final_report_charges_nobody_the_busy_cpu_held_for_trees_still_unclaimed(fake_psutil, monkeypatch):
     """Converted (review item 6): the 500 ms held for the unclaimed tree used to be A's at the end (0.6)."""
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
     _window(tm, 600.0, 0.0, t1=(100.0, 0.0, 0.0, False), t2=(500.0, 0.0, 0.0, True))
@@ -2276,7 +2076,7 @@ def test_the_final_report_charges_nobody_the_busy_cpu_held_for_trees_still_uncla
     assert _cpu_shares(posts) == pytest.approx({'a': 0.1})
 
 
-def test_a_tree_given_up_is_charged_to_no_caller_of_its_window_or_a_later_one(fake_psutil, no_gpu, monkeypatch):
+def test_a_tree_given_up_is_charged_to_no_caller_of_its_window_or_a_later_one(fake_psutil, monkeypatch):
     """R97: A and the never-claimed S each measure 100 ms of 1 s; later only B works. Neither pays S's window.
 
     Converted (review item 6): A used to pay S's 500 ms when it was given up.
@@ -2296,9 +2096,7 @@ def test_a_tree_given_up_is_charged_to_no_caller_of_its_window_or_a_later_one(fa
 
 
 @pytest.mark.parametrize('claimed_first', [False, True], ids=['claim_after_report', 'claim_before_report'])
-def test_who_pays_for_a_tree_given_up_does_not_depend_on_when_a_claim_lands(
-    fake_psutil, no_gpu, monkeypatch, claimed_first
-):
+def test_who_pays_for_a_tree_given_up_does_not_depend_on_when_a_claim_lands(fake_psutil, monkeypatch, claimed_first):
     """CodeRabbit on #3606: A, B and the never-claimed S each measure 100 ms of a 900 ms window: A and B pay 300 each.
 
     Converted (review item 6): S's 300 ms is charged to nobody; it used to
@@ -2328,9 +2126,7 @@ def _lapse(tm, trace_id):
     tm._orphans[trace_id] = (bucket, arrived - task_metrics.CONST_ORPHAN_BUCKET_SECONDS - 1.0)
 
 
-def test_a_tree_given_up_beside_a_co_tree_claimed_after_the_report_is_charged_to_nobody(
-    fake_psutil, no_gpu, monkeypatch
-):
+def test_a_tree_given_up_beside_a_co_tree_claimed_after_the_report_is_charged_to_nobody(fake_psutil, monkeypatch):
     """Status on #3606: A, S1 (claimed by X after the report) and S2 (given up) each 100 ms of 1.5 s: A and X 500 each.
 
     Converted (review item 6): S2's 500 ms is charged to nobody; it used to
@@ -2351,9 +2147,7 @@ def test_a_tree_given_up_beside_a_co_tree_claimed_after_the_report_is_charged_to
     assert tm._reserved == {}
 
 
-def test_a_tree_given_up_beside_only_a_co_tree_is_not_charged_to_that_co_trees_claimer(
-    fake_psutil, no_gpu, monkeypatch
-):
+def test_a_tree_given_up_beside_only_a_co_tree_is_not_charged_to_that_co_trees_claimer(fake_psutil, monkeypatch):
     """Status on #3606: only S1 (later X's) and S2 (given up) ran in a 1 s window; X pays its own 500 ms, D its own 100 ms.
 
     Converted (review item 6): X used to pay S2's 500 ms too (1.0).
@@ -2373,7 +2167,7 @@ def test_a_tree_given_up_beside_only_a_co_tree_is_not_charged_to_that_co_trees_c
     assert _cpu_shares(posts) == pytest.approx({'x': 0.5, 'd': 0.1})
 
 
-def test_a_control_that_released_the_engine_pays_nothing_for_a_tree_given_up_later(fake_psutil, no_gpu, monkeypatch):
+def test_a_control_that_released_the_engine_pays_nothing_for_a_tree_given_up_later(fake_psutil, monkeypatch):
     """A ended while S was still unclaimed: A's entry goes at the next report, and S given up later charges A nothing.
 
     Converted (review item 6): A's entry used to survive the prune while
@@ -2394,9 +2188,7 @@ def test_a_control_that_released_the_engine_pays_nothing_for_a_tree_given_up_lat
     assert 'a' not in tm._controls and tm._reserved == {}
 
 
-def test_a_tree_given_up_before_its_window_is_split_still_weighs_there_charged_to_nobody(
-    fake_psutil, no_gpu, monkeypatch
-):
+def test_a_tree_given_up_before_its_window_is_split_still_weighs_there_charged_to_nobody(fake_psutil, monkeypatch):
     """S, never claimed, measures 100 ms beside A's 100 ms of a 1 s window, then 200 ms more beside A's 100 ms.
 
     S's grace lapses before the second window is split (a late report, or
@@ -2427,7 +2219,7 @@ def test_a_tree_given_up_before_its_window_is_split_still_weighs_there_charged_t
     assert _cpu_shares(posts) == pytest.approx({'a': 0.1})
 
 
-def test_the_engines_end_weighs_an_unclaimed_trees_last_cpu_charged_to_nobody(fake_psutil, no_gpu, monkeypatch):
+def test_the_engines_end_weighs_an_unclaimed_trees_last_cpu_charged_to_nobody(fake_psutil, monkeypatch):
     """At the engine's end S is still unclaimed, with 200 ms measured since its last split beside A's 100 ms of 300 ms.
 
     A pays its own 100 ms and S's 200 ms is charged to nobody. On the code
@@ -2445,7 +2237,7 @@ def test_the_engines_end_weighs_an_unclaimed_trees_last_cpu_charged_to_nobody(fa
     assert tm._reserved == {}
 
 
-def test_a_given_up_trees_share_never_moves_onto_a_caller_held_to_its_window_bound(fake_psutil, no_gpu, monkeypatch):
+def test_a_given_up_trees_share_never_moves_onto_a_caller_held_to_its_window_bound(fake_psutil, monkeypatch):
     """A, B and S (given up before the split) each measure 100 ms of a 1.2 s window; A's window bound is 250 ms.
 
     Each weighs a third (400 ms). A keeps 250 ms, and its 150 ms over goes
@@ -2467,7 +2259,7 @@ def test_a_given_up_trees_share_never_moves_onto_a_caller_held_to_its_window_bou
     assert tm._reserved == {}
 
 
-def test_a_long_open_unclaimed_tree_holds_one_figure_and_is_charged_to_nobody(fake_psutil, no_gpu, monkeypatch):
+def test_a_long_open_unclaimed_tree_holds_one_figure_and_is_charged_to_nobody(fake_psutil, monkeypatch):
     """R238: an unclaimed tree open for many reports beside one caller holds one reserved figure, not one per report.
 
     Converted (review item 6): at the engine's end A used to pay S's half
@@ -2489,7 +2281,7 @@ def test_a_long_open_unclaimed_tree_holds_one_figure_and_is_charged_to_nobody(fa
     assert tm._reserved == {}
 
 
-def test_a_tool_call_whose_claim_never_lands_is_charged_to_no_other_caller(fake_psutil, no_gpu, monkeypatch):
+def test_a_tool_call_whose_claim_never_lands_is_charged_to_no_other_caller(fake_psutil, monkeypatch):
     """Review item 6: X's tool call (tree 2) never gets its claim; A, the only other caller in its window, pays its own share alone.
 
     1 s busy: A measures 100 ms and the tool call 300 ms of thread CPU. A
@@ -2513,8 +2305,12 @@ def test_a_tool_call_whose_claim_never_lands_is_charged_to_no_other_caller(fake_
     assert tm._reserved == {}
 
 
-def test_a_late_copy_of_a_tree_given_up_is_never_billed_again(fake_psutil, no_gpu, monkeypatch):
-    """Status on #3606: S's closed bucket arrives again after it was given up; A pays the engine's 900 ms, once."""
+def test_a_late_copy_of_a_tree_given_up_is_never_billed_again(fake_psutil, monkeypatch):
+    """S's closed bucket arrives again after it was given up; A pays its own 400 ms, once.
+
+    S's 500 ms of child CPU was held for it in its window and charged to
+    nobody when it was given up; its late copy opens nothing and weighs nothing.
+    """
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
     _window(tm, 100.0, 500.0, t1=(100.0, 0.0, 0.0, False), t2=(0.0, 500.0, 0.0, True))
     _report(tm, monkeypatch)
@@ -2529,10 +2325,11 @@ def test_a_late_copy_of_a_tree_given_up_is_never_billed_again(fake_psutil, no_gp
     _window(tm, 400.0, 500.0, t1=(400.0, 0.0, 0.0, False))
     _report(tm, monkeypatch)
 
-    assert _cpu_shares(posts) == pytest.approx({'a': 0.9})
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.4})
+    assert tm._reserved == {}
 
 
-def test_a_tree_given_up_whose_windows_had_no_caller_is_charged_to_nobody(fake_psutil, no_gpu, monkeypatch):
+def test_a_tree_given_up_whose_windows_had_no_caller_is_charged_to_nobody(fake_psutil, monkeypatch):
     """R97: S runs alone for two windows and is never claimed; C, in a later window, pays only its own 100 ms."""
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'c'})
     _window(tm, 1000.0, 400.0, t2=(100.0, 400.0, 0.0, False))
@@ -2549,7 +2346,7 @@ def test_a_tree_given_up_whose_windows_had_no_caller_is_charged_to_nobody(fake_p
     assert _cpu_shares(posts) == pytest.approx({'c': 0.1})
 
 
-def test_the_tasks_shared_cpu_tokens_keep_the_rate_each_share_was_posted_at(fake_psutil, no_gpu, monkeypatch):
+def test_the_tasks_shared_cpu_tokens_keep_the_rate_each_share_was_posted_at(fake_psutil, monkeypatch):
     """1 s at 0.001 tokens/ms, then 1 s at 0.002: the callers were posted 3 tokens, and the task shows 3, not 4."""
     import sys
 
@@ -2565,7 +2362,7 @@ def test_the_tasks_shared_cpu_tokens_keep_the_rate_each_share_was_posted_at(fake
     assert status.tokens.cpu_utilization == pytest.approx(3.0)
 
 
-def test_a_late_open_copy_of_a_closed_tree_never_opens_it_again(fake_psutil, no_gpu, monkeypatch):
+def test_a_late_open_copy_of_a_closed_tree_never_opens_it_again(fake_psutil, monkeypatch):
     """A snapshot built before tree 1 closed and sent after the closing one: A's split counts its final 500 ms once."""
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
     _window(tm, 1000.0, 0.0, t1=(500.0, 0.0, 0.0, True), t2=(500.0, 0.0, 0.0, False))
@@ -2576,7 +2373,7 @@ def test_a_late_open_copy_of_a_closed_tree_never_opens_it_again(fake_psutil, no_
     assert _cpu_shares(posts) == pytest.approx({'a': 0.5, 'b': 0.5})
 
 
-def test_a_closed_tree_is_forgotten_after_its_window(fake_psutil, no_gpu, monkeypatch):
+def test_a_closed_tree_is_forgotten_after_its_window(fake_psutil, monkeypatch):
     """The closed trees are remembered for CONST_CLOSED_TREE_SECONDS, not for the engine's life."""
     tm, _, _ = _engine_metrics(fake_psutil, {1: 'a', 2: 'a'})
     now = [1000.0]
@@ -2601,7 +2398,7 @@ def _gpu_copy(trace_id, gpu_ms, closed):
 
 
 @pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
-def test_a_forged_closed_mark_closes_nothing(fake_psutil, no_gpu, monkeypatch, shared):
+def test_a_forged_closed_mark_closes_nothing(fake_psutil, monkeypatch, shared):
     """A node marks A's tree closed mid-request (R299): nothing is posted, and A's later GPU still counts, once.
 
     A's copy arrives marked closed with 600 ms of GPU while the server has
@@ -2636,9 +2433,7 @@ def test_a_forged_closed_mark_closes_nothing(fake_psutil, no_gpu, monkeypatch, s
 
 
 @pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
-def test_a_mark_forged_before_the_end_drops_nothing_the_engines_last_copy_adds(
-    fake_psutil, no_gpu, monkeypatch, shared
-):
+def test_a_mark_forged_before_the_end_drops_nothing_the_engines_last_copy_adds(fake_psutil, monkeypatch, shared):
     """Review item 5 (R327): a node marks A's tree closed before inference; the server's end comes before the engine's last copy.
 
     The forged copy (600 ms of GPU) is the tree's latest when the end
@@ -2663,7 +2458,7 @@ def test_a_mark_forged_before_the_end_drops_nothing_the_engines_last_copy_adds(
         assert tm._attributed == {'tokens': pytest.approx(4.0)}
 
 
-def test_the_servers_end_waits_for_the_engines_last_copy_of_the_tree(fake_psutil, no_gpu, monkeypatch):
+def test_the_servers_end_waits_for_the_engines_last_copy_of_the_tree(fake_psutil, monkeypatch):
     """The server ends A's binding before the engine's last copy arrives: the tree is final with that copy, not before.
 
     An open copy (200 ms) after the end posts nothing; the copy the engine
@@ -2678,7 +2473,7 @@ def test_the_servers_end_waits_for_the_engines_last_copy_of_the_tree(fake_psutil
     assert posts == [('a', {'tokens': 3.0}, 0)] and 1 not in tm.traces
 
 
-def test_a_tree_the_server_ended_is_final_once_its_wait_is_over(fake_psutil, no_gpu, monkeypatch):
+def test_a_tree_the_server_ended_is_final_once_its_wait_is_over(fake_psutil, monkeypatch):
     """No closed copy comes (a node's thread still holds the tree): the report after the wait takes it final as it is.
 
     The wait runs from the end or from the tree's last copy, whichever is
@@ -2700,7 +2495,7 @@ def test_a_tree_the_server_ended_is_final_once_its_wait_is_over(fake_psutil, no_
     assert ('a', {'tokens': 2.0}, 0) in posts and 1 not in tm.traces
 
 
-def test_the_engines_end_makes_every_claimed_tree_final(fake_psutil, no_gpu, monkeypatch):
+def test_the_engines_end_makes_every_claimed_tree_final(fake_psutil, monkeypatch):
     """A tree still open when the engine ends (it stopped under the request) is final then: its GPU is charged.
 
     On the code before, only a copy marked closed was ever posted, so this
@@ -2715,7 +2510,7 @@ def test_the_engines_end_makes_every_claimed_tree_final(fake_psutil, no_gpu, mon
 
 
 def test_a_failure_finalizing_a_tree_at_its_bindings_end_is_logged_never_raised_into_the_close(
-    fake_psutil, no_gpu, monkeypatch
+    fake_psutil, monkeypatch
 ):
     """CodeRabbit (#3750): the rates cannot be read when the server ends a binding whose last copy is in.
 
@@ -2737,7 +2532,7 @@ def test_a_failure_finalizing_a_tree_at_its_bindings_end_is_logged_never_raised_
     assert len(errors) == 1 and 'request tree 1' in errors[0] and 'rates unreachable' in errors[0]
 
 
-def test_an_end_for_a_tree_never_seen_is_forgotten_after_the_wait(fake_psutil, no_gpu, monkeypatch):
+def test_an_end_for_a_tree_never_seen_is_forgotten_after_the_wait(fake_psutil, monkeypatch):
     """A binding whose tree booked nothing: its end is kept for the wait, then forgotten (no entry per binding for the engine's life)."""
     now = [1000.0]
     monkeypatch.setattr(task_metrics.time, 'time', lambda: now[0])
@@ -2749,7 +2544,7 @@ def test_an_end_for_a_tree_never_seen_is_forgotten_after_the_wait(fake_psutil, n
     assert tm._ending == {} and posts == []
 
 
-def test_a_report_walks_the_open_trees_once_whatever_the_number_of_controls(fake_psutil, no_gpu, monkeypatch):
+def test_a_report_walks_the_open_trees_once_whatever_the_number_of_controls(fake_psutil, monkeypatch):
     """The open trees are summed per control in one pass, not once per control."""
     owners = {n: f'c{n}' for n in range(1, 6)}
     tm, _, posts = _engine_metrics(fake_psutil, owners)
@@ -2768,9 +2563,7 @@ def test_a_report_walks_the_open_trees_once_whatever_the_number_of_controls(fake
     assert _cpu_shares(posts) == pytest.approx({key: 0.2 for key in owners.values()})
 
 
-def test_a_dip_in_the_engine_blocks_children_total_is_never_counted_twice_and_bills_nothing(
-    fake_psutil, no_gpu, monkeypatch
-):
+def test_a_dip_in_the_engine_blocks_children_total_is_never_counted_twice_and_bills_nothing(fake_psutil, monkeypatch):
     """Children 2000 → 1800 (a child between reads) → 2200: the health lines read 2200 ms in all, not 2600.
 
     Converted: the engine block used to be the owner's CPU; it is a
@@ -2787,7 +2580,7 @@ def test_a_dip_in_the_engine_blocks_children_total_is_never_counted_twice_and_bi
     assert [body['engineCpuMs'] for _, body in lines] == [2000.0]  # 2000, then 0, then 200: one line over the floor
 
 
-def test_a_shared_engines_status_shows_the_viewers_own_share(fake_psutil, no_gpu, monkeypatch):
+def test_a_shared_engines_status_shows_the_viewers_own_share(fake_psutil, monkeypatch):
     """R107: each control's status shows what it was charged (its GPU, its CPU share), not the sum.
 
     Converted: A's tree's 200 ms of GPU, booked on A's own request's
@@ -2810,7 +2603,7 @@ def test_a_shared_engines_status_shows_the_viewers_own_share(fake_psutil, no_gpu
     assert tm.control_tokens('nobody') is None
 
 
-def test_a_share_whose_control_has_no_org_is_not_in_the_tasks_tokens(fake_psutil, no_gpu, monkeypatch):
+def test_a_share_whose_control_has_no_org_is_not_in_the_tasks_tokens(fake_psutil, monkeypatch):
     """R107, N2: the sink drops a share with no org to charge; the task's tokens and that control's status leave it out."""
     tm, status, _ = _engine_metrics(fake_psutil, {})
     tm.usage_sink = task_metrics.UsageSink(post=AsyncMock())
@@ -2826,7 +2619,7 @@ def test_a_share_whose_control_has_no_org_is_not_in_the_tasks_tokens(fake_psutil
     assert tm.control_tokens('b')['total'] == 0.0
 
 
-def test_a_control_that_released_the_engine_is_forgotten_once_its_usage_is_posted(fake_psutil, no_gpu, monkeypatch):
+def test_a_control_that_released_the_engine_is_forgotten_once_its_usage_is_posted(fake_psutil, monkeypatch):
     """A long-lived shared engine keeps no entry per caller it ever served; a control still holding it keeps its own."""
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b', 3: 'a'})
     _window(tm, 1000.0, 0.0, t1=(500.0, 0.0, 0.0, False), t2=(500.0, 0.0, 0.0, True))
@@ -2847,7 +2640,7 @@ def test_a_control_that_released_the_engine_is_forgotten_once_its_usage_is_poste
     assert tm._controls == {}
 
 
-def test_a_control_that_holds_the_engine_again_keeps_its_entry(fake_psutil, no_gpu, monkeypatch):
+def test_a_control_that_holds_the_engine_again_keeps_its_entry(fake_psutil, monkeypatch):
     tm, _, _ = _engine_metrics(fake_psutil, {1: 'a'})
     _window(tm, 1000.0, 0.0, t1=(500.0, 0.0, 0.0, True))
     tm.release_control('a')
@@ -2866,7 +2659,7 @@ def test_a_share_posted_with_no_request_leaves_the_request_count_alone():
     assert pending['amount'] == pytest.approx(3.0) and pending['request_count'] == 1
 
 
-def test_every_controls_share_is_read_after_the_final_report(fake_psutil, no_gpu, monkeypatch):
+def test_every_controls_share_is_read_after_the_final_report(fake_psutil, monkeypatch):
     """R234: once stop_monitoring's final report is through, all_control_tokens holds each control's last share."""
     tm, _, _ = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
     _window(tm, 1000.0, 0.0, t1=(200.0, 0.0, 0.0, True), t2=(800.0, 0.0, 0.0, False))
@@ -2879,19 +2672,22 @@ def test_every_controls_share_is_read_after_the_final_report(fake_psutil, no_gpu
 
 
 # ---------------------------------------------------------------------------
-# A per-trace child figure moves no charge: it comes from inside the engine
-# process, where node code can post any figure on any trace
+# A per-trace child figure weighs exactly as thread CPU does: both are a
+# request's measured CPU, weights only. The window's total is the server's
+# own measurement whatever they say
 # ---------------------------------------------------------------------------
 
 
-def _three_callers(fake_psutil, monkeypatch, child):
-    """Two windows of A, B and C on a shared engine, A's trace posting ``child`` ms of child CPU: each window's shares.
+def _three_callers(fake_psutil, monkeypatch, thread, child):
+    """Two windows of A, B and C on a shared engine, A's trace measuring ``thread`` and ``child`` ms: each window's shares.
 
-    The first window (1.2 s of busy CPU) splits by thread CPU 100:200:300;
-    the second (0.8 s, no new thread CPU) by held-binding time 1:3.
+    The first window (1.2 s of CPU) splits by measured CPU, A's
+    ``thread + child`` to B's 200 and C's 300; in the second (0.8 s) only
+    A's figures rise, by ``child`` again, and with no rise at all it is
+    split by in-flight time 1:3.
     """
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b', 3: 'c'})
-    _window(tm, 900.0, 300.0, t1=(100.0, child, 0.0, False), t2=(200.0, 0.0, 0.0, False), t3=(300.0, 0.0, 0.0, False))
+    _window(tm, 900.0, 300.0, t1=(thread, child, 0.0, False), t2=(200.0, 0.0, 0.0, False), t3=(300.0, 0.0, 0.0, False))
     _report(tm, monkeypatch)
     first = _cpu_shares(posts)
     posts.clear()
@@ -2900,7 +2696,7 @@ def _three_callers(fake_psutil, monkeypatch, child):
         tm,
         1500.0,
         500.0,
-        t1=(100.0, 2 * child, 0.0, False),
+        t1=(thread, 2 * child, 0.0, False),
         t2=(200.0, 0.0, 0.0, False),
         t3=(300.0, 0.0, 0.0, True),
     )
@@ -2909,51 +2705,72 @@ def _three_callers(fake_psutil, monkeypatch, child):
     return first, _cpu_shares(posts)
 
 
-@pytest.mark.parametrize('forged', [1e9, -1e9])
-def test_a_child_figure_forged_on_a_requests_own_trace_moves_no_charge(fake_psutil, no_gpu, monkeypatch, forged):
-    """A's node posts any child CPU on its own trace: A, B and C each pay exactly what they pay with none."""
-    honest = _three_callers(fake_psutil, monkeypatch, 0.0)
-    assert honest[0] == pytest.approx({'a': 0.2, 'b': 0.4, 'c': 0.6})
-    assert honest[1] == pytest.approx({'a': 0.2, 'b': 0.6})
+def test_a_requests_child_cpu_weighs_on_its_own_trace_as_its_thread_cpu_does(fake_psutil, monkeypatch):
+    """A's 100 ms of thread CPU plus 300 ms of child CPU weighs 400 beside B's 200 and C's 300, of 1.2 s.
 
-    first, second = _three_callers(fake_psutil, monkeypatch, forged)
-    assert first == pytest.approx(honest[0])
-    assert second == pytest.approx(honest[1])
-
-
-@pytest.mark.parametrize('forged', [0.0, 1e9], ids=['honest', 'forged'])
-def test_a_child_figure_forged_on_another_callers_trace_moves_no_charge(fake_psutil, no_gpu, monkeypatch, forged):
-    """A's node adds child CPU to B's trace and to X's tree before X's claim lands: nobody's charge moves.
-
-    Trace ids are sequential, so a node can name another caller's. 1.2 s
-    split 1:1:2 (X's 600 ms reserved, posted when its claim lands), then
-    0.6 s split 1:2, the same with the forged figures as without.
+    With no child figure the windows split 100:200:300, then by in-flight
+    time. With it A pays for its child in each window it rose in, and B and C
+    pay less, never more. A negative figure is not a figure and weighs nothing.
     """
-    owners = {1: 'a', 2: 'b'}
-    tm, _, posts = _engine_metrics(fake_psutil, owners)
-    _window(
-        tm,
-        1000.0,
-        200.0,
-        t1=(100.0, 0.0, 0.0, False),
-        t2=(100.0, forged, 0.0, False),
-        t4=(200.0, forged, 0.0, False),
-    )
-    _report(tm, monkeypatch)
-    assert _cpu_shares(posts) == pytest.approx({'a': 0.3, 'b': 0.3})
-    posts.clear()
+    none = _three_callers(fake_psutil, monkeypatch, 100.0, 0.0)
+    assert none[0] == pytest.approx({'a': 0.2, 'b': 0.4, 'c': 0.6})
+    assert none[1] == pytest.approx({'a': 0.2, 'b': 0.6})
+    assert _three_callers(fake_psutil, monkeypatch, 100.0, -1e9) == (pytest.approx(none[0]), pytest.approx(none[1]))
 
-    owners[4] = 'x'  # X's claim lands with its closed tree
-    _window(
-        tm,
-        1400.0,
-        400.0,
-        t1=(200.0, 0.0, 0.0, False),
-        t2=(300.0, 2 * forged, 0.0, False),
-        t4=(200.0, 2 * forged, 0.0, True),
-    )
-    _report(tm, monkeypatch)
-    assert _cpu_shares(posts) == pytest.approx({'a': 0.2, 'b': 0.4, 'x': 0.6})
+    first, second = _three_callers(fake_psutil, monkeypatch, 100.0, 300.0)
+    assert first == pytest.approx({'a': 1.2 * 400 / 900, 'b': 1.2 * 200 / 900, 'c': 1.2 * 300 / 900})
+    # Only A's figures rose in the second window: it is A's
+    assert second == pytest.approx({'a': 0.8})
+    assert first['b'] < none[0]['b'] and first['c'] < none[0]['c']
+
+
+@pytest.mark.parametrize('extra', [0.0, 400.0, 1e9], ids=['none', 'some', 'huge'])
+def test_a_child_figure_on_any_trace_weighs_exactly_as_the_same_thread_cpu_would(fake_psutil, monkeypatch, extra):
+    """Child CPU on B's trace and on X's tree before its claim lands moves the split as that much thread CPU would.
+
+    A request's two figures are one weight: the same ``extra`` booked as
+    child CPU or as thread CPU gives every caller the same charge, in the
+    window it is booked in and when X's claim lands. Both figures come from
+    inside the engine process, through the one meter the engine binds
+    (``rocketlib.process``): a child figure opens no way to move a charge
+    that a thread figure does not.
+    """
+
+    def run(as_child):
+        thread, child = (0.0, extra) if as_child else (extra, 0.0)
+        owners = {1: 'a', 2: 'b'}
+        tm, _, posts = _engine_metrics(fake_psutil, owners)
+        _window(
+            tm,
+            1000.0,
+            200.0,
+            t1=(100.0, 0.0, 0.0, False),
+            t2=(100.0 + thread, child, 0.0, False),
+            t4=(200.0 + thread, child, 0.0, False),
+        )
+        _report(tm, monkeypatch)
+        first = _cpu_shares(posts)
+        posts.clear()
+
+        owners[4] = 'x'  # X's claim lands with its closed tree
+        _window(
+            tm,
+            1400.0,
+            400.0,
+            t1=(200.0, 0.0, 0.0, False),
+            t2=(300.0 + 2 * thread, 2 * child, 0.0, False),
+            t4=(200.0 + 2 * thread, 2 * child, 0.0, True),
+        )
+        _report(tm, monkeypatch)
+        return first, _cpu_shares(posts)
+
+    as_child, as_thread = run(True), run(False)
+    assert as_child[0] == pytest.approx(as_thread[0])
+    assert as_child[1] == pytest.approx(as_thread[1])
+    if not extra:
+        # 1.2 s split 1:1:2 (X's 600 ms reserved, posted when its claim lands), then 0.6 s split 1:2
+        assert as_child[0] == pytest.approx({'a': 0.3, 'b': 0.3})
+        assert as_child[1] == pytest.approx({'a': 0.2, 'b': 0.4, 'x': 0.6})
 
 
 @pytest.mark.parametrize(
@@ -2961,9 +2778,13 @@ def test_a_child_figure_forged_on_another_callers_trace_moves_no_charge(fake_psu
     [(0.0, 0.0, 0.0), (1e9, 0.0, 0.0), (0.0, 2500.0, 7000.0), (1e12, 1e12, 1e12), (-5000.0, 0.0, 1e6)],
 )
 def test_a_windows_charges_total_the_engines_busy_and_children_cpu_whatever_the_child_figures_say(
-    fake_psutil, no_gpu, monkeypatch, children
+    fake_psutil, monkeypatch, children
 ):
-    """1234.5 ms busy + 678.9 ms children: the shares total 1913.4 ms, split 100:250:400 by thread CPU, whatever each trace's child says."""
+    """1234.5 ms busy + 678.9 ms children: the shares total 1913.4 ms whatever each trace's child says.
+
+    The child figures move the split (each trace weighs by its thread CPU,
+    100:250:400, plus its child figure when that is a figure), never the total.
+    """
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b', 3: 'c'})
     one, two, three = children
     _window(tm, 1234.5, 678.9, t1=(100.0, one, 0.0, False), t2=(250.0, two, 0.0, True), t3=(400.0, three, 0.0, False))
@@ -2971,35 +2792,35 @@ def test_a_windows_charges_total_the_engines_busy_and_children_cpu_whatever_the_
 
     shares = _cpu_shares(posts)
     assert sum(shares.values()) == pytest.approx((1234.5 + 678.9) * 0.001)
-    assert shares == pytest.approx(
-        {key: 1.9134 * weight / 750.0 for key, weight in (('a', 100.0), ('b', 250.0), ('c', 400.0))}
-    )
+    weights = {'a': 100.0 + max(0.0, one), 'b': 250.0 + max(0.0, two), 'c': 400.0 + max(0.0, three)}
+    assert shares == pytest.approx({key: 1.9134 * weight / sum(weights.values()) for key, weight in weights.items()})
 
 
-def test_an_unclaimed_trees_reserved_share_takes_the_childrens_cpu_by_its_weight(fake_psutil, no_gpu, monkeypatch):
-    """A 100 ms and X's unclaimed tree 300 ms of thread CPU, of 600 ms busy + 400 ms children: A pays 250, X's 750 is reserved.
+def test_an_unclaimed_trees_reserved_share_takes_the_childrens_cpu_by_its_weight(fake_psutil, monkeypatch):
+    """A 100 ms of thread CPU; X's unclaimed tree 300 ms of thread and 400 ms of child CPU, of 600 ms busy + 400 ms children.
 
-    X's tree posts 400 ms, then 9e8, as its child CPU: neither moves its
-    reserved share, which is posted to X when its claim lands.
+    X's tree weighs 700 to A's 100: A pays 125 ms and X's 875 ms is reserved,
+    posted to X when its claim lands. A share already reserved is not moved
+    by the figure the tree's last copy carries (9e8 here).
     """
     owners = {1: 'a'}
     tm, _, posts = _engine_metrics(fake_psutil, owners)
     _window(tm, 600.0, 400.0, t1=(100.0, 0.0, 0.0, False), t2=(300.0, 400.0, 0.0, False))
     _report(tm, monkeypatch)
-    assert _cpu_shares(posts) == pytest.approx({'a': 0.25})
-    assert tm._reserved == pytest.approx({2: 750.0})
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.125})
+    assert tm._reserved == pytest.approx({2: 875.0})
     posts.clear()
 
-    owners[2] = 'x'  # the claim lands with the closed tree, its child figure forged up
+    owners[2] = 'x'  # the claim lands with the closed tree, its child figure far higher
     _window(tm, 600.0, 400.0, t1=(100.0, 0.0, 0.0, False), t2=(300.0, 9e8, 0.0, True))
     _report(tm, monkeypatch)
-    assert _cpu_shares(posts) == pytest.approx({'x': 0.75})
+    assert _cpu_shares(posts) == pytest.approx({'x': 0.875})
     assert tm._reserved == {} and tm._weighed == {}
 
 
 @pytest.mark.parametrize('beside_co_tree', [False, True], ids=['alone', 'beside_a_co_tree'])
-def test_a_tree_given_up_holds_its_reserved_share_with_no_child_term(fake_psutil, no_gpu, monkeypatch, beside_co_tree):
-    """S (never claimed) posts 9e8 ms of child CPU; it holds its weight's share of busy + children, nothing more.
+def test_a_tree_given_up_holds_its_reserved_share_by_its_thread_and_child_cpu(fake_psutil, monkeypatch, beside_co_tree):
+    """S (never claimed) measures 100 ms on its threads and 100 ms in a child; it holds its 200's share of busy + children.
 
     Alone with A (100) and B (300): S's 200 of 1.2 s holds 400 ms. Beside
     X's tree (200, claimed after the report) of 1.6 s, S holds 400 ms and X
@@ -3010,10 +2831,10 @@ def test_a_tree_given_up_holds_its_reserved_share_with_no_child_term(fake_psutil
     """
     owners = {1: 'a', 2: 'b'}
     tm, _, posts = _engine_metrics(fake_psutil, owners)
-    traces = {'t1': (100.0, 0.0, 0.0, True), 't2': (300.0, 0.0, 0.0, True), 't3': (200.0, 9e8, 0.0, True)}
+    traces = {'t1': (100.0, 0.0, 0.0, True), 't2': (300.0, 0.0, 0.0, True), 't3': (100.0, 100.0, 0.0, True)}
     busy = 800.0
     if beside_co_tree:
-        traces['t4'] = (200.0, 9e8, 0.0, True)
+        traces['t4'] = (100.0, 100.0, 0.0, True)
         busy = 1200.0
     _window(tm, busy, 400.0, **traces)
     _report(tm, monkeypatch)
@@ -3032,9 +2853,7 @@ def test_a_tree_given_up_holds_its_reserved_share_with_no_child_term(fake_psutil
     assert tm._reserved == {}
 
 
-def test_a_private_engines_owner_pays_busy_and_children_whatever_the_child_figures_say(
-    fake_psutil, no_gpu, monkeypatch
-):
+def test_a_private_engines_owner_pays_busy_and_children_whatever_the_child_figures_say(fake_psutil, monkeypatch):
     """The owner path is unchanged: busy + children on the owner's line (2.5 s, then 4 s in all), no shares, forged figures or not."""
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'}, shared=False)
     _window(tm, 2000.0, 500.0, t1=(100.0, 9e8, 0.0, False), t2=(0.0, 9e8, 0.0, True))
@@ -3048,6 +2867,66 @@ def test_a_private_engines_owner_pays_busy_and_children_whatever_the_child_figur
     assert lines['cpu_utilization'] == pytest.approx(4.0)
     assert tm._owner_cpu_ms == pytest.approx(4000.0)
     assert _cpu_shares(posts) == {}
+
+
+def test_a_request_that_ran_only_a_child_process_pays_for_its_childs_cpu(fake_psutil, monkeypatch):
+    """A's request ran a child process for 900 ms and booked no thread CPU; B's booked 100 ms on its thread.
+
+    Both were in flight the whole 1 s window, by the server's own records
+    (``request_began`` / ``request_ended``), with the bound on. The engine's
+    1 s is the child's 900 ms and B's 100 ms: A pays 0.9 s and B 0.1 s, so
+    B never pays for the program A's request started.
+    """
+    clock = _monotonic(monkeypatch)
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'}, seeded=False)
+    tm.request_began('a')
+    tm.request_began('b')
+    clock.now += 1.0
+    tm.request_ended('a')
+    tm.request_ended('b')
+    _busy_cpu(tm, 1000.0)
+    tm.merge_subprocess_metrics(_snapshot(100.0, 900.0, t1=(0.0, 900.0, 0.0, False), t2=(100.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.9, 'b': 0.1})
+
+
+def test_a_child_only_tree_not_yet_claimed_has_its_childs_cpu_reserved_for_its_claim(fake_psutil, monkeypatch):
+    """X's tree ran only a child (300 ms) beside A's 100 ms of thread CPU, and its claim has not landed: A pays 0.1 s.
+
+    The 300 ms is reserved for X's tree by its child CPU and posted to X when
+    the claim lands, never charged to A.
+    """
+    owners = {1: 'a'}
+    tm, _, posts = _engine_metrics(fake_psutil, owners)
+    _window(tm, 100.0, 300.0, t1=(100.0, 0.0, 0.0, False), t2=(0.0, 300.0, 0.0, False))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.1})
+    assert tm._reserved == pytest.approx({2: 300.0})
+    posts.clear()
+
+    owners[2] = 'x'  # the claim lands with the closed tree
+    _window(tm, 100.0, 300.0, t1=(100.0, 0.0, 0.0, False), t2=(0.0, 300.0, 0.0, True))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'x': 0.3})
+    assert tm._reserved == {} and tm._weighed == {}
+
+
+def test_a_child_only_tree_given_up_before_its_window_is_split_weighs_there_charged_to_nobody(fake_psutil, monkeypatch):
+    """S, never claimed, ran only a child (300 ms) beside A's 100 ms of thread CPU, and is given up before the split.
+
+    S's child CPU still weighs in that window: A pays its own 100 ms and
+    S's 300 ms is charged to nobody, never to A.
+    """
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    _window(tm, 100.0, 300.0, t1=(100.0, 0.0, 0.0, False), t2=(0.0, 300.0, 0.0, True))
+    _lapse(tm, 2)
+    _window(tm, 100.0, 300.0, t1=(100.0, 0.0, 0.0, False))
+    assert 2 not in tm._orphans
+    _report(tm, monkeypatch)
+
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.1})
+    assert tm._reserved == {}
 
 
 # ---------------------------------------------------------------------------
@@ -3114,7 +2993,7 @@ def test_the_allow_list_names_only_the_server_measured_metrics():
 @pytest.mark.parametrize('on', ['1', '2'], ids=['own_trace', 'another_callers_trace'])
 @pytest.mark.parametrize(('half', 'name', 'value', 'rate'), _UNPRICED_FIGURES, ids=[f[1] for f in _UNPRICED_FIGURES])
 def test_a_figure_off_the_allow_list_a_node_posts_on_any_trace_charges_nobody(
-    fake_psutil, no_gpu, monkeypatch, half, name, value, rate, on, shared
+    fake_psutil, monkeypatch, half, name, value, rate, on, shared
 ):
     """A's node posts an unpriced figure (a million times over, with a rate row) on its own trace or on B's: nobody pays.
 
@@ -3155,7 +3034,7 @@ def _charged(posts):
 @pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
 @pytest.mark.parametrize(('name', 'value', 'rate', 'line'), _GPU_FIGURES, ids=[f[0] for f in _GPU_FIGURES])
 def test_a_requests_gpu_charges_its_own_caller_on_every_engine(
-    fake_psutil, no_gpu, monkeypatch, name, value, rate, line, shared
+    fake_psutil, monkeypatch, name, value, rate, line, shared
 ):
     """A's request booked GPU on its own context: A's row is charged it, B's nothing, on a shared engine and a private one.
 
@@ -3191,7 +3070,7 @@ def test_a_requests_gpu_charges_its_own_caller_on_every_engine(
     assert tm.tokens_for(usage) == pytest.approx({'tokens': value * rate})
 
 
-def test_gpu_named_onto_a_foreign_trace_through_add_time_to_charges_nobody(fake_psutil, no_gpu, monkeypatch):
+def test_gpu_named_onto_a_foreign_trace_through_add_time_to_charges_nobody(fake_psutil, monkeypatch):
     """A's node names B's tree in ``metrics._add_time_to`` with GPU: the figure reaches the engine totals only, and B pays nothing.
 
     The snapshot is the real metrics singleton's report, as the engine sends it.
@@ -3218,12 +3097,14 @@ def test_gpu_named_onto_a_foreign_trace_through_add_time_to_charges_nobody(fake_
 
     assert 2 in tm._final_usage, "B's tree was final, so a GPU figure on it would have been priced"
     assert tm.control_tokens('b')['gpu_inference'] == 0.0 and tm.control_tokens('b')['gpu_memory'] == 0.0
-    assert _cpu_shares(posts) == pytest.approx({'a': 0.5, 'b': 0.5})
+    # The child key is one the meter books onto a tree, so it reaches B's and weighs there with B's
+    # thread CPU (100 to 105 of the 1 s), as the engine says of that private call; the GPU keys reach no tree
+    assert _cpu_shares(posts) == pytest.approx({'a': 100.0 / 205.0, 'b': 105.0 / 205.0})
     assert _posted_tokens(posts) == pytest.approx(1.0)  # the CPU split alone
     assert (status.tokens.gpu_inference, status.tokens.gpu_memory) == (0.0, 0.0)
 
 
-def test_a_node_cannot_bind_another_requests_tree_for_its_gpu(fake_psutil, no_gpu, monkeypatch):
+def test_a_node_cannot_bind_another_requests_tree_for_its_gpu(fake_psutil, monkeypatch):
     """R389: A's node tries to bind B's tree before its inference: there is no such call, A pays the GPU, B nothing.
 
     The snapshot is the real metrics singleton's report, as the engine sends it.
@@ -3253,7 +3134,7 @@ def test_a_node_cannot_bind_another_requests_tree_for_its_gpu(fake_psutil, no_gp
     assert tm.control_tokens('a')['gpu_inference'] == pytest.approx(400.0 * 0.005)
 
 
-def test_gpu_after_a_nodes_attempt_to_close_its_tree_early_is_charged_to_its_request(fake_psutil, no_gpu, monkeypatch):
+def test_gpu_after_a_nodes_attempt_to_close_its_tree_early_is_charged_to_its_request(fake_psutil, monkeypatch):
     """R389: A's node tries to close its own tree before its inference and a snapshot goes out meanwhile: A still pays the GPU.
 
     Closing a tree is the engine's alone, at its binding's end, so the tree
@@ -3305,7 +3186,7 @@ def _priced(fake_psutil, monkeypatch, snapshot, owners=None):
     return tm, posts
 
 
-def test_a_negative_cpu_figure_from_a_node_moves_no_cpu_onto_another_caller(fake_psutil, no_gpu, monkeypatch):
+def test_a_negative_cpu_figure_from_a_node_moves_no_cpu_onto_another_caller(fake_psutil, monkeypatch):
     """Item 1: A's node books cpu_thread -1e12 to zero its weight; refused, and the shared CPU splits A 0.5, B 0.5."""
     from ai.web.metrics.metrics import MetricsManager
 
@@ -3323,7 +3204,7 @@ def test_a_negative_cpu_figure_from_a_node_moves_no_cpu_onto_another_caller(fake
     assert _cpu_shares(posts) == pytest.approx({'a': 0.5, 'b': 0.5})
 
 
-def test_a_gpu_figure_from_a_node_neither_erases_nor_adds_gpu(fake_psutil, no_gpu, monkeypatch):
+def test_a_gpu_figure_from_a_node_neither_erases_nor_adds_gpu(fake_psutil, monkeypatch):
     """Item 1: A's node books gpu_compute -400 (erase) and +1e6 (no engine measured it); both refused, A pays the engine's 400 ms."""
     from ai.web.metrics.metrics import MetricsManager
 
@@ -3345,7 +3226,7 @@ def test_a_gpu_figure_from_a_node_neither_erases_nor_adds_gpu(fake_psutil, no_gp
     assert tm.control_tokens('b')['gpu_inference'] == 0.0
 
 
-def test_a_poisoned_figure_from_a_node_stops_no_snapshot(fake_psutil, no_gpu, monkeypatch):
+def test_a_poisoned_figure_from_a_node_stops_no_snapshot(fake_psutil, monkeypatch):
     """Item 2: A's node books a count past 64 bits and an event the engine cannot write; the snapshot still goes out, and A pays its GPU.
 
     The engine writes a snapshot as JSON with 64-bit integers and strict
@@ -3376,7 +3257,8 @@ def test_a_poisoned_figure_from_a_node_stops_no_snapshot(fake_psutil, no_gpu, mo
 
 
 @pytest.mark.parametrize('billed', [False, True], ids=['startup-unpaid', 'startup-billed'])
-def test_work_a_node_puts_in_a_pools_create_moves_no_cpu(fake_psutil, no_gpu, monkeypatch, billed):
+@pytest.mark.full
+def test_work_a_node_puts_in_a_pools_create_moves_no_cpu(fake_psutil, monkeypatch, billed):
     """Item 3: A's node cannot define a pool in its request; a pool from beginGlobal makes A's item with 150 ms of work.
 
     Start-up unpaid (the default, today's billing): the work is charged to no
@@ -3432,9 +3314,7 @@ def test_work_a_node_puts_in_a_pools_create_moves_no_cpu(fake_psutil, no_gpu, mo
     assert _cpu_shares(posts) == pytest.approx({'a': 0.5, 'b': 0.5})
 
 
-def test_a_node_that_sets_the_request_variable_to_another_tree_charges_that_caller_nothing(
-    fake_psutil, no_gpu, monkeypatch
-):
+def test_a_node_that_sets_the_request_variable_to_another_tree_charges_that_caller_nothing(fake_psutil, monkeypatch):
     """Item 4: A's node finds the request variable by name and sets B's bare id before its inference: B pays no GPU."""
     import contextvars
 
@@ -3458,7 +3338,7 @@ def test_a_node_that_sets_the_request_variable_to_another_tree_charges_that_call
     assert [post for post in posts if post[0] == 'b' and post[1].get('tokens', 0.0) >= 1.0] == []
 
 
-def test_a_forged_manager_in_the_engine_charges_another_caller_nothing(fake_psutil, no_gpu, monkeypatch, tmp_path):
+def test_a_forged_manager_in_the_engine_charges_another_caller_nothing(fake_psutil, monkeypatch, tmp_path):
     """Item 5: node code in a real engine rebinds the public manager to one naming B's tree; the engine writes its own snapshot."""
     import subprocess
 
@@ -3494,7 +3374,7 @@ def test_a_forged_manager_in_the_engine_charges_another_caller_nothing(fake_psut
     assert [post for post in posts if post[0] == 'b' and post[1].get('tokens', 0.0) >= 1.0] == []
 
 
-def test_the_shared_cpu_split_is_the_same_with_or_without_the_requests_figures(fake_psutil, no_gpu, monkeypatch):
+def test_the_shared_cpu_split_is_the_same_with_or_without_the_requests_figures(fake_psutil, monkeypatch):
     """Every figure at once on A's and B's trees: the shared engine's CPU split is A 0.3, B 0.9 either way.
 
     Converted: the GPU figures are now posted to the trees' callers, so the
@@ -3540,7 +3420,7 @@ def _posted_tokens(posts):
     return sum(sum(tokens.values()) for _, tokens, _ in posts)
 
 
-def test_tokens_for_rounds_each_metric_and_drops_one_that_rounds_to_nothing(fake_psutil, no_gpu, mock_billing_rates):
+def test_tokens_for_rounds_each_metric_and_drops_one_that_rounds_to_nothing(fake_psutil, mock_billing_rates):
     """0.008 ms of GPU is 0.00004 tokens: rounded to 4 places it is nothing; 0.5 GB-s of GPU memory is kept.
 
     Converted: the kept figure was the tree's hold, which is never priced now.
@@ -3551,7 +3431,7 @@ def test_tokens_for_rounds_each_metric_and_drops_one_that_rounds_to_nothing(fake
     assert tm.tokens_for(usage) == {'tokens': 1.0}
 
 
-def test_a_shared_engine_shows_none_of_what_rounded_to_no_charge(fake_psutil, no_gpu, monkeypatch):
+def test_a_shared_engine_shows_none_of_what_rounded_to_no_charge(fake_psutil, monkeypatch):
     """2,500 requests at 0.00004 GPU tokens (and 0.00004 held) each: each charge rounds to 0, so 0 is posted and 0 shown.
 
     Unrounded, the control and the task would show 0.1 of GPU and 0.1 held that nobody was charged.
@@ -3567,7 +3447,7 @@ def test_a_shared_engine_shows_none_of_what_rounded_to_no_charge(fake_psutil, no
     assert (status.tokens.gpu_inference, status.tokens.custom, status.tokens.total) == (0.0, {}, 0.0)
 
 
-def test_every_engine_posts_its_requests_gpu_rounded_and_shows_what_it_posted(fake_psutil, no_gpu, monkeypatch):
+def test_every_engine_posts_its_requests_gpu_rounded_and_shows_what_it_posted(fake_psutil, monkeypatch):
     """2,500 requests at 0.00016 GPU tokens each: each caller's row is posted 0.0002, 0.5 in all, not the unrounded 0.4.
 
     Converted: a shared engine used to post a request's GPU to nobody; it
@@ -3598,7 +3478,7 @@ def _with_llm_rate(monkeypatch):
 
 
 @pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
-def test_an_engine_prices_only_a_trees_gpu_and_nothing_books_usage_beside_it(fake_psutil, no_gpu, monkeypatch, shared):
+def test_an_engine_prices_only_a_trees_gpu_and_nothing_books_usage_beside_it(fake_psutil, monkeypatch, shared):
     """A request's own hold and LLM count post nothing and show nowhere; its GPU posts under 'tokens'.
 
     An LLM count is advisory: even with a rate row it posts nothing and
@@ -3638,7 +3518,7 @@ _EGRESS_IN = 'egress.bytes_in:openai'
 
 @pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
 def test_llm_egress_and_cpu_memory_post_nothing_while_cpu_time_gpu_time_and_gpu_memory_still_do(
-    fake_psutil, no_gpu, monkeypatch, shared
+    fake_psutil, monkeypatch, shared
 ):
     """Confirmed by Rod, 2026-12-06: LLM and egress usage is advisory, CPU memory is monitoring; CPU time, GPU time and GPU memory are billed.
 
@@ -3701,7 +3581,7 @@ def _known_controls(tm, *keys):
 
 @pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
 def test_a_trees_own_llm_counts_show_on_its_control_and_a_rate_row_on_them_still_posts_nothing(
-    fake_psutil, no_gpu, monkeypatch, shared
+    fake_psutil, monkeypatch, shared
 ):
     """R520 (Status's conditions): the counts come from the tree's own report, with no proxy involved, and are never priced.
 
@@ -3729,7 +3609,7 @@ def test_a_trees_own_llm_counts_show_on_its_control_and_a_rate_row_on_them_still
     assert status.tokens.custom == {} and tm.control_tokens('a')['custom'] == {}
 
 
-def test_a_late_copy_adds_what_it_carries_beyond_the_count_shown_once(fake_psutil, no_gpu, monkeypatch):
+def test_a_late_copy_adds_what_it_carries_beyond_the_count_shown_once(fake_psutil, monkeypatch):
     """A tree final at 600 input tokens; the engine's last copy says 800: the control shows 800, once, and an older copy adds nothing."""
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
     tm.merge_subprocess_metrics(_tree_copy(1, {_LLM_INPUT: 600}))
@@ -3743,7 +3623,7 @@ def test_a_late_copy_adds_what_it_carries_beyond_the_count_shown_once(fake_psuti
     assert [post for post in posts if post[1]] == []
 
 
-def test_each_control_reads_only_its_own_trees_counts_and_a_copy_of_them(fake_psutil, no_gpu, monkeypatch):
+def test_each_control_reads_only_its_own_trees_counts_and_a_copy_of_them(fake_psutil, monkeypatch):
     """Nothing crosses a control (so nothing crosses an org): a holder's counts are its own trees', handed out as copies."""
     tm, _, _posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
     tm.merge_subprocess_metrics(_ended(tm, _tree_copy(1, {_LLM_INPUT: 7})))
@@ -3757,14 +3637,14 @@ def test_each_control_reads_only_its_own_trees_counts_and_a_copy_of_them(fake_ps
     assert tm.all_control_advisory() == {'a': {_LLM_INPUT: 7}, 'b': {_LLM_OUTPUT: 9}}
 
 
-def test_a_count_that_is_not_positive_adds_nothing_to_what_only_grows(fake_psutil, no_gpu, monkeypatch):
+def test_a_count_that_is_not_positive_adds_nothing_to_what_only_grows(fake_psutil, monkeypatch):
     tm, _, _posts = _engine_metrics(fake_psutil, {1: 'a'})
     tm.merge_subprocess_metrics(_ended(tm, _tree_copy(1, {_LLM_INPUT: 10, _LLM_OUTPUT: 0})))
     assert tm.control_advisory('a') == {_LLM_INPUT: 10}
 
 
 def test_a_controls_counts_hold_a_bounded_number_of_models_the_rest_under_the_providers_overflow(
-    fake_psutil, no_gpu, monkeypatch
+    fake_psutil, monkeypatch
 ):
     """R520: trees naming 100 models leave 64 per-model names on the control and the rest summed under ...:other."""
     from ai.llm_usage import CONST_LLM_MODEL_NAMES_MAX
@@ -3780,7 +3660,7 @@ def test_a_controls_counts_hold_a_bounded_number_of_models_the_rest_under_the_pr
     assert sum(shown.values()) == 300
 
 
-def test_a_late_copy_with_a_count_that_is_not_a_number_still_books_its_gpu(fake_psutil, no_gpu, monkeypatch):
+def test_a_late_copy_with_a_count_that_is_not_a_number_still_books_its_gpu(fake_psutil, monkeypatch):
     """R520 (m6): the counts shown come after the billable top-up and skip a figure they cannot read; GPU is still posted."""
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
     tm.merge_subprocess_metrics(_tree_copy(1, {_LLM_INPUT: 600}, gpu_ms=600.0))
@@ -3793,7 +3673,7 @@ def test_a_late_copy_with_a_count_that_is_not_a_number_still_books_its_gpu(fake_
 
 
 def test_a_counter_that_is_not_a_finite_number_is_left_out_and_stops_nothing_else_in_the_snapshot(
-    fake_psutil, no_gpu, monkeypatch
+    fake_psutil, monkeypatch
 ):
     """R530: a copy's NaN, infinite, text or null counter is left out; the same snapshot's other trees are still booked.
 
@@ -3826,9 +3706,7 @@ def _taken(posts):
     return sorted(post for post in posts if post[1])
 
 
-def test_engine_wide_figures_that_are_not_numbers_are_left_out_and_the_trees_are_taken(
-    fake_psutil, no_gpu, monkeypatch
-):
+def test_engine_wide_figures_that_are_not_numbers_are_left_out_and_the_trees_are_taken(fake_psutil, monkeypatch):
     """R530: the snapshot's own timers and counters: text and null are left out, never raised; its trees are taken."""
     tm, _, posts = _engine_metrics(fake_psutil, {2: 'b'})
     snapshot = _snapshot(0.0, 0.0)
@@ -3843,9 +3721,7 @@ def test_engine_wide_figures_that_are_not_numbers_are_left_out_and_the_trees_are
     assert _taken(posts) == [('b', {'tokens': 2.0}, 0)]
 
 
-def test_an_engine_block_figure_that_is_not_a_number_is_left_out_and_the_trees_are_taken(
-    fake_psutil, no_gpu, monkeypatch
-):
+def test_an_engine_block_figure_that_is_not_a_number_is_left_out_and_the_trees_are_taken(fake_psutil, monkeypatch):
     """R530: the engine block feeds the health lines only; a figure in it that is not a finite number is left out."""
     tm, _, posts = _engine_metrics(fake_psutil, {2: 'b'})
     snapshot = _snapshot(0.0, 0.0)
@@ -3860,7 +3736,7 @@ def test_an_engine_block_figure_that_is_not_a_number_is_left_out_and_the_trees_a
 
 
 def test_an_unclaimed_open_trees_figure_that_is_not_a_number_is_left_out_and_later_trees_are_taken(
-    fake_psutil, no_gpu, monkeypatch
+    fake_psutil, monkeypatch
 ):
     """R530: a tree nobody has claimed yet keeps its split figures at their highest; one that is text is left out."""
     tm, _, posts = _engine_metrics(fake_psutil, {2: 'b'})
@@ -3876,7 +3752,7 @@ def test_an_unclaimed_open_trees_figure_that_is_not_a_number_is_left_out_and_lat
     assert _taken(posts) == [('b', {'tokens': 2.0}, 0)]
 
 
-def test_an_orphaned_trees_figure_that_is_not_a_number_is_read_as_nothing(fake_psutil, no_gpu, monkeypatch):
+def test_an_orphaned_trees_figure_that_is_not_a_number_is_read_as_nothing(fake_psutil, monkeypatch):
     """R530: a closed copy that waits for its claim is read for the CPU split; a figure that is text counts as 0."""
     tm, _, _posts = _engine_metrics(fake_psutil, {})
     snapshot = _snapshot(0.0, 0.0)
@@ -3887,7 +3763,7 @@ def test_an_orphaned_trees_figure_that_is_not_a_number_is_read_as_nothing(fake_p
     assert tm._unclaimed_trees()[9] == {'cpu_thread': 4.0, 'cpu_child': 0.0}
 
 
-def test_a_trees_gpu_figure_that_is_not_finite_is_left_out(fake_psutil, no_gpu, monkeypatch):
+def test_a_trees_gpu_figure_that_is_not_finite_is_left_out(fake_psutil, monkeypatch):
     """R530: a tree copy's timers: an infinite or text figure is left out; the tree's other figures are taken."""
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
     snapshot = _snapshot(0.0, 0.0)
@@ -3905,7 +3781,7 @@ def test_a_trees_gpu_figure_that_is_not_finite_is_left_out(fake_psutil, no_gpu, 
     assert tm._final_usage[1].timers == {'hold_time': 9.0}
 
 
-def test_a_late_copys_gpu_figure_that_is_not_finite_adds_nothing(fake_psutil, no_gpu, monkeypatch):
+def test_a_late_copys_gpu_figure_that_is_not_finite_adds_nothing(fake_psutil, monkeypatch):
     """R530: a late copy of a final tree: an infinite figure is left out, so it adds nothing to what was taken."""
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
     tm.merge_subprocess_metrics(_gpu_copy(1, 600.0, closed=True))
@@ -3917,7 +3793,7 @@ def test_a_late_copys_gpu_figure_that_is_not_finite_adds_nothing(fake_psutil, no
     assert _taken(posts) == [('a', {'tokens': 3.0}, 0)]
 
 
-def test_a_snapshot_with_one_bad_tree_bills_the_other_trees_exactly_as_without_it(fake_psutil, no_gpu, monkeypatch):
+def test_a_snapshot_with_one_bad_tree_bills_the_other_trees_exactly_as_without_it(fake_psutil, monkeypatch):
     """R530: the good trees of a snapshot are billed the same whether or not it also carries a tree whose figures are bad."""
 
     def billed(with_bad_tree):
@@ -3944,7 +3820,7 @@ def test_a_snapshot_with_one_bad_tree_bills_the_other_trees_exactly_as_without_i
     assert bad == []
 
 
-def test_a_negative_figure_is_left_out_like_any_other_that_is_not_a_figure(fake_psutil, no_gpu, monkeypatch):
+def test_a_negative_figure_is_left_out_like_any_other_that_is_not_a_figure(fake_psutil, monkeypatch):
     """R530: the engine writes no negative timer or count, so a negative one is left out, in a tree copy and the engine block."""
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
     snapshot = _snapshot(0.0, 0.0)
@@ -3986,9 +3862,7 @@ def _owner_gpu_line(fake_psutil, monkeypatch, snapshots):
     return lines
 
 
-def test_a_gpu_timer_that_turns_invalid_leaves_the_owner_charged_its_last_valid_figure(
-    fake_psutil, no_gpu, monkeypatch
-):
+def test_a_gpu_timer_that_turns_invalid_leaves_the_owner_charged_its_last_valid_figure(fake_psutil, monkeypatch):
     """CodeRabbit (#3795, Acem1): an invalid figure leaves the last valid one in place; the charge is the valid sequence's.
 
     600 ms of GPU at 0.005 tokens/ms is a 3-token owner line, then a snapshot
@@ -4010,7 +3884,126 @@ def test_a_gpu_timer_that_turns_invalid_leaves_the_owner_charged_its_last_valid_
     assert _owner_gpu_line(fake_psutil, monkeypatch, [valid, invalid]) == [3.0, 3.0]
 
 
-def test_an_invalid_engine_wide_figure_leaves_the_last_valid_one_and_a_valid_one_replaces_it(fake_psutil, no_gpu):
+def _owner_lines_across_a_rate_change(fake_psutil, monkeypatch, name, rate):
+    """A private engine's owner debit lines as the ledger holds them after a report at the test rates, and after one more with ``name`` at ``rate``."""
+    held = {}
+
+    async def apply_debit(**row):
+        # Each line is a cumulative total under one key per run: a write replaces the row
+        held[row['description']] = row['amount']
+        return True
+
+    monkeypatch.setattr(sys.modules['ai.account'].account, 'apply_debit', apply_debit)
+    tm, _ = _make_metrics(fake_psutil)
+    tm.org_id, tm.user_id, tm.team_id, tm.billing_run_id = 'org-1', 'user-a', 'team-1', 'run-1'
+    # The owner's measured CPU and the engine's GPU figures, each a positive line at the test rates
+    tm._owner_cpu_ms = 4000.0
+    tm.merge_subprocess_metrics({'timers': {'gpu_compute': 600.0, 'gpu_memory': 3.0}})
+    asyncio.run(tm._report_to_billing_system())
+    before = dict(held)
+    rates = {**_TEST_BILLING_RATES, name: rate}
+    monkeypatch.setattr(sys.modules['ai.account'].account.get_billing_rates, 'return_value', rates)
+    asyncio.run(tm._report_to_billing_system())
+    return before, dict(held)
+
+
+@pytest.mark.parametrize('rate', [float('nan'), float('inf'), float('-inf')], ids=['nan', 'inf', '-inf'])
+@pytest.mark.parametrize('name', ['cpu_compute', 'gpu_compute', 'gpu_memory'])
+def test_a_rate_that_is_not_a_finite_number_never_lowers_an_owner_line_already_written(
+    fake_psutil, monkeypatch, name, rate
+):
+    """A cumulative line replaces its row: priced at a rate that is no number, it would take back charges already posted.
+
+    Such a rate is read as one that cannot be read: that resource's line is
+    not written in that report, so the row the last valid report wrote stands.
+    """
+    before, after = _owner_lines_across_a_rate_change(fake_psutil, monkeypatch, name, rate)
+    assert set(before) == {'cpu_utilization', 'gpu_inference', 'gpu_memory'}
+    assert all(amount > 0 for amount in before.values())
+    for line, amount in before.items():
+        assert after[line] >= amount, (line, amount, after[line])
+
+
+@pytest.mark.parametrize('rate', [float('nan'), float('inf'), 'text', None], ids=['nan', 'inf', 'text', 'none'])
+def test_a_rate_that_is_not_a_finite_number_posts_nothing_for_a_request(monkeypatch, rate):
+    """The per-request path prices nothing at such a rate, and never raises out of the report for it."""
+    rates = {**_TEST_BILLING_RATES, 'gpu_compute': rate}
+    monkeypatch.setattr(sys.modules['ai.account'].account.get_billing_rates, 'return_value', rates)
+    usage = task_metrics.TraceUsage(control_key='a', timers={'gpu_compute': 600.0, 'gpu_memory': 3.0})
+    assert task_metrics.TaskMetrics._priced(usage) == [('gpu_memory', 'tokens', 6.0)]
+
+
+_UNUSABLE_RATES = pytest.mark.parametrize(
+    'rate', [None, 'text', float('nan'), float('inf')], ids=['none', 'text', 'nan', 'inf']
+)
+
+
+@_UNUSABLE_RATES
+def test_a_cpu_rate_that_is_no_price_posts_no_share_and_still_counts_the_windows_requests(
+    fake_psutil, monkeypatch, rate
+):
+    """A shared engine's split at a ``cpu_compute`` rate that is no positive finite number: no share, every count posted.
+
+    The window is taken once its charges are worked out, so whatever its
+    posting loop does not post is lost: at such a rate each control's
+    requests are posted with no tokens, as a control with no share's are,
+    and nothing is charged against its bound.
+    """
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
+    _window(tm, 3000.0, 0.0, t1=(200.0, 0.0, 0.0, False), t2=(1800.0, 0.0, 0.0, False))
+    tm._in_flight['a'].requests = 2
+    tm._in_flight['b'].requests = 3
+    rates = {**_TEST_BILLING_RATES, 'cpu_compute': rate}
+    monkeypatch.setattr(sys.modules['ai.account'].account.get_billing_rates, 'return_value', rates)
+
+    raised = None
+    try:
+        tm._bill_cpu()
+    except Exception as e:  # noqa: BLE001 - what the split raised is asserted last, after what it left behind
+        raised = e
+
+    # The window was taken, and each control's requests posted with it, with no tokens
+    assert tm._busy_cpu_ms == 0.0
+    assert sorted(posts) == [('a', {'tokens': 0.0}, 2), ('b', {'tokens': 0.0}, 3)]
+    assert posts.shares == []
+    assert tm._in_flight['a'].charged_ms == 0.0 and tm._in_flight['b'].charged_ms == 0.0
+    assert raised is None
+
+
+@_UNUSABLE_RATES
+def test_a_claim_landing_at_a_cpu_rate_that_is_no_price_posts_no_share_and_takes_the_snapshot(
+    fake_psutil, monkeypatch, rate
+):
+    """X's tree is claimed with 0.5 reserved while ``cpu_compute`` is no positive finite number: nothing is posted for it.
+
+    The claim lands while a snapshot is merged: the rest of that snapshot
+    (A's next figures) is taken all the same, and the reserved share goes
+    to nobody, as a share at a rate that is no price does.
+    """
+    owners = {1: 'a'}
+    tm, _, posts = _engine_metrics(fake_psutil, owners)
+    _window(tm, 600.0, 0.0, t1=(100.0, 0.0, 0.0, False), t2=(500.0, 0.0, 0.0, True))
+    _report(tm, monkeypatch)
+    assert tm._reserved == pytest.approx({2: 500.0})
+    posts.clear()
+    rates = {**_TEST_BILLING_RATES, 'cpu_compute': rate}
+    monkeypatch.setattr(sys.modules['ai.account'].account.get_billing_rates, 'return_value', rates)
+
+    owners[2] = 'x'
+    raised = None
+    try:
+        _window(tm, 700.0, 0.0, t1=(200.0, 0.0, 0.0, False))
+    except Exception as e:  # noqa: BLE001 - what the merge raised is asserted last, after what it left behind
+        raised = e
+
+    assert tm.traces[1].timers['cpu_thread'] == 200.0
+    assert 2 not in tm._orphans and tm._reserved == {}
+    assert posts.shares == []
+    assert tm._in_flight['x'].charged_ms == 0.0
+    assert raised is None
+
+
+def test_an_invalid_engine_wide_figure_leaves_the_last_valid_one_and_a_valid_one_replaces_it(fake_psutil):
     """R530: the engine-wide timers and counters; a valid figure replaces (never adds), a name no longer carried goes."""
     tm, _ = _make_metrics(fake_psutil)
     tm.merge_subprocess_metrics({'timers': {'gpu_compute': 600.0, 'hold_time': 5.0}, 'counters': {'calls': 2}})
@@ -4032,7 +4025,7 @@ def test_an_invalid_engine_wide_figure_leaves_the_last_valid_one_and_a_valid_one
     assert tm._subprocess_counters == {}
 
 
-def test_an_orphaned_trees_invalid_figure_leaves_its_last_valid_one_in_place(fake_psutil, no_gpu, monkeypatch):
+def test_an_orphaned_trees_invalid_figure_leaves_its_last_valid_one_in_place(fake_psutil, monkeypatch):
     """R530: a closed copy waiting for its claim keeps the tree's last valid figure: its open one held, else an earlier closed copy's."""
     tm, _, _posts = _engine_metrics(fake_psutil, {})
 
@@ -4051,7 +4044,7 @@ def test_an_orphaned_trees_invalid_figure_leaves_its_last_valid_one_in_place(fak
     assert tm._unclaimed_trees()[9] == {'cpu_thread': 5.0, 'cpu_child': 7.0}
 
 
-def test_numeric_text_is_not_a_figure(fake_psutil, no_gpu, monkeypatch):
+def test_numeric_text_is_not_a_figure(fake_psutil, monkeypatch):
     """CodeRabbit (#3795, Acem0): only a JSON number is a figure; text that reads as a number ("7e2") is left out, never 700."""
     assert [task_metrics._finite(value) for value in ('7e2', '600', 'nan', True)] == [None] * 4
     assert [task_metrics._finite(value) for value in (7e2, 3, 0)] == [700.0, 3.0, 0.0]
@@ -4065,7 +4058,259 @@ def test_numeric_text_is_not_a_figure(fake_psutil, no_gpu, monkeypatch):
     assert _taken(posts) == [('a', {'tokens': 1.0}, 0)]
 
 
-def test_a_tree_whose_pricing_fails_still_shows_its_llm_counts(fake_psutil, no_gpu, monkeypatch):
+# ---------------------------------------------------------------------------
+# A snapshot figure above what the engine can write (a timer over its bound,
+# a count over its bound) is not a figure, and no priced amount is ever one
+# that is not finite
+# ---------------------------------------------------------------------------
+
+#: The engine's bounds: the most a timer and a counter can hold in a snapshot it writes
+_TIMER_MAX = 1e12
+_COUNTER_MAX = 2**53
+
+#: Figures no engine writes; the second times a rate above 1 is infinite
+_OVER_BOUND = [1e308, 1.7e308]
+
+
+def _all_finite_and_within(amounts, most):
+    """Whether every amount is a finite number from 0 to ``most``."""
+    return all(math.isfinite(amount) and 0 <= amount <= most for amount in amounts)
+
+
+@pytest.mark.parametrize('figure', _OVER_BOUND)
+@pytest.mark.parametrize('name, line', [('gpu_compute', 'gpu_inference'), ('gpu_memory', 'gpu_memory')])
+def test_an_over_bound_gpu_timer_charges_a_private_engines_owner_a_finite_bounded_amount(
+    fake_psutil, monkeypatch, name, line, figure
+):
+    """The owner path: a GPU timer of 1e308 (or 1.7e308, whose product with the rate is infinite) is not a figure.
+
+    Nothing is charged for it, and what the owner's debit lines and the
+    task's status carry is finite and no more than the engine's bound at the
+    rate.
+    """
+    held = {}
+
+    async def apply_debit(**row):
+        held[row['description']] = row['amount']
+        return True
+
+    monkeypatch.setattr(sys.modules['ai.account'].account, 'apply_debit', apply_debit)
+    tm, status = _make_metrics(fake_psutil)
+    tm.org_id, tm.user_id, tm.team_id, tm.billing_run_id = 'org-1', 'user-a', 'team-1', 'run-1'
+    most = _TIMER_MAX * _TEST_BILLING_RATES[name]
+
+    tm.merge_subprocess_metrics({'timers': {name: figure}, 'counters': {}})
+    asyncio.run(tm._report_to_billing_system())
+
+    shown = [status.tokens.gpu_inference, status.tokens.gpu_memory, status.tokens.cpu_utilization, status.tokens.total]
+    assert _all_finite_and_within(shown, most)
+    assert _all_finite_and_within(held.values(), most)
+    assert _all_finite_and_within(tm._exact_tokens.values(), most)
+    # Not a figure the engine wrote: nothing was charged for it
+    assert held.get(line, 0.0) == 0.0
+
+
+@pytest.mark.parametrize('figure', _OVER_BOUND)
+@pytest.mark.parametrize('name', ['gpu_compute', 'gpu_memory'])
+@pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
+def test_an_over_bound_gpu_timer_on_a_request_tree_charges_its_caller_a_finite_bounded_amount(
+    fake_psutil, monkeypatch, shared, name, figure
+):
+    """The per-request path: a tree's GPU timer of 1e308 or 1.7e308 is not a figure, so its caller is posted nothing for it."""
+    tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'}, shared=shared)
+    snapshot = _snapshot(0.0, 0.0)
+    snapshot['traces'] = {'1': {'timers': {name: figure, 'hold_time': 9.0}, 'counters': {}, 'closed': True}}
+
+    tm.merge_subprocess_metrics(_ended(tm, snapshot))
+    _report(tm, monkeypatch)
+
+    posted = [amount for _key, tokens, _requests in posts for amount in tokens.values()]
+    assert _all_finite_and_within(posted, _TIMER_MAX * _TEST_BILLING_RATES[name])
+    assert _taken(posts) == []
+    assert tm._final_usage[1].timers == {'hold_time': 9.0}
+    assert _all_finite_and_within([status.tokens.gpu_inference, status.tokens.gpu_memory, status.tokens.total], 0.0)
+    shown = tm.control_tokens('a')
+    assert _all_finite_and_within([shown['gpu_inference'], shown['gpu_memory'], shown['total']], 0.0)
+
+
+@pytest.mark.parametrize('figure', _OVER_BOUND)
+def test_an_over_bound_gpu_timer_leaves_the_last_valid_figure_charged(fake_psutil, monkeypatch, figure):
+    """600 ms of GPU, then a figure no engine writes, then 700 ms: the owner's line is the valid figures' alone (3, 3, 3.5).
+
+    On a request tree the same: its open copy's 600 ms stays its figure when
+    its last copy carries the over-bound one, and its caller is posted 3 tokens.
+    """
+    valid, over, again = ({'timers': {'gpu_compute': ms}} for ms in (600.0, figure, 700.0))
+    assert _owner_gpu_line(fake_psutil, monkeypatch, [valid, over, again]) == [3.0, 3.0, 3.5]
+
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_gpu_copy(1, 600.0, closed=False))
+    tm.merge_subprocess_metrics(_ended(tm, _gpu_copy(1, figure, closed=True)))
+    assert _taken(posts) == [('a', {'tokens': 3.0}, 0)]
+
+
+def test_a_figure_at_the_engines_bound_is_a_figure_and_one_above_it_is_not():
+    """The engine holds a timer at 1e12 and a count at 2**53: those are figures, anything above is left out."""
+    from ai import constants
+    from ai.web.metrics.metrics import _COUNTER_MAX as engine_counter_max, _TIMER_MAX as engine_timer_max
+
+    # One pair of bounds: what the engine holds its figures at is what the server takes them up to
+    engine_bounds = (engine_timer_max, engine_counter_max)
+    assert engine_bounds == (constants.CONST_TIMER_MAX, constants.CONST_COUNTER_MAX) == (_TIMER_MAX, _COUNTER_MAX)
+    assert task_metrics._finite(_TIMER_MAX) == _TIMER_MAX
+    assert [task_metrics._finite(value) for value in (1.0000001e12, 10**13, 1e308, 1.7e308, 10**400)] == [None] * 5
+    counters = {'held': _COUNTER_MAX, 'over': _COUNTER_MAX + 1, 'huge': 10**30, 'float': 1e308, 'calls': 3}
+    assert task_metrics._whole_counts(counters) == {'held': _COUNTER_MAX, 'calls': 3}
+
+
+@pytest.mark.parametrize('figure', [*_OVER_BOUND, 10**30])
+def test_an_over_bound_counter_is_left_out_of_a_tree_and_of_the_engines_counters(fake_psutil, monkeypatch, figure):
+    """A count above the engine's bound is not a count: a tree keeps its other counters, the engine-wide ones their last valid value."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics({'timers': {}, 'counters': {'calls': 2}})
+    snapshot = _tree_copy(1, {_LLM_INPUT: figure, 'pages': figure, 'rows': 4}, gpu_ms=200.0)
+    snapshot['counters'] = {'calls': figure}
+
+    tm.merge_subprocess_metrics(_ended(tm, snapshot))
+
+    assert tm._final_usage[1].counters == {'rows': 4}
+    assert tm._subprocess_counters == {'calls': 2.0}
+    assert not tm.control_advisory('a')
+    assert _taken(posts) == [('a', {'tokens': 1.0}, 0)]
+
+
+@pytest.mark.parametrize('figure', [*_OVER_BOUND, _COUNTER_MAX + 1])
+def test_an_over_bound_figure_is_never_priced_whatever_is_billable(monkeypatch, figure):
+    """``_priced`` itself, with a counter and a timer on the allow-list: a figure above the engine's bound is priced nothing.
+
+    The same names at the bound are priced, a finite amount.
+    """
+    billable = task_metrics.BillableMetrics(names=frozenset({'gpu_compute', 'gpu_memory', 'pages'}), prefixes=())
+    monkeypatch.setattr(task_metrics, 'CONST_BILLABLE_METRICS', billable)
+    rates = {**_TEST_BILLING_RATES, 'pages': 2.0}
+    monkeypatch.setattr(sys.modules['ai.account'].account.get_billing_rates, 'return_value', rates)
+
+    over = task_metrics.TraceUsage(
+        control_key='a',
+        timers={'gpu_compute': float(figure), 'gpu_memory': float(figure)},
+        counters={'pages': figure},
+    )
+    assert task_metrics.TaskMetrics._priced(over) == []
+
+    held = task_metrics.TraceUsage(control_key='a', timers={'gpu_memory': _TIMER_MAX}, counters={'pages': _COUNTER_MAX})
+    assert task_metrics.TaskMetrics._priced(held) == [
+        ('gpu_memory', 'tokens', _TIMER_MAX * 2.0),
+        ('pages', 'pages', _COUNTER_MAX * 2.0),
+    ]
+
+
+def test_a_product_that_is_not_finite_is_priced_nothing(fake_psutil, monkeypatch):
+    """A rate so large that a valid figure times it is infinite: nothing is posted, debited or shown for it.
+
+    The figures are the engine's bound (a timer of 1e12) and a server-measured
+    1 s of CPU; the rates make every product overflow.
+    """
+    rates = {**_TEST_BILLING_RATES, 'cpu_compute': 1.7e308, 'gpu_compute': 1.7e308, 'gpu_memory': 1.7e308}
+    monkeypatch.setattr(sys.modules['ai.account'].account.get_billing_rates, 'return_value', rates)
+    usage = task_metrics.TraceUsage(control_key='a', timers={'gpu_compute': _TIMER_MAX, 'gpu_memory': _TIMER_MAX})
+    assert task_metrics.TaskMetrics._priced(usage) == []
+
+    # A private engine's owner: its CPU line, its GPU lines and its status
+    tm, status, _ = _engine_metrics(fake_psutil, {}, shared=False)
+    _busy_cpu(tm, 1000.0)
+    tm.merge_subprocess_metrics({'timers': {'gpu_compute': _TIMER_MAX, 'gpu_memory': _TIMER_MAX}, 'counters': {}})
+    debit = _report(tm, monkeypatch)
+    assert all(math.isfinite(call.kwargs['amount']) for call in debit.await_args_list)
+    shown = [status.tokens.cpu_utilization, status.tokens.gpu_inference, status.tokens.gpu_memory, status.tokens.total]
+    assert all(math.isfinite(amount) for amount in shown)
+
+    # A shared engine's caller: its CPU share
+    tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    _window(tm, 1000.0, 0.0, t1=(100.0, 0.0, 0.0, False))
+    _report(tm, monkeypatch)
+    assert all(math.isfinite(amount) for _key, tokens, _requests in posts for amount in tokens.values())
+    assert math.isfinite(status.tokens.cpu_utilization) and math.isfinite(tm.control_tokens('a')['total'])
+
+
+def test_an_owner_line_whose_product_turns_infinite_keeps_the_row_already_debited(fake_psutil, monkeypatch):
+    """1 s of CPU and of GPU at 1e305 tokens/ms is debited; at 2 s each product overflows: both rows stand at 1e308."""
+    rates = {**_TEST_BILLING_RATES, 'cpu_compute': 1e305, 'gpu_compute': 1e305}
+    monkeypatch.setattr(sys.modules['ai.account'].account.get_billing_rates, 'return_value', rates)
+    held = {}
+
+    async def apply_debit(**row):
+        # Each line is a cumulative total under one key per run: a write replaces the row
+        held[row['description']] = row['amount']
+        return True
+
+    monkeypatch.setattr(sys.modules['ai.account'].account, 'apply_debit', apply_debit)
+    tm, _, _ = _engine_metrics(fake_psutil, {}, shared=False)
+
+    for ms in (1000.0, 2000.0):
+        _busy_cpu(tm, 1000.0)
+        tm.merge_subprocess_metrics({'timers': {'gpu_compute': ms}, 'counters': {}})
+        asyncio.run(tm._report_to_billing_system())
+        assert held['cpu_utilization'] == held['gpu_inference'] == pytest.approx(1e308), ms
+
+
+@pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
+def test_the_sums_of_many_figures_at_the_engines_bound_stay_finite(fake_psutil, monkeypatch, shared):
+    """2000 request trees, each with every billable timer and its split timers at the engine's bound: every sum is finite."""
+    count = 2000
+    owners = {trace_id: f'c{trace_id % 7}' for trace_id in range(1, count + 1)}
+    tm, status, posts = _engine_metrics(fake_psutil, owners, shared=shared)
+    snapshot = _snapshot(_TIMER_MAX, _TIMER_MAX)
+    at_bound = {'gpu_compute': _TIMER_MAX, 'gpu_memory': _TIMER_MAX, 'cpu_thread': _TIMER_MAX, 'cpu_child': _TIMER_MAX}
+    snapshot['timers'] = {'gpu_compute': _TIMER_MAX, 'gpu_memory': _TIMER_MAX}
+    snapshot['traces'] = {
+        str(trace_id): {'timers': dict(at_bound), 'counters': {'pages': _COUNTER_MAX}, 'closed': True}
+        for trace_id in range(1, count + 1)
+    }
+    _busy_cpu(tm, 5000.0)
+
+    tm.merge_subprocess_metrics(_ended(tm, snapshot))
+    debit = _report(tm, monkeypatch)
+
+    posted = [amount for _key, tokens, _requests in posts for amount in tokens.values()]
+    assert len(posted) >= count and all(math.isfinite(amount) for amount in posted)
+    assert math.isfinite(sum(posted))
+    assert all(math.isfinite(call.kwargs['amount']) for call in debit.await_args_list)
+    assert all(math.isfinite(amount) for amount in tm._attributed.values())
+    for field in ('cpu_utilization', 'gpu_inference', 'gpu_memory', 'total'):
+        assert math.isfinite(getattr(status.tokens, field))
+    for tokens in tm.all_control_tokens().values():
+        assert math.isfinite(tokens['total'])
+    for control in tm._controls.values():
+        assert all(math.isfinite(ms) for ms in control.closed.values())
+
+
+def test_an_over_bound_figure_in_the_engine_block_is_left_out(fake_psutil, monkeypatch):
+    """The engine block feeds the health lines only; a figure in it above the engine's bound is left out like any other."""
+    tm, _, _posts = _engine_metrics(fake_psutil, {})
+    snapshot = _snapshot(0.0, 0.0)
+    snapshot['engine'] = {'busy_cpu_ms': 1e308, 'children_cpu_ms': 1.7e308, 'unheld_busy_ms': 3.0}
+
+    tm.merge_subprocess_metrics(snapshot)
+
+    assert tm._engine_block == {'busy_cpu_ms': 0.0, 'children_cpu_ms': 0.0, 'unheld_busy_ms': 3.0}
+
+
+@pytest.mark.parametrize('figure', _OVER_BOUND)
+def test_an_over_bound_split_timer_weighs_nothing_in_a_shared_engines_split(fake_psutil, monkeypatch, figure):
+    """B's tree carries a thread and a child figure no engine writes: they weigh nothing, and the charges stay finite.
+
+    A, with 100 ms of thread CPU, and B, with a request in flight, are the
+    window's controls: A pays the whole 1 s by its weight.
+    """
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
+    _window(tm, 1000.0, 0.0, t1=(100.0, 0.0, 0.0, False), t2=(figure, figure, 0.0, False))
+    _in_flight_for(tm, b=1.0)
+    _report(tm, monkeypatch)
+
+    assert _cpu_shares(posts) == pytest.approx({'a': 1.0})
+
+
+def test_a_tree_whose_pricing_fails_still_shows_its_llm_counts(fake_psutil, monkeypatch):
     """CodeRabbit (#3781, AaL6E): the rates cannot be read when the tree is final; its LLM counts are shown all the same."""
     errors = []
     monkeypatch.setattr(task_metrics, 'error', errors.append)
@@ -4089,7 +4334,7 @@ def _fail_rates_then_restore(monkeypatch):
     return lambda: monkeypatch.setattr(account, 'get_billing_rates', MagicMock(return_value=good))
 
 
-def test_a_pricing_failure_then_a_late_copy_bills_what_it_billed_before_this_change(fake_psutil, no_gpu, monkeypatch):
+def test_a_pricing_failure_then_a_late_copy_bills_what_it_billed_before_this_change(fake_psutil, monkeypatch):
     """Pins the billed amounts of that path as they are without R520 (the same test passes on the base's code).
 
     Pricing fails when the tree is made final (600 ms of GPU): nothing is
@@ -4109,7 +4354,7 @@ def test_a_pricing_failure_then_a_late_copy_bills_what_it_billed_before_this_cha
     assert [post for post in posts if post[1]] == [('a', {'tokens': 4.0}, 0)]
 
 
-def test_a_pricing_failure_then_a_late_copy_shows_the_llm_counts_once(fake_psutil, no_gpu, monkeypatch):
+def test_a_pricing_failure_then_a_late_copy_shows_the_llm_counts_once(fake_psutil, monkeypatch):
     """CodeRabbit (#3781, Aa9Ie): the late copy, claimed as a new tree, shows only what it adds to the counts already shown."""
     monkeypatch.setattr(task_metrics, 'error', lambda *a, **k: None)
     tm, _, _posts = _engine_metrics(fake_psutil, {1: 'a'})
@@ -4125,9 +4370,7 @@ def test_a_pricing_failure_then_a_late_copy_shows_the_llm_counts_once(fake_psuti
 
 
 @pytest.mark.parametrize('report_between', [False, True], ids=['re-held-before-a-report', 'pruned-by-a-report'])
-def test_a_released_control_held_again_shows_figures_that_never_go_down(
-    fake_psutil, no_gpu, monkeypatch, report_between
-):
+def test_a_released_control_held_again_shows_figures_that_never_go_down(fake_psutil, monkeypatch, report_between):
     """F75: a control releases the engine and holds it again; what it is shown continues, whether or not a report ran.
 
     Held again before the next billing report, its entry is kept. If a report
@@ -4154,7 +4397,7 @@ def test_a_released_control_held_again_shows_figures_that_never_go_down(
     assert tm.control_tokens('a')['total'] == tokens_before + 1.0
 
 
-def test_the_figures_carried_for_pruned_controls_are_bounded(fake_psutil, no_gpu, monkeypatch):
+def test_the_figures_carried_for_pruned_controls_are_bounded(fake_psutil, monkeypatch):
     """F75: only the most recent CONST_CARRIED_CONTROLS_MAX pruned controls' figures are kept aside."""
     monkeypatch.setattr(task_metrics, 'CONST_CARRIED_CONTROLS_MAX', 2)
     owners = {1: 'a', 2: 'b', 3: 'c'}
@@ -4166,7 +4409,7 @@ def test_the_figures_carried_for_pruned_controls_are_bounded(fake_psutil, no_gpu
     assert list(tm._carried_shown) == ['b', 'c']
 
 
-def test_a_release_a_prune_and_a_re_hold_bill_what_they_billed_before_this_change(fake_psutil, no_gpu, monkeypatch):
+def test_a_release_a_prune_and_a_re_hold_bill_what_they_billed_before_this_change(fake_psutil, monkeypatch):
     """F75 changes the display only: the billed amounts of a release, a report's prune and a re-hold are unchanged (passes on the base)."""
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'a'})
     tm.merge_subprocess_metrics(_ended(tm, _gpu_copy(1, 200.0, closed=True)))
@@ -4179,7 +4422,7 @@ def test_a_release_a_prune_and_a_re_hold_bill_what_they_billed_before_this_chang
     assert [post for post in posts if post[1]] == [('a', {'tokens': 1.0}, 0), ('a', {'tokens': 2.0}, 0)]
 
 
-def test_a_private_owner_is_never_debited_the_rounding_of_its_callers_usage(fake_psutil, no_gpu, monkeypatch):
+def test_a_private_owner_is_never_debited_the_rounding_of_its_callers_usage(fake_psutil, monkeypatch):
     """CodeRabbit (#3750, APKhc): 0.05 tokens of GPU posted to a caller leave the owner's GPU line at zero.
 
     On the code before, the owner's lines were built from the status's
@@ -4202,7 +4445,7 @@ def test_a_private_owner_is_never_debited_the_rounding_of_its_callers_usage(fake
     assert status.tokens.custom == {}
 
 
-def test_a_new_monitoring_session_starts_with_no_posted_totals(fake_psutil, no_gpu, monkeypatch):
+def test_a_new_monitoring_session_starts_with_no_posted_totals(fake_psutil, monkeypatch):
     """R235: the posted totals a shared engine's status shows belong to their session: a new monitoring session
     starts at nothing, and a start on a monitor still running changes nothing.
     """
@@ -4235,7 +4478,7 @@ def test_a_new_monitoring_session_starts_with_no_posted_totals(fake_psutil, no_g
     asyncio.run(body())
 
 
-def test_a_private_engine_shows_the_gpu_its_owner_is_debited(fake_psutil, no_gpu, monkeypatch):
+def test_a_private_engine_shows_the_gpu_its_owner_is_debited(fake_psutil, monkeypatch):
     """The same 2,500 requests on a private engine: their rows carry 0, the owner's GPU line the 0.1, and the task shows that 0.1."""
     tm, status, posts = _engine_metrics(fake_psutil, {n: 'a' for n in range(1, 2501)}, shared=False)
     tm.merge_subprocess_metrics(_ended(tm, _gpu_requests(2500, 0.008)))
@@ -4263,7 +4506,7 @@ def _ops_lines(tm):
     return lines
 
 
-def test_cpu_in_an_unlinked_child_puts_a_health_line_on_the_ops_stream(fake_psutil, no_gpu, monkeypatch):
+def test_cpu_in_an_unlinked_child_puts_a_health_line_on_the_ops_stream(fake_psutil, monkeypatch):
     """5 s of children's CPU with only 0.2 s measured on the request's thread: measured 0.04."""
     tm, _, _ = _engine_metrics(fake_psutil, {1: 'a'})
     lines = _ops_lines(tm)
@@ -4273,7 +4516,7 @@ def test_cpu_in_an_unlinked_child_puts_a_health_line_on_the_ops_stream(fake_psut
     assert lines == [('cpu_measured', {'engineCpuMs': 5300.0, 'measuredMs': 200.0, 'measured': 0.038})]
 
 
-def test_a_private_engine_sends_the_health_line_too(fake_psutil, no_gpu, monkeypatch):
+def test_a_private_engine_sends_the_health_line_too(fake_psutil, monkeypatch):
     tm, _, _ = _engine_metrics(fake_psutil, {1: 'a'}, shared=False)
     lines = _ops_lines(tm)
     _window(tm, 2000.0, 0.0, t1=(100.0, 0.0, 0.0, False))
@@ -4282,7 +4525,7 @@ def test_a_private_engine_sends_the_health_line_too(fake_psutil, no_gpu, monkeyp
     assert [kind for kind, _ in lines] == ['cpu_measured']
 
 
-def test_no_health_line_when_the_requests_measured_most_of_the_cpu(fake_psutil, no_gpu, monkeypatch):
+def test_no_health_line_when_the_requests_measured_most_of_the_cpu(fake_psutil, monkeypatch):
     """A linked child counts as measured: 0.5 s thread + 3 s child of 4 s is 0.875."""
     tm, _, _ = _engine_metrics(fake_psutil, {1: 'a'})
     lines = _ops_lines(tm)
@@ -4292,7 +4535,7 @@ def test_no_health_line_when_the_requests_measured_most_of_the_cpu(fake_psutil, 
     assert lines == []
 
 
-def test_no_health_line_for_an_engine_that_used_under_a_second(fake_psutil, no_gpu, monkeypatch):
+def test_no_health_line_for_an_engine_that_used_under_a_second(fake_psutil, monkeypatch):
     tm, _, _ = _engine_metrics(fake_psutil, {})
     lines = _ops_lines(tm)
     _window(tm, 900.0, 0.0)
@@ -4301,7 +4544,7 @@ def test_no_health_line_for_an_engine_that_used_under_a_second(fake_psutil, no_g
     assert lines == []
 
 
-def test_a_health_line_goes_out_once_per_report(fake_psutil, no_gpu, monkeypatch):
+def test_a_health_line_goes_out_once_per_report(fake_psutil, monkeypatch):
     tm, _, _ = _engine_metrics(fake_psutil, {})
     lines = _ops_lines(tm)
     _window(tm, 2000.0, 0.0)
@@ -4317,7 +4560,7 @@ def _with_unheld(snapshot, unheld_ms):
     return snapshot
 
 
-def test_a_busy_window_open_with_no_request_pipe_held_puts_a_line_on_the_ops_stream(fake_psutil, no_gpu, monkeypatch):
+def test_a_busy_window_open_with_no_request_pipe_held_puts_a_line_on_the_ops_stream(fake_psutil, monkeypatch):
     """R106: 400 ms counted busy while the engine held no pipe for a request: a pipe nobody put back."""
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
     lines = _ops_lines(tm)
@@ -4334,7 +4577,7 @@ def test_a_busy_window_open_with_no_request_pipe_held_puts_a_line_on_the_ops_str
     assert len(lines) == 1  # nothing more counted with no pipe held: no second line
 
 
-def test_no_busy_window_line_on_an_engine_that_takes_pipes_of_its_own(fake_psutil, no_gpu, monkeypatch):
+def test_no_busy_window_line_on_an_engine_that_takes_pipes_of_its_own(fake_psutil, monkeypatch):
     """A listener's or a scan's engine holds pipes no request holds: its own work, not a pipe left out."""
     tm, _, _ = _engine_metrics(fake_psutil, {}, shared=False)
     tm._own_pipes = True
@@ -4345,7 +4588,7 @@ def test_no_busy_window_line_on_an_engine_that_takes_pipes_of_its_own(fake_psuti
     assert lines == []
 
 
-def test_busy_cpu_with_no_request_pipe_held_while_starting_up_puts_no_line(fake_psutil, no_gpu, monkeypatch):
+def test_busy_cpu_with_no_request_pipe_held_while_starting_up_puts_no_line(fake_psutil, monkeypatch):
     """What the engine counted before its CPU's starting point is startup: taken as seen, never judged."""
     tm, _, _ = _engine_metrics(fake_psutil, {}, start=False)
     lines = _ops_lines(tm)
@@ -4358,7 +4601,7 @@ def test_busy_cpu_with_no_request_pipe_held_while_starting_up_puts_no_line(fake_
     assert lines == []  # 50 ms since the starting point: under the line's floor
 
 
-def test_a_failed_health_line_is_logged_and_the_report_still_bills(fake_psutil, no_gpu, monkeypatch):
+def test_a_failed_health_line_is_logged_and_the_report_still_bills(fake_psutil, monkeypatch):
     tm, _, _ = _engine_metrics(fake_psutil, {}, shared=False)
     logged = []
     monkeypatch.setattr(task_metrics, 'error', logged.append)
@@ -4380,7 +4623,7 @@ def test_a_failed_health_line_is_logged_and_the_report_still_bills(fake_psutil, 
 # ---------------------------------------------------------------------------
 
 
-def test_startup_cpu_is_never_charged_to_a_private_engines_owner(fake_psutil, no_gpu, monkeypatch):
+def test_startup_cpu_is_never_charged_to_a_private_engines_owner(fake_psutil, monkeypatch):
     """6 s of CPU while starting up, then 2.5 s of busy samples after service-up: the owner pays the 2.5 s.
 
     Converted: the starting point used to be the engine block's first
@@ -4403,7 +4646,7 @@ def test_startup_cpu_is_never_charged_to_a_private_engines_owner(fake_psutil, no
     assert lines['cpu_utilization'] == pytest.approx(2.5)
 
 
-def test_startup_cpu_is_never_split_among_a_shared_engines_callers(fake_psutil, no_gpu, monkeypatch):
+def test_startup_cpu_is_never_split_among_a_shared_engines_callers(fake_psutil, monkeypatch):
     """The same on a shared engine: A's share is the 1 s of busy samples after the pipeline came up.
 
     Converted as the private engine's test is: service-up is the starting point.
@@ -4419,7 +4662,7 @@ def test_startup_cpu_is_never_split_among_a_shared_engines_callers(fake_psutil, 
 
 
 @pytest.mark.parametrize('shared', [False, True])
-def test_an_engine_whose_pipeline_never_came_up_is_charged_nothing(fake_psutil, no_gpu, monkeypatch, shared):
+def test_an_engine_whose_pipeline_never_came_up_is_charged_nothing(fake_psutil, monkeypatch, shared):
     """A startup that fails: every sample's CPU is startup, charged to nobody, with no health line."""
     tm, _, posts = _engine_metrics(fake_psutil, {}, shared=shared, start=False)
     lines = _ops_lines(tm)
@@ -4432,7 +4675,7 @@ def test_an_engine_whose_pipeline_never_came_up_is_charged_nothing(fake_psutil, 
     assert debits.get('cpu_utilization', 0.0) == 0.0
 
 
-def test_the_report_after_the_pipeline_went_down_charges_what_it_used_while_up(fake_psutil, no_gpu, monkeypatch):
+def test_the_report_after_the_pipeline_went_down_charges_what_it_used_while_up(fake_psutil, monkeypatch):
     """The final report comes after the pipeline goes down: the CPU of the busy samples while it was up is still charged.
 
     Converted: 1 s and 0.7 s of busy samples while up are charged; a
@@ -4479,7 +4722,7 @@ def _sample(tm, ms):
 
 
 @pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
-def test_idle_samples_are_never_billed(fake_psutil, no_gpu, monkeypatch, shared):
+def test_idle_samples_are_never_billed(fake_psutil, monkeypatch, shared):
     """3 s of CPU with no request in flight (a listener's own loop, a warm engine): nobody pays it, on any engine."""
     tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'}, shared=shared)
     for _ in range(3):
@@ -4491,7 +4734,7 @@ def test_idle_samples_are_never_billed(fake_psutil, no_gpu, monkeypatch, shared)
     debit.assert_not_awaited()
 
 
-def test_a_sample_is_busy_when_a_request_was_in_flight_at_any_point_during_it(fake_psutil, no_gpu, monkeypatch):
+def test_a_sample_is_busy_when_a_request_was_in_flight_at_any_point_during_it(fake_psutil, monkeypatch):
     """A request sent and answered between two samples makes the next sample busy; the one after is idle again.
 
     Converted: busy used to mean a binding open; it means a request the
@@ -4512,7 +4755,7 @@ def test_a_sample_is_busy_when_a_request_was_in_flight_at_any_point_during_it(fa
 
 
 @pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
-def test_a_stale_open_binding_with_no_request_in_flight_bills_no_cpu(fake_psutil, no_gpu, monkeypatch, shared):
+def test_a_stale_open_binding_with_no_request_in_flight_bills_no_cpu(fake_psutil, monkeypatch, shared):
     """R190 review #1: a pipe the engine reaped idle leaves its binding open on the server; its idle CPU is billed to nobody.
 
     A's binding is admitted and never ended (the engine reaped the pipe and
@@ -4548,7 +4791,7 @@ def test_a_stale_open_binding_with_no_request_in_flight_bills_no_cpu(fake_psutil
         assert posts == [('a', {'tokens': 0.0}, 1), ('b', {'tokens': 0.0}, 1)]
 
 
-def test_a_private_engine_running_its_own_source_is_busy_from_service_up(fake_psutil, no_gpu, monkeypatch):
+def test_a_private_engine_running_its_own_source_is_busy_from_service_up(fake_psutil, monkeypatch):
     """A scan reads on its own, through no binding: every sample after service-up is busy, its owner pays them all."""
     tm, _, _ = _engine_metrics(fake_psutil, {}, shared=False, start=False)
     tm._own_source = True
@@ -4563,7 +4806,7 @@ def test_a_private_engine_running_its_own_source_is_busy_from_service_up(fake_ps
 
 
 def test_a_private_engines_owner_pays_the_busy_cpu_whatever_the_engine_block_and_thread_cpu_say(
-    fake_psutil, no_gpu, monkeypatch
+    fake_psutil, monkeypatch
 ):
     """S is 2 s of busy samples: the owner pays 2 s, though the engine block says 50 s and the requests 30 s."""
     _monotonic(monkeypatch)
@@ -4593,7 +4836,7 @@ def test_a_private_engines_owner_pays_the_busy_cpu_whatever_the_engine_block_and
     ids=['no_block', 'huge_block', 'huge_thread_cpu'],
 )
 def test_a_windows_charges_total_s_whatever_the_engine_block_or_thread_cpu_say(
-    fake_psutil, no_gpu, monkeypatch, block, threads
+    fake_psutil, monkeypatch, block, threads
 ):
     """S is 1 s of busy samples: A and B pay 250 and 750 ms, 1 s in all, whatever the in-process figures add up to."""
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
@@ -4606,7 +4849,7 @@ def test_a_windows_charges_total_s_whatever_the_engine_block_or_thread_cpu_say(
     assert sum(shares.values()) == pytest.approx(1.0)
 
 
-def test_thread_cpu_over_s_is_scaled_down(fake_psutil, no_gpu, monkeypatch):
+def test_thread_cpu_over_s_is_scaled_down(fake_psutil, monkeypatch):
     """T > S: A and B measured 1.5 s and 0.5 s on their threads of a 1 s window: they pay 750 and 250 ms, never more than S."""
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
     _busy_cpu(tm, 1000.0)
@@ -4616,7 +4859,7 @@ def test_thread_cpu_over_s_is_scaled_down(fake_psutil, no_gpu, monkeypatch):
     assert _cpu_shares(posts) == pytest.approx({'a': 0.75, 'b': 0.25})
 
 
-def test_the_unmeasured_remainder_is_split_by_thread_cpu(fake_psutil, no_gpu, monkeypatch):
+def test_the_unmeasured_remainder_is_split_by_thread_cpu(fake_psutil, monkeypatch):
     """T < S: A measured 100 ms and B 300 ms of a 1 s window: each pays its own plus its share of the 600 ms left.
 
     A: 100 + 600 * 1/4 = 250 ms; B: 300 + 600 * 3/4 = 750 ms.
@@ -4629,7 +4872,7 @@ def test_the_unmeasured_remainder_is_split_by_thread_cpu(fake_psutil, no_gpu, mo
     assert _cpu_shares(posts) == pytest.approx({'a': 0.1 + 0.6 * 0.25, 'b': 0.3 + 0.6 * 0.75})
 
 
-def test_with_no_thread_cpu_the_servers_in_flight_time_splits_the_window(fake_psutil, no_gpu, monkeypatch):
+def test_with_no_thread_cpu_the_servers_in_flight_time_splits_the_window(fake_psutil, monkeypatch):
     """T = 0: A had a request in flight 1 s, B two overlapping ones over 1.5 s: S (900 ms) splits 1000:1500.
 
     The time comes from the server's own awaits (``request_began`` /
@@ -4662,7 +4905,7 @@ def test_with_no_thread_cpu_the_servers_in_flight_time_splits_the_window(fake_ps
     assert _cpu_shares(posts) == pytest.approx({'a': 0.36, 'b': 0.54})
 
 
-def test_thread_cpu_of_a_control_with_no_request_in_flight_weighs_nothing(fake_psutil, no_gpu, monkeypatch):
+def test_thread_cpu_of_a_control_with_no_request_in_flight_weighs_nothing(fake_psutil, monkeypatch):
     """R190 review #4: B's thread CPU lands in a window B had no request in flight in; A, the only one in flight, pays S.
 
     B had a request in flight in an earlier window, so it has headroom; its
@@ -4689,9 +4932,7 @@ def test_thread_cpu_of_a_control_with_no_request_in_flight_weighs_nothing(fake_p
     assert _cpu_shares(posts) == pytest.approx({'a': 1.0})
 
 
-def test_a_control_is_charged_no_more_than_its_in_flight_wall_time_times_the_cpu_count(
-    fake_psutil, no_gpu, monkeypatch
-):
+def test_a_control_is_charged_no_more_than_its_in_flight_wall_time_times_the_cpu_count(fake_psutil, monkeypatch):
     """A had a request in flight 100 ms (4 CPUs: 400 ms of headroom) and claims 90% of a 2 s window by its thread CPU.
 
     A pays 400 ms; the 1.4 s over its bound goes to B, the window's other
@@ -4719,7 +4960,7 @@ def test_a_control_is_charged_no_more_than_its_in_flight_wall_time_times_the_cpu
     assert tm._in_flight['a'].in_flight_ms == pytest.approx(100.0)
 
 
-def test_cpu_over_every_controls_bound_is_charged_to_nobody(fake_psutil, no_gpu, monkeypatch):
+def test_cpu_over_every_controls_bound_is_charged_to_nobody(fake_psutil, monkeypatch):
     """A and B each had a request in flight 100 ms (400 ms of headroom each, 4 CPUs): of a 2 s window they pay 400 ms each."""
     clock = _monotonic(monkeypatch)
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'}, seeded=False)
@@ -4741,7 +4982,7 @@ def test_cpu_over_every_controls_bound_is_charged_to_nobody(fake_psutil, no_gpu,
     assert _cpu_shares(posts) == {}
 
 
-def test_a_burst_after_quiet_windows_is_charged_no_more_than_its_own_windows_bound(fake_psutil, no_gpu, monkeypatch):
+def test_a_burst_after_quiet_windows_is_charged_no_more_than_its_own_windows_bound(fake_psutil, monkeypatch):
     """A was in flight 1 s in a quiet window (nothing busy), then 100 ms in a 2 s window it claims 90% of by thread CPU.
 
     The bound is counted per window: in the busy window A may be charged
@@ -4774,9 +5015,7 @@ def test_a_burst_after_quiet_windows_is_charged_no_more_than_its_own_windows_bou
     assert _cpu_shares(posts) == pytest.approx({'a': 0.4, 'b': 1.6})
 
 
-def test_no_window_charges_more_than_it_measured_nor_a_control_more_than_its_window_bound(
-    fake_psutil, no_gpu, monkeypatch
-):
+def test_no_window_charges_more_than_it_measured_nor_a_control_more_than_its_window_bound(fake_psutil, monkeypatch):
     """Over windows of every mix (one control over its bound, both over, neither), each window's charges total at most S.
 
     And no control is charged in a window more than its in-flight time in
@@ -4813,7 +5052,7 @@ def test_no_window_charges_more_than_it_measured_nor_a_control_more_than_its_win
         assert charged.get('b', 0.0) <= b_ms * cores + 1e-6
 
 
-def test_a_reserved_share_settled_on_a_claim_is_held_to_the_claimers_bound(fake_psutil, no_gpu, monkeypatch):
+def test_a_reserved_share_settled_on_a_claim_is_held_to_the_claimers_bound(fake_psutil, monkeypatch):
     """X's unclaimed tree holds 750 ms of a window; when X's claim lands with 100 ms in flight (400 of headroom), X pays 400."""
     owners = {1: 'a'}
     tm, _, posts = _engine_metrics(fake_psutil, owners)
@@ -4834,7 +5073,7 @@ def test_a_reserved_share_settled_on_a_claim_is_held_to_the_claimers_bound(fake_
 
 
 def test_a_claim_settled_before_the_next_split_leaves_that_window_only_what_remains_of_the_claimers_bound(
-    fake_psutil, no_gpu, monkeypatch
+    fake_psutil, monkeypatch
 ):
     """X is in flight 100 ms in each of two windows (4 CPUs: 400 ms a window, 800 ms over both).
 
@@ -4882,7 +5121,7 @@ def test_a_claim_settled_before_the_next_split_leaves_that_window_only_what_rema
 # ---------------------------------------------------------------------------
 
 
-def test_requests_are_counted_per_binding_and_posted_with_the_cpu_share(fake_psutil, no_gpu, monkeypatch):
+def test_requests_are_counted_per_binding_and_posted_with_the_cpu_share(fake_psutil, monkeypatch):
     """A had three bindings admitted and B one: A's share carries requests=3, B's requests=1; the trees count none."""
     _monotonic(monkeypatch)
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
@@ -4902,7 +5141,7 @@ def test_requests_are_counted_per_binding_and_posted_with_the_cpu_share(fake_psu
 
 
 @pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
-def test_requests_with_no_cpu_share_are_posted_with_no_tokens(fake_psutil, no_gpu, monkeypatch, shared):
+def test_requests_with_no_cpu_share_are_posted_with_no_tokens(fake_psutil, monkeypatch, shared):
     """Two bindings of A and no billable CPU (or a private engine, whose CPU is its owner's): A's row counts 2 requests at 0 tokens."""
     _monotonic(monkeypatch)
     tm, _, posts = _engine_metrics(fake_psutil, {}, shared=shared)
@@ -4916,7 +5155,7 @@ def test_requests_with_no_cpu_share_are_posted_with_no_tokens(fake_psutil, no_gp
 
 @pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
 def test_a_request_is_counted_under_its_admission_when_the_control_is_gone_by_the_report(
-    fake_psutil, no_gpu, monkeypatch, shared
+    fake_psutil, monkeypatch, shared
 ):
     """R190 review: a count is never dropped for a control unregistered before the report; one nobody can name is logged.
 
@@ -4938,7 +5177,7 @@ def test_a_request_is_counted_under_its_admission_when_the_control_is_gone_by_th
     assert len(warnings) == 1 and 'control z ' in warnings[0]
 
 
-def test_a_report_that_fails_part_way_leaves_its_window_for_the_next(fake_psutil, no_gpu, monkeypatch):
+def test_a_report_that_fails_part_way_leaves_its_window_for_the_next(fake_psutil, monkeypatch):
     """R190 review #5: a split that raises loses nothing; the next report charges the window's CPU and counts its request.
 
     On the code before, the busy CPU and the window's requests were taken
@@ -4961,7 +5200,7 @@ def test_a_report_that_fails_part_way_leaves_its_window_for_the_next(fake_psutil
     assert sum(requests for _, _, requests in posts) == 1
 
 
-def test_a_late_claim_of_a_pruned_controls_tree_is_held_to_the_bound_it_earned(fake_psutil, no_gpu, monkeypatch):
+def test_a_late_claim_of_a_pruned_controls_tree_is_held_to_the_bound_it_earned(fake_psutil, monkeypatch):
     """R190 review #7: a control pruned before a late claim of its tree lands keeps its in-flight total.
 
     X's request was in flight 1 s (4 s of headroom on 4 CPUs) and its
@@ -5002,7 +5241,7 @@ def test_the_sink_counts_no_request_unless_told():
     assert pending['request_count'] == 0
 
 
-def test_the_interval_since_the_loops_last_sample_is_billed_at_the_engines_end(monkeypatch, fake_psutil, no_gpu):
+def test_the_interval_since_the_loops_last_sample_is_billed_at_the_engines_end(monkeypatch, fake_psutil):
     """R190 review #7: the CPU between the loop's last sample and the engine's end is sampled once more, and billed when busy.
 
     On the code before, the final report charged nothing of the last 600 ms.
@@ -5065,6 +5304,22 @@ def test_the_task_engine_counts_a_request_per_binding_it_admits_and_its_end_tell
 
     engine._task_metrics.open_binding.assert_called_once_with('c-a', who)
     assert [name for name, _args, _kwargs in engine._task_metrics.method_calls] == ['open_binding']
+
+
+def test_a_controls_requests_in_flight_are_counted_by_control(fake_psutil):
+    """``control_in_flight`` is what began less what ended, each control its own; an end with no begin counts nothing."""
+    tm, _ = _make_metrics(fake_psutil)
+    assert tm.control_in_flight('c-a') == 0
+
+    tm.request_began('c-a')
+    tm.request_began('c-a')
+    tm.request_began('c-b')
+    assert (tm.control_in_flight('c-a'), tm.control_in_flight('c-b')) == (2, 1)
+
+    tm.request_ended('c-a')
+    tm.request_ended('c-b')
+    tm.request_ended('c-b')  # no request of it is in flight: not below zero
+    assert (tm.control_in_flight('c-a'), tm.control_in_flight('c-b')) == (1, 0)
 
 
 def test_a_request_in_flight_is_bracketed_on_the_metrics_it_began_on():
@@ -5203,26 +5458,26 @@ def _make_sampled(fake_psutil, sampler, sample_interval=1.0):
 
 
 @pytest.mark.parametrize('kwargs', [{}, {'pid': 1, 'sampler': _Sampler([])}])
-def test_init_needs_exactly_one_of_pid_and_sampler(fake_psutil, no_gpu, kwargs):
+def test_init_needs_exactly_one_of_pid_and_sampler(fake_psutil, kwargs):
     """Neither or both is a programming error, not a silent zero."""
     with pytest.raises(ValueError, match='exactly one'):
         task_metrics.TaskMetrics(task_status=make_status(), **kwargs)
 
 
-def test_sampler_never_touches_psutil_process(fake_psutil, no_gpu):
+def test_sampler_never_touches_psutil_process(fake_psutil):
     """With a sampler there is no local process to open."""
     tm, _ = _make_sampled(fake_psutil, _Sampler([]))
     fake_psutil.Process.assert_not_called()
     assert tm._process is None and tm.pid is None
 
 
-def test_sampler_sets_its_own_minimum_interval(fake_psutil, no_gpu):
+def test_sampler_sets_its_own_minimum_interval(fake_psutil):
     """A docker stats call takes about a second, so the interval is not shorter."""
     tm, _ = _make_sampled(fake_psutil, _Sampler([], min_interval=1.0), sample_interval=0.25)
     assert tm.sample_interval == 1.0
 
 
-def test_sampler_reading_is_recorded_like_psutil(fake_psutil, no_gpu):
+def test_sampler_reading_is_recorded_like_psutil(fake_psutil):
     """CPU is normalized by core count (4 in the fixture), memory becomes MB, raw CPU is kept for billing."""
     tm, status = _make_sampled(fake_psutil, _Sampler([]))
     tm._apply_sampler_reading((150.0, 512 * 1024 * 1024))
@@ -5231,7 +5486,7 @@ def test_sampler_reading_is_recorded_like_psutil(fake_psutil, no_gpu):
     assert tm._cpu_percent_raw == pytest.approx(150.0)
 
 
-def test_sampler_reading_none_keeps_the_last_values(fake_psutil, no_gpu):
+def test_sampler_reading_none_keeps_the_last_values(fake_psutil):
     """A failed reading does not zero the gauges."""
     tm, status = _make_sampled(fake_psutil, _Sampler([]))
     tm._apply_sampler_reading((40.0, 1024 * 1024))
@@ -5240,19 +5495,8 @@ def test_sampler_reading_none_keeps_the_last_values(fake_psutil, no_gpu):
     assert status.metrics.cpu_memory_mb == pytest.approx(1.0)
 
 
-def test_sampler_gpu_half_reads_zero(monkeypatch, fake_psutil):
-    """No local PID: nothing to match against NVML's processes, even with a GPU present."""
-    fake_nvml = MagicMock()
-    fake_nvml.nvmlDeviceGetCount.return_value = 1
-    monkeypatch.setitem(sys.modules, 'pynvml', fake_nvml)
-    tm, status = _make_sampled(fake_psutil, _Sampler([]))
-    status.metrics.gpu_memory_mb = 99.0
-    tm._sample_gpu()
-    assert status.metrics.gpu_memory_mb == 0.0
-    fake_nvml.nvmlDeviceGetComputeRunningProcesses.assert_not_called()
-
-
-async def test_monitoring_loop_reads_the_sampler(fake_psutil, no_gpu):
+@pytest.mark.full
+async def test_monitoring_loop_reads_the_sampler(fake_psutil):
     """The background loop takes its CPU and memory from the sampler."""
     sampler = _Sampler([(80.0, 256 * 1024 * 1024)] * 50)
     tm, status = _make_sampled(fake_psutil, sampler, sample_interval=0.01)
@@ -5271,7 +5515,8 @@ async def test_monitoring_loop_reads_the_sampler(fake_psutil, no_gpu):
     assert status.metrics.cpu_memory_mb == pytest.approx(256.0)
 
 
-async def test_monitoring_loop_bills_nothing_without_a_reading(fake_psutil, no_gpu):
+@pytest.mark.full
+async def test_monitoring_loop_bills_nothing_without_a_reading(fake_psutil):
     """A sampler with no reading keeps the last values on show; they are not billed again."""
     sampler = _Sampler([(80.0, 256 * 1024 * 1024)])
     tm, status = _make_sampled(fake_psutil, sampler, sample_interval=0.01)
@@ -5291,7 +5536,8 @@ async def test_monitoring_loop_bills_nothing_without_a_reading(fake_psutil, no_g
     assert status.metrics.cpu_memory_mb == pytest.approx(256.0)
 
 
-async def test_a_slow_ledger_write_never_stops_sampling(fake_psutil, no_gpu, monkeypatch):
+@pytest.mark.full
+async def test_a_slow_ledger_write_never_stops_sampling(fake_psutil, monkeypatch):
     """Review item 8: a report's debit write hangs on the ledger; the loop keeps sampling, and one report's writes run at a time.
 
     A report is due at every sample; the owner's debit write waits until
@@ -5340,7 +5586,7 @@ async def test_a_slow_ledger_write_never_stops_sampling(fake_psutil, no_gpu, mon
     assert writing['most'] == 1 and writing['calls'] >= 2  # the final report wrote after it
 
 
-async def test_a_stop_in_the_first_interval_ends_the_loop_at_once(fake_psutil, no_gpu):
+async def test_a_stop_in_the_first_interval_ends_the_loop_at_once(fake_psutil):
     """A pod sampler's 15 s first interval does not hold the stop for CONST_METRICS_STOP_TIMEOUT."""
     sampler = _Sampler([(80.0, 256 * 1024 * 1024)], min_interval=15.0)
     tm, _ = _make_sampled(fake_psutil, sampler)
@@ -5356,7 +5602,7 @@ async def test_a_stop_in_the_first_interval_ends_the_loop_at_once(fake_psutil, n
     assert sampler.calls == 0
 
 
-async def test_monitoring_loop_counts_the_time_a_reading_takes(fake_psutil, no_gpu, monkeypatch):
+async def test_monitoring_loop_counts_the_time_a_reading_takes(fake_psutil, monkeypatch):
     """The interval ends when the reading arrives: a stop asked for during a slow read still bills it."""
     clock = [1000.0]
     monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0]))
@@ -5383,7 +5629,116 @@ async def test_monitoring_loop_counts_the_time_a_reading_takes(fake_psutil, no_g
     assert tm._duration_seconds == pytest.approx(5.0)
 
 
-def test_a_sampler_reading_is_billed_as_its_percent_over_the_interval_when_busy(fake_psutil, no_gpu, monkeypatch):
+async def test_a_request_that_begins_while_the_process_tree_is_read_is_the_next_samples(fake_psutil):
+    """The tree is read on a worker thread, so a request can begin during the read: it makes the NEXT sample busy.
+
+    Whether a sample was busy is taken at the sample's end, before the read
+    is awaited. Taken after it, a request that began and ended during the
+    read made this sample's idle CPU billable and left the next sample, which
+    measures the request's own CPU, idle.
+    """
+    tm, _ = _make_metrics(fake_psutil, sample_interval=0.01)
+    tm._report_to_billing_system = MagicMock(side_effect=lambda: asyncio.sleep(0))
+    tm._audit_task_usage = MagicMock(side_effect=lambda: asyncio.sleep(0))
+    tm.set_service_up(True)  # ungate billing accumulators
+    tm._root_cpu_s = 1.0  # the main process's total at the sample before
+
+    def read():
+        """One read of the tree, 0.5 s of CPU since the last; a request comes and goes while it runs."""
+        tm.request_began('a')
+        tm.request_ended('a')
+        tm._stop_monitoring.set()
+        return task_metrics.ProcessTreeReading(10.0, 64.0, 1.5, task_metrics.time.time(), [])
+
+    tm._read_process_tree = read
+    tm.start_monitoring()
+    await asyncio.wait_for(tm._monitoring_task, timeout=5)
+
+    # The sample that ended before the request is idle, and the request is still there for the next one
+    assert (tm._idle_cpu_ms, tm._busy_cpu_ms) == (pytest.approx(500.0), 0.0)
+    assert tm._in_flight_seen is True
+
+
+async def test_a_sample_whose_tree_could_not_be_read_keeps_its_request_for_the_next(fake_psutil):
+    """Busy is taken before the read; a read that bills nothing hands the request in flight back for the reading that does."""
+    tm, _ = _make_metrics(fake_psutil, sample_interval=0.01)
+    tm._report_to_billing_system = MagicMock(side_effect=lambda: asyncio.sleep(0))
+    tm._audit_task_usage = MagicMock(side_effect=lambda: asyncio.sleep(0))
+    tm.set_service_up(True)
+    tm.request_began('a')
+    tm.request_ended('a')
+
+    def read():
+        """The process cannot be read this time."""
+        tm._stop_monitoring.set()
+        return None
+
+    tm._read_process_tree = read
+    tm.start_monitoring()
+    await asyncio.wait_for(tm._monitoring_task, timeout=5)
+
+    assert tm._sample_count == 0
+    assert tm._in_flight_seen is True
+
+
+async def test_a_stop_that_cancels_the_loop_during_the_read_keeps_the_request_for_the_final_sample(fake_psutil):
+    """The stop may cancel the loop while the tree is read: what was taken for that sample goes back.
+
+    The final sample covers the cancelled sample's interval. With the busy
+    state dropped, a request that had come and gone left that interval idle
+    and its CPU unbilled.
+    """
+    import threading
+
+    tm, _ = _make_metrics(fake_psutil, sample_interval=0.01)
+    tm._report_to_billing_system = MagicMock(side_effect=lambda: asyncio.sleep(0))
+    tm._audit_task_usage = MagicMock(side_effect=lambda: asyncio.sleep(0))
+    tm.set_service_up(True)
+    tm.request_began('a')
+    tm.request_ended('a')
+    reading, release = threading.Event(), threading.Event()
+
+    def read():
+        """A read of the tree that is still out when the loop is cancelled."""
+        reading.set()
+        release.wait(5)
+        return None
+
+    tm._read_process_tree = read
+    tm.start_monitoring()
+    await asyncio.to_thread(reading.wait, 5)
+    assert tm._in_flight_seen is False, 'taken for the sample being read'
+    tm._monitoring_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await tm._monitoring_task
+    release.set()
+
+    assert tm._in_flight_seen is True
+
+
+def test_what_was_taken_for_a_sample_is_not_changed_by_a_request_after_its_end(fake_psutil):
+    """``_take_busy`` decides the sample and starts the next one's flag; a later request is the next sample's."""
+    tm, _ = _make_metrics(fake_psutil)
+    tm.set_service_up(True)
+    tm.request_began('a')
+    tm.request_ended('a')
+
+    assert tm._take_busy() is True
+    assert tm._in_flight_seen is False, 'taken: the next sample starts from the requests in flight now'
+    # A request that began after the sample's end does not change what was taken for it
+    tm.request_began('b')
+    tm.request_ended('b')
+    tm._sample_cpu_ms = 200.0
+    tm._accumulate_sample(1.0, False)
+    assert (tm._idle_cpu_ms, tm._busy_cpu_ms) == (pytest.approx(200.0), 0.0)
+    assert tm._in_flight_seen is True
+    # The next sample, with nothing taken ahead of it, is busy on that request
+    tm._sample_cpu_ms = 300.0
+    tm._accumulate_sample(1.0)
+    assert (tm._idle_cpu_ms, tm._busy_cpu_ms) == (pytest.approx(200.0), pytest.approx(300.0))
+
+
+def test_a_sampler_reading_is_billed_as_its_percent_over_the_interval_when_busy(fake_psutil, monkeypatch):
     """Docker: 150% over a 2 s interval is 3 s of the container's CPU; the owner pays the busy sample's 3 s, not the idle one's.
 
     The sampler reads the container's counters from outside it (the daemon
@@ -5443,7 +5798,7 @@ def _on_clock(fake_psutil, monkeypatch, steps):
     return tm, status, clock, sampler
 
 
-async def test_readiness_during_a_read_bills_only_the_time_after_it(fake_psutil, no_gpu, monkeypatch):
+async def test_readiness_during_a_read_bills_only_the_time_after_it(fake_psutil, monkeypatch):
     """Ready 0.5 into a read of 2 intervals: 1.5 are billed, not 2; a second ready signal later cuts nothing."""
     reading = (80.0, 256 * 1024 * 1024)
     tm, _, _, _ = _on_clock(
@@ -5460,7 +5815,7 @@ async def test_readiness_during_a_read_bills_only_the_time_after_it(fake_psutil,
     assert tm._cpu_seconds == pytest.approx(80.0 * 2.5 * _TICK / 100.0)
 
 
-async def test_readiness_during_the_wait_bills_only_the_time_after_it(fake_psutil, no_gpu, monkeypatch):
+async def test_readiness_during_the_wait_bills_only_the_time_after_it(fake_psutil, monkeypatch):
     """Ready 0.4 into the loop's wait: the reading at 1.0 bills 0.6 of the interval, not all of it."""
     tm, _, clock, sampler = _on_clock(fake_psutil, monkeypatch, [(0.6 * _TICK, (80.0, 256 * 1024 * 1024))])
 
@@ -5476,7 +5831,7 @@ async def test_readiness_during_the_wait_bills_only_the_time_after_it(fake_psuti
 
 
 @pytest.mark.parametrize('private', [True, False])
-async def test_a_missed_reading_is_billed_by_the_next_one(fake_psutil, no_gpu, monkeypatch, private):
+async def test_a_missed_reading_is_billed_by_the_next_one(fake_psutil, monkeypatch, private):
     """A gap of 1.5 intervals is billed whole at the next reading's values; a shared engine still debits nothing."""
     import sys
 
@@ -5525,7 +5880,7 @@ def _by_user(written, field='amount'):
 
 
 async def test_a_report_due_while_a_reading_is_missing_leaves_the_gap_to_the_controls_it_ran_for(
-    fake_psutil, no_gpu, monkeypatch
+    fake_psutil, monkeypatch
 ):
     """CodeRabbit (#3543): a shared engine's report falls due while a reading is missing; A, who ran in the gap, pays it.
 
@@ -5578,7 +5933,7 @@ async def test_a_report_due_while_a_reading_is_missing_leaves_the_gap_to_the_con
     ids=['measured', 'missing', 'ended-before-ready', 'failed'],
 )
 async def test_the_final_split_after_a_missing_last_reading_weighs_only_what_the_readings_measured(
-    fake_psutil, no_gpu, monkeypatch, last, expected
+    fake_psutil, monkeypatch, last, expected
 ):
     """#4196 point 5a: the engine's end measures no CPU after the loop's last reading; B, who ran only after it, pays none.
 
@@ -5630,7 +5985,7 @@ async def test_the_final_split_after_a_missing_last_reading_weighs_only_what_the
 
 @pytest.mark.parametrize('loop_finds_it_gone', [False, True], ids=['at-the-end', 'at-a-loop-pass'])
 async def test_a_spawned_engine_gone_before_a_sample_splits_only_what_its_samples_measured(
-    fake_psutil, no_gpu, monkeypatch, loop_finds_it_gone
+    fake_psutil, monkeypatch, loop_finds_it_gone
 ):
     """#4196 point 5a under ``--runtime=spawn``: a sample that finds the engine's process gone measures nothing.
 
@@ -5694,7 +6049,7 @@ async def test_a_spawned_engine_gone_before_a_sample_splits_only_what_its_sample
 
 
 async def test_a_report_while_readings_are_missing_forgets_a_released_control_with_nothing_left_to_post(
-    fake_psutil, no_gpu, monkeypatch
+    fake_psutil, monkeypatch
 ):
     """#4196 point 5b: a report due while readings are missing forgets a control that released the engine, all posted.
 
@@ -5752,7 +6107,7 @@ async def test_a_report_while_readings_are_missing_forgets_a_released_control_wi
     'pending, requests', [('admitted', 1), ('answered', 0), ('in flight', 0)], ids=['admitted', 'answered', 'in-flight']
 )
 async def test_a_control_released_with_work_not_split_is_forgotten_after_readings_missing_past_its_claim_window(
-    fake_psutil, no_gpu, monkeypatch, pending, requests
+    fake_psutil, monkeypatch, pending, requests
 ):
     """CodeRabbit (#4347): a control's end is kept while it has work no split has taken, however long readings are missing.
 
@@ -5800,7 +6155,7 @@ async def test_a_control_released_with_work_not_split_is_forgotten_after_reading
     assert _by_user(written, 'request_count') == {'user-a': requests}
 
 
-async def test_a_long_gap_is_billed_whole_by_the_next_reading(fake_psutil, no_gpu, monkeypatch):
+async def test_a_long_gap_is_billed_whole_by_the_next_reading(fake_psutil, monkeypatch):
     """Five missed readings: the next reading bills the whole 5-interval gap and its own interval."""
     reading = (80.0, 256 * 1024 * 1024)
     tm, _, _, _ = _on_clock(fake_psutil, monkeypatch, [(_TICK, reading)] + [(_TICK, None)] * 5 + [(_TICK, reading)])
@@ -5812,7 +6167,7 @@ async def test_a_long_gap_is_billed_whole_by_the_next_reading(fake_psutil, no_gp
     assert tm._duration_seconds == pytest.approx((1 + 5 + 1) * _TICK)
 
 
-async def test_a_gap_after_readiness_ended_is_not_billed(fake_psutil, no_gpu, monkeypatch):
+async def test_a_gap_after_readiness_ended_is_not_billed(fake_psutil, monkeypatch):
     """Not ready from 0.5 into the second pass: the long gap after it holds no billable time."""
     reading = (80.0, 256 * 1024 * 1024)
     tm, _, _, _ = _on_clock(
@@ -5828,7 +6183,7 @@ async def test_a_gap_after_readiness_ended_is_not_billed(fake_psutil, no_gpu, mo
     assert tm._duration_seconds == pytest.approx(_TICK)
 
 
-async def test_a_spawn_task_bills_its_last_values_when_a_sample_fails(fake_psutil, no_gpu, monkeypatch):
+async def test_a_spawn_task_bills_its_last_values_when_a_sample_fails(fake_psutil, monkeypatch):
     """A spawn task never misses a reading: a pass whose process read fails bills its time, the next read its CPU."""
     clock = [1000.0]
     monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
@@ -5870,9 +6225,7 @@ async def test_a_spawn_task_bills_its_last_values_when_a_sample_fails(fake_psuti
         (0.7, 4.0 * 0.5 + 0.8 * 1.0),
     ],
 )
-async def test_a_window_that_ended_before_ready_is_not_billed(
-    fake_psutil, no_gpu, monkeypatch, window_end, cpu_seconds
-):
+async def test_a_window_that_ended_before_ready_is_not_billed(fake_psutil, monkeypatch, window_end, cpu_seconds):
     """A pod's reading averages a past window: one that ended before ready is shown and in the peaks, not billed."""
     tm, status, _, _ = _on_clock(
         fake_psutil,

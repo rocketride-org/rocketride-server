@@ -101,6 +101,7 @@ def run_wave(wave, calls, call_tool, *, memory, release=None, while_held=None, *
     return out['results']
 
 
+@pytest.mark.full
 def test_a_stuck_call_times_out_and_the_others_return(wave, monkeypatch):
     monkeypatch.setattr(wave.executor, '_TOOL_TIMEOUT_S', LIMIT)
     release = threading.Event()
@@ -148,6 +149,7 @@ def test_a_result_that_arrives_after_the_limit_is_dropped(wave, monkeypatch, slo
         assert memory.cleared == ['wave-0.r0']
 
 
+@pytest.mark.full
 def test_a_result_the_wave_gave_up_on_is_never_readable(wave, monkeypatch):
     """The store writes the value and then hangs. The run's memory never shows that value."""
     monkeypatch.setattr(wave.executor, '_TOOL_TIMEOUT_S', LIMIT)
@@ -183,6 +185,7 @@ def test_each_call_gets_the_limit_from_its_own_start(wave, monkeypatch):
     assert [r.get('error') for r in results] == [None, None]
 
 
+@pytest.mark.full
 def test_queued_calls_are_reported_as_not_run_when_every_worker_is_stuck(wave, monkeypatch):
     monkeypatch.setattr(wave.executor, '_TOOL_TIMEOUT_S', LIMIT)
     monkeypatch.setattr(wave.executor, '_MAX_WORKERS', 1)
@@ -242,7 +245,7 @@ def _driver(wave):
     from rocketlib import IGlobalBase
 
     iglobal = IGlobalBase()
-    iglobal.glb = SimpleNamespace(logicalType='agent_rocketride', connConfig={})
+    iglobal.glb = SimpleNamespace(logicalType='rocketride.agent_rocketride', connConfig={})
     return wave.rocketride_agent.RocketRideDriver(iglobal, process=iglobal.process)
 
 
@@ -251,7 +254,7 @@ def _context(wave, memory, **config):
     from rocketlib import IGlobalBase
 
     iglobal = IGlobalBase()
-    iglobal.glb = SimpleNamespace(logicalType='agent_rocketride', connConfig=config)
+    iglobal.glb = SimpleNamespace(logicalType='rocketride.agent_rocketride', connConfig=config)
     invoker = SimpleNamespace(settings=iglobal.config.overlay(None))
     tools = SimpleNamespace(list=[{'name': CHECK}, {'name': 'workspace.write'}])
     return wave.rocketride_agent.AgentContext(
@@ -278,6 +281,7 @@ def _run_states(wave, monkeypatch):
     return states
 
 
+@pytest.mark.full
 def test_a_write_that_timed_out_holds_done_until_it_lands_and_is_checked(wave, monkeypatch):
     """A check that passes while a timed-out write is still running covers nothing.
 
@@ -326,6 +330,7 @@ def test_a_write_that_timed_out_holds_done_until_it_lands_and_is_checked(wave, m
     assert trace['stop_reason'] == 'done'
 
 
+@pytest.mark.full
 def test_a_run_that_fails_waits_for_its_timed_out_call_before_it_ends(wave, monkeypatch):
     """The answer is ready, but a call is still inside the engine, so the run must not end yet.
 
@@ -362,6 +367,7 @@ def test_a_run_that_fails_waits_for_its_timed_out_call_before_it_ends(wave, monk
     assert memory.data == {}, 'the late write was left in memory'
 
 
+@pytest.mark.full
 def test_waiting_for_a_timed_out_call_is_a_warning_not_an_error(wave, monkeypatch):
     """The timeout was handled and the run answers, so the wait must not mark the task failed.
 
@@ -401,6 +407,7 @@ def test_waiting_for_a_timed_out_call_is_a_warning_not_an_error(wave, monkeypatc
     assert 'waiting for 1 timed-out tool call(s)' in logged['warning'][0]
 
 
+@pytest.mark.full
 def test_a_wave_whose_next_worker_cannot_start_waits_for_every_call(wave):
     """Starting a worker can fail (a thread that cannot start) after submit() queued the call.
 

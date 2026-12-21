@@ -13,7 +13,16 @@ const os = require('node:os');
 const path = require('node:path');
 const fs = require('node:fs');
 
-const { readNode, syncNodes, isTestNode, capture, fullTestTargets, makeFullTestAction } = require('./tasks');
+const {
+	readNode,
+	syncNodes,
+	isTestNode,
+	capture,
+	fullTestTargets,
+	makeFullTestAction,
+	makeTestAction,
+	makeContainerRuntimeTestAction,
+} = require('./tasks');
 
 // What every test node declares in each of its services files, and no seeded node may declare
 // together: a test node added under another name fails here rather than in a release
@@ -73,17 +82,17 @@ function makeTree() {
 	write('src/cpp_x/CMakeLists.txt');
 	write(
 		'src/llm_x/services.json',
-		'{"title": "Provider X", "version": "2.1.0", "protocol": "provider_x://", "icon": "x.svg", ' +
+		'{"title": "Provider X", "version": "2.1.0", "protocol": "rocketride.provider_x://", "icon": "x.svg", ' +
 			'"classType": ["llm"], "description": ["Chat ", "models."]}'
 	);
-	write('src/llm_x/services.fast.json', '{"protocol": "provider_x_fast://"}');
+	write('src/llm_x/services.fast.json', '{"protocol": "rocketride.provider_x_fast://"}');
 	write('src/llm_x/x.svg', '<svg/>');
 	write('src/llm_x/README.md', '# Provider X\n');
 	write('src/llm_x/IGlobal.py', 'from nodes.core import a\n');
 	write('src/llm_x/requirements.txt', 'requests\n');
-	write('src/embed_y/services.json', '{"protocol": "embed_y://"}');
+	write('src/embed_y/services.json', '{"protocol": "rocketride.embed_y://"}');
 	// What an older build seeded: a node since removed
-	write('dist/server/seed/nodes/gone/services.json', '{"protocol": "gone://"}');
+	write('dist/server/seed/nodes/gone/services.json', '{"protocol": "rocketride.gone://"}');
 	write('src/__init__.py');
 	// What an older build left in the server: a node it carried, an index, and the folder it kept
 	// seeded nodes' requirement files in, one of them of a node since removed
@@ -217,7 +226,7 @@ test('the seed manifest has one entry per definition file, shaped like an apps.j
 
 test('two definitions of one logical type are refused', async () => {
 	const { root, sync } = makeTree();
-	fs.writeFileSync(path.join(root, 'src', 'embed_y', 'services.again.json'), '{"protocol": "provider_x://"}');
+	fs.writeFileSync(path.join(root, 'src', 'embed_y', 'services.again.json'), '{"protocol": "rocketride.provider_x://"}');
 
 	await assert.rejects(
 		syncNodes({}, sync),
@@ -234,6 +243,19 @@ test('a node whose id is an app id is refused, whatever the case', async () => {
 	await assert.rejects(
 		syncNodes({}, sync),
 		/embed_y\/services\.json defines rocketride\.embed_y, which is an app's id/
+	);
+	assert.ok(!fs.existsSync(path.join(root, 'dist', 'server', 'seed', 'nodes.json')));
+});
+
+test('a node whose id is a pipeline id is refused, whichever build wrote first', async () => {
+	const { root, sync } = makeTree();
+	const pipes = { pipes: [{ id: 'rocketride.Embed_Y', folder: 'Embed_Y' }] };
+	fs.mkdirSync(path.join(root, 'dist', 'server', 'seed'), { recursive: true });
+	fs.writeFileSync(path.join(root, 'dist', 'server', 'seed', 'pipes.json'), JSON.stringify(pipes));
+
+	await assert.rejects(
+		syncNodes({}, sync),
+		/embed_y\/services\.json defines rocketride\.embed_y, which is a pipeline's id/
 	);
 	assert.ok(!fs.existsSync(path.join(root, 'dist', 'server', 'seed', 'nodes.json')));
 });
@@ -272,7 +294,7 @@ test('a test node ships in no packaged build: not the seeds, not the server', as
 	};
 	write(
 		'src/test_probe/services.json',
-		'{"protocol": "test_probe://", "capabilities": ["internal", "experimental"]}'
+		'{"protocol": "rocketride.test_probe://", "capabilities": ["internal", "experimental"]}'
 	);
 	write('src/test_probe/IGlobal.py', 'from nodes.embed_y import c\n');
 	// What an older build left in the seed
@@ -408,6 +430,16 @@ test('nodes:test-full keeps its report-only runs in one listing', () => {
 	assert.ok(names(makeFullTestAction({ warmup: 'plan' })).includes('nodes:warmup-models'));
 });
 
+test('container:test runs only the tests that start a task; nodes:test --runtime=docker runs them all', () => {
+	// The pytest run is the one step inside the test server's bracket
+	const runStep = (action) => action.steps.find((step) => step._type === 'bracket').steps[0].name;
+	const [docker] = makeContainerRuntimeTestAction({}).steps;
+	const run = docker.then.find((step) => step.name === 'container:test-runtime:run');
+	assert.strictEqual(runStep(run.action()), 'nodes:run-pytest-tasks');
+	assert.strictEqual(runStep(makeTestAction({ test_full: false, runtime: 'docker' })), 'nodes:run-pytest');
+	assert.strictEqual(runStep(makeTestAction({ test_full: false, runtime: 'k8s' })), 'nodes:run-pytest');
+});
+
 test('a command that does not finish by its deadline is killed and reported', async () => {
 	const started = Date.now();
 	const result = await capture(process.execPath, ['-e', 'setTimeout(() => {}, 1e6)'], { timeout: 200 });
@@ -417,4 +449,17 @@ test('a command that does not finish by its deadline is killed and reported', as
 	assert.notStrictEqual(result.code, -1);
 	assert.match(result.stderr, /did not answer within 0\.2 s/);
 	assert.strictEqual((await capture(process.execPath, ['-e', 'process.stdout.write("ok")'])).stdout, 'ok');
+});
+
+test('the node sync, the node clean and an app register hold one builder lock for the seed manifests', () => {
+	// Failing first: the node sync held no lock, an app register read seed/nodes.json while it was empty,
+	// and the build ended with "Unexpected end of JSON input"
+	const { SEED_LOCK } = require('../../scripts/lib');
+	const { registerApp } = require('../../scripts/lib/registerApp');
+	const actions = require('./tasks')[0].actions;
+	const action = (name) => actions.find((entry) => entry.name === name).action({});
+	assert.ok(SEED_LOCK);
+	assert.deepStrictEqual(registerApp(os.tmpdir()).locks, [SEED_LOCK]);
+	assert.deepStrictEqual(action('nodes:sync').locks, [SEED_LOCK]);
+	assert.deepStrictEqual(action('nodes:clean').locks, [SEED_LOCK]);
 });

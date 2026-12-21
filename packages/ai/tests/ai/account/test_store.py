@@ -674,6 +674,7 @@ class TestFilesystemStore(BaseStoreTest):
 
     @pytest.mark.parametrize('end', ['close_write', 'discard_write'])
     @pytest.mark.asyncio
+    @pytest.mark.full
     async def test_a_close_or_discard_cancelled_while_the_temporary_closes_still_finishes(self, store, temp_dir, end):
         """Cancelled during the temporary's close: the close commits and the discard removes, then the cancel is raised; no temporary is orphaned."""
         await store.write_object('doc/catalog.json', b'the old content')
@@ -1502,6 +1503,28 @@ class TestStoreFactory:
         assert isinstance(store._store, FilesystemStore)
         # Should use default: filesystem://~/.rocketlib/dtc (user home)
         # or filesystem://<temp>/.rocketlib/dtc (fallback)
+
+    def test_the_default_store_is_under_the_home_folders_rocketlib(self, monkeypatch, tmp_path):
+        """The default store is the store folder of rocketlib_folder(), the home folder the OSS keyring sits in."""
+        from ai.account.store import rocketlib_folder
+
+        # Path.home() reads USERPROFILE on Windows and HOME elsewhere
+        monkeypatch.setenv('HOME', str(tmp_path))
+        monkeypatch.setenv('USERPROFILE', str(tmp_path))
+
+        assert rocketlib_folder() == tmp_path / '.rocketlib'
+        assert Store._get_default_storage_url() == f'filesystem://{(tmp_path / ".rocketlib" / "store").as_posix()}'
+
+    def test_with_no_home_folder_the_state_folder_is_in_temp(self, monkeypatch):
+        """A user with no home folder that can be determined keeps the state folder in the temp folder."""
+        from ai.account.store import rocketlib_folder
+
+        def no_home():
+            raise RuntimeError('Could not determine home directory.')
+
+        monkeypatch.setattr(Path, 'home', staticmethod(no_home))
+
+        assert rocketlib_folder() == Path(tempfile.gettempdir()) / '.rocketlib'
 
     def test_create_with_env_var(self, tmp_path):
         """Test creating store from STORE_URL environment variable."""
@@ -2397,8 +2420,8 @@ class TestStoreIntegration:
         assert data == b'chunk-1-chunk-2-chunk-3'
 
     @pytest.mark.asyncio
-    async def test_close_all_handles_on_disconnect(self, temp_dir):
-        """Test that close_all_handles commits and cleans up."""
+    async def test_close_all_handles_commits_by_default(self, temp_dir):
+        """close_all_handles without discard commits each open write and cleans up."""
         url = f'filesystem://{temp_dir}'
         store = Store.create(url=url)
         fs = store._file_store(RequestContext.internal('test'), client_id='test-user')
@@ -2407,7 +2430,7 @@ class TestStoreIntegration:
         handle_id = await fs.open_write('disconnect.bin')
         await fs.write_chunk(handle_id, b'partial-data')
 
-        # Simulate disconnect — Store-wide cleanup by connection id
+        # Store-wide cleanup by connection id, with the API's default (commit)
         await store.close_all_handles(fs._ctx.conn_id)
 
         # Data should be committed and readable
@@ -2420,7 +2443,7 @@ class TestStoreIntegration:
 
     @pytest.mark.asyncio
     async def test_close_all_handles_discards_on_request_and_commits_otherwise(self, temp_dir):
-        """discard=True (a node call's abnormal end) leaves the file as it was; discard=False (a client's disconnect) commits."""
+        """discard=True (a node's or a client connection's end) leaves the file as it was; discard=False commits."""
         store = Store.create(url=f'filesystem://{temp_dir}')
         fs = store._file_store(RequestContext.internal('test'), client_id='test-user')
         await fs.write('kept.bin', b'the old content')
@@ -2434,7 +2457,7 @@ class TestStoreIntegration:
         assert [e['name'] for e in (await fs.list_dir(''))['entries']] == ['kept.bin']
         assert await store._store.list_stored_files('') == await store._store.list_files('')
 
-        # 2. Committed, as a client connection's teardown always has
+        # 2. Committed: the API's commit mode
         handle_id = await fs.open_write('kept.bin')
         await fs.write_chunk(handle_id, b'the new content')
         await store.close_all_handles(fs._ctx.conn_id, discard=False)
@@ -2456,6 +2479,7 @@ class TestStoreIntegration:
         return entered, release
 
     @pytest.mark.asyncio
+    @pytest.mark.full
     async def test_a_discard_arriving_during_a_commit_waits_and_the_commit_lands_whole(self, monkeypatch):
         """The commit began first, so it wins: the teardown's discard waits for it, then finds the handle closed."""
         store = Store(MemoryStore())
@@ -2481,6 +2505,7 @@ class TestStoreIntegration:
         assert not store._shared_handles and not store._shared_write_locks
 
     @pytest.mark.asyncio
+    @pytest.mark.full
     async def test_a_close_arriving_during_a_discard_is_refused_and_the_old_content_stands(self, monkeypatch):
         """The discard began first: the node's close waits for it, then is refused; nothing is committed."""
         store = Store(MemoryStore())
@@ -2503,6 +2528,7 @@ class TestStoreIntegration:
         assert not store._shared_handles and not store._shared_write_locks
 
     @pytest.mark.asyncio
+    @pytest.mark.full
     async def test_a_teardown_cancelled_while_it_waits_for_a_handle_lock_still_ends_every_handle(self):
         """Cancelled while an operation holds the first handle's lock: it waits for it, ends that handle and the next, then raises the cancel; no path stays reserved."""
         store = Store(MemoryStore())
@@ -2538,6 +2564,7 @@ class TestStoreIntegration:
         await fs.close_write(reopened)
 
     @pytest.mark.asyncio
+    @pytest.mark.full
     async def test_a_commit_cancelled_mid_replace_holds_the_paths_lock_until_its_worker_ends(
         self, temp_dir, monkeypatch
     ):

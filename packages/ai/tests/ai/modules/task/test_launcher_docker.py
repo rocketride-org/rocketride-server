@@ -511,6 +511,7 @@ async def test_prepare_reads_docker_host_when_the_cli_cannot_name_the_daemon():
         await launcher.prepare()
 
 
+@pytest.mark.full
 async def test_cli_kills_a_command_that_does_not_answer():
     """A daemon that takes the connection and never answers: the command is killed, not waited on."""
     cli = dk.DockerCli(sys.executable)
@@ -1083,6 +1084,7 @@ async def test_a_container_that_never_starts_is_removed(monkeypatch, states, end
     assert 'wait' not in cli.commands()
 
 
+@pytest.mark.full
 async def test_a_start_whose_every_look_is_slow_ends_in_time(monkeypatch):
     """Each look answers, slowly, that the container is only created: the start ends within its time, not its count."""
     monkeypatch.setattr(dk, 'CONST_CLI_TIMEOUT', 0.2)
@@ -1311,6 +1313,7 @@ async def test_a_create_that_fails_for_another_reason_says_so():
         await _launcher(cli).start(_spec())
 
 
+@pytest.mark.full
 async def test_a_cancelled_command_is_killed_and_reaped(monkeypatch):
     """A task stopped while docker create runs: the command does not go on to make a container nobody removes."""
     started = []

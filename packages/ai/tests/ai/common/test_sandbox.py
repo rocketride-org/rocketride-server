@@ -10,6 +10,11 @@ RestrictedPython is bundled with the engine via ai/common/requirements.txt,
 so the real library is exercised here — no mocking needed for the happy
 paths. Tests are written so they finish well before the default 20-second
 timeout.
+
+A few tests below (marked where they occur) use a harmless stand-in rather
+than the finding's own original target, so this public suite proves each
+refusal fires without doubling as a published bypass recipe. The exact-payload
+versions live in a private repo (rocketride-saas), not here.
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ import os
 import sys
 import types
 import typing
+import warnings
 
 import pytest
 
@@ -193,11 +199,261 @@ def test_runtime_exception_lands_in_stderr_with_exit_one():
     assert 'ZeroDivisionError' in out['stderr']
 
 
+# #4303 (4th point, agreed with the user): KeyboardInterrupt, GeneratorExit and bare BaseException are not
+# Exception, so they used to escape the run thread's except clause and print a full traceback to the process's
+# real stderr through the thread's default excepthook, past the sandbox's own stdout/stderr entirely.
+@pytest.mark.parametrize('exc', ['KeyboardInterrupt', 'GeneratorExit', 'BaseException'])
+def test_unhandled_base_exception_is_caught_not_printed_to_the_real_stderr(exc, capsys):
+    """Raising any of these in a script ends the run normally, with nothing on the real stdout/stderr."""
+    out = execute_sandboxed(f'raise {exc}("agent script text")')
+    assert out['exit_code'] == 1
+    assert exc in out['stderr']
+    assert 'agent script text' in out['stderr']
+    captured = capsys.readouterr()
+    assert captured.out == ''
+    assert captured.err == ''
+
+
+# #4303: re.DEBUG (128) is already withheld by name (it is not on re's list in _MODULE_NAMES), but the same bit
+# spelled as a plain int, or as re.RegexFlag(128), reached every re function that takes flags, and re then
+# prints the pattern's parse tree to the process's real stdout past the sandbox's print().
+_RE_DEBUG_ROUTES = {
+    'the bare int on compile': "import re\nre.compile('a', 128)\nresult = 1",
+    'RegexFlag(128) on compile': "import re\nre.compile('a', re.RegexFlag(128))\nresult = 1",
+    'the bare int on match': "import re\nre.match('a', 'a', 128)\nresult = 1",
+    'the bare int on sub': "import re\nre.sub('a', 'b', 'a', 0, 128)\nresult = 1",
+    'the bare int on subn': "import re\nre.subn('a', 'b', 'a', flags=128)\nresult = 1",
+    'the bare int on split': "import re\nre.split('a', 'a', flags=128)\nresult = 1",
+}
+
+
+@pytest.mark.parametrize('label, code', sorted(_RE_DEBUG_ROUTES.items()))
+def test_re_debug_flag_is_refused_by_value_in_every_flag_taking_function(label, code, capsys):
+    """Re's DEBUG bit is refused by its value, in every re function that takes flags, with nothing on real stdout."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 1, label
+    assert "'re.DEBUG' is not available in the sandbox" in out['stderr'], label
+    assert capsys.readouterr().out == '', label
+
+
+def test_re_without_the_debug_bit_still_works():
+    """An ordinary flag (re.IGNORECASE) on the same functions is unaffected."""
+    out = execute_sandboxed("import re\nresult = bool(re.match('A', 'a', re.IGNORECASE))")
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] is True
+
+
+# A non-module forwarder (typing.Annotated[<module>, ...], a types.GenericAlias over a module) is not itself a
+# module, so it used to escape the per-module name-allowlist check entirely (_guarded_getattr's module branch
+# only fires for isinstance(obj, ModuleType)): the DEBUG bit (and _MODULE_ATTR_OVERRIDES' deepcopy substitute,
+# tested below) both reached the real, unwrapped function through one of these, even after the fixes above.
+_RE_DEBUG_VIA_FORWARDER = {
+    'typing.Annotated over the module': "import re, typing\ntyping.Annotated[re, 1].compile('a', 128)\nresult = 1",
+    'a GenericAlias over the module': "import re\ntype(list[int])(re, ()).compile('a', 128)\nresult = 1",
+}
+
+
+@pytest.mark.parametrize('label, code', sorted(_RE_DEBUG_VIA_FORWARDER.items()))
+def test_re_debug_flag_is_refused_through_a_non_module_forwarder_too(label, code, capsys):
+    """The same DEBUG-bit refusal holds when re is reached through a non-module forwarder, not only directly."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 1, label
+    assert "'re.DEBUG' is not available in the sandbox" in out['stderr'], label
+    assert capsys.readouterr().out == '', label
+
+
+def test_an_unlisted_module_name_is_refused_through_a_non_module_forwarder_too():
+    """A name the module's own allow-list never listed (not merely withheld by name) is refused through a
+    forwarder too: before the forwarder fix, the per-module name-allowlist simply never ran for it.
+    """
+    out = execute_sandboxed('import calendar, typing\nresult = repr(typing.Annotated[calendar, 1].main)')
+    assert out['exit_code'] == 1
+    assert "'calendar.main' is not available in the sandbox" in out['stderr']
+
+
+def _wrapped_in_generic_aliases(depth: int) -> str:
+    """Sandboxed code that wraps re in *depth* nested types.GenericAlias layers, then calls .compile on it."""
+    return (
+        'import re\n'
+        'alias = re\n'
+        f'for _ in range({depth}):\n'
+        '    alias = type(list[int])(alias, ())\n'
+        "alias.compile('a', 128)\n"
+        'result = 1\n'
+    )
+
+
+def test_a_wrapper_chain_within_the_forwarding_limit_is_still_module_checked():
+    """A chain of non-module forwarders right at the chase limit (6 GenericAlias layers around re) must still
+    resolve to the module and be checked by its name list, not raise as "too deep" by mistake: the boundary
+    the fix below (CodeRabbit review of PR #4400, 2026-12-16) must not spill over into.
+    """
+    out = execute_sandboxed(_wrapped_in_generic_aliases(6))
+    assert out['exit_code'] == 1
+    assert "'re.DEBUG' is not available in the sandbox" in out['stderr']
+
+
+def test_a_wrapper_chain_past_the_forwarding_limit_is_refused_not_treated_as_ordinary():
+    """A chain of non-module forwarders one layer past the chase limit (7 GenericAlias layers around re) must
+    still be refused, not fall through as an object with no module check at all (CodeRabbit review of PR
+    #4400, 2026-12-16): the old check gave up silently past a fixed depth and treated the wrapper as an
+    ordinary object, skipping the module allow-list and admitted check entirely, even though the wrapper's own
+    attribute protocol still reaches the wrapped module in a single, unguarded call.
+    """
+    out = execute_sandboxed(_wrapped_in_generic_aliases(7))
+    assert out['exit_code'] == 1
+    assert 'A wrapper chain this deep cannot be checked in the sandbox' in out['stderr']
+
+
+def test_a_wrapper_chain_past_the_forwarding_limit_is_refused_for_copy_too():
+    """The same refusal holds for copy, not only re: CodeRabbit's own reproduction of this finding used
+    copy.deepcopy's memo-poisoning route (#4302's original class of issue) through the same _forwarded_module,
+    not the DEBUG bit (CodeRabbit review of PR #4400, 2026-12-16). Past the limit, the module-keyed override
+    that substitutes the safe deepcopy is skipped the same way the module name-list is: both are keyed on the
+    module _forwarded_module failed to find.
+    """
+    code = (
+        'import copy\n'
+        'alias = copy\n'
+        'for _ in range(7):\n'
+        '    alias = type(list[int])(alias, ())\n'
+        'alias.deepcopy([1, 2], {})\n'
+        'result = 1\n'
+    )
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 1
+    assert 'A wrapper chain this deep cannot be checked in the sandbox' in out['stderr']
+
+
+@pytest.mark.full
+@pytest.mark.filterwarnings('always::FutureWarning')
+def test_a_warning_raised_before_a_timeout_is_not_duplicated_in_the_response(monkeypatch):
+    """A warning raised just before a run times out must reach stderr exactly once, not twice (CodeRabbit
+    review of PR #4400, 2026-12-16, which named this exact gap: no test combined a warning with a timeout).
+    The worker's own finally merges warning_sink into stderr on completion; the timeout branch builds its own
+    response from the same sink. Without the timeout branch taking exclusive ownership, a worker that
+    finishes shortly after the timeout is declared could merge the sink in again on top of the published
+    response. The marker pins the filter the same way the sibling test does, for the same reason (CodeRabbit
+    follow-up, 2026-12-16): regardless of pyproject.toml's own filterwarnings list.
+    """
+    import re
+
+    import ai.common.sandbox as sandbox
+
+    re.purge()
+    monkeypatch.setattr(warnings, 'showwarning', sandbox._sandboxed_showwarning)
+    out = execute_sandboxed("import re, time\nre.compile('[[a]')\ntime.sleep(2)\nresult = 1", timeout=1)
+    assert out['timed_out'] is True
+    assert out['exit_code'] == -1
+    assert out['stderr'].count('FutureWarning') == 1
+
+
+def test_the_warning_sink_stops_growing_past_its_cap():
+    """_sandboxed_showwarning must stop appending once a run's sink already holds the cap's worth, so a run
+    that provokes many distinct warnings cannot grow the host process's own buffer without limit (CodeRabbit
+    review of PR #4400, 2026-12-16). Called directly: triggering this many *distinct* (message, category,
+    line) combinations through real warnings would need as many different call sites, past the warnings
+    module's own per-process dedup.
+    """
+    import threading
+
+    import ai.common.sandbox as sandbox
+
+    ident = threading.get_ident()
+    sink: list = []
+    with sandbox._WARNING_SINKS_LOCK:
+        sandbox._WARNING_SINKS[ident] = sink
+    try:
+        for i in range(sandbox._MAX_WARNINGS_PER_RUN + 10):
+            sandbox._sandboxed_showwarning(f'warning {i}', UserWarning, '<test>', 1)
+    finally:
+        with sandbox._WARNING_SINKS_LOCK:
+            sandbox._WARNING_SINKS.pop(ident, None)
+    assert len(sink) == sandbox._MAX_WARNINGS_PER_RUN
+
+
+def test_attribute_read_does_not_probe_an_ordinary_objects_own_getattr_for_metadata(stand_in):
+    """Resolving a wrapper's origin must not call an ordinary object's own __getattr__ (CodeRabbit review of
+    PR #4400, 2026-12-16): the old check probed every non-module receiver for a __metadata__ attribute through
+    the normal attribute protocol, which falls through to a custom __getattr__ when the probed name is
+    missing, even just to read a name (``name``) the object already has.
+    """
+    out = execute_sandboxed(f'import {_STAND_IN} as h\nresult = h.COUNTING.name', allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == 'ok'
+    assert stand_in.COUNTING.misses == 0
+
+
+def test_string_template_subclass_refuses_the_debug_bit_in_its_own_flags():
+    """string.Template's subclassing hook (#4303, a sibling route): a subclass's own __init_subclass__ compiles
+    the pattern with cls.flags immediately, through string's own re.compile (never the wrapped one), so the
+    DEBUG bit must be refused before that compile call, not after it.
+    """
+    out = execute_sandboxed('import string\nclass T(string.Template):\n    flags = 128\nresult = 1')
+    assert out['exit_code'] == 1
+    assert "'re.DEBUG' is not available in the sandbox" in out['stderr']
+
+
+def test_string_template_subclass_without_the_debug_bit_still_works():
+    """An ordinary Template subclass (no DEBUG bit) still works, substituting and matching normally."""
+    out = execute_sandboxed(
+        "import string\nclass T(string.Template):\n    flags = string.Template.flags\nresult = T('$x').substitute(x=1)"
+    )
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == '1'
+
+
+def test_systemexit_whose_code_cannot_be_shown_as_text_still_ends_the_run_cleanly(capsys):
+    """A SystemExit code that raises while being formatted (an int past Python's own string-conversion digit
+    limit) must not itself escape _run()'s own SystemExit handler and reach the real stderr.
+
+    The limit is set and restored here (CodeRabbit review of PR #4400, 2026-12-16): left at whatever the
+    process default is, a disabled limit would let `repr(10**5000)` succeed, and the test would still pass
+    without ever reaching the fallback it is meant to prove.
+    """
+    previous_limit = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(640)  # sys.int_info.str_digits_check_threshold, the lowest non-zero limit
+    try:
+        out = execute_sandboxed('raise SystemExit([10**5000])')
+    finally:
+        sys.set_int_max_str_digits(previous_limit)
+    assert out['exit_code'] == 1
+    assert 'could not be shown as text' in out['stderr']
+    assert capsys.readouterr().err == ''
+
+
+@pytest.mark.filterwarnings('always::FutureWarning')
+def test_a_warning_raised_while_running_reaches_the_runs_own_stderr_not_the_real_one(capsys, monkeypatch):
+    """A FutureWarning re.compile gives is collected into the run's own stderr, never the process's real one.
+
+    pytest's own warnings plugin also reassigns ``warnings.showwarning`` around a test, so the sandbox's
+    override is reinstalled here; in the running engine nothing else reassigns it after sandbox.py's import.
+    ``re.purge()`` clears re's own process-wide pattern cache first (CodeRabbit review of PR #4400,
+    2026-12-16): a cache hit on this exact pattern, left by an earlier run of this same test or by any other
+    code that compiled it, answers from the cache without parsing again, so the warning would never fire. The
+    marker pins this test's own filter to "always" regardless of pyproject.toml's filterwarnings list
+    (CodeRabbit follow-up, 2026-12-16): an ``ignore`` or ``error`` filter added there for FutureWarning in
+    general, for an unrelated reason, would otherwise make this test's own warning never fire, or turn it
+    into an exception the sandbox's except BaseException catches instead of routing through the sink.
+    """
+    import re
+
+    import ai.common.sandbox as sandbox
+
+    re.purge()
+    monkeypatch.setattr(warnings, 'showwarning', sandbox._sandboxed_showwarning)
+    out = execute_sandboxed("import re\nre.compile('[[a]')\nresult = 1")
+    assert out['exit_code'] == 0, out['stderr']
+    assert 'FutureWarning' in out['stderr']
+    assert capsys.readouterr().err == ''
+
+
 # ---------------------------------------------------------------------------
 # Timeout
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.full
 def test_timeout_exits_with_minus_one_and_timed_out_flag():
     """A long-running script (much longer than the configured timeout) is killed."""
     # 1-second budget; the loop spins for far longer than that.
@@ -335,6 +591,8 @@ _WITHHELD_NAMES = {
     'dataclasses.dataclass': 'collections.namedtuple',
     'dataclasses.make_dataclass': 'collections.namedtuple',
     'string.Formatter': 'f-string',
+    'collections.UserString.format': 'f-string',
+    'collections.UserString.format_map': 'f-string',
     'typing.get_type_hints': 'test it with issubclass(origin, list) (true for a subclass too',
     'typing.ForwardRef': 'the type itself',
     'typing.clear_overloads': _SHARED,
@@ -453,6 +711,11 @@ def test_every_withheld_name_is_off_its_list_and_tested():
             'import pprint\nclass Mine(pprint.PrettyPrinter):\n    pass\nresult = repr(Mine().pprint)',
             'pprint.PrettyPrinter.pprint',
         ),
+        ('import collections\nresult = repr(collections.UserString("x").format)', 'collections.UserString.format'),
+        (
+            'import collections\nresult = repr(collections.UserString("x").format_map)',
+            'collections.UserString.format_map',
+        ),
     ],
 )
 def test_shared_class_attribute_is_refused_through_an_instance(code, full):
@@ -460,6 +723,60 @@ def test_shared_class_attribute_is_refused_through_an_instance(code, full):
     out = execute_sandboxed(code)
     assert _refused(out)
     assert f"'{full}' is not available in the sandbox" in out['stderr']
+
+
+# #4301: str.format/format_map read a name, through {0.__globals__[...]}, that the sandbox does not let the
+# script read directly — the receiver RestrictedPython's own safer_getattr checks for (isinstance(object, str))
+# is not itself a str for any of these: a super() proxy, a typing.Annotated/types.GenericAlias wrapper over str,
+# or a class wrapped by functools.cache/lru_cache (whose __dict__ update copies str's own format descriptor in).
+_FORMAT_VIA_PROXY = {
+    'super() over a str subclass': (
+        "class S(str):\n    pass\nresult = super(S, S('{0.__class__.__name__}')).format(1)"
+    ),
+    'super() over a str subclass, format_map': (
+        "class S(str):\n    pass\nresult = super(S, S('{x.__class__.__name__}')).format_map({'x': 1})"
+    ),
+    'typing.Annotated[str, ...]': "import typing\nresult = typing.Annotated[str, 1].format('{0}', 1)",
+    'a types.GenericAlias over str': "alias = type(list[int])(str, (int,))\nresult = alias.format('{0}', 1)",
+    'functools.cache(str)': "import functools\nresult = functools.cache(str).format('{0}', 1)",
+    'functools.lru_cache()(str)': "import functools\nresult = functools.lru_cache()(str).format('{0}', 1)",
+}
+
+
+@pytest.mark.parametrize('label, code', sorted(_FORMAT_VIA_PROXY.items()))
+def test_str_format_is_refused_through_a_proxy_receiver(label, code):
+    """str.format/format_map is refused the same way whatever object the script reads it through."""
+    out = execute_sandboxed(code)
+    assert _refused(out), label
+    assert 'Using the format*() methods of `str` is not safe' in out['stderr'], label
+
+
+# #4301, second route: a withheld module name is refused only when the receiver IS the module object itself
+# (the check in _guarded_getattr's module branch); a forwarding object that is not a ModuleType but hands out
+# the very same name (typing.Annotated[module, ...], a types.GenericAlias over the module) escaped it entirely.
+_WITHHELD_VIA_NON_MODULE_FORWARDER = {
+    'a plain withheld name (operator.attrgetter)': (
+        'import operator, typing\nresult = repr(typing.Annotated[operator, 1].attrgetter)',
+        "'operator.attrgetter' is not available in the sandbox",
+    ),
+    'a shared object (random.seed)': (
+        'import random, typing\nresult = repr(typing.Annotated[random, 1].seed)',
+        "'random.seed' is not available in the sandbox",
+    ),
+    'a withheld method (abc.ABCMeta.register)': (
+        'import numbers, typing\nresult = repr(typing.Annotated[numbers.Integral, 1].register)',
+        "'abc.ABCMeta.register' is not available in the sandbox",
+    ),
+}
+
+
+@pytest.mark.parametrize('label, pair', sorted(_WITHHELD_VIA_NON_MODULE_FORWARDER.items()))
+def test_withheld_name_is_refused_through_a_non_module_forwarder(label, pair):
+    """A withheld module name, shared object or withheld method is refused through a non-module forwarder too."""
+    code, message = pair
+    out = execute_sandboxed(code)
+    assert _refused(out), label
+    assert message in out['stderr'], label
 
 
 @pytest.mark.parametrize(
@@ -1050,6 +1367,7 @@ def stand_in(monkeypatch):
     module.LISTS = [[0]]
     module.NESTED_TABLE = {'a': [0]}
     module.NESTED_PAIRS = [('a', [0])]
+    module.DEEP_LISTS = [[[0]], [[0]]]  # sum() decomposes each item's own contents into the running total, #4304
     held = [0]
     module.ITER = iter([held])
     module.ULIST = collections.UserList([[0]])
@@ -1059,6 +1377,17 @@ def stand_in(monkeypatch):
     module.TYPE_MRO = vars(type)['mro']
     module.READ = functools.partial(int)  # a callable the module holds
     module.BUILTINS_OF = lambda: vars(builtins)  # a call that hands out Python's builtins dict
+
+    class Addable:
+        """A type _guarded_binop does not recognise: its own + makes a brand-new instance every time."""
+
+        def __init__(self, n):
+            self.n = n
+
+        def __add__(self, other):
+            return Addable(self.n + other.n)
+
+    module.ADDABLE_CONST = Addable(1)
 
     class Backwards(list):
         """A list whose reverse order is its own."""
@@ -1087,7 +1416,20 @@ def stand_in(monkeypatch):
     class Holder:
         shared = [0]
 
+    class Counting:
+        """An object with its own __getattr__, so a probe into a name it lacks is observable."""
+
+        name = 'ok'
+
+        def __init__(self):
+            self.misses = 0
+
+        def __getattr__(self, item):
+            self.misses += 1
+            raise AttributeError(item)
+
     module.Holder = Holder
+    module.COUNTING = Counting()
     monkeypatch.setitem(sys.modules, _STAND_IN, module)
     yield module
     # The stand-in's state is exactly as it was: nothing the script ran changed it
@@ -1095,6 +1437,7 @@ def stand_in(monkeypatch):
     assert module.NESTED == ([0],) and module.NESTED_SET == ({0},) and Holder.shared == [0]
     assert module.MODS == [os] and module.PAIR == ('os', os)
     assert module.LISTS == [[0]] and module.NESTED_TABLE == {'a': [0]} and module.NESTED_PAIRS == [('a', [0])]
+    assert module.DEEP_LISTS == [[[0]], [[0]]]
     assert held == [0] and module.ULIST == [[0]] and module.ENUMS == (enum.Enum,)
     assert module.DICTS == [{'k': 0}] and module.MODKEYS == {os: 1} and backwards_item == [9]
 
@@ -1191,6 +1534,341 @@ def test_copy_by_a_builtin_or_a_slice_keeps_the_items_the_script_did_not_create(
     assert 'copy.deepcopy(x)' in out['stderr']
 
 
+@pytest.mark.parametrize(
+    'body',
+    [
+        'x = (h.LISTS + [])[0]',
+        'x = (h.NESTED + (1,))[0]',
+        'x = (h.NESTED_TABLE | {})["a"]',
+        'x = sum(h.DEEP_LISTS, [])[0]',
+        'x = sum([h.LISTS], [])[0]',
+        'x = sum([[1]], h.LISTS)[0]',
+        'x = (h.ULIST + [])[0]',
+        'x = [*h.LISTS][0]',
+        'x = (*h.NESTED,)[0]',
+        'def f(*a):\n    return a\nx = f(*h.LISTS)[0]',
+        'x = {**h.NESTED_TABLE}["a"]',
+        'def f(**k):\n    return k\nx = f(**h.NESTED_TABLE)["a"]',
+    ],
+)
+def test_operator_or_spread_on_an_object_the_script_did_not_create_keeps_the_items_refused(stand_in, body):
+    """A plain operator and `*`/`**` spread run past every attribute/item guard in C (#4304): the result's own
+    container is the script's, but the items it pulls out of state a module holds stay refused for change,
+    exactly as a builtin's or a slice's copy already is.
+    """
+    out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}\nx[0] = 1\nresult = 1', allowed_modules={_STAND_IN})
+    assert _refused(out)
+    assert 'copy.deepcopy(x)' in out['stderr']
+
+
+def test_operator_does_not_refuse_an_item_the_operator_itself_drops(stand_in):
+    """``h.MODS * 0`` never hands any of MODS's items back (CodeRabbit review of #4428): the module inside MODS
+    must not be refused merely for sitting in the foreign operand when the operator itself discards it.
+    """
+    out = execute_sandboxed(f'import {_STAND_IN} as h\nresult = h.MODS * 0', allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == []
+
+
+def test_mapping_spread_refuses_a_foreign_non_mapping_the_same_as_the_scripts_own(stand_in):
+    """``**`` needs ``.keys()``, native or guarded (CodeRabbit review of #4428): a foreign list of pairs is
+    refused the same way the script's own already is, even though ``dict()`` itself would accept one.
+    """
+    code = (
+        f'import {_STAND_IN} as h\n'
+        'hit = False\n'
+        'try:\n'
+        '    x = {**h.NESTED_PAIRS}\n'
+        'except TypeError:\n'
+        '    hit = True\n'
+        'result = hit'
+    )
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] is True
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        ('x = [1] + [2]\nresult = x', [1, 2]),
+        ('x = (1,) + (2,)\nresult = x', '(1, 2)'),
+        ('x = {"a": 1} | {"b": 2}\nresult = x', {'a': 1, 'b': 2}),
+        ('result = sum([[1], [2]], [])', [1, 2]),
+        ('result = [*[1, 2]]', [1, 2]),
+        ('result = (*[1, 2],)', '(1, 2)'),
+        ('def f(*a):\n    return a\nresult = f(*[1, 2])', '(1, 2)'),
+        ('result = {**{"a": 1}, "b": 2}', {'a': 1, 'b': 2}),
+        ('def f(**k):\n    return k\nresult = f(**{"a": 1})', {'a': 1}),
+    ],
+)
+def test_plain_operators_and_spread_on_the_scripts_own_values_still_work(code, expected):
+    """The #4304 AST transform wraps every BinOp, Starred and **-keyword node; ordinary use is unaffected.
+
+    A tuple result comes back as its repr (a str), not a tuple: execute_sandboxed only passes through
+    str/int/float/bool/list/dict/None as they are.
+    """
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
+def test_operator_checks_a_dict_unions_surviving_key_even_when_its_value_is_overridden():
+    """A dict union keeps a surviving key's own object in the result even where the other operand's value for
+    it wins (CPython's dict union never swaps out a surviving key's object, only its paired value): the key
+    must get the item check in its own right, not only when its paired value also happened to survive, or a
+    foreign key whose value lost to the other operand's would go through unchecked (a review of #4428 found
+    the two gated together).
+
+    Called directly, not through a sandboxed script: extracting a disallowed module's reference into a bare
+    variable first, to build the colliding operand, would itself already be refused on that line, before the
+    union this test is about ever runs (the same review's own finding, about an earlier version of this test).
+    """
+    import ai.common.sandbox as sandbox
+
+    key = object()
+    foreign_dict = {key: ['original']}
+    foreign = {id(foreign_dict): foreign_dict}
+    result = sandbox._guarded_binop('|=', foreign_dict, {key: ['overridden']}, foreign=foreign)
+    assert result == {key: ['overridden']}
+    assert id(key) in foreign
+
+
+def test_operator_dict_union_does_not_check_a_discarded_equal_but_distinct_key():
+    """CPython's dict union keeps the LEFT operand's key object for a key both operands share (only the value
+    comes from the right operand): a right-hand key that is merely equal, not identical, to a surviving left-hand
+    key is never itself stored in the result. Telling survival by ``key in result`` (equality) instead of by
+    identity would treat that discarded right-hand key as surviving too, checking (and possibly refusing) an
+    object the result never actually exposes (a review of #4428).
+    """
+    import ai.common.sandbox as sandbox
+
+    class Dupe:
+        """Two instances compare equal and hash alike, but are not the same object."""
+
+        def __eq__(self, other):
+            return isinstance(other, Dupe)
+
+        def __hash__(self):
+            return 42
+
+    left_key, right_key = Dupe(), Dupe()
+    left_dict = {left_key: 'a'}
+    right_dict = {right_key: 'b'}
+    foreign = {id(left_dict): left_dict, id(right_dict): right_dict}
+    result = sandbox._guarded_binop('|=', left_dict, right_dict, foreign=foreign)
+    assert result == {left_key: 'b'}
+    assert id(left_key) in foreign
+    assert id(right_key) not in foreign
+
+
+def test_operator_dict_union_checks_a_surviving_value_under_a_discarded_key():
+    """A dict union's value check must not be nested under its key's own survival: for a key both operands
+    share, the LEFT operand's key object is what survives (CPython never swaps it out), but the RIGHT operand's
+    value is what wins. Checking the winning value only when ``id(key) in retained_keys`` is true for the SAME
+    operand's own key would never check it at all for the right operand, since its key is never the one that
+    survives — only the left operand's is (a second review of #4428, on the very fix this test's sibling above
+    was written for).
+    """
+    import ai.common.sandbox as sandbox
+
+    class Dupe:
+        def __eq__(self, other):
+            return isinstance(other, Dupe)
+
+        def __hash__(self):
+            return 42
+
+    left_key, right_key = Dupe(), Dupe()
+    winning_value = object()
+    left_dict = {left_key: 'a'}
+    right_dict = {right_key: winning_value}
+    foreign = {id(left_dict): left_dict, id(right_dict): right_dict}
+    result = sandbox._guarded_binop('|=', left_dict, right_dict, foreign=foreign)
+    assert result == {left_key: winning_value}
+    assert id(winning_value) in foreign
+
+
+def test_operator_dict_union_checks_a_foreign_values_survival_under_any_key_not_only_its_own():
+    """A dict union never moves a value from one key to another, but the exact same object can legitimately
+    sit under two different keys in the two operands at once: the script can alias a foreign value out through
+    an existing, already-documented gap (a method result such as ``.get()`` is not itself tracked) and place
+    that alias at a key of its own choosing in the other operand. The foreign operand's own value, discarded
+    under its own key by the union, still ends up in the result verbatim under that other key. Checking
+    survival only via ``result[key]`` (the operand's own key) missed exactly this; checking by identity against
+    the whole result's value set, not only the matching key, catches it (a third review of #4428).
+    """
+    import ai.common.sandbox as sandbox
+
+    aliased = ['shared']
+    foreign_dict = {'a': aliased}
+    foreign = {id(foreign_dict): foreign_dict}
+    # The script's own dict overrides 'a' (discarding the foreign operand's value there) but independently
+    # places that SAME aliased object under a different key of its own choosing.
+    result = sandbox._guarded_binop('|=', foreign_dict, {'a': None, 'b': aliased}, foreign=foreign)
+    assert result == {'a': None, 'b': aliased}
+    assert id(aliased) in foreign
+
+
+def test_operator_dict_union_value_check_never_hashes_a_key_a_second_time():
+    """The value-survival check compares identities against the result's own value set; it never looks a key
+    up in the result (``result[key]``), so it never invokes a key's ``__hash__``/``__eq__`` beyond however many
+    times the union itself already did (a third review of #4428 replaced the key-lookup approach the previous
+    round added specifically to tolerate a second hash call — this test locks in that the lookup is gone, not
+    merely tolerated).
+    """
+    import ai.common.sandbox as sandbox
+
+    class OnceHashable:
+        def __init__(self):
+            self._used = False
+
+        def __hash__(self):
+            if self._used:
+                raise RuntimeError('hash only works once')
+            self._used = True
+            return 7
+
+        def __eq__(self, other):
+            return self is other
+
+    key = OnceHashable()
+    value = object()
+    left_dict = {key: value}  # the key's one tolerated hash call, spent here
+    foreign = {id(left_dict): left_dict}
+    result = sandbox._guarded_binop('|=', left_dict, {}, foreign=foreign)
+    # Not `result == {key: value}`: building that literal would hash key again. list(...)'s tuple equality
+    # compares key to itself by identity (OnceHashable.__eq__), never by hashing it.
+    assert list(result.items()) == [(key, value)]
+    assert id(value) in foreign
+
+
+def test_remember_refuses_once_the_per_run_registry_is_full():
+    """``_remember`` must fail closed at its budget: a value it never records as foreign is later treated as
+    the script's own, so silently dropping it past some limit (as the diagnostic warning buffer does) would
+    quietly open a mutation hole instead of merely losing a diagnostic (a second review of #4428).
+    """
+    import ai.common.sandbox as sandbox
+
+    original_cap = sandbox._MAX_FOREIGN_PER_RUN
+    sandbox._MAX_FOREIGN_PER_RUN = 2
+    try:
+        foreign = {}
+        sandbox._remember(object(), foreign)
+        sandbox._remember(object(), foreign)
+        assert len(foreign) == 2
+        with pytest.raises(sandbox.SandboxRefusal):
+            sandbox._remember(object(), foreign)
+        assert len(foreign) == 2
+    finally:
+        sandbox._MAX_FOREIGN_PER_RUN = original_cap
+
+
+def test_remember_does_not_refuse_re_remembering_an_already_known_value():
+    """Re-remembering a value already in the registry must not be refused merely because the registry is at
+    its budget: only a genuinely new entry should ever be refused.
+    """
+    import ai.common.sandbox as sandbox
+
+    original_cap = sandbox._MAX_FOREIGN_PER_RUN
+    sandbox._MAX_FOREIGN_PER_RUN = 1
+    try:
+        foreign = {}
+        value = object()
+        sandbox._remember(value, foreign)
+        sandbox._remember(value, foreign)
+        assert foreign == {id(value): value}
+    finally:
+        sandbox._MAX_FOREIGN_PER_RUN = original_cap
+
+
+def test_operator_loop_is_refused_once_it_exhausts_the_foreign_registry(stand_in):
+    """End to end: a script whose own working set is fixed but that keeps colliding a foreign operand with
+    itself in a loop (every ``+`` on a value of a type this does not recognise makes a brand-new result,
+    remembered whole) is refused once the per-run registry's budget is spent, not left to grow it without
+    limit for as long as the run's own timeout allows (a second review of #4428).
+    """
+    import ai.common.sandbox as sandbox
+
+    code = (
+        f'import {_STAND_IN} as h\n'
+        'x = h.ADDABLE_CONST\n'
+        'for _ in range(10000):\n'
+        '    x = x + h.ADDABLE_CONST\n'
+        'result = x.n'
+    )
+    original_cap = sandbox._MAX_FOREIGN_PER_RUN
+    sandbox._MAX_FOREIGN_PER_RUN = 100
+    try:
+        out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    finally:
+        sandbox._MAX_FOREIGN_PER_RUN = original_cap
+    assert out['exit_code'] == 1
+    assert 'reached from outside the script' in out['stderr']
+
+
+def test_operator_item_check_tells_survival_by_identity_not_by_the_items_own_eq():
+    """The list/tuple/set/frozenset branch must tell whether an operand's item survived into the result by
+    identity, never by the item's own, possibly overridden, ``==``: the operator either carries an operand's
+    exact object into the result or it does not, so the check must not call an item's own equality to decide
+    that (a review of #4428 found the old membership test, ``item in result``, doing exactly that, an O(n)
+    scan per item too).
+
+    ``loud`` sits after a distinct, unrelated item in the result (not alone), so the old, equality-based check
+    would have had to compare against that other item first, calling ``loud``'s own ``__eq__``, before ever
+    reaching ``loud`` itself by identity — a version with only one item in the result would pass under either
+    the old or the new code, since the identity shortcut inside Python's own ``==`` already finds a lone item
+    before any ``__eq__`` call (a review of #4428 found an earlier version of this test doing exactly that).
+    """
+    import ai.common.sandbox as sandbox
+
+    class Loud:
+        def __eq__(self, other):
+            raise AssertionError('the item check must not compare items by value')
+
+        def __hash__(self):
+            return id(self)
+
+    other = object()
+    loud = Loud()
+    foreign_list = [loud]
+    foreign = {id(foreign_list): foreign_list}
+    result = sandbox._guarded_binop('+=', [other], foreign_list, foreign=foreign)
+    assert result[1] is loud
+
+
+def test_operator_marks_only_the_foreign_operands_own_items_not_the_scripts(stand_in):
+    """`[row] + h.ITEMS` pulls h.ITEMS's items in; row, the script's own, is untouched by that (#4304)."""
+    code = f'import {_STAND_IN} as h\nrow = [1]\nt = [row] + h.ITEMS\nrow[0] = 2\nresult = row'
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [2]
+
+
+def test_sum_marks_only_the_foreign_operands_own_items_not_the_scripts(stand_in):
+    """Sum's own reduction must not mark a script-owned item that sits beside a foreign one (#4304).
+
+    *row* is wrapped in its own list (``[row]``) so it survives, by the same object, as ``t``'s own first item:
+    a broken implementation that marked every item of the accumulated total, not just a foreign operand's own
+    (CodeRabbit review of #4428), would still pass if *row* itself were summed directly, since ``+`` on plain
+    lists copies ``row``'s contents, not ``row``, into the total. ``t[0] is row`` is asserted inside the
+    sandboxed script itself, not only inferred from the later mutation: a test that only mutates and reads
+    *row* back out would still pass even if ``t[0]`` were a copy, since *row* is read from the script's own
+    name, not from ``t`` (CodeRabbit follow-up, 2026-12-16).
+    """
+    code = (
+        f'import {_STAND_IN} as h\n'
+        'row = [1]\n'
+        't = sum([[row], h.LISTS], [])\n'
+        'same_object = t[0] is row\n'
+        'row[0] = 2\n'
+        'result = [same_object, row]'
+    )
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [True, [2]]
+
+
 def test_copy_of_an_object_the_script_did_not_create_can_be_changed(stand_in):
     """A copy of a flat list or dict a module holds is the script's own."""
     code = f'import {_STAND_IN} as h\nx = list(h.ITEMS)\nx += [1]\nd = dict(h.TABLE)\nd["k"] = 2\nresult = [x, d]'
@@ -1209,6 +1887,65 @@ def test_deepcopy_of_nested_state_can_be_changed_and_leaves_the_module_value(sta
     assert out['exit_code'] == 0, out['stderr']
     assert out['result'] == [9, 0]
     assert stand_in.NESTED == ([0],)
+
+
+# #4302: copy.deepcopy(x, memo) keeps, in the caller's own memo dict, every original object it met while
+# copying — not copies of them. A script that passes its own memo got those originals back (a process-wide
+# random.Random instance, a module's shared dict), which the write guard did not know as foreign.
+#
+# These use a harmless stand-in the script defines itself (a local ``class Secret``) rather than the actual
+# finding's own target (random.randint, a real stdlib object): close enough to prove the refusal fires,
+# without the test doubling as a published recipe. The exact-payload version lives in rocketride-saas (a
+# private repo), not here — see this suite's own README note on why.
+_DEEPCOPY_MEMO_ROUTES = {
+    'positional memo': 'import copy\nclass Secret:\n    pass\ns = Secret()\nm = {}\ncopy.deepcopy(s, m)\nresult = len(m)',
+    'keyword memo': (
+        'import copy\nclass Secret:\n    pass\ns = Secret()\nm = {}\ncopy.deepcopy(s, memo=m)\nresult = len(m)'
+    ),
+    'memo through functools.partial': (
+        'import copy, functools\nclass Secret:\n    pass\ns = Secret()\nm = {}\n'
+        'functools.partial(copy.deepcopy, memo=m)(s)\nresult = len(m)'
+    ),
+    'memo is a dict subclass': (
+        'import copy\nclass Secret:\n    pass\nclass D(dict):\n    pass\ns = Secret()\nm = D()\n'
+        'copy.deepcopy(s, m)\nresult = len(m)'
+    ),
+    # Reached through a non-module forwarder: before the forwarder fix, _MODULE_ATTR_OVERRIDES never applied
+    # (its lookup needs the module's own name, which _checked only read off a direct module parent), so this
+    # route still got the real, unwrapped copy.deepcopy.
+    'through typing.Annotated over the module': (
+        'import copy, typing\nclass Secret:\n    pass\ns = Secret()\nm = {}\n'
+        'typing.Annotated[copy, 1].deepcopy(s, m)\nresult = len(m)'
+    ),
+    'through a GenericAlias over the module': (
+        'import copy\nclass Secret:\n    pass\ns = Secret()\nm = {}\ntype(list[int])(copy, ()).deepcopy(s, m)\n'
+        'result = len(m)'
+    ),
+}
+
+
+@pytest.mark.parametrize('label, code', sorted(_DEEPCOPY_MEMO_ROUTES.items()))
+def test_deepcopy_never_fills_the_scripts_own_memo(label, code):
+    """Whatever memo the script hands deepcopy, it comes back empty: deepcopy always uses a private one instead."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, (label, out['stderr'])
+    assert out['result'] == 0, label
+
+
+def test_deepcopy_still_copies_a_self_referencing_value():
+    """The private memo still serves its normal purpose: a cyclic value still comes back as one cyclic copy."""
+    out = execute_sandboxed('import copy\nx = [1]\nx.append(x)\ny = copy.deepcopy(x)\nresult = y[1] is y')
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] is True
+
+
+def test_from_import_of_deepcopy_also_gets_the_safe_wrapper():
+    """``from copy import deepcopy`` resolves the same substitute as ``copy.deepcopy``, not the real function."""
+    out = execute_sandboxed(
+        'from copy import deepcopy\nclass Secret:\n    pass\ns = Secret()\nm = {}\ndeepcopy(s, m)\nresult = len(m)'
+    )
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == 0
 
 
 def test_iterating_none_raises_when_the_generator_is_created():
@@ -1424,7 +2161,21 @@ def test_builtins_take_a_value_from_outside_as_python_does_where_they_do_not_ite
     assert out['result'] == expected
 
 
-@pytest.mark.parametrize('body', ['list(b)', 'dict(b)', 'sorted(b)', 'reversed(b)'])
+@pytest.mark.parametrize(
+    'body',
+    [
+        'list(b)',
+        'dict(b)',
+        'sorted(b)',
+        'reversed(b)',
+        'b | {}',
+        '{} | b',
+        '{**b}',
+        '[*b]',
+        '(lambda **k: k)(**b)',
+        '(lambda *a: a)(*b)',
+    ],
+)
 def test_builtins_dict_a_call_hands_out_is_refused_by_the_builtins_that_walk_it(stand_in, body):
     """As a for loop over it is: Python's builtins dict stays out of the script's reach."""
     out = execute_sandboxed(

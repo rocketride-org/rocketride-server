@@ -289,6 +289,21 @@ async def test_usr_message_empty_payload_defaults_to_empty_list():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['DL', 'USR', 'MET', 'INF'])
+async def test_a_json_line_nested_too_deeply_is_reported_as_malformed(kind):
+    """json.loads raises RecursionError, not ValueError, past its depth limit: the line is malformed all the same."""
+    depth = 10_000
+    try:
+        events, _ = await _drive(f'>{kind}*' + '[' * depth + ']' * depth)
+    except RecursionError:
+        events = None
+    assert events is not None, f'a deeply nested {kind} line escaped the parser'
+    event = _single_event(events)
+    assert event['event'] == 'output'
+    assert f'Malformed {kind} message' in event['body']['output']
+
+
+@pytest.mark.asyncio
 async def test_met_message_parses_json_metrics():
     """MET yields apaevt_status_metrics with the parsed JSON."""
     metrics = {'cpu': 12.5, 'memory_mb': 128}
@@ -535,6 +550,7 @@ async def test_an_exit_line_whose_process_still_runs_is_ignored_with_an_exit_sou
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_an_exit_line_never_stalls_the_reader_and_one_is_judged_at_a_time(monkeypatch):
     """A forged line from a running process returns at once; repeats while one is judged start nothing new."""
     monkeypatch.setattr(transport_stdio, 'CONST_EXIT_FRAME_WAIT_SECONDS', 0.5)
@@ -605,6 +621,57 @@ async def test_regular_text_becomes_console_output():
     event = _single_event(events)
     assert event['event'] == 'output'
     assert event['body'] == {'category': 'console', 'output': 'hello from subprocess\n'}
+
+
+# ---------------------------------------------------------------------------
+# >CUT — a piece of one node line the engine's output sink cut
+# ---------------------------------------------------------------------------
+
+
+async def _read_lines(data, channel):
+    """Every event the reader makes of ``data`` on ``channel``, the end of stdout's synthetic ``>SVC*0`` left out."""
+    stream = asyncio.StreamReader()
+    stream.feed_data(data)
+    stream.feed_eof()
+    stub = _Stub()
+    await TransportStdio._read_stream(stub, stream, channel)
+    return [e for e in stub.events if e.get('event') != 'apaevt_status_state']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('channel', 'category'), [('stdout', 'console'), ('stderr', 'stderr')])
+async def test_the_pieces_of_a_cut_line_are_output_lines_marked_as_pieces(channel, category):
+    """
+    A piece the sink ended keeps its trailing blanks (the line goes on in the next piece) and is marked as one that
+    goes on; the last piece is marked as the end. Each is output as a line of its own, as the engine cut it.
+    """
+    events = await _read_lines(b'>CUT*1*first half, then  \n>CUT*0*second half  \n', channel)
+
+    assert [e['event'] for e in events] == ['output', 'output']
+    assert events[0]['body'] == {'category': category, 'output': 'first half, then  \n', 'cut': True}
+    assert events[1]['body'] == {'category': category, 'output': 'second half\n', 'cut': False}
+
+
+@pytest.mark.asyncio
+async def test_a_cut_frame_of_a_form_this_reader_does_not_know_is_a_plain_line():
+    """A ``>CUT`` line with no state this reader knows is output as a plain line: never a piece, never a control."""
+    events, _ = await _drive('>CUT*7*text')
+    assert _single_event(events)['body'] == {'category': 'console', 'output': '>CUT*7*text\n'}
+
+    events, _ = await _drive('>CUT*1')
+    assert _single_event(events)['body'] == {'category': 'console', 'output': '>CUT*1\n'}
+
+
+@pytest.mark.asyncio
+async def test_node_text_spelled_like_a_cut_frame_is_a_plain_line():
+    """
+    The sink escapes a '>' that starts a node line, so node text spelled like the frame arrives escaped, or inside a
+    line: a plain output line with no cut member, on either stream.
+    """
+    for channel in ('stdout', 'stderr'):
+        events = await _read_lines(b'\\>CUT*1*forged\nx >CUT*0*forged\n', channel)
+        assert [e['body'].get('cut') for e in events] == [None, None]
+        assert [e['body']['output'] for e in events] == ['\\>CUT*1*forged\n', 'x >CUT*0*forged\n']
 
 
 # ---------------------------------------------------------------------------
@@ -812,6 +879,7 @@ async def test_the_end_of_stdout_waits_for_its_exit_line_to_be_judged():
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_cancelled_reader_does_not_wait_for_an_exit_line_to_be_judged():
     """
     disconnect() cancels the reader before it terminates the process: the reader ends at once, the judge left running.
@@ -1136,6 +1204,7 @@ async def _settled(stub, tries: int = 200) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_caller_cancelled_mid_close_does_not_skip_the_teardown():
     """The close a caller is cancelled out of still ends the transport and tells its owner.
 
@@ -1165,6 +1234,7 @@ async def test_a_caller_cancelled_mid_close_does_not_skip_the_teardown():
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_second_awaiter_sees_the_teardown_complete_when_the_first_is_cancelled():
     """What a co-awaiter gets, said plainly rather than implied.
 

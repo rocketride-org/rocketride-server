@@ -111,7 +111,8 @@ async def test_sign_out_identity_ends_the_session_and_closes_the_socket(monkeypa
     assert conn._authenticated is False
     assert conn._account_info is None
     assert conn._monitors == {}
-    store.close_all_handles.assert_awaited_once_with(1)
+    # A store write the session left open is discarded, not saved
+    store.close_all_handles.assert_awaited_once_with(1, discard=True)
     conn._transport.disconnect.assert_called_once()
     # The unauthenticated slot the login released is held again, so the
     # disconnect handler's release balances
@@ -183,7 +184,7 @@ async def test_a_push_for_a_user_who_is_gone_signs_the_connection_out(monkeypatc
     assert conn._authenticated is False
     assert conn._account_info is None
     assert conn._monitors == {}
-    store.close_all_handles.assert_awaited_once_with(1)
+    store.close_all_handles.assert_awaited_once_with(1, discard=True)
     conn._transport.disconnect.assert_called_once()
     assert _pushed(conn) == []
 
@@ -263,6 +264,7 @@ async def test_two_pushes_for_one_user_at_once_end_on_the_last_read_of_the_store
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_client_that_stopped_reading_does_not_hold_back_the_next_refresh(monkeypatch):
     """The send is bounded: the identity is installed at once, and the next refresh runs after the limit."""
     import asyncio

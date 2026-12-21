@@ -113,6 +113,7 @@ def test_the_rewritten_name_branch_takes_exactly_what_the_old_one_took():
     assert 50 < len(taken) < len(values) - 50, f'{len(taken)} of {len(values)} taken: a one-sided corpus'
 
 
+@pytest.mark.full
 def test_a_value_of_many_spaces_is_refused_without_searching_every_way_to_split_it():
     """The reason for the rewrite, measured.
 
@@ -276,7 +277,7 @@ def test_a_missing_scope_is_unchanged_it_resolves_to_the_schema_default_org():
     """A missing scope resolves to the schema's default, @org, before the node reads it, and is handed over as it is."""
     from ai.common.node_config import node_schema
 
-    for provider in ('rocketride_sql', 'rocketride_vector', 'rocketride_graph'):
+    for provider in ('rocketride.rocketride_sql', 'rocketride.rocketride_vector', 'rocketride.rocketride_graph'):
         schema = node_schema(provider)
         if schema is None:
             pytest.skip(f'{provider} service definition is not loaded')

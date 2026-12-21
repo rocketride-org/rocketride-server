@@ -59,6 +59,7 @@ Note:
 
 import pytest
 import asyncio
+import importlib
 import os
 import json
 import random
@@ -1530,12 +1531,12 @@ class TestValidationOperations:
                 'components': [
                     {
                         'id': 'webhook_1',
-                        'provider': 'webhook',
-                        'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
+                        'provider': 'rocketride.webhook',
+                        'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
                     },
                     {
                         'id': 'response_1',
-                        'provider': 'response',
+                        'provider': 'rocketride.response',
                         'config': {'lanes': []},
                         'input': [{'lane': 'text', 'from': 'webhook_1'}],
                     },
@@ -1567,12 +1568,12 @@ class TestValidationOperations:
                 'components': [
                     {
                         'id': 'webhook_1',
-                        'provider': 'webhook',
-                        'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
+                        'provider': 'rocketride.webhook',
+                        'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
                     },
                     {
                         'id': 'response_1',
-                        'provider': 'response',
+                        'provider': 'rocketride.response',
                         'config': {'lanes': []},
                         'input': [{'lane': 'text', 'from': 'does_not_exist'}],
                     },
@@ -2522,6 +2523,73 @@ def test_get_websocket_uri_model_server_address(input_uri: str, expected_uri: st
 def test_http_base_maps_a_websocket_uri_to_http(input_uri: str, expected_base: str) -> None:
     """The HTTP-door tests reach the server over HTTP whatever scheme ROCKETRIDE_URI names."""
     assert http_base(input_uri) == expected_base
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('kwargs', 'expected'), [({}, 5), ({'max_concurrent': 2}, 2)])
+async def test_send_files_honors_max_concurrent(tmp_path, kwargs, expected) -> None:
+    """send_files keeps at most max_concurrent pipes open at once (5 by default), as TypeScript sendFiles does."""
+    client = RocketRideClient(uri='http://127.0.0.1:1', auth='test-key')
+    active, peak = [], []
+
+    async def opened() -> None:
+        active.append(1)
+        peak.append(len(active))
+
+    async def closed() -> None:
+        await asyncio.sleep(0.01)
+        active.pop()
+
+    client.pipe = AsyncMock(side_effect=lambda *args: AsyncMock(open=opened, close=closed))
+    files = [str(tmp_path / f'file-{i}.txt') for i in range(8)]
+    for path in files:
+        Path(path).write_text('x')
+
+    await client.send_files(files, 'task-token', **kwargs)
+
+    assert len(peak) == 8
+    assert max(peak) == expected
+
+
+@pytest.mark.asyncio
+async def test_send_files_keeps_the_task_token_out_of_debug_messages(tmp_path) -> None:
+    """The task token is a credential: no debug line send_files writes carries it."""
+    client = RocketRideClient(uri='http://127.0.0.1:1', auth='test-key')
+    lines: list = []
+    client.debug_message = lines.append
+    client.pipe = AsyncMock(side_effect=lambda *args: AsyncMock())
+    (tmp_path / 'file.txt').write_text('x')
+
+    await client.send_files([str(tmp_path / 'file.txt')], 'secret-task-token')
+
+    assert lines, 'send_files wrote no debug line'
+    assert not [line for line in lines if 'secret-task-token' in line]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('max_concurrent', [0, 2.5, True])
+async def test_send_files_rejects_invalid_max_concurrent(tmp_path, max_concurrent) -> None:
+    """A max_concurrent that is not a positive integer raises instead of waiting forever."""
+    (tmp_path / 'file.txt').write_text('x')
+    with pytest.raises(ValueError, match='max_concurrent'):
+        await RocketRideClient(uri='http://127.0.0.1:1', auth='test-key').send_files(
+            [str(tmp_path / 'file.txt')], 'task-token', max_concurrent
+        )
+
+
+@pytest.mark.asyncio
+async def test_upload_passes_max_concurrent_to_send_files(monkeypatch, tmp_path) -> None:
+    """`rocketride upload --max-concurrent 3` uploads at most 3 files at once, as the TypeScript CLI does."""
+    cli_main = importlib.import_module('rocketride.cli.main')
+    client = AsyncMock()
+    client.send_files.return_value = []
+    monkeypatch.setattr('rocketride.cli.commands.tasks.connect_client', AsyncMock(return_value=client))
+    (tmp_path / 'file.txt').write_text('x')
+    args = cli_main.setup_parser().parse_args(
+        ['upload', '--token', 't', '--max-concurrent', '3', str(tmp_path / 'file.txt')]
+    )
+    await cli_main._dispatch(args)
+    assert client.send_files.call_args.kwargs['max_concurrent'] == 3
 
 
 # ============================================================================

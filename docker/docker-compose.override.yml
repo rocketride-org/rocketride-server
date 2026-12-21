@@ -24,5 +24,6 @@ services:
       - ../nodes/src/nodes:/opt/rocketride/src/nodes:ro
 
   etcd:
+    # Loopback only by default: etcd has no auth. ETCD_BIND=0.0.0.0 exposes it
     ports:
-      - '${ETCD_PORT:-2379}:2379'
+      - '${ETCD_BIND:-127.0.0.1}:${ETCD_PORT:-2379}:2379'

@@ -1140,7 +1140,7 @@ class TestServicesJsonSchema:
     def test_top_level_keys(self, schema):
         for key in ('title', 'protocol', 'classType', 'propertyDefinitions', 'properties', 'lanes'):
             assert key in schema, f'missing top-level key: {key}'
-        assert schema['protocol'] == 'discord://'
+        assert schema['protocol'] == 'rocketride.discord://'
         assert schema['classType'] == ['source']
 
     def test_all_config_fields_present(self, schema):

@@ -37,6 +37,7 @@ const {
 	runPytest,
 	capXdistArgs,
 	pytestPatternArgs,
+	pytestRanNothing,
 	withoutXdistArgs,
 	syncDir,
 	formatSyncStats,
@@ -56,14 +57,20 @@ const ENGINE = path.join(SERVER_DIR, 'engine');
 // The doors' tests. Measured on the hosted Linux runner they were half of this suite's main pass (33 of 66
 // minutes) and most of its slow phase, and the doors serve three nodes (rocketride_sql, rocketride_vector,
 // rocketride_graph): they run with nodes:test-full, not with ai:test
-const DOORS_TESTS_DIR = path.join(TESTS_DIR, 'ai', 'egress', 'doors');
+const DOORS_TESTS_DIR = path.join(TESTS_DIR, 'ai', 'doors');
 
 // What each pytest action of this module runs: the folder it collects, the folders it leaves out, the marker
 // expression of its main pass, whether that pass measures coverage, and whether the tests marked `slow` follow,
 // each in a process of its own
 const SUITES = {
 	// ai:test: the quick tests
-	quick: { dir: TESTS_DIR, ignore: [DOORS_TESTS_DIR], markers: 'not slow and not full', coverage: true, slow: false },
+	quick: {
+		dir: TESTS_DIR,
+		ignore: [DOORS_TESTS_DIR],
+		markers: 'not slow and not full',
+		coverage: false,
+		slow: false,
+	},
 	// ai:test-full's own part: the tests marked `full`, and the ones marked `slow`
 	full: { dir: TESTS_DIR, ignore: [DOORS_TESTS_DIR], markers: 'full and not slow', coverage: false, slow: true },
 	// nodes:test-full's part: the doors' tests, their slow ones included
@@ -173,7 +180,7 @@ function makeRunPytestAction(options = {}, suiteName = 'quick') {
 
 			// The suite runs from dist/server, the engine's own environment. What this task
 			// builds is there, so a test missing it fails instead of skipping (RR_TEST_STRICT,
-			// tests/ai/egress/prerequisite.py; R357). The nodetest is not built here (an
+			// tests/ai/credentials/prerequisite.py; R357). The nodetest is not built here (an
 			// engine that was downloaded cannot build it): a test needing it skips when none
 			// is staged, and fails only when the one staged predates its case
 			const execOpts = { task, cwd: SERVER_DIR, env: { ...process.env, RR_TEST_STRICT: '1' } };
@@ -210,31 +217,6 @@ function makeRunPytestAction(options = {}, suiteName = 'quick') {
 			}
 		},
 	};
-}
-
-/**
- * Whether pytest's output says it ran no test (its exit 5; the engine exits 1 for any Python error, so the code
- * itself is not the witness): decided by its own final summary line alone (the last
- * "[=== ]... in N.NNs[ (...)][ ===]" line), never by text a test may print. It ran nothing when that line is
- * "no tests ran", "no tests collected ...", or only counts of deselected cases and warnings. Any count of passed,
- * failed, errors, skipped, xfailed or xpassed, or no summary line at all (a crash before it), is a run.
- *
- * @param {string} output  The command's output, as its failure carries it.
- * @returns {boolean}
- */
-function pytestRanNothing(output) {
-	// eslint-disable-next-line no-control-regex -- colour codes, as a terminal run prints them
-	const lines = String(output || '').replace(/\u001b\[[0-9;]*m/g, '').split(/\r?\n/);
-	const summary = /^(?:[>›]\s*)?=*\s*(.+?) in \d+(?:\.\d+)?s(?: \([^)]*\))?\s*=*$/;
-	let body = null;
-	for (const line of lines) {
-		const match = summary.exec(line.trim());
-		if (match) body = match[1].trim();
-	}
-	if (body === null) return false;
-	if (/\b\d+ (passed|failed|errors?|skipped|xfailed|xpassed)\b/.test(body)) return false;
-	if (/^no tests (ran|collected)\b/.test(body)) return true;
-	return body.split(/,\s*/).every((part) => /^\d+ (deselected|warnings?)$/.test(part));
 }
 
 /** The first line of an error's message. */

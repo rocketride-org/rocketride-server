@@ -22,8 +22,8 @@ embed text, query a store, run a tool). Has a unique `id`, a
 
 ## Provider
 
-What a component _is_: the value that determines its behaviour (e.g.
-`llm_openai`, `llm_anthropic`, `qdrant`, `webhook`). Swapping providers is a config change, not a
+What a component _is_: the node's full name, which determines its behaviour (e.g.
+`rocketride.llm_openai`, `rocketride.llm_anthropic`, `rocketride.qdrant`, `rocketride.webhook`). Swapping providers is a config change, not a
 code change.
 
 ## Connector

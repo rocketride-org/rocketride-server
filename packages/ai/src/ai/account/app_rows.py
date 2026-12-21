@@ -157,8 +157,30 @@ def holds_required_permissions(row: Dict[str, Any], sys_perms: Any) -> bool:
 #: apps open free and check their paid features themselves, inside the app.
 MODE_SUBSCRIPTION = 'subscription'
 
+#: The manifest category of the dev tools (explorer, monitor, playground,
+#: profiler, sql). One of the platform's own dev tools is served only with a
+#: subscription, whatever its mode: the account layer answers whether the
+#: org's plan includes the dev tools (``AccountBase.has_subscription`` with
+#: the dev tool's name). Another publisher's app may carry the category too:
+#: it follows its own mode like any app.
+CATEGORY_DEV_TOOL = 'devTool'
 
-def needs_subscription(row: Dict[str, Any], caller_org: str) -> bool:
+
+def is_dev_tool(categories: Any) -> bool:
+    """
+    Whether a manifest's categories mark the app as a dev tool.
+
+    Args:
+        categories: The manifest's ``categories`` as stored (a list of
+            strings, or anything else when it is missing or malformed).
+
+    Returns:
+        True when the list holds ``CATEGORY_DEV_TOOL``.
+    """
+    return isinstance(categories, list) and CATEGORY_DEV_TOOL in categories
+
+
+def needs_subscription(row: Dict[str, Any], caller_org: str, platform_org: str = '') -> bool:
     """
     Whether a publish row serves its app to ``caller_org`` only with a subscription.
 
@@ -167,20 +189,33 @@ def needs_subscription(row: Dict[str, Any], caller_org: str) -> bool:
     ``unsubscribed`` until the account layer finds the subscription) and the
     bundle serving gate (``app_deploy.entitled_serving`` withholds the
     version's bytes). An app needs a subscription when its listing mode is
-    ``subscription`` and the caller's org is not the org that published it:
-    nobody subscribes to their own app. ``free`` and ``paywall`` never do;
-    what a paywall app charges for is checked by the app itself.
+    ``subscription``, or it is one of the platform's own dev tools
+    (``is_dev_tool``, published by ``platform_org``), and the caller's org is
+    not the org that published it: nobody subscribes to their own app. Any
+    other ``free`` or ``paywall`` app never does; what a paywall app charges
+    for is checked by the app itself.
+
+    The dev-tool rule is the platform's alone. Another publisher may tag an
+    app ``devTool`` to list it among the tools; that app needs no platform
+    plan and follows its own mode. The publisher is the row's org, which the
+    registry records; it is not read from the app's name.
 
     Args:
-        row: One publish row (its ``snapshot.mode`` and publisher ``orgId``).
+        row: One publish row (its ``snapshot.mode``, ``snapshot.categories``
+            and publisher ``orgId``).
         caller_org: The caller's org id ('' for an anonymous caller, who is
             in nobody's org).
+        platform_org: The org the platform's own seeds are registered under
+            (``AccountBase.platform_org_id``). '' applies no dev-tool rule.
 
     Returns:
-        True when the app is a subscription app of another organization.
+        True when the app is a subscription app, or a platform dev tool, of another organization.
     """
-    mode = (row.get('snapshot') or {}).get('mode') or 'free'
-    return mode == MODE_SUBSCRIPTION and str(row.get('orgId') or '') != str(caller_org or '')
+    snapshot = row.get('snapshot') or {}
+    publisher = str(row.get('orgId') or '')
+    own_dev_tool = bool(platform_org) and publisher == str(platform_org) and is_dev_tool(snapshot.get('categories'))
+    gated = (snapshot.get('mode') or 'free') == MODE_SUBSCRIPTION or own_dev_tool
+    return gated and publisher != str(caller_org or '')
 
 
 async def public_winners(acct: Any) -> Tuple[str, Dict[str, Dict[str, Any]]]:
@@ -207,6 +242,34 @@ async def public_winners(acct: Any) -> Tuple[str, Dict[str, Dict[str, Any]]]:
     Raises:
         Exception: the account layer could not list the public bindings.
     """
+    org, winners = await public_sellers(acct)
+    # Only then the permission gate: anonymous holds no permissions.
+    return org, {app_id: row for app_id, row in winners.items() if holds_required_permissions(row, set())}
+
+
+async def public_sellers(acct: Any) -> Tuple[str, Dict[str, Dict[str, Any]]]:
+    """
+    Each app's winning public binding, whoever may open the app.
+
+    ``public_winners`` before its permission gate: the same rung, the same
+    serving check (enabled, approved, built) and the same precedence. Only
+    the ``plans:`` page data source reads it. An app's required permissions
+    say who may OPEN it; they were never what kept its prices from the
+    public: the prices of a publicly listed, approved app are on sale, and
+    any visitor is already handed them by the app's id. So a page may show
+    the plans of an app only staff can open (RocketRide's own plans are sold
+    by one), while the app itself, its name and its description stay hidden
+    (``public_winners``).
+
+    Args:
+        acct: The account layer to read.
+
+    Returns:
+        ``(org, winners)``, as ``public_winners`` returns them.
+
+    Raises:
+        Exception: the account layer could not list the public bindings.
+    """
     org = 'local'
     if 'saas' in getattr(acct, 'capabilities', ()):
         org = ''
@@ -218,8 +281,7 @@ async def public_winners(acct: Any) -> Tuple[str, Dict[str, Dict[str, Any]]]:
         if serving_block_of(row, review_ladder):
             continue
         winners[str(row.get('appId') or '')] = row
-    # Only then the permission gate: anonymous holds no permissions.
-    return org, {app_id: row for app_id, row in winners.items() if holds_required_permissions(row, set())}
+    return org, winners
 
 
 def resolve_account(acct: Any) -> Any:

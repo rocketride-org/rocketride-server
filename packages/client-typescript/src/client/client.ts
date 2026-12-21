@@ -27,16 +27,17 @@ import type { PkceCredential } from './types/signup.js';
 import { TransportWebSocket } from './core/TransportWebSocket.js';
 import { redactProtocolMessage } from './core/TransportBase.js';
 import { DAPClient } from './core/DAPClient.js';
+import { observeRejection } from './core/DAPBase.js';
 import { DAPMessage, EventCallback, RocketRideClientConfig, ConnectCallback, DisconnectCallback, ConnectErrorCallback, ConnectResult, ServerInfoResult, TraceType } from './types/index.js';
 import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinition, ValidationResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
-import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, FEATURE_ONE_FRAME, SUBMIT_INLINE_MAX, WIRE_PROTOCOL } from './constants.js';
+import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, FEATURE_ONE_FRAME, FEATURE_STREAM, STREAM_ACKS_OUTSTANDING, STREAM_CHUNK, STREAM_EVENT, STREAM_WINDOW, SUBMIT_INLINE_MAX, WIRE_PROTOCOL } from './constants.js';
 import { Question } from './schema/Question.js';
 import { AccountApi } from './account.js';
 import { BillingApi } from './billing.js';
 import { CredentialsApi } from './credentials.js';
-import { DoorsApi } from './doors.js';
 import { DatabaseApi } from './database.js';
 import { DeployApi } from './deploy.js';
+import { refuseNonFinite, refuseUnsafeIntegers } from './json-integers.js';
 import { LogApi } from './log.js';
 import { AuthenticationException, CommandException, ConnectionException, DAPException, LoginAttemptCancelledError, type LoginAttemptCancellationReason, PipeException } from './exceptions/index.js';
 
@@ -198,6 +199,10 @@ export class DataPipe {
 	private _closed = false;
 	/** True while this pipe holds the SSE subscription a server without one-frame requests needs. */
 	private _subscribed = false;
+	/** The next frame's place in this pipe's stream (writeStreamed). */
+	private _streamSeq = 0;
+	/** The pipe's last write, settled or not: the next one starts after it (_oneWrite). */
+	private _writes: Promise<void> = Promise.resolve();
 	private _onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
 	private _params?: Record<string, unknown>;
 	private _pipelineTraceLevel?: PipelineTraceLevel;
@@ -385,11 +390,164 @@ export class DataPipe {
 			token: this._token,
 		});
 
-		const response = await this._client.request(request);
+		// After the pipe's earlier writes: a streamed write still sending its frames ends first
+		const response = await this._oneWrite(() => this._client.request(request));
 
 		if (this._client.didFail(response)) {
 			const msg = response.message || 'Failed to write to a data pipe.';
 			throw new PipeException({ ...response, message: msg });
+		}
+	}
+
+	/**
+	 * Write data to the pipe as a stream: frames sent one after another, acknowledged by the window.
+	 *
+	 * The buffer goes out in frames of `STREAM_CHUNK` bytes. `STREAM_WINDOW` of
+	 * them travel as `rrext_write_stream` events, which have no response; the
+	 * next is an ordinary acknowledged `write`; and so on, the last frame always
+	 * a `write`. Every frame names its place in the pipe's stream (`streamSeq`),
+	 * so the task puts them in order whatever order they arrive in. A `write` is
+	 * answered once every frame before it has reached the pipeline, with the
+	 * first error any of them hit. The last `write` says the streamed write ends
+	 * with it (`streamEnd`): a lane that takes one value per write (JSON, a
+	 * question) gets the buffer as one value then, so each call is one write to
+	 * the pipeline and keeps its place among the pipe's other writes.
+	 *
+	 * The sender does not stop at a window's edge: it sends the `write` and goes
+	 * on with the next window, and waits only while `STREAM_ACKS_OUTSTANDING`
+	 * writes are unanswered. Every acknowledgement is in before this resolves.
+	 *
+	 * Only for a server that names `FEATURE_STREAM` in its `serverFeatures`.
+	 *
+	 * One write of a pipe runs at a time: a call made while another write of the
+	 * pipe is still out starts when that one has settled, so two streamed writes
+	 * never mix their frames.
+	 *
+	 * A stream that does not finish (a refused frame, a timeout) leaves frames
+	 * that are part of an object, not the object. The server finishes no such
+	 * object: a `close()` on a streamed write it did not take whole fails. The
+	 * SDK also asks it to cancel the pipe's request, as a best effort: a refusal
+	 * of the cancel is ignored.
+	 *
+	 * @param buffer - Data to send, must be a Uint8Array
+	 * @throws Error if the pipe is not opened or buffer is invalid
+	 * @throws PipeException if the server reports a write failure, for any frame
+	 */
+	async writeStreamed(buffer: Uint8Array): Promise<void> {
+		if (!this._opened) {
+			throw new Error('Pipe not opened');
+		}
+		if (!(buffer instanceof Uint8Array)) {
+			throw new Error('Buffer must be Uint8Array');
+		}
+		if (this._closed) {
+			throw new Error('Pipe is closed');
+		}
+
+		return this._oneWrite(() => this._streamFrames(buffer));
+	}
+
+	/**
+	 * Run one write of the pipe after the writes called before it have settled.
+	 *
+	 * A pipe's writes reach the pipeline in the order they were called. Two
+	 * calls that overlap (`Promise.all` over one pipe) would otherwise
+	 * interleave: the frames of two streamed writes share the pipe's numbering,
+	 * so the frame that ends one would end a value holding frames of both. The
+	 * close takes its turn here too, so it is sent after every write called
+	 * before it.
+	 *
+	 * @param work - The write: its frames, and their answers; or the close's request
+	 * @returns What the write resolves to
+	 */
+	private _oneWrite<T>(work: () => Promise<T>): Promise<T> {
+		const run = this._writes.then(work);
+		// The next write waits for this one whether it resolved or rejected
+		this._writes = run.then(
+			() => undefined,
+			() => undefined
+		);
+		return run;
+	}
+
+	/**
+	 * Send one buffer as the frames of a streamed write (`writeStreamed`, in its turn).
+	 *
+	 * @param buffer - Data to send
+	 * @throws PipeException if the server reports a write failure, for any frame
+	 */
+	private async _streamFrames(buffer: Uint8Array): Promise<void> {
+		const chunk = Math.max(1, STREAM_CHUNK);
+		const window = Math.max(0, STREAM_WINDOW);
+		const outstanding = Math.max(1, STREAM_ACKS_OUTSTANDING);
+
+		const check = (response: DAPMessage): void => {
+			if (this._client.didFail(response)) {
+				throw new PipeException({ ...response, message: response.message || 'Failed to write to a data pipe.' });
+			}
+		};
+
+		// The binding every frame after the open names: the slot, and the request tree the open answered with
+		const binding = {
+			pipeId: this._pipeId,
+			...(this._traceId !== undefined ? { traceId: this._traceId } : {}),
+		};
+
+		const total = buffer.length;
+		const acks: Promise<DAPMessage>[] = [];
+		try {
+			let sinceAck = 0;
+			for (let offset = 0; offset < Math.max(total, 1); offset += chunk) {
+				// A view of the caller's buffer: nothing is copied to cut it
+				const piece = buffer.subarray(offset, offset + chunk);
+				const seq = this._streamSeq++;
+				const last = offset + chunk >= total;
+
+				if (last || sinceAck >= window) {
+					// The acknowledged write of this window: sent, and answered later. The last one
+					// says the streamed write ends with it
+					const request = this._client.buildRequest('rrext_process', {
+						arguments: {
+							subcommand: 'write',
+							...binding,
+							streamSeq: seq,
+							...(last ? { streamEnd: true } : {}),
+							data: piece,
+						},
+						token: this._token,
+					});
+					const ack = this._client.request(request);
+					// Observed when it is awaited below; a rejection meanwhile is not an unhandled one
+					ack.catch(() => undefined);
+					acks.push(ack);
+					sinceAck = 0;
+					// Wait only while too many acknowledgements are out
+					while (acks.length >= outstanding && !last) {
+						check(await (acks.shift() as Promise<DAPMessage>));
+					}
+				} else {
+					const event = this._client.buildEvent(STREAM_EVENT, {
+						body: { token: this._token, ...binding, streamSeq: seq, data: piece },
+					});
+					await this._client._sendFrame(event);
+					sinceAck += 1;
+				}
+			}
+
+			// Every acknowledgement, in order: the first failure is the stream's
+			while (acks.length > 0) {
+				check(await (acks.shift() as Promise<DAPMessage>));
+			}
+		} catch (error) {
+			// What arrived is part of the object, not the object: the request is cancelled, so
+			// the close that releases the pipe commits nothing. The stream's own error is the
+			// one thrown, whatever the cancel answers
+			try {
+				await this.cancel();
+			} catch {
+				// The pipe may already have ended; the stream's own error is what the caller gets
+			}
+			throw error;
 		}
 	}
 
@@ -465,8 +623,18 @@ export class DataPipe {
 	 * instead of returning a result; it still releases the pipe. After closing, the pipe
 	 * cannot be reopened or written to again.
 	 *
+	 * The close takes its turn among the pipe's writes: called while a write of the
+	 * pipe is still out (one not awaited, or one of a `Promise.all`), it is sent once
+	 * that write has settled, so it never reaches the server ahead of the write's
+	 * data. It waits for as long as the write does; cancel() is how a caller ends a
+	 * write that does not return. When that write failed, the close is still sent,
+	 * to release the pipe, and answers as the server left the object: a streamed
+	 * write that did not finish has cancelled the pipe's request, so the close
+	 * rejects with PipeException code `TASK_CANCELLED`; the write's own error goes
+	 * to whoever awaits the write.
+	 *
 	 * @returns The processing result from the server, or undefined if already closed
-	 * @throws PipeException if the server reports a failure while finalizing the pipe; its `code` is `TASK_CANCELLED` after an accepted cancel (the object counts as failed)
+	 * @throws PipeException if the server reports a failure while finalizing the pipe; its `code` is `TASK_CANCELLED` after an accepted cancel (the object counts as failed), which includes the cancel a failed streamed write sends
 	 */
 	async close(): Promise<PIPELINE_RESULT | undefined> {
 		// Allow closing after a failed open() path where the server assigned a pipeId
@@ -486,7 +654,9 @@ export class DataPipe {
 				token: this._token,
 			});
 
-			const response = await this._client.request(request);
+			// After the pipe's writes: a close sent while a write is still out would reach the
+			// server before the write's data, which answers it for an object with nothing in it
+			const response = await this._oneWrite(() => this._client.request(request));
 
 			if (this._client.didFail(response)) {
 				const msg = response.message || 'Failed to close a data pipe.';
@@ -636,6 +806,7 @@ export class RocketRideClient extends DAPClient {
 	private _apikey?: string;
 	private _wsPath?: string;
 	private _env: Record<string, string>;
+	private _setEnvKey?: string;
 	private _callerOnEvent?: EventCallback;
 	/** The SDK's own listeners for server events (DVR sessions), heard before the caller's `onEvent`. */
 	private _eventSubscribers = new Set<(message: DAPMessage) => void>();
@@ -683,6 +854,25 @@ export class RocketRideClient extends DAPClient {
 	 */
 	get _oneFrame(): boolean {
 		return (this._connectResult?.serverFeatures ?? []).includes(FEATURE_ONE_FRAME);
+	}
+
+	/**
+	 * Whether the connected server takes streamed writes (`DataPipe.writeStreamed`).
+	 *
+	 * @returns True when the server named `FEATURE_STREAM` at this login
+	 */
+	get _streams(): boolean {
+		return (this._connectResult?.serverFeatures ?? []).includes(FEATURE_STREAM);
+	}
+
+	/**
+	 * Send a message that has no response (the event of a stream frame) as it is.
+	 *
+	 * @param message - The event to send
+	 * @throws Error if the client is not connected
+	 */
+	async _sendFrame(message: DAPMessage): Promise<void> {
+		await this._send(message);
 	}
 
 	// Desired state model — replaces old flag soup
@@ -779,9 +969,6 @@ export class RocketRideClient extends DAPClient {
 	/** Lazily-created credentials API namespace. */
 	private _credentials?: CredentialsApi;
 
-	/** Lazily-created doors API namespace. */
-	private _doors?: DoorsApi;
-
 	/** Lazily-created database API namespace. */
 	private _database?: DatabaseApi;
 
@@ -801,9 +988,9 @@ export class RocketRideClient extends DAPClient {
 	 * otherwise Node.js values are copied from `process.env`. The two maps are not merged.
 	 * The map is read only for the client's own connection (`ROCKETRIDE_URI`,
 	 * `ROCKETRIDE_APIKEY`); nothing from it is sent to a run. `config.uri` overrides
-	 * `ROCKETRIDE_URI`; `config.auth` supplies the fallback credential used when
-	 * `login()` receives no credential and the configured environment has no
-	 * `ROCKETRIDE_APIKEY`.
+	 * `ROCKETRIDE_URI`; `config.auth` is the credential used when `login()` receives
+	 * none, and wins over `ROCKETRIDE_APIKEY` in the configured environment (an empty
+	 * `auth` falls through to it), as in the Python client.
 	 *
 	 * The client does not load `.env` files; load them into `process.env` before construction
 	 * (for example, start Node with `--env-file=.env`).
@@ -878,7 +1065,10 @@ export class RocketRideClient extends DAPClient {
 		if (onConnected) this._callerOnConnected = onConnected;
 		if (onDisconnected) this._callerOnDisconnected = onDisconnected;
 		if (onConnectError) this._callerOnConnectError = onConnectError;
-		if (config.onTrace) this._onTrace = config.onTrace;
+		// The trace hook is called without being awaited: an async one's rejection is
+		// observed and reported on the debug channel, never left unhandled
+		const onTrace = config.onTrace;
+		if (onTrace) this._onTrace = (traceType, message) => observeRejection(onTrace(traceType, message), (reason) => this.debugMessage(`Error in user onTrace handler: ${reason}`));
 
 		// Set up persistence options
 		this._persist = persist ?? false;
@@ -1075,7 +1265,11 @@ export class RocketRideClient extends DAPClient {
 		}
 		const envKey = this._env['ROCKETRIDE_APIKEY'];
 		const envCredential = typeof envKey === 'string' && envKey.trim() !== '' ? envKey : undefined;
-		return credential ?? envCredential ?? this._apikey ?? '';
+		// A key passed in code wins over ROCKETRIDE_APIKEY, as in Python: the login arg, then the key the last
+		// setEnv() gave, then the constructor auth (or the last login's credential), then the configured env.
+		// Whitespace around a key is never part of it: a .env saved on Windows or a key mounted from a secret
+		// file ends it with a line break, which the server never matches. Whitespace inside it is kept.
+		return (credential || this._setEnvKey || this._apikey || envCredential || '').trim();
 	}
 
 	private _createLifecycleOperation(endpoint: string, credentialKey: string, priority: LifecyclePriority): LoginLifecycleOperation {
@@ -1314,6 +1508,8 @@ export class RocketRideClient extends DAPClient {
 			this._resolveLifecycleOperation(operation, result);
 		} catch (caught) {
 			const error = this._operationTerminalError(operation, caught);
+			// A refusal of the login that is still the client's: the server ends that connection
+			const refused = error instanceof AuthenticationException && this._isCurrentOperation(operation) && !operation.cancellationReason;
 			if (this._isCurrentOperation(operation) && !operation.cancellationReason) {
 				this._authenticated = false;
 				this._connectResult = undefined;
@@ -1324,6 +1520,14 @@ export class RocketRideClient extends DAPClient {
 				}
 			}
 			this._rejectLifecycleOperation(operation, error);
+			// The server ends a connection once it has refused its login (a bad credential, a protocol it does not
+			// speak, too many attempts) and discards whatever arrives on it meanwhile, so the client closes it too:
+			// the next login opens a new connection instead of sending its credential into this one, where nothing
+			// answers it. Closed after the rejection, so the close is not taken for a drop that failed the login,
+			// and with the binding kept, so onDisconnected runs as it does for the server's own close
+			if (refused && operation.transport && this._transport === operation.transport) {
+				await operation.transport.disconnect();
+			}
 			if (error instanceof AuthenticationException && operation.priority === 'background' && this._isCurrentOperation(operation)) {
 				await this.onConnectError(error);
 			}
@@ -1571,8 +1775,10 @@ export class RocketRideClient extends DAPClient {
 	 * @param options - Optional URI override and/or timeout.
 	 * @returns ConnectResult with user identity on success.
 	 * @throws AuthenticationException when the server rejects authentication. Credential
-	 * resolution checks the argument, configured environment, and stored client state
-	 * (initialized by `config.auth` and updated after authentication). The transport stays attached.
+	 * resolution checks the argument, then stored client state (initialized by `config.auth` and
+	 * updated after authentication), then the configured environment. The server ends a connection
+	 * whose login it refused, so the client closes it too and the next login opens a new one. The
+	 * server allows a connection five logins (`CONST_AUTH_MAX_ATTEMPTS_PER_CONN`); the sixth is refused.
 	 */
 	async login(credential?: string | PkceCredential, options?: { uri?: string; timeout?: number }): Promise<ConnectResult> {
 		return this._startForegroundLogin(credential, options);
@@ -1666,8 +1872,8 @@ export class RocketRideClient extends DAPClient {
 	 * @param credential - API key / Zitadel access_token / rr_ user token / PKCE code object.
 	 * @param options - Optional overrides: uri and/or timeout.
 	 * @throws AuthenticationException when the server rejects authentication. Credential
-	 * resolution checks the argument, configured environment, and stored client state
-	 * (initialized by `config.auth` and updated after authentication).
+	 * resolution checks the argument, then stored client state (initialized by `config.auth` and
+	 * updated after authentication), then the configured environment.
 	 */
 	async connect(credential?: string | PkceCredential, options?: { uri?: string; timeout?: number }): Promise<ConnectResult> {
 		return this._startForegroundLogin(credential, options);
@@ -1700,16 +1906,19 @@ export class RocketRideClient extends DAPClient {
 	 * Update the environment variables the client reads for its own connection.
 	 *
 	 * Replaces the client's env dictionary (seeded from `config.env` or, in
-	 * Node, from `process.env`) with a copy of the given map. `login()`
-	 * consults `ROCKETRIDE_APIKEY` from it when no explicit credential is
-	 * supplied. Nothing from it is sent to a run. Mirrors the Python SDK's
-	 * `set_env`.
+	 * Node, from `process.env`) with a copy of the given map. From this call
+	 * on, the map's `ROCKETRIDE_APIKEY` (when set and not blank) is the
+	 * credential the next `login()` sends when it is given none, ahead of the
+	 * constructor `auth`. Nothing from it is sent to a run. Mirrors the Python
+	 * SDK's `set_env`.
 	 *
 	 * @param env - The new environment map; copied, so later caller-side
 	 *   mutations have no effect.
 	 */
 	setEnv(env: Record<string, string>): void {
 		this._env = { ...env };
+		const key = this._env['ROCKETRIDE_APIKEY'];
+		this._setEnvKey = typeof key === 'string' && key.trim() !== '' ? key : undefined;
 	}
 
 	// ============================================================================
@@ -1734,6 +1943,48 @@ export class RocketRideClient extends DAPClient {
 	// ============================================================================
 	// EXECUTION METHODS
 	// ============================================================================
+
+	/** A pipeline wrapped as `{ pipeline: { ... } }` (a `.pipe` file's shape) is unwrapped, as in the Python client. A null is passed through. */
+	private static _unwrapPipeline(spec: PipelineConfig): PipelineConfig {
+		return (spec as { pipeline?: PipelineConfig } | null)?.pipeline ?? spec;
+	}
+
+	/**
+	 * Read a `.pipe` / JSON pipeline file (Node.js only) and unwrap it.
+	 *
+	 * A file that does not exist rejects with Node's own error (`code: 'ENOENT'`, `path`), its message
+	 * replaced by the Python client's. Any other read error is thrown unchanged.
+	 *
+	 * The file's numbers take the policy every other `.pipe` reader applies (`refuseUnsafeIntegers`,
+	 * and the Python client's `_json_numbers`): a literal that overflows to `Infinity` (sent on as
+	 * `null`), a nonzero one that underflows to `0`, or an integer past 2^53 - 1 is refused rather
+	 * than run as a pipeline other than the file's.
+	 *
+	 * @param filepath - Path of the pipeline file.
+	 * @returns The parsed pipeline, unwrapped from `{ pipeline: { ... } }` when wrapped.
+	 * @throws Node's read error (with the Python message for ENOENT), a `SyntaxError` for text that is
+	 *   not JSON, or an `Error` naming the file and the first number it cannot read as written.
+	 */
+	private async _readPipelineFile(filepath: string): Promise<PipelineConfig> {
+		// Load the file without static fs imports (browser-safe bundle)
+		const fsPromises = await this._loadNodeFsPromises();
+		const fileContent = await fsPromises.readFile(filepath, 'utf-8').catch((err: { code?: string; message: string }) => {
+			if (err?.code === 'ENOENT') err.message = `Pipeline file not found: '${filepath}'. Please provide a valid file path or use inline pipeline configuration.`;
+			throw err;
+		});
+
+		// Parse first, so a file that is not JSON keeps the parser's own error
+		const parsed = JSON.parse(fileContent);
+
+		// The digits are gone once parsed, so the numbers are judged from the text; the refusal names
+		// the file the way the Python client's reader does
+		try {
+			refuseUnsafeIntegers(fileContent, 'the file');
+		} catch (err) {
+			throw new Error(`Invalid pipeline file '${filepath}': ${err instanceof Error ? err.message : err}`);
+		}
+		return RocketRideClient._unwrapPipeline(parsed);
+	}
 
 	/**
 	 * Load Node.js fs/promises at runtime without static imports.
@@ -1806,6 +2057,8 @@ export class RocketRideClient extends DAPClient {
 	 *          and resolved component; `credentials` (when any node needs one) says, per node,
 	 *          whether a credential is bound for the caller, and if not why (`CredentialBinding`)
 	 * @throws Error when not exactly one of pipeline or app is given, or `app` lacks `appId` or `version`
+	 * @throws Error naming the path of a `NaN` or `Infinity` in `pipeline`, before anything is sent
+	 *         (JSON would carry it as `null`)
 	 * @throws CommandException if the server refuses the command (`code` says why, when it sends one);
 	 *         a pipeline that fails validation resolves, with its problems in `errors`
 	 *
@@ -1828,6 +2081,8 @@ export class RocketRideClient extends DAPClient {
 		if ((pipeline === undefined) === (app === undefined)) {
 			throw new Error('Pass exactly one of pipeline or app');
 		}
+		// A non-finite setting would be validated as null: refused, by where it is, before the call
+		if (pipeline !== undefined) refuseNonFinite(pipeline, 'the pipeline');
 		const args: Record<string, unknown> = app !== undefined ? { app: appArgument(app) } : { pipeline };
 		if (source !== undefined) {
 			args.source = source;
@@ -1918,6 +2173,7 @@ export class RocketRideClient extends DAPClient {
 	 *
 	 * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app
 	 * @throws Error if not exactly one of pipeline, filepath or app is provided, if `app` lacks `appId` or `version`, or if `token` or `appId` rides beside `app`
+	 * @throws Error naming the path of a `NaN` or `Infinity` in the pipeline, before anything is sent (JSON would carry it as `null`)
 	 * @throws CommandException with code `TASK_INVALID_ARGUMENT` when `appId` is not `developerId.slug`
 	 *
 	 * @example
@@ -1964,6 +2220,9 @@ export class RocketRideClient extends DAPClient {
 				throw new Error('Pass exactly one of pipeline, filepath or app');
 			}
 			refuseBesideApp({ token, appId });
+		} else if (pipeline !== undefined && filepath !== undefined) {
+			// Both given: one of them would be run and the other ignored without a word
+			throw new Error('Pass exactly one of pipeline, filepath or app');
 		} else if (!pipeline && !filepath) {
 			throw new Error('Pipeline configuration or file path is required and must be specified');
 		}
@@ -1979,14 +2238,9 @@ export class RocketRideClient extends DAPClient {
 				throw new Error('File loading not available in browser environment. Please provide pipeline object directly.');
 			}
 
-			// Load file in Node.js without static fs imports (browser-safe bundle)
-			const fsPromises = await this._loadNodeFsPromises();
-			const fileContent = await fsPromises.readFile(filepath, 'utf-8');
-			const parsed = JSON.parse(fileContent);
-			// .pipe files wrap the config in { "pipeline": { ... } } — unwrap if present
-			pipelineConfig = parsed.pipeline ?? parsed;
+			pipelineConfig = await this._readPipelineFile(filepath);
 		} else {
-			pipelineConfig = pipeline!;
+			pipelineConfig = RocketRideClient._unwrapPipeline(pipeline!);
 		}
 
 		// Build execution request with all parameters: the pipeline (a deep
@@ -1994,6 +2248,8 @@ export class RocketRideClient extends DAPClient {
 		// server loads, whose source override rides as an argument
 		const arguments_: Record<string, unknown> = { args: args || [] };
 		if (pipelineConfig !== undefined) {
+			// Before the copy, which writes a non-finite setting as null: refused, by where it is
+			refuseNonFinite(pipelineConfig, 'the pipeline');
 			const processedConfig = JSON.parse(JSON.stringify(pipelineConfig));
 			if (source !== undefined) {
 				processedConfig.source = source;
@@ -2111,7 +2367,7 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
 	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
 	 * @returns The pipe close body plus `token` (the control id: opaque, transient, valid for the life of the control; never persist it), `address`, `resolved`, `team`, `version`, `engineKey`, `converged`, `ignored` and, for a spec run started for an app, `appId`
-	 * @throws Error when not exactly one of name/pipeline/filepath/app is given, when `app` lacks `appId` or `version` or comes with `appId`, when the retired `team` option is passed, when the server refuses, or when the server does not support `submit`
+	 * @throws Error when not exactly one of name/pipeline/filepath/app is given, when `app` lacks `appId` or `version` or comes with `appId`, when the retired `team` option is passed, when the pipeline holds a `NaN` or `Infinity` (named by its path, before anything is sent), when the server refuses, or when the server does not support `submit`
 	 *
 	 * @example
 	 * ```typescript
@@ -2173,12 +2429,12 @@ export class RocketRideClient extends DAPClient {
 				if (typeof window !== 'undefined') {
 					throw new Error('File loading not available in browser environment. Please provide pipeline object directly.');
 				}
-				const fsPromises = await this._loadNodeFsPromises();
-				const parsed = JSON.parse(await fsPromises.readFile(filepath, 'utf-8'));
-				spec = parsed.pipeline ?? parsed;
+				spec = await this._readPipelineFile(filepath);
 			} else {
-				spec = pipeline!;
+				spec = RocketRideClient._unwrapPipeline(pipeline!);
 			}
+			// Before the copy, which writes a non-finite setting as null: refused, by where it is
+			refuseNonFinite(spec, 'the pipeline');
 			arguments_.pipeline = JSON.parse(JSON.stringify(spec));
 		}
 		// A string payload with no type is text on EVERY path. `send()` applies that rule in the
@@ -2231,8 +2487,10 @@ export class RocketRideClient extends DAPClient {
 
 		// Step 4: stream on the control the server answered with: its id rides
 		// the token slot, so the data path lands on that control without a
-		// second resolution.
-		const result = await this.send(stamps.token, data, objinfo ?? {}, sentType, onSSE, undefined, params);
+		// second resolution. The call's trace level rides the pipe's open, as
+		// it rode the inline request: a named control's own level is the
+		// publication's, so the open is where the caller's level binds
+		const result = await this._sendThroughPipe(stamps.token, data, objinfo ?? {}, sentType, onSSE, undefined, params, pipelineTraceLevel);
 		return { ...(result ?? {}), ...stamps };
 	}
 
@@ -2241,6 +2499,8 @@ export class RocketRideClient extends DAPClient {
 	 *
 	 * @param token - The control id a `use()`/`submit()` result returned. The
 	 *                control is removed at once; its id is dead afterwards.
+	 * @throws CommandException if the server refuses (`code` says why, such as `TASK_NOT_REGISTERED`)
+	 * @throws Error for any other failure (the connection lost, a timeout)
 	 */
 	async terminate(token: string): Promise<void> {
 		try {
@@ -2248,6 +2508,8 @@ export class RocketRideClient extends DAPClient {
 		} catch (err) {
 			const errorMsg = err instanceof Error ? err.message : String(err);
 			this.debugMessage(`Pipeline termination failed: ${errorMsg}`);
+			// The server's refusal keeps its class and code, as the Python client raises it
+			if (err instanceof DAPException) throw err;
 			throw new Error(errorMsg);
 		}
 	}
@@ -2287,7 +2549,8 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.source - The source component identifier.
 	 * @param options.pipeline - The pipeline configuration to restart with.
 	 * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
-	 * @throws Error when `options.token` is missing or empty.
+	 * @throws Error when `options.token` is missing or empty, or when the pipeline holds a `NaN` or
+	 *   `Infinity` (named by its path, before anything is sent: JSON would carry it as `null`).
 	 */
 	async restart(options: { token?: string; projectId: string; source: string; pipeline: Record<string, unknown>; teamId?: string }): Promise<void> {
 		// Step 1: the type keeps `token` optional so code written for SDK 1.x
@@ -2296,6 +2559,9 @@ export class RocketRideClient extends DAPClient {
 		if (!options.token) {
 			throw new Error('restart() needs the control id in options.token: read it with getTaskToken({ projectId, source }) first');
 		}
+
+		// A non-finite setting would be restarted with as null: refused, by where it is, before the call
+		refuseNonFinite(options.pipeline, 'the pipeline');
 
 		// Step 2: one round-trip; the server puts the pipeline on the same
 		// control, so there is nothing to return
@@ -2323,6 +2589,8 @@ export class RocketRideClient extends DAPClient {
 	 * restore the previous behavior of using only the client-level request timeout (if any).
 	 *
 	 * @param token - The control id a `use()`/`submit()` result returned; the body carries `controlId` beside the status fields.
+	 * @throws CommandException if the server refuses (`code` says why, such as `TASK_NOT_REGISTERED`)
+	 * @throws Error for any other failure (the connection lost, the timeout)
 	 */
 	async getTaskStatus(token: string, options?: { timeout?: number | false }): Promise<TASK_STATUS> {
 		try {
@@ -2336,6 +2604,8 @@ export class RocketRideClient extends DAPClient {
 		} catch (err) {
 			const errorMsg = err instanceof Error ? err.message : String(err);
 			this.debugMessage(`Pipeline status retrieval failed: ${errorMsg}`);
+			// The server's refusal keeps its class and code, as the Python client raises it
+			if (err instanceof DAPException) throw err;
 			throw new Error(errorMsg);
 		}
 	}
@@ -2486,12 +2756,38 @@ export class RocketRideClient extends DAPClient {
 			return await this._process(token, this._objinfoWithSize(objinfo, buffer.length), mimetype, buffer, params, onSSE);
 		}
 
-		// Create and use a temporary pipe for the data
-		const pipe = await this.pipe(token, this._objinfoWithSize(objinfo, buffer.length), mimetype, undefined, onSSE, team, params);
+		// Any other payload goes through a pipe of its own
+		return await this._sendThroughPipe(token, buffer, objinfo, mimetype, onSSE, team, params);
+	}
+
+	/**
+	 * Send a whole payload through a temporary pipe: open, write (streamed to a
+	 * server that takes it), close.
+	 *
+	 * @param token - The control id, or an address the open resolves
+	 * @param buffer - The payload
+	 * @param objinfo - The object info; its size is set from the payload
+	 * @param mimetype - The MIME type; undefined is the pipe's own default
+	 * @param onSSE - Callback for the pipe's SSE events
+	 * @param team - The retired option (any value throws)
+	 * @param params - Per-call parameter values by public name
+	 * @param pipelineTraceLevel - The trace level the open binds the pipe at; undefined is the control's own
+	 * @returns The close body
+	 * @throws PipeException when the server refuses the open, a write or the close
+	 */
+	private async _sendThroughPipe(token: string, buffer: Uint8Array, objinfo: Record<string, unknown>, mimetype: string | undefined, onSSE: ((type: string, data: Record<string, unknown>) => Promise<void>) | undefined, team: string | undefined, params: Record<string, unknown> | undefined, pipelineTraceLevel?: PipelineTraceLevel): Promise<PIPELINE_RESULT | undefined> {
+		// Create and use a temporary pipe for the data, bound at the caller's trace level
+		const pipe = await this.pipe(token, this._objinfoWithSize(objinfo, buffer.length), mimetype, undefined, onSSE, team, params, pipelineTraceLevel);
 
 		try {
 			await pipe.open();
-			await pipe.write(buffer);
+			// A server that says it takes streamed writes (FEATURE_STREAM in its login answer)
+			// gets the payload as a stream of frames; any other, one write of the whole payload
+			if (this._streams && buffer.length > STREAM_CHUNK) {
+				await pipe.writeStreamed(buffer);
+			} else {
+				await pipe.write(buffer);
+			}
 			return await pipe.close();
 		} catch (error) {
 			// Clean up pipe on any error
@@ -4011,14 +4307,22 @@ export class RocketRideClient extends DAPClient {
 	 *   that replaces the file between the two can have its file deleted. The
 	 *   version is an OPAQUE string: compare it for equality only, never parse
 	 *   it. A server that predates versions ignores it and deletes
-	 *   unconditionally.
+	 *   unconditionally. An empty string or `null` is refused before anything
+	 *   is sent: `null` means "only while no file is there" for a write, which
+	 *   a delete cannot mean.
+	 * @throws Error if `ifVersion` is given but is not a non-empty string
+	 *   (nothing is sent)
 	 * @throws CommandException if the file does not exist or the delete fails;
 	 *   `code` is `STORE_VERSION_MISMATCH` when the file is at another version
 	 *   or gone (the refused attempt deleted nothing)
 	 */
 	async fsDelete(path: string, options?: { ifVersion?: string }): Promise<void> {
 		this.validateStorePath(path);
-		const ifVersion = options?.ifVersion;
+		const ifVersion: unknown = options?.ifVersion;
+		// Refused here, as the Python SDK does: a server that predates versions ignores ifVersion and would delete unconditionally
+		if (ifVersion !== undefined && (typeof ifVersion !== 'string' || !ifVersion)) {
+			throw new Error('fsDelete: ifVersion is a version string; leave it out for an unconditional delete');
+		}
 		await this.call('rrext_store', ifVersion === undefined ? { subcommand: 'fs_delete', path } : { subcommand: 'fs_delete', path, ifVersion });
 	}
 
@@ -4046,12 +4350,12 @@ export class RocketRideClient extends DAPClient {
 	/**
 	 * Remove a directory.
 	 *
-	 * @param path - Relative directory path
+	 * @param path - Relative directory path (a leading `/` or `\` is refused before anything is sent)
 	 * @param recursive - If true, delete contents recursively (default: false)
 	 * @throws Error if directory is not empty (when recursive is false) or delete fails
 	 */
 	async fsRmdir(path: string, recursive: boolean = false): Promise<void> {
-		this.validateStorePath(path);
+		this.validateRelativeStorePath(path);
 		await this.call('rrext_store', { subcommand: 'fs_rmdir', path, recursive });
 	}
 
@@ -4072,13 +4376,13 @@ export class RocketRideClient extends DAPClient {
 	 * On object stores this is implemented as copy + delete. For directories,
 	 * all contents are moved recursively.
 	 *
-	 * @param oldPath - Current relative path within the account store
-	 * @param newPath - New relative path within the account store
+	 * @param oldPath - Current relative path within the account store (a leading `/` or `\` is refused)
+	 * @param newPath - New relative path within the account store (a leading `/` or `\` is refused)
 	 * @throws Error if oldPath does not exist or rename fails
 	 */
 	async fsRename(oldPath: string, newPath: string): Promise<void> {
-		this.validateStorePath(oldPath);
-		this.validateStorePath(newPath);
+		this.validateRelativeStorePath(oldPath);
+		this.validateRelativeStorePath(newPath);
 		await this.call('rrext_store', { subcommand: 'fs_rename', old_path: oldPath, new_path: newPath });
 	}
 
@@ -4092,7 +4396,7 @@ export class RocketRideClient extends DAPClient {
 	 * The returned URL can be used directly as `src` on `<img>`, `<video>`,
 	 * `<audio>`, and `<iframe>` elements for native browser streaming.
 	 *
-	 * @param path - Relative path within the account store
+	 * @param path - Relative path within the account store (a leading `/` or `\` is refused before anything is sent)
 	 * @param expiresIn - URL validity in seconds (default 3600)
 	 * @param downloadName - If set, the URL forces a browser download with this
 	 *   filename (`Content-Disposition: attachment`). This is the only reliable
@@ -4101,7 +4405,7 @@ export class RocketRideClient extends DAPClient {
 	 * @returns A direct HTTP(S) URL to the file
 	 */
 	async fsGetUrl(path: string, expiresIn: number = 3600, downloadName?: string): Promise<string> {
-		this.validateStorePath(path);
+		this.validateRelativeStorePath(path);
 		const body = await this.call('rrext_store', {
 			subcommand: 'fs_geturl',
 			path,
@@ -4119,7 +4423,7 @@ export class RocketRideClient extends DAPClient {
 	 * open/read/close is too chatty. Missing/unreadable files are per-entry
 	 * results (`ok: false`), never a call failure.
 	 *
-	 * @param paths - Store paths to read (max 256 per call; 32 MiB total).
+	 * @param paths - Store paths to read (max 256 per call; 32 MiB total), each relative (a leading `/` or `\` is refused before anything is sent).
 	 * @returns One entry per requested path IN ORDER: `{path, ok, data?, error?}`.
 	 */
 	async fsReadMany(paths: string[]): Promise<Array<{ path: string; ok: boolean; data?: Uint8Array; error?: string }>> {
@@ -4128,7 +4432,7 @@ export class RocketRideClient extends DAPClient {
 		if (paths.length > 256) {
 			throw new Error(`fsReadMany caps at 256 paths per call (got ${paths.length})`);
 		}
-		for (const p of paths) this.validateStorePath(p);
+		for (const p of paths) this.validateRelativeStorePath(p);
 
 		// Bypass call(): the blobs ride response.arguments.data as one binary
 		// frame (4-byte big-endian length prefix per blob, in request order);
@@ -4321,7 +4625,8 @@ export class RocketRideClient extends DAPClient {
 	 * @param registryVersion - Registry version number from the rail
 	 * @param options.timeoutMs - Give up after this long (default 10 minutes)
 	 * @param options.intervalMs - Poll interval (default 3 seconds)
-	 * @param options.onStatus - Called whenever the build status changes
+	 * @param options.onStatus - Called whenever the build status changes, without being awaited
+	 *   (an async one's rejection is reported on the debug channel)
 	 * @returns The version's rail entry once its build is 'ok'
 	 * @throws Error when the build failed, the version is unknown, or the wait timed out
 	 */
@@ -4333,7 +4638,8 @@ export class RocketRideClient extends DAPClient {
 			if (!row) throw new Error(`Version ${registryVersion} of ${appId} not found`);
 			if (row.buildStatus !== lastStatus) {
 				lastStatus = row.buildStatus;
-				options.onStatus?.(lastStatus);
+				// Not awaited: an async hook's rejection is observed and reported, never left unhandled
+				if (options.onStatus) observeRejection(options.onStatus(lastStatus), (reason) => this.debugMessage(`Error in user onStatus handler: ${reason}`));
 			}
 			if (row.buildStatus === 'ok') return row;
 			if (row.buildStatus === 'failed' || row.state === 'failed') {
@@ -4409,13 +4715,40 @@ export class RocketRideClient extends DAPClient {
 		}
 	}
 
-	/** Write a UTF-8 string to a file. */
+	/**
+	 * Write a UTF-8 string to a file.
+	 *
+	 * The write is saved by its close: a write handle still open when the
+	 * connection ends is discarded by the server, and the file keeps its
+	 * previous content.
+	 *
+	 * The text goes out in writes of at most `STREAM_CHUNK` bytes on the one
+	 * handle. A single write of the whole text could be over the transport's
+	 * message limit, which refuses it before anything is sent; the handle,
+	 * already open, was then closed with nothing written, and that close
+	 * replaced the file with an empty one.
+	 *
+	 * @param path - Relative path within the account store
+	 * @param text - The file's new content
+	 * @throws Error when a store call fails
+	 */
 	async fsWriteString(path: string, text: string): Promise<void> {
+		// Encoded before the handle is opened: a failure here leaves no handle to commit
+		const data = new TextEncoder().encode(text);
 		const { handle } = await this.fsOpen(path, 'w');
 		try {
-			await this.fsWrite(handle, new TextEncoder().encode(text));
+			// At least one write, so an empty text is sent as it always was
+			let offset = 0;
+			do {
+				await this.fsWrite(handle, data.subarray(offset, offset + STREAM_CHUNK));
+				offset += STREAM_CHUNK;
+			} while (offset < data.length);
 			await this.fsClose(handle, 'w');
 		} catch (err) {
+			// A failed write is still closed, which commits what reached the server.
+			// The client API has no verb that drops a write handle; one left open
+			// would hold the path's write lock for the rest of this connection (the
+			// server discards it, unsaved, only when the connection ends)
 			try {
 				await this.fsClose(handle, 'w');
 			} catch {
@@ -4471,13 +4804,11 @@ export class RocketRideClient extends DAPClient {
 	/**
 	 * Write an object as JSON.
 	 *
-	 * ONE round trip (`fs_put_json`). The handle sequence this used to run —
-	 * fs_open, fs_write, fs_close — leaves a write handle open between
-	 * messages, and the server commits that handle when the connection
-	 * drops: a client that dies after fs_open replaces the file with an
-	 * empty buffer. A browser reload mid-save was enough to zero a
-	 * workspace file. A single request has no such window; one that never
-	 * arrives leaves the file exactly as it was.
+	 * ONE round trip (`fs_put_json`). The handle sequence — fs_open,
+	 * fs_write, fs_close — takes three round trips, and its write is saved
+	 * only by its fs_close: one still open when the connection ends is
+	 * discarded. A single request writes the whole document or nothing; one
+	 * that never arrives leaves the file exactly as it was.
 	 *
 	 * The whole value travels in that one message, so this is for complete
 	 * documents (it always was — the object is serialised in full either
@@ -4549,21 +4880,18 @@ export class RocketRideClient extends DAPClient {
 	private static readonly INVALID_PATH_CHARS = new Set(['*', '?', '<', '>', '|', '"', '\x00']);
 
 	/**
-	 * Validate a relative path intended for the account file store.
+	 * Validate a path intended for the account file store.
 	 *
 	 * Splits the path on `/` (after normalising backslashes) and checks every
 	 * segment for path-traversal attempts (`..`) and forbidden characters.
-	 * Empty segments (from leading/trailing/double slashes) are skipped because
-	 * they carry no security risk on the server side.
+	 * Empty segments (from leading/trailing/double slashes) are skipped: the
+	 * server drops leading slashes, so `/docs/a.txt` names `docs/a.txt` under
+	 * the store root, as it does from the Python client.
 	 *
-	 * @param path - Relative path to validate (e.g. `.templates/my-pipe.pipe`)
+	 * @param path - Path to validate (e.g. `.templates/my-pipe.pipe`)
 	 * @throws Error if any segment is `..` or contains illegal characters
 	 */
 	private validateStorePath(path: string): void {
-		// Reject absolute paths — store paths must be relative
-		if (path.startsWith('/') || path.startsWith('\\')) {
-			throw new Error(`Path must be relative (got ${path})`);
-		}
 		// Normalise Windows-style backslashes to forward slashes before splitting
 		for (const segment of path.replace(/\\/g, '/').split('/')) {
 			// Reject parent-directory traversal attempts in any position of the path
@@ -4578,6 +4906,26 @@ export class RocketRideClient extends DAPClient {
 				}
 			}
 		}
+	}
+
+	/**
+	 * Validate a store path for the verbs that refuse a leading slash.
+	 *
+	 * `fsRmdir`, `fsRename`, `fsGetUrl` and `fsReadMany` take only a path
+	 * written relative to the store root, as the Python client's
+	 * `_validate_relative_path` does for the same verbs: a path that starts at
+	 * a slash is refused before anything is sent. Every other check is
+	 * {@link validateStorePath}'s.
+	 *
+	 * @param path - Path to validate (e.g. `reports/2026`)
+	 * @throws Error if the path starts with `/` or `\`, or fails {@link validateStorePath}
+	 */
+	private validateRelativeStorePath(path: string): void {
+		// A leading slash is refused here, before the per-segment checks
+		if (path.startsWith('/') || path.startsWith('\\')) {
+			throw new Error(`Path must be relative (got ${path})`);
+		}
+		this.validateStorePath(path);
 	}
 
 	/**
@@ -4836,7 +5184,7 @@ export class RocketRideClient extends DAPClient {
 	 * }
 	 *
 	 * // Render a node's icon
-	 * const iconId = services['ocr']?.icon;
+	 * const iconId = services['rocketride.ocr']?.icon;
 	 * if (iconId && icons?.[iconId]) {
 	 *   renderSvg(icons[iconId]);
 	 * }
@@ -4853,7 +5201,7 @@ export class RocketRideClient extends DAPClient {
 	 * the summary fields plus the dynamic configuration sections (schema +
 	 * UI schema per section) the configure panel needs.
 	 *
-	 * @param service - Name of the service to retrieve (e.g., 'ocr', 'embed', 'chat')
+	 * @param service - Full name of the service to retrieve (e.g., 'rocketride.ocr', 'rocketride.embedding_openai', 'rocketride.chat')
 	 * @returns Promise resolving to the service definition
 	 * @throws Error if the request fails or server returns an error — an
 	 *         unknown service name is an error, not an undefined result
@@ -4861,7 +5209,7 @@ export class RocketRideClient extends DAPClient {
 	 * @example
 	 * ```typescript
 	 * // Get OCR service definition (config sections included)
-	 * const ocr = await client.getService('ocr');
+	 * const ocr = await client.getService('rocketride.ocr');
 	 * console.log('OCR sections:', Object.keys(ocr));
 	 * ```
 	 */
@@ -4956,23 +5304,6 @@ export class RocketRideClient extends DAPClient {
 			this._credentials = new CredentialsApi(this);
 		}
 		return this._credentials;
-	}
-
-	/**
-	 * Lazily-initialised doors API namespace: the on-demand Test of the
-	 * RocketRide cloud database nodes' doors, for the signed-in person.
-	 *
-	 * @example
-	 * ```typescript
-	 * const result = await client.doors.probe({ door: 'graph', scope: '@org', graph: 'rocketride' });
-	 * if (!result.ok) console.log(result.results?.find((row) => !row.ok)?.message);
-	 * ```
-	 */
-	get doors(): DoorsApi {
-		if (!this._doors) {
-			this._doors = new DoorsApi(this);
-		}
-		return this._doors;
 	}
 
 	/**

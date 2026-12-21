@@ -116,7 +116,7 @@ class FileCallDeadline:
 
     Every unary call gets the session's deadline. Inside a ``calls_until``
     block a call made on that thread gets less, so it ends by the block's
-    moment, and one made with too little time left is not sent: the block's
+    end, and one made with too little time left is not sent: the block's
     ``refuse`` builds the error raised instead. Other threads' calls on the
     same session keep the session's deadline.
     """
@@ -126,7 +126,7 @@ class FileCallDeadline:
         # Step 1: the SDK's own call object and the session's deadline
         self._rpc = rpc
         self._timeout = timeout
-        # Step 2: per thread, (moment, refuse) of the ``calls_until`` block the thread is in, if any
+        # Step 2: per thread, (start, seconds, refuse) of the ``calls_until`` block the thread is in, if any
         self._block = threading.local()
 
     def __getattr__(self, name: str):
@@ -142,19 +142,20 @@ class FileCallDeadline:
         if block is None:
             return self._timeout
 
-        # Step 2: inside one the call must end by the block's moment, and is not sent when it could only time out
-        moment, refuse = block
-        left = moment - time.monotonic()
+        # Step 2: inside one the call must end by the block's end, and is not sent when it could only time out;
+        # counted as seconds minus the time passed, so a clock that has not moved gives exactly ``seconds``
+        start, seconds, refuse = block
+        left = seconds - (time.monotonic() - start)
         if left < MIN_CALL_SECS:
             raise refuse(name)
         return min(self._timeout, left)
 
     @contextmanager
-    def ending_by(self, moment: float, refuse: Callable[[str], Exception]) -> Iterator[None]:
-        """Make this thread's calls in the block end by ``moment`` (a ``time.monotonic()`` value)."""
+    def ending_by(self, start: float, seconds: float, refuse: Callable[[str], Exception]) -> Iterator[None]:
+        """Make this thread's calls in the block end ``seconds`` after ``start`` (a ``time.monotonic()`` value)."""
         # Step 1: the block's bound, restoring an enclosing block's when it ends
         prior = getattr(self._block, 'value', None)
-        self._block.value = (moment, refuse)
+        self._block.value = (start, seconds, refuse)
         try:
             yield
         finally:
@@ -170,16 +171,17 @@ def bound_file_calls(session, timeout: float) -> None:
 
 
 @contextmanager
-def calls_until(session, moment: float, refuse: Callable[[str], Exception]) -> Iterator[None]:
-    """Make the unary file calls of ``session`` this thread makes in the block end by ``moment``.
+def calls_until(session, start: float, seconds: float, refuse: Callable[[str], Exception]) -> Iterator[None]:
+    """Make the unary file calls of ``session`` this thread makes in the block end ``seconds`` after ``start``.
 
     Args:
         session: A session whose file calls ``bound_file_calls`` bounded, as every session the node uses is.
-        moment: The ``time.monotonic()`` value each call must end by.
+        start: The ``time.monotonic()`` value the block's time counts from.
+        seconds: How long after ``start`` each call must end by.
         refuse: Builds the error for a call not sent because too little time is left, from the call's name.
     """
     # Step 1: the session's deadline wrapper carries the block; it is there on every session the node uses
-    with session.fs._rpc.ending_by(moment, refuse):
+    with session.fs._rpc.ending_by(start, seconds, refuse):
         yield
 
 

@@ -615,6 +615,23 @@ async def test_add_refuses_a_version_whose_pipe_carries_no_format_marker(registr
     assert registry.publish_calls == [] and _written(content_store) == {}
 
 
+@pytest.mark.asyncio
+async def test_add_refuses_a_pipe_whose_other_source_has_a_bare_type(registry, content_store):
+    """A run of the pipe may start from either source, and a start from chat_1 refuses its bare type: so does deploy."""
+    hook = {'id': 'hook_1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source'}}
+    chat = {'id': 'chat_1', 'provider': 'rocketride.chat', 'config': {'mode': 'Source', 'type': 'chat'}}
+    two = json.dumps({'pipeline': {'schema': 2, 'project_id': 'two', 'source': 'hook_1', 'components': [hook, chat]}})
+    data = _app_zip(files={'pipelines/summarize.pipe': _SUMMARIZE_PIPE, 'pipelines/two.pipe': two})
+    result = await handle_app_add(_FakeConn(), _add_request(data=data))
+
+    assert result['success'] is False
+    assert result['message'] == (
+        'pipelines/two.pipe: Pipeline component "chat_1" is a source whose "type" is "chat": write the node\'s full '
+        'name there too, "rocketride.chat"'
+    )
+    assert registry.publish_calls == [] and _written(content_store) == {}
+
+
 def test_the_marker_check_reads_each_entry_once_however_often_a_name_repeats(monkeypatch):
     """A zip holding one pipe name many times is read entry by entry, never the last entry once per record."""
     import zipfile
@@ -979,6 +996,7 @@ def test_npmrc_holds_token_answers_the_shared_table(case):
     [(lambda size: b';' * size, False), (lambda size: b'x;' * (size // 2) + b'_authToken=npm_old', True)],
     ids=['markers only', 'a credential behind them'],
 )
+@pytest.mark.full
 def test_npmrc_holds_token_reads_a_4_mb_line_of_comment_markers_in_linear_time(make, holds):
     """Text behind any number of comment markers is read in one pass (linear_time.py); a 4 MB line gets its answer."""
     from ai.account.file_store import npmrc_holds_token
@@ -1104,6 +1122,30 @@ async def test_add_refuses_a_slug_that_breaks_the_grammar(registry, content_stor
 )
 async def test_add_refuses_a_manifest_value_no_app_entry_can_carry(registry, content_store, field, value, named):
     """A value the app entry type cannot carry is refused at deploy, naming the field; nothing is written."""
+    conn = _FakeConn()
+    data = _app_zip(manifest={'id': 'acme.brandy', 'name': 'Brandy', field: value})
+
+    result = await handle_app_add(conn, _add_request(data=data))
+
+    # Refused naming the field, before any version was allocated or any byte written
+    assert result['success'] is False
+    assert named in result['message'] and 'cannot be deployed' in result['message']
+    assert registry.publish_calls == [] and _written(content_store) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('field', 'value', 'named'),
+    [
+        ('name', 'x' * 10_000, 'appManifest.name'),
+        ('description', 'x' * 100_000, 'appManifest.description'),
+        ('categories', ['c'] * 1_000, 'appManifest.categories'),
+        ('categories', ['x' * 10_000], 'appManifest.categories'),
+    ],
+    ids=['long-name', 'long-description', 'many-categories', 'long-category'],
+)
+async def test_add_refuses_a_listing_text_past_its_bound(registry, content_store, field, value, named):
+    """The store listing's text is bounded at deploy as a pipe's is, naming the field; nothing is written."""
     conn = _FakeConn()
     data = _app_zip(manifest={'id': 'acme.brandy', 'name': 'Brandy', field: value})
 
@@ -2188,6 +2230,30 @@ async def test_publish_disable_remove_push_the_rail_invalidation(registry, quiet
     assert invalidated == ['acme.brandy'] * 3
 
 
+@pytest.mark.asyncio
+async def test_publish_disable_remove_each_refresh_the_actors_manifest(registry, quiet_push):
+    """Every binding change rebuilds the actor's manifest on all their sessions, not only a publish.
+
+    A disabled or removed app must leave the shell's app list of the actor's other open sessions as a
+    published one joins it.
+    """
+    registry.add_version(1, '1.0.0', publisher_id='u1', state='ready')
+    dev = _FakeConn(teams=_TEAMS, developer_id='acme')
+
+    for sub, args in (
+        ('publish', {'version': 1, 'target': '@Development'}),
+        ('disable', {'target': '@Development'}),
+        ('remove', {'target': '@Development'}),
+    ):
+        assert (await handle_deploy_app(dev, _request(sub, **args)))['success'] is True
+
+    assert quiet_push == [
+        {'user_id': 'u1', 'source': 'app-publish'},
+        {'user_id': 'u1', 'source': 'app-disable'},
+        {'user_id': 'u1', 'source': 'app-remove'},
+    ]
+
+
 # =============================================================================
 # SERVING RESOLVERS — the /apps/<appId>/v<N>/ route's entitlement backing
 # =============================================================================
@@ -2432,6 +2498,78 @@ def test_one_rule_says_which_row_needs_a_subscription():
     for mode in ('free', 'paywall', None):
         assert needs_subscription({'orgId': 'org1', 'snapshot': {'mode': mode}}, 'org2') is False
     assert needs_subscription({'orgId': 'org1'}, 'org2') is False
+
+
+def test_a_platform_dev_tool_needs_a_subscription_whatever_its_mode():
+    """One of the platform's own dev tools is served only with a subscription, except to its own publisher."""
+    from ai.account.app_rows import needs_subscription
+
+    for mode in ('free', 'paywall', None):
+        row = {'orgId': 'org1', 'snapshot': {'mode': mode, 'categories': ['tools', 'devTool']}}
+        assert needs_subscription(row, 'org2', 'org1') is True and needs_subscription(row, '', 'org1') is True
+        assert needs_subscription(row, 'org1', 'org1') is False
+    plain = {'orgId': 'org1', 'snapshot': {'mode': 'free', 'categories': ['tools']}}
+    assert needs_subscription(plain, 'org2', 'org1') is False
+
+
+def test_another_publishers_dev_tool_follows_its_own_mode():
+    """An app tagged devTool by a publisher that is not the platform needs no platform plan: its mode decides."""
+    from ai.account.app_rows import needs_subscription
+
+    for mode in ('free', 'paywall', None):
+        row = {'orgId': 'org1', 'snapshot': {'mode': mode, 'categories': ['tools', 'devTool']}}
+        # The platform org is another org, or the caller names none
+        assert needs_subscription(row, 'org2', 'platform') is False
+        assert needs_subscription(row, 'org2') is False and needs_subscription(row, 'org2', '') is False
+    paid = {'orgId': 'org1', 'snapshot': {'mode': 'subscription', 'categories': ['devTool']}}
+    assert needs_subscription(paid, 'org2', 'platform') is True
+
+
+def test_the_dev_tool_category_is_matched_exactly():
+    from ai.account.app_rows import is_dev_tool
+
+    assert is_dev_tool(['devTool']) is True
+    assert not any(is_dev_tool(value) for value in (None, 'devTool', ['devtool'], {'devTool': 1}))
+
+
+@pytest.mark.asyncio
+async def test_a_platform_dev_tool_is_served_only_to_an_org_whose_plan_includes_it(
+    registry, subscriptions, monkeypatch
+):
+    """The platform's dev tool: the account is asked by the tool's name, and its answer decides; the publisher is not asked."""
+    # The org that publishes the tool is the platform's
+    monkeypatch.setattr(account_singleton, 'platform_org_id', lambda: 'org1', raising=False)
+    _store_app(registry, 'free')
+    registry.publishes[('acme.brandy', registry._key(AUD_PUBLIC))]['snapshot']['categories'] = ['tools', 'devTool']
+
+    assert await entitled_version_dirs(_outsider([]), 'acme.brandy') == {}
+    assert subscriptions.asked == [('org2', 'acme.brandy')]
+    subscriptions.held.add(('org2', 'acme.brandy'))
+    assert await entitled_version_dirs(_outsider([]), 'acme.brandy') == {1: _V1_DIST}
+
+    assert await entitled_version_dirs(_info(), 'acme.brandy') == {1: _V1_DIST}
+    assert subscriptions.asked == [('org2', 'acme.brandy')] * 2
+
+
+@pytest.mark.asyncio
+async def test_another_publishers_dev_tool_is_served_with_no_plan(registry, subscriptions, monkeypatch):
+    """A free app tagged devTool by a publisher that is not the platform opens for anyone: nobody is asked."""
+    monkeypatch.setattr(account_singleton, 'platform_org_id', lambda: 'platform', raising=False)
+    _store_app(registry, 'free')
+    registry.publishes[('acme.brandy', registry._key(AUD_PUBLIC))]['snapshot']['categories'] = ['tools', 'devTool']
+
+    assert await entitled_version_dirs(_outsider([]), 'acme.brandy') == {1: _V1_DIST}
+    assert subscriptions.asked == []
+
+
+@pytest.mark.asyncio
+async def test_an_edition_without_store_billing_serves_a_dev_tool(registry, monkeypatch):
+    """OSS answers every subscription question yes: the dev tools stay available there."""
+    monkeypatch.setattr(account_singleton, 'platform_org_id', lambda: 'org1', raising=False)
+    _store_app(registry, 'free')
+    registry.publishes[('acme.brandy', registry._key(AUD_PUBLIC))]['snapshot']['categories'] = ['devTool']
+
+    assert await entitled_version_dirs(_outsider([]), 'acme.brandy') == {1: _V1_DIST}
 
 
 # =============================================================================

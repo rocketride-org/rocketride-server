@@ -258,6 +258,7 @@ def test_setup_returns_server_and_future(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.full
 def test_setup_blocks_until_on_startup_fires(monkeypatch):
     """``_setup`` must not return until the WebServer's on_startup callback runs."""
     monkeypatch.setattr(sys, 'argv', ['node.py', '--data_port=12345'])
@@ -365,6 +366,7 @@ def test_setup_reraises_when_serve_future_already_failed(monkeypatch):
         node._setup_shared_web_server()
 
 
+@pytest.mark.full
 def test_setup_reraises_without_waiting_out_the_timeout(monkeypatch):
     """A ``serve()`` that dies before the callback fires is reported at once.
 
@@ -811,6 +813,7 @@ def test_a_listener_that_binds_after_the_startup_wait_is_still_announced(monkeyp
     assert _wait_until(lambda: calls == [('CHN', '1'), ('CHN', '2')]), calls
 
 
+@pytest.mark.full
 def test_a_server_that_ends_before_listening_is_never_announced(monkeypatch):
     """The watcher stops when serve() ends: a port nobody holds is never offered to the engine."""
     calls = _capture_signals(monkeypatch)
@@ -902,6 +905,22 @@ def test_a_run_installs_the_nodes_the_rail_serves_it_and_names_their_folders(mon
         assert node_packages.digest_of(str(rail.nodes_dir / module)) == rail.manifests[provider]['sha256']
     # No lock and no staging folder is left beside them
     assert sorted(os.listdir(rail.nodes_dir)) == ['acme__echo', 'llm_x']
+
+
+def test_a_node_written_into_the_engines_nodes_folder_is_not_one_of_the_runs_nodes(monkeypatch, tmp_path):
+    """A folder no rung serves is not named to the load, whatever it holds: a custom node goes on the rail or in --nodes.
+
+    The nodes folder beside the engine holds what runs downloaded, for whichever owner; a run that loaded a
+    folder by name alone would run a node, or a version of one, the rail does not serve its owner.
+    """
+    rail = _rail(monkeypatch, tmp_path, {'llm_x': 'llm_x'}, ['llm_x', 'my_node'])
+    custom = rail.nodes_dir / 'my_node'
+    custom.mkdir(parents=True)
+    for name, data in _node_files('my_node').items():
+        (custom / name).write_bytes(data)
+
+    # The run loads the shared core and llm_x; my_node is left to the node sources, or refused by name
+    assert node._install_nodes() == ['llm_x']
 
 
 @pytest.mark.parametrize('installed', ['this-version', 'another-version'])
@@ -1258,10 +1277,6 @@ def _run_in_order(monkeypatch, order, server):
     monkeypatch.setattr(ai, 'install_node_baseline', lambda: order.append('baseline'), raising=False)
     monkeypatch.setattr(rocketlib, 'monitorStatus', lambda message: None, raising=False)
     monkeypatch.setattr(rocketlib, 'processArguments', lambda argv: order.append('load'), raising=False)
-    # run() closes the tests' way into the egress gateway for good; later tests still need it
-    import rocketlib.gateway
-
-    monkeypatch.setattr(rocketlib.gateway, '_seal_test_gateway', lambda: None)
 
 
 def test_a_run_compiles_its_requirements_before_the_engine_loads_its_nodes(monkeypatch):

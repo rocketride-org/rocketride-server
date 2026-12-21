@@ -67,7 +67,7 @@ target = loader.target
 
 def opened():
     pipe = target.getPipe('none')
-    pipe.open(getObject(obj={'url': 'discord://1/2', 'name': 'one'}))
+    pipe.open(getObject(obj={'url': 'rocketride.discord://1/2', 'name': 'one'}))
     return pipe
 
 first = opened()
@@ -182,16 +182,16 @@ CHAIN = {
         'schema': 2,
         'source': 'prompt_1',
         'components': [
-            {'id': 'prompt_1', 'provider': 'prompt', 'config': {}},
+            {'id': 'prompt_1', 'provider': 'rocketride.prompt', 'config': {}},
             {
                 'id': 'test_crash_1',
-                'provider': 'test_crash',
+                'provider': 'rocketride.test_crash',
                 'config': {},
                 'input': [{'lane': 'text', 'from': 'prompt_1'}],
             },
             {
                 'id': 'response_1',
-                'provider': 'response',
+                'provider': 'rocketride.response',
                 'config': {},
                 'input': [{'lane': 'text', 'from': 'test_crash_1'}],
             },
@@ -200,6 +200,7 @@ CHAIN = {
 }
 
 
+@pytest.mark.full
 def test_a_call_in_flight_when_the_pipe_is_put_back_finishes_in_its_own_binding(tmp_path):
     """
     A worker's write still inside the next node when the call's pipe is put back: putPipe waits for it.
@@ -236,7 +237,7 @@ loader = engLib.ILoader()
 loader.beginLoad(CHAIN)
 target = loader.target
 first = target.getPipe('none')
-first.open(getObject(obj={{'url': 'discord://1/2', 'name': 'one'}}))
+first.open(getObject(obj={{'url': 'rocketride.discord://1/2', 'name': 'one'}}))
 first.writeText('go')
 first.close()
 first_trace = first.traceId
@@ -313,7 +314,7 @@ loader = engLib.ILoader()
 loader.beginLoad(CHAIN)
 target = loader.target
 first = target.getPipe('none')
-first.open(getObject(obj={{'url': 'discord://1/2', 'name': 'one'}}))
+first.open(getObject(obj={{'url': 'rocketride.discord://1/2', 'name': 'one'}}))
 first.writeText('go')
 first.close()
 
@@ -340,6 +341,7 @@ loader.endLoad()
     assert begun == '1'
 
 
+@pytest.mark.full
 def test_a_pipe_whose_late_call_outlives_the_bound_is_quarantined_then_given_back(tmp_path):
     """
     A call still running when putPipe's wait gives up keeps its pipe out of the pool until it ends.
@@ -382,7 +384,7 @@ target = loader.target
 
 def opened():
     pipe = target.getPipe('none')
-    pipe.open(getObject(obj={{'url': 'discord://1/2', 'name': 'one'}}))
+    pipe.open(getObject(obj={{'url': 'rocketride.discord://1/2', 'name': 'one'}}))
     return pipe
 
 first = opened()
@@ -441,14 +443,14 @@ loader.beginLoad(PIPELINE)
 target = loader.target
 pipe = target.getPipe('none')
 print(f'TYPE {type(pipe).__name__}', flush=True)
-pipe.open(getObject(obj={'url': 'discord://1/2', 'name': 'one'}))
+pipe.open(getObject(obj={'url': 'rocketride.discord://1/2', 'name': 'one'}))
 case('inside-write', lambda: pipe.writeText('inside'))
 pipe.close()
 target.putPipe(pipe)
 case('kept-write', lambda: pipe.writeText('stale'))
 case('put-twice', lambda: target.putPipe(pipe))
 second = target.getPipe('none')
-second.open(getObject(obj={'url': 'discord://1/3', 'name': 'two'}))
+second.open(getObject(obj={'url': 'rocketride.discord://1/3', 'name': 'two'}))
 case('kept-after-reuse', lambda: pipe.writeText('stale'))
 case('put-the-other-callers', lambda: target.putPipe(pipe))
 case('second-write', lambda: second.writeText('second'))
@@ -500,14 +502,14 @@ loader = engLib.ILoader()
 loader.beginLoad(PIPELINE)
 target = loader.target
 first = target.getPipe('none')
-first.open(getObject(obj={'url': 'discord://1/2', 'name': 'one'}))
+first.open(getObject(obj={'url': 'rocketride.discord://1/2', 'name': 'one'}))
 first.writeText('first')
 first.close()
 held['alias'] = first.pipe
 print(f'ALIAS {type(held["alias"]).__name__}', flush=True)
 case('put-first', lambda: target.putPipe(first))
 second = target.getPipe('none')
-second.open(getObject(obj={'url': 'discord://1/3', 'name': 'two'}))
+second.open(getObject(obj={'url': 'rocketride.discord://1/3', 'name': 'two'}))
 case('second-write', lambda: second.writeText('second'))
 second.close()
 case('put-second', lambda: target.putPipe(second))
@@ -560,7 +562,7 @@ loader.beginLoad(PIPELINE)
 target = loader.target
 first = target.getPipe('none')
 first_id = first.pipeId
-first.open(getObject(obj={'url': 'discord://1/2', 'name': 'one'}))
+first.open(getObject(obj={'url': 'rocketride.discord://1/2', 'name': 'one'}))
 first.writeText('first')
 first.close()
 case('put-first', lambda: target.putPipe(first))
@@ -603,9 +605,9 @@ one.beginLoad(PIPELINE)
 two = engLib.ILoader()
 two.beginLoad(PIPELINE)
 mine = two.target.getPipe('none')
-mine.open(getObject(obj={'url': 'discord://1/3', 'name': 'two'}))
+mine.open(getObject(obj={'url': 'rocketride.discord://1/3', 'name': 'two'}))
 theirs = one.target.getPipe('none')
-theirs.open(getObject(obj={'url': 'discord://1/2', 'name': 'one'}))
+theirs.open(getObject(obj={'url': 'rocketride.discord://1/2', 'name': 'one'}))
 print(f'IDS {mine.pipeId} {theirs.pipeId}', flush=True)
 case('put-on-other-endpoint', lambda: two.target.putPipe(theirs))
 case('theirs-write', lambda: theirs.writeText('still theirs'))
@@ -631,6 +633,7 @@ one.endLoad()
         assert _case(lines, name) == 'written', name
 
 
+@pytest.mark.full
 def test_two_threads_touching_a_node_first_build_it_once_and_whole(tmp_path):
     """
     Two Python threads touching a node first under one binding build it once, and neither uses it half built (review of #3710, item 4).

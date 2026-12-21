@@ -108,7 +108,7 @@ class BillingApi:
         changes in the Stripe dashboard are reflected immediately.
 
         Args:
-            app_id: App identifier (e.g. "rocketride.pipeBuilder").
+            app_id: App identifier ("rocketride.platform" for RocketRide's own plans).
 
         Returns:
             Array of AppPrice rows from the local database.
@@ -377,10 +377,10 @@ class BillingApi:
     async def get_transactions(
         self,
         org_id: str,
-        scope: str = 'org',
+        scope: str | None = None,
         scope_id: str | None = None,
-        page: int = 1,
-        page_size: int = 50,
+        page: int | None = None,
+        page_size: int | None = None,
         since: str | None = None,
         sort: list[dict] | None = None,
         filters: dict | None = None,
@@ -399,10 +399,12 @@ class BillingApi:
 
         Args:
             org_id: Organisation UUID.
-            scope: ``org``, ``team``, or ``user``.
+            scope: ``org``, ``team``, or ``user``; not sent when None (the
+                server's default is ``org``).
             scope_id: Team or user ID when scope is not ``org``.
-            page: 1-based page number.
-            page_size: Rows per page (max 100).
+            page: 1-based page number; not sent when None (server default: 1).
+            page_size: Rows per page, max 100; not sent when None (server
+                default: 50).
             since: ISO datetime string -- only return rows at or after this time.
             sort: ``[{'field': wire key, 'dir': 'asc'|'desc'}]`` or None.
             filters: ``{wire key: str | list}`` per the list convention.
@@ -414,10 +416,10 @@ class BillingApi:
         kwargs: dict = {
             'subcommand': 'transactions',
             'orgId': org_id,
-            'scope': scope,
-            'page': page,
-            'pageSize': page_size,
         }
+        # Send only what the caller set; the server owns the defaults
+        optional = {'scope': scope, 'page': page, 'pageSize': page_size}
+        kwargs.update({key: value for key, value in optional.items() if value is not None})
         if scope_id:
             kwargs['scopeId'] = scope_id
         if since:
@@ -697,5 +699,35 @@ class BillingApi:
             subcommand='credits_checkout',
             orgId=org_id,
             packId=pack_id,
+            returnUrl=return_url,
+        )
+
+    async def create_topup_checkout(
+        self,
+        org_id: str,
+        price_id: str,
+        return_url: str,
+    ) -> dict:
+        """
+        Start a hosted Stripe Checkout session for a token top-up pack, named by its Stripe price id.
+
+        Unlike :meth:`purchase_topup` it needs no card on file and no
+        subscription: the buyer pays in Checkout and is sent back to
+        ``return_url``; the tokens are credited when Stripe confirms the
+        payment. Org admins only.
+
+        Args:
+            org_id: Organisation UUID that the tokens belong to.
+            price_id: Stripe price_* identifier of the top-up pack.
+            return_url: Where Stripe sends the buyer after payment.
+
+        Returns:
+            Dict with the Stripe checkout ``url``.
+        """
+        return await self._client.call(
+            'rrext_account_billing',
+            subcommand='credits_checkout',
+            orgId=org_id,
+            priceId=price_id,
             returnUrl=return_url,
         )

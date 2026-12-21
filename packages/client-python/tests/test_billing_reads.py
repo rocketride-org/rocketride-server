@@ -75,6 +75,19 @@ def test_history_sends_the_cursor_and_limit_only_when_given():
     )
 
 
+def test_transactions_send_only_the_options_the_caller_set():
+    api, client = _api({'rows': []})
+
+    asyncio.run(api.get_transactions('org-1'))
+    client.call.assert_awaited_once_with('rrext_account_billing', subcommand='transactions', orgId='org-1')
+
+    client.call.reset_mock()
+    asyncio.run(api.get_transactions('org-1', scope='team', page=2, page_size=10))
+    client.call.assert_awaited_once_with(
+        'rrext_account_billing', subcommand='transactions', orgId='org-1', scope='team', page=2, pageSize=10
+    )
+
+
 def test_payouts_and_shares():
     api, client = _api({'payouts': [{'id': 7}]})
 
@@ -108,4 +121,18 @@ def test_create_checkout_session_returns_the_reply_with_the_trial_fields():
     assert asyncio.run(api.create_checkout_session('org-1', 'acme.app', 'price_1')) == reply
     client.call.assert_awaited_once_with(
         'rrext_account_billing', subcommand='subscribe', orgId='org-1', appId='acme.app', priceId='price_1'
+    )
+
+
+def test_create_topup_checkout_sends_credits_checkout_with_the_price_id():
+    reply = {'url': 'https://checkout.stripe.com/c/pay/cs_1'}
+    api, client = _api(reply)
+
+    assert asyncio.run(api.create_topup_checkout('org-1', 'price_1', 'https://app.example/back')) == reply
+    client.call.assert_awaited_once_with(
+        'rrext_account_billing',
+        subcommand='credits_checkout',
+        orgId='org-1',
+        priceId='price_1',
+        returnUrl='https://app.example/back',
     )

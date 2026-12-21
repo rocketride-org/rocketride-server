@@ -35,11 +35,12 @@
  */
 
 import * as fs from 'fs';
-import { Command } from 'commander';
+import * as path from 'path';
+import { Command, InvalidArgumentError } from 'commander';
 import { resolveTeamArg } from '../../client/deploy-helpers';
-import { Deployment, DeployFailure, DeployFailureData, DeployHistoryEntry } from '../../client/types';
+import { Deployment, DeployFailure, DeployFailureData, DeployHistoryEntry, DeployListEnvelope } from '../../client/types';
 import { Output } from '../output';
-import { addDeployConnectionOptions, connectDeploy, promptLine, runCliCommand, formatWhen } from '../common';
+import { addDeployConnectionOptions, connectDeploy, promptLine, runCliCommand, formatWhen, parsePositiveCount } from '../common';
 
 /**
  * A typed `--team` as the wire takes it: passed through, for the server to
@@ -51,6 +52,36 @@ import { addDeployConnectionOptions, connectDeploy, promptLine, runCliCommand, f
  */
 function teamArgOf(team: string | undefined): string {
 	return resolveTeamArg(team ?? '', []);
+}
+
+/** Rows asked for per page: the most the server's list API serves in one page. */
+const LIST_PAGE_SIZE = 100;
+
+/**
+ * Read every page of a standard list envelope (`{rows, total, page, pageSize}`).
+ *
+ * The server serves a list a page at a time (50 rows unless asked, at most
+ * 100), so one call returns only the first rows of a long listing such as a
+ * project's audit trail. Pages are read in order until the rows reach the
+ * total, or a page comes back short of its page size (the end of the list).
+ *
+ * @param fetchPage - Reads one page, given its 1-based number and the page size.
+ * @returns Every row in the server's order, and the total the last page reported.
+ */
+async function readAllRows<T>(fetchPage: (page: number, pageSize: number) => Promise<DeployListEnvelope<T>>): Promise<{ rows: T[]; total: number }> {
+	const rows: T[] = [];
+	let total = 0;
+	for (let page = 1; ; page++) {
+		const envelope = await fetchPage(page, LIST_PAGE_SIZE);
+		const pageRows = envelope.rows || [];
+		rows.push(...pageRows);
+		total = typeof envelope.total === 'number' ? envelope.total : rows.length;
+		// The server clamps the page size; a page shorter than the size it served is the last one
+		const servedSize = envelope.pageSize || LIST_PAGE_SIZE;
+		if (rows.length >= total || pageRows.length < servedSize) {
+			return { rows, total };
+		}
+	}
 }
 
 /**
@@ -154,6 +185,25 @@ export async function executeDeploySourceConfig(project: string, source: string,
 }
 
 /**
+ * Commander parser for every `<version>` argument, so a bad one is a wrong
+ * command line (exit 2, nothing sent). The WHOLE argument must be a registry
+ * number (an optional v prefix): parseInt would read '3.5', '3abc' and '3e1'
+ * as 3 and address the wrong version.
+ *
+ * @param text - The argument as typed.
+ * @returns The registry version.
+ * @throws InvalidArgumentError - The text is not a registry version.
+ */
+export function versionArgument(text: string): number {
+	const digits = /^v?(\d+)$/i.exec(text.trim());
+	const registryVersion = digits ? Number(digits[1]) : Number.NaN;
+	if (!Number.isSafeInteger(registryVersion) || registryVersion < 1) {
+		throw new InvalidArgumentError('name the registry version number, e.g. 3');
+	}
+	return registryVersion;
+}
+
+/**
  * Execute `deploy delete <project> <version>`: one deployed version's storage
  * leaves the server.
  *
@@ -163,19 +213,12 @@ export async function executeDeploySourceConfig(project: string, source: string,
  * owns the refusals (pinned, in review, building) and states them by name.
  *
  * @param project - The project id (a pipe id or an app id).
- * @param version - The registry version to delete, as typed.
+ * @param registryVersion - The registry version to delete.
  * @param options - Connection options plus `yes`.
  * @param out - The command's output channel.
  * @returns The exit code.
  */
-export async function executeDeployDelete(project: string, version: string, options: { uri?: string; apikey?: string; yes?: boolean }, out: Output): Promise<number> {
-	// The WHOLE argument must be a registry number (an optional v prefix):
-	// parseInt would read '3.5', '3abc' and '3e1' as 3 and delete the wrong version.
-	const digits = /^v?(\d+)$/i.exec(version.trim());
-	const registryVersion = digits ? Number(digits[1]) : Number.NaN;
-	if (!Number.isSafeInteger(registryVersion) || registryVersion < 1) {
-		return out.fail(`Invalid version '${version}'`, 'name the registry version number, e.g. 3');
-	}
+export async function executeDeployDelete(project: string, registryVersion: number, options: { uri?: string; apikey?: string; yes?: boolean }, out: Output): Promise<number> {
 	const label = `${project} v${registryVersion}`;
 	if (!options.yes) {
 		if (!out.interactive) {
@@ -194,6 +237,90 @@ export async function executeDeployDelete(project: string, version: string, opti
 	out.line(`Deleted ${label} from the server.`);
 	out.result(result);
 	return 0;
+}
+
+/**
+ * Name every local file `deploy add <pipe>` reads: the pipe and its bundle.
+ *
+ * Deploying a pipe packs more than the `.pipe`: the readme and icon its
+ * `store` block declares and every file the README references. The list is
+ * the packer's own (`packPipe`, which `client.deploy.addPipe` runs), so it is
+ * never a second copy of the bundle rule. Nothing is sent: packing reads
+ * local files only.
+ *
+ * @param pipePath - The `.pipe` file as the command line named it.
+ * A pipe that cannot be packed (its README references a missing file) has
+ * no list, yet the packer may have read some of its files before it stopped,
+ * and the command's error result must not replace one of them. Every file
+ * the packer reads resolves inside the pipe's own directory (its contained
+ * read refuses anything else), so the inputs are then the pipe and every
+ * file under that directory ({@link filesUnder}).
+ *
+ * @param pipePath - The `.pipe` file as the command line named it.
+ * @returns The pipe as typed, then each packed file under the pipe's
+ *   directory; for a pipe that cannot be packed, the pipe and the files
+ *   under its directory (the deploy then fails with the packer's own
+ *   message, which names the reason).
+ */
+async function pipeBundleInputs(pipePath: string): Promise<string[]> {
+	const pipeDir = path.dirname(pipePath);
+	try {
+		const { packPipe } = await import('../../app-pack/index.js');
+		// The packer lists its files relative to the pipe's directory, with forward slashes
+		return [pipePath, ...packPipe(pipePath).files.map((rel) => path.join(pipeDir, ...rel.split('/')))];
+	} catch {
+		// Not valid, or a bundle file is missing: the command body reports it. A path that is no
+		// file was never read, so it has no bundle to protect.
+		let isFile = false;
+		try {
+			isFile = fs.statSync(pipePath).isFile();
+		} catch {
+			// A path the system cannot stat is no file
+		}
+		return [pipePath, ...(isFile ? (filesUnder(pipeDir) ?? []) : [])];
+	}
+}
+
+/** The most files {@link filesUnder} lists: past it the walk gives up, so a pipe in a huge tree costs no long wait. */
+const BUNDLE_WALK_LIMIT = 5000;
+
+/** Folders {@link filesUnder} never enters: large, and no place a README's files live. */
+const BUNDLE_WALK_SKIPPED = ['.git', 'node_modules'];
+
+/**
+ * List the regular files under a folder, for the inputs of a pipe that cannot be packed.
+ *
+ * Links are not followed (a linked file's target inside the tree is listed
+ * as itself), `.git` and `node_modules` folders are not entered, and an
+ * entry or folder that cannot be read is left out.
+ *
+ * @param folder - The folder to walk.
+ * @returns The files, or undefined when there are more than
+ *   {@link BUNDLE_WALK_LIMIT}: the caller then names the pipe alone.
+ */
+function filesUnder(folder: string): string[] | undefined {
+	const files: string[] = [];
+	const pending = [folder];
+	while (pending.length > 0) {
+		const current = pending.pop() as string;
+		let entries: fs.Dirent[];
+		try {
+			entries = fs.readdirSync(current, { withFileTypes: true });
+		} catch {
+			// A folder that cannot be listed is left out
+			continue;
+		}
+		for (const entry of entries) {
+			// A Dirent answers for the entry itself, so a link is neither a file nor a folder here
+			if (entry.isDirectory()) {
+				if (!BUNDLE_WALK_SKIPPED.includes(entry.name)) pending.push(path.join(current, entry.name));
+			} else if (entry.isFile()) {
+				files.push(path.join(current, entry.name));
+				if (files.length > BUNDLE_WALK_LIMIT) return undefined;
+			}
+		}
+	}
+	return files;
 }
 
 /**
@@ -232,7 +359,10 @@ Examples:
 		.option('--comment <text>', 'What-changed note kept in the registry')
 		.option('--deploy-to <team>', 'Also point this team (@me, @<team>, =team/<tid>, or @public) at the new version in the same call')
 		.action(async (file, options) => {
-			await runCliCommand(options, async (out) => {
+			// The files it reads are the local inputs a --json=FILE must not name: the artifact, and for
+			// a pipe every file packed beside it (its readme, icon and the files the README references)
+			const inputs = options.kind === 'pipe' ? await pipeBundleInputs(file) : [file];
+			await runCliCommand(options, inputs, async (out) => {
 				if (options.kind !== 'pipe' && options.kind !== 'node') {
 					return out.fail(`Unknown artifact kind '${options.kind}'`, "use 'pipe' or 'node' (apps deploy via 'rocketride app deploy')");
 				}
@@ -275,8 +405,10 @@ Examples:
 			await runCliCommand(options, async (out) => {
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
-				const envelope = await client.deploy.list({ teamId: options.team !== undefined ? teamArgOf(options.team) : undefined });
-				const rows = envelope.rows || [];
+				const teamId = options.team !== undefined ? teamArgOf(options.team) : undefined;
+				// Every page: the server serves the listing a page at a time
+				const envelope = await readAllRows((page, pageSize) => client.deploy.list({ teamId, page, pageSize }));
+				const rows = envelope.rows;
 				if (rows.length === 0) {
 					out.line('No deployments found');
 				} else {
@@ -323,8 +455,9 @@ Examples:
 			await runCliCommand(options, async (out) => {
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
-				const envelope = await client.deploy.versions(project);
-				const rows = envelope.rows || [];
+				// Every page: the server serves the listing a page at a time
+				const envelope = await readAllRows((page, pageSize) => client.deploy.versions(project, { page, pageSize }));
+				const rows = envelope.rows;
 				if (rows.length === 0) {
 					out.line('No versions found');
 				} else {
@@ -350,8 +483,10 @@ Examples:
 			await runCliCommand(options, async (out) => {
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
-				const envelope = await client.deploy.history(project, { teamId: options.team !== undefined ? teamArgOf(options.team) : undefined });
-				const rows = envelope.rows || [];
+				const teamId = options.team !== undefined ? teamArgOf(options.team) : undefined;
+				// Every page: the trail is unbounded and the server serves it a page at a time
+				const envelope = await readAllRows((page, pageSize) => client.deploy.history(project, { teamId, page, pageSize }));
+				const rows = envelope.rows;
 				if (rows.length === 0) {
 					out.line('No history found');
 				} else {
@@ -384,8 +519,9 @@ Examples:
 				}
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
-				const envelope = await client.deploy.failures(project, { version: registryVersion });
-				const rows = envelope.rows || [];
+				// Every page: the server serves the listing a page at a time
+				const envelope = await readAllRows((page, pageSize) => client.deploy.failures(project, { version: registryVersion, page, pageSize }));
+				const rows = envelope.rows;
 				if (rows.length === 0) {
 					out.line('No failures found');
 				} else {
@@ -404,15 +540,13 @@ Examples:
 	// SDK method is named `deploy.deploy` for legacy reasons; the CLI verb
 	// follows the platform vocabulary.
 	const publishCmd = deployCmd
-		.command('publish <project> <version>')
+		.command('publish')
+		.argument('<project>', 'Project id')
+		.argument('<version>', 'Registry version number', versionArgument)
 		.description('Bind a team to a registry version (first publish, update, promote, rollback)')
 		.option('--team <team>', 'Team to bind (@me, @<team>, =team/<tid>, or @public)', '')
-		.action(async (project, version, options) => {
+		.action(async (project, versionNum, options) => {
 			await runCliCommand(options, async (out) => {
-				const versionNum = parseInt(version, 10);
-				if (!Number.isInteger(versionNum) || versionNum < 1) {
-					return out.fail(`'${version}' is not a valid version number`);
-				}
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
 				const deployment = await client.deploy.deploy(project, versionNum, teamArgOf(options.team));
@@ -443,14 +577,12 @@ Examples:
 
 	// ── deploy artifact ──────────────────────────────────────────────────
 	const artifactCmd = deployCmd
-		.command('artifact <project> <version>')
+		.command('artifact')
+		.argument('<project>', 'Project id')
+		.argument('<version>', 'Registry version number', versionArgument)
 		.description("Fetch one registry version's artifact JSON")
-		.action(async (project, version, options) => {
+		.action(async (project, versionNum, options) => {
 			await runCliCommand(options, async (out) => {
-				const versionNum = parseInt(version, 10);
-				if (!Number.isInteger(versionNum) || versionNum < 1) {
-					return out.fail(`'${version}' is not a valid version number`);
-				}
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
 				const artifact = await client.deploy.artifact(project, versionNum);
@@ -480,7 +612,8 @@ Examples:
 				const answer = await client.interfaces(address);
 				if (!out.jsonRequested) {
 					const where = answer.rung === 'team' ? `@team ${answer.teamId}` : `@${answer.rung}`;
-					out.line(`${answer.address}  v${answer.version}  ${where}`);
+					// A live run of your own has no registry version (version is null)
+					out.line(`${answer.address}  ${answer.version != null ? `v${answer.version}` : '(your run)'}  ${where}`);
 					for (const [pipeAddress, byClass] of Object.entries(answer.interfaces)) {
 						out.line(`  ${pipeAddress}`);
 						for (const [classType, nodes] of Object.entries(byClass)) {
@@ -522,7 +655,9 @@ Examples:
 	// Refused by the server while a rung pins it, it is in review, or its
 	// build runs; confirmed here, --yes for scripts.
 	const deleteCmd = deployCmd
-		.command('delete <project> <version>')
+		.command('delete')
+		.argument('<project>', 'Project id')
+		.argument('<version>', 'Registry version to delete (3 or v3)', versionArgument)
 		.description('Delete one deployed version from the server (refused while a rung pins it, in review, or building)')
 		.option('--yes', 'Skip the confirmation (required when not on a terminal)')
 		.action(async (project, version, options) => {
@@ -549,14 +684,12 @@ Examples:
 	// Fronts the build.log read verb: error detail for a failed app build
 	// lives in the scrubbed build.log beside the artifact.
 	const logCmd = deployCmd
-		.command('log <appId> <version>')
+		.command('log')
+		.argument('<appId>', 'App id')
+		.argument('<version>', 'Registry version number', versionArgument)
 		.description("Read an app version's build log")
-		.action(async (appId, version, options) => {
+		.action(async (appId, versionNum, options) => {
 			await runCliCommand(options, async (out) => {
-				const versionNum = parseInt(version, 10);
-				if (!Number.isInteger(versionNum) || versionNum < 1) {
-					return out.fail(`'${version}' is not a valid version number`);
-				}
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
 				const result = await client.buildLog(appId, versionNum);
@@ -576,14 +709,14 @@ Examples:
 		.command('set <project> <source> <cron>')
 		.description("Set a source's schedule (5-field cron), or 'none' to clear it")
 		.option('--team <team>', 'Team the deployment belongs to (@me, @<team>, =team/<tid>, or @public)', '')
-		.option('--ttl <seconds>', 'Run window in seconds (fixed window)')
+		.option('--ttl <seconds>', 'Run window in seconds (fixed window)', parsePositiveCount)
 		.action(async (project, source, cron, options) => {
 			await runCliCommand(options, async (out) => {
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
 				const schedule = cron === 'none' ? null : cron;
 				const deployment = await client.deploy.setSchedule(project, source, schedule, teamArgOf(options.team), {
-					ttl: options.ttl !== undefined ? parseInt(options.ttl, 10) : undefined,
+					ttl: options.ttl,
 				});
 				out.line(schedule ? `Schedule set for ${project}/${source}: ${schedule}` : `Schedule cleared for ${project}/${source}.`);
 				out.result({ deployment });
@@ -616,12 +749,12 @@ Examples:
 	const schedulePreviewCmd = scheduleCmd
 		.command('preview <cron>')
 		.description('Validate a cron expression and show its next occurrences')
-		.option('--count <num>', 'Number of occurrences to show', '5')
+		.option('--count <num>', 'Number of occurrences to show', parsePositiveCount, 5)
 		.action(async (cron, options) => {
 			await runCliCommand(options, async (out) => {
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
-				const preview = await client.deploy.preview(cron, parseInt(options.count, 10));
+				const preview = await client.deploy.preview(cron, options.count);
 				if (preview.valid === false) {
 					out.line(`Invalid: ${preview.error || 'unknown reason'}`);
 					out.result(preview);

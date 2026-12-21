@@ -60,7 +60,7 @@ class _Keyring:
         self.error = None
 
     def add(self, row_id, kind, owner, apikey, *, provider='qdrant', chosen=True, scopes=('docs',)):
-        from ai.egress.keyring import AccountRef
+        from ai.credentials.keyring import AccountRef
 
         ref = AccountRef(row_id, kind, provider, row_id, URL, {'url': URL}, tuple(scopes))
         self.rows[row_id] = (ref, owner, '{"apikey": "' + apikey + '"}')
@@ -91,7 +91,7 @@ class _Keyring:
 @pytest.fixture
 def keyring(monkeypatch):
     """The keyring stand-in as the server's backend; every node declares ``qdrant``."""
-    from ai.egress.keyring import set_keyring_backend
+    from ai.credentials.keyring import set_keyring_backend
 
     backend = _Keyring()
     set_keyring_backend(backend)
@@ -332,7 +332,7 @@ async def test_a_login_connection_serves_only_the_logins_of_the_tiers_it_is_gran
     keyring, monkeypatch, granted, served, withheld
 ):
     """The real postgres type: a connection granted read only is never handed its write user."""
-    from ai.egress.keyring import AccountRef
+    from ai.credentials.keyring import AccountRef
 
     plain = {'host': 'db.example', 'user': 'writer', 'readUser': 'reader'}
     sealed = '{"password": "placeholder-write-password", "readPassword": "placeholder-read-password"}'
@@ -348,7 +348,7 @@ async def test_a_login_connection_serves_only_the_logins_of_the_tiers_it_is_gran
 @pytest.mark.asyncio
 async def test_a_row_holding_its_url_only_as_its_origin_serves_it_as_url(keyring):
     """A connection saved before its type had a url field keeps working: the real qdrant type reads url."""
-    from ai.egress.keyring import AccountRef
+    from ai.credentials.keyring import AccountRef
 
     keyring.rows['row-old'] = (
         AccountRef('row-old', 'user', 'qdrant', 'old', URL, {}, ('docs',)),
@@ -421,7 +421,7 @@ async def test_a_real_declarations_when_decides_whether_the_node_may_fetch(keyri
     """tool_slack's own services.json: its slack connection applies only while no webhook URL is set."""
     monkeypatch.setattr(task_credentials, 'node_credential', _REAL_NODE_CREDENTIAL)
     keyring.add('row-s', 'user', 'user-a', 'placeholder-slack-key', provider='slack')
-    control = _control('row-s', provider='tool_slack', type_name='slack')
+    control = _control('row-s', provider='rocketride.tool_slack', type_name='slack')
     control.config = [stored]
     engine = _bound(control)
 
@@ -463,7 +463,7 @@ async def test_a_disabled_row_is_refused(keyring):
 @pytest.mark.parametrize('error', ['gone', 'file'])
 async def test_a_keyring_read_failure_it_expects_is_unavailable(keyring, error):
     """A row gone between the reads, or a key file the keyring cannot read: no connection, not an internal error."""
-    from ai.egress.credentials_file import AccountNotFound, CredentialsFileError
+    from ai.credentials.credentials_file import AccountNotFound, CredentialsFileError
 
     keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
     keyring.error = AccountNotFound('row-a') if error == 'gone' else CredentialsFileError('unreadable')
@@ -639,7 +639,7 @@ def _real_node_control(monkeypatch, provider, type_name, stored, row_id='row-a')
 
 def _login_row(keyring, row_id, owner, scopes):
     """A personal postgres row of ``owner``'s, chosen for the node, with both logins and the given scopes."""
-    from ai.egress.keyring import AccountRef
+    from ai.credentials.keyring import AccountRef
 
     plain = {'host': 'db.example', 'user': f'{owner}-writer', 'readUser': f'{owner}-reader'}
     sealed = f'{{"password": "placeholder-{owner}-password", "readPassword": "placeholder-{owner}-read-password"}}'
@@ -649,9 +649,9 @@ def _login_row(keyring, row_id, owner, scopes):
 
 def test_a_postgres_node_for_database_hr_needs_write_and_hr():
     """The real db_postgres declaration, as the cases below rely on it: the tier and the database it opens."""
-    decl = _REAL_NODE_CREDENTIAL('db_postgres', {'database': 'hr'})
+    decl = _REAL_NODE_CREDENTIAL('rocketride.db_postgres', {'database': 'hr'})
 
-    scopes = task_credentials.read_scopes(decl, 'db_postgres', {'database': 'hr'}, 'store_1')
+    scopes = task_credentials.read_scopes(decl, 'rocketride.db_postgres', {'database': 'hr'}, 'store_1')
 
     assert (scopes.names, scopes.targets, scopes.per_call) == (('write',), ('hr',), False)
 
@@ -667,7 +667,7 @@ def test_a_postgres_node_for_database_hr_needs_write_and_hr():
 )
 async def test_another_callers_row_must_allow_what_the_node_needs(keyring, monkeypatch, allowed, served):
     """A db_postgres node for database hr: another caller's own connection is served only if it allows write and hr."""
-    control = _real_node_control(monkeypatch, 'db_postgres', 'postgres', {'database': 'hr'})
+    control = _real_node_control(monkeypatch, 'rocketride.db_postgres', 'postgres', {'database': 'hr'})
     _login_row(keyring, 'row-a', 'user-a', ('write', 'hr'))
     _login_row(keyring, 'row-b', 'user-b', allowed)
     engine = _bound(control, _caller('user-b'))
@@ -688,7 +688,7 @@ async def test_another_callers_row_must_allow_what_the_node_needs(keyring, monke
 @pytest.mark.parametrize(('allowed', 'served'), [((), False), (('docs',), True)])
 async def test_another_callers_row_for_a_per_call_node_must_list_a_target(keyring, monkeypatch, allowed, served):
     """The Qdrant store chooses its collection per call: a row listing none would refuse every call, so it is refused."""
-    control = _real_node_control(monkeypatch, 'qdrant', 'qdrant', {})
+    control = _real_node_control(monkeypatch, 'rocketride.qdrant', 'qdrant', {})
     assert control.credentials['store_1'].scopes.per_call
     keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
     keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key', scopes=allowed)
@@ -705,7 +705,7 @@ async def test_another_callers_row_for_a_per_call_node_must_list_a_target(keyrin
 @pytest.mark.asyncio
 async def test_the_controls_own_caller_still_gets_the_row_its_start_chose(keyring, monkeypatch):
     """The start checked the control's own row: its caller is served it as before, no ladder walked."""
-    control = _real_node_control(monkeypatch, 'db_postgres', 'postgres', {'database': 'hr'})
+    control = _real_node_control(monkeypatch, 'rocketride.db_postgres', 'postgres', {'database': 'hr'})
     _login_row(keyring, 'row-a', 'user-a', ('write', 'hr'))
     _login_row(keyring, 'row-b', 'user-b', ('write', 'hr'))
     keyring.choices.clear()
@@ -726,7 +726,7 @@ PRIVATE_V4, PRIVATE_V4_OTHER = '10.0.0.7', '192.168.1.2'
 
 async def _hosted_login(keyring, monkeypatch, type_name, host, stored, *, hosted=True, port=None):
     """The ``sslmode`` a ``type_name`` row on ``host`` is served, the server hosted or not."""
-    from ai.egress.keyring import AccountRef
+    from ai.credentials.keyring import AccountRef
     from ai.modules.task import task_engine
 
     monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: hosted)
@@ -852,7 +852,7 @@ def logged(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_served_fetch_is_logged_by_its_ids_and_never_a_value(keyring, monkeypatch, logged):
     """The control's own caller and another caller: one line each, naming who and which row, quoting no field."""
-    control = _real_node_control(monkeypatch, 'db_postgres', 'postgres', {'database': 'hr'})
+    control = _real_node_control(monkeypatch, 'rocketride.db_postgres', 'postgres', {'database': 'hr'})
     _login_row(keyring, 'row-a', 'user-a', ('write', 'read', 'hr'))
     _login_row(keyring, 'row-b', 'user-b', ('write', 'read', 'hr'))
     engine = _engine(control)
@@ -930,3 +930,122 @@ async def test_the_row_is_recorded_on_the_engine_before_it_is_read(keyring, monk
     await _fetch(engine, 'cid-a')
 
     assert seen == [{'row-a'}]
+
+
+# ==== An engine whose component ids are not the control's: the node is named through the stack index ====
+
+
+def _shaped(ids, rows, *, caller_id='user-a'):
+    """A control whose pipeline is a source then one store per row: ``ids`` in stack order, ``rows`` by store id."""
+    from ai.modules.task.engine_key import IndexMap
+
+    control = _control('', caller_id=caller_id)
+    control.pipeline = {
+        'schema': 2,
+        'components': [{'id': ids[0], 'provider': 'rocketride.webhook'}]
+        + [{'id': node_id, 'provider': 'store_qdrant'} for node_id in ids[1:]],
+    }
+    control.config = [{} for _ in ids]
+    control.index_map = IndexMap(list(ids), len(ids), engine_indexes=True)
+    control.credentials = {
+        node_id: SimpleNamespace(
+            account=SimpleNamespace(row_id=row_id, provider='qdrant'), scopes=task_credentials.NodeScopes()
+        )
+        for node_id, row_id in rows.items()
+    }
+    control.draining = []
+    return control
+
+
+def _shared(engine_ids, *controls):
+    """A shared engine built with ``engine_ids`` (its first starter's, in stack order), one binding per control."""
+    from ai.modules.task.engine_key import IndexMap
+
+    engine = _engine(*controls, shared=True)
+    engine._index_cache = IndexMap(list(engine_ids), len(engine_ids), engine_indexes=True)
+    for number, control in enumerate(controls, start=1):
+        engine.admit_binding(f'cid-{number}', control.key, None)
+    return engine
+
+
+@pytest.mark.asyncio
+async def test_a_holder_whose_ids_differ_from_the_engines_gets_its_own_connection(keyring):
+    """The node asks by the engine's id; the control that wrote other ids for the same shape is served its own row."""
+    keyring.add('row-first', 'user', 'user-a', 'placeholder-first-key')
+    keyring.add('row-second', 'user', 'user-b', 'placeholder-second-key')
+    first = _shaped(['hook_e', 'store_e'], {'store_e': 'row-first'})
+    second = _shaped(['hook_2', 'store_2'], {'store_2': 'row-second'}, caller_id='user-b')
+    engine = _shared(['hook_e', 'store_e'], first, second)
+
+    assert (await _fetch(engine, 'cid-2', node='store_e'))['fields']['apikey'] == 'placeholder-second-key'
+    # The first starter, whose ids are the engine's, is still served its own row
+    assert (await _fetch(engine, 'cid-1', node='store_e'))['fields']['apikey'] == 'placeholder-first-key'
+
+
+@pytest.mark.asyncio
+async def test_ids_swapped_between_two_holders_each_name_their_own_controls_row(keyring):
+    """Two stores whose ids one control wrote the other way round: each stack position gets that control's row for it."""
+    for row_id in ('row-first-1', 'row-first-2', 'row-second-1', 'row-second-2'):
+        keyring.add(row_id, 'user', 'user-a', f'placeholder-{row_id}-key')
+    first = _shaped(['hook', 'store_1', 'store_2'], {'store_1': 'row-first-1', 'store_2': 'row-first-2'})
+    # The second control calls the store at stack index 1 'store_2', and the one at index 2 'store_1'
+    second = _shaped(['hook', 'store_2', 'store_1'], {'store_2': 'row-second-1', 'store_1': 'row-second-2'})
+    engine = _shared(['hook', 'store_1', 'store_2'], first, second)
+
+    served = {
+        (cid, node): (await _fetch(engine, cid, node=node))['fields']['apikey']
+        for cid in ('cid-1', 'cid-2')
+        for node in ('store_1', 'store_2')
+    }
+
+    assert served == {
+        ('cid-1', 'store_1'): 'placeholder-row-first-1-key',
+        ('cid-1', 'store_2'): 'placeholder-row-first-2-key',
+        ('cid-2', 'store_1'): 'placeholder-row-second-1-key',
+        ('cid-2', 'store_2'): 'placeholder-row-second-2-key',
+    }
+
+
+@pytest.mark.asyncio
+async def test_another_callers_ladder_is_walked_for_the_controls_own_node_id(keyring):
+    """A choice is stored by the id the control's pipeline wrote, so that is the id the ladder is asked for."""
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+    keyring.add('row-t', 'team', 'team-t', 'placeholder-team-t-key')
+    control = _shaped(['hook_1', 'store_1'], {'store_1': 'row-a'})
+    engine = _shared(['hook_e', 'store_e'], control)
+    engine.admit_binding('cid-b', control.key, _caller('user-b'))
+
+    body = await _fetch(engine, 'cid-b', node='store_e')
+
+    assert body['fields']['apikey'] == 'placeholder-team-t-key'
+    assert 'row-a' not in keyring.read
+
+
+@pytest.mark.asyncio
+async def test_a_request_still_open_on_an_engine_the_control_moved_off_is_named_by_the_pipeline_it_opened_under(
+    keyring,
+):
+    """The control's new pipeline put another component at the store's stack index: the old engine still gets the store's row."""
+    from ai.modules.task.engine_key import IndexMap
+    from ai.modules.task.task_control import Drain
+
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
+    control = _shaped(['hook_1', 'store_0', 'store_1'], {'store_1': 'row-a'})
+    engine = _shared(['hook_e', 'store_e'], control)
+    # The pipeline the open request began under: the store was at stack index 1
+    control.draining = [Drain(engine=engine, global_key='gk-old', index_map=IndexMap(['hook_1', 'store_1'], 2, True))]
+
+    assert (await _fetch(engine, 'cid-1', node='store_e'))['fields']['apikey'] == 'placeholder-a-key'
+
+
+@pytest.mark.asyncio
+async def test_a_stack_index_the_control_has_no_component_at_is_refused(keyring):
+    """The engine's id is never looked up in the control's pipeline, where it may name a different component."""
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
+    # The control's pipeline stops short of the engine's second store, and calls its own first store by that id
+    control = _shaped(['hook_1', 'store_e2'], {'store_e2': 'row-a'})
+    engine = _shared(['hook_e', 'store_e1', 'store_e2'], control)
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: not_declared: '):
+        await _fetch(engine, 'cid-1', node='store_e2')
+    assert keyring.read == []

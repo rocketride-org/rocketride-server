@@ -22,9 +22,15 @@
 // =============================================================================
 
 /**
- * Server Build Module
+ * Server and engine build modules
  *
- * Handles downloading pre-built server binaries or compiling from source.
+ * `engine:*` is the C++ side alone: the engine, the C++ node libraries and what
+ * they need to start (the Python runtime of the vcpkg tree, the JRE, the
+ * compiler's runtime libraries). It decides whether that is compiled here or
+ * downloaded, by one signature of the sources it is made from.
+ *
+ * `server:*` builds the distribution around it: rocketlib, pip, the ai modules,
+ * the Python nodes, the shell and the clients.
  */
 
 const path = require('path');
@@ -80,7 +86,7 @@ const {
 const { runCompilerSetup } = require('../../../scripts/compiler');
 const cmake = require('../../../scripts/lib/cmake');
 const vcpkg = require('../../vcpkg/scripts/tasks');
-const { parseNmSymbols, multiarchLibDir, realCompiler } = require('./runtime-libs');
+const { parseNmSymbols, multiarchLibDir, realCompiler, embeddedPythonProblems } = require('./runtime-libs');
 
 // Paths
 const PACKAGES_DIR = path.join(PROJECT_ROOT, 'packages');
@@ -88,11 +94,30 @@ const SERVER_DIR = path.join(PACKAGES_DIR, 'server');
 const DIST_DIR = path.join(DIST_ROOT, 'server');
 const DIST_ARTIFACTS_DIR = path.join(DIST_ROOT, 'artifacts');
 
+// The engine's Python library. Python, so no input of the C++ build: every build
+// syncs it from here, and the engine bundle never holds it
+const ROCKETLIB_DIR = path.join(PACKAGES_DIR, 'rocketlib');
+
+// The JRE and the jars the engine loads are built from here
+const JAVA_DIR = path.join(PACKAGES_DIR, 'java');
+
+// An engine bundle packed here: untested first, moved once aptest and engtest passed on it
+const ENGINE_UNTESTED_DIR = path.join(DIST_ARTIFACTS_DIR, 'engine-untested');
+const ENGINE_BUNDLE_DIR = path.join(DIST_ARTIFACTS_DIR, 'engine');
+
 // The nodes this build seeds, each in its own folder: a C++ node's library is beside its definition
 const SEED_NODES_DIR = path.join(SEED_DIR, 'nodes');
 
-// Version files generated at configuration time
-const SOURCE_EXCLUDE = ['version.h', 'version.rc'];
+// What the engine is compiled from, under packages/server
+const ENGINE_INPUT_DIRS = ['engine', 'engine-core', 'engine-lib', 'engine-mod', 'cmake'];
+const ENGINE_INPUT_FILES = ['CMakeLists.txt', 'vcpkg.json'];
+
+// Never an input: the version files a configure generates. The test trees
+// (engine-core/test, engine-lib/test, engine-mod/test) ARE inputs, though they
+// build no part of the engine: a cached engine is taken as tested, so the
+// signature has to change when the tests do, or an edit to a test alone would
+// reuse the proof of the tests as they were
+const ENGINE_INPUT_EXCLUDE = ['version.h', 'version.rc'];
 
 // The vcpkg.json a node installs from too, and our ports and triplets
 const VCPKG_DIRS = {
@@ -149,75 +174,130 @@ async function getPackageInfo(options = {}) {
 // Prebuilt Downloads
 // =============================================================================
 
-// One release holding the engines CI compiled, named by the source hash they
-// were built from (prerelease.yaml publishes develop's and stage's). The two
-// release slots only ever hold the latest build; this holds the recent ones
+// One release holding the engine bundles CI built and tested, each named by the
+// signature of the sources it was compiled from (ci.yml publishes them)
 const ENGINE_CACHE_TAG = 'engine-cache';
 const ENGINE_CACHE_PREFIX = `${ENGINE_CACHE_TAG}_rocketride-engine-`;
 
 /**
- * The releases a prebuilt server may come from, in the order they are tried.
+ * The signature of the C++ build: one hash over everything the engine and the
+ * C++ node libraries are compiled from, and nothing else.
  *
- * @param {string} localHash - Content hash of the local server source
- * @param {Object} [options] - Build options (suffix, arch)
- * @returns {Promise<Array<Object>>} Each {tag, label, manifestFilename,
- *   distFilename}, and `cache: true` on the engine-cache one
+ * The engine's sources and CMake files with their test trees (the tests a
+ * cached engine is taken to have passed), the vcpkg manifest, ports, triplets
+ * and version, the Java sources behind the jars and the Java version the JRE
+ * is downloaded by, and the whole folder of every C++ node (a folder under the
+ * node sources with a CMakeLists.txt: found, not listed). Python is no part of it,
+ * so a change to rocketlib, ai or a Python node keeps the signature, and the
+ * engine built from it.
+ *
+ * Content, read under paths relative to the repository, so the value is the
+ * same on every machine and in a tree that holds this one as a submodule.
+ *
+ * @param {object} [task] - The calling task, for its output.
+ * @returns {Promise<string>} A SHA-256 hex digest.
  */
-async function getDownloadSources(localHash, options = {}) {
-	const { releaseTag, prereleaseTag, manifestFilename, distFilename } = await getPackageInfo(options);
-	const release = (tag) => ({ tag, label: `Release ${tag}`, manifestFilename, distFilename });
+async function engineSignature(task) {
+	const crypto = require('crypto');
+	const fs = require('fs');
+	const parts = [];
 
-	// A named release is the only one tried
-	if (options.suffix) return [release(prereleaseTag)];
-
-	// The engine built from exactly this source, when CI has published one,
-	// then the stable release, then the prerelease
-	const sources = [release(releaseTag), release(prereleaseTag)];
-	if (localHash) {
-		const { name, ext } = getPlatformInfo(options);
-		const baseName = `rocketride-engine-${localHash.slice(0, 16)}-${name}`;
-		sources.unshift({
-			tag: ENGINE_CACHE_TAG,
-			label: `Engine cache ${localHash.slice(0, 16)}`,
-			manifestFilename: `${baseName}.manifest.json`,
-			distFilename: `${baseName}.${ext}`,
-			cache: true,
+	for (const dir of ENGINE_INPUT_DIRS) {
+		const digest = await cachedContentHash(path.join(SERVER_DIR, dir), `engine.inputs.${dir}`, {
+			task,
+			exclude: ENGINE_INPUT_EXCLUDE,
 		});
+		parts.push(`server/${dir}=${digest}`);
 	}
-	return sources;
+	for (const file of ENGINE_INPUT_FILES) {
+		// CR stripped, as contentHash does: a CRLF checkout signs as the LF one it came from
+		const text = fs.readFileSync(path.join(SERVER_DIR, file), 'utf8').replace(/\r/g, '');
+		parts.push(`server/${file}=${crypto.createHash('sha256').update(text).digest('hex')}`);
+	}
+	parts.push(`java=${await cachedContentHash(JAVA_DIR, 'engine.inputs.java', { task, exclude: ['target'] })}`);
+	// The JRE in the bundle is downloaded by the Java version the root package.json
+	// names (packages/java reads it there, 17 when it names none): another version
+	// is another bundle
+	const rootPackage = (await readJson(path.join(PROJECT_ROOT, 'package.json'))) ?? {};
+	parts.push(`jdk=${rootPackage.java?.jdkVersion || '17'}`);
+	parts.push(`vcpkg=${await vcpkg.getVcpkgVersion()}`);
+
+	// Read when called: the nodes module reads this one's exports as it loads
+	const { CPP_NODE_DIRS } = require('../../../nodes/scripts/tasks');
+	for (const { name, dir } of CPP_NODE_DIRS) {
+		const digest = await cachedContentHash(dir, `engine.inputs.node-${name}`, { task, exclude: ['target'] });
+		parts.push(`node/${name}=${digest}`);
+	}
+
+	return crypto.createHash('sha256').update(parts.join('\n')).digest('hex');
 }
 
 /**
- * The first source whose manifest was built from this source and vcpkg.
+ * The names an engine bundle goes by, in the cache and on disk.
  *
- * The cache's names carry only part of the hash, so the whole one is compared
- * here like any release's.
- *
- * @returns {Promise<{available: boolean, match: Object|null}>} available: any
- *   source had a manifest; match: the source that fits, with its manifest
+ * @param {string} signature - The engine signature the bundle was built from
+ * @param {Object} [options] - Build options (arch)
+ * @returns {{baseName: string, manifestFilename: string, distFilename: string}}
  */
-async function findPrebuilt(sources, localHash, localVcpkgVersion, task) {
-	let available = false;
+function engineBundleInfo(signature, options = {}) {
+	const { name, ext } = getPlatformInfo(options);
+	const baseName = `rocketride-engine-${signature.slice(0, 16)}-${name}`;
+	return { baseName, manifestFilename: `${baseName}.manifest.json`, distFilename: `${baseName}.${ext}` };
+}
 
-	for (const source of sources) {
-		task.output = `Checking ${source.label}...`;
+/**
+ * The cache's bundle built from this signature, or null when it holds none.
+ *
+ * The names carry only part of the signature, so the manifest's whole one is
+ * compared.
+ *
+ * @returns {Promise<Object|null>} The bundle's names and its manifest
+ */
+async function findBundle(signature, options, task) {
+	const bundle = engineBundleInfo(signature, options);
+	task.output = `Checking the engine cache for ${signature.slice(0, 16)}...`;
 
-		const manifestPath = await downloadGitHubFile(source.tag, source.manifestFilename, task);
-		const manifest = manifestPath ? await readJson(manifestPath) : null;
-		if (!manifest) {
-			task.output = `${source.label} not available`;
-			continue;
-		}
+	const manifestPath = await downloadGitHubFile(ENGINE_CACHE_TAG, bundle.manifestFilename, task);
+	const manifest = manifestPath ? await readJson(manifestPath) : null;
+	if (manifest?.server?.buildHash !== signature) return null;
 
-		task.output = `${source.label} available`;
-		available = true;
+	return { ...bundle, manifest };
+}
 
-		if (manifest.server?.buildHash === localHash && manifest.vcpkg?.version === localVcpkgVersion) {
-			return { available, match: { ...source, manifest } };
-		}
+/**
+ * Lists a downloaded bundle's files for packaging, as the compile that made
+ * them listed them: server:package of a tree whose engine was downloaded
+ * packs the engine too, and engine:package knows what a bundle holds.
+ *
+ * @param {Object} manifest - The bundle's manifest
+ */
+async function registerBundle(manifest) {
+	await forgetBundle();
+	const listed = manifest.enginePackage ?? {};
+	for (const [src, files] of Object.entries(listed)) {
+		await setState(['package', src], files);
+		await setState(['enginePackage', src], files);
 	}
+	await setState('engine.bundleSources', Object.keys(listed));
+}
 
-	return { available, match: null };
+/** Drops what registerBundle listed: a compile here lists its own files. */
+async function forgetBundle() {
+	for (const src of (await getState('engine.bundleSources')) ?? []) {
+		await setState(['package', src], null);
+		await setState(['enginePackage', src], null);
+	}
+	await setState('engine.bundleSources', null);
+}
+
+/**
+ * Whether the engine in dist/server needs no test run: it came from the cache,
+ * which holds only bundles that passed, or it passed here at this signature.
+ */
+async function engineProven() {
+	const built = await getState('server.buildHash');
+	if (!built) return false;
+	return (await getState('server.downloadHash')) === built || (await getState('engine.tested')) === built;
 }
 
 // =============================================================================
@@ -293,7 +373,7 @@ async function copySambaLibs(options = {}) {
 
 	const sambaDest = path.join(DIST_DIR, 'samba');
 	await mkdir(sambaDest);
-	const stats = await syncDir(sambaSrc, sambaDest, { mirror: false, package: true });
+	const stats = await syncDir(sambaSrc, sambaDest, { mirror: false, package: true, engine: true });
 	return { copied: true, stats };
 }
 
@@ -306,7 +386,7 @@ async function copyJavaJre() {
 	}
 
 	await mkdir(path.dirname(jreDest));
-	const stats = await syncDir(jreSrc, jreDest, { mirror: false, package: true });
+	const stats = await syncDir(jreSrc, jreDest, { mirror: false, package: true, engine: true });
 
 	return { copied: true, stats };
 }
@@ -330,7 +410,7 @@ async function copyPythonEnv(options = {}) {
 
 	const stats = {};
 
-	await syncDir(pythonLibSrc, pythonLibDest, { mirror: false, package: true }, stats);
+	await syncDir(pythonLibSrc, pythonLibDest, { mirror: false, package: true, engine: true }, stats);
 
 	const includeDir = path.join(vcpkgInstalled, 'include');
 	if (await exists(includeDir)) {
@@ -339,58 +419,65 @@ async function copyPythonEnv(options = {}) {
 			await syncDir(
 				pyIncludeDir,
 				path.join(DIST_DIR, 'include', path.basename(pyIncludeDir)),
-				{ package: true },
+				{ package: true, engine: true },
 				stats
 			);
 		}
 	}
 
-	const rocketridePython = path.join(SERVER_DIR, 'engine-lib', 'rocketlib-python');
-	if (isWindows()) {
-		const pipBat = path.join(rocketridePython, 'pip', 'pip.bat');
-		await syncFile(pipBat, path.join(DIST_DIR, 'pip.bat'), { package: true }, stats);
-	} else {
-		const pipSh = path.join(rocketridePython, 'pip', 'pip.sh');
-		await syncFile(pipSh, path.join(DIST_DIR, 'pip'), { package: true }, stats);
-	}
-
-	// The engine's Python baseline, common to every Python module (nodes, ai, ...). At the engine
-	// root, where depends() finds it among the engine's own requirement files
-	const baseline = path.join(rocketridePython, 'requirements.txt');
-	await syncFile(baseline, path.join(DIST_DIR, 'requirements.txt'), { package: true }, stats);
-
 	if (isWindows()) {
 		const libDir = path.join(vcpkgInstalled, 'lib');
 		const libsDest = path.join(DIST_DIR, 'libs');
-		await syncDir(libDir, libsDest, { pattern: 'python*.lib', package: true }, stats);
+		await syncDir(libDir, libsDest, { pattern: 'python*.lib', package: true, engine: true }, stats);
 
 		const binDir = path.join(vcpkgInstalled, 'bin');
-		await syncDir(binDir, DIST_DIR, { pattern: 'python*.dll', mirror: false, package: true }, stats);
+		await syncDir(binDir, DIST_DIR, { pattern: 'python*.dll', mirror: false, package: true, engine: true }, stats);
 
 		const dllsDir = path.join(vcpkgInstalled, 'tools', 'python3', 'DLLs');
-		await syncDir(dllsDir, path.join(DIST_DIR, 'DLLs'), { package: true }, stats);
+		await syncDir(dllsDir, path.join(DIST_DIR, 'DLLs'), { package: true, engine: true }, stats);
 	}
 
 	return { copied: true, stats };
 }
 
-async function syncRocketlibPythonLib(options = {}) {
-	const rocketrideLib = path.join(SERVER_DIR, 'engine-lib', 'rocketlib-python', 'lib');
+/**
+ * Puts rocketlib into dist/server from its source: its lib beside the Python
+ * library, its pip script and the Python baseline at the engine root.
+ *
+ * Every build runs it, whether the engine was compiled or downloaded: an engine
+ * bundle holds none of it, so what is in dist is always this checkout's.
+ */
+async function syncRocketlib(options = {}) {
+	const rocketlibLib = path.join(ROCKETLIB_DIR, 'lib');
 	const pythonLibDest = await getPythonLibDest(options);
 
-	if (!(await exists(rocketrideLib))) {
+	if (!(await exists(rocketlibLib))) {
 		return { synced: false, reason: 'Source not found' };
 	}
 
 	await mkdir(pythonLibDest);
-	const stats = await syncDir(rocketrideLib, pythonLibDest, { mirror: false, package: true });
+	const stats = await syncDir(rocketlibLib, pythonLibDest, { mirror: false, package: true });
+
+	if (isWindows()) {
+		const pipBat = path.join(ROCKETLIB_DIR, 'pip', 'pip.bat');
+		await syncFile(pipBat, path.join(DIST_DIR, 'pip.bat'), { package: true }, stats);
+	} else {
+		const pipSh = path.join(ROCKETLIB_DIR, 'pip', 'pip.sh');
+		await syncFile(pipSh, path.join(DIST_DIR, 'pip'), { package: true }, stats);
+	}
+
+	// The engine's Python baseline, common to every Python module (nodes, ai, ...). At the engine
+	// root, where depends() finds it among the engine's own requirement files
+	const baseline = path.join(ROCKETLIB_DIR, 'requirements.txt');
+	await syncFile(baseline, path.join(DIST_DIR, 'requirements.txt'), { package: true }, stats);
+
 	return { synced: true, stats };
 }
 
 // Registered for packaging: a release archive without them gives an engine that
 // cannot load (exit 127) wherever the host has no matching libc++.
 function stageRuntimeLib(src, dest) {
-	return syncFile(src, dest, { package: true });
+	return syncFile(src, dest, { package: true, engine: true });
 }
 
 // The lib dirs of the clang the build configured (CMAKE_CXX_COMPILER in the
@@ -592,17 +679,28 @@ async function forceRpath(elfFile) {
 // Action Factories
 // =============================================================================
 
-function makeDownloadAction(options = {}) {
+/**
+ * Decides where the engine comes from: already in dist/server, the cache, or a
+ * compile (engine:fetch). Sets ctx.serverReady when no compile is needed.
+ */
+function makeFetchAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
-			// The hash of the local source, read from the fingerprint cache
-			// unless something moved - reading the whole tree takes ~10s
-			task.output = 'Computing server source hash...';
-			const localHash = await cachedContentHash(SERVER_DIR, 'server.sourceHash', {
-				task,
-				exclude: SOURCE_EXCLUDE,
-			});
-			ctx.serverSourceHash = localHash;
+			// Read from the fingerprint cache unless something moved - reading
+			// every tree takes ~10s
+			// --suffix named the release a whole server was downloaded from. The engine now
+			// comes from one cache, by the signature of its sources, so the option selects
+			// nothing: refused, rather than read and ignored
+			if (options.suffix) {
+				throw new Error(
+					`--suffix=${options.suffix} is retired: the engine is taken from the ${ENGINE_CACHE_TAG} ` +
+						'release by the signature of its C++ sources, whatever release a build is for. ' +
+						'Drop the option; pass --nodownload to compile instead of downloading'
+				);
+			}
+			task.output = 'Computing the engine signature...';
+			const signature = await engineSignature(task);
+			ctx.engineSignature = signature;
 			ctx.serverReady = false;
 			ctx.serverDownloaded = false;
 
@@ -613,14 +711,9 @@ function makeDownloadAction(options = {}) {
 				return;
 			}
 
-			// Get local vcpkg version
-			const localVcpkgVersion = await vcpkg.getVcpkgVersion();
 			const cmakeConfig = options.cmakeConfig || 'Release';
 
-			if (
-				(await getState('server.buildHash')) === localHash &&
-				(await getState('vcpkg.version')) === localVcpkgVersion
-			) {
+			if ((await getState('server.buildHash')) === signature) {
 				const builtType = await distEngineType();
 				if (builtType !== cmakeConfig) {
 					throw new Error(
@@ -629,8 +722,10 @@ function makeDownloadAction(options = {}) {
 							`or rerun with --force to rebuild it as ${cmakeConfig}`
 					);
 				}
-				task.output = 'Server already built';
+				const downloaded = (await getState('server.downloadHash')) === signature;
+				task.output = `Engine already ${downloaded ? 'downloaded' : 'built'} (${signature.slice(0, 16)})`;
 				ctx.serverReady = true;
+				ctx.serverDownloaded = downloaded;
 				return;
 			}
 
@@ -651,35 +746,18 @@ function makeDownloadAction(options = {}) {
 				return;
 			}
 
-			const sources = await getDownloadSources(localHash, options);
-			const { available, match } = await findPrebuilt(sources, localHash, localVcpkgVersion, task);
-
-			if (!available) {
-				task.output = 'No releases available - will compile';
-				await setState('server.downloadHash', null);
-				return;
-			}
-
+			const match = await findBundle(signature, options, task);
 			if (!match) {
-				task.output = 'Source differs from all releases — will compile';
+				task.output = `No engine of signature ${signature.slice(0, 16)} in the cache - will compile`;
 				await setState('server.downloadHash', null);
 				return;
 			}
 
-			const releaseHash = match.manifest.server.buildHash;
-			const { tag: matchedTag, distFilename } = match;
-
-			if ((await getState('server.downloadHash')) === releaseHash) {
-				task.output = 'Server already downloaded';
-				ctx.serverReady = true;
-				ctx.serverDownloaded = true;
-				return;
-			}
-
-			task.output = `Downloading ${distFilename} from ${matchedTag}...`;
-			const distPath = await downloadGitHubFile(matchedTag, distFilename, task);
+			const { distFilename } = match;
+			task.output = `Downloading ${distFilename} from ${ENGINE_CACHE_TAG}...`;
+			const distPath = await downloadGitHubFile(ENGINE_CACHE_TAG, distFilename, task);
 			if (!distPath) {
-				task.output = `Dist file ${distFilename} not found in ${matchedTag} — will compile`;
+				task.output = `Dist file ${distFilename} not found in ${ENGINE_CACHE_TAG} — will compile`;
 				await setState('server.downloadHash', null);
 				return;
 			}
@@ -689,28 +767,30 @@ function makeDownloadAction(options = {}) {
 			await extractArchive(distPath, DIST_DIR);
 			task.output = `Extracted ${distFilename}`;
 
-			// A release's archive replaces the last one under the same name;
-			// the cache's are named by hash, so drop the ones this replaced
-			if (match.cache) {
-				const keep = path.basename(distPath);
-				await removeMatching(
-					DOWNLOADS_DIR,
-					(name) => name.startsWith(ENGINE_CACHE_PREFIX) && !name.endsWith('.manifest.json') && name !== keep,
-					{ recursive: false }
-				);
-			}
+			// The cache's archives are named by signature, so drop the ones this replaced
+			const keep = path.basename(distPath);
+			await removeMatching(
+				DOWNLOADS_DIR,
+				(name) => name.startsWith(ENGINE_CACHE_PREFIX) && !name.endsWith('.manifest.json') && name !== keep,
+				{ recursive: false }
+			);
 
-			task.output = `Downloaded server from ${matchedTag}`;
-			await setState('server.buildHash', releaseHash);
-			await setState('server.downloadHash', releaseHash);
-			// TEMPORARY: what the nodes shipped here were built from, which
-			// only the manifest says. Goes when the nodes get a distribution
-			// of their own and carry it themselves
+			await registerBundle(match.manifest);
+			// The Python version the bundle's runtime has, which names its library
+			// folder off Windows (lib/python3.x). A tree that never set up vcpkg has
+			// no port to read it from, and rocketlib is staged into that folder next
+			const pythonVersion = match.manifest.vcpkg?.pythonVersion;
+			if (pythonVersion) await setState('vcpkg.pythonVersion', pythonVersion);
+			await setState('server.buildHash', signature);
+			await setState('server.downloadHash', signature);
+			// What the node libraries in the bundle were built from, which only
+			// the manifest says: each node's own compile step compares it
 			for (const [name, node] of Object.entries(match.manifest.nodes ?? {})) {
 				await setState(`nodes.${name}.buildHash`, node.buildHash);
 				await setState(`nodes.${name}.buildType`, node.buildType);
 				await setState(`nodes.${name}.from`, 'release');
 			}
+			task.output = `Downloaded the engine from ${ENGINE_CACHE_TAG} (${signature.slice(0, 16)})`;
 			ctx.serverReady = true;
 			ctx.serverDownloaded = true;
 		},
@@ -808,17 +888,20 @@ function makeSetupPythonAction(options = {}) {
 				throw new Error(`Failed to copy Python environment: ${copyResult.reason}`);
 			}
 
-			task.output = 'Syncing rocketlib-python lib...';
-			const syncResult = await syncRocketlibPythonLib();
+			task.output = formatSyncStats(copyResult.stats || {});
+		},
+	};
+}
 
-			// Combine stats from both operations
-			const stats = {
-				added: (copyResult.stats?.added || 0) + (syncResult.stats?.added || 0),
-				updated: (copyResult.stats?.updated || 0) + (syncResult.stats?.updated || 0),
-				unchanged: (copyResult.stats?.unchanged || 0) + (syncResult.stats?.unchanged || 0),
-			};
-
-			task.output = formatSyncStats(stats);
+function makeSetupRocketlibAction(options = {}) {
+	return {
+		run: async (ctx, task) => {
+			task.output = 'Syncing rocketlib...';
+			const result = await syncRocketlib(options);
+			if (!result.synced) {
+				throw new Error(`Failed to sync rocketlib: ${result.reason}`);
+			}
+			task.output = formatSyncStats(result.stats || {});
 		},
 	};
 }
@@ -893,6 +976,29 @@ async function dynamicSymbols(nm, file, undefinedOnly) {
 	return parseNmSymbols(stdout, undefinedOnly);
 }
 
+// A binutils tool that runs here: binutils' own (gcc is a build dependency on
+// every Linux leg), else the configured compiler's llvm- one; whichever actually
+// runs (an LLVM release tarball's tools can need a libtinfo the host lacks)
+async function findBinutil(name) {
+	const { execFile } = require('child_process');
+	const { promisify } = require('util');
+	const tried = [name];
+	for (const dir of await compilerRuntimeDirs()) {
+		const prefix = path.dirname(dir.endsWith('-gnu') ? path.dirname(dir) : dir);
+		const candidate = path.join(prefix, 'bin', `llvm-${name}`);
+		if (!tried.includes(candidate)) tried.push(candidate);
+	}
+	for (const candidate of tried) {
+		try {
+			await promisify(execFile)(candidate, ['--version']);
+			return { tool: candidate, tried };
+		} catch {
+			// Not here, or does not run: the next one
+		}
+	}
+	return { tool: '', tried };
+}
+
 // A post-stage check, the real guard against a mismatched C++ runtime (version
 // numbers lie): every C++ runtime symbol the engine and the node libraries in
 // dist import must be defined by the staged libc++, libc++abi or libunwind, or
@@ -913,32 +1019,11 @@ async function checkRuntimeLibs() {
 		.map((name) => [path.join(DIST_DIR, name), path.join(libDir, name)].find((file) => fs.existsSync(file)))
 		.filter(Boolean);
 	if (!runtime.some((file) => file.endsWith('libc++.so.1')))
-		throw new Error(`No libc++.so.1 staged in ${libDir}: the engine cannot load. Run server:setup-runtime-libs`);
+		throw new Error(`No libc++.so.1 staged in ${libDir}: the engine cannot load. Run engine:setup-runtime-libs`);
 
-	// nm: binutils' (gcc is a build dependency on every Linux leg), else the
-	// configured compiler's llvm-nm; whichever actually runs (an LLVM release
-	// tarball's llvm-nm can need a libtinfo the host lacks)
 	const { execFile } = require('child_process');
 	const { promisify } = require('util');
-	const runs = async (tool) => {
-		try {
-			await promisify(execFile)(tool, ['--version']);
-			return true;
-		} catch {
-			return false;
-		}
-	};
-	const nmCandidates = ['nm'];
-	for (const dir of await compilerRuntimeDirs()) {
-		nmCandidates.push(path.join(path.dirname(dir.endsWith('-gnu') ? path.dirname(dir) : dir), 'bin', 'llvm-nm'));
-	}
-	let nm = '';
-	for (const candidate of nmCandidates) {
-		if (await runs(candidate)) {
-			nm = candidate;
-			break;
-		}
-	}
+	const { tool: nm, tried: nmCandidates } = await findBinutil('nm');
 	// A downloaded engine is the release's, checked where it was built; its host need not have
 	// binutils, so a missing nm or ldd skips the check there with a note, never fails the build
 	const downloaded = !!(await getState('server.downloadHash'));
@@ -1012,6 +1097,47 @@ function makeCheckRuntimeLibsAction() {
 	};
 }
 
+// The embedded Python's direct binding, checked in the staged engine (see
+// embeddedPythonProblems)
+async function checkEmbeddedPython() {
+	if (!isLinux()) return { checked: false, reason: 'Not Linux' };
+	const engineLib = path.join(DIST_DIR, 'libengine.so');
+	if (!(await exists(engineLib))) throw new Error(`No ${engineLib}: the engine is not staged`);
+
+	const { tool: readelf, tried } = await findBinutil('readelf');
+	if (!readelf) {
+		const reason = `No readelf runs here (tried ${tried.join(', ')}): the embedded Python cannot be checked`;
+		// As for the C++ runtime: a downloaded engine was checked where it was built
+		if (await getState('server.downloadHash')) {
+			const note = `Skipped on a downloaded engine: ${reason} (install binutils to check it)`;
+			return { checked: false, reason: note };
+		}
+		throw new Error(reason);
+	}
+
+	const { execFile } = require('child_process');
+	const { promisify } = require('util');
+	const read = async (flag) => {
+		const options = { maxBuffer: 256 * 1024 * 1024 };
+		const { stdout } = await promisify(execFile)(readelf, [flag, '-W', engineLib], options);
+		return stdout;
+	};
+	const problems = embeddedPythonProblems(await read('-d'), await read('-r'));
+	if (problems.length) {
+		throw new Error(`${engineLib} does not bind its embedded Python directly:\n  ${problems.join('\n  ')}`);
+	}
+	return { checked: true };
+}
+
+function makeCheckEmbeddedPythonAction() {
+	return {
+		run: async (ctx, task) => {
+			const result = await checkEmbeddedPython();
+			task.output = result.checked ? 'libengine.so binds its embedded Python directly' : result.reason;
+		},
+	};
+}
+
 function makeSetupSambaAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
@@ -1037,11 +1163,7 @@ function makeCompileEngineAction(options = {}) {
 
 			task.output = `Compiling v${version}...`;
 
-			if (!ctx.serverSourceHash) {
-				ctx.serverSourceHash = await cachedContentHash(SERVER_DIR, 'server.sourceHash', {
-					exclude: SOURCE_EXCLUDE,
-				});
-			}
+			if (!ctx.engineSignature) ctx.engineSignature = await engineSignature(task);
 
 			const env = vcpkg.getVcpkgEnv(await getBuildBaseEnv(task));
 
@@ -1055,8 +1177,11 @@ function makeCompileEngineAction(options = {}) {
 			}
 
 			const cmakeConfig = options.cmakeConfig || 'Release';
-			// A compile that fails or is stopped leaves no engine marked as built
-			await updateState({ 'server.buildHash': null, 'server.downloadHash': null });
+			// A compile that fails or is stopped leaves no engine marked as built,
+			// and none marked as tested; the files of a bundle downloaded earlier
+			// are no longer the ones to pack
+			await updateState({ 'server.buildHash': null, 'server.downloadHash': null, 'engine.tested': null });
+			await forgetBundle();
 			await execCommand('cmake', cmake.getBuildArgs(BUILD_ROOT, cmakeConfig, { target: 'engine' }), {
 				task,
 				env,
@@ -1067,13 +1192,14 @@ function makeCompileEngineAction(options = {}) {
 			await mkdir(DIST_DIR);
 			const engineDir = path.join(BUILD_ROOT, 'engine');
 			const engineName = getExecName('engine');
-			await syncFile(path.join(engineDir, engineName), path.join(DIST_DIR, engineName), { package: true });
+			const packed = { package: true, engine: true };
+			await syncFile(path.join(engineDir, engineName), path.join(DIST_DIR, engineName), packed);
 
 			// Copy the shared engine module the executable loads
 			const engineModName = getSharedName('engine');
 			const engineModSrc = path.join(BUILD_ROOT, 'engine-mod', engineModName);
 			if (await exists(engineModSrc)) {
-				await syncFile(engineModSrc, path.join(DIST_DIR, engineModName), { package: true });
+				await syncFile(engineModSrc, path.join(DIST_DIR, engineModName), packed);
 			} else {
 				throw new Error(`Engine shared module not found: ${engineModSrc}`);
 			}
@@ -1085,23 +1211,25 @@ function makeCompileEngineAction(options = {}) {
 				if (!(await exists(importSrc))) {
 					throw new Error(`Engine import library not found: ${importSrc}`);
 				}
-				await syncFile(importSrc, path.join(DIST_DIR, engineModImport), { package: true });
+				await syncFile(importSrc, path.join(DIST_DIR, engineModImport), packed);
 			}
 
 			if (isWindows()) {
 				const engineSym = getSymName(engineName);
 				const engineModSym = getSymName(engineModName);
-				await syncFile(path.join(engineDir, engineSym), path.join(DIST_DIR, engineSym), { package: true });
-				await syncFile(path.join(BUILD_ROOT, 'engine-mod', engineModSym), path.join(DIST_DIR, engineModSym), {
-					package: true,
-				});
+				await syncFile(path.join(engineDir, engineSym), path.join(DIST_DIR, engineSym), packed);
+				await syncFile(
+					path.join(BUILD_ROOT, 'engine-mod', engineModSym),
+					path.join(DIST_DIR, engineModSym),
+					packed
+				);
 			} else {
 				// crashpad_handler must ship next to the engine (runtime finds it via
 				// execDir()). Windows keeps its native MiniDumpWriteDump path.
 				const vcpkgInstalled = await vcpkg.getVcpkgInstalledDir(options);
 				const handlerSrc = path.join(vcpkgInstalled, 'tools', 'crashpad_handler');
 				if (await exists(handlerSrc)) {
-					await syncFile(handlerSrc, path.join(DIST_DIR, 'crashpad_handler'), { package: true });
+					await syncFile(handlerSrc, path.join(DIST_DIR, 'crashpad_handler'), packed);
 				} else {
 					task.output =
 						'Warning: crashpad_handler not found in vcpkg tools; ' +
@@ -1115,13 +1243,13 @@ function makeCompileEngineAction(options = {}) {
 					path.join(BUILD_ROOT, 'engine-mod', 'symbols'),
 				]) {
 					if (await exists(symbolsSrc)) {
-						await syncDir(symbolsSrc, path.join(DIST_DIR, 'symbols'), { mirror: false, package: true });
+						await syncDir(symbolsSrc, path.join(DIST_DIR, 'symbols'), { mirror: false, ...packed });
 					}
 				}
 			}
 
-			// Save content hash after successful compilation
-			await setState('server.buildHash', ctx.serverSourceHash);
+			// Save the signature after successful compilation
+			await setState('server.buildHash', ctx.engineSignature);
 			// A local compile supersedes any prior downloaded-engine marker;
 			// clear it so `server:test` doesn't read a stale `downloadHash` and
 			// wrongly skip the test block for a freshly-compiled engine.
@@ -1178,6 +1306,28 @@ function makeCompileTestsAction(options = {}) {
 			}
 
 			task.output = 'Test executables compiled';
+		},
+	};
+}
+
+/** Builds aptest and engtest, the two binaries an engine bundle is tested with (engine:compile-tests). */
+function makeCompileEngineTestsAction(options = {}) {
+	return {
+		locks: ['cmake'],
+		run: async (ctx, task) => {
+			const cmakeConfig = options.cmakeConfig || 'Release';
+			const env = vcpkg.getVcpkgEnv(await getBuildBaseEnv(task));
+
+			for (const target of ['aptest', 'engtest']) {
+				task.output = `Building ${target}...`;
+				await execCommand('cmake', cmake.getBuildArgs(BUILD_ROOT, cmakeConfig, { target }), {
+					task,
+					env,
+					verbose: options.verbose,
+				});
+			}
+
+			task.output = 'Engine test executables compiled';
 		},
 	};
 }
@@ -1255,7 +1405,7 @@ function makeSetupTestDepsAction() {
 			// The engine's Python baseline too (staged as requirements.txt at the engine
 			// root): a validator import resolves no pip, and the test harness imports
 			// nodes without a run
-			const baselineReq = path.join(SERVER_DIR, 'engine-lib', 'rocketlib-python', 'requirements.txt');
+			const baselineReq = path.join(ROCKETLIB_DIR, 'requirements.txt');
 			// The SERVER's own runtime requirements as well. These install when a server
 			// first starts, through the same depends() the engine runs on its own path -- so a
 			// dist where a server has started once passes, and a FRESH dist fails six tests with
@@ -1346,12 +1496,19 @@ async function copyTestData(task) {
 		},
 	];
 
-	for (const test of testExes) {
-		for (const src of [path.join(test.dir, 'Release', test.name), path.join(test.dir, test.name)]) {
-			if (await exists(src)) {
-				await copyFile(src, path.join(DIST_DIR, test.name));
-				break;
-			}
+	for (const test of testExes) await stageTestBinary(test);
+}
+
+/**
+ * Copies one test binary from the build tree into dist, when the build tree has it.
+ *
+ * @param {{name: string, dir: string}} test - The binary's file name and its build folder.
+ */
+async function stageTestBinary(test) {
+	for (const src of [path.join(test.dir, 'Release', test.name), path.join(test.dir, test.name)]) {
+		if (await exists(src)) {
+			await copyFile(src, path.join(DIST_DIR, test.name));
+			return;
 		}
 	}
 }
@@ -1384,8 +1541,31 @@ function makeRunAptestAction(options = {}) {
 			// The tests build pipelines over the nodes of this build: its seeds, each C++ node with its library
 			args.push(`--nodes=${SEED_NODES_DIR}`);
 			await execCommand(exe, args, { task, cwd: DIST_DIR });
+			await recordSuitePassed(ctx, 'aptest', options);
 		},
 	};
+}
+
+/** The two suites an engine has to pass, whole, before its bundle is released (engine:mark-tested). */
+const ENGINE_SUITES = ['aptest', 'engtest'];
+
+/**
+ * Notes that one of the engine's suites passed in this invocation, on the engine
+ * that is in dist/server now.
+ *
+ * Only a whole run counts: with --catch the suite ran the tests the filter
+ * names, and a pass of those says nothing about the rest. The note lives in the
+ * invocation's context and nowhere else, so engine:mark-tested can tell a pass
+ * it has just seen from one it is only told about.
+ *
+ * @param {object} ctx - The invocation's shared context.
+ * @param {string} suite - 'aptest' or 'engtest'.
+ * @param {object} options - Builder options (catch).
+ */
+async function recordSuitePassed(ctx, suite, options = {}) {
+	if (options.catch?.length) return;
+	ctx._engineSuitesPassed = ctx._engineSuitesPassed ?? {};
+	ctx._engineSuitesPassed[suite] = await getState('server.buildHash');
 }
 
 function makeRunEngtestAction(options = {}) {
@@ -1404,6 +1584,7 @@ function makeRunEngtestAction(options = {}) {
 			// The tests build pipelines over the nodes of this build: its seeds, each C++ node with its library
 			args.push(`--nodes=${SEED_NODES_DIR}`);
 			await execCommand(exe, args, { task, cwd: DIST_DIR });
+			await recordSuitePassed(ctx, 'engtest', options);
 		},
 	};
 }
@@ -1412,6 +1593,13 @@ function makeRunNodetestAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
 			await stageTestData(ctx, task);
+			// The one copy of this invocation may have run before nodetest was
+			// compiled: engine:test stages aptest and engtest first, and server:test
+			// compiles nodetest after it. Its own binary only, which nothing else runs
+			await stageTestBinary({
+				name: getExecName('nodetest'),
+				dir: path.join(BUILD_ROOT, 'engine-mod', 'test'),
+			});
 			const exe = path.join(DIST_DIR, getExecName('nodetest'));
 			const args = [...(options.catch || [])];
 			if (options.trace?.length) {
@@ -1424,26 +1612,42 @@ function makeRunNodetestAction(options = {}) {
 	};
 }
 
-function makeBuildCoreAction() {
+/** The engine itself, downloaded or compiled, with what it needs to start (engine:build-core). */
+function makeEngineBuildCoreAction() {
 	return {
 		steps: [
-			'server:download',
+			'engine:fetch',
 			whenNot({
 				name: 'ready',
 				condition: (ctx) => ctx.serverReady,
 				then: [
 					parallel(
-						['server:setup-tools', 'vcpkg:submodule-build', 'java:setup-jdk', 'java:setup-jre'],
+						['engine:setup-tools', 'vcpkg:submodule-build', 'java:setup-jdk', 'java:setup-jre'],
 						'Setup build tools'
 					),
-					'server:configure',
-					'server:compile-engine',
-					parallel(['server:setup-python', 'server:setup-jre'], 'Setup dependencies'),
-					parallel(['server:setup-runtime-libs', 'server:setup-samba'], 'Setup runtime'),
+					'engine:configure',
+					'engine:compile',
+					parallel(['engine:setup-python', 'engine:setup-jre'], 'Setup dependencies'),
+					parallel(['engine:setup-runtime-libs', 'engine:setup-samba'], 'Setup runtime'),
 					'java:submodule-build',
 				],
 			}),
 		],
+	};
+}
+
+/** The engine and the C++ node libraries, downloaded or compiled (engine:build). */
+function makeEngineBuildAction() {
+	return {
+		description: 'Build engine (C++ engine and C++ nodes)',
+		steps: ['engine:build-core', 'nodes:compile-cpp'],
+	};
+}
+
+/** The engine, and rocketlib from this checkout beside it (server:build-core). */
+function makeBuildCoreAction() {
+	return {
+		steps: ['engine:build-core', 'server:setup-rocketlib'],
 	};
 }
 
@@ -1458,12 +1662,20 @@ function makeBuildAction() {
 			// include these modules, and they must match the current repo checkout.
 			// The nodes build their c++ libraries first: a node staged without
 			// the library its services.json names is one the engine cannot load.
-			parallel(['nodes:submodule-build', 'ai:sync', 'client-python:sync-source'], 'Sync modules'),
+			// The platform's own pipelines go into the seed root beside the nodes.
+			parallel(
+				['nodes:submodule-build', 'pipelines:sync', 'ai:sync', 'client-python:sync-source'],
+				'Sync modules'
+			),
 			// The engine and every node library are in dist now, compiled or
 			// downloaded: each C++ runtime symbol they import must resolve against
 			// the staged libc++, or the build fails here rather than a node dying
 			// at its first use in a run
 			'server:check-runtime-libs',
+			// Linux: the engine's Python calls its own functions and reads its
+			// thread state directly. A lost setting only makes it slower, so
+			// nothing else would fail
+			'server:check-embedded-python',
 			// After sync, the engine's own requirement files are in the dist, so depends()
 			// has the engine's constraint set — install the test/runtime deps through it.
 			'server:setup-test-deps',
@@ -1499,7 +1711,9 @@ function makeCleanServerAction() {
 	return {
 		run: async (ctx, task) => {
 			await setState('server', {});
+			await setState('engine', null);
 			await setState('package', null);
+			await setState('enginePackage', null);
 
 			await removeFiles(BUILD_ROOT, [
 				'CMakeCache.txt',
@@ -1566,14 +1780,14 @@ function makeBuildAllAction() {
 function makeCompileAction() {
 	return {
 		description: 'Compiling server',
-		steps: ['server:configure', 'server:setup-python', 'server:compile-engine'],
+		steps: ['engine:configure', 'engine:setup-python', 'engine:compile'],
 	};
 }
 
 function makeConfigureAction() {
 	return {
 		description: 'Configuring server',
-		steps: ['server:setup-tools', 'server:configure'],
+		steps: ['engine:setup-tools', 'engine:configure'],
 	};
 }
 
@@ -1582,6 +1796,9 @@ function makeTestAction() {
 		description: 'Testing server',
 		steps: [
 			'server:build',
+			// aptest and engtest, unless this engine already passed them (a
+			// downloaded one did, before it was published)
+			'engine:test',
 			whenNot({
 				name: 'downloaded',
 				// `ctx.serverDownloaded` only reflects a download that happened in THIS
@@ -1606,32 +1823,23 @@ function makeTestAction() {
 					),
 					'server:compile-tests',
 					'server:copy-test-data',
-					parallel(
-						[
-							'java:submodule-test',
-							'parse:submodule-test',
-							'server:run-aptest',
-							'server:run-engtest',
-							'server:run-nodetest',
-							'server:run-rocketlib-test',
-						],
-						'Run tests'
-					),
+					parallel(['java:submodule-test', 'parse:submodule-test', 'server:run-nodetest'], 'Run tests'),
 				],
 			}),
+			// rocketlib is no input of the engine's signature, so a downloaded
+			// engine says nothing about it: its tests run on every tree
+			'server:run-rocketlib-test',
 		],
 	};
 }
 
 /**
  * Pytest runner for the rocketlib Python package
- * (packages/server/engine-lib/rocketlib-python). Lives in the ``server``
- * namespace because ``server:setup-python`` is what makes ``rocketlib``
+ * (packages/rocketlib). Lives in the ``server``
+ * namespace because ``server:setup-rocketlib`` is what makes ``rocketlib``
  * importable in dist — the test step is just the natural follow-up.
  *
- * Mirrors the structure of ``syncRocketlibPythonLib`` above: a single
- * top-level function, source path inlined, early-return on missing source.
- * ``rocketlib-python/lib`` has already been synced into ``dist/server`` by
+ * ``packages/rocketlib/lib`` has already been synced into ``dist/server`` by
  * the time we run, so ``from rocketlib import ...`` resolves at runtime —
  * the only thing pytest still needs from the source tree is the ``tests/``
  * directory itself (not copied to dist).
@@ -1643,7 +1851,7 @@ function makeTestAction() {
 function makeRocketlibPythonTestAction(options = {}) {
 	return {
 		run: async (_ctx, task) => {
-			const rocketrideTests = path.join(SERVER_DIR, 'engine-lib', 'rocketlib-python', 'tests');
+			const rocketrideTests = path.join(ROCKETLIB_DIR, 'tests');
 			const engine = path.join(DIST_DIR, getExecName('engine'));
 
 			// --pytest values are split into arguments on spaces
@@ -1676,7 +1884,6 @@ function makePackageAction(options = {}) {
 			const { manifestFilename, distFilename, distFile } = await getPackageInfo(options);
 
 			const sourceHash = await getState('server.buildHash');
-			const packageHash = await getState('server.packageHash');
 			if (!sourceHash) {
 				throw new Error('Content hash not found — build server first');
 			}
@@ -1688,11 +1895,9 @@ function makePackageAction(options = {}) {
 						'(build with --cmake-config=Release, add --force if needed)'
 				);
 			}
-			if (!options.force && sourceHash === packageHash && (await exists(distFile))) {
-				_task.output = `Server package ${distFilename} is up to date`;
-				return;
-			}
-
+			// Packed anew each time. The engine signature is all that is recorded of
+			// a build, and it says nothing of rocketlib, the ai modules or the nodes:
+			// an archive kept because the signature stood still would hold their old files
 			try {
 				_task.output = `Packaging ${distFilename}...`;
 				await mkdir(DIST_ARTIFACTS_DIR);
@@ -1705,10 +1910,10 @@ function makePackageAction(options = {}) {
 				for (const [_, values] of Object.entries(packageState)) {
 					packageEntries.push(...values);
 				}
-				await createArchive(distFile, DIST_DIR, packageEntries);
+				// Once each: a file of a downloaded engine bundle is listed under the bundle, and
+				// again under its source when a step here (the parse node's jars) stages it anew
+				await createArchive(distFile, DIST_DIR, [...new Set(packageEntries)]);
 				_task.output = `Packaged ${distFilename}`;
-
-				await setState('server.packageHash', sourceHash);
 
 				// Copy state.json without releases as build manifest for download validation
 				const state = await readJson(STATE_FILE);
@@ -1718,6 +1923,191 @@ function makePackageAction(options = {}) {
 				await removeFile(distFile);
 				throw err;
 			}
+		},
+	};
+}
+
+/**
+ * Packs the engine bundle (engine:package): the compiled engine, the C++ node
+ * libraries and the runtime the engine starts with, and nothing a build adds
+ * around them. The list is the one each compile step registered (the `engine`
+ * option of syncDir and syncFile), so what else is in dist/server by now is
+ * never packed.
+ *
+ * Written to dist/artifacts/engine-untested; engine:mark-tested moves it.
+ */
+function makeEnginePackageAction(options = {}) {
+	return {
+		run: async (ctx, task) => {
+			const signature = await getState('server.buildHash');
+			if (!signature) {
+				throw new Error('No engine built here — run engine:build first');
+			}
+			// Whatever an earlier run packed and did not release is gone before anything
+			// else is decided: a bundle left by a run that failed must never be the one a
+			// later run releases. The bundle that passed before stays where it is until
+			// another passes (engine:mark-tested replaces it): removing it here would leave
+			// an engine recorded as tested with nothing to publish
+			await removeDirs([ENGINE_UNTESTED_DIR]);
+			ctx._enginePacked = null;
+			if ((await getState('server.downloadHash')) === signature) {
+				task.output = 'The engine came from the cache: nothing to pack';
+				return;
+			}
+			// A download takes every cached engine to be Release
+			const engineType = await distEngineType();
+			if (engineType !== 'Release') {
+				task.output = `Only Release engines are cached; dist/server holds a ${engineType} engine`;
+				return;
+			}
+
+			const listed = (await getState('enginePackage')) ?? {};
+			const entries = [...new Set(Object.values(listed).flat())];
+			if (!entries.length) {
+				throw new Error('The engine bundle has no files listed — rebuild with engine:build --force');
+			}
+
+			const { manifestFilename, distFilename } = engineBundleInfo(signature, options);
+			await mkdir(ENGINE_UNTESTED_DIR);
+
+			task.output = `Packaging ${distFilename} (${entries.length} files)...`;
+			await createArchive(path.join(ENGINE_UNTESTED_DIR, distFilename), DIST_DIR, entries);
+
+			// The build's state as the manifest: the signature, each node library's
+			// own hash and the file list a download registers
+			const state = await readJson(STATE_FILE);
+			delete state.server.releases;
+			await writeJson(path.join(ENGINE_UNTESTED_DIR, manifestFilename), state);
+			// The bundle this invocation packed: the only one its own test run may release
+			ctx._enginePacked = signature;
+			task.output = `Packaged ${distFilename} (${entries.length} files)`;
+		},
+	};
+}
+
+/**
+ * Records that aptest and engtest passed on this engine, and releases its bundle (engine:mark-tested).
+ *
+ * It records what this invocation saw, never what it is told: both suites have to
+ * have run whole and passed here, on the engine that is in dist/server now
+ * (recordSuitePassed). Asked for by itself it is refused. After a filtered run
+ * (--catch) it records nothing and releases nothing, and says so: such a run is
+ * for debugging, and the next engine:test runs the suites whole.
+ */
+function makeEngineMarkTestedAction(options = {}) {
+	return {
+		run: async (ctx, task) => {
+			const signature = await getState('server.buildHash');
+			if (!signature) throw new Error('No engine built here — run engine:build first');
+
+			if (options.catch?.length) {
+				task.output =
+					'A filtered run (--catch) proves nothing of the whole suites: no pass recorded, no bundle released';
+				return;
+			}
+			const passed = ctx._engineSuitesPassed ?? {};
+			const missing = ENGINE_SUITES.filter((suite) => passed[suite] !== signature);
+			if (missing.length) {
+				throw new Error(
+					`engine:mark-tested records a pass this invocation saw, and ${missing.join(' and ')} did not ` +
+						'run whole and pass here on this engine: run engine:test'
+				);
+			}
+
+			// Only the bundle of the engine that was tested: a Release engine of this
+			// signature, packed by engine:package in this invocation. A Sanitize engine
+			// has the same signature and no bundle, and a bundle another run left is
+			// not this run's to release
+			const { manifestFilename } = engineBundleInfo(signature, options);
+			const packed =
+				ctx._enginePacked === signature &&
+				(await distEngineType()) === 'Release' &&
+				(await exists(path.join(ENGINE_UNTESTED_DIR, manifestFilename)));
+			if (packed) {
+				await removeDirs([ENGINE_BUNDLE_DIR]);
+				await require('fs').promises.rename(ENGINE_UNTESTED_DIR, ENGINE_BUNDLE_DIR);
+				task.output = `Engine ${signature.slice(0, 16)} passed; its bundle is in ${ENGINE_BUNDLE_DIR}`;
+			} else {
+				task.output = `Engine ${signature.slice(0, 16)} passed`;
+			}
+			await setState('engine.tested', signature);
+		},
+	};
+}
+
+/**
+ * Builds the engine, packs it, then tests it (engine:test).
+ *
+ * The bundle is packed first, from the compile's own file list. What the two
+ * test binaries need around the engine comes next: engtest builds pipelines,
+ * and a pipeline imports rocketlib, the ai modules and the nodes, so the rest
+ * of the server build is staged as server:build stages it. A bundle that
+ * passes is released for publishing.
+ *
+ * An engine that came from the cache passed before it was published, and one
+ * that passed here at this signature has nothing new to show: neither runs
+ * again.
+ */
+function makeEngineTestAction() {
+	return {
+		description: 'Testing engine',
+		steps: [
+			'engine:build',
+			whenNot({
+				name: 'proven',
+				condition: () => engineProven(),
+				then: [
+					'engine:package',
+					'server:build',
+					'engine:compile-tests',
+					'server:copy-test-data',
+					parallel(['engine:run-aptest', 'engine:run-engtest'], 'Run engine tests'),
+					'engine:mark-tested',
+				],
+			}),
+		],
+	};
+}
+
+/**
+ * Publishes the tested bundle to the engine cache (engine:publish). CI does
+ * this in a job of its own; here it is for someone with write access to the
+ * releases, and `gh` signed in.
+ */
+function makeEnginePublishAction(options = {}) {
+	return {
+		description: 'Publishing engine bundle',
+		run: async (_ctx, task) => {
+			// The bundle of the engine in dist/server, and only once that engine passed:
+			// the folder can still hold the bundle of an engine that passed before
+			const signature = await getState('server.buildHash');
+			const tested = signature && (await getState('engine.tested')) === signature;
+			const manifest =
+				signature && path.join(ENGINE_BUNDLE_DIR, engineBundleInfo(signature, options).manifestFilename);
+			if (!tested || !(await exists(manifest))) {
+				throw new Error(
+					'No tested bundle of the engine in dist/server here — ' +
+						'run engine:test on an engine compiled as Release first'
+				);
+			}
+			const publisher = path.join(PROJECT_ROOT, 'scripts', 'release', 'engine-cache-publish.mjs');
+			const { repo } = await loadPackageJson();
+			const args = [publisher, ENGINE_BUNDLE_DIR];
+			if (options.dryRun) args.push('--dry-run');
+			await execCommand('node', args, { task, env: { GH_REPO: repo, ...process.env } });
+		},
+	};
+}
+
+/** Prints the engine signature of this checkout (engine:signature). */
+function makeEngineSignatureAction() {
+	return {
+		description: 'Engine signature',
+		run: async (ctx, task) => {
+			const signature = await engineSignature(task);
+			ctx.engineSignature = signature;
+			task.output = signature;
+			console.log(signature);
 		},
 	};
 }
@@ -1733,28 +2123,50 @@ function makeCleanAction() {
 // Module Definition (Unified Action Model)
 // =============================================================================
 
-module.exports = {
-	name: 'server',
-	description: 'C++ Engine Server',
+const engineModule = {
+	name: 'engine',
+	description: 'C++ engine and C++ nodes: compiled, or downloaded when this source was built before',
 
 	actions: [
 		// Internal actions (no description in help)
-		{ name: 'server:download', action: makeDownloadAction },
+		{ name: 'engine:fetch', action: makeFetchAction },
+		{ name: 'engine:build-core', action: makeEngineBuildCoreAction },
+		{ name: 'engine:setup-tools', action: makeSetupToolsAction },
+		{ name: 'engine:configure', action: makeConfigureServerAction },
+		{ name: 'engine:setup-python', action: makeSetupPythonAction },
+		{ name: 'engine:setup-jre', action: makeSetupJreAction },
+		{ name: 'engine:setup-runtime-libs', action: makeSetupRuntimeLibsAction },
+		{ name: 'engine:setup-samba', action: makeSetupSambaAction },
+		{ name: 'engine:compile', action: makeCompileEngineAction },
+		{ name: 'engine:compile-tests', action: makeCompileEngineTestsAction },
+		{ name: 'engine:run-aptest', action: makeRunAptestAction },
+		{ name: 'engine:run-engtest', action: makeRunEngtestAction },
+		{ name: 'engine:package', action: makeEnginePackageAction },
+		{ name: 'engine:mark-tested', action: makeEngineMarkTestedAction },
+
+		// Public actions (have descriptions, shown in help). Not part of the
+		// global `build` and `test`: server:build and server:test run them
+		{ name: 'engine:build', global: false, action: makeEngineBuildAction },
+		{ name: 'engine:test', global: false, action: makeEngineTestAction },
+		{ name: 'engine:publish', action: makeEnginePublishAction },
+		{ name: 'engine:signature', action: makeEngineSignatureAction },
+	],
+};
+
+const serverModule = {
+	name: 'server',
+	description: 'Server distribution, built around the engine',
+
+	actions: [
+		// Internal actions (no description in help)
 		{ name: 'server:build-core', action: makeBuildCoreAction },
-		{ name: 'server:setup-tools', action: makeSetupToolsAction },
-		{ name: 'server:configure', action: makeConfigureServerAction },
-		{ name: 'server:setup-python', action: makeSetupPythonAction },
-		{ name: 'server:setup-jre', action: makeSetupJreAction },
-		{ name: 'server:setup-runtime-libs', action: makeSetupRuntimeLibsAction },
+		{ name: 'server:setup-rocketlib', action: makeSetupRocketlibAction },
 		{ name: 'server:check-runtime-libs', action: makeCheckRuntimeLibsAction },
-		{ name: 'server:setup-samba', action: makeSetupSambaAction },
-		{ name: 'server:compile-engine', action: makeCompileEngineAction },
+		{ name: 'server:check-embedded-python', action: makeCheckEmbeddedPythonAction },
 		{ name: 'server:compile-tests', action: makeCompileTestsAction },
 		{ name: 'server:setup-pip', action: makeInstallPipAction },
 		{ name: 'server:setup-test-deps', action: makeSetupTestDepsAction },
 		{ name: 'server:copy-test-data', action: makeCopyTestDataAction },
-		{ name: 'server:run-aptest', action: makeRunAptestAction },
-		{ name: 'server:run-engtest', action: makeRunEngtestAction },
 		{ name: 'server:run-nodetest', action: makeRunNodetestAction },
 		{ name: 'server:run-rocketlib-test', action: makeRocketlibPythonTestAction },
 		{ name: 'server:clean-run', action: makeCleanServerAction },
@@ -1838,4 +2250,7 @@ module.exports = {
 	],
 };
 
+module.exports = [serverModule, engineModule];
+
 module.exports.VCPKG_DIRS = VCPKG_DIRS;
+module.exports.engineSignature = engineSignature;

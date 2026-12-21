@@ -121,7 +121,7 @@ def _node(monkeypatch, transport, bounds):
     cls.server = StandInServer({'openai': {'apikey': KEY}})
     glb = cls()
     glb.glb = SimpleNamespace(
-        controlId='c1', id='llm_1', name='llm_1', logicalType='image_vision_openai', physicalType='python',
+        controlId='c1', id='llm_1', name='llm_1', logicalType='rocketride.image_vision_openai', physicalType='python',
         capabilities=0, connConfig={},
     )  # fmt: skip
     glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
@@ -138,7 +138,9 @@ def _ask(chat):
         question = Question()
         question.addContext('data:image/png;base64,AAAA')
         question.addQuestion('What is in this image?')
-        with chat.calling(chat.resolve_call(resolveConfig(rocketlib.getServiceSchema('image_vision_openai'), {}))):
+        with chat.calling(
+            chat.resolve_call(resolveConfig(rocketlib.getServiceSchema('rocketride.image_vision_openai'), {}))
+        ):
             try:
                 outcome.answer = chat.chat(question)
             except Exception as e:
@@ -180,6 +182,7 @@ def test_each_request_carries_a_timeout_no_larger_than_the_bound(monkeypatch):
     assert all(value is not None and value <= 7.0 for value in timeout.values()), timeout
 
 
+@pytest.mark.full
 def test_an_answer_just_inside_the_attempt_timeout_still_succeeds(monkeypatch):
     """The request's timeout is the node's own attempt timeout, not a shorter one: a slow answer inside it is kept.
 
@@ -209,6 +212,7 @@ def test_an_answer_just_inside_the_attempt_timeout_still_succeeds(monkeypatch):
     assert request.extensions['timeout']['read'] == 2.0, request.extensions['timeout']
 
 
+@pytest.mark.full
 def test_a_request_that_never_answers_times_out_at_the_bound_and_its_thread_ends(monkeypatch):
     """The chat gives up at HARD_TIMEOUT, and closing the attempt's client ends its request, so no thread is left."""
     before = set(threading.enumerate())
@@ -235,6 +239,7 @@ def test_a_request_that_never_answers_times_out_at_the_bound_and_its_thread_ends
         glb.endGlobal()
 
 
+@pytest.mark.full
 def test_end_global_closes_the_client_of_a_request_in_flight_and_its_thread_ends(monkeypatch):
     """The node's endGlobal closes the client of the attempt still out, waits for its thread, and no retry is sent."""
     before = set(threading.enumerate())
@@ -264,6 +269,7 @@ def test_end_global_closes_the_client_of_a_request_in_flight_and_its_thread_ends
         record.release.set()
 
 
+@pytest.mark.full
 def test_no_thread_of_the_node_is_alive_after_end_global_when_closing_cannot_wake_a_request(monkeypatch):
     """A request the close does not wake still ends at its own timeout, so endGlobal leaves no thread behind."""
     before = set(threading.enumerate())
@@ -350,6 +356,7 @@ class _Fresh(httpx.BaseTransport):
         self.closed.set()
 
 
+@pytest.mark.full
 def test_an_abandoned_attempt_that_ends_late_leaves_the_next_attempt_alone(monkeypatch):
     """The first attempt answers after it was given up on: it closes only its own client, and the second's answer comes back."""
     built = []
@@ -373,6 +380,7 @@ def test_an_abandoned_attempt_that_ends_late_leaves_the_next_attempt_alone(monke
     assert outcome.answer.getText() == 'fresh'
 
 
+@pytest.mark.full
 def test_a_client_whose_close_fails_still_leaves_the_chat_and_the_timeout_is_what_goes_up(monkeypatch):
     """Every close fails: the attempt is still let go, the TimeoutError is still raised, and the log names a type only."""
 

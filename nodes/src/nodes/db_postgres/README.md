@@ -10,7 +10,7 @@ Uses SQLAlchemy with the psycopg2 driver (`psycopg2-binary`). The node holds no 
 
 Safety defaults: generated SQL must be shaped like a `SELECT` (see Notes), is validated with `EXPLAIN` against the live database, and runs in a read-only transaction with a 60-second statement timeout; raw SQL execution is disabled by default via `allow_execute`.
 
-The same implementation also ships as a Supabase preset (`services.supabase.json`, protocol `db_supabase://`): Supabase is managed Postgres, so it is a branded configuration, not separate code.
+The same implementation also ships as a Supabase preset (`services.supabase.json`, protocol `rocketride.db_supabase://`): Supabase is managed Postgres, so it is a branded configuration, not separate code.
 
 ## Example pipelines
 
@@ -192,7 +192,7 @@ Rows arriving on the `answers` lane are inserted into the configured `table`:
 
 ### Supabase preset
 
-`services.supabase.json` registers the same node as Supabase (`db_supabase://`); its tools carry the same bare names. It takes a PostgreSQL connection like the PostgreSQL entry and reaches Supabase over TLS. Operational notes for the connection:
+`services.supabase.json` registers the same node as Supabase (`rocketride.db_supabase://`); its tools carry the same bare names. It takes a PostgreSQL connection like the PostgreSQL entry and reaches Supabase over TLS. Operational notes for the connection:
 
 - **Give it the Supavisor pooler** from the Supabase dashboard (Connect button) as its host and port: `aws-0-<region>.pooler.supabase.com` with `6543` (transaction) or `5432` (session). It works over IPv4.
 - The **direct connection** (`db.<project-ref>.supabase.co:5432`) is IPv6-only and will fail to resolve on networks without IPv6.

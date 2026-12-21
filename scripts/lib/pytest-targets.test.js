@@ -55,9 +55,11 @@ lib.execCommand = async (command, args = [], opts = {}) => {
 async function firstRunArgs(tasksFile, name, options, bracket) {
 	// Only this action's runs are read
 	runs.length = 0;
-	// The action, found in its module's table as the builder's registry finds it
-	const mod = require(path.join(__dirname, '..', '..', tasksFile));
-	const def = mod.actions.find((action) => action.name === name);
+	// The action, found in its module's table as the builder's registry finds it: a tasks file
+	// exports one module, or several (the server's exports the engine's beside its own)
+	const exported = require(path.join(__dirname, '..', '..', tasksFile));
+	const mods = Array.isArray(exported) ? exported : [exported];
+	const def = mods.flatMap((mod) => mod.actions).find((action) => action.name === name);
 	// Run it beside the server its test bracket would have started
 	const ctx = { options, brackets: bracket ? { [bracket]: { serverUri: 'http://localhost:1' } } : {} };
 	await def.action(options).run(ctx, { output: '' });
@@ -70,6 +72,7 @@ const TARGETS = [
 	['packages/client-python/scripts/tasks.js', 'client-python:run-pytest', 'py-test-server'],
 	['packages/client-mcp/scripts/tasks.js', 'client-mcp:run-pytest', 'mcp-test-server'],
 	['packages/server/scripts/tasks.js', 'server:run-rocketlib-test'],
+	['packages/client-typescript/scripts/tasks.js', 'client-typescript:cli-parity'],
 ];
 
 for (const [tasksFile, name, bracket] of TARGETS) {
@@ -108,7 +111,7 @@ async function runAiPytest(options, name = 'ai:run-pytest-full') {
 }
 
 // The doors' tests, as the ai package's tasks name the folder
-const DOORS_DIR = path.join(__dirname, '..', '..', 'packages', 'ai', 'tests', 'ai', 'egress', 'doors');
+const DOORS_DIR = path.join(__dirname, '..', '..', 'packages', 'ai', 'tests', 'ai', 'doors');
 const AI_TESTS_DIR = path.join(__dirname, '..', '..', 'packages', 'ai', 'tests');
 
 test('ai:run-pytest runs the quick tests: no slow or full case, no doors folder, no slow phase', async () => {
@@ -117,12 +120,12 @@ test('ai:run-pytest runs the quick tests: no slow or full case, no doors folder,
 	assert.ok(indexOfRun(main, ['-m', 'not slow and not full']) >= 0);
 	const ignored = main[main.indexOf('--ignore') + 1];
 	assert.strictEqual(path.resolve(ignored), path.resolve(DOORS_DIR));
-	assert.ok(main.includes('--cov'), 'the quick tests measure coverage');
+	assert.ok(main.includes('--no-cov') && !main.includes('--cov'), 'the quick tests measure no coverage');
 	assert.ok(!ran.some(({ args }) => args.includes('--collect-only')), 'no slow test is listed');
 });
 
 test('ai:run-pytest collects a path the caller names, the doors folder included', async () => {
-	const { main } = await runAiPytest({ pytest: ['-x', 'tests/ai/egress/doors/test_values.py'] }, 'ai:run-pytest');
+	const { main } = await runAiPytest({ pytest: ['-x', 'tests/ai/doors/test_values.py'] }, 'ai:run-pytest');
 	assert.ok(!main.includes('--ignore'));
 });
 
@@ -149,6 +152,119 @@ test('ai:run-pytest-doors runs the doors folder, its slow cases after the others
 function indexOfRun(args, seq) {
 	return args.findIndex((_, i) => seq.every((value, j) => args[i + j] === value));
 }
+
+/**
+ * Run the node tests' pytest action with the given builder options, beside the server its bracket would have
+ * started.
+ *
+ * @param {object} options  Builder options, as the command line and the calling task set them.
+ * @returns {Promise<Array<{ args: string[], dir: string }>>} Every pytest run it asked for, in order.
+ */
+async function runNodesPytest(options) {
+	runs.length = 0;
+	collected.length = 0;
+	const { makeRunPytestAction } = require(path.join(__dirname, '..', '..', 'nodes/scripts/tasks.js'));
+	const ctx = { options, brackets: { 'node-test-server': { serverUri: 'http://localhost:1' } } };
+	await makeRunPytestAction(options).run(ctx, { output: '' });
+	return runs.map((args, i) => ({ args, dir: collected[i] }));
+}
+
+const NODES_TEST_DIR = path.join(__dirname, '..', '..', 'nodes', 'test');
+
+test('nodes:run-pytest leaves out the tests marked full, and the full files', async () => {
+	const [{ args, dir }] = await runNodesPytest({});
+	assert.strictEqual(path.resolve(dir), path.resolve(NODES_TEST_DIR));
+	assert.ok(indexOfRun(args, ['-m', 'not skip_node and not full']) >= 0);
+	assert.ok(indexOfRun(args, ['--ignore-glob', '**/test_*_full.py']) >= 0);
+});
+
+// The static checks at the repository root, in the order nodes:test runs them
+const STATIC_CHECK_FILES = [
+	'test_validate_node_readme.py',
+	'test_lint_node_code.py',
+	'test_outbound_nodes.py',
+	'test_no_duplicate_definitions.py',
+	'test_lint_node_forms.py',
+];
+
+test('nodes:run-pytest runs each static check after the node tests, without its tests marked full', async () => {
+	const [, ...checks] = await runNodesPytest({});
+	assert.deepStrictEqual(
+		checks.map(({ dir }) => path.basename(dir)),
+		STATIC_CHECK_FILES
+	);
+	for (const { args } of checks) assert.deepStrictEqual(args, ['-m', 'not full']);
+});
+
+test('nodes:run-pytest adds no markers of its own to a run the caller gives markers', async () => {
+	for (const options of [{ markers: 'full' }, { pytest: ['-m', 'full'] }]) {
+		const [{ args }] = await runNodesPytest(options);
+		assert.deepStrictEqual(
+			args.filter((arg, i) => args[i - 1] === '-m'),
+			['full']
+		);
+	}
+});
+
+test("container:test's run takes only the tests that reach the server, none of them marked full", async () => {
+	const ran = await runNodesPytest({ runtime: 'docker', tasks_only: true });
+	assert.strictEqual(ran.length, 1, 'the static checks ran with nodes:test');
+	assert.ok(ran[0].args.includes('--tasks-only'));
+	assert.ok(indexOfRun(ran[0].args, ['-m', 'not skip_node and not full']) >= 0);
+});
+
+test('nodes:test-full runs the full files, then the tests marked full in the other files', async () => {
+	const ran = await runNodesPytest({ test_full: true, full_only: true });
+	assert.strictEqual(ran.length, 3);
+	const [files, marked, checks] = ran;
+	// The first pass: the full files and folders, by path
+	assert.match(path.basename(files.dir), /^test_.*_full(\.py)?$/);
+	assert.ok(!files.args.includes('--ignore-glob'));
+	// The second: the whole test folder, the marked tests only, the full files not collected again
+	assert.strictEqual(path.resolve(marked.dir), path.resolve(NODES_TEST_DIR));
+	assert.ok(indexOfRun(marked.args, ['-m', 'full and not skip_node']) >= 0);
+	assert.ok(!marked.args.includes('not skip_node and not full'));
+	assert.ok(indexOfRun(marked.args, ['--ignore-glob', '**/test_*_full.py']) >= 0);
+	assert.ok(indexOfRun(marked.args, ['--ignore-glob', '**/test_*_full/**']) >= 0);
+	assert.ok(!marked.args.some((arg) => path.isAbsolute(arg) && /_full(\.py)?$/.test(arg)), 'no full file is named again');
+	// The third: the static checks' tests marked full, every check file in one run
+	assert.strictEqual(path.basename(checks.dir), 'test_validate_node_readme.py');
+	assert.deepStrictEqual(checks.args.slice(-2), ['-m', 'full']);
+	assert.deepStrictEqual(
+		checks.args.slice(0, -2).map((arg) => path.basename(arg)),
+		STATIC_CHECK_FILES.slice(1)
+	);
+});
+
+test('client-python:run-pytest leaves out the tests marked full; run-pytest-full runs only them', async () => {
+	const file = 'packages/client-python/scripts/tasks.js';
+	const quick = await firstRunArgs(file, 'client-python:run-pytest', {}, 'py-test-server');
+	assert.ok(indexOfRun(quick, ['-m', 'not full']) >= 0);
+	const long = await firstRunArgs(file, 'client-python:run-pytest-full', {}, 'py-test-server');
+	assert.ok(indexOfRun(long, ['-m', 'full']) >= 0);
+	// A caller's -m is the selection: neither adds its own
+	for (const name of ['client-python:run-pytest', 'client-python:run-pytest-full']) {
+		const args = await firstRunArgs(file, name, { pytest: ['-m', 'integration'] }, 'py-test-server');
+		assert.deepStrictEqual(
+			args.filter((arg, i) => args[i - 1] === '-m'),
+			['integration']
+		);
+	}
+});
+
+test('client-python:test-full runs the tests marked full on a test server, then client-python:test', () => {
+	const mod = require(path.join(__dirname, '..', '..', 'packages/client-python/scripts/tasks.js'));
+	const { steps } = mod.actions.find((action) => action.name === 'client-python:test-full').action({});
+	const server = steps.find((step) => step._type === 'bracket');
+	assert.deepStrictEqual(server.steps, ['client-python:run-pytest-full']);
+	assert.strictEqual(steps.at(-1), 'client-python:test');
+	assert.ok(steps.indexOf(server) < steps.length - 1);
+});
+
+test('nodes:test-full leaves a selection by markers to the caller: no marked pass of its own', async () => {
+	const ran = await runNodesPytest({ test_full: true, full_only: true, markers: 'node' });
+	assert.strictEqual(ran.length, 1);
+});
 
 // Options a caller gives through --pytest: verbosity, which no slow command takes, and two the slow processes keep
 const CALLER = ['-v', '-q', '--sys-modules-guard=report', '-x'];

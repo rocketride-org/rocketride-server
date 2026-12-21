@@ -44,7 +44,7 @@ from nodes.store_elasticsearch.IGlobal import IGlobal
 
 def _resolve(conn_config):
     """Resolve an Elasticsearch node config exactly as IGlobal.beginGlobal() would."""
-    return resolveConfig(rocketlib.getServiceSchema('elasticsearch'), conn_config)
+    return resolveConfig(rocketlib.getServiceSchema('rocketride.elasticsearch'), conn_config)
 
 
 class _Global(IGlobal):
@@ -61,7 +61,7 @@ def _begin_elasticsearch(monkeypatch, conn_config):
     so ``server`` is a stand-in too.
     """
     glb = _Global.__new__(_Global)
-    glb.glb = SimpleNamespace(logicalType='elasticsearch', connConfig={})
+    glb.glb = SimpleNamespace(logicalType='rocketride.elasticsearch', connConfig={})
     glb.IEndpoint = MagicMock()
     glb.server = MagicMock()
     stub = types.ModuleType('nodes.store_elasticsearch.elasticsearch_store')
