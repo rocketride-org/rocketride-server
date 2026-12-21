@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "aws://",
+	"protocol": "rocketride.aws://",
 	//
 	// Required:
 	//		The physical type - "cpp" makes this a C++ node. The engine loads

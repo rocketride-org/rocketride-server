@@ -466,6 +466,19 @@ function registerApp(appRoot) {
 				}
 			}
 
+			// The same for the platform's pipelines (pipelines/scripts/tasks.js writeSeeds checks the other way)
+			const pipesJson = path.join(SEED_DIR, 'pipes.json');
+			if (fs.existsSync(pipesJson)) {
+				const pipes = JSON.parse(fs.readFileSync(pipesJson, 'utf8')).pipes ?? [];
+				const pipe = pipes.find((entry) => String(entry.id).toLowerCase() === appId.toLowerCase());
+				if (pipe) {
+					throw new Error(
+						`${appRoot}: the app id ${appId} is the id of the pipeline pipelines/src/${pipe.folder}: ` +
+							'an app and a pipeline may not share one. Change appManifest.id.'
+					);
+				}
+			}
+
 			// Build the apps.json entry
 			const appEntry = {
 				id: appId,

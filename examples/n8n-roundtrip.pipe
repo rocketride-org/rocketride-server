@@ -2,15 +2,15 @@
 	"components": [
 		{
 			"id": "webhook_1",
-			"provider": "webhook",
-			"config": { "hideForm": true, "mode": "Source", "type": "webhook" },
+			"provider": "rocketride.webhook",
+			"config": { "hideForm": true, "mode": "Source", "type": "rocketride.webhook" },
 			"ui": { "position": { "x": 20, "y": 200 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "tool_n8n_1",
-			"provider": "tool_n8n",
+			"provider": "rocketride.tool_n8n",
 			"config": {
-				"type": "tool_n8n",
+				"type": "rocketride.tool_n8n",
 				"authMode": "connection",
 				"workflow": "rocketride-demo",
 				"mode": "sync"
@@ -20,7 +20,7 @@
 		},
 		{
 			"id": "response_text_1",
-			"provider": "response_text",
+			"provider": "rocketride.response_text",
 			"config": { "laneName": "text" },
 			"input": [{ "lane": "text", "from": "tool_n8n_1" }],
 			"ui": { "position": { "x": 460, "y": 200 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }

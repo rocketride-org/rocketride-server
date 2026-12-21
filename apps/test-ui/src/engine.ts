@@ -1148,7 +1148,7 @@ export function createTestEngine(): TestEngine {
 			// Services — getServices stores a service name for getService
 			case 'getServices': {
 				await client.getServices();
-				ctx.serviceName = 'parse';
+				ctx.serviceName = 'rocketride.parse';
 				return;
 			}
 			case 'getService': {

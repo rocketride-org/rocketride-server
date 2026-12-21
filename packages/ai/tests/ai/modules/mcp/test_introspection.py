@@ -30,13 +30,13 @@ _QDRANT_SECRETS = [{'path': 'apikey', 'title': 'API key', 'required': True}]
 
 def _catalog_definitions():
     return {
-        'ocr': {
+        'rocketride.ocr': {
             'title': 'OCR',
-            'protocol': 'ocr',
+            'protocol': 'rocketride.ocr',
             'classType': ['source'],
             'description': 'Optical character recognition component',
         },
-        'store_qdrant': {
+        'rocketride.store_qdrant': {
             'title': 'Qdrant',
             'protocol': 'qdrant',
             'classType': ['store'],
@@ -59,7 +59,7 @@ def _engine(definitions, **kwargs):
     services = {}
     for name, definition in definitions.items():
         summary = {key: value for key, value in definition.items() if key != 'properties'}
-        if name == 'store_qdrant' and 'credentials' not in definition:
+        if name == 'rocketride.store_qdrant' and 'credentials' not in definition:
             summary['secrets'] = _QDRANT_SECRETS
         services[name] = summary
     return FakeEngineClient(services={'services': services, 'version': 'x'}, service_defs=definitions, **kwargs)
@@ -107,8 +107,8 @@ async def test_list_components_slims_services(fake_engine):
     assert fake_engine.get_services_calls == 1
     assert fake_engine.get_service_calls == []
     by_name = {c['name']: c for c in result['components']}
-    assert by_name['ocr'] == {
-        'name': 'ocr',
+    assert by_name['rocketride.ocr'] == {
+        'name': 'rocketride.ocr',
         'category': ['source'],
         'summary': 'Optical character recognition component',
     }
@@ -120,7 +120,7 @@ async def test_list_components_slims_services(fake_engine):
 
 @pytest.mark.asyncio
 async def test_list_components_with_no_credentialed_node_reads_nothing(fake_engine):
-    """Default fixture services ('ocr', 'anthropic') declare no credential:
+    """Default fixture services ('rocketride.ocr', 'rocketride.anthropic') declare no credential:
     no connection read may fire.
     """
     registry = ToolRegistry()
@@ -131,7 +131,7 @@ async def test_list_components_with_no_credentialed_node_reads_nothing(fake_engi
     assert result['ok'] is True
     assert 'note' not in result
     assert fake_engine.credential_types_calls == 0
-    assert {c['name'] for c in result['components']} == {'ocr', 'anthropic'}
+    assert {c['name'] for c in result['components']} == {'rocketride.ocr', 'rocketride.anthropic'}
 
 
 @pytest.mark.asyncio
@@ -149,7 +149,11 @@ async def test_list_components_lists_a_secret_only_node_without_a_wiring():
     assert result['ok'] is True
     assert 'note' not in result
     by_name = {c['name']: c for c in result['components']}
-    assert by_name['store_qdrant'] == {'name': 'store_qdrant', 'category': ['store'], 'summary': 'Vector store'}
+    assert by_name['rocketride.store_qdrant'] == {
+        'name': 'rocketride.store_qdrant',
+        'category': ['store'],
+        'summary': 'Vector store',
+    }
     assert '${' not in json.dumps(result)
 
 
@@ -173,13 +177,13 @@ async def test_describe_component_returns_full_definition(fake_engine):
     registry = ToolRegistry()
     introspection.register(registry)
 
-    result = await registry.handler('describe_component')(fake_engine, None, {'name': 'ocr'})
+    result = await registry.handler('describe_component')(fake_engine, None, {'name': 'rocketride.ocr'})
 
     assert result['ok'] is True
-    assert result['name'] == 'ocr'
+    assert result['name'] == 'rocketride.ocr'
     assert result['title'] == 'OCR'
     assert result['classType'] == ['source']
-    assert fake_engine.get_service_calls == ['ocr']
+    assert fake_engine.get_service_calls == ['rocketride.ocr']
 
 
 @pytest.mark.asyncio
@@ -199,7 +203,7 @@ async def test_describe_component_zero_config_node_has_no_credentials_key(fake_e
     registry = ToolRegistry()
     introspection.register(registry)
 
-    result = await registry.handler('describe_component')(fake_engine, None, {'name': 'ocr'})
+    result = await registry.handler('describe_component')(fake_engine, None, {'name': 'rocketride.ocr'})
 
     assert result['ok'] is True
     assert 'credentials' not in result
@@ -213,7 +217,7 @@ async def test_describe_component_of_a_secret_only_node_is_set_on_the_node_with_
     registry = ToolRegistry()
     introspection.register(registry)
 
-    result = await registry.handler('describe_component')(engine, None, {'name': 'store_qdrant'})
+    result = await registry.handler('describe_component')(engine, None, {'name': 'rocketride.store_qdrant'})
 
     assert result['ok'] is True
     assert result['credentials'] == {
@@ -286,7 +290,7 @@ async def test_list_components_omits_a_connection_node_without_a_connection():
     names = {c['name'] for c in result['components']}
     assert 'llm_openai' not in names
     # The secret-only node is listed: its secret is set on the node
-    assert {'ocr', 'store_qdrant'} <= names
+    assert {'rocketride.ocr', 'rocketride.store_qdrant'} <= names
     # llm_openai alone
     assert result['note'] == '1 integrations need setup - call list_integrations.'
 
@@ -350,7 +354,7 @@ async def test_validate_pipeline_keeps_explicit_version(fake_engine):
 @pytest.mark.asyncio
 async def test_validate_pipeline_passes_the_component_form_through_wrapped_once(fake_engine):
     """This is the payload the engine routes to the provider probe; the hints and instructions describe that mode."""
-    component = {'id': 'c1', 'provider': 'llm_openai_api', 'config': {}}
+    component = {'id': 'c1', 'provider': 'rocketride.llm_openai_api', 'config': {}}
     registry = ToolRegistry()
     introspection.register(registry)
 
@@ -397,7 +401,7 @@ async def test_describe_pipeline_parses_source_and_components(fake_engine):
         'schema': 2,
         'source': 'my-pipe',
         'components': [
-            {'id': 'c1', 'provider': 'ocr', 'input': ['c0']},
+            {'id': 'c1', 'provider': 'rocketride.ocr', 'input': ['c0']},
         ],
     }
 
@@ -408,13 +412,13 @@ async def test_describe_pipeline_parses_source_and_components(fake_engine):
     assert result['components'] == [
         {
             'id': 'c1',
-            'provider': 'ocr',
+            'provider': 'rocketride.ocr',
             'title': 'OCR',
             'classType': ['source'],
             'inputs': ['c0'],
         }
     ]
-    assert fake_engine.get_service_calls == ['ocr']
+    assert fake_engine.get_service_calls == ['rocketride.ocr']
 
 
 @pytest.mark.asyncio
@@ -451,15 +455,15 @@ async def test_describe_pipeline_caches_get_service_per_provider(fake_engine):
         'schema': 2,
         'source': 'my-pipe',
         'components': [
-            {'id': 'c1', 'provider': 'ocr', 'input': []},
-            {'id': 'c2', 'provider': 'ocr', 'input': ['c1']},
+            {'id': 'c1', 'provider': 'rocketride.ocr', 'input': []},
+            {'id': 'c2', 'provider': 'rocketride.ocr', 'input': ['c1']},
         ],
     }
 
     result = await registry.handler('describe_pipeline')(fake_engine, None, {'pipeline': pipeline})
 
     assert len(result['components']) == 2
-    assert fake_engine.get_service_calls == ['ocr']  # called once, cached for the 2nd component
+    assert fake_engine.get_service_calls == ['rocketride.ocr']  # called once, cached for the 2nd component
 
 
 @pytest.mark.asyncio
@@ -486,7 +490,7 @@ async def test_list_components_via_real_dispatch(fake_engine):
     assert result.is_error is False
     payload = json.loads(result.content[0].text)
     assert payload['ok'] is True
-    assert {c['name'] for c in payload['components']} == {'ocr', 'anthropic'}
+    assert {c['name'] for c in payload['components']} == {'rocketride.ocr', 'rocketride.anthropic'}
 
 
 @pytest.mark.asyncio
@@ -563,7 +567,7 @@ async def test_validate_pipeline_timeout_returns_timeout_envelope(fake_engine, m
 async def test_resolve_config_passes_provider_and_config_through(fake_engine):
     """The tool is a thin pass-through: resolution has to happen engine-side."""
     fake_engine._resolve_config_result = {
-        'provider': 'llm_openai',
+        'provider': 'rocketride.llm_openai',
         'resolved': {'model': 'gpt-4o'},
         'paths': {'model': 'model'},
         'params': [],
@@ -573,20 +577,20 @@ async def test_resolve_config_passes_provider_and_config_through(fake_engine):
     introspection.register(registry)
 
     result = await registry.handler('resolve_config')(
-        fake_engine, None, {'provider': 'llm_openai', 'config': {'model': 'gpt-4o'}}
+        fake_engine, None, {'provider': 'rocketride.llm_openai', 'config': {'model': 'gpt-4o'}}
     )
 
     assert result['ok'] is True
     assert result['resolved'] == {'model': 'gpt-4o'}
     assert result['paths'] == {'model': 'model'}
-    assert fake_engine.resolve_config_calls == [{'provider': 'llm_openai', 'config': {'model': 'gpt-4o'}}]
+    assert fake_engine.resolve_config_calls == [{'provider': 'rocketride.llm_openai', 'config': {'model': 'gpt-4o'}}]
 
 
 @pytest.mark.asyncio
 async def test_resolve_config_explains_per_call_parameters(fake_engine):
     """A param-flagged key's resolved value is only the default a caller gets; the tool says so."""
     fake_engine._resolve_config_result = {
-        'provider': 'depth_estimate',
+        'provider': 'rocketride.depth_estimate',
         'resolved': {'maxEdge': 1024, 'model': 'small'},
         'paths': {'maxEdge': 'maxEdge', 'model': 'model'},
         'params': [{'name': 'maxEdge', 'path': 'maxEdge', 'type': 'integer'}],
@@ -595,7 +599,7 @@ async def test_resolve_config_explains_per_call_parameters(fake_engine):
     registry = ToolRegistry()
     introspection.register(registry)
 
-    result = await registry.handler('resolve_config')(fake_engine, None, {'provider': 'depth_estimate'})
+    result = await registry.handler('resolve_config')(fake_engine, None, {'provider': 'rocketride.depth_estimate'})
 
     assert result['paramKeys'] == ['maxEdge']
     assert 'maxEdge' in result['hint'] and 'per-call' in result['hint']
@@ -605,7 +609,7 @@ async def test_resolve_config_explains_per_call_parameters(fake_engine):
 async def test_resolve_config_stays_quiet_without_parameters(fake_engine):
     """No hint when there is nothing to explain, so the hint stays meaningful."""
     fake_engine._resolve_config_result = {
-        'provider': 'ocr',
+        'provider': 'rocketride.ocr',
         'resolved': {},
         'paths': {},
         'params': [],
@@ -614,7 +618,7 @@ async def test_resolve_config_stays_quiet_without_parameters(fake_engine):
     registry = ToolRegistry()
     introspection.register(registry)
 
-    result = await registry.handler('resolve_config')(fake_engine, None, {'provider': 'ocr'})
+    result = await registry.handler('resolve_config')(fake_engine, None, {'provider': 'rocketride.ocr'})
 
     assert 'hint' not in result
 
@@ -636,7 +640,9 @@ async def test_resolve_config_rejects_a_non_object_config(fake_engine):
     registry = ToolRegistry()
     introspection.register(registry)
 
-    result = await registry.handler('resolve_config')(fake_engine, None, {'provider': 'ocr', 'config': 'nope'})
+    result = await registry.handler('resolve_config')(
+        fake_engine, None, {'provider': 'rocketride.ocr', 'config': 'nope'}
+    )
 
     assert result['ok'] is False
     assert fake_engine.resolve_config_calls == []

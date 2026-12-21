@@ -752,10 +752,11 @@ def param_names(node_dir: Path) -> Set[str]:
 
 def provider_names(node_dir: Path) -> Set[str]:
     """
-    Return the providers the node's services*.json declare: each ``protocol`` up to its ``:``.
+    Return the names the node's services*.json declare: each ``protocol`` up to its ``:``, without its namespace.
 
-    The provider is how the engine names the node (``config.node.provider``),
-    and a node package may declare several.
+    The protocol is how the engine names the node (``config.node.provider``,
+    ``rocketride.anomaly_detector``), and a node package may declare several.
+    A node's state keys start with the name alone (``anomaly_detector.``).
     """
     providers: Set[str] = set()
     for f in sorted(node_dir.rglob('services*.json')):
@@ -765,10 +766,11 @@ def provider_names(node_dir: Path) -> Set[str]:
         except (OSError, ValueError):
             continue
 
-        # Step 2: its protocol, as the node store reads it ('anomaly_detector://' -> 'anomaly_detector')
+        # Step 2: its name ('rocketride.anomaly_detector://' -> 'anomaly_detector')
         protocol = service.get('protocol') if isinstance(service, dict) else None
-        if isinstance(protocol, str) and protocol.split(':', 1)[0]:
-            providers.add(protocol.split(':', 1)[0])
+        name = protocol.split(':', 1)[0].rpartition('.')[2] if isinstance(protocol, str) else ''
+        if name:
+            providers.add(name)
     return providers
 
 

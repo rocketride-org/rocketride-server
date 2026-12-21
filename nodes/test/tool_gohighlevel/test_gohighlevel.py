@@ -1970,7 +1970,7 @@ def _iglobal_harness(config: dict, *, connected: bool = True, server=None) -> It
     try:
         glob = iglobal_mod.IGlobal.__new__(iglobal_mod.IGlobal)
         # The stored config; self.config resolves it through the engine's schema.
-        glob.glb = types.SimpleNamespace(logicalType='tool_gohighlevel', connConfig=dict(config))
+        glob.glb = types.SimpleNamespace(logicalType='rocketride.tool_gohighlevel', connConfig=dict(config))
         # ``server`` is a property of the engine's base class: the node's own class shadows it
         with patch.object(iglobal_mod.IGlobal, 'server', server, create=True):
             yield glob
@@ -2214,7 +2214,7 @@ class TestTheSurfaceIsTheNodesSetting:
         for key in _SURFACE_KEYS:
             assert 'param' not in definitions[f'gohighlevel.{key}']
             with pytest.raises(ConfigError):
-                resolved_config('tool_gohighlevel', {'locationId': LOCATION_ID}).overlay({key: sent[key]})
+                resolved_config('rocketride.tool_gohighlevel', {'locationId': LOCATION_ID}).overlay({key: sent[key]})
 
     def test_the_server_refuses_a_call_that_sends_one_before_the_engine(self):
         """
@@ -2227,7 +2227,9 @@ class TestTheSurfaceIsTheNodesSetting:
 
         pipeline = {
             'schema': 2,
-            'components': [{'id': 'ghl_1', 'provider': 'tool_gohighlevel', 'config': {'locationId': LOCATION_ID}}],
+            'components': [
+                {'id': 'ghl_1', 'provider': 'rocketride.tool_gohighlevel', 'config': {'locationId': LOCATION_ID}}
+            ],
         }
         sent = {'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
         for key in _SURFACE_KEYS:

@@ -24,7 +24,7 @@ import types
 import pytest
 from rocketlib.config import ConfigError
 
-_LOGICAL_TYPE = 'llamaparse'
+_LOGICAL_TYPE = 'rocketride.llamaparse'
 
 
 @pytest.fixture

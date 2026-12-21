@@ -1054,6 +1054,8 @@ import type { IOAuthEnv as Frozen_IOAuthEnv } from '../contract/versions/v15';
 import type { IOAuthEnv as Current_IOAuthEnv } from './api';
 import type { DesktopFirstUse as Frozen_DesktopFirstUse } from '../contract/versions/v15';
 import type { DesktopFirstUse as Current_DesktopFirstUse } from './api';
+import type { PlatformPlan as Frozen_PlatformPlan } from '../contract/versions/v15';
+import type { PlatformPlan as Current_PlatformPlan } from './api';
 
 // VALUE floors — the live surface must still satisfy every frozen version.
 const _floor_v0: ShellApiV0 = {} as ShellApiShape;
@@ -2116,3 +2118,5 @@ const _t_IOAuthEnv: Frozen_IOAuthEnv = {} as Current_IOAuthEnv;
 void _t_IOAuthEnv;
 const _t_DesktopFirstUse: Frozen_DesktopFirstUse = {} as Current_DesktopFirstUse;
 void _t_DesktopFirstUse;
+const _t_PlatformPlan: Frozen_PlatformPlan = {} as Current_PlatformPlan;
+void _t_PlatformPlan;

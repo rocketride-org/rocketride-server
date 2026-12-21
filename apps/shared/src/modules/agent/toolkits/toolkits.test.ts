@@ -426,7 +426,7 @@ test('a run the user stops closes its open unsaved-changes question as Keep mine
 });
 
 test('a read is shown as whole lines under its line header: a .pipe as its text, a long file a page at a time that reading on walks without a gap, and a memory reference to the read copies the file exactly', async () => {
-	const pipe = JSON.stringify({ schema: 2, components: Array.from({ length: 6 }, (_, i) => ({ id: `extract_${i}`, provider: 'extract_data', config: { fields: [`field_${i}a`, `field_${i}b`], prompt: `Extract the fields of invoice section ${i}.` } })) }, null, 1);
+	const pipe = JSON.stringify({ schema: 2, components: Array.from({ length: 6 }, (_, i) => ({ id: `extract_${i}`, provider: 'rocketride.extract_data', config: { fields: [`field_${i}a`, `field_${i}b`], prompt: `Extract the fields of invoice section ${i}.` } })) }, null, 1);
 	const lines = Array.from({ length: 300 }, (_, i) => `${i + 1}: ${'word '.repeat(i % 40)}`);
 	const ws = new MemoryWorkspace({ 'pipelines/extract.pipe': pipe, 'notes/long.md': lines.join('\n') });
 	const pages: string[] = [];
@@ -677,8 +677,8 @@ function inlineKeyPipe(key: string): string {
 	const pipeline = {
 		schema: 2,
 		components: [
-			{ id: 'chat_1', provider: 'chat', config: { mode: 'Source' } },
-			{ id: 'llm_1', provider: 'llm_openai', config: { apikey: key, fallback: '${ROCKETRIDE_OPENAI_KEY}' } },
+			{ id: 'chat_1', provider: 'rocketride.chat', config: { mode: 'Source' } },
+			{ id: 'llm_1', provider: 'rocketride.llm_openai', config: { apikey: key, fallback: '${ROCKETRIDE_OPENAI_KEY}' } },
 		],
 	};
 	return JSON.stringify(pipeline, null, 1);
@@ -1174,7 +1174,7 @@ test('leak test: no canary reaches a question, a thinking chunk, an approval car
 	const { client } = scriptedClient({
 		use: { token: 'tk_run_0001', output: `the run printed ${canaries.runResult} and ${canaries.quotedField}` },
 		getTaskStatus: () => Promise.reject(new Error(`token rejected: ${canaries.toolError}`)),
-		getServices: { services: { chat: {}, llm_openai: {} } },
+		getServices: { services: { 'rocketride.chat': {}, 'rocketride.llm_openai': {} } },
 		validate: { errors: [], warnings: [] },
 		'deploy.get': { pipelineName: `Nightly digest ${canaries.cardName}` },
 		'deploy.setSchedule': {},
@@ -1236,13 +1236,13 @@ type Entry = { message: string; id?: string };
 
 /** A webhook and a chat, each flagged as a source the way the engine writes them, feeding one model. */
 const TWO_SOURCES = [
-	{ id: 'webhook_1', provider: 'webhook', config: { mode: 'Source' } },
-	{ id: 'chat_1', provider: 'chat', config: { mode: 'Source' } },
-	{ id: 'llm_1', provider: 'llm_openai', config: {}, input: [{ lane: 'questions', from: 'chat_1' }] },
+	{ id: 'webhook_1', provider: 'rocketride.webhook', config: { mode: 'Source' } },
+	{ id: 'chat_1', provider: 'rocketride.chat', config: { mode: 'Source' } },
+	{ id: 'llm_1', provider: 'rocketride.llm_openai', config: {}, input: [{ lane: 'questions', from: 'chat_1' }] },
 ];
 
 /** The catalog the engine lists for TWO_SOURCES' providers. */
-const CATALOG = { webhook: { classType: ['source'] }, chat: { classType: ['source'] }, llm_openai: { classType: ['llm'] } };
+const CATALOG = { 'rocketride.webhook': { classType: ['source'] }, 'rocketride.chat': { classType: ['source'] }, 'rocketride.llm_openai': { classType: ['llm'] } };
 
 /**
  * A client whose validate picks its source as the engine does: the call's, else the pipeline's, else the one
@@ -1313,21 +1313,21 @@ test('a save validate fails on a node with no usable connection, naming it and A
 			// An older server's conversion notes: nothing reads them any more
 			conversion: [{ id: 'llm_1', message: 'apikey moved to the connection' }],
 			credentials: [
-				{ id: 'llm_1', provider: 'llm_openai', type: 'openai', status: 'unbound', reason: 'none_chosen', message: unboundSaid },
-				{ id: 'search_1', provider: 'search_exa', type: 'exa', status: 'insufficient', level: 'team', connection: { id: 'c1', name: 'Exa team' }, missing: ['search:write'] },
-				{ id: 'search_2', provider: 'search_exa', type: 'exa', status: 'bound', level: 'user', connection: { id: 'c2', name: 'Exa mine' } },
+				{ id: 'llm_1', provider: 'rocketride.llm_openai', type: 'openai', status: 'unbound', reason: 'none_chosen', message: unboundSaid },
+				{ id: 'search_1', provider: 'rocketride.search_exa', type: 'exa', status: 'insufficient', level: 'team', connection: { id: 'c1', name: 'Exa team' }, missing: ['search:write'] },
+				{ id: 'search_2', provider: 'rocketride.search_exa', type: 'exa', status: 'bound', level: 'user', connection: { id: 'c2', name: 'Exa mine' } },
 			],
 		},
 	});
 	const ws = new MemoryWorkspace({ 'pipelines/p.pipe': JSON.stringify({ schema: 2, components: TWO_SOURCES.slice(1) }) });
 	const validation = await validateSaved(() => client, ws, 'pipelines/p.pipe');
 	assert.deepEqual(validation, {
-		errors: ['llm_1: questions lane has no answer route', 'llm_1 (llm_openai): no connection it may use (llm_1 has no connection it may use); choose a connection in Agent Connections', 'search_1 (search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections'],
+		errors: ['llm_1: questions lane has no answer route', 'llm_1 (rocketride.llm_openai): no connection it may use (llm_1 has no connection it may use); choose a connection in Agent Connections', 'search_1 (rocketride.search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections'],
 		notes: ['llm_1: model is deprecated'],
 	});
 	assert.equal(
 		validateNote(validation, (t) => t),
-		'\n\nvalidate: 3 errors:\n- llm_1: questions lane has no answer route\n- llm_1 (llm_openai): no connection it may use (llm_1 has no connection it may use); choose a connection in Agent Connections\n- search_1 (search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections\nvalidate notes (these do not fail the check):\n- llm_1: model is deprecated'
+		'\n\nvalidate: 3 errors:\n- llm_1: questions lane has no answer route\n- llm_1 (rocketride.llm_openai): no connection it may use (llm_1 has no connection it may use); choose a connection in Agent Connections\n- search_1 (rocketride.search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections\nvalidate notes (these do not fail the check):\n- llm_1: model is deprecated'
 	);
 	// step: warnings and notes alone leave the save valid
 	assert.equal(validateNote({ errors: [], notes: ['llm_1: model is deprecated'] }, (t) => t), '\n\nvalidate: OK\nvalidate notes (these do not fail the check):\n- llm_1: model is deprecated');
@@ -1345,14 +1345,14 @@ test('a save validate leaves out the engine error for a node with no usable conn
 			],
 			warnings: [],
 			credentials: [
-				{ id: 'llm_1', provider: 'llm_openai', type: 'openai', status: 'unbound', reason: 'none_chosen' },
-				{ id: 'search_1', provider: 'search_exa', type: 'exa', status: 'insufficient', level: 'team', connection: { id: 'c1', name: 'Exa team' }, missing: ['search:write'] },
+				{ id: 'llm_1', provider: 'rocketride.llm_openai', type: 'openai', status: 'unbound', reason: 'none_chosen' },
+				{ id: 'search_1', provider: 'rocketride.search_exa', type: 'exa', status: 'insufficient', level: 'team', connection: { id: 'c1', name: 'Exa team' }, missing: ['search:write'] },
 			],
 		},
 	});
 	const ws = new MemoryWorkspace({ 'pipelines/p.pipe': JSON.stringify({ schema: 2, components: TWO_SOURCES.slice(1) }) });
 	assert.deepEqual(await validateSaved(() => client, ws, 'pipelines/p.pipe'), {
-		errors: ['llm_1: questions lane has no answer route', 'llm_1 (llm_openai): no connection it may use; choose a connection in Agent Connections', 'search_1 (search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections'],
+		errors: ['llm_1: questions lane has no answer route', 'llm_1 (rocketride.llm_openai): no connection it may use; choose a connection in Agent Connections', 'search_1 (rocketride.search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections'],
 		notes: [],
 	});
 });

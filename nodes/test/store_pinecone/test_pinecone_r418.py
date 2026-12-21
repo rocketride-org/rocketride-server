@@ -37,8 +37,11 @@ from nodes.store_pinecone.IGlobal import IGlobal
 
 from .test_record_updates import _store_module
 
-_LOGICAL_TYPE = 'pinecone'
+_LOGICAL_TYPE = 'rocketride.pinecone'
 _KEY = 'pcsk-REAL-secret-key'
+
+#: The sentence a key Pinecone refuses is named in: the key is the connection's.
+_KEY_REFUSED = 'Pinecone: Pinecone refused the key: check the connection chosen for this node in Agent Connections'
 
 
 def _forbid(*_args, **_kwargs):
@@ -65,12 +68,28 @@ def warnings(monkeypatch):
 
 
 def _validator(**config):
-    """The validator over a stored config, as the engine builds it in CONFIG mode."""
+    """The validator over a stored config, as the engine builds it in CONFIG mode: the key is the connection's, not here."""
     instance = pinecone_validator.IValidator()
     instance.glb = types.SimpleNamespace(
-        logicalType=_LOGICAL_TYPE, connConfig={'apikey': _KEY, **config}, id='store_1', name='store_1'
+        logicalType=_LOGICAL_TYPE, connConfig=dict(config), id='store_1', name='store_1'
     )
     return instance
+
+
+class _Global(IGlobal):
+    """The node's IGlobal with ``server`` settable: the engine's base makes it a read-only property."""
+
+    server = None
+
+
+def _global(apikey, scopes=('docs',)):
+    """The node's IGlobal on a default stored config, its server serving a ``pinecone`` connection with ``apikey``."""
+    from rocketlib.testing.credentials import StandInServer
+
+    glb = _Global()
+    glb.glb = types.SimpleNamespace(logicalType=_LOGICAL_TYPE, connConfig={}, id='store_1', name='store_1')
+    glb.server = StandInServer({'pinecone': {'apikey': apikey, 'scopes': list(scopes)}})
+    return glb
 
 
 # =============================================================================
@@ -100,11 +119,12 @@ def test_a_bad_collection_name_still_warns_with_its_words(no_network, warnings):
     ]
 
 
+@pytest.mark.parametrize('apikey', [_KEY, '   '], ids=['key', 'spaces'])
 @pytest.mark.parametrize('syntax_only', [False, True])
-def test_a_key_of_spaces_is_refused_at_save_as_a_missing_key(no_network, warnings, syntax_only):
-    """The schema's required check counts a key of nothing but whitespace as missing, as it counts an empty one."""
-    with pytest.raises(ConfigError, match='"apikey" is required'):
-        _validator(apikey='   ').validateConfig(syntaxOnly=syntax_only)
+def test_a_stored_key_is_refused_at_save_as_an_unknown_key(no_network, warnings, syntax_only, apikey):
+    """The key is the connection's: a saved config that still stores one, blank or not, does not fit the schema."""
+    with pytest.raises(ConfigError, match='unknown config key "apikey"'):
+        _validator(apikey=apikey).validateConfig(syntaxOnly=syntax_only)
 
     assert warnings == []
 
@@ -164,7 +184,7 @@ def test_a_refused_key_is_named_at_the_first_call_without_the_key():
     with pytest.raises(RuntimeError) as raised:
         store._doesCollectionExist()
 
-    assert str(raised.value) == "Pinecone: Pinecone refused the key: check the node's API key"
+    assert str(raised.value) == _KEY_REFUSED
     assert raised.value.__cause__ is refusal
 
 
@@ -221,7 +241,7 @@ def test_a_key_revoked_after_the_first_call_is_named_at_the_data_plane_call():
     with pytest.raises(RuntimeError) as raised:
         store._index().upsert(vectors=[])
 
-    assert str(raised.value) == "Pinecone: Pinecone refused the key: check the node's API key"
+    assert str(raised.value) == _KEY_REFUSED
     assert raised.value.__cause__ is refusal
     store.client.Index.assert_called_once_with('docs')
 
@@ -429,15 +449,27 @@ def test_a_description_pinecone_does_not_give_never_fails_the_call(monkeypatch):
 
 
 @pytest.mark.parametrize('apikey', ['', '   '], ids=['empty', 'spaces'])
-def test_a_blank_key_is_refused_before_any_client_is_built(apikey):
-    """A start resolves the config before it builds anything, and the schema refuses a blank key, naming the field."""
-    glb = IGlobal()
-    glb.glb = types.SimpleNamespace(
-        logicalType=_LOGICAL_TYPE, connConfig={'apikey': apikey}, id='store_1', name='store_1'
-    )
+def test_a_blank_key_is_refused_before_any_client_is_built(no_network, apikey):
+    """A start fetches the connection before it builds anything, and a blank key in it is refused, naming the connection."""
+    glb = _global(apikey)
 
-    with pytest.raises(ConfigError, match='"apikey" is required'):
+    with pytest.raises(ValueError) as refused:
         glb.beginGlobal()
+
+    assert str(refused.value) == 'Pinecone: no API key: check the connection chosen for this node in Agent Connections'
+    assert glb.server.fetches == [('pinecone', ())]
+    assert glb.client is None
+
+
+def test_a_start_whose_config_still_stores_the_key_is_refused_before_the_connection_is_fetched():
+    """The resolver refuses the stored key at start as at save: nothing is fetched and no client is built."""
+    glb = _global(_KEY)
+    glb.glb.connConfig = {'apikey': _KEY}
+
+    with pytest.raises(ConfigError, match='unknown config key "apikey"'):
+        glb.beginGlobal()
+
+    assert glb.server.fetches == []
     assert glb.client is None
 
 
@@ -474,16 +506,14 @@ def test_one_client_serves_every_store_and_each_store_s_index_closes_at_the_end(
     client.Index.side_effect = open_index
     pinecone = MagicMock(name='Pinecone', return_value=client)
     monkeypatch.setattr(driver, 'Pinecone', pinecone)
-    glb = IGlobal()
-    glb.glb = types.SimpleNamespace(
-        logicalType=_LOGICAL_TYPE, connConfig={'apikey': f' {_KEY} '}, id='store_1', name='store_1'
-    )
+    # The connection's key, untrimmed as a person may paste it, and the two collections the stores name
+    glb = _global(f' {_KEY} ', scopes=('one', 'two'))
     glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(bag={}))
-    schema = rocketlib.getServiceSchema('pinecone')
+    schema = rocketlib.getServiceSchema('rocketride.pinecone')
 
     glb.beginGlobal()
-    one = glb.store_for(resolveConfig(schema, {'apikey': _KEY, 'collection': 'one'}))
-    two = glb.store_for(resolveConfig(schema, {'apikey': _KEY, 'collection': 'two'}))
+    one = glb.store_for(resolveConfig(schema, {'collection': 'one'}))
+    two = glb.store_for(resolveConfig(schema, {'collection': 'two'}))
     for store in (one, two, one, two):
         store._index().describe_index_stats()
     glb.endGlobal()

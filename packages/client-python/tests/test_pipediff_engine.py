@@ -69,7 +69,7 @@ def _sample_pipe():
     """A small but representative two-node RAG-ish pipeline."""
     return _pipe(
         [
-            _node('webhook_1', 'webhook', {'mode': 'Source', 'type': 'webhook'}),
+            _node('webhook_1', 'webhook', {'mode': 'Source', 'type': 'rocketride.webhook'}),
             _node(
                 'parse_1',
                 'parse',
@@ -737,7 +737,7 @@ def test_load_pipe_components_not_a_list_raises():
 
 def test_load_pipe_component_missing_id_raises():
     with pytest.raises(PipeDiffError, match="index 0 is missing a string 'id'"):
-        load_pipe({'schema': 2, 'components': [{'provider': 'webhook'}]})
+        load_pipe({'schema': 2, 'components': [{'provider': 'rocketride.webhook'}]})
 
 
 def test_load_pipe_component_not_object_raises():
@@ -1153,7 +1153,12 @@ def _child(component_id, provider, parent, x=20, **kwargs):
 
 
 def _grouped_pipe(
-    child_x=20, lane='questions', provider='llm_openai', child_config=None, extra_children=(), group_config=None
+    child_x=20,
+    lane='questions',
+    provider='rocketride.llm_openai',
+    child_config=None,
+    extra_children=(),
+    group_config=None,
 ):
     """A source node feeding an llm that lives inside ``group_1``."""
     llm = _child(
@@ -1192,11 +1197,11 @@ def test_grouped_child_wiring_is_diffed_as_edges():
 
 
 def test_grouped_child_provider_and_config_changes_are_reported_on_the_child():
-    old = _grouped_pipe(provider='llm_openai', child_config={'model': 'a'})
-    new = _grouped_pipe(provider='llm_anthropic', child_config={'model': 'b'})
+    old = _grouped_pipe(provider='rocketride.llm_openai', child_config={'model': 'a'})
+    new = _grouped_pipe(provider='rocketride.llm_anthropic', child_config={'model': 'b'})
     diff = diff_pipes(old, new)
     assert [(c.id, c.provider_old, c.provider_new) for c in _changes_by_kind(diff, 'provider')] == [
-        ('llm_1', 'llm_openai', 'llm_anthropic')
+        ('llm_1', 'rocketride.llm_openai', 'rocketride.llm_anthropic')
     ]
     assert [(c.id, [f.path for f in c.field_changes]) for c in _changes_by_kind(diff, 'config')] == [
         ('llm_1', ['config.model'])

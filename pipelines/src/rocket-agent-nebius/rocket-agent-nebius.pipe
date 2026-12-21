@@ -2,11 +2,11 @@
 	"components": [
 		{
 			"id": "webhook_1",
-			"provider": "webhook",
+			"provider": "rocketride.webhook",
 			"config": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "webhook"
+				"type": "rocketride.webhook"
 			},
 			"ui": {
 				"position": {
@@ -22,7 +22,7 @@
 		{
 			"id": "llm_nebius_1",
 			"name": "Nebius",
-			"provider": "llm_nebius",
+			"provider": "rocketride.llm_nebius",
 			"config": {},
 			"input": [
 				{
@@ -43,7 +43,7 @@
 		},
 		{
 			"id": "response_answers_1",
-			"provider": "response_answers",
+			"provider": "rocketride.response_answers",
 			"config": {
 				"laneName": "answers"
 			},

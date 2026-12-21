@@ -181,18 +181,18 @@ def _pipeline(project_id: str, *, label: str = 'doors', node_id: str = NODE_ID) 
         'components': [
             {
                 'id': 'webhook_1',
-                'provider': 'webhook',
-                'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
+                'provider': 'rocketride.webhook',
+                'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
             },
             {
                 'id': node_id,
-                'provider': 'test_doors',
+                'provider': 'rocketride.test_doors',
                 'config': {'label': label},
                 'input': [{'lane': 'text', 'from': 'webhook_1'}],
             },
             {
                 'id': 'response_1',
-                'provider': 'response',
+                'provider': 'rocketride.response',
                 'config': {'lanes': []},
                 'input': [{'lane': 'text', 'from': node_id}],
             },
@@ -550,7 +550,7 @@ async def test_each_rung_answers_with_its_own_caller_and_identity(rig, rung):
     # its own IGlobal (keyed by the caller's control, org, user and configuration), so that control is the
     # caller's own, on every rung, in the call's view and in the view beginGlobal read
     assert node['id'] == NODE_ID
-    assert node['provider'] == 'test_doors'
+    assert node['provider'] == 'rocketride.test_doors'
     assert node['controlId'] == caller['controlId']
     assert report['global']['node']['controlId'] == caller['controlId']
 

@@ -4,12 +4,13 @@
 // =============================================================================
 
 /**
- * The "Coder [slider] Builder" control at the foot of Rocket Builder's
- * sidebar, in the same place in both modes and in every module.
+ * The "Coder [slider] Builder" control in Rocket Builder's status bar, in the
+ * same place in both modes and whatever module the sidebar shows. It adds no
+ * height of its own, so the bar stays as tall as it was.
  */
 
 import React from 'react';
-import type { CSSProperties, ReactNode } from 'react';
+import type { CSSProperties } from 'react';
 import { useRocketMode } from './rocketMode';
 import type { RocketMode } from './rocketMode';
 
@@ -28,7 +29,8 @@ const styles = {
 		alignItems: 'center',
 		justifyContent: 'center',
 		gap: 6,
-		padding: '4px 12px',
+		// No height of its own: it sits in the status bar and must never make that bar taller
+		padding: 0,
 		flexShrink: 0,
 		fontFamily: 'var(--rr-font-family)',
 		fontSize: 11,
@@ -36,7 +38,8 @@ const styles = {
 	label: (on: boolean): CSSProperties => ({
 		border: 'none',
 		background: 'none',
-		padding: '2px 2px',
+		padding: '0 2px',
+		lineHeight: '16px',
 		cursor: 'pointer',
 		font: 'inherit',
 		color: on ? 'var(--rr-text-primary)' : 'var(--rr-text-secondary)',
@@ -64,18 +67,6 @@ const styles = {
 		boxShadow: '0 1px 2px rgba(0, 0, 0, 0.3)',
 		transition: 'left 120ms ease',
 	}),
-	/** A module body with the slider under it: the body scrolls, the slider stays. */
-	column: {
-		display: 'flex',
-		flexDirection: 'column',
-		height: '100%',
-		minHeight: 0,
-	} as CSSProperties,
-	columnBody: {
-		flex: 1,
-		minHeight: 0,
-		overflow: 'auto',
-	} as CSSProperties,
 };
 
 // =============================================================================
@@ -109,16 +100,3 @@ export const ModeSlider: React.FC = () => {
 		</div>
 	);
 };
-
-/**
- * A sidebar module that brings its own body (Files, Source Control), with the
- * slider at its foot.
- *
- * @param props.children - The module's body.
- */
-export const WithModeSlider: React.FC<{ children: ReactNode }> = ({ children }) => (
-	<div style={styles.column}>
-		<div style={styles.columnBody}>{children}</div>
-		<ModeSlider />
-	</div>
-);

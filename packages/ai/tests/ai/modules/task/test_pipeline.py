@@ -18,6 +18,7 @@ from ai.modules.task.pipeline import (
     FORMAT_MARKER_MISSING,
     FORMAT_MARKER_MISSING_VERSION,
     format_marker_problem,
+    node_name_problem,
     resolve_implied_source,
 )
 
@@ -237,3 +238,132 @@ def test_no_marker_is_refused_and_a_registry_version_says_to_publish_again():
     assert format_marker_problem({'components': []}) == FORMAT_MARKER_MISSING
     assert format_marker_problem({'components': []}, version=True) == FORMAT_MARKER_MISSING_VERSION
     assert format_marker_problem('not a pipeline') == FORMAT_MARKER_MISSING
+
+
+def _named(provider, **component):
+    return {'schema': 2, 'components': [{'id': 'hook_1', 'provider': provider, **component}]}
+
+
+@pytest.mark.parametrize('provider', ['rocketride.webhook', 'acme.echo', 'RocketRide.Webhook'])
+def test_a_node_named_in_full_passes(provider):
+    assert node_name_problem(_named(provider)) is None
+    assert format_marker_problem(_named(provider)) is None
+
+
+def test_a_node_named_without_its_namespace_is_refused_with_the_name_to_write():
+    said = node_name_problem(_named('webhook'))
+
+    assert said == (
+        'Pipeline component "hook_1" names its node "webhook" without its namespace: write the node\'s full '
+        'name, "rocketride.webhook" for a node the platform ships'
+    )
+    # Every door asks the format refusal, so each of them refuses it in these words
+    assert format_marker_problem(_named('webhook')) == said
+    assert format_marker_problem(_named('webhook'), version=True) == f'{said}, and publish the pipeline again'
+
+
+def test_a_component_without_an_id_is_named_by_its_place():
+    pipeline = {'schema': 2, 'components': [{'id': 'a', 'provider': 'acme.echo'}, {'provider': 'webhook'}]}
+
+    assert node_name_problem(pipeline).startswith('Pipeline component 2 names its node "webhook"')
+
+
+def test_a_sources_type_is_the_nodes_full_name_too():
+    # The engine loads a source by its config's type, so a bare one there names a node that does not exist
+    bare = _named('rocketride.webhook', config={'mode': 'Source', 'type': 'webhook'})
+    full = _named('rocketride.webhook', config={'mode': 'Source', 'type': 'rocketride.webhook'})
+    absent = _named('rocketride.webhook', config={'mode': 'Source'})
+
+    assert node_name_problem(bare) == (
+        'Pipeline component "hook_1" is a source whose "type" is "webhook": write the node\'s full name there '
+        'too, "rocketride.webhook"'
+    )
+    assert node_name_problem(full) is None and node_name_problem(absent) is None
+
+
+@pytest.mark.parametrize('stated', ['webhook', 'rocketride.tools'])
+def test_the_source_the_pipeline_names_is_checked_without_a_mode(stated):
+    # The engine makes the named source a source and loads it by its type, mode or none (pipeline_config.cpp)
+    pipeline = {**_named('rocketride.webhook', config={'type': stated}), 'source': 'hook_1'}
+
+    assert node_name_problem(pipeline) == (
+        f'Pipeline component "hook_1" is a source whose "type" is "{stated}": write the node\'s full name there '
+        'too, "rocketride.webhook"'
+    )
+
+
+def test_a_source_mode_in_any_case_is_a_source():
+    # The engine reads the mode without its case (validate_pipeline.cpp), so "source" marks one too
+    pipeline = _named('rocketride.webhook', config={'mode': 'source', 'type': 'webhook'})
+
+    assert node_name_problem(pipeline) == (
+        'Pipeline component "hook_1" is a source whose "type" is "webhook": write the node\'s full name there '
+        'too, "rocketride.webhook"'
+    )
+
+
+def test_a_type_of_a_node_that_is_no_source_is_the_nodes_own_setting():
+    assert node_name_problem(_named('rocketride.search_exa', config={'type': 'keyword'})) is None
+    # Nor when the pipeline names another component its source
+    hook = {'id': 'hook_1', 'provider': 'rocketride.webhook'}
+    search = {'id': 'search_1', 'provider': 'rocketride.search_exa', 'config': {'type': 'keyword'}}
+    pipeline = {'schema': 2, 'source': 'hook_1', 'components': [hook, search]}
+    assert node_name_problem(pipeline) is None
+
+
+def _two_sources(hook_type):
+    """The search node is the pipeline's own source; the webhook beside it carries the given type."""
+    hook = {'id': 'hook_1', 'provider': 'rocketride.webhook', 'config': {'type': hook_type}}
+    search = {'id': 'search_1', 'provider': 'rocketride.search_exa', 'config': {'type': 'keyword'}}
+    return {'schema': 2, 'source': 'search_1', 'components': [hook, search]}
+
+
+def test_the_source_the_request_names_overrides_the_pipelines_own():
+    # A run of hook_1 never loads search_1 by its type, so its type is the search node's own setting
+    pipeline = _two_sources('rocketride.webhook')
+
+    assert node_name_problem(pipeline, 'hook_1') is None
+    assert format_marker_problem(pipeline, source='hook_1') is None
+    # Without the request's source, the pipeline's own is the one checked, as before
+    assert node_name_problem(pipeline).startswith('Pipeline component "search_1" is a source whose "type" is "keyword"')
+
+
+def test_the_source_the_request_names_is_checked():
+    said = (
+        'Pipeline component "hook_1" is a source whose "type" is "webhook": write the node\'s full name there '
+        'too, "rocketride.webhook"'
+    )
+
+    assert node_name_problem(_two_sources('webhook'), 'hook_1') == said
+    assert format_marker_problem(_two_sources('webhook'), version=True, source='hook_1') == (
+        f'{said}, and publish the pipeline again'
+    )
+
+
+def test_a_source_mode_the_run_does_not_use_is_not_checked():
+    # The engine opens only the named source by its type (task/pipe/Pipeline.cpp beginTask); another component
+    # whose mode is Source is never loaded by it in this run, and its own run checks it when it starts
+    other = {'id': 'chat_1', 'provider': 'rocketride.chat', 'config': {'mode': 'Source', 'type': 'chat'}}
+    pipeline = {**_two_sources('rocketride.webhook'), 'source': 'hook_1'}
+    pipeline['components'].append(other)
+
+    assert node_name_problem(pipeline) is None
+    assert node_name_problem(pipeline, 'chat_1').startswith('Pipeline component "chat_1" is a source')
+
+
+@pytest.mark.parametrize(
+    'component', ['text', None, {'id': 'a'}, {'id': 'a', 'provider': 7}, {'id': 'a', 'provider': ''}]
+)
+def test_what_the_component_checks_refuse_is_left_to_them(component):
+    assert node_name_problem({'schema': 2, 'components': [component]}) is None
+
+
+def test_a_canvas_note_names_no_node_and_gets_no_namespace_sentence():
+    # The builder saves a note as a component whose provider is the note marker: it is no node's name
+    note = {'id': 'annotation_1', 'provider': 'annotation', 'config': {'content': 'why this is wired so'}}
+    pipeline = {'schema': 2, 'components': [{'id': 'hook_1', 'provider': 'rocketride.webhook'}, note]}
+
+    assert node_name_problem(pipeline) is None
+    # A node named bare beside it is still the one refused
+    pipeline['components'].append({'id': 'llm_1', 'provider': 'llm_openai'})
+    assert node_name_problem(pipeline).startswith('Pipeline component "llm_1" names its node "llm_openai"')

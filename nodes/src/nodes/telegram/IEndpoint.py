@@ -247,8 +247,10 @@ class IEndpoint(IEndpointBase):
         info = {
             'url-text': 'Telegram Bot',
             'url-link': 'https://t.me/',
-            'auth-text': 'Bot Token (last 6 chars)',
-            'auth-key': f'...{self._bot_token[-6:]}' if len(self._bot_token) >= 6 else '(set)',
+            'auth-text': 'Bot Token',
+            # None of the token is shown: the monitor masks whole secret values only, so a slice of one is
+            # shown as written
+            'auth-key': '(set)',
         }
         monitorUser([info])
         monitorStatus('Telegram Bot ready - waiting for messages')
@@ -567,7 +569,7 @@ class IEndpoint(IEndpointBase):
     def _run_text_pipeline(self, text: str, chat_id: int) -> str:
         """Push a text message through the pipeline on the text lane.
 
-        Constructs a pipeline entry with a ``telegram://`` URL, writes the
+        Constructs a pipeline entry with a ``rocketride.telegram://`` URL, writes the
         plain text to the pipe, closes it, and extracts the first answer from
         the response. Reports byte counts to monitorCompleted/monitorFailed.
         This method is blocking and must be called via asyncio.to_thread.
@@ -584,7 +586,7 @@ class IEndpoint(IEndpointBase):
         """
         entry = getObject(
             obj={
-                'url': f'telegram://{chat_id}/{uuid.uuid4()}',
+                'url': f'rocketride.telegram://{chat_id}/{uuid.uuid4()}',
                 'name': text[:200],
             }
         )
@@ -660,7 +662,7 @@ class IEndpoint(IEndpointBase):
         """
         entry = getObject(
             obj={
-                'url': f'telegram://{chat_id}/{file_id}',
+                'url': f'rocketride.telegram://{chat_id}/{file_id}',
                 'name': file_id,
                 'size': len(file_data),
                 'mimeType': mime_type,

@@ -227,16 +227,22 @@ async function writeSeeds(stats, { seedDir, copySeed, recordSeed, forget }, pack
 		seen.set(entry.id, entry);
 	}
 
-	// One namespace across apps and nodes: the rail refuses a node under an app's id, so the
-	// build says so first. The app build checks the other way (scripts/lib/registerApp.js)
+	// One namespace across apps, nodes and pipelines: the rail refuses a node under an app's or a
+	// pipeline's id, so the build says so first. The app build checks the other way
+	// (scripts/lib/registerApp.js), and so does the pipeline build (pipelines/scripts/tasks.js)
 	const refuseAppIds = () => {
-		const taken = seedIdsOf(path.join(seedDir, 'apps.json'), 'apps');
-		for (const entry of entries) {
-			if (taken.has(entry.id.toLowerCase())) {
-				throw new Error(
-					`${entry.moduleId}/${entry.services} defines ${entry.id}, which is an app's id: ` +
-						'a node and an app may not share one. Change the protocol of the definition.'
-				);
+		for (const [file, key, kind, other] of [
+			['apps.json', 'apps', "an app's", 'an app'],
+			['pipes.json', 'pipes', "a pipeline's", 'a pipeline'],
+		]) {
+			const taken = seedIdsOf(path.join(seedDir, file), key);
+			for (const entry of entries) {
+				if (taken.has(entry.id.toLowerCase())) {
+					throw new Error(
+						`${entry.moduleId}/${entry.services} defines ${entry.id}, which is ${kind} id: ` +
+							`a node and ${other} may not share one. Change the protocol of the definition.`
+					);
+				}
 			}
 		}
 	};
@@ -259,7 +265,7 @@ async function writeSeeds(stats, { seedDir, copySeed, recordSeed, forget }, pack
 	await recordSeed(manifest, 'seed/nodes.json');
 }
 
-// The ids a seed manifest lists under `key` ('apps' in apps.json, 'nodes' in nodes.json), in
+// The ids a seed manifest lists under `key` ('apps' in apps.json, 'nodes' in nodes.json, 'pipes' in pipes.json), in
 // lower case; none when the build has not written that manifest (yet)
 function seedIdsOf(file, key) {
 	if (!fs.existsSync(file)) return new Set();
@@ -276,9 +282,12 @@ function seedEntries(name, srcDir, services) {
 		.sort()
 		.map((file) => {
 			const definition = JSON.parse(services[file]);
-			const logicalType = String(definition.protocol ?? '').replace(/:\/\/$/, '');
-			if (!logicalType) throw new Error(`${name}/${file} names no protocol`);
-			const id = `${PLATFORM_DEVELOPER_ID}.${logicalType}`;
+			// The protocol is the node's id: the name the rail, a pipeline and the engine know it by
+			const id = String(definition.protocol ?? '').replace(/:\/\/$/, '');
+			if (!id) throw new Error(`${name}/${file} names no protocol`);
+			if (!id.startsWith(`${PLATFORM_DEVELOPER_ID}.`) || id.indexOf('.') !== id.lastIndexOf('.'))
+				throw new Error(`${name}/${file}: protocol must be ${PLATFORM_DEVELOPER_ID}.<name>://, not ${id}://`);
+			const logicalType = id.slice(PLATFORM_DEVELOPER_ID.length + 1);
 			const description = definition.description ?? '';
 			return {
 				id,

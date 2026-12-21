@@ -50,7 +50,7 @@ import { Output } from '../output';
 import { addConnectionOptions, connectClient, disconnectAll, promptHidden, promptLine, runCliCommand, ConnectionOptions } from '../common';
 import { ENV_DEV_URI, ENV_DEV_APIKEY, ENV_DEPLOY_URI, ENV_DEPLOY_APIKEY, writeDotEnv } from '../env';
 import { dotEnvStageableByGit, dotEnvTrackedByGit, readDotEnv } from '../../../../client-common/typescript/src/env';
-import { toHttpBase, writeIfChanged, fetchArtifact, installDocsBundle, syncServiceCatalog, installStub, ensureGitignore } from '../../../../client-common/typescript/src/provision';
+import { toHttpBase, writeIfChanged, fetchArtifact, installDocsBundle, syncServiceCatalog, ServiceCatalogSyncRefused, checkWorkspaceCache, installStub, ensureGitignore } from '../../../../client-common/typescript/src/provision';
 import { generatePkce, buildAuthorizeUrl } from '../../../../client-common/typescript/src/pkce';
 import { DEFAULT_ZITADEL_URL, DEFAULT_CLI_CLIENT_ID } from '../../../../client-common/typescript/src/auth-defaults';
 
@@ -602,6 +602,17 @@ pair unless --no-deploy.`,
 			await runCliCommand(options, async (out) => {
 				const workspaceRoot = process.cwd();
 
+				// step: before anything is written, .rocketride must be a folder of its
+				// own: through a link every download, docs install and catalog write
+				// below would land where it points
+				try {
+					checkWorkspaceCache(workspaceRoot, (line) => out.line(line));
+				} catch (err) {
+					if (!(err instanceof ServiceCatalogSyncRefused)) throw err;
+					out.result({ workspaceRoot, initialized: false, catalog: { refused: err.message } });
+					return 1;
+				}
+
 				// step: credentials — reuse a valid pair (flags, shell, or .env), else login
 				let uri = process.env[ENV_DEV_URI] || '';
 				let apikey = process.env[ENV_DEV_APIKEY] || '';
@@ -637,12 +648,50 @@ pair unless --no-deploy.`,
 					apikey = login.apikey;
 				}
 
-				// step: services catalog + schemas over one connection
+				// step: services catalog + schemas over one connection: the list,
+				// then the full definition of each node that is missing or whose
+				// digest changed, one node per request
 				const client = await connectClient({ uri, apikey });
 				const servicesResponse = await client.getServices();
 				const services = (servicesResponse.services || {}) as Record<string, unknown>;
-				syncServiceCatalog(workspaceRoot, services, (line) => out.line(line));
+				let catalog: Record<string, unknown>;
+				let catalogDegraded = false;
+				try {
+					const synced = await syncServiceCatalog(
+						workspaceRoot,
+						services,
+						(name) => client.getService(name),
+						(line) => out.line(line),
+						{ engineVersion: servicesResponse.version }
+					);
+					catalog = { ...synced };
+					if (synced.failed.length > 0) {
+						// The rest of the catalog is current; the next init fetches these again
+						catalogDegraded = true;
+						out.line(`warning: the service catalog is incomplete: ${synced.failed.length} node(s) could not be fetched (${synced.failed.join(', ')}); run \`rocketride init\` again to retry them.`);
+					}
+					if (synced.notRemoved.length > 0) {
+						// An older entry the platform would not let go of still sits beside the current files
+						catalogDegraded = true;
+						out.line(`warning: the service catalog is incomplete: ${synced.notRemoved.length} older entr(ies) could not be removed from .rocketride/schema (${synced.notRemoved.join(', ')}); run \`rocketride init\` again once nothing holds them.`);
+					}
+				} catch (err) {
+					if (!(err instanceof ServiceCatalogSyncRefused)) throw err;
+					// .rocketride became a link (or another folder) while init ran: it stops here, writing nothing more
+					await disconnectAll();
+					out.result({ uri, workspaceRoot, initialized: false, catalog: { refused: err.message } });
+					return 1;
+				}
 				await disconnectAll();
+
+				// step: .rocketride once more, right before the package and docs writes below (see the first check)
+				try {
+					checkWorkspaceCache(workspaceRoot, (line) => out.line(line));
+				} catch (err) {
+					if (!(err instanceof ServiceCatalogSyncRefused)) throw err;
+					out.result({ uri, workspaceRoot, initialized: false, catalog: { refused: err.message } });
+					return 1;
+				}
 
 				// step: vendor the platform packages from the same server
 				const base = toHttpBase(uri);
@@ -688,15 +737,22 @@ pair unless --no-deploy.`,
 						// client — that is not an initialized workspace; only
 						// --no-install defers the link intentionally
 						out.line('pnpm install failed — run it manually to link the vendored client.');
-						out.result({ uri, workspaceRoot, initialized: false, installFailed: true });
+						out.result({ uri, workspaceRoot, initialized: false, installFailed: true, catalog });
 						return 1;
 					}
 				}
 
 				out.line('');
+				if (catalogDegraded) {
+					// Everything else is on disk; the catalog said above what it could not do
+					out.line(`Workspace set up against ${uri}, but its service catalog is not complete.`);
+					out.line('Run `rocketride init` again once the warning above is resolved.');
+					out.result({ uri, workspaceRoot, initialized: false, catalog });
+					return 1;
+				}
 				out.line(`Workspace initialized against ${uri}.`);
 				out.line('Docs: .rocketride/docs/ROCKETRIDE_README.md is the starting point.');
-				out.result({ uri, workspaceRoot, initialized: true });
+				out.result({ uri, workspaceRoot, initialized: true, catalog });
 				return 0;
 			});
 		});

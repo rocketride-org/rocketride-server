@@ -1531,12 +1531,12 @@ class TestValidationOperations:
                 'components': [
                     {
                         'id': 'webhook_1',
-                        'provider': 'webhook',
-                        'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
+                        'provider': 'rocketride.webhook',
+                        'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
                     },
                     {
                         'id': 'response_1',
-                        'provider': 'response',
+                        'provider': 'rocketride.response',
                         'config': {'lanes': []},
                         'input': [{'lane': 'text', 'from': 'webhook_1'}],
                     },
@@ -1568,12 +1568,12 @@ class TestValidationOperations:
                 'components': [
                     {
                         'id': 'webhook_1',
-                        'provider': 'webhook',
-                        'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
+                        'provider': 'rocketride.webhook',
+                        'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
                     },
                     {
                         'id': 'response_1',
-                        'provider': 'response',
+                        'provider': 'rocketride.response',
                         'config': {'lanes': []},
                         'input': [{'lane': 'text', 'from': 'does_not_exist'}],
                     },

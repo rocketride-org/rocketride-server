@@ -2164,6 +2164,16 @@ class DataConn(DAPConn):
         except Exception as e:
             # Mark pipe as failed
             conn_pipe.has_failed = True
+            # The OBJECT fails too, not only the binding: a write this server
+            # refused (data that does not parse for its lane, bytes that are
+            # not UTF-8) leaves an object that is not what the caller sent,
+            # so the close answers with this error instead of a clean object.
+            # A node's own error has already failed the object through the
+            # engine and keeps it (the first error stands), and a cancelled
+            # request is left to the cancel, which marks it itself
+            entry = conn_pipe.entry
+            if entry is not None and not conn_pipe.cancelled and not entry.objectFailed:
+                entry.completionCode(Ec.Failed, f'The write was refused: {e}')
             self.debug_message(f'Error handling write request: {e}')
             raise
 

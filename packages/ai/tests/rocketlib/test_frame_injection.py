@@ -68,8 +68,13 @@ PIPELINE = {
         'schema': 2,
         'source': 'prompt_1',
         'components': [
-            {'id': 'prompt_1', 'provider': 'prompt', 'config': {}},
-            {'id': 'response_1', 'provider': 'response', 'config': {}, 'input': [{'lane': 'text', 'from': 'prompt_1'}]},
+            {'id': 'prompt_1', 'provider': 'rocketride.prompt', 'config': {}},
+            {
+                'id': 'response_1',
+                'provider': 'rocketride.response',
+                'config': {},
+                'input': [{'lane': 'text', 'from': 'prompt_1'}],
+            },
         ],
     }
 }
@@ -311,7 +316,7 @@ target = loader.target
 pipe = target.getPipe('none')
 
 def run():
-    pipe.open(getObject(obj={'url': 'discord://1/2', 'name': 'one'}))
+    pipe.open(getObject(obj={'url': 'rocketride.discord://1/2', 'name': 'one'}))
     pipe.writeText('hello')
 
 case('node-raises', run)

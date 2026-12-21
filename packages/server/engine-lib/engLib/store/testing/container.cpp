@@ -55,9 +55,9 @@ Error IFilterTest::connect(
 						"keystore": "kvsfile://data/keystore.json",
 						"service": {
 							"filters": [],
-							"key": "null://Null",
+							"key": "rocketride.null://Null",
 							"name": "Null endpoint",
-							"type": "null",
+							"type": "rocketride.null",
 							"mode": "target",
 							"parameters": {}
                         }
@@ -75,7 +75,7 @@ Error IFilterTest::connect(
     bool isTargetMode = openMode == OPEN_MODE::TARGET;
     if (!isTargetMode) task["config"]["service"]["mode"] = "source";
 
-    if (!isTargetMode) task["config"]["service"]["filters"].append("null");
+    if (!isTargetMode) task["config"]["service"]["filters"].append("rocketride.null");
     for (auto &filter : m_filters) {
         task["config"]["service"]["filters"].append(filter);
     }

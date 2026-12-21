@@ -257,7 +257,7 @@ empty name, `RuntimeError` for an unknown service); it never returns `None`.
 ```python
 services = (await client.get_services())['services']
 need_connection = [name for name, s in services.items() if 'credentials' in s]
-ocr = await client.get_service('ocr')  # raises if unknown
+ocr = await client.get_service('rocketride.ocr')  # raises if unknown
 ```
 
 ## Liveness
