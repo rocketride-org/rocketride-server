@@ -45,7 +45,7 @@ STUB_MODULE_NAMES = (
     'ai',
     'ai.common',
     'ai.common.utils',
-    'ai.common.utils.outbound',
+    'ai.common.utils.connection_origin',
     'ai.common.tools',
     'ai.common.avi',
     'ai.common.avi.descriptor',
@@ -295,9 +295,9 @@ def install_stubs(*, real_tools_base: bool = False, stub_network: bool = True) -
     tool_args = _load_source('_tool_masky_test_tool_args', _COMMON / 'utils' / 'tool_args.py')
     for name in _TOOL_ARGS_NAMES:
         setattr(utils, name, getattr(tool_args, name))
-    outbound = _load_source('_tool_masky_test_outbound', _COMMON / 'utils' / 'outbound.py')
-    utils.outbound = outbound
-    sys.modules['ai.common.utils.outbound'] = outbound
+    connection_origin = _load_source('_tool_masky_test_connection_origin', _COMMON / 'utils' / 'connection_origin.py')
+    utils.connection_origin = connection_origin
+    sys.modules['ai.common.utils.connection_origin'] = connection_origin
 
     if real_tools_base:
         tools_base = _load_source('_tool_masky_test_tools', _COMMON / 'tools.py').ToolsBase
