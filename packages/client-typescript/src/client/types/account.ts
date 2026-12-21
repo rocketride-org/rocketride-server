@@ -228,8 +228,10 @@ export interface InboxTeam {
 /**
  * One line of the signed-in person's inbox in the active workspace.
  * `key` is stable across reads; `at` is epoch seconds (server time).
+ * `asked` is a member's open request for an app (admins only; `who` is the
+ * asker's display name); `request` is the asker's own request once answered.
  */
-export type InboxLine = { key: string; kind: 'tokens'; at: number; state: 'out' | 'low'; paid: boolean; workspace: string } | { key: string; kind: 'team_added'; at: number; app: InboxApp; team: InboxTeam } | { key: string; kind: 'team_joined'; at: number; team: InboxTeam };
+export type InboxLine = { key: string; kind: 'tokens'; at: number; state: 'out' | 'low'; paid: boolean; workspace: string } | { key: string; kind: 'team_added'; at: number; app: InboxApp; team: InboxTeam } | { key: string; kind: 'team_joined'; at: number; team: InboxTeam } | { key: string; kind: 'asked'; at: number; who: string; app: InboxApp; status: 'open' } | { key: string; kind: 'request'; at: number; status: 'granted' | 'declined'; app: InboxApp };
 
 /** The reply of `getInbox`: the lines, standing ones first, then newest first. */
 export interface InboxReply {

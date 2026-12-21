@@ -16,7 +16,9 @@ import { Bell as BellIcon } from 'lucide-react';
 import type { InboxLine } from 'rocketride';
 
 import { AnchoredPopup } from '../../components/AnchoredPopup';
+import { ConnectionManager } from '../../connection/connection';
 import { openBillingSettings } from '../billing/components/PlanTokensCard';
+import { REQUESTS_SECTION_ID } from '../requests/RequestsSettings';
 import { BellPanel } from './BellPanel';
 import { bellLabel, clickAction } from './inboxModel';
 import { useInbox } from './useInbox';
@@ -69,6 +71,22 @@ const styles = {
 };
 
 // =============================================================================
+// THE CLICK
+// =============================================================================
+
+/**
+ * Runs a row's click: a tokens line opens Settings on Billing, a request to
+ * answer opens Settings on Requests, any other line opens nothing.
+ *
+ * @param l - The clicked line.
+ */
+export function openLine(l: InboxLine): void {
+	const action = clickAction(l);
+	if (action === 'billing') openBillingSettings();
+	else if (action === 'requests') ConnectionManager.getInstance().emit('shell:openOverlay', { id: 'settings', section: REQUESTS_SECTION_ID });
+}
+
+// =============================================================================
 // COMPONENT
 // =============================================================================
 
@@ -96,7 +114,7 @@ export function Bell(): React.ReactElement | null {
 	const close = useCallback(() => setOpen(false), []);
 
 	const onLine = useCallback((l: InboxLine) => {
-		if (clickAction(l) === 'billing') openBillingSettings();
+		openLine(l);
 		setOpen(false);
 	}, []);
 

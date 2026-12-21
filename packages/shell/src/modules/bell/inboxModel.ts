@@ -21,13 +21,14 @@ import type { ShellPrefsMap, TypedPrefsStore } from '../../components/workspace/
 
 /**
  * Whether a line stands until its cause is gone (the workspace is out of
- * tokens): it lights the dot even after it was seen.
+ * tokens, or a request is still open): it lights the dot even after it
+ * was seen.
  *
  * @param l - The line.
  * @returns True for a standing line.
  */
 export function isStanding(l: InboxLine): boolean {
-	return l.kind === 'tokens' && l.state === 'out';
+	return (l.kind === 'tokens' && l.state === 'out') || (l.kind === 'asked' && l.status === 'open');
 }
 
 /**
@@ -113,17 +114,22 @@ export function bellLabel(n: number): string {
 	return n > 0 ? `Notifications, ${n} new` : 'Notifications';
 }
 
+/** Whether a line belongs in "Waiting on you": the tokens line and requests to answer. */
+function isWaiting(l: InboxLine): boolean {
+	return l.kind === 'tokens' || l.kind === 'asked';
+}
+
 /**
  * The lines split into the panel's two sections.
  *
  * @param lines - The lines.
- * @returns `waiting` (the tokens line) and `earlier` (the rest), each newest first.
+ * @returns `waiting` (the tokens line and requests to answer) and `earlier` (the rest), each newest first.
  */
 export function sections(lines: InboxLine[]): { waiting: InboxLine[]; earlier: InboxLine[] } {
 	const newest = [...lines].sort((a, b) => b.at - a.at);
 	return {
-		waiting: newest.filter((l) => l.kind === 'tokens'),
-		earlier: newest.filter((l) => l.kind !== 'tokens'),
+		waiting: newest.filter(isWaiting),
+		earlier: newest.filter((l) => !isWaiting(l)),
 	};
 }
 
@@ -141,6 +147,10 @@ export function lineText(l: InboxLine): { text: string; sub?: string } {
 		}
 		case 'team_added':
 			return { text: `${l.team.name} added ${l.app.name}` };
+		case 'asked':
+			return { text: `${l.who} asked for ${l.app.name}` };
+		case 'request':
+			return { text: l.status === 'granted' ? `You have ${l.app.name} now` : `Your request for ${l.app.name} was declined` };
 		default:
 			return { text: `You were added to ${l.team.name}` };
 	}
@@ -158,6 +168,10 @@ export function kindLabel(l: InboxLine): string {
 			return 'Billing';
 		case 'team_added':
 			return l.team.whole ? 'From your workspace' : 'From your team';
+		case 'asked':
+			return 'Request';
+		case 'request':
+			return 'Your request';
 		default:
 			return 'Your teams';
 	}
@@ -194,15 +208,18 @@ export function metaLine(l: InboxLine): string {
 // THE CLICK
 // =============================================================================
 
-/** What a row click does: open Settings on Billing, or just close the panel. */
-export type BellClick = 'billing' | 'close';
+/** What a row click does: open Settings on Billing or on Requests, or just close the panel. */
+export type BellClick = 'billing' | 'requests' | 'close';
 
 /**
- * What clicking a line does.
+ * What clicking a line does. A request to answer opens Settings > Requests;
+ * the bell itself has no Approve or Decline.
  *
  * @param l - The line.
  * @returns The action.
  */
 export function clickAction(l: InboxLine): BellClick {
-	return l.kind === 'tokens' ? 'billing' : 'close';
+	if (l.kind === 'tokens') return 'billing';
+	if (l.kind === 'asked') return 'requests';
+	return 'close';
 }

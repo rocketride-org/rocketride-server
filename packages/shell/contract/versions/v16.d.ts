@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T00:23:33.294Z
-// Source commit: b5d7261454a7860e0658da47cf9fecb7f8575c7e
+// Generated:     2026-12-21T00:25:28.441Z
+// Source commit: 0ea5b7d62f8318d3cfaedaf352c1c779e8af6d72
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -1129,6 +1129,8 @@ export interface InboxTeam {
 /**
  * One line of the signed-in person's inbox in the active workspace.
  * `key` is stable across reads; `at` is epoch seconds (server time).
+ * `asked` is a member's open request for an app (admins only; `who` is the
+ * asker's display name); `request` is the asker's own request once answered.
  */
 export type InboxLine = {
     key: string;
@@ -1148,6 +1150,19 @@ export type InboxLine = {
     kind: "team_joined";
     at: number;
     team: InboxTeam;
+} | {
+    key: string;
+    kind: "asked";
+    at: number;
+    who: string;
+    app: InboxApp;
+    status: "open";
+} | {
+    key: string;
+    kind: "request";
+    at: number;
+    status: "granted" | "declined";
+    app: InboxApp;
 };
 /** The reply of `getInbox`: the lines, standing ones first, then newest first. */
 export interface InboxReply {
