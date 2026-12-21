@@ -10,14 +10,16 @@
  * to another page and back keeps it; a page load or a new workspace starts it
  * afresh. A window resize is weighed against the latch only once it has
  * settled for {@link SETTLE_MS}, so dragging a window's edge past the fit
- * does not end the look halfway; the sizes follow the live window. While the
+ * does not flip the look halfway; the sizes follow the live window. The
+ * window never ends the latch: too narrow for the apps draws the usual grid,
+ * and Day 1 comes back once it is wide enough again. While the
  * Desktop is frozen the block never gets narrower than it was, so a drop into
  * a new group does not squeeze it.
  */
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ViewportSize } from '../../hooks/useViewportSize';
-import { PHONE_MAX, composedFit, composedNext, d1Metrics, day1Layout, type ComposedGroup, type ComposedState, type Day1Layout } from './day1Layout';
+import { PHONE_MAX, composedFit, composedNext, composedShows, d1Metrics, day1Layout, type ComposedGroup, type ComposedState, type Day1Layout } from './day1Layout';
 import type { TileStyle } from './tileStyle';
 
 /** How long a resize must rest before the latch weighs it, in ms. */
@@ -80,12 +82,13 @@ export function useComposed(i: { workspaceId: string; live: ViewportSize; groups
 
 	const phone = settled.w <= PHONE_MAX;
 	const before = latches.get(i.workspaceId) ?? null;
-	const fit = composedFit(settled.w, d1Metrics(settled.w, settled.h));
 	// Pure, and gives back the same state when nothing changed, so a repeated render changes nothing
-	const next = composedNext(before, { groups: i.groups, fit, frozen: i.frozen, phone, firstDay: firstDays.has(i.workspaceId) });
+	const next = composedNext(before, { groups: i.groups, frozen: i.frozen, phone, firstDay: firstDays.has(i.workspaceId) });
 	if (next !== before) latches.set(i.workspaceId, next);
 
-	const composed = !phone && !!next?.on && i.n > 0;
+	// The window is weighed here, not in the latch, with the count from before a freeze so a drop does not flip it
+	const fit = composedFit(settled.w, d1Metrics(settled.w, settled.h));
+	const composed = i.n > 0 && composedShows(next, { n: i.frozen ? held.current : i.n, fit, phone });
 	const n = i.frozen ? Math.max(i.n, held.current) : i.n;
 	return {
 		composed,
@@ -98,14 +101,15 @@ export function useComposed(i: { workspaceId: string; live: ViewportSize; groups
  * end it (an add made on another page): it then comes back as it was, without
  * the new apps, and makes the change once it has settled in.
  *
- * @param i - The workspace, the window size and the groups with the new apps.
+ * @param i - The workspace, the window size, the groups with the new apps and how many apps were drawn before them.
  * @returns True when the new apps end the Day 1 look.
  */
-export function endsDay1(i: { workspaceId: string; size: ViewportSize; groups: readonly ComposedGroup[] }): boolean {
+export function endsDay1(i: { workspaceId: string; size: ViewportSize; groups: readonly ComposedGroup[]; n: number }): boolean {
 	const before = latches.get(i.workspaceId) ?? null;
 	if (!before?.on || i.size.w <= PHONE_MAX) return false;
-	const fit = composedFit(i.size.w, d1Metrics(i.size.w, i.size.h));
-	return !composedNext(before, { groups: i.groups, fit, frozen: false, phone: false })?.on;
+	// Not drawn at this width: there is no Day 1 look to end, so nothing is held back
+	if (!composedShows(before, { n: i.n, fit: composedFit(i.size.w, d1Metrics(i.size.w, i.size.h)), phone: false })) return false;
+	return !composedNext(before, { groups: i.groups, frozen: false, phone: false })?.on;
 }
 
 /** The apps each workspace's Desktop drew last, for the session (absent: not drawn yet). */

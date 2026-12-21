@@ -553,7 +553,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		if (!composed || !showHeader || arrivals.atMount.length === 0 || prefersReducedMotion()) return null;
 		const shown = layout ? day1Groups(showGroups(layout, allApps)) : null;
 		const groups = shown ? shown.map((group) => ({ id: group.id, n: group.apps.length })) : [{ id: 'all', n: allApps.length }];
-		return endsDay1({ workspaceId, size: viewport, groups }) ? new Set(arrivals.atMount) : null;
+		return endsDay1({ workspaceId, size: viewport, groups, n: allApps.length - arrivals.atMount.length }) ? new Set(arrivals.atMount) : null;
 	});
 	const deferred = useRef(deferIds);
 	useEffect(() => {

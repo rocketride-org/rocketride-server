@@ -13,7 +13,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { balancedGrid, composedFit, composedNext, d1Lay, d1Metrics, day1Layout, type ComposedState } from './day1Layout';
+import { balancedGrid, composedFit, composedNext, composedShows, d1Lay, d1Metrics, day1Layout, type ComposedState } from './day1Layout';
 
 /** To one decimal, as the table is written. */
 const r1 = (x: number): number => Math.round(x * 10) / 10;
@@ -125,12 +125,12 @@ test('the Composed latch: starts at four apps or fewer, holds to six, a seventh 
 		[ON, [9], { phone: true }, ON],
 	];
 	for (const [state, counts, extra, want] of cases) {
-		assert.deepEqual(composedNext(state, { groups: gs(...counts), fit: 6, frozen: !!extra.frozen, phone: !!extra.phone }), want, `${JSON.stringify(state)} ${counts} ${JSON.stringify(extra)}`);
+		assert.deepEqual(composedNext(state, { groups: gs(...counts), frozen: !!extra.frozen, phone: !!extra.phone }), want, `${JSON.stringify(state)} ${counts} ${JSON.stringify(extra)}`);
 	}
 });
 
 test('Day 1 comes back once the groups the person made that ended it are empty again', () => {
-	const at = (s: ComposedState, ...counts: number[]) => composedNext(s, { groups: gs(...counts), fit: 6, frozen: false, phone: false });
+	const at = (s: ComposedState, ...counts: number[]) => composedNext(s, { groups: gs(...counts), frozen: false, phone: false });
 	const ended = at(ON, 2, 1, 0);
 	assert.deepEqual(ended, { on: false, endedBy: ['g1'] });
 	assert.deepEqual(at(ended, 2, 1, 1), ended);
@@ -139,7 +139,20 @@ test('Day 1 comes back once the groups the person made that ended it are empty a
 });
 
 test('a first day starts Day 1 with up to six apps at once; a reload only with four', () => {
-	const first = (n: number, firstDay: boolean) => composedNext(null, { groups: gs(n), fit: 6, frozen: false, phone: false, firstDay });
+	const first = (n: number, firstDay: boolean) => composedNext(null, { groups: gs(n), frozen: false, phone: false, firstDay });
 	assert.deepEqual(first(6, true), ON);
 	assert.deepEqual(first(6, false), OFF);
+});
+
+test('a narrow window draws the grid but keeps Day 1: wide again, it comes back', () => {
+	const at = (s: ComposedState, w: number) => {
+		const next = composedNext(s, { groups: gs(6), frozen: false, phone: false });
+		return { next, shows: composedShows(next, { n: 6, fit: composedFit(w, d1Metrics(w, 800)), phone: false }) };
+	};
+	const wide = at(ON, 1440);
+	assert.equal(wide.shows, true);
+	const narrow = at(wide.next, 720);
+	assert.deepEqual(narrow.next, ON);
+	assert.equal(narrow.shows, false);
+	assert.equal(at(narrow.next, 1440).shows, true);
 });

@@ -15,9 +15,11 @@
 //
 // The look is derived, never stored: the "Composed latch" decides it once per
 // workspace and session (at four apps or fewer on a fresh load, up to six on
-// a first day), keeps it while the Desktop still fits, and ends it once a
-// seventh app or a second group with apps arrives. A seventh app ends it for
-// the session; a group the person made brings it back once it is empty again.
+// a first day), and ends it once a seventh app or a second group with apps
+// arrives. A seventh app ends it for the session; a group the person made
+// brings it back once it is empty again. The latch weighs only the apps,
+// never the window: a window too narrow for the apps draws the usual grid,
+// and Day 1 comes back once it is wide enough again.
 //
 // This file is pure: no React, no DOM.
 
@@ -250,29 +252,43 @@ export function composedFits(groups: readonly ComposedGroup[], fit: number, limi
  * The latch after one look at the Desktop.
  *
  * Undecided while the Desktop is empty (its apps may not have arrived yet);
- * the first decision allows four apps on a reload, or as many as fit on a
- * first day (the first-use answer was given this session). Once on, it ends
- * when the Desktop stops fitting, unless the Desktop is frozen (edited,
- * searched or dragged in). When groups the person made ended it, it comes
- * back once all of them are empty again and the Desktop fits; a seventh app
- * ends it for the session. On a phone nothing changes.
+ * the first decision allows four apps on a reload, or six on a first day
+ * (the first-use answer was given this session). Once on, it ends when the
+ * apps stop fitting the look, unless the Desktop is frozen (edited, searched
+ * or dragged in). When groups the person made ended it, it comes back once
+ * all of them are empty again and the apps fit; a seventh app ends it for the
+ * session. The window is never weighed here ({@link composedShows} does
+ * that), so a narrow window does not end it. On a phone nothing changes.
  *
  * @param s - The latch now.
- * @param i - The groups, how many fit, whether the Desktop is frozen, whether it is a phone, and whether it is a first day.
+ * @param i - The groups, whether the Desktop is frozen, whether it is a phone, and whether it is a first day.
  * @returns The latch next (the same object when nothing changed).
  */
-export function composedNext(s: ComposedState, i: { groups: readonly ComposedGroup[]; fit: number; frozen: boolean; phone: boolean; firstDay?: boolean }): ComposedState {
+export function composedNext(s: ComposedState, i: { groups: readonly ComposedGroup[]; frozen: boolean; phone: boolean; firstDay?: boolean }): ComposedState {
 	if (i.phone) return s;
 	if (s === null) {
 		if (!i.groups.some((g) => g.n > 0)) return s;
-		return { on: composedFits(i.groups, i.fit, i.firstDay ? i.fit : FRESH_LIMIT), endedBy: null };
+		return { on: composedFits(i.groups, FIT_MAX, i.firstDay ? FIT_MAX : FRESH_LIMIT), endedBy: null };
 	}
 	if (i.frozen) return s;
 	if (s.on) {
-		if (composedFits(i.groups, i.fit)) return s;
+		if (composedFits(i.groups, FIT_MAX)) return s;
 		const made = i.groups.filter((g, at) => at > 0 && g.n > 0).map((g) => g.id);
 		return { on: false, endedBy: made.length > 0 ? made : null };
 	}
-	if (s.endedBy && !i.groups.some((g) => g.n > 0 && s.endedBy?.includes(g.id))) return { on: composedFits(i.groups, i.fit), endedBy: null };
+	if (s.endedBy && !i.groups.some((g) => g.n > 0 && s.endedBy?.includes(g.id))) return { on: composedFits(i.groups, FIT_MAX), endedBy: null };
 	return s;
+}
+
+/**
+ * Whether the Day 1 look is drawn now: the latch is on, it is not a phone,
+ * and the apps fit the window. The window only hides the look for now; the
+ * latch keeps it, so a wider window brings it back.
+ *
+ * @param s - The latch.
+ * @param i - How many apps the drawn group holds (while frozen, as many as when the freeze began), how many the window holds ({@link composedFit}), and whether it is a phone.
+ * @returns True when the Day 1 look is drawn.
+ */
+export function composedShows(s: ComposedState, i: { n: number; fit: number; phone: boolean }): boolean {
+	return !i.phone && !!s?.on && i.n > 0 && i.n <= i.fit;
 }
