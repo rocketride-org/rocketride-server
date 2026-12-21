@@ -12,6 +12,10 @@ another node are each refused, naming the rule; the packages next to them that
 keep the rule are accepted.
 """
 
+import io
+import time
+import zipfile
+
 import pytest
 
 from ai.account import node_deploy
@@ -140,8 +144,20 @@ def test_a_long_entry_is_named_cut_short():
         ({'IInstance.py': 'from nodes \\\n    .llm_openai import x\n'}, 'nodes.llm_openai'),
         ({'IInstance.py': 'from nodes import *\n'}, 'nodes.\\*'),
         ({'IInstance.py': 'from .. import *\n'}, 'nodes.\\*'),
-        # A helper that does not parse is read as the build reads it
-        ({'helper.py': 'def broken(:\nfrom nodes.llm_openai import x\n'}, 'nodes.llm_openai'),
+        ({'IInstance.py': 'import os; import nodes.llm_openai\n'}, 'nodes.llm_openai'),
+        ({'IInstance.py': 'import nodes.core as c, nodes.llm_openai as o\n'}, 'nodes.llm_openai'),
+        ({'IInstance.py': 'from .. import core as c, llm_openai as o\n'}, 'nodes.llm_openai'),
+        ({'IInstance.py': 'from .. import (\n    core,  # the shared core\n    llm_openai,\n)\n'}, 'nodes.llm_openai'),
+        ({'IInstance.py': 'if True: import nodes.llm_openai\n'}, 'nodes.llm_openai'),
+        # Python reads an identifier in its compatibility form (NFKC): this is nodes.llm_openai
+        ({'IInstance.py': 'import \uff4e\uff4f\uff44\uff45\uff53.llm_openai\n'}, 'nodes.llm_openai'),
+        # A helper that tokenizes but does not parse is read all the same
+        ({'helper.py': 'def broken(:)\nfrom nodes.llm_openai import x\n'}, 'nodes.llm_openai'),
+        ({'helper.py': 'import os import nodes.llm_openai\n'}, 'nodes.llm_openai'),
+        # Python reads \r\n and a lone \r as a line end
+        ({'IInstance.py': 'x = 1\r\r\nfrom nodes.llm_openai import y\n'}, 'nodes.llm_openai'),
+        ({'IInstance.py': '# note\rfrom nodes.llm_openai import y\r'}, 'nodes.llm_openai'),
+        ({'IInstance.py': 'from .. import core\r\rfrom .. import llm_openai\n'}, 'nodes.llm_openai'),
     ],
     ids=[
         'from-absolute',
@@ -160,17 +176,111 @@ def test_a_long_entry_is_named_cut_short():
         'line-continuation',
         'star-from-nodes',
         'star-relative',
+        'import-after-a-semicolon',
+        'import-a-list-with-aliases',
+        'relative-names-a-list-with-aliases',
+        'relative-names-with-a-comment',
+        'inside-a-one-line-if',
+        'compatibility-characters',
         'helper-that-does-not-parse',
+        'helper-with-two-imports-on-a-line',
+        'after-a-carriage-return-and-line-feed',
+        'after-a-carriage-return-in-a-comment',
+        'relative-after-carriage-returns',
     ],
 )
-def test_a_python_file_that_imports_another_node_is_refused(files, named):
-    with pytest.raises(node_deploy.NodePackageInvalid, match=f'imports another node \\({named}'):
+@pytest.mark.parametrize('large', [False, True], ids=['small', 'over-1-mib'])
+def test_a_python_file_that_imports_another_node_is_refused(files, named, large):
+    files = _large(files) if large else files
+    with pytest.raises(node_deploy.NodePackageInvalid, match=f'imports another node \\({named}') as refused:
         _inspect(_package(files=files))
+    if large:
+        _assert_names_a_large_file(str(refused.value), files)
 
 
-def test_a_relative_import_above_the_nodes_folder_is_refused():
-    with pytest.raises(node_deploy.NodePackageInvalid, match='imports from above the nodes folder'):
-        _inspect(_package(files={'IInstance.py': 'from ... import anything\n'}))
+@pytest.mark.parametrize('large', [False, True], ids=['small', 'over-1-mib'])
+def test_a_relative_import_above_the_nodes_folder_is_refused(large):
+    files = {'IInstance.py': 'from ... import anything\n'}
+    files = _large(files) if large else files
+    with pytest.raises(node_deploy.NodePackageInvalid, match='imports from above the nodes folder') as refused:
+        _inspect(_package(files=files))
+    if large:
+        _assert_names_a_large_file(str(refused.value), files)
+
+
+@pytest.mark.parametrize(
+    'text',
+    [
+        'import os\nx = (\n',
+        'def broken(:\nfrom nodes.llm_openai import x\n',
+        'x = """\nfrom nodes.llm_openai import x\n',
+        'if x:\n        a = 1\n    b = 2\n',
+        '# -*- coding: no-such-codec -*-\nx = 1\n',
+        'x = 1\x00\n',
+    ],
+    ids=[
+        'unclosed-bracket',
+        'unclosed-bracket-before-an-import',
+        'unclosed-string',
+        'bad-dedent',
+        'bad-encoding',
+        'null-byte',
+    ],
+)
+def test_a_python_file_python_cannot_tokenize_is_refused(text):
+    with pytest.raises(node_deploy.NodePackageInvalid, match=r'helper.py does not compile \('):
+        _inspect(_package(files={'helper.py': text}))
+
+
+def test_a_line_over_the_limit_is_refused_and_one_at_it_accepted():
+    limit = node_deploy.MAX_PYTHON_LINE_BYTES
+    at = "x = '" + 'a' * (limit - len("x = ''")) + "'"
+    assert len(at.encode()) == limit
+    assert _inspect(_package(files={'helper.py': at + '\n'}))['nodeId'] == 'acme.echo'
+    with pytest.raises(node_deploy.NodePackageInvalid, match='helper.py has a line over 16 KiB'):
+        _inspect(_package(files={'helper.py': at + 'a\n'}))
+
+
+def _with_fields(count):
+    """Python holding ``count`` f-string replacement fields, a nested one and a dict literal outside f-strings."""
+    lines = ['d = {1: {2: 3}}\n', 'x = f"{x:{y}}"\n']
+    count -= 2
+    while count:
+        step = min(250, count)
+        lines.append('x = f"' + '{x}' * step + '"\n')
+        count -= step
+    return ''.join(lines) + 'd = {1: {2: 3}}\n'
+
+
+def test_a_file_at_the_fstring_field_limit_is_accepted_and_one_over_refused():
+    limit = node_deploy.MAX_PYTHON_FSTRING_FIELDS
+    assert _inspect(_package(files={'helper.py': _with_fields(limit)}))['nodeId'] == 'acme.echo'
+    with pytest.raises(
+        node_deploy.NodePackageInvalid, match=f'helper.py holds {limit + 1} f-string replacement fields'
+    ):
+        _inspect(_package(files={'helper.py': _with_fields(limit + 1)}))
+
+
+def test_a_module_over_the_fstring_field_limit_is_refused_before_it_is_compiled(monkeypatch):
+    compiled = []
+    real_compile = compile
+    monkeypatch.setattr('builtins.compile', lambda *a, **k: compiled.append(a[1]) or real_compile(*a, **k))
+    package = _package(files={'IInstance.py': _with_fields(node_deploy.MAX_PYTHON_FSTRING_FIELDS + 1)})
+    with pytest.raises(node_deploy.NodePackageInvalid, match='IInstance.py holds .* f-string replacement fields'):
+        _inspect(package)
+    assert compiled == []
+
+
+def test_lines_ended_by_carriage_returns_are_each_held_to_the_limit():
+    text = ('x = 1\r' * node_deploy.MAX_PYTHON_LINE_BYTES) + ('y = 2\r\n' * node_deploy.MAX_PYTHON_LINE_BYTES)
+    assert _inspect(_package(files={'helper.py': text}))['nodeId'] == 'acme.echo'
+
+
+def test_the_compile_check_holds_a_module_to_the_line_limit():
+    text = "x = '" + 'a' * node_deploy.MAX_PYTHON_LINE_BYTES + "'\n"
+    archive = zipfile.ZipFile(io.BytesIO(_package(files={'IInstance.py': text})))
+    with pytest.raises(node_deploy.NodePackageInvalid, match='IInstance.py has a line over 16 KiB'):
+        node_deploy._check_compiles(archive, archive.getinfo('acme__echo/IInstance.py'), 'IInstance.py')
 
 
 @pytest.mark.parametrize(
@@ -187,6 +297,7 @@ def test_a_relative_import_above_the_nodes_folder_is_refused():
         {'helper.py': 'TEMPLATE = """\nfrom nodes.other import thing\n"""\n'},
         # Not Python: read by no one as an import
         {'notes.txt': 'from nodes.llm_openai import x\n'},
+        {'IInstance.py': 'from nodes.core import x\r\nimport os\r\n', 'helper.py': 'h = 1\rfrom . import x\r'},
     ],
     ids=[
         'shared-core',
@@ -199,7 +310,132 @@ def test_a_relative_import_above_the_nodes_folder_is_refused():
         'docstring-example',
         'string-template',
         'not-python',
+        'carriage-return-line-ends',
     ],
 )
-def test_a_node_that_imports_only_its_own_folder_and_the_shared_core_is_accepted(files):
+@pytest.mark.parametrize('large', [False, True], ids=['small', 'over-1-mib'])
+def test_a_node_that_imports_only_its_own_folder_and_the_shared_core_is_accepted(files, large):
+    assert _inspect(_package(files=_large(files) if large else files))['nodeId'] == 'acme.echo'
+
+
+def _large(files):
+    """
+    The same files, each .py over 1 MiB. A module the engine imports is compiled, which holds it under 1 MiB:
+    it is left empty, and its text, padded, goes beside it at the same depth.
+    """
+    padding = ('# ' + 'x' * 60 + '\n') * (node_deploy.MAX_PYTHON_SOURCE_BYTES // 63 + 1)
+    large = {}
+    for name, text in files.items():
+        large[name] = text
+        if text is None or not name.endswith('.py'):
+            continue
+        folder, _, base = name.rpartition('/')
+        inside = name.split('/', 1)[1] if name.startswith('acme__echo/') else name
+        if inside in node_deploy._ENGINE_IMPORTED_MODULES:
+            large[name] = ''
+            large[f'{folder}/large_{base}' if folder else f'large_{base}'] = padding + text
+        else:
+            large[name] = padding + text
+    return large
+
+
+def _assert_names_a_large_file(refusal, files):
+    """The refusal names a file over 1 MiB: the padded file, not a small one beside it, is what is refused."""
+    inside = {name.split('/', 1)[1] if name.startswith('acme__echo/') else name: text for name, text in files.items()}
+    named = refusal.split(' ', 1)[0]
+    assert len(inside[named]) > node_deploy.MAX_PYTHON_SOURCE_BYTES, refusal
+
+
+def test_a_package_over_the_python_source_budget_is_refused():
+    half = node_deploy.MAX_PACKAGE_PYTHON_BYTES // 2
+    files = {'a.py': "_ = '" + 'x' * half + "'\n", 'b.py': "_ = '" + 'x' * half + "'\n"}
+    with pytest.raises(node_deploy.NodePackageInvalid, match='over 4 MiB of Python source'):
+        _inspect(_package(files=files))
+
+
+def test_a_package_at_the_python_source_budget_is_accepted():
+    # The test package's own IInstance.py, then one file filling the rest
+    room = node_deploy.MAX_PACKAGE_PYTHON_BYTES - len('class IInstance:\n    pass\n')
+    line = '# ' + 'x' * 60 + '\n'
+    rest = room % len(line)
+    files = {'a.py': line * (room // len(line)) + ('#' * (rest - 1) + '\n' if rest else '')}
+    assert len(files['a.py']) == room
     assert _inspect(_package(files=files))['nodeId'] == 'acme.echo'
+
+
+# =============================================================================
+# WHAT THE UPLOAD READS TAKES TIME IN THE PACKAGE'S SIZE
+# =============================================================================
+
+
+def _seconds(work):
+    """The fastest of three runs."""
+    best = float('inf')
+    for _ in range(3):
+        started = time.perf_counter()
+        work()
+        best = min(best, time.perf_counter() - started)
+    return best
+
+
+def _assert_grows_linearly(work_on):
+    """
+    ``work_on(n)`` for an input 8 times as large (doubled three times) takes at most 16 times as long: linear
+    time is 8 times, quadratic 64. A run far over the limit ends the test at once.
+    """
+    small = _seconds(lambda: work_on(1))
+    limit = 16 * small + 0.05
+    for _ in range(3):
+        started = time.perf_counter()
+        work_on(8)
+        took = time.perf_counter() - started
+        if took < limit:
+            return
+        if took > 2 * limit:
+            break
+    pytest.fail(f'8 times the input took {took:.2f} s, against {small:.3f} s for the input')
+
+
+@pytest.mark.parametrize(
+    'head, unit, tail',
+    [
+        # Blank lines, then a line Python cannot parse
+        (b'', b'\n', b'x = = 1\n'),
+        (b'', b'\r', b''),
+        (b'', b'#' * 100 + b'\n', b''),
+        (b'', b'a;', b'\n'),
+        (b'', b'import nodes.core\n', b''),
+        (b'from . import (', b'a,\n', b')\n'),
+        (b'', b'"x" ', b'\n'),
+        (b'', b' \t\n', b''),
+        (b'', b'x = f"' + b'{x}' * 300 + b'"\n', b''),
+        (b'', b'x = f"{x}"\n', b''),
+    ],
+    ids=[
+        'blank-lines-then-a-syntax-error',
+        'carriage-returns',
+        'comment-lines',
+        'statements',
+        'imports',
+        'one-bracketed-import-list',
+        'strings',
+        'whitespace',
+        'f-string-lines',
+        'one-f-string-field-a-line',
+    ],
+)
+def test_reading_a_source_for_its_imports_takes_time_in_its_size(head, unit, tail):
+    def read(times):
+        # The whole source is read before a count over the f-string field limit is refused
+        try:
+            node_deploy._imports_of(head + unit * (times * size // len(unit)) + tail, 0)
+        except node_deploy._TooManyFields:
+            pass
+
+    size = 8 * 1024
+    _assert_grows_linearly(read)
+
+
+def test_checking_entry_names_takes_time_in_their_number():
+    names = [f'acme__echo/{"d" * 200}/{i}.txt' for i in range(250)]
+    _assert_grows_linearly(lambda times: node_deploy._unwritable_entry(names * times))

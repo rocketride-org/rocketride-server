@@ -28,17 +28,18 @@ stores it as the next registry version of ``<developerId>.<name>``. Publishing
 a version to a rung is the rail's pointer move, as for any other kind.
 """
 
-import ast
 import asyncio
 import contextvars
 import io
 import os
 import re
 import stat
+import tokenize
+import unicodedata
 import zipfile
 from collections import OrderedDict
 from xml.etree import ElementTree
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
 import json5
 from rocketlib import warning
@@ -56,6 +57,19 @@ PACKAGE_FILE = 'package.rrnode'
 # tree in the server's memory, many times the source's size, so a larger file is refused unread; a node's
 # hand-written sources are far below it
 MAX_PYTHON_SOURCE_BYTES = 1024 * 1024
+
+# The most Python source a package may hold, all its .py files together: the upload reads each for its
+# imports, in time that grows with the size. The largest node the build ships holds under 0.4 MiB
+MAX_PACKAGE_PYTHON_BYTES = 4 * 1024 * 1024
+
+# The longest line a package's Python source may hold, which bounds the time the scan takes per line; the
+# longest line of the repo's own Python is under 1 KiB
+MAX_PYTHON_LINE_BYTES = 16 * 1024
+
+# The most f-string replacement fields (``{...}`` inside an f-string) a .py file may hold: a limit on what the
+# compile check works through, which bounds the time it takes (a module at the 1 MiB limit compiles in under a
+# second at the cap). The most any .py file of the build's nodes holds is 108
+MAX_PYTHON_FSTRING_FIELDS = 2000
 
 # The node's IInstance, as a module or as a package: the engine imports nodes.<module>.IInstance for every instance
 _INSTANCE_MODULES = ('IInstance.py', 'IInstance/__init__.py')
@@ -355,9 +369,9 @@ def _check_compiles(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, name: str)
         name: The source's path inside the node, for the refusal.
 
     Raises:
-        NodePackageInvalid: The source is over the size limit, has a syntax
-            error, holds bytes the compiler refuses, or nests deeper than the
-            compiler can take.
+        NodePackageInvalid: The source is over the size limit, holds a line
+            over ``MAX_PYTHON_LINE_BYTES``, has a syntax error, holds bytes the
+            compiler refuses, or nests deeper than the compiler can take.
     """
     # The size first, by the entry's declared size and again by what is read (a header may understate it)
     too_large = f'{name} is over the {MAX_PYTHON_SOURCE_BYTES // (1024 * 1024)} MiB limit for a Python source'
@@ -367,6 +381,10 @@ def _check_compiles(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, name: str)
         source = stream.read(MAX_PYTHON_SOURCE_BYTES + 1)
     if len(source) > MAX_PYTHON_SOURCE_BYTES:
         raise NodePackageInvalid(too_large)
+
+    problem = _long_line(_python_lines(source), name)
+    if problem:
+        raise NodePackageInvalid(problem)
 
     # Compiled and dropped; every way the compiler refuses a source is the package's fault
     try:
@@ -498,18 +516,141 @@ def _platform_provides(node_id: str) -> bool:
     return any(isinstance(entry, dict) and str(entry.get('id') or '').lower() == node_id for entry in entries)
 
 
-# A file that cannot be parsed is read as the build reads every file (nodes/scripts/tasks.js): a line that imports
-# nodes.<folder>
-_BUILD_NODES_IMPORT = re.compile(rb'^\s*(?:from|import)\s+nodes\.(\w+)', re.MULTILINE)
+# How tokenizing a source Python could not import ends (a bad encoding, an unclosed bracket or string, ...)
+_TOKENIZE_ERRORS = (tokenize.TokenError, SyntaxError, UnicodeDecodeError, LookupError, ValueError)
+
+
+class _UnreadableSource(Exception):
+    """A source Python cannot tokenize; the message says why."""
+
+
+class _TooManyFields(Exception):
+    """A source with more than ``MAX_PYTHON_FSTRING_FIELDS`` f-string replacement fields; the message is the count."""
+
+
+# The tokens that open and close an f-string (Python 3.12 on); none before
+_FSTRING_START = getattr(tokenize, 'FSTRING_START', -1)
+_FSTRING_END = getattr(tokenize, 'FSTRING_END', -1)
+
+
+def _python_lines(source: bytes) -> bytes:
+    """The source with its line ends as Python reads them: ``\\r\\n`` and ``\\r`` become ``\\n``."""
+    return source.replace(b'\r\n', b'\n').replace(b'\r', b'\n')
+
+
+def _long_line(source: bytes, name: str) -> Optional[str]:
+    """
+    The refusal of a Python source with a line over ``MAX_PYTHON_LINE_BYTES``, or None.
+
+    Args:
+        source: The source, its line ends already ``\\n`` (``_python_lines``).
+        name: The source's path inside the node, for the refusal.
+    """
+    if max(map(len, source.split(b'\n'))) > MAX_PYTHON_LINE_BYTES:
+        return f"{name} has a line over {MAX_PYTHON_LINE_BYTES // 1024} KiB, the longest a node's Python may hold"
+    return None
+
+
+class _Tokens:
+    """
+    A Python source's tokens, read one at a time: ``(kind, text)``.
+
+    The kind is ``NAME`` (the text normalised as Python normalises an identifier), ``OP``, or ``''`` for any
+    other token (a string, a number, the end of a statement); comments and line breaks inside brackets are
+    dropped. A source Python cannot tokenize ends where its tokens stop, and ``failure`` says why. ``fields``
+    counts the f-string replacement fields of every token read.
+    """
+
+    _DROPPED = (tokenize.COMMENT, tokenize.NL, tokenize.ENCODING)
+
+    def __init__(self, source: bytes) -> None:
+        self.fields = 0
+        self._tokens = self._counted(tokenize.tokenize(io.BytesIO(source).readline))
+        self._ahead: Optional[Tuple[str, str]] = None
+        self.failure: Optional[str] = None
+
+    def _counted(self, tokens: Iterator[tokenize.TokenInfo]) -> Iterator[tokenize.TokenInfo]:
+        """The tokens, counting each ``{`` inside an f-string (a brace of a literal in a field counts too)."""
+        depth = 0
+        for token in tokens:
+            if token.type == _FSTRING_START:
+                depth += 1
+            elif token.type == _FSTRING_END:
+                depth -= 1
+            elif depth and token.type == tokenize.OP and token.string == '{':
+                self.fields += 1
+            yield token
+
+    def _failed(self, error: Exception) -> None:
+        self.failure = str(error.args[0] if error.args else type(error).__name__)[:80]
+
+    def _read(self) -> Tuple[str, str]:
+        while True:
+            try:
+                token = next(self._tokens)
+            except StopIteration:
+                return ('', '')
+            except _TOKENIZE_ERRORS as e:
+                self._failed(e)
+                return ('', '')
+            if token.type in self._DROPPED:
+                continue
+            if token.type == tokenize.NAME:
+                name = token.string
+                return ('NAME', name if name.isascii() else unicodedata.normalize('NFKC', name))
+            if token.type == tokenize.OP:
+                return ('OP', token.string)
+            if token.type == tokenize.ENDMARKER:
+                return ('', '')
+            return ('', ' ')
+
+    def peek(self) -> Tuple[str, str]:
+        if self._ahead is None:
+            self._ahead = self._read()
+        return self._ahead
+
+    def take(self) -> Tuple[str, str]:
+        token = self.peek()
+        self._ahead = None
+        return token
+
+    def next_keyword(self) -> Optional[str]:
+        """Move past the next ``import`` or ``from`` keyword and name it; None at the end of the source."""
+        ahead, self._ahead = self._ahead, None
+        if ahead in (('NAME', 'import'), ('NAME', 'from')):
+            return ahead[1]
+        # The tokens between two keywords are only passed over: a keyword is spelled in ASCII
+        try:
+            for token in self._tokens:
+                if token.type == tokenize.NAME and token.string in ('import', 'from'):
+                    return token.string
+        except _TOKENIZE_ERRORS as e:
+            self._failed(e)
+        return None
+
+    def dotted_name(self) -> List[str]:
+        """The parts of a dotted name (``a.b.c``) at this point, taken; none when no name starts here."""
+        parts: List[str] = []
+        while self.peek()[0] == 'NAME':
+            parts.append(self.take()[1])
+            if self.peek() != ('OP', '.'):
+                break
+            self.take()
+        return parts
+
+    def skip_alias(self) -> None:
+        if self.peek() == ('NAME', 'as'):
+            self.take()
+            self.take()
 
 
 def _imports_of(source: bytes, depth: int) -> Tuple[List[str], bool]:
     """
     The folders of nodes/ a Python source imports, and whether a relative import climbs above nodes/.
 
-    The source is parsed, never compiled or run: every name of every import statement counts, a string does
-    not. A file over ``MAX_PYTHON_SOURCE_BYTES``, or one that does not parse (which Python could not import
-    either), is read as the build reads it.
+    The source is read token by token as Python reads it (its line ends made ``\\n`` first), never compiled
+    or run: ``import`` and ``from`` are keywords, so every import statement anywhere in the file is seen, and a
+    string or a comment is not. A source that tokenizes but does not parse is read the same way.
 
     Args:
         source: The file's bytes.
@@ -517,33 +658,62 @@ def _imports_of(source: bytes, depth: int) -> Tuple[List[str], bool]:
 
     Returns:
         The folder names (``*`` for a star import from nodes/), and True when an import climbs above nodes/.
+
+    Raises:
+        _UnreadableSource: Python cannot tokenize the source.
+        _TooManyFields: The source holds more than ``MAX_PYTHON_FSTRING_FIELDS`` f-string replacement fields.
     """
-    if len(source) > MAX_PYTHON_SOURCE_BYTES:
-        tree = None
-    else:
-        try:
-            tree = ast.parse(source)
-        except (SyntaxError, ValueError, RecursionError, MemoryError):
-            tree = None
-    if tree is None:
-        return [found.decode('ascii') for found in _BUILD_NODES_IMPORT.findall(source)], False
     found: List[str] = []
     above = False
-    for statement in ast.walk(tree):
-        if isinstance(statement, ast.Import):
-            for alias in statement.names:
-                parts = alias.name.split('.')
-                if parts[0] == 'nodes' and len(parts) > 1:
+    tokens = _Tokens(_python_lines(source))
+    while True:
+        keyword = tokens.next_keyword()
+        if keyword is None:
+            break
+        if keyword == 'import':
+            # import a.b [as x], c.d [as y]
+            while True:
+                parts = tokens.dotted_name()
+                if parts[:1] == ['nodes'] and len(parts) > 1:
                     found.append(parts[1])
-        elif isinstance(statement, ast.ImportFrom):
-            # A file's package is its folder inside the node: one dot more than its depth reaches nodes/ itself
-            if statement.level > depth + 2:
-                above = True
+                tokens.skip_alias()
+                if not parts or tokens.peek() != ('OP', ','):
+                    break
+                tokens.take()
+        else:
+            # from [dots][a.b] import (x [as y], z) | *; "yield from" and "raise ... from" have no import after
+            level = 0
+            while tokens.peek()[0] == 'OP' and tokens.peek()[1].strip('.') == '':
+                level += len(tokens.take()[1])
+            # "from .. import x" names no module: the keyword is not one
+            parts = [] if tokens.peek() == ('NAME', 'import') else tokens.dotted_name()
+            if tokens.peek() != ('NAME', 'import'):
                 continue
-            parts = (statement.module or '').split('.')
-            if statement.level == depth + 2 or (statement.level == 0 and parts[0] == 'nodes'):
-                rest = parts[1:] if statement.level == 0 else parts
-                found.extend(rest[:1] if rest and rest[0] else [alias.name for alias in statement.names])
+            tokens.take()
+            if tokens.peek() == ('OP', '('):
+                tokens.take()
+            names: List[str] = []
+            while True:
+                if tokens.peek() == ('OP', '*'):
+                    names.append(tokens.take()[1])
+                    break
+                if tokens.peek()[0] != 'NAME':
+                    break
+                names.append(tokens.take()[1])
+                tokens.skip_alias()
+                if tokens.peek() != ('OP', ','):
+                    break
+                tokens.take()
+            # A file's package is its folder inside the node: one dot more than its depth reaches nodes/ itself
+            if level > depth + 2:
+                above = True
+            elif level == depth + 2 or (level == 0 and parts[:1] == ['nodes']):
+                rest = parts[1:] if level == 0 else parts
+                found.extend(rest[:1] or names)
+    if tokens.failure:
+        raise _UnreadableSource(tokens.failure)
+    if tokens.fields > MAX_PYTHON_FSTRING_FIELDS:
+        raise _TooManyFields(tokens.fields)
     return found, above
 
 
@@ -554,7 +724,11 @@ def _foreign_import(archive: zipfile.ZipFile, files: Dict[str, zipfile.ZipInfo],
     A run unpacks only the nodes its pipeline names, so a node may import its own folder and the shared core
     alone, as the build requires of the nodes it ships (``nodes/scripts/tasks.js``). Every ``.py`` file is read
     for its import statements (``_imports_of``), ``nodes.<other>`` and a relative import that climbs out of the
-    node's folder; nothing is compiled or run. An import made at run time (``importlib``) is not seen.
+    node's folder; nothing is compiled or run. An import made at run time (``importlib``) is not seen. A
+    package whose ``.py`` files hold more than ``MAX_PACKAGE_PYTHON_BYTES`` together is refused before any is
+    read, and a ``.py`` file with a line over ``MAX_PYTHON_LINE_BYTES`` or that Python cannot tokenize is
+    refused: its imports could not be read. A ``.py`` file with more than ``MAX_PYTHON_FSTRING_FIELDS``
+    f-string replacement fields is refused; this runs before the compile check of any module.
 
     Args:
         archive: The package.
@@ -564,11 +738,28 @@ def _foreign_import(archive: zipfile.ZipFile, files: Dict[str, zipfile.ZipInfo],
     Returns:
         The sentence naming the first such file and what it imports, or None.
     """
+    sources = sorted(name for name in files if name.endswith('.py'))
+    # By the sizes the entries declare: reading an entry never returns more than its entry declares
+    if sum(files[name].file_size for name in sources) > MAX_PACKAGE_PYTHON_BYTES:
+        return (
+            f'The package holds over {MAX_PACKAGE_PYTHON_BYTES // (1024 * 1024)} MiB of Python source, the most a '
+            'node may hold'
+        )
     allowed = (module, *_SHARED_FOLDERS)
-    for name in sorted(files):
-        if not name.endswith('.py'):
-            continue
-        found, above = _imports_of(archive.read(files[name]), name.count('/'))
+    for name in sources:
+        source = _python_lines(archive.read(files[name]))
+        problem = _long_line(source, name)
+        if problem:
+            return problem
+        try:
+            found, above = _imports_of(source, name.count('/'))
+        except _UnreadableSource as e:
+            return f'{name} does not compile ({e}): the upload reads every .py file of a node for its imports'
+        except _TooManyFields as e:
+            return (
+                f'{name} holds {e} f-string replacement fields, over the {MAX_PYTHON_FSTRING_FIELDS} a .py file of '
+                'a node may hold: a limit that bounds the time the upload check takes'
+            )
         if above:
             return f'{name} imports from above the nodes folder: a node may import only its own folder and nodes.core'
         for other in found:

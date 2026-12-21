@@ -959,7 +959,8 @@ the first has stopped.
   `IInstance.py` or `IInstance/__init__.py`, `IEndpoint.py` and
   `IValidator.py` (the server compiles each one and runs none). One of these
   over 1 MiB is refused without being compiled. Any other `.py` file (a
-  helper, a fixture, a template) is not compiled or size-limited. The upload
+  helper, a fixture, a template) is not compiled and may pass 1 MiB; it is
+  read for its imports (below). The upload
   is also refused when the node's name (after `<developerId>.`) is empty or
   does not start with a lowercase letter; when it takes the name of a node the
   platform provides, seeded or not (a node of the build, a type the engine
@@ -971,6 +972,14 @@ the first has stopped.
   and when a `.py` file imports another node (`nodes.<other>`, or a relative
   import that climbs out of the node's folder): a run holds only the nodes its
   pipeline names, so a node imports only its own folder and `nodes.core`.
+  The upload reads every `.py` file for its import statements, so a package
+  may hold at most 4 MiB of Python source in all (the largest node the build
+  ships holds under 0.4 MiB), a `.py` line at most 16 KiB (the longest in the
+  repo is under 1 KiB), and a `.py` file at most 2,000 f-string replacement
+  fields (`{...}` inside an f-string; the most in any file of the build's
+  nodes is 108), limits that bound the time the upload check takes. A `.py`
+  file Python cannot tokenize (an unclosed bracket or string, a bad encoding)
+  is refused as not compiling.
 - **Publish.** `--deploy-to @me` or a team on the upload, or
   `rocketride deploy` later, points a rung at a version, as for a pipe.
   `@public` takes a version only once its review is approved (on a server
