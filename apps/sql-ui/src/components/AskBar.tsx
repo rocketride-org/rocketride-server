@@ -33,7 +33,8 @@ import { useSqlPageNav } from '../pageNav';
 import { announce } from '../a11y/announce';
 import { ASK_CONTEXT_TEXT, askRefusal, askSeed, runAsk } from '../sql/ask';
 
-const WORDING: AskBarWording = {
+/** The bar's sentences for SQL. */
+export const WORDING: AskBarWording = {
 	inputLabel: 'Ask the database node to write SQL',
 	placeholder: 'Ask in plain words, e.g. orders from the last 7 days',
 	asking: 'Asking the database node for SQL',
@@ -42,7 +43,7 @@ const WORDING: AskBarWording = {
 	replyLabel: {
 		refused: 'The node did not return SQL:',
 		answer: 'The node answered in words instead of SQL:',
-		failed: 'Ask failed (the node may have no LLM or no get_sql tool):',
+		failed: 'Ask failed:',
 	},
 };
 
