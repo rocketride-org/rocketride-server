@@ -47,7 +47,8 @@ const styles: Record<string, CSSProperties> = {
 		flex: 1,
 		overflowY: 'auto',
 		backgroundColor: 'var(--rr-bg-default)',
-		padding: `48px ${SIDE_PAD}px 64px`,
+		// The top clears the folded plan box's ring (it hangs from the pane's top), so it never sits on the Find field
+		padding: `64px ${SIDE_PAD}px 64px`,
 		boxSizing: 'border-box',
 	},
 	unavailable: {
