@@ -946,10 +946,9 @@ def _chunked_bomb(size=200 * 1024 * 1024):
 
 
 @pytest.mark.parametrize(
-    'way',
-    ['too-large', 'endless-too-large', 'gzip-stopped', 'gzip-damaged', 'refused-before-reading', 'refused-packing'],
+    'way', ['too-large', 'endless-too-large', 'gzip-stopped', 'gzip-damaged', 'refused-packing', 'gzip-form-too-large']
 )
-def test_an_answer_sent_before_the_body_ends_closes_the_connection(send, way):
+def test_an_answer_sent_before_a_body_in_chunks_ends_closes_the_connection(send, way):
     """Otherwise the server reads the rest of the body to keep the connection, and a body in chunks may never end."""
 
     async def endless():
@@ -957,35 +956,50 @@ def test_an_answer_sent_before_the_body_ends_closes_the_connection(send, way):
         while True:
             yield b'x' * 8192
 
-    headers, fails, limit = [('Content-Type', 'application/pdf')], [], 64 * 1024
+    headers, limit = [('Content-Type', 'application/pdf')], 64 * 1024
+    form_headers, form = _form(*[(f'f{i}', 'text/plain', None, bytes(1_000_000)) for i in range(3)])
     body = {
         'too-large': lambda: _in_chunks(b'x' * (limit + 1), 7000),
         'endless-too-large': endless,
         'gzip-stopped': _chunked_bomb,
         'gzip-damaged': lambda: _in_chunks(gzip.compress(b'x')[:10] + b'\xff' * 50_000, 512),
-        'refused-before-reading': lambda: b'x' * 100,
-        'refused-packing': lambda: b'x' * 100,
+        'refused-packing': lambda: _in_chunks(b'x' * 50_000, 512),
+        'gzip-form-too-large': lambda: _in_chunks(gzip.compress(form) + b'x' * 50_000, 64),
     }[way]()
     if 'gzip' in way:
         headers.append(GZIP)
-    if way == 'refused-before-reading':
-        fails = [('open', _refused('TASK_NOT_REGISTERED', 'no such pipeline'))]
     if way == 'refused-packing':
         headers.append(('Content-Encoding', 'br'))
+    if way == 'gzip-form-too-large':
+        headers = [*form_headers, GZIP]
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(body_mod, 'CONST_HTTP_KEPT_MAX_BYTES', limit, raising=False)
-        status, answer = send(_Pipeline('tags', fails=fails), headers, body)
+        status, answer = send(_Pipeline('tags'), headers, body)
     assert status in (200, 400, 413)
     assert send.headers.get('connection') == 'close'
 
 
 @pytest.mark.parametrize(
     'way',
-    ['length', 'chunks', 'gzip', 'gzip-cut-at-its-end', 'refused-after-reading', 'refused-without-a-body', 'form'],
+    [
+        'length',
+        'chunks',
+        'gzip',
+        'gzip-cut-at-its-end',
+        'refused-after-reading',
+        'refused-without-a-body',
+        'refused-before-a-body-with-a-length',
+        'refused-packing-with-a-length',
+        'gzip-stopped-with-a-length',
+        'form',
+        'form-in-chunks',
+        'gzip-form-in-chunks',
+    ],
 )
-def test_an_answer_sent_once_the_body_has_ended_keeps_the_connection(send, way):
-    """The connection is closed only when something of the body is left unread."""
+def test_an_answer_keeps_the_connection_unless_a_body_in_chunks_is_left_unread(send, way):
+    """A body read to its end keeps the connection; so does one with a length, whose rest is read so its caller hears the answer."""
     headers, fails = [('Content-Type', 'application/pdf')], []
+    form_headers, form = _form(('p', 'application/pdf', 'f.pdf', PDF), ('q', 'text/plain', None, b'hello'))
     body = {
         'length': PDF,
         'chunks': _in_chunks(PDF, 7),
@@ -993,21 +1007,28 @@ def test_an_answer_sent_once_the_body_has_ended_keeps_the_connection(send, way):
         'gzip-cut-at-its-end': _in_chunks(gzip.compress(PDF)[:-30], 7000),
         'refused-after-reading': _in_chunks(PDF, 7),
         'refused-without-a-body': b'',
-        'form': None,
+        'refused-before-a-body-with-a-length': b'x' * 100_000,
+        'refused-packing-with-a-length': b'x' * 100_000,
+        'gzip-stopped-with-a-length': gzip.compress(bytes(200 * 1024 * 1024), 9),
+        'form': form,
+        'form-in-chunks': _in_chunks(form, 7),
+        'gzip-form-in-chunks': _in_chunks(gzip.compress(form), 7),
     }[way]
     if way.startswith('gzip'):
         headers.append(GZIP)
-    if way.startswith('refused'):
+    if way.startswith('refused') and way != 'refused-packing-with-a-length':
         fails = [('open', _refused('TASK_NOT_REGISTERED', 'no such pipeline'))]
-    if way == 'form':
-        headers, body = _form(('p', 'application/pdf', 'f.pdf', PDF))
+    if way == 'refused-packing-with-a-length':
+        headers.append(('Content-Encoding', 'br'))
+    if 'form' in way:
+        headers = [*form_headers, *([GZIP] if way.startswith('gzip') else [])]
     status, _ = send(_Pipeline('tags', fails=fails), headers, body)
     assert status == (400 if way.startswith('refused') else 200)
-    assert 'connection' not in send.headers or send.headers['connection'] != 'close'
+    assert send.headers.get('connection') != 'close'
 
 
 def test_a_body_without_a_length_is_read_whole_before_a_refused_open_answers(send):
-    """The order this PR keeps: the open, where a missing pipeline or a refused key is found, needs the size, so it comes after the body."""
+    """The order this PR keeps: the open, where a missing pipeline or a lack of access is found, needs the size, so it comes after the body."""
     read = []
 
     async def counted():

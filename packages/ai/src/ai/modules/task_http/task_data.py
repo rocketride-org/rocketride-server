@@ -20,13 +20,13 @@ from rocketride import RocketRideClient
 from .body import (
     BodyTooLarge,
     FormField,
-    body_ended,
     body_of,
     is_gzip,
     pieces_of,
     read_form,
     spooled,
     typed_field,
+    unread_without_a_length,
     write_body,
 )
 
@@ -1040,9 +1040,10 @@ async def task_Data(
         if client:
             await client.disconnect()
 
-    # An answer sent before the body has all been read (a refusal, a body too
-    # large or broken) closes the connection: the server would otherwise read
-    # the rest to keep it, and a body sent in chunks may never end
-    if not body_ended(request):
+    # An answer sent before a body in chunks has all been read (a refusal, a
+    # body too large or broken) closes the connection: the server would read
+    # the rest to keep it, and such a body may never end. The rest of a body
+    # with a length is read, so its caller hears the answer
+    if unread_without_a_length(request):
         result.headers['Connection'] = 'close'
     return result

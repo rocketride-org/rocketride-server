@@ -274,29 +274,30 @@ def body_of(request: Request) -> AsyncIterator[bytes]:
 
 
 async def _to_its_end(request: Request) -> AsyncIterator[bytes]:
-    """The request's body as it arrives; once all of it has been read, ``body_ended`` says so."""
+    """The request's body as it arrives; once all of it has been read, ``unread_without_a_length`` says so."""
     async for chunk in request.stream():
         yield chunk
     request.state.body_ended = True
 
 
-def body_ended(request: Request) -> bool:
+def unread_without_a_length(request: Request) -> bool:
     """
-    Whether the request's body was read to its end, or it has none.
+    Whether some of a body sent without a length (in chunks) is left unread.
 
-    An answer sent before then closes the connection (``Connection: close``):
-    otherwise the server reads the rest of the body to keep the connection
-    for the next request, and a body sent in chunks may never end.
+    An answer sent then closes the connection (``Connection: close``): the
+    server would read the rest of the body to keep the connection for the
+    next request, and a body sent in chunks may never end. The rest of a body
+    with a length is read, as much as it says and no more, so its caller
+    hears the answer: one who is still sending when the connection closes
+    does not.
 
     Args:
         request: The request.
 
     Returns:
-        True when nothing of its body is left unread.
+        True for a body sent in chunks that was not read to its end.
     """
-    if getattr(request.state, 'body_ended', False):
-        return True
-    return 'Transfer-Encoding' not in request.headers and request.headers.get('Content-Length', '').strip() in ('', '0')
+    return 'Transfer-Encoding' in request.headers and not getattr(request.state, 'body_ended', False)
 
 
 async def pieces_of(file: UploadFile, size: int = CONST_HTTP_CHUNK_SIZE) -> AsyncIterator[bytes]:
