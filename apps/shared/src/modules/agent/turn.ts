@@ -36,6 +36,7 @@
  * sanitizer checks none of that.
  */
 
+import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
 import type { StopReason } from 'rocketride';
 import type { ChatCard } from 'shell';
 
@@ -115,7 +116,7 @@ export interface NeedsInputRequest {
 	question: string;
 	/** For a question: the answers offered, each a button that sends it. */
 	choices?: string[];
-	/** For a connection ask_user asked for: the node that needs one (its component id or service name). */
+	/** For a connection ask_user asked for: the node that needs one (its component id or service name). Unset for the model's own connection (none chosen, a refused key, no provider): execute keeps no model for that turn. */
 	node?: string;
 	/** For a connection: the Settings section the button opens, an agent's Agent Connections page or their landing. */
 	section?: string;
@@ -502,6 +503,17 @@ export function undoParts(state: 'ready' | 'waiting' | { unavailable: string }):
 export function keyRequest({ provider, section, state }: KeyTrouble): NeedsInputRequest {
 	const question = state === 'missing' ? `The agent has no ${provider} connection to use. Choose one in Agent Connections, then press Continue.` : `${provider} refused the key in the agent's connection. Fix it in Agent Connections, then press Continue.`;
 	return { id: crypto.randomUUID().slice(0, 8), kind: 'connection', question, section };
+}
+
+/** What a turn asks when the person has no connection to any model provider. */
+export const NO_PROVIDER_QUESTION = 'Add a connection to a model provider in Agent Connections, then press Continue.';
+
+/**
+ * The request a turn ends on when no model provider is connected: Choose connections opens the
+ * Connections page, where any provider's connection is added, and Continue asks again.
+ */
+export function noProviderRequest(): NeedsInputRequest {
+	return { id: crypto.randomUUID().slice(0, 8), kind: 'connection', question: NO_PROVIDER_QUESTION, section: CONNECTIONS_LANDING_SECTION };
 }
 
 /** A request's lines and buttons. */

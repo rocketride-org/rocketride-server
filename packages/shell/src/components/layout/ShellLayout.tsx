@@ -1129,10 +1129,10 @@ const StatusBarWithChrome: React.FC<{
 	statusMessage: string | null;
 	onToggleBottomPanel: () => void;
 }> = (props) => {
-	const { statusBarContent } = useHostChromeState();
+	const { statusBarContent, statusBarCenter } = useHostChromeState();
 	// Presence rule: the app declared a status bar, or there is no bar.
 	if (statusBarContent == null) return null;
-	return <StatusBar {...props} appContent={statusBarContent} />;
+	return <StatusBar {...props} appContent={statusBarContent} centerContent={statusBarCenter} />;
 };
 // COMPACT CHROME BAR — the only way to the navigation below the breakpoint
 // =============================================================================

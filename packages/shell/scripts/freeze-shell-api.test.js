@@ -36,6 +36,9 @@
 //   4. re-minting the in-progress version regenerates it from the current
 //      surface, which may lose a member only that version froze;
 //   5. a member a released version froze still cannot be lost.
+// And the advice --check gives once the surface has moved:
+//   6. the re-mint while the newest version is unreleased, the append once it
+//      is released, and both (re-mint first) when that is unknown.
 //
 // Built-in runner; loads the script's typescript devDependency, as a freeze does:
 //     node --test packages/shell/scripts/freeze-shell-api.test.js
@@ -49,7 +52,13 @@ const assert = require('node:assert/strict');
 
 const ts = require(require.resolve('typescript', { paths: [path.resolve(__dirname, '..')] }));
 
-const { declarationTexts, conformanceSource, remintFloorVersion, recoverFailedRemint } = require('./freeze-shell-api');
+const {
+	declarationTexts,
+	conformanceSource,
+	remintFloorVersion,
+	recoverFailedRemint,
+	driftAdvice,
+} = require('./freeze-shell-api');
 
 /**
  * A bundle body: the given import lines ahead of one declaration that uses them.
@@ -197,4 +206,23 @@ test('a failed re-mint whose rollback also fails still restores, and leaves the 
 	} finally {
 		fs.rmSync(root, { recursive: true, force: true });
 	}
+});
+
+test('drift advice for an unreleased version names the re-mint, and says the append would add a second version', () => {
+	const text = driftAdvice(16, false);
+	assert.match(text, /shell:remint/);
+	assert.match(text, /fold the change into v16/);
+	assert.match(text, /would append v17/);
+});
+
+test('drift advice for a released version names the append only', () => {
+	const text = driftAdvice(16, true);
+	assert.match(text, /shell:freeze` to append v17/);
+	assert.doesNotMatch(text, /remint/);
+});
+
+test('drift advice when release state is unknown names both, re-mint first', () => {
+	const text = driftAdvice(16, null);
+	assert.ok(text.indexOf('shell:remint') < text.indexOf('shell:freeze'));
+	assert.match(text, /append v17/);
 });

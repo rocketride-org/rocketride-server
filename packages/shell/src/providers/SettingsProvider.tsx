@@ -63,6 +63,7 @@
 
 import React, { useState, useMemo, useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
+import { CONNECTIONS_LANDING_SECTION, agentConnectionsSection } from 'rocketride';
 import { commonStyles } from '../themes/styles';
 import { ContentHeader } from '../components/content-header/ContentHeader';
 import { useWorkspace } from '../components/workspace/WorkspaceContext';
@@ -92,6 +93,9 @@ import './settingsBuiltins';
 // =============================================================================
 // CONSTANTS
 // =============================================================================
+
+/** The start of every agent's Agent Connections section id (the key follows). */
+const AGENT_SECTION_PREFIX = agentConnectionsSection('');
 
 /** Manifest `mode` values meaning the app REQUIRES payment. A free app
  *  (mode 'free' or absent) never banners, whatever a local engine stamps
@@ -749,6 +753,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 	const effectiveNav = useMemo(() => {
 		const known = (id: string): boolean => sections.some((s) => s.id === id) || richSections.some((r) => r.id === id);
 		if (selectedNav && known(selectedNav)) return selectedNav;
+		// An agent's Agent Connections page that is not listed (an agent its org has never run, or one the
+		// list has not caught up with) opens the Connections page instead of the first section. Connections
+		// are added and managed there; choosing one for the agent needs the agent's own page
+		if (selectedNav?.startsWith(AGENT_SECTION_PREFIX) && known(CONNECTIONS_LANDING_SECTION)) return CONNECTIONS_LANDING_SECTION;
 		return sections[0]?.id ?? richSections[0]?.id ?? null;
 	}, [selectedNav, sections, richSections]);
 

@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T00:46:42.575Z
-// Source commit: bf662a837bdceb8d796440685f9b55c33fbce0c0
+// Generated:     2026-12-21T02:33:29.199Z
+// Source commit: 2410129223901c7119ce69c44aaf28fe568964f2
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -15842,9 +15842,14 @@ export interface AppLayoutProps {
     sidebarViews?: SidebarViewContainer[];
     /** Show the status bar (stock connection identity). Defaults to false. */
     showStatus?: boolean;
-    /** App content for the status bar's middle slot. Providing it implies
-        `showStatus`. */
+    /** App content for the status bar's app slot, after the connection
+        identity (in the left column when `statusCenter` is set). Providing it
+        implies `showStatus`. */
     status?: React$1.ReactNode;
+    /** App content for the status bar's centred column (e.g. a mode switch).
+        It stays put whatever the `status` slot shows. Providing it implies
+        `showStatus`. */
+    statusCenter?: React$1.ReactNode;
     /** The app's client-area content. */
     children: React$1.ReactNode;
 }
@@ -16240,6 +16245,12 @@ export interface IGuidedTourProps {
      * @param completed - True when the user went through to the end, false when they skipped.
      */
     onClose: (completed: boolean) => void;
+    /**
+     * Whether the user may leave the tour before its end. Default true: a
+     * Skip button on each stop, the cards' `dismiss` link, and Escape. False:
+     * none of these, so the tour ends only through its last button.
+     */
+    skippable?: boolean;
 }
 /**
  * A guided tour over the current screen. Mount it to start the tour; it calls
@@ -16248,7 +16259,7 @@ export interface IGuidedTourProps {
  * @param props - {@link IGuidedTourProps}.
  * @returns The tour, drawn over the whole page.
  */
-export declare function GuidedTour({ stops, welcome, finish, onStop, onClose }: IGuidedTourProps): React$1.ReactElement | null;
+export declare function GuidedTour({ stops, welcome, finish, onStop, onClose, skippable }: IGuidedTourProps): React$1.ReactElement | null;
 /** The bus surface the client needs (realm or root ConnectionManager). */
 export interface IWorkspaceFsBus {
     request(op: string, params: unknown): Promise<unknown>;
@@ -18047,7 +18058,7 @@ export interface IChatViewProps {
     emptySlot?: React$1.ReactNode;
     /** Optional node rendered before the input field (reserved for future attachments). */
     leadingInputSlot?: React$1.ReactNode;
-    /** A row of the host's controls above the input row (see ChatInputFieldProps.controlsRow). */
+    /** The host's controls along the bottom edge of the composer's box (see ChatInputFieldProps.controlsRow). */
     controlsRow?: {
         start?: React$1.ReactNode;
         end?: React$1.ReactNode;
@@ -18056,6 +18067,11 @@ export interface IChatViewProps {
     turn?: ChatTurnView;
     /** Handles a press on a row's card. Without it the card's links and buttons show disabled. */
     onCardAction?: (messageId: number, action: ChatCardAction) => void;
+    /**
+     * Hides the composer (it stays mounted, so its text survives): for an empty
+     * thread whose `emptySlot` brings its own prompt box.
+     */
+    composerHidden?: boolean;
 }
 /** Options for useChatMessages. */
 export interface UseChatMessagesOptions {
@@ -18163,8 +18179,8 @@ export interface TextResult {
  * @param props - {@link IChatViewProps}. The composer is disabled whenever
  *   `isConnected` is false; `emptyTitle` / `emptyDescription` configure the
  *   EmptyState for new conversations; `leadingInputSlot` is rendered before the
- *   input (reserved for future attachments); `controlsRow` puts the host's
- *   controls in a row of their own above the input; `turn` adds Stop (and Esc) while
+ *   input (reserved for future attachments); `controlsRow` makes the composer
+ *   one box with the host's controls along its bottom edge; `turn` adds Stop (and Esc) while
  *   a turn runs and Edit and Remove on queued messages; `onCardAction` handles
  *   the links and buttons of a row's card.
  * @returns The chat view element.
@@ -18199,9 +18215,10 @@ export interface ChatInputFieldProps {
     /** Optional node rendered before the input field (reserved for attachments). */
     leadingInputSlot?: React$1.ReactNode;
     /**
-     * The host's controls in a row of their own above the input row: `start` at
-     * the container's left edge, `end` at its right. With it the input row is
-     * centred and the input is at most two thirds of the container's width.
+     * The host's controls along the bottom edge of the composer, which is then
+     * one bordered box at the chat column's width with the input on top: `start`
+     * at the left, `end` at the right before Stop and Send. The bar wraps in a
+     * narrow container.
      */
     controlsRow?: {
         start?: React$1.ReactNode;

@@ -21,120 +21,165 @@
 // SOFTWARE.
 
 // =============================================================================
-// BUILDER TOUR — the first-run guided tour of Rocket Builder
+// BUILDER TOUR — the first-run guided tour of Rocket Builder, one per mode
 // =============================================================================
 //
-// Shown once per account, the first time the builder opens: the way back to
-// the desktop, then what the toolbar, the sidebar, the editor area, the
-// Documentation link, the account menu and the status bar are. The tour
-// itself is the shell's GuidedTour; this file is only Rocket Builder's stops.
-// That it has been seen is the shell's first-use record, under this app's
-// id, and the account menu's "Tour" entry shows it again (useAppTour).
+// Each mode has its own tour, shown on that mode's first visit (tourPlan.ts
+// holds the rules, tourStops.tsx the content). The tour itself is the shell's
+// GuidedTour. That a tour has been seen is the shell's first-use record, and
+// the account menu's "Tour" entry shows the tour for the mode on screen again.
 //
-// Most stops point at shell chrome, which marks its tourable parts with
-// `data-rr-tour` (as RocketApp marks the editor area). A stop whose element is not on the screen (a sidebar style
-// with no toolbar, a collapsed panel) is passed over by the tour.
+// A first Builder tour waits until a start screen is on view and settled
+// (connected, its models read): it never opens over a startup still in
+// progress or a session already under way. No tour opens while a shell
+// overlay or another modal dialog is up. Its list of stops is taken from the
+// screen once, when it opens; whether its finish leads to the connect card or
+// the prompt box is read again as it goes, since a model can be connected
+// while it runs.
+//
+// For trying it out, the browser console has `__rrTour` (see tourCommand.ts).
 
-import React from 'react';
-import { BookOpen, Check, CircleUser, FolderTree, Home, PanelsTopLeft, SquareStack, Wifi } from 'lucide-react';
-import { GuidedTour, RocketRideMark, useAppTour } from 'shell';
-import type { IGuidedTourCard, IGuidedTourStop } from 'shell';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { GuidedTour, useAppTour, useFirstUse } from 'shell';
+import { useRocketMode, type RocketMode } from '../mode/rocketMode';
+import { installTourCommand, tourCommandHandlers, type TourCommandState } from './tourCommand';
+import { APP_ID, BUILDER_KEY, CODER_KEY, REPLAY_KEY, closedHoldsBack, isLegacy, tourDue, tourKeysToClear, tourKeysToMark, tourWaitsForStart, type TourSeen } from './tourPlan';
+import { BUILDER_CONNECT, BUILDER_PROMPT, BUILDER_SETTLING, OPEN_OVERLAY, builderFinish, isOnScreen, tourFor, type ModeTour } from './tourStops';
+import { waitUntil } from './waitUntil';
+import { openConnect } from '../start/ConnectModelCard';
 
-// =============================================================================
-// CONSTANTS
-// =============================================================================
+/** The least time between two looks at a page that keeps changing while a tour waits. */
+const WAIT_MS = 400;
 
-/** This app's id: the key its tour is remembered under. */
-const APP_ID = 'rocketride.pipeBuilder';
+/** The tour on screen, fixed when it opened. */
+interface OpenTour extends ModeTour {
+	mode: RocketMode;
+}
 
-const ICON = 22;
+// A shell host from before the guided tour has none of these members: the
+// tour is then simply absent. Decided once per page, so the hooks below are
+// always or never called.
+const HAS_TOUR = typeof GuidedTour === 'function' && typeof useAppTour === 'function' && typeof useFirstUse === 'function';
 
-const STOPS: readonly IGuidedTourStop[] = [
-	{
-		id: 'home',
-		selector: '#rr-shell-sidebar [aria-label="Go to home"]',
-		title: 'Back to your desktop',
-		text: 'Clicking Rocket Builder here takes you back to your desktop, where all your apps and agents are.',
-		icon: <Home size={ICON} />,
-	},
-	{
-		id: 'toolbar',
-		selector: '#rr-shell-sidebar [role="tablist"]',
-		title: 'Your modules',
-		text: 'Each icon opens a different module in the sidebar. Point at one to see its name.',
-		icon: <SquareStack size={ICON} />,
-	},
-	{
-		id: 'sidebar',
-		selector: '#rr-shell-sidebar',
-		title: 'Explorer',
-		text: 'Your workspace: pipelines holds your agents, apps holds your apps and nodes holds your own nodes. Click a file to open it.',
-		icon: <FolderTree size={ICON} />,
-	},
-	{
-		id: 'editors',
-		selector: '[data-rr-tour="editors"]',
-		title: 'Editors',
-		text: 'Whatever you open shows here, each in its own tab.',
-		icon: <PanelsTopLeft size={ICON} />,
-	},
-	{
-		id: 'docs',
-		selector: '#rr-shell-sidebar [data-rr-tour="docs"]',
-		title: 'Documentation',
-		text: 'Guides and reference for building with RocketRide.',
-		icon: <BookOpen size={ICON} />,
-	},
-	{
-		id: 'account',
-		selector: '#rr-shell-sidebar [data-rr-tour="account"]',
-		title: 'Your account',
-		text: 'Your account menu: settings and sign out.',
-		icon: <CircleUser size={ICON} />,
-	},
-	{
-		id: 'status-bar',
-		selector: '[data-rr-tour="status-bar"]',
-		title: 'Status bar',
-		text: 'Shows whether you are connected to the server, and what the builder is doing.',
-		icon: <Wifi size={ICON} />,
-	},
-];
+/** The first element a selector matches that takes space on the page (a tab kept mounted behind another takes none). */
+function firstOnScreen<T extends HTMLElement>(selector: string): T | undefined {
+	return Array.prototype.find.call(document.querySelectorAll<T>(selector), (el: T) => el.getBoundingClientRect().width > 0) as T | undefined;
+}
 
-const WELCOME: IGuidedTourCard = {
-	title: 'Welcome to Rocket Builder',
-	text: 'A one-minute look around, so you know where everything is before you build.',
-	icon: <RocketRideMark size={46} />,
-	chips: ['Your modules', 'Your files', 'Your editors'],
-	action: 'Show me around',
-	dismiss: 'Skip the tour',
-};
-
-const FINISH: IGuidedTourCard = {
-	title: 'You’re all set',
-	text: 'Open a pipeline from the Explorer, or create a new one, to get started.',
-	icon: <Check size={40} color="var(--rr-brand)" />,
-	action: 'Get started',
-};
-
-// A shell host from before the guided tour has neither member: the tour is
-// then simply absent. Decided once per page, so the hook below is always or
-// never called.
-const HAS_TOUR = typeof GuidedTour === 'function' && typeof useAppTour === 'function';
+/**
+ * Where the Builder finish card's button leads: with no model connected, the connect tray (the chip opens
+ * it, and it focuses its first control; an open one is focused, not closed); else the prompt box.
+ */
+function focusStart(): void {
+	const chip = firstOnScreen<HTMLElement>(BUILDER_CONNECT);
+	if (chip) {
+		openConnect(chip);
+		return;
+	}
+	firstOnScreen<HTMLTextAreaElement>(`${BUILDER_PROMPT} textarea`)?.focus();
+}
 
 // =============================================================================
 // COMPONENT
 // =============================================================================
 
 /**
- * Rocket Builder's first-run tour; renders nothing once it has been seen.
+ * Rocket Builder's tour for the mode on screen; renders nothing once seen.
  *
  * @returns The tour, or null.
  */
 function BuilderTourOn(): React.ReactElement | null {
-	const tour = useAppTour(APP_ID);
-	if (!tour.open) return null;
-	return <GuidedTour stops={STOPS} welcome={WELCOME} finish={FINISH} onClose={tour.close} />;
+	// Registers the app's tour, which puts "Tour" in the account menu. Held
+	// always: whether it opens is decided below, per mode.
+	useAppTour(APP_ID, true);
+	const { ready, isFirstUse, markUsed, resetUsed } = useFirstUse();
+	const { mode, ready: modeReady, setMode } = useRocketMode();
+
+	const seen = useMemo<TourSeen>(() => ({ app: !isFirstUse(APP_ID), builder: !isFirstUse(BUILDER_KEY), coder: !isFirstUse(CODER_KEY), replay: !isFirstUse(REPLAY_KEY) }), [isFirstUse]);
+	const due = ready && modeReady && tourDue(mode, seen);
+	const waits = tourWaitsForStart(mode, seen);
+
+	// step: an account from before the split keeps its "Coder seen" as its own key, so a replay that clears APP_ID cannot lose it
+	const legacy = ready && isLegacy(seen);
+	useEffect(() => {
+		if (legacy) markUsed(CODER_KEY);
+	}, [legacy, markUsed]);
+
+	const [tour, setTour] = useState<OpenTour | null>(null);
+	// The mode of the tour last closed, until the record says the tour for the
+	// mode on screen is no longer due, so a write still landing cannot open it
+	// a second time. It holds back only that mode's tour.
+	const [closed, setClosed] = useState<RocketMode | null>(null);
+	// step: also once a tour started from the console closes while not due, or it would hold back the menu's next "Tour"
+	useEffect(() => {
+		if (!due && closed) setClosed(null);
+	}, [due, closed]);
+	const heldBack = closedHoldsBack(closed, mode);
+
+	// A tour asked for from the browser console (tourCommand.ts): its mode,
+	// until it opens. Dropped when the mode on screen moves off it, so it can
+	// never open much later.
+	const [asked, setAsked] = useState<RocketMode | null>(null);
+	useEffect(() => {
+		setAsked((want) => (want && want !== mode ? null : want));
+	}, [mode]);
+
+	useEffect(() => {
+		// step: a tour asked for from the console opens once its mode is on screen, with no wait for the start screen
+		const wanted = asked === mode;
+		if (tour || !(wanted || (due && !heldBack))) return undefined;
+		return waitUntil(() => {
+			// step: never over Settings or another dialog, whose own Escape would close with the tour's
+			if (isOnScreen(OPEN_OVERLAY)) return false;
+			// step: a first Builder tour waits for a start screen on view that has settled, so the connect card is counted right
+			if (!wanted && waits && (!isOnScreen(BUILDER_PROMPT) || isOnScreen(BUILDER_SETTLING))) return false;
+			setAsked(null);
+			setTour({ mode, ...tourFor(mode, isOnScreen) });
+			return true;
+		}, WAIT_MS);
+	}, [due, heldBack, tour, waits, mode, asked]);
+
+	// step: the finish card follows the screen: a model connected mid-tour (in another tab, or by an admin) takes away the connect card
+	const onStop = useCallback(() => {
+		setTour((open) => {
+			if (!open || open.mode !== 'builder') return open;
+			const finish = builderFinish(isOnScreen);
+			return finish === open.finish ? open : { ...open, finish };
+		});
+	}, []);
+
+	const onClose = useCallback(
+		(completed: boolean) => {
+			if (!tour) return;
+			for (const key of tourKeysToMark(tour.mode, seen)) markUsed(key);
+			for (const key of tourKeysToClear(seen)) resetUsed(key);
+			setTour(null);
+			setClosed(tour.mode);
+			// step: the Builder finish card's button leads straight to the connect card's key field, or the prompt box
+			if (completed && tour.mode === 'builder') window.setTimeout(focusStart, 0);
+		},
+		[tour, seen, markUsed, resetUsed]
+	);
+
+	// The console command reads the latest render, so it is installed once per mount
+	const latest = useRef<{ state: TourCommandState; setMode: (mode: RocketMode) => void; resetUsed: (key: string) => void }>();
+	latest.current = { state: { ready: ready && modeReady, mode, open: tour?.mode ?? null, asked, due, seen }, setMode, resetUsed };
+	useEffect(
+		() =>
+			installTourCommand(
+				window,
+				tourCommandHandlers(() => latest.current!.state, {
+					setMode: (next) => latest.current!.setMode(next),
+					ask: setAsked,
+					resetUsed: (key) => latest.current!.resetUsed(key),
+					release: () => setClosed(null),
+				})
+			),
+		[]
+	);
+
+	if (!tour) return null;
+	return <GuidedTour stops={tour.stops} welcome={tour.welcome} finish={tour.finish} skippable={tour.skippable} onStop={onStop} onClose={onClose} />;
 }
 
 /** The tour on a host that has it; nothing on one that does not. */

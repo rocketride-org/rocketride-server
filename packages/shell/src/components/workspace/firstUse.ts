@@ -32,19 +32,25 @@
 // Any app reads it through `useFirstUse`: `isFirstUse(appId)` says whether to
 // show the introduction, `markUsed(appId)` records that it was shown. The
 // shell never marks an app by itself: only the app knows when its
-// introduction has actually been seen.
+// introduction has actually been seen. Changes made together (in one tick)
+// are written as one.
 //
 // An app whose introduction is a guided tour uses `useAppTour` instead: the
 // same record, plus a note to the shell that this app HAS a tour. Every
 // account menu then offers "Tour" for it (`useTourMenu`), which shows the
 // tour again. An app with a tour never has to add that entry itself.
+//
+// "Tour" clears the app's own flag and sets `<appId>:replay`. An app whose
+// tour depends on more than its own flag (one tour per mode, say) reads that
+// key to know the menu asked, even when its own flag was never set, and
+// clears it with `resetUsed` once the tour has been shown.
 
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { ConnectionManager } from '../../connection/connection';
 import { SHELL_PARTITION } from '../../workspace/workspaceStore';
 import { realmPrefsHub, typedPrefs } from './prefsStore';
 import { usePref } from './usePref';
-import type { FirstUseRecord, ShellPrefsMap } from './prefsStore';
+import type { FirstUseRecord, ShellPrefsMap, TypedPrefsStore } from './prefsStore';
 import { useOptionalWorkspace } from './WorkspaceContext';
 
 // =============================================================================
@@ -130,6 +136,42 @@ function subscribeTours(cb: () => void): () => void {
 }
 
 // =============================================================================
+// WRITES — one per tick
+// =============================================================================
+//
+// A caller often changes several flags at once (a tour that closes sets its
+// own flag and clears the menu's replay key). Each prefs write comes back from
+// the workspace manager as its own snapshot, and every snapshot replaces the
+// realm's copy, so separate writes would show each in-between record again: a
+// tour already closed would read as due. The writes of one tick, from any
+// component, are therefore merged and sent as ONE write at the end of the
+// tick. They reach the realm's copy before anything renders, and before any
+// timer or snapshot from the manager can run.
+
+/** Per store: the changes asked for in this tick and not yet written. */
+const pendingWrites = new WeakMap<TypedPrefsStore<ShellPrefsMap>, FirstUseRecord>();
+
+/**
+ * Merges a change into the first-use record. Changes made in the same tick
+ * are written together, once, at the end of it, over the store's record as
+ * it is then; a later change to the same key wins.
+ *
+ * @param prefs - The shell partition's store.
+ * @param patch - The keys to change.
+ */
+export function writeFirstUse(prefs: TypedPrefsStore<ShellPrefsMap>, patch: FirstUseRecord): void {
+	const pending = pendingWrites.get(prefs);
+	pendingWrites.set(prefs, { ...pending, ...patch });
+	if (pending) return;
+	queueMicrotask(() => {
+		const changes = pendingWrites.get(prefs);
+		// step: forget the batch before writing, so a change asked for during the write starts a new one
+		pendingWrites.delete(prefs);
+		if (changes) prefs.set('firstUse', { ...(prefs.get('firstUse') ?? {}), ...changes });
+	});
+}
+
+// =============================================================================
 // HOOK
 // =============================================================================
 
@@ -148,14 +190,9 @@ export function useFirstUse(): IFirstUse {
 	const record = usePref(prefs, 'firstUse');
 	const ready = !!workspace?.loaded;
 
-	// Each write replaces the record whole, built from the store's current
-	// copy and not from this render's, so two writes in one tick both land.
-	const write = useCallback(
-		(patch: FirstUseRecord) => {
-			prefs.set('firstUse', { ...(prefs.get('firstUse') ?? {}), ...patch });
-		},
-		[prefs],
-	);
+	// Every write goes through writeFirstUse: the changes of one tick, from
+	// this component or any other, reach the workspace as one record.
+	const write = useCallback((patch: FirstUseRecord) => writeFirstUse(prefs, patch), [prefs]);
 	const setMode = useCallback((mode: FirstUseMode) => write({ mode }), [write]);
 	const markUsed = useCallback((appId: string) => write({ [appId]: true }), [write]);
 	const resetUsed = useCallback((appId: string) => write({ [appId]: false }), [write]);
@@ -190,8 +227,11 @@ export function useAppTour(appId: string, hold = false): IAppTour {
  */
 export function useTourMenu(): ITourMenu {
 	const activeAppId = useOptionalWorkspace()?.activeAppId ?? '';
-	const { ready, resetUsed } = useFirstUse();
+	const { ready, markUsed, resetUsed } = useFirstUse();
 	useSyncExternalStore(subscribeTours, () => tourVersion);
-	const replay = useCallback(() => resetUsed(activeAppId), [resetUsed, activeAppId]);
+	const replay = useCallback(() => {
+		resetUsed(activeAppId);
+		markUsed(`${activeAppId}:replay`);
+	}, [markUsed, resetUsed, activeAppId]);
 	return { available: ready && mountedTours.has(activeAppId), replay };
 }

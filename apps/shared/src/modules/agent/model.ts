@@ -202,18 +202,22 @@ export function listsModel(provider: Provider, model: string): boolean {
  * The model a turn asks among the providers the user can reach: the first of `wanted` whose provider
  * shows and offers it, else DEFAULT_PROVIDER at its node's default while it shows, else the first
  * provider that lists models, at its node's default. A model its node no longer offers (retired, or
- * gone) is not taken, so a conversation that stored one moves on.
+ * gone) is not taken, so a conversation that stored one moves on. With `ready`, the fallback starts
+ * among the providers whose agent has a connection chosen, so a provider connected since the last turn
+ * is the one asked; a model in `wanted` (the user's own pick) still comes first.
  *
  * @param providers - The providers the user can reach, in the picker's order.
  * @param wanted - The conversation's own model, then the user's last pick; either may be unset.
+ * @param ready - Whether a provider's agent has a connection chosen; unset, every provider counts alike.
  * @returns The model, or undefined when no provider that lists models shows.
  */
-export function modelAmong(providers: readonly Provider[], wanted: ReadonlyArray<ModelChoice | undefined>): ModelChoice | undefined {
+export function modelAmong(providers: readonly Provider[], wanted: ReadonlyArray<ModelChoice | undefined>, ready?: (provider: ProviderId) => boolean): ModelChoice | undefined {
 	const takes = (choice: ModelChoice): boolean => providers.some((provider) => provider.id === choice.provider && (provider.models.kind === 'typed' || listsModel(provider, choice.model)));
 	const taken = wanted.find((choice) => choice !== undefined && takes(choice));
 	if (taken) return taken;
 	const listing = providers.filter(({ models }) => models.kind === 'listed');
-	const start = listing.find(({ id }) => id === DEFAULT_PROVIDER) ?? listing[0];
+	const among = (list: readonly Provider[]): Provider | undefined => list.find(({ id }) => id === DEFAULT_PROVIDER) ?? list[0];
+	const start = (ready && among(listing.filter(({ id }) => ready(id)))) || among(listing);
 	return start?.models.kind === 'listed' ? { provider: start.id, model: start.models.default } : undefined;
 }
 

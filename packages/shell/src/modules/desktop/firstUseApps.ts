@@ -53,7 +53,7 @@ export const START_APPS: Record<FirstUseMode, readonly string[]> = {
  * when one cannot be added, since it is not on the desktop to name itself.
  */
 export const START_APP_NAMES: Readonly<Record<string, string>> = {
-	'rocketride.pipeBuilder': 'Rocket Builder',
+	'rocketride.pipeBuilder': 'RocketRide',
 	'rocketride.monitor': 'Server Monitor',
 	'rocketride.world': 'Hello World',
 };
