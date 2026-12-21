@@ -37,7 +37,6 @@ Transport is line-delimited JSON-RPC over stdin/stdout of a child process.
 from __future__ import annotations
 
 import json
-import queue
 import subprocess
 import threading
 import time
@@ -85,11 +84,6 @@ def _exit_message(req_id: Optional[int], code: Optional[int], *, sending: bool =
     return f'MCP server exited {when}{exited}. {ENV_SETTING_HINT}'
 
 
-#: Upper bound on unread stdout lines so a notification burst preserves OS-pipe backpressure.
-_MAX_STDOUT_QUEUE = 1024
-_QUEUE_PUT_POLL_S = 0.05
-
-
 class McpProtocolError(RuntimeError):
     pass
 
@@ -127,9 +121,6 @@ class McpStdioClient:
         self._client_info = {'name': client_name, 'version': client_version}
 
         self._proc: subprocess.Popen[str] | None = None  # noqa: TID251 - annotation only; started by self._process.popen
-        self._lines: queue.Queue[Optional[str]] | None = None
-        self._stop_event: threading.Event | None = None
-        self._reader_thread: threading.Thread | None = None  # noqa: TID251 - annotation only; started by self._process.thread
         self._next_id = 1
         # One request in flight at a time: responses are matched by id but read
         # line-by-line by whichever thread is receiving, and a foreign id is
@@ -170,41 +161,23 @@ class McpStdioClient:
             env=env,
         )
 
-        try:
-            lines: queue.Queue[Optional[str]] = queue.Queue(maxsize=_MAX_STDOUT_QUEUE)
-            stop_event = threading.Event()
-            self._lines = lines
-            self._stop_event = stop_event
-            self._reader_thread = self._process.thread(
-                self._read_stdout, self._proc.stdout, lines, stop_event, name='mcp-stdio-stdout', daemon=True
-            )
+        # MCP lifecycle: initialize then notifications/initialized
+        init_result = self._request(
+            'initialize',
+            {
+                'protocolVersion': self._protocol_version,
+                'capabilities': {'roots': {'listChanged': False}, 'sampling': {}},
+                'clientInfo': self._client_info,
+            },
+        )
+        if not isinstance(init_result, dict):
+            raise McpProtocolError(f'initialize result expected object, got {type(init_result)}')
 
-            # MCP lifecycle: initialize then notifications/initialized
-            init_result = self._request(
-                'initialize',
-                {
-                    'protocolVersion': self._protocol_version,
-                    'capabilities': {'roots': {'listChanged': False}, 'sampling': {}},
-                    'clientInfo': self._client_info,
-                },
-            )
-            if not isinstance(init_result, dict):
-                raise McpProtocolError(f'initialize result expected object, got {type(init_result)}')
-
-            self._notify('notifications/initialized', None)
-        except BaseException:
-            self.stop()
-            raise
+        self._notify('notifications/initialized', None)
 
     def stop(self) -> None:
         proc = self._proc
-        reader = self._reader_thread
-        lines = self._lines
-        stop_event = self._stop_event
         self._proc = None
-        self._reader_thread = None
-        self._lines = None
-        self._stop_event = None
         if proc is None:
             return
 
@@ -236,25 +209,9 @@ class McpStdioClient:
                 proc.kill()
             except Exception:
                 pass
-            try:
-                proc.wait(timeout=2.0)
-            except Exception:
-                pass
         finally:
-            if stop_event is not None:
-                stop_event.set()
-            if lines is not None:
-                try:
-                    lines.put_nowait(None)
-                except queue.Full:
-                    pass
-            if reader is not None and reader is not threading.current_thread():
-                try:
-                    reader.join(timeout=0.5)
-                except Exception:
-                    pass
             try:
-                if proc.stdout and (reader is None or not reader.is_alive()):
+                if proc.stdout:
                     proc.stdout.close()
             except Exception:
                 pass
@@ -327,59 +284,18 @@ class McpStdioClient:
         poll = getattr(proc, 'poll', None)
         return poll() if poll is not None else None
 
-    @staticmethod
-    def _read_stdout(
-        stdout: Any,  # noqa: ANN401
-        lines: queue.Queue[Optional[str]],
-        stop_event: threading.Event,
-    ) -> None:
-        """Read stdout lines onto ``lines`` so ``_recv_response`` can enforce a deadline across platforms."""
-
-        def _put(item: Optional[str]) -> bool:
-            while not stop_event.is_set():
-                try:
-                    lines.put(item, timeout=_QUEUE_PUT_POLL_S)
-                    return True
-                except queue.Full:
-                    continue
-            try:
-                lines.put_nowait(None)
-            except queue.Full:
-                pass
-            return False
-
-        try:
-            while not stop_event.is_set():
-                line = stdout.readline()
-                if not line or not _put(line):
-                    break
-        except Exception:
-            pass
-        finally:
-            _put(None)
-            try:
-                stdout.close()
-            except Exception:
-                pass
-
     def _recv_response(self, *, req_id: int) -> Any:  # noqa: ANN401
-        proc, lines, stop_event = self._proc, self._lines, self._stop_event
-        if proc is None or proc.stdout is None or lines is None:
+        proc = self._proc
+        if proc is None or proc.stdout is None:
             raise RuntimeError('MCP stdio client not started')
 
-        deadline = time.monotonic() + self._timeout_s
+        deadline = time.time() + self._timeout_s
 
         while True:
-            if stop_event is not None and stop_event.is_set():
-                raise RuntimeError(_exit_message(req_id, self._exit_code(proc)))
-            remaining = deadline - time.monotonic()
-            try:
-                if remaining <= 0:
-                    raise queue.Empty
-                line = lines.get(timeout=remaining)
-            except queue.Empty:
-                self.stop()
-                raise TimeoutError(f'MCP request {req_id} timed out waiting for response') from None
+            if time.time() > deadline:
+                raise TimeoutError(f'MCP request {req_id} timed out waiting for response')
+
+            line = proc.stdout.readline()
             if not line:
                 # Process ended or stdout closed. The commonest cause is a variable the server needs and does not
                 # have (rocketride_mcp stops on a missing ROCKETRIDE_URI), so the error names where it goes
