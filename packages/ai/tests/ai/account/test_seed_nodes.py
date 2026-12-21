@@ -776,28 +776,35 @@ def test_a_seeder_paused_after_its_binding_read_leaves_a_newer_seeders_binding(e
         await seeder_b.publish_set_state('local', 'node', name, seed_nodes.PUBLIC_AUDIENCE, 'removed', {'userId': 'x'})
         assert await seeder_a.publish_get('local', 'node', name, seed_nodes.PUBLIC_AUDIENCE) is None
 
-        read_done = asyncio.Event()
+        store = Store.instance().raw_store()
+        orig_write = store.write_file_atomic
+        at_write = asyncio.Event()
         resume = asyncio.Event()
+        paused = False
+        a: asyncio.Task[bool] | None = None
 
-        class _PausedLease:
-            """Seeder A's lease: held, but A stalls at its fence, after the binding was read."""
-
-            async def ensure_held(self):
-                read_done.set()
+        async def paused_write(path, content, *args, **kwargs):
+            nonlocal paused
+            if not paused and a is not None and asyncio.current_task() is a and path.endswith('/meta.json'):
+                paused = True
+                at_write.set()
                 await resume.wait()
+            return await orig_write(path, content, *args, **kwargs)
 
-        rows = await seeder_a.deployments_versions('local', name)
-        a = asyncio.create_task(
-            seed_nodes.bind_seed_public(
-                seeder_a, 'local', 'node', name, rows, v1, {}, {'userId': 'a'}, lease=_PausedLease()
+        store.write_file_atomic = paused_write
+        try:
+            rows = await seeder_a.deployments_versions('local', name)
+            a = asyncio.create_task(
+                seed_nodes.bind_seed_public(seeder_a, 'local', 'node', name, rows, v1, {}, {'userId': 'a'})
             )
-        )
-        await asyncio.wait_for(read_done.wait(), 5)
-        assert await seed_nodes.bind_seed_public(seeder_b, 'local', 'node', name, rows, v2, {}, {'userId': 'b'})
-        resume.set()
-        assert await asyncio.wait_for(a, 5) is False
-        public = await seeder_b.publish_get('local', 'node', name, seed_nodes.PUBLIC_AUDIENCE)
-        assert int(public['version']) == v2
+            await asyncio.wait_for(at_write.wait(), 5)
+            assert await seed_nodes.bind_seed_public(seeder_b, 'local', 'node', name, rows, v2, {}, {'userId': 'b'})
+            resume.set()
+            assert await asyncio.wait_for(a, 5) is False
+            public = await seeder_b.publish_get('local', 'node', name, seed_nodes.PUBLIC_AUDIENCE)
+            assert int(public['version']) == v2
+        finally:
+            store.write_file_atomic = orig_write
 
     asyncio.run(run())
 
