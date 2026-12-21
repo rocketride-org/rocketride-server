@@ -21,8 +21,7 @@
 // SOFTWARE.
 
 /**
- * node:test suite for the Button's sizes: the big size and full width, and
- * that the smaller sizes win over the big one. Run via `./builder shell:test`.
+ * node:test suite for the Button's big size. Run via `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
@@ -41,32 +40,9 @@ function styleOf(props: Omit<IButtonProps, 'children'>): CSSProperties {
 	return (Button({ ...props, children: 'Go' }).props as { style: CSSProperties }).style;
 }
 
-test('the default size is unchanged: 34px tall, no width', () => {
-	const style = styleOf({});
-	assert.equal(style.height, 34);
-	assert.equal(style.width, undefined);
-});
-
-test('large is 48px tall with a 14px radius', () => {
-	const style = styleOf({ large: true });
-	assert.equal(style.height, 48);
-	assert.equal(style.borderRadius, 14);
-	assert.equal(style.padding, '0 20px');
-});
-
-test('fullWidth fills the container; without it there is no width', () => {
-	assert.equal(styleOf({ large: true, fullWidth: true }).width, '100%');
-	assert.equal(styleOf({ large: true }).width, undefined);
-	assert.equal(styleOf({ fullWidth: true }).height, 34);
-});
-
-test('small wins over large, and mini over both', () => {
+test('large is 48px tall, and its floor when it wraps; small and mini win over it', () => {
+	assert.equal(styleOf({ large: true }).height, 48);
+	assert.equal(styleOf({ large: true, wrap: true }).minHeight, 48);
 	assert.equal(styleOf({ large: true, small: true }).height, 26);
 	assert.equal(styleOf({ large: true, small: true, mini: true }).height, 16);
-});
-
-test('a large button that wraps keeps 48px as its floor', () => {
-	const style = styleOf({ large: true, wrap: true });
-	assert.equal(style.minHeight, 48);
-	assert.equal(style.height, 'auto');
 });

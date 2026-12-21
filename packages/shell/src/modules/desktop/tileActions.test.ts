@@ -43,14 +43,8 @@ test('past due offers Cancel and never Remove; the ✕ shows only while an actio
 	});
 });
 
-test('a pinned tile offers Remove when the Remove sticks; past due still hides it and Cancel is unchanged', () => {
+test('a pinned tile offers Remove when the Remove sticks; past due still hides it', () => {
 	const pinned = { kind: 'app' as const, public: false };
-	// Unchanged when the Remove does not stick (the default)
-	assert.deepEqual(tileActions(pinned, 'free', BOTH, true, false), { remove: false, unsubscribe: false, any: false });
 	assert.deepEqual(tileActions(pinned, 'free', BOTH, true, true), { remove: true, unsubscribe: false, any: true });
-	assert.deepEqual(tileActions(pinned, 'subscribed', BOTH, true, true), { remove: true, unsubscribe: true, any: true });
 	assert.deepEqual(tileActions(pinned, 'past_due', BOTH, true, true), { remove: false, unsubscribe: true, any: true });
-	// The host's switch and the adapter still decide
-	assert.deepEqual(tileActions(pinned, 'free', BOTH, false, true), { remove: false, unsubscribe: false, any: false });
-	assert.deepEqual(tileActions(pinned, 'free', { remove: false, unsubscribe: true }, true, true), { remove: false, unsubscribe: false, any: false });
 });

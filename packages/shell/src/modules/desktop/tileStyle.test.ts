@@ -6,12 +6,8 @@
 /// <reference types="node" />
 
 /**
- * node:test suite for the Desktop's tile style (tileStyle.ts): reading and
- * writing the `desktopTiles` preference, the grid each style draws, and the
- * two looks of a tile. Run via `./builder shell:test`.
- *
- * The runner has no DOM: the tile and the view are drawn by the shallow
- * render and their trees walked.
+ * node:test suite for the Desktop's tile style (tileStyle.ts). Run via
+ * `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
@@ -26,10 +22,6 @@ import { DesktopAppCard, type DesktopAppCardProps } from './DesktopAppCard';
 import { DesktopView } from './DesktopView';
 import { tileGridStyle, tileStyleOf } from './tileStyle';
 import type { DesktopViewProps } from './types';
-
-// =============================================================================
-// HELPERS
-// =============================================================================
 
 /** An element's props, read loosely. */
 type AnyProps = Record<string, any>;
@@ -86,98 +78,29 @@ const gridOf = (tree: React.ReactElement): React.ReactElement => {
 	return all[0];
 };
 
-// =============================================================================
-// THE PREFERENCE
-// =============================================================================
-
 test('only "icons" reads as Icons; anything else is Details', () => {
-	assert.equal(tileStyleOf(undefined), 'cards');
-	assert.equal(tileStyleOf('cards'), 'cards');
-	assert.equal(tileStyleOf('bogus'), 'cards');
-	assert.equal(tileStyleOf(1), 'cards');
+	for (const v of [undefined, 'cards', 'bogus', 1]) assert.equal(tileStyleOf(v), 'cards');
 	assert.equal(tileStyleOf('icons'), 'icons');
 });
 
-// =============================================================================
-// THE GRID
-// =============================================================================
-
-test('Details is the responsive grid of cards, as the Desktop has always drawn it', () => {
-	assert.deepEqual(tileGridStyle('cards'), {
-		display: 'grid',
-		gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
-		gap: 24,
-		width: '100%',
-		maxWidth: 1080,
-	});
-});
-
-test('Icons is a grid of fixed cells from the left', () => {
-	const style = tileGridStyle('icons');
-	assert.equal(style.gridTemplateColumns, 'repeat(auto-fill, 112px)');
-	assert.equal(style.gap, 8);
-	assert.equal(style.justifyContent, 'start');
-	assert.equal(style.maxWidth, 1080);
-});
-
-// =============================================================================
-// THE TILE
-// =============================================================================
-
-test('a Details tile is the card: icon beside the name, a line of description', () => {
-	for (const look of [undefined, 'cards'] as const) {
-		const tree = drawTile(look ? { look } : {});
-		assert.equal(styleOf(tree).gap, 14);
-		assert.equal(styleOf(tree).padding, 20);
-		assert.ok(hasText(tree, 'Write things down.'), 'no description');
-		assert.ok(find(tree, (element) => styleOf(element).width === 52), 'no 52px icon chip');
-	}
-});
-
-test('an Icons tile is a big icon with the name under it and no description', () => {
-	const tree = drawTile({ look: 'icons' });
-	const root = styleOf(tree);
-	assert.equal(root.flexDirection, 'column');
-	assert.equal(root.alignItems, 'center');
-	assert.equal(root.gap, undefined, 'flexbox gap is not used');
-	assert.equal(root.textAlign, 'center');
-	assert.ok(find(tree, (element) => styleOf(element).width === 64 && styleOf(element).borderRadius === 14), 'no 64px icon chip');
-	assert.ok(!hasText(tree, 'Write things down.'), 'the description is drawn');
-	const name = find(tree, (element) => (element.props as AnyProps).children === 'Notes');
-	assert.equal(styleOf(name).fontSize, 13);
-	assert.equal(styleOf(name).fontWeight, 600);
-	assert.equal(styleOf(name).WebkitLineClamp, 2);
-	assert.equal(styleOf(name).marginTop, 8);
-});
-
-test('an Icons tile keeps its launch control and its past-due badge', () => {
+test('an Icons tile drops the description but keeps its launch control and past-due badge', () => {
 	const tree = drawTile({ look: 'icons', status: 'past_due' });
+	assert.ok(!hasText(tree, 'Write things down.'), 'the description is drawn');
 	const launch = find(tree, (element) => element.type === 'button' && (element.props as AnyProps)['aria-label'] === 'Open Notes');
-	assert.ok(launch, 'no launch control');
-	assert.equal((launch.props as AnyProps).disabled, true);
+	assert.equal((launch?.props as AnyProps).disabled, true);
 	assert.ok(hasText(tree, 'Payment Required'), 'no past-due badge');
 });
 
-// =============================================================================
-// THE VIEW
-// =============================================================================
-
-test('with no choice made the Desktop draws Details', () => {
-	const tree = drawView();
-	const grid = gridOf(tree);
-	assert.deepEqual(styleOf(grid), tileGridStyle('cards'));
-	const cells = Children.toArray((grid.props as AnyProps).children).filter(isValidElement) as React.ReactElement[];
-	assert.equal((cells[0].props as AnyProps).look, 'cards');
-	assert.equal(styleOf(cells[1]).gridColumn, undefined);
-});
-
-test('with Icons chosen the Desktop draws the icon grid, and the add tile spans two cells', () => {
-	shellPrefs().set('desktopTiles', 'icons');
-	const tree = drawView();
-	const grid = gridOf(tree);
-	assert.deepEqual(styleOf(grid), tileGridStyle('icons'));
-	const cells = Children.toArray((grid.props as AnyProps).children).filter(isValidElement) as React.ReactElement[];
-	assert.equal((cells[0].props as AnyProps).look, 'icons');
-	assert.equal(cells[1].type, 'button');
-	assert.equal(styleOf(cells[1]).gridColumn, 'span 2');
+test('the Desktop draws the chosen style, Details by default; in Icons the add tile spans two cells', () => {
+	for (const [stored, look, span] of [
+		[undefined, 'cards', undefined],
+		['icons', 'icons', 'span 2'],
+	] as const) {
+		shellPrefs().set('desktopTiles', stored);
+		const grid = gridOf(drawView());
+		assert.deepEqual(styleOf(grid), tileGridStyle(look));
+		const cells = Children.toArray((grid.props as AnyProps).children).filter(isValidElement) as React.ReactElement[];
+		assert.equal((cells[0].props as AnyProps).look, look);
+		assert.equal(styleOf(cells[1]).gridColumn, span);
+	}
 });

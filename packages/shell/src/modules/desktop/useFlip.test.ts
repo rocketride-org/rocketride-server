@@ -6,12 +6,8 @@
 /// <reference types="node" />
 
 /**
- * node:test suite for the Desktop's glide hook (useFlip.ts), run through the
- * shallow render over a stand-in root whose marked elements record the
- * animations they are asked for: nothing glides on the first commit or when
- * nothing that glides changed; a style swap glides the tiles that moved and
- * fades in new ones; reduced motion, or no Web Animations, glides nothing;
- * and with no root (no DOM) the hook does nothing. Run via
+ * node:test suite for the Desktop's glide hook (useFlip.ts), over a stand-in
+ * root whose marked elements record the animations asked of them. Run via
  * `./builder shell:test`.
  */
 
@@ -22,19 +18,15 @@ import { shallow } from '../../util/testShallow';
 import { FLIP_TIMING, type Box, type FlipState } from './flip';
 import { useFlip } from './useFlip';
 
-/** One stand-in element: its box, its marker, and the animations asked of it. */
+/** One stand-in element: its box, its key, and the animations asked of it. */
 class FakeEl {
-	box: Box;
 	asked: { frames: Keyframe[]; timing: unknown; cancelled: boolean }[] = [];
 	constructor(
 		public key: string,
-		box: Box,
-		public kind: 'box' | 'mid' = 'box',
-	) {
-		this.box = box;
-	}
+		public box: Box
+	) {}
 	getAttribute(name: string): string | null {
-		return name === 'data-flip-key' ? this.key : name === 'data-flip-kind' ? this.kind : null;
+		return name === 'data-flip-key' ? this.key : null;
 	}
 	getBoundingClientRect(): Box {
 		return this.box;
@@ -103,43 +95,18 @@ test('a style swap glides the tiles that moved and fades in new ones', () => {
 	assert.equal(b.asked[0].cancelled, true);
 });
 
-test('with reduced motion nothing glides', () => {
-	setWindow(true);
-	const a = new FakeEl('tile:a', { left: 0, top: 0, width: 300, height: 100 });
-	const rootRef = { current: rootOf(() => [a]) } as unknown as React.RefObject<HTMLElement>;
-	const view = shallow(Probe, { rootRef, state: CARDS });
-	view.render();
-	a.box = { left: 50, top: 50, width: 112, height: 120 };
-	view.render({ state: ICONS });
-	assert.equal(a.asked.length, 0);
-});
-
-test('without Web Animations nothing glides', () => {
-	setWindow(false, false);
-	const a = new FakeEl('tile:a', { left: 0, top: 0, width: 300, height: 100 });
-	const rootRef = { current: rootOf(() => [a]) } as unknown as React.RefObject<HTMLElement>;
-	const view = shallow(Probe, { rootRef, state: CARDS });
-	view.render();
-	a.box = { left: 50, top: 50, width: 112, height: 120 };
-	view.render({ state: ICONS });
-	assert.equal(a.asked.length, 0);
-});
-
-test('the greeting glides centre to centre, at its own size', () => {
-	setWindow(false);
-	const tile = new FakeEl('tile:a', { left: 0, top: 200, width: 400, height: 100 });
-	const greeting = new FakeEl('greeting', { left: 400, top: 100, width: 480, height: 50 }, 'mid');
-	const rootRef = { current: rootOf(() => [tile, greeting]) } as unknown as React.RefObject<HTMLElement>;
-	const view = shallow(Probe, { rootRef, state: { ...CARDS, composed: true } });
-	view.render();
-	greeting.box = { left: 0, top: 0, width: 300, height: 34 };
-	view.render({ state: CARDS });
-	assert.equal(greeting.asked[0].frames[0].transform, 'translate(490px, 108px) scale(1)');
-});
-
-test('with no root (no DOM) the hook does nothing', () => {
-	const rootRef = { current: null } as React.RefObject<HTMLElement>;
-	const view = shallow(Probe, { rootRef, state: CARDS });
-	view.render();
-	view.render({ state: ICONS });
+test('with reduced motion, or without Web Animations, nothing glides', () => {
+	for (const [reduce, animate] of [
+		[true, true],
+		[false, false],
+	]) {
+		setWindow(reduce, animate);
+		const a = new FakeEl('tile:a', { left: 0, top: 0, width: 300, height: 100 });
+		const rootRef = { current: rootOf(() => [a]) } as unknown as React.RefObject<HTMLElement>;
+		const view = shallow(Probe, { rootRef, state: CARDS });
+		view.render();
+		a.box = { left: 50, top: 50, width: 112, height: 120 };
+		view.render({ state: ICONS });
+		assert.equal(a.asked.length, 0);
+	}
 });

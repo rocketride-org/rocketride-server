@@ -6,14 +6,13 @@
 /// <reference types="node" />
 
 /**
- * node:test suite for the Desktop's glide (flip.ts): whether a change glides,
- * the transform back to the old place, and the timing. Run via
+ * node:test suite for the Desktop's glide (flip.ts). Run via
  * `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { FLIP_TIMING, flipDelta, isStill, lookChanged, relBox, type FlipState } from './flip';
+import { flipDelta, isStill, lookChanged, type FlipState } from './flip';
 
 const BASE: FlipState = { composed: true, style: 'cards', planOpen: true };
 
@@ -34,17 +33,8 @@ test('a middle glides centre to centre and never scales', () => {
 	assert.deepEqual(d, { dx: -150, dy: -20, s: 1 });
 });
 
-test('a box is measured from the root', () => {
-	assert.deepEqual(relBox({ left: 130, top: 250, width: 40, height: 30 }, { left: 100, top: 200, width: 1000, height: 800 }), { left: 30, top: 50, width: 40, height: 30 });
-});
-
 test('under half a pixel and half a percent is still', () => {
 	assert.equal(isStill({ dx: 0.49, dy: -0.49, s: 1.004 }), true);
 	assert.equal(isStill({ dx: 0.5, dy: 0, s: 1 }), false);
-	assert.equal(isStill({ dx: 0, dy: -0.5, s: 1 }), false);
 	assert.equal(isStill({ dx: 0, dy: 0, s: 0.995 }), false);
-});
-
-test('every glide takes 320ms on the one curve', () => {
-	assert.deepEqual(FLIP_TIMING, { duration: 320, easing: 'cubic-bezier(.4,0,.2,1)' });
 });

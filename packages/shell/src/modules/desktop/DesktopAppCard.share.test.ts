@@ -7,13 +7,8 @@
 
 /**
  * node:test suite for "Share with a team" on a Desktop tile
- * (DesktopAppCard.tsx with ShareMenu.tsx): the item shows only when the
- * app can be shared, and picking a team sends one publish and shows a
- * toast. Run via `./builder shell:test`.
- *
- * The runner has no DOM: the card is drawn by the shallow render, pointed
- * at through its root's mouse handler, and the menu's pick is called as the
- * menu would call it.
+ * (DesktopAppCard.tsx with ShareMenu.tsx); who may share is canShare's, in
+ * teamShare.test.ts. Run via `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
@@ -28,10 +23,6 @@ import { DesktopAppCard, type DesktopAppCardProps } from './DesktopAppCard';
 import { ShareMenu, type ShareMenuProps } from './ShareMenu';
 import { SHARE_COPY, type ShareIdentity } from './teamShare';
 import type { DesktopApp } from './types';
-
-// =============================================================================
-// FIXTURES AND HELPERS
-// =============================================================================
 
 /** The identity context's value slot, which the shallow render's useContext reads. */
 const identity = ShellIdentityContext as unknown as { _currentValue: unknown };
@@ -86,39 +77,31 @@ async function shareWithFirstTeam(publishApp: (...args: unknown[]) => Promise<un
 	(shareButton(tree)!.props as { onClick: () => void }).onClick();
 	const menu = find(card.render(), (el) => el.type === ShareMenu)!;
 	const props = menu.props as ShareMenuProps;
-	assert.equal(props.open, true);
-	assert.deepEqual(props.teams, [{ id: 't1', name: 'Team A', audience: '=team/t1' }]);
 	props.onShare(props.teams[0]);
-	// The publish and its toast settle on later ticks
 	await new Promise((resolve) => setImmediate(resolve));
 }
 
-// =============================================================================
-// TESTS
-// =============================================================================
-
-test('the share button shows only when the app can be shared', () => {
+test('the share button follows canShare', () => {
 	assert.ok(shareButton(pointAt(CHAT, MEMBER).tree));
 	assert.equal(shareButton(pointAt(CHAT, null).tree), undefined);
-	assert.equal(shareButton(pointAt({ ...CHAT, registryVersion: undefined }, MEMBER).tree), undefined);
-	assert.equal(shareButton(pointAt({ ...CHAT, dev: true }, MEMBER).tree), undefined);
-	assert.equal(shareButton(pointAt(CHAT, MEMBER, 'unsubscribed').tree), undefined);
-	assert.equal(shareButton(pointAt(CHAT, { organization: { permissions: [], teams: [] } }).tree), undefined);
 });
 
-test('picking a team publishes once to that team and says so', async () => {
-	const publishApp = mock.fn(async () => ({ publish: {} }));
-	await shareWithFirstTeam(publishApp);
-	assert.equal(publishApp.mock.callCount(), 1);
-	assert.deepEqual(publishApp.mock.calls[0].arguments, ['acme.chat', 3, '=team/t1']);
-	assert.equal(toastStore.get()?.text, 'Shared Chat with Team A.');
-});
-
-test('a refused share says it could not share', async () => {
-	const publishApp = mock.fn(async () => {
-		throw new Error('refused');
-	});
-	await shareWithFirstTeam(publishApp);
-	assert.equal(publishApp.mock.callCount(), 1);
-	assert.equal(toastStore.get()?.text, "Couldn't share Chat with Team A.");
+test('picking a team publishes once to that team and says how it went', async () => {
+	for (const [ok, text] of [
+		[true, 'Shared Chat with Team A.'],
+		[false, "Couldn't share Chat with Team A."],
+	] as const) {
+		const publishApp = mock.fn(async () => {
+			if (!ok) throw new Error('refused');
+			return { publish: {} };
+		});
+		await shareWithFirstTeam(publishApp);
+		assert.deepEqual(
+			publishApp.mock.calls.map((c) => c.arguments),
+			[['acme.chat', 3, '=team/t1']]
+		);
+		assert.equal(toastStore.get()?.text, text);
+		mock.restoreAll();
+		toastStore.clear();
+	}
 });
