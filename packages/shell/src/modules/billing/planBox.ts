@@ -108,16 +108,6 @@ export const RAIL_MIN_WIDTH = 760;
 export const PLAN_RAIL_TOP_GAP = 12;
 
 /**
- * The width the apps keep clear for the open card: the card, its right inset and the gap. The Day 1 layout uses it too.
- *
- * @param rightInset - The card's distance from the window's right edge, in px.
- * @returns The room, in px.
- */
-export function planRoom(rightInset: number): number {
-	return PLAN_CARD_WIDTH + rightInset + PLAN_GAP;
-}
-
-/**
  * Whether the plan box hangs at the window's right edge: the host says where, and the window is wide enough.
  *
  * @param anchor - Where the host's account button is, when the host passes it.
@@ -138,17 +128,7 @@ export function railOn(anchor: { right: number; top: number } | undefined, windo
  * @returns The padding the Desktop takes on its right, in px.
  */
 export function railReserve(viewRight: number, windowWidth: number, rightInset: number, open: boolean): number {
-	return open ? Math.max(0, Math.round(viewRight - (windowWidth - planRoom(rightInset)))) : 0;
-}
-
-/**
- * Whether the plan box starts minimised when the person has made no choice.
- *
- * @param windowWidth - The window's width in px.
- * @returns True under {@link MINIMISED_BELOW}.
- */
-export function startsMinimised(windowWidth: number): boolean {
-	return windowWidth < MINIMISED_BELOW;
+	return open ? Math.max(0, Math.round(viewRight - (windowWidth - (PLAN_CARD_WIDTH + rightInset + PLAN_GAP)))) : 0;
 }
 
 /**
@@ -156,10 +136,10 @@ export function startsMinimised(windowWidth: number): boolean {
  *
  * @param pref - The saved choice, or undefined when none is saved.
  * @param windowWidth - The window's width in px.
- * @returns True when the box shows only its ring.
+ * @returns True when the box shows only its ring; with no saved choice, true under {@link MINIMISED_BELOW}.
  */
 export function isMinimised(pref: boolean | undefined, windowWidth: number): boolean {
-	return pref ?? startsMinimised(windowWidth);
+	return pref ?? windowWidth < MINIMISED_BELOW;
 }
 
 // =============================================================================
@@ -247,17 +227,4 @@ export function ringValueText(tokens: number, allowance: number | null, alert: P
 export function planSummary(name: string, tokens: number, allowance: number | null, alert: PlanAlert): string {
 	const left = `${name}, ${formatCount(Math.max(0, tokens))} tokens left${allowance ? ` of ${formatCount(allowance)}` : ''}.`;
 	return alert ? `${left} ${alertWords(alert)}.` : left;
-}
-
-/**
- * The minimised ring's label: its summary, then what pressing it does.
- *
- * @param name - The plan's name.
- * @param tokens - The org's token balance.
- * @param allowance - The tokens the plan gives each period, or null.
- * @param alert - The plan's alert.
- * @returns E.g. "Free plan, 880 tokens left of 1,000. Running low. Show plan"
- */
-export function showPlanLabel(name: string, tokens: number, allowance: number | null, alert: PlanAlert): string {
-	return `${planSummary(name, tokens, allowance, alert)} Show plan`;
 }

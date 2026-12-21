@@ -29,7 +29,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { alertWords, allowanceCaption, isMinimised, LOW_SHARE, NO_PLAN, PLAN_ACTION_LABEL, PLAN_CARD_WIDTH, PLAN_GAP, PLAN_RAIL_TOP_GAP, PLAN_RING_MINIMISED, PLAN_RING_OPEN, planActions, planAlert, planName, planRoom, planSummary, RAIL_MIN_WIDTH, railOn, railReserve, ringPercent, ringValueText, showPlanLabel, startsMinimised } from './planBox';
+import { alertWords, allowanceCaption, isMinimised, LOW_SHARE, NO_PLAN, PLAN_ACTION_LABEL, PLAN_CARD_WIDTH, PLAN_GAP, PLAN_RAIL_TOP_GAP, PLAN_RING_MINIMISED, PLAN_RING_OPEN, planActions, planAlert, planName, planSummary, RAIL_MIN_WIDTH, railOn, railReserve, ringPercent, ringValueText } from './planBox';
 import { PLATFORM_APP_ID, PLATFORM_APP_NAME } from './platform';
 
 test('a member is offered nothing, on any plan and in any state', () => {
@@ -68,10 +68,6 @@ test('past due wins over being out; 0 or less is out; low counts only once a thr
 });
 
 test('the box starts minimised under 1280px wide, and a saved choice wins', () => {
-	assert.equal(startsMinimised(390), true);
-	assert.equal(startsMinimised(1279), true);
-	assert.equal(startsMinimised(1280), false);
-	assert.equal(startsMinimised(1920), false);
 	assert.equal(isMinimised(undefined, 390), true);
 	assert.equal(isMinimised(undefined, 1920), false);
 	assert.equal(isMinimised(false, 390), false);
@@ -130,9 +126,9 @@ test("the ring's words for a screen reader", () => {
 });
 
 test("the minimised ring's label and summary", () => {
-	assert.equal(showPlanLabel('Free plan', 880, 1000, 'low'), 'Free plan, 880 tokens left of 1,000. Running low. Show plan');
-	assert.equal(showPlanLabel('Free plan', 880, null, null), 'Free plan, 880 tokens left. Show plan');
-	assert.equal(showPlanLabel('Pro', -5, null, 'out'), 'Pro, 0 tokens left. Out of tokens. Show plan');
+	assert.equal(planSummary('Free plan', 880, 1000, 'low'), 'Free plan, 880 tokens left of 1,000. Running low.');
+	assert.equal(planSummary('Free plan', 880, null, null), 'Free plan, 880 tokens left.');
+	assert.equal(planSummary('Pro', -5, null, 'out'), 'Pro, 0 tokens left. Out of tokens.');
 	assert.equal(planSummary('Free plan', 880, 1000, null), 'Free plan, 880 tokens left of 1,000.');
 });
 
@@ -145,7 +141,6 @@ test("the box hangs at the right edge from 760px wide, when the host says where"
 });
 
 test('the apps keep clear only of as much of the open card as they reach into', () => {
-	assert.equal(planRoom(40), 352);
 	assert.equal(railReserve(1400, 1440, 40, true), 312);
 	assert.equal(railReserve(1000, 1440, 40, true), 0);
 	assert.equal(railReserve(1400, 1440, 40, false), 0);

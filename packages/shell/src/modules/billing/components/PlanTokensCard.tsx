@@ -49,7 +49,7 @@ import { useShellConnection } from '../../../connection/ConnectionContext';
 import { Minus } from 'lucide-react';
 import { useAuthUser } from '../../../hooks/useAuthUser';
 import { formatCount, TOKEN_RESOURCE } from '../../account/components/billingReads';
-import { alertWords, allowanceCaption, isMinimised, MINIMISED_BELOW, PLAN_ACTION_LABEL, PLAN_RING_MINIMISED, PLAN_RING_OPEN, planActions, planAlert, planName, planSummary, showPlanLabel } from '../planBox';
+import { alertWords, allowanceCaption, isMinimised, MINIMISED_BELOW, PLAN_ACTION_LABEL, PLAN_RING_MINIMISED, PLAN_RING_OPEN, planActions, planAlert, planName, planSummary } from '../planBox';
 import type { PlanAction } from '../planBox';
 import { usePlanBoxMinimised } from '../usePlanBoxMinimised';
 import { holdsPlatformPlan, PLATFORM_APP_ID, PLATFORM_APP_NAME } from '../platform';
@@ -259,16 +259,13 @@ export interface PlanTokensCardViewProps {
 	onMinimise?: (next: boolean) => void;
 }
 
-/** The default for a view that cannot be minimised. */
-function noop(): void {}
-
 /**
  * The plan and tokens card, drawn from props.
  *
  * @param props - The plan, the balance, whether to offer the actions, and the two actions.
  * @returns The card.
  */
-export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpenBilling, onBuyTokens, minimised = false, minimisable = false, onMinimise = noop }: PlanTokensCardViewProps): React.ReactElement {
+export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpenBilling, onBuyTokens, minimised = false, minimisable = false, onMinimise }: PlanTokensCardViewProps): React.ReactElement {
 	const held = holdsPlatformPlan(plan);
 	const status = held ? STATUS_WORDS[plan.status] : undefined;
 	const allowance = plan.allowance?.tokens ?? null;
@@ -282,10 +279,10 @@ export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpen
 				type="button"
 				data-rr-plan-ring=""
 				aria-expanded={false}
-				aria-label={showPlanLabel(name, tokens, allowance, alert)}
+				aria-label={`${planSummary(name, tokens, allowance, alert)} Show plan`}
 				title={planSummary(name, tokens, allowance, alert)}
 				style={styles.ringButton}
-				onClick={() => onMinimise(false)}
+				onClick={() => onMinimise?.(false)}
 			>
 				<PlanRing tokens={tokens} allowance={allowance} alert={alert} size={PLAN_RING_MINIMISED} />
 			</button>
@@ -308,7 +305,7 @@ export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpen
 						<span style={styles.caption}>{allowanceCaption(held, plan.allowance)}</span>
 					</div>
 					{minimisable && (
-						<button type="button" data-rr-plan-minimise="" style={styles.minimise} aria-label="Minimise plan" aria-expanded={true} onClick={() => onMinimise(true)}>
+						<button type="button" data-rr-plan-minimise="" style={styles.minimise} aria-label="Minimise plan" aria-expanded={true} onClick={() => onMinimise?.(true)}>
 							<Minus size={16} />
 						</button>
 					)}

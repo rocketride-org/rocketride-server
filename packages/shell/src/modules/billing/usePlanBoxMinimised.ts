@@ -43,17 +43,6 @@ export function usePlanBoxMinimised(): readonly [boolean | undefined, (next: boo
 	// The shell partition's store, through the realm's one prefs hub (as useFirstUse)
 	const prefs = useMemo(() => typedPrefs<ShellPrefsMap>(realmPrefsHub(ConnectionManager.getInstance()).partition(SHELL_PARTITION)), []);
 	const pref = usePref(prefs, 'planBoxMinimised');
-	const set = useCallback(
-		(next: boolean) => {
-			// A refused write only loses the choice; it must never break the Desktop
-			try {
-				const result: unknown = prefs.set('planBoxMinimised', next);
-				if (result instanceof Promise) result.catch(() => {});
-			} catch {
-				// Keep the box as it is
-			}
-		},
-		[prefs],
-	);
+	const set = useCallback((next: boolean) => prefs.set('planBoxMinimised', next), [prefs]);
 	return [pref, set] as const;
 }
