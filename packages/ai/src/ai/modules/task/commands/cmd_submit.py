@@ -343,7 +343,10 @@ class SubmitCommands(DAPConn):
         version = control.version if may_look_again else only_version
         admitted = caller_stamp.admit_params(control, args.get('params'))
         if data is None:
-            # The SDK opens on the id this answers, so the run is checked here, as an admission checks it
+            # The SDK opens on the id this answers, so the run is checked here, as an admission checks it, once a
+            # re-check reading whether its version was deleted has its answer
+            await self._server.wait_version_read(control)
+            require_session(self, epoch, _SESSION_CHANGED)
             self._server.refuse_lost(control, version)
             return _Begun(control, stamps(), admitted)
 
@@ -371,7 +374,10 @@ class SubmitCommands(DAPConn):
         admitted_now = False
         try:
             await wait_running(task)
-            # Step 4: admitted with no await since the wait for running, so a
+            # A re-check reading whether the run's version was deleted answers first: a request on a deleted
+            # version is refused below, before its frame
+            await self._server.wait_version_read(control)
+            # Step 4: admitted with no await since those waits, so a
             # restart that moved the control meanwhile refuses it (send again)
             # instead of racing the drain of the engine it resolved. The
             # binding is the control's on the engine from before its frame to
