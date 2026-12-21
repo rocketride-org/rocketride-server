@@ -96,7 +96,10 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', '0')
         self.end_headers()
 
-    do_POST = do_GET
+    def do_POST(self):
+        """Read the body, then answer as a GET: closing with it unread resets, and Windows then loses the answer."""
+        self.rfile.read(int(self.headers.get('Content-Length') or 0))
+        self.do_GET()
 
 
 class _Server(ThreadingHTTPServer):

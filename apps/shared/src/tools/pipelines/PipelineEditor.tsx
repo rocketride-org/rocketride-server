@@ -36,7 +36,7 @@ import type { IProject } from 'shell';
 import { createMirroredPrefsStore, ConnectionManager, ConnectionState, PrefsProvider, useAuthUser, useConnectionStatus } from 'shell';
 import ProjectView from './ProjectView';
 import type { IAssetsHost } from '../../components/assets';
-import { parseServerEvent, isDevLiveEvent, isTeamLiveEvent } from './hostEvents';
+import { changesDeploymentRecord, parseServerEvent, isDevLiveEvent, isTeamLiveEvent } from './hostEvents';
 import { foldRunningControls } from './runningControls';
 import type { RunningBySource } from './runningControls';
 import { registerServiceIcons } from './panels/design/canvas';
@@ -50,6 +50,7 @@ import { DeploymentRecordPanel, TeamDeploymentRecordPanel } from './panels/deplo
 import type { DeploySnapshot } from './panels/deploy';
 import { sourceKindIn } from './panels/deploy/sourceKind';
 import { fetchDeployLifecycle as fetchLifecycleOp, fetchDeployment as fetchDeploymentOp, deploymentActions } from './deploy/deployOps';
+import { drawerLoader, drawerStopProps } from './deploy/drawerState';
 import { createLatestGate } from '../../utils/latestGate';
 import { createBusAppBuilderHost } from '../appdev/busHost';
 import { isShortId } from './panels/package/requirements';
@@ -461,9 +462,9 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 			// lifecycle events schedule a coalesced record re-fetch, and the
 			// team's stamped events feed the record's live report cards.
 			const open = openDeploymentRef.current;
-			const ev = raw as { event?: string; body?: { projectId?: string; teamId?: string; audience?: string; action?: string; runKind?: string } };
+			const ev = raw as { event?: string; body?: { audience?: string; runKind?: string } };
 			if (open) {
-				if (ev.event === 'apaevt_deploy' && ev.body && ev.body.projectId === registryIdOf(pid, developerId) && (ev.body.teamId === open.teamId || ev.body.action === 'publish')) {
+				if (changesDeploymentRecord(raw, registryIdOf(pid, developerId), open.teamId)) {
 					scheduleDeploymentRefetch();
 				} else if (ev.event === 'apaevt_task' && ev.body?.runKind === 'deploy' && ev.body.audience === open.teamId) {
 					scheduleDeploymentRefetch();
@@ -627,22 +628,23 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 
 	/** Where-live row / version-badge click → a deployment record drawer: the
 	 *  TEAM record without a sourceId, one source's record with it. */
-	const loadDeployment = useCallback((teamId: string, sourceId?: string): void => {
-		fetchDeploymentOp(projectIdRef.current, teamId, sourceId).then(
-			(payload) => {
-				// Stale-drawer guard: only the OPEN record's result applies.
-				const open = openDeploymentRef.current;
-				if (open?.teamId !== teamId || (sourceId ?? null) !== (open?.sourceId ?? null)) return;
-				setDeploymentData(payload);
-				setDeploymentError('');
-			},
-			(error: unknown) => {
-				const open = openDeploymentRef.current;
-				if (open?.teamId !== teamId || (sourceId ?? null) !== (open?.sourceId ?? null)) return;
-				setDeploymentError(error instanceof Error ? error.message : String(error));
-			}
-		);
-	}, []);
+	const loadDeployment = useMemo(
+		() =>
+			drawerLoader(
+				(teamId, sourceId) => fetchDeploymentOp(projectIdRef.current, teamId, sourceId),
+				// Stale-drawer guard: only the OPEN record's result applies, and only the newest load's (drawerLoader).
+				(teamId, sourceId) => {
+					const open = openDeploymentRef.current;
+					return open?.teamId === teamId && (sourceId ?? null) === (open?.sourceId ?? null);
+				},
+				(payload) => {
+					setDeploymentData(payload);
+					setDeploymentError('');
+				},
+				setDeploymentError
+			),
+		[]
+	);
 	useEffect(() => {
 		loadDeploymentRef.current = loadDeployment;
 	}, [loadDeployment]);
@@ -942,7 +944,6 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 									...(deploymentData.sourceName ? { sourceName: deploymentData.sourceName } : {}),
 									history: deploymentData.history,
 									...(deploymentData.nextRun ? { nextRun: deploymentData.nextRun } : {}),
-									runningSources: deploymentData.runningSources,
 									canControl: deploymentData.canControl,
 									isConnected,
 									openSession: (sourceId: string) => openLogSession(sourceId, openDeployment.teamId),
@@ -964,10 +965,15 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 										loadDeployment(openDeployment.teamId, openDeployment.sourceId);
 									},
 									...(recordSourceKind ? { sourceKind: recordSourceKind } : {}),
-									onStopSource: async (sourceId) => {
-										await deploymentActions.stopSource(projectIdRef.current, openDeployment.teamId, sourceId);
-										loadDeployment(openDeployment.teamId, openDeployment.sourceId);
-									},
+									// Live sources, the run Stop acts on (by its control id) or why there is none, and the verb;
+									// the drawer loads again after a refusal too, so a run that started since is shown
+									...drawerStopProps(deploymentData, async (controlId) => {
+										try {
+											await deploymentActions.stopSource(controlId);
+										} finally {
+											loadDeployment(openDeployment.teamId, openDeployment.sourceId);
+										}
+									}),
 								},
 							}
 						: {})}
