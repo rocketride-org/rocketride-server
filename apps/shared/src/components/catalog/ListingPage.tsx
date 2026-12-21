@@ -264,7 +264,7 @@ export const ListingPage: React.FC<IListingPageProps> = (props) => {
 		let label = getCtaLabel(app);
 		if (plus) label = 'Add';
 		else if (route === 'open') label = 'Open';
-		else if (ownCheckout) label = lapsed ? 'Renew' : `Subscribe · ${priceLine(e, undefined, { signedOut: true })[0]}`;
+		else if (ownCheckout) label = lapsed ? (e.appStatus === 'past_due' ? 'Fix payment' : 'Renew') : `Subscribe · ${priceLine(e, undefined, { signedOut: true })[0]}`;
 		const name = plus && !signedOut ? `Add ${app.name} to ${group} on your Desktop` : undefined;
 		main = (
 			<button ref={mainRef} type="button" className={`rr-dk-pp-big${on && justAdded ? ' is-new' : ''}`} aria-label={name} disabled={route === 'none'} onClick={() => onCta(app)}>

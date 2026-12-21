@@ -93,6 +93,8 @@ export interface IDesktopTourInput {
 	canAdd: boolean;
 	/** The user's first name. */
 	name?: string;
+	/** False when the Desktop has no groups, so no edit mode and no "Make it yours" stop. Default true. */
+	edit?: boolean;
 	/** The host's own stops, shown last. */
 	hostStops: readonly IGuidedTourStop[];
 }
@@ -141,7 +143,7 @@ export function tourMenuApp(mode: FirstUseMode | undefined, apps: readonly Deskt
  * @param input - {@link IDesktopTourInput}.
  * @returns The stops.
  */
-export function desktopTour({ mode, invite = false, first = true, admin = false, phone = false, workspace = '', teamTiles = [], apps, canAdd, hostStops }: IDesktopTourInput): IDesktopTour {
+export function desktopTour({ mode, invite = false, first = true, admin = false, phone = false, workspace = '', teamTiles = [], apps, canAdd, edit = true, hostStops }: IDesktopTourInput): IDesktopTour {
 	const has = (appId: string): boolean => apps.some((a) => a.id === appId);
 	const press = phone ? 'tap' : 'press';
 	// The host's account stop, and any after it, come last; its others (the Catalog) before "Make it yours"
@@ -171,13 +173,15 @@ export function desktopTour({ mode, invite = false, first = true, admin = false,
 			});
 		}
 		stops.push(...hostBefore);
-		stops.push({
-			id: 'edit',
-			selector: `.${EDIT_BUTTON}`,
-			title: 'Make it yours',
-			text: `${phone ? 'Tap' : 'Press'} the pencil to move things between groups and pick a wallpaper.`,
-			icon: <Palette size={ICON} />,
-		});
+		if (edit) {
+			stops.push({
+				id: EDIT_STOP,
+				selector: `.${EDIT_BUTTON}`,
+				title: 'Make it yours',
+				text: `${phone ? 'Tap' : 'Press'} the pencil to move things between groups and pick a wallpaper.`,
+				icon: <Palette size={ICON} />,
+			});
+		}
 		stops.push(...hostAfter);
 		return { stops };
 	}
@@ -232,13 +236,15 @@ export function desktopTour({ mode, invite = false, first = true, admin = false,
 	}
 	stops.push(...hostBefore);
 	// The Desktop goes into edit mode for this stop (the view turns it on), so the light takes in the groups and the edit bar
-	stops.push({
-		id: EDIT_STOP,
-		selector: `[${HEADER_ATTR}], [data-rr-group], [data-rr-well], [data-rr-edit-bar]`,
-		title: 'Make it yours',
-		text: `Drag a shortcut to move it between groups. Pick a wallpaper and how tiles look below, then ${press} Done.`,
-		icon: <Palette size={ICON} />,
-	});
+	if (edit) {
+		stops.push({
+			id: EDIT_STOP,
+			selector: `[${HEADER_ATTR}], [data-rr-group], [data-rr-well], [data-rr-edit-bar]`,
+			title: 'Make it yours',
+			text: `Drag a shortcut to move it between groups. Pick a wallpaper and how tiles look below, then ${press} Done.`,
+			icon: <Palette size={ICON} />,
+		});
+	}
 	// An admin whose Desktop has a team's apps: how to give an app to a team
 	if (admin && teamTiles.length > 0) {
 		stops.push({

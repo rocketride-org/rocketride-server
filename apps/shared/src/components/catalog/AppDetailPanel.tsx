@@ -426,7 +426,7 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 					</div>
 
 					{/* App info: takes the rest of the line, or a line of its own under the icon when narrow */}
-					<div style={{ flex: '1 1 220px', minWidth: 0, overflowWrap: 'anywhere' }}>
+					<div style={{ flex: '1 1 220px', minWidth: 0, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
 						<h1 ref={titleRef} tabIndex={page ? -1 : undefined} style={{ margin: 0, fontSize: 24, fontWeight: 800, color: t.textPri, letterSpacing: -0.5, outline: page ? 'none' : undefined }}>
 							{app.name}
 						</h1>

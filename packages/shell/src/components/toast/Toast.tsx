@@ -217,7 +217,7 @@ const SHEET_ID = 'rr-dk-toast-css';
 const CSS = [
 	'.rr-dk-toast{position:fixed;left:24px;bottom:24px;z-index:2000;display:flex;align-items:center;box-sizing:border-box;padding:10px 16px;border-radius:10px;',
 	'background:var(--k-ink,#0a0a0a);color:var(--k-on-ink,#f0efe9);font-family:var(--rr-font-family);font-size:13px;font-weight:400;line-height:1.5;',
-	'box-shadow:var(--k-lift-lg,0 2px 6px rgba(10,10,10,.08),0 24px 60px rgba(10,10,10,.18));overflow-wrap:anywhere;',
+	'box-shadow:var(--k-lift-lg,0 2px 6px rgba(10,10,10,.08),0 24px 60px rgba(10,10,10,.18));overflow-wrap:anywhere;word-break:break-word;',
 	'-webkit-animation:rr-dk-toast-in .24s cubic-bezier(.2,.8,.2,1) both;animation:rr-dk-toast-in .24s cubic-bezier(.2,.8,.2,1) both;transition:opacity .2s}',
 	'.rr-dk-toast>span{min-width:0}',
 	'.rr-dk-toast.is-out{opacity:0}',

@@ -34,7 +34,7 @@ const CSS = [
 	'.rr-dk-nt-row:hover,.rr-dk-nt-row:focus-within{background:var(--k-soft,rgba(10,10,10,.05))}',
 	'.rr-dk-nt-lead{width:32px;height:32px}',
 	'.rr-dk-nt-glyph{display:flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:8px;box-sizing:border-box;background:var(--k-soft,rgba(10,10,10,.05));color:var(--rr-text-primary)}',
-	'.rr-dk-nt-main{min-width:0;overflow-wrap:anywhere}',
+	'.rr-dk-nt-main{min-width:0;overflow-wrap:anywhere;word-break:break-word}',
 	'.rr-dk-nt-go{display:flex;flex-direction:column;width:100%;min-width:0;margin:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}',
 	'.rr-dk-nt-go>*+*{margin-top:2px}',
 	".rr-dk-nt-go::after{content:'';position:absolute;top:0;right:0;bottom:0;left:0;z-index:0;border-radius:8px}",

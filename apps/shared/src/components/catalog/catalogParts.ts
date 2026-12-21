@@ -321,5 +321,6 @@ export function makerWords(e: PartsEntry): string {
  */
 export function planWords(e: PartsEntry): string | null {
 	if (e.mode !== 'subscription') return null;
-	return e.appStatus === 'past_due' || e.appStatus === 'canceled' ? 'Plan ended' : null;
+	if (e.appStatus === 'past_due') return 'Payment past due';
+	return e.appStatus === 'canceled' ? 'Plan ended' : null;
 }

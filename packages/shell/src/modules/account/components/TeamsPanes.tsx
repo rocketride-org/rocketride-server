@@ -9,13 +9,14 @@
 //
 // Teams: the workspace's card with each team (its name, "(default)", who is
 // on it) opening the team's own page, "+ New team" for workspace admins, and
-// "How teams work" under it. A team's page: its people (Add people, Remove,
-// which asks first) and its apps (Add app from your Desktop, Remove). The
-// whole workspace has a page too, "Everyone", for its admins.
+// "How teams work" under it. A team's page: its people (Add people,
+// Permissions, Remove, which asks first) and, when the server takes app
+// requests, its apps (Add app from your Desktop, Remove) and the whole
+// workspace's page, "Everyone", for its admins.
 //
 // People: everyone in the workspace with their teams as chips, then who is
 // invited, with Invite people, Resend and Cancel invite for admins, and
-// Remove from workspace in a row's "..." menu.
+// the workspace role and Remove from workspace in a row's "..." menu.
 //
 // Drawn with the Settings classes, so each host's theme shows through. The
 // changes go through the account provider's calls; a team's apps change
@@ -30,9 +31,10 @@ import { injectSettingsStyles } from '../../../components/settings/settingsStyle
 import { showToast } from '../../../components/toast/Toast';
 import { ConnectionManager } from '../../../connection/connection';
 import { shareTargets } from '../../desktop/teamShare';
+import { requestsOn } from '../../requests/requestRule';
 import { TileIcon } from '../../desktop/TileIcon';
 import type { ConnectResult, MemberRecord, TeamDetail, TeamRecord } from '../types';
-import { initials } from './shared';
+import { initials, PERMS } from './shared';
 
 // =============================================================================
 // RULES (pure)
@@ -76,6 +78,19 @@ export function shortNames(names: readonly string[]): string {
  */
 export function peopleOn(members: readonly MemberRecord[], teamId: string): MemberRecord[] {
 	return members.filter((m) => m.status !== 'pending' && (m.teams ?? []).some((t) => t.id === teamId)).sort((a, b) => a.displayName.localeCompare(b.displayName));
+}
+
+/**
+ * Whether a team is someone's only team: they join the default team when
+ * they leave it (or it is deleted).
+ *
+ * @param member - The person.
+ * @param teamId - The team.
+ * @returns True when it is their one team.
+ */
+export function onlyOn(member: MemberRecord, teamId: string): boolean {
+	const teams = member.teams ?? [];
+	return teams.length === 1 && teams[0]?.id === teamId;
 }
 
 /**
@@ -156,6 +171,7 @@ export interface ITeamsPaneProps {
 	onDeleteTeam: (teamId: string) => Promise<void>;
 	onAddTeamMember: (params: { teamId: string; userId: string; permissions: string[] }) => Promise<void>;
 	onRemoveTeamMember: (params: { teamId: string; userId: string }) => Promise<void>;
+	onEditTeamMemberPerms: (params: { teamId: string; userId: string; permissions: string[] }) => Promise<void>;
 	/** Opens another Settings section (How teams work links to Workspaces). */
 	onNavigateSection?: ((sectionId: string) => void) | undefined;
 }
@@ -176,7 +192,9 @@ export const TeamsPane: React.FC<ITeamsPaneProps> = (props) => {
 	const org = authUser?.organization ?? null;
 	const defaultId = org?.defaultDevTeamId ?? null;
 	const joined = members.filter((m) => m.status !== 'pending');
-	const showEveryone = isOrgAdmin && joined.length > 1;
+	// Team and Everyone app lists read the tiles' team:/org marks, which exist only when the layout pushes (requestsOn reads desktopLayout.push)
+	const pushes = requestsOn(authUser);
+	const showEveryone = isOrgAdmin && pushes && joined.length > 1;
 
 	// A team's page is one level down: the head band's arrow comes back to the list
 	useEffect(() => {
@@ -291,7 +309,7 @@ export const TeamsPane: React.FC<ITeamsPaneProps> = (props) => {
 					{!teams.length && <p className="rr-set-empty">This workspace has no teams.</p>}
 				</div>
 			</div>
-			<TeamsHowList admin={isOrgAdmin} defaultName={defaultName} onWorkspaces={onNavigateSection ? () => onNavigateSection('workspace:workspaces') : undefined} />
+			<TeamsHowList admin={isOrgAdmin} pushes={pushes} defaultName={defaultName} onWorkspaces={onNavigateSection ? () => onNavigateSection('workspace:workspaces') : undefined} />
 		</div>
 	);
 };
@@ -300,24 +318,24 @@ export const TeamsPane: React.FC<ITeamsPaneProps> = (props) => {
  * "How teams work": quiet lines under the list. Admins read the rules they
  * keep; members read what a team means for them.
  *
- * @param props - Whether the reader is an admin, the default team's name, and the way to Workspaces.
+ * @param props - Whether the reader is an admin, whether the layout pushes team apps, the default team's name, and the way to Workspaces.
  * @returns The lines.
  */
-export const TeamsHowList: React.FC<{ admin: boolean; defaultName: string; onWorkspaces?: (() => void) | undefined }> = ({ admin, defaultName, onWorkspaces }) => (
+export const TeamsHowList: React.FC<{ admin: boolean; pushes: boolean; defaultName: string; onWorkspaces?: (() => void) | undefined }> = ({ admin, pushes, defaultName, onWorkspaces }) => (
 	<section className="rr-set-how" aria-label="How teams work">
 		<h5>How teams work</h5>
 		<ul>
 			{admin ? (
 				<>
 					<li>Each team has a list of apps. Everyone on the team gets them on their Desktop.</li>
-					<li>People with permission change a team’s list. Workspace admins change Everyone, the list for the whole workspace.</li>
+					<li>People with permission change a team’s list.{pushes && ' Workspace admins change Everyone, the list for the whole workspace.'}</li>
 					<li>Everyone is on a team. New people join {defaultName}, the default team, unless you pick another.</li>
 					<li>Take someone off their last team and they join {defaultName}.</li>
 					<li>Workspace admins change any team. Team admins add and remove people on their own.</li>
 				</>
 			) : (
 				<>
-					<li>Each team has a list of apps, and they are on your Desktop. Remove one and it stays off until the team adds it again.</li>
+					<li>Each team has a list of apps, and they are on your Desktop.{pushes && ' Remove one and it stays off until the team adds it again.'}</li>
 					<li>Workspace admins and team admins add and remove people.</li>
 					<li>
 						You can’t leave a team yourself. You can leave the workspace from{' '}
@@ -349,7 +367,7 @@ interface ITeamPageProps extends ITeamsPaneProps {
  * @param props - See {@link ITeamPageProps}.
  * @returns The page.
  */
-const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, authUser, isOrgAdmin, defaultId, onDeleteTeam, onAddTeamMember, onRemoveTeamMember, onGone }) => {
+const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, authUser, isOrgAdmin, defaultId, onDeleteTeam, onAddTeamMember, onRemoveTeamMember, onEditTeamMemberPerms, onGone }) => {
 	const me = authUser?.userId ?? '';
 	const myTeam = authUser?.organization?.teams?.find((t) => t.id === team.id);
 	const canAdd = isOrgAdmin || (myTeam?.permissions?.includes('team.admin') ?? false);
@@ -358,7 +376,8 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 	const on = peopleOn(members, team.id).sort((a, b) => (b.userId === me ? 1 : 0) - (a.userId === me ? 1 : 0));
 	const isDefault = team.id === defaultId;
 	const [adding, setAdding] = useState<string[] | null>(null);
-	const [removing, setRemoving] = useState<string | null>(null);
+	// One row question at a time: perms null asks Remove, a list is the Permissions form
+	const [asking, setAsking] = useState<{ id: string; perms: string[] | null } | null>(null);
 	const [deleting, setDeleting] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const why = whyKeepTeam(team.id, teams, defaultId);
@@ -382,7 +401,14 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 	const remove = async (p: MemberRecord): Promise<void> => {
 		setBusy(true);
 		await attempt(() => onRemoveTeamMember({ teamId: team.id, userId: p.userId }), `${p.displayName || p.email} is off ${team.name}.`);
-		setRemoving(null);
+		setAsking(null);
+		setBusy(false);
+	};
+
+	/** Saves the picked permissions. */
+	const savePerms = async (p: MemberRecord, perms: string[]): Promise<void> => {
+		setBusy(true);
+		if (await attempt(() => onEditTeamMemberPerms({ teamId: team.id, userId: p.userId, permissions: perms }), `${p.displayName || p.email}’s permissions are saved.`)) setAsking(null);
 		setBusy(false);
 	};
 
@@ -395,6 +421,8 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 	};
 
 	const defaultName = teams.find((t) => t.id === defaultId)?.name ?? 'the default team';
+	// Who the server moves to the default team when this one goes (invited people too)
+	const moving = isDefault || !defaultId ? [] : members.filter((m) => onlyOn(m, team.id));
 	return (
 		<div className="rr-set-stack">
 			<div className="rr-set-card">
@@ -416,7 +444,14 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 				</div>
 				{deleting && (
 					<Ask yes="Delete team" busy={busy} onYes={() => void del()} onNo={() => setDeleting(false)}>
-						Delete <b>{team.name}</b>? Its people stay in the workspace; anyone with no other team joins {defaultName}. Apps shared only with {team.name} leave their Desktops.
+						Delete <b>{team.name}</b>? Its people stay in the workspace.
+						{moving.length > 0 && (
+							<>
+								{' '}
+								{nameList(moving.map((m) => m.displayName || m.email))} {moving.length === 1 ? 'is' : 'are'} on no other team, so {moving.length === 1 ? 'joins' : 'join'} <b>{defaultName}</b> and can run and watch its apps.
+							</>
+						)}{' '}
+						Apps shared only with {team.name} leave their Desktops.
 					</Ask>
 				)}
 				{adding !== null && (
@@ -447,28 +482,48 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 				{on.length === 0 && <p className="rr-set-empty">No one is on this team yet.</p>}
 				{on.map((p) => {
 					const isMe = p.userId === me;
-					const admin = detail?.members.find((d) => d.userId === p.userId)?.permissions.includes('team.admin') ?? false;
+					const held = detail?.members.find((d) => d.userId === p.userId);
+					const admin = held?.permissions.includes('team.admin') ?? false;
+					// This row's open question: a list is the Permissions form, null the Remove question
+					const perms = asking?.id === p.userId ? asking.perms : undefined;
+					const last = onlyOn(p, team.id);
 					return (
 						<React.Fragment key={p.userId}>
 							<PersonRow name={p.displayName} email={isOrgAdmin || isMe ? p.email : ''} you={isMe} role={isOrgAdmin && admin ? 'Team admin' : ''}>
-								{canAdd && !isMe && (
-									<span className="rr-set-pacts">
-										<button type="button" className="rr-set-btn is-quiet" aria-expanded={removing === p.userId} aria-label={`Remove ${p.displayName} from ${team.name}`} onClick={() => setRemoving(p.userId)}>
-											Remove
-										</button>
-									</span>
-								)}
+								{canAdd && !isMe && <RowMenu label={`More for ${p.displayName || p.email}`} items={[...(held ? [{ label: 'Permissions', onPick: () => setAsking({ id: p.userId, perms: held.permissions }) }] : []), { label: `Remove from ${team.name}`, onPick: () => setAsking({ id: p.userId, perms: null }) }]} />}
 							</PersonRow>
-							{removing === p.userId && (
+							{perms && (
 								<div className="rr-set-person-ask">
-									{(p.teams ?? []).length < 2 && isDefault ? (
-										<Ask onNo={() => setRemoving(null)}>
+									<div className="rr-set-form" role="group" aria-label={`Permissions for ${p.displayName} on ${team.name}`}>
+										<div className="rr-set-pick">
+											{PERMS.map((x, i) => (
+												<label key={x.key}>
+													<input type="checkbox" autoFocus={i === 0} checked={perms.includes(x.key)} onChange={(e) => setAsking({ id: p.userId, perms: e.target.checked ? [...perms, x.key] : perms.filter((k) => k !== x.key) })} />
+													<span>{x.desc}</span>
+												</label>
+											))}
+										</div>
+										<div className="rr-set-actions">
+											<button type="button" className="rr-set-btn" onClick={() => setAsking(null)}>
+												Cancel
+											</button>
+											<button type="button" className="rr-set-btn is-ink" disabled={busy || !perms.length} onClick={() => void savePerms(p, perms)}>
+												Save
+											</button>
+										</div>
+									</div>
+								</div>
+							)}
+							{perms === null && (
+								<div className="rr-set-person-ask">
+									{last && isDefault ? (
+										<Ask onNo={() => setAsking(null)}>
 											{p.displayName} is only on {team.name}, the default team. Everyone needs a team: add them to another team first.
 										</Ask>
 									) : (
-										<Ask yes="Remove" busy={busy} onYes={() => void remove(p)} onNo={() => setRemoving(null)}>
+										<Ask yes="Remove" busy={busy} onYes={() => void remove(p)} onNo={() => setAsking(null)}>
 											Remove <b>{p.displayName}</b> from {team.name}? Apps they have only from {team.name} leave their Desktop.
-											{(p.teams ?? []).length < 2 ? ` It is their only team, so they join ${defaultName}, the default team.` : ''}
+											{last && defaultId ? ` It is their only team, so they join ${defaultName}, the default team.` : ''}
 										</Ask>
 									)}
 								</div>
@@ -477,7 +532,8 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 					);
 				})}
 			</div>
-			<AppsCard authUser={authUser} listId={team.id} listName={team.name} people={on.length} />
+			{/* Same gate as Everyone: no push, no team marks to list */}
+			{requestsOn(authUser) && on.some((p) => p.userId === me) && <AppsCard authUser={authUser} listId={team.id} listName={team.name} people={on.length} />}
 			{!canAdd && <p className="rr-set-help">Workspace admins and team admins add and remove people.</p>}
 		</div>
 	);
@@ -664,6 +720,7 @@ export interface IPeoplePaneProps {
 	onInviteMember: (params: { email: string; givenName: string; familyName: string; role: string; teamAssignments?: Array<{ teamId: string; permissions: string[] }>; devTeamId?: string }) => Promise<void>;
 	onRemoveMember: (userId: string) => Promise<void>;
 	onResendInvite: (userId: string) => Promise<void>;
+	onUpdateMemberRole: (userId: string, role: string) => Promise<void>;
 	/** Opens another Settings section (a team chip opens Teams). */
 	onNavigateSection?: ((sectionId: string) => void) | undefined;
 }
@@ -689,7 +746,7 @@ function sentDay(iso: string | null | undefined): string {
  * @param props - See {@link IPeoplePaneProps}.
  * @returns The pane.
  */
-export const PeoplePane: React.FC<IPeoplePaneProps> = ({ members, teams, authUser, isOrgAdmin, onInviteMember, onRemoveMember, onResendInvite, onNavigateSection }) => {
+export const PeoplePane: React.FC<IPeoplePaneProps> = ({ members, teams, authUser, isOrgAdmin, onInviteMember, onRemoveMember, onResendInvite, onUpdateMemberRole, onNavigateSection }) => {
 	injectSettingsStyles();
 	const me = authUser?.userId ?? '';
 	const ws = authUser?.organization?.name ?? 'the workspace';
@@ -763,7 +820,15 @@ export const PeoplePane: React.FC<IPeoplePaneProps> = ({ members, teams, authUse
 						<React.Fragment key={m.userId}>
 							<PersonRow name={m.displayName} email={isOrgAdmin || isMe ? m.email : ''} you={isMe} role={m.role === 'admin' ? 'Admin' : ''}>
 								{chips(m)}
-								{isOrgAdmin && !isMe && <RowMenu label={`More for ${m.displayName || m.email}`} items={[{ label: 'Remove from workspace', onPick: () => setRemoving(m.userId) }]} />}
+								{isOrgAdmin && !isMe && (
+									<RowMenu
+										label={`More for ${m.displayName || m.email}`}
+										items={[
+											{ label: m.role === 'admin' ? 'Make member' : 'Make workspace admin', onPick: () => void attempt(() => onUpdateMemberRole(m.userId, m.role === 'admin' ? 'member' : 'admin'), `${m.displayName || m.email} is ${m.role === 'admin' ? 'a member' : 'a workspace admin'} now.`) },
+											{ label: 'Remove from workspace', onPick: () => setRemoving(m.userId) },
+										]}
+									/>
+								)}
 							</PersonRow>
 							{removing === m.userId && (
 								<div className="rr-set-person-ask">
@@ -881,8 +946,8 @@ const InviteForm: React.FC<IInviteFormProps> = ({ ws, teams, defaultId, members,
 				<input className="rr-set-input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Their name" autoComplete="off" maxLength={60} />
 			</label>
 			{teams.length > 0 && (
-				<fieldset className="rr-set-field" style={{ margin: 0, padding: 0, border: 0 }}>
-					<span>Teams</span>
+				<fieldset className="rr-set-field is-group">
+					<legend>Teams</legend>
 					<div className="rr-set-pick">
 						{teams.map((t) => (
 							<label key={t.id}>
@@ -893,8 +958,8 @@ const InviteForm: React.FC<IInviteFormProps> = ({ ws, teams, defaultId, members,
 					</div>
 				</fieldset>
 			)}
-			<fieldset className="rr-set-field" style={{ margin: 0, padding: 0, border: 0 }}>
-				<span>Role</span>
+			<fieldset className="rr-set-field is-group">
+				<legend>Role</legend>
 				<div className="rr-set-pick">
 					<label>
 						<input type="radio" name="rr-invite-role" checked={role === 'member'} onChange={() => setRole('member')} />

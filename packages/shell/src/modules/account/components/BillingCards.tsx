@@ -63,9 +63,8 @@ export function nextPeriodDay(plan: PlatformPlan): string {
 	const start = new Date(a.periodStart);
 	if (Number.isNaN(start.getTime())) return '';
 	const next = new Date(start.getTime());
-	if (a.interval === 'month') next.setUTCMonth(next.getUTCMonth() + 1);
-	else if (a.interval === 'year') next.setUTCFullYear(next.getUTCFullYear() + 1);
-	else next.setUTCDate(next.getUTCDate() + a.periodDays);
+	// The server's own period length (an annual plan's tokens come in 30-day blocks)
+	next.setUTCDate(next.getUTCDate() + a.periodDays);
 	return `${next.getUTCDate()} ${MONTHS[next.getUTCMonth()]}`;
 }
 
@@ -120,7 +119,7 @@ export const PlanCard: React.FC<IPlanCardProps> = ({ plan, admin, workspace, onP
 				</div>
 				{admin && onPlan && (
 					<button type="button" className="rr-set-btn" onClick={onPlan}>
-						{held ? 'Change plan' : 'Choose a plan'}
+						{plan.status === 'past_due' ? 'Fix payment' : held ? 'Change plan' : 'Choose a plan'}
 					</button>
 				)}
 			</div>

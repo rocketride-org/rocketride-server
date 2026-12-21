@@ -538,7 +538,8 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 	const held = holdsPlatformPlan(platformPlan);
 	// Change plan: the plan's own change dialog where it can run, else the payment portal; with none held, the checkout
 	const platformSub = subscriptions.find((sub) => isPlatformAppId(sub.appId) && ['active', 'trialing', 'past_due'].includes(sub.status));
-	const onPlan = held ? (platformSub && allPlans && onUpgradeSubscription ? () => setUpgradeTarget(platformSub) : onOpenPortal) : (onSubscribe ?? choosePlatformPlan);
+	// A past-due plan's payment is fixed in the portal
+	const onPlan = platformPlan?.status === 'past_due' ? onOpenPortal : held ? (platformSub && allPlans && onUpgradeSubscription ? () => setUpgradeTarget(platformSub) : onOpenPortal) : (onSubscribe ?? choosePlatformPlan);
 
 	// The viewed record resolves LIVE from the subscriptions prop by appId.
 	const viewedSub = viewedAppId != null ? subscriptions.find((s) => s.appId === viewedAppId) ?? null : null;

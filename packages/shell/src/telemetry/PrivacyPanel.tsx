@@ -57,8 +57,8 @@ export function dataRequestHref(email: string): string {
 // ==== component =============================================================
 
 /**
- * The Settings overlay's Privacy section: the usage-data switch, a request
- * for a copy of your data, and the policy links.
+ * The Settings overlay's Privacy section: the analytics-cookies switch and
+ * its status, a request for a copy of your data, and the policy links.
  */
 export const PrivacyPanel: React.FC = () => {
 	injectSettingsStyles();
@@ -89,10 +89,12 @@ export const PrivacyPanel: React.FC = () => {
 		}
 	};
 
-	// What the switch does, and why it is off when a privacy signal holds it
-	let detail = 'Which screens and buttons are used, never what you type or upload. Helps us fix what is confusing.';
-	if (signal && isOn) detail = 'Your browser sends a privacy signal, so nothing is captured. You can still turn this off.';
-	else if (signal) detail = 'Your browser sends a privacy signal, so nothing is captured and this stays off.';
+	// What the switch is doing now, and why it is off when a privacy signal holds it
+	let detail = 'You have not decided yet; only anonymous, cookieless measurement runs.';
+	if (signal && isOn) detail = 'Your browser sends a privacy signal (Do Not Track / Global Privacy Control), so nothing is captured; you can still turn off the analytics cookies you allowed earlier.';
+	else if (signal) detail = 'Your browser sends a privacy signal (Do Not Track / Global Privacy Control), so nothing is captured and the opt-in is unavailable.';
+	else if (state === 'accepted') detail = 'Analytics cookies are on for this browser: product analytics and session replay on signed-out pages.';
+	else if (state === 'rejected') detail = 'Analytics cookies are off for this browser; only anonymous, cookieless measurement runs.';
 	const email = user?.email ?? '';
 
 	return (
@@ -100,17 +102,17 @@ export const PrivacyPanel: React.FC = () => {
 			<div className="rr-set-card">
 				<div className="rr-set-row">
 					<div className="rr-set-row-main">
-						<b>Share anonymous usage data</b>
+						<b>Analytics cookies</b>
 						<span>{detail}</span>
 					</div>
-					<Toggle on={isOn} label="Share anonymous usage data" disabled={isDisabled} onChange={onToggle} />
+					<Toggle on={isOn} label="Analytics cookies" disabled={isDisabled} onChange={onToggle} />
 				</div>
 			</div>
 			<div className="rr-set-card">
 				<h4>Your data</h4>
 				<div className="rr-set-row">
 					<div className="rr-set-row-main">
-						<b>Download my data</b>
+						<b>Request a copy of my data</b>
 					</div>
 					<a className="rr-set-btn" href={dataRequestHref(email)}>
 						Request
@@ -118,7 +120,7 @@ export const PrivacyPanel: React.FC = () => {
 				</div>
 			</div>
 			<p className="rr-set-help">
-				Usage data is chosen for this browser only.{' '}
+				This choice applies to this browser only — it is never stored on your account, and signed-in screens are never recorded either way. Details:{' '}
 				<a href={PRIVACY_POLICY_PATH} target="_blank" rel="noreferrer" className="rr-set-link">
 					Privacy Policy
 				</a>
@@ -126,6 +128,7 @@ export const PrivacyPanel: React.FC = () => {
 				<a href={COOKIE_POLICY_PATH} target="_blank" rel="noreferrer" className="rr-set-link">
 					Cookie Policy
 				</a>
+				.
 			</p>
 		</div>
 	);

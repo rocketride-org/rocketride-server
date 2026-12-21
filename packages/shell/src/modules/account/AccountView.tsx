@@ -497,13 +497,13 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 				{embeddedSection === 'profile' && pane === 'teams' && (
 					<div className="rr-set-stack">
 						{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, margin: 0 }}>{sectionError}</p>}
-						<TeamsPane teams={teams} members={members} teamDetail={teamDetail} authUser={authUser ?? profile} isOrgAdmin={isOrgAdmin} onLoadTeamDetail={onLoadTeamDetail} onCreateTeam={onCreateTeam} onDeleteTeam={onDeleteTeam} onAddTeamMember={onAddTeamMember} onRemoveTeamMember={onRemoveTeamMember} onNavigateSection={onNavigateSection} />
+						<TeamsPane teams={teams} members={members} teamDetail={teamDetail} authUser={authUser ?? profile} isOrgAdmin={isOrgAdmin} onLoadTeamDetail={onLoadTeamDetail} onCreateTeam={onCreateTeam} onDeleteTeam={onDeleteTeam} onAddTeamMember={onAddTeamMember} onRemoveTeamMember={onRemoveTeamMember} onEditTeamMemberPerms={onEditTeamMemberPerms} onNavigateSection={onNavigateSection} />
 					</div>
 				)}
 				{embeddedSection === 'profile' && pane === 'people' && (
 					<div className="rr-set-stack">
 						{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, margin: 0 }}>{sectionError}</p>}
-						<PeoplePane members={members} teams={teams} authUser={authUser ?? profile} isOrgAdmin={isOrgAdmin} onInviteMember={onInviteMember} onRemoveMember={onRemoveMember} onResendInvite={onResendInvite} onNavigateSection={onNavigateSection} />
+						<PeoplePane members={members} teams={teams} authUser={authUser ?? profile} isOrgAdmin={isOrgAdmin} onInviteMember={onInviteMember} onRemoveMember={onRemoveMember} onResendInvite={onResendInvite} onUpdateMemberRole={onUpdateMemberRole} onNavigateSection={onNavigateSection} />
 					</div>
 				)}
 				{embeddedSection === 'billing' && (

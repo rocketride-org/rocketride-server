@@ -39,6 +39,7 @@ import { canShare, shareTargets, type ShareTarget } from './teamShare';
 import { TileMenu } from './TileMenu';
 import { TileStatus, planStatus, updateStatus } from './TileStatus';
 import { TILE, TILE_IS, injectTileStyles } from './tileStyles';
+import { settleWrite } from './adapter';
 import { pageSeconds, swingOf } from './wobble';
 import type { Day1TileSize } from './day1Layout';
 import type { TileStyle } from './tileStyle';
@@ -102,8 +103,8 @@ export interface DesktopAppCardProps {
 	first?: boolean;
 	/** A phone-sized window. */
 	phone?: boolean;
-	/** Once the tile has vanished on Remove: the removal sent to the server, so the view can close the gap at once. */
-	onRemoved?: (removal: Promise<void>) => void;
+	/** Once the tile has vanished on Remove: the removal sent to the server, so the view can close the gap at once and restore a refused tile. */
+	onRemoved: (removal: Promise<void>) => void;
 }
 
 // =============================================================================
@@ -243,7 +244,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 	const admin = isOrgAdminOf(identity);
 	const asked = useSyncExternalStore(lapsed ? myRequests.subscribe : NO_SUBSCRIBE, () => (lapsed ? myRequests.get(app.id) : undefined));
 	const canAsk = lapsed && needsAppRequest(entry, identity);
-	const planLine = planStatus(lapsed, admin, canAsk, !!asked);
+	const planLine = planStatus(lapsed, admin, canAsk, !!asked, status === 'past_due');
 
 	// The icon's tone: ink for an app made inside the workspace (not public, or under its developer id)
 	const [developerId, setDeveloperId] = useState('');
@@ -352,10 +353,14 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 		const near = at < 0 ? null : (tiles[at + 1] ?? tiles[at - 1] ?? null);
 		setVanishing(true);
 		vanish(root, boxRef.current, () => {
-			const removal = new Promise<void>((resolve) => resolve(adapter.removeApp!(app.id)));
-			if (onRemoved) onRemoved(removal);
-			else removal.catch(() => {});
+			const removal = settleWrite(adapter.removeApp?.bind(adapter), app.id);
+			onRemoved(removal);
 			showToast(removedLine(app.name, names));
+			// The single toast swaps to the failure when the removal is refused
+			removal.catch((err) => {
+				console.log(`[desktop] desktop_remove ${app.id} failed:`, err);
+				showToast(`Couldn't remove ${app.name}. Try again.`);
+			});
 			if (!hadFocus) return;
 			const to = near?.querySelector<HTMLElement>(`.${TILE.hit}`) ?? document.querySelector<HTMLElement>('.rr-dk-edit');
 			to?.focus();
@@ -540,7 +545,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 					primary={
 						lapsed && admin ? (
 							<button type="button" className={INFO_BUTTON_INK} onClick={fix}>
-								Renew the plan
+								{planLine?.menu}
 							</button>
 						) : canAsk && asked ? (
 							<>

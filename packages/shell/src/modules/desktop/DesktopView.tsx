@@ -56,7 +56,7 @@ import { EDIT_IN } from './tileStyles';
 import { LAND_MS, LAND_STYLE, injectTileMotion, prefersReducedMotion, useStaggerReveal } from './useStaggerReveal';
 import { APP_TRACK_MIN, DESK_CONTENT_MAX, DESK_ROW_GAP, tileGridStyle } from './tileStyle';
 import { useTileStyle } from './useTileStyle';
-import { createShellDesktopAdapter, defaultLaunch, launchAgent } from './adapter';
+import { createShellDesktopAdapter, defaultLaunch, launchAgent, settleWrite } from './adapter';
 import { isAgent } from './launch';
 import { dayPart } from './greeting';
 import { EDIT_BUTTON, EDIT_TIP, EDIT_TIP_SIDE, EDIT_WAITING, EDIT_WRAP, HEAD_ENTER, NAME_IN, injectHeaderStyles } from './headerStyles';
@@ -332,19 +332,6 @@ interface ClosingLine {
 // =============================================================================
 
 /**
- * One desktop write as a promise: a returned promise is adopted, a plain
- * return resolves, and a synchronous throw rejects (a host adapter may be
- * either kind). An absent member resolves: the host chose not to write.
- *
- * @param write - The adapter member, bound, or undefined.
- * @param appId - The app it writes.
- * @returns The settled-able write.
- */
-function settleWrite(write: ((appId: string) => void | Promise<void>) | undefined, appId: string): Promise<void> {
-	return new Promise<void>((resolve) => resolve(write?.(appId)));
-}
-
-/**
  * Starts a desktop from the first-use answer.
  *
  * The answer is recorded FIRST, before any write is sent, so the question
@@ -584,17 +571,20 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	}, [allApps]);
 	const onRemoved = useCallback((appId: string, removal: Promise<void>) => {
 		setRemoved((was) => new Set(was).add(appId));
+		const restore = (): void => {
+			setRemoved((was) => {
+				const next = new Set(was);
+				next.delete(appId);
+				return next;
+			});
+		};
+		// Refused: the tile comes back now. Taken: it comes back only if the list still has it after a while
 		const back = (): void => {
 			setTimeout(() => {
-				if (!listed.current.some((app) => app.id === appId)) return;
-				setRemoved((was) => {
-					const next = new Set(was);
-					next.delete(appId);
-					return next;
-				});
+				if (listed.current.some((app) => app.id === appId)) restore();
 			}, REMOVE_GRACE_MS);
 		};
-		removal.then(back, back);
+		removal.then(back, restore);
 	}, []);
 	const apps = useMemo(() => (deferIds || removed.size > 0 ? allApps.filter((app) => !deferIds?.has(app.id) && !removed.has(app.id)) : allApps), [allApps, deferIds, removed]);
 	// Editing (the pencil): every group drawn, headings always, the "New group" well; and the group being renamed
@@ -903,8 +893,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const tour = useMemo(() => {
 		if (!touring) return null;
 		const stops = stopsFor ? stopsFor({ kind: invited ? 'invite' : record.mode, admin: tourAdmin, phone: tourPhone, first: tourFirst, workspace: workspaceName }) : hostStops;
-		return desktopTour({ mode: record.mode, invite: invited, first: tourFirst, admin: tourAdmin, phone: tourPhone, workspace: workspaceName, teamTiles, apps, menuAppId, canAdd, name: greetingName, hostStops: stops });
-		// eslint-disable-next-line react-hooks/exhaustive-deps -- the tiles' NAMES are read once, when the tour starts: rebuilding it as tiles arrive would restart the stop it is on
+		return desktopTour({ mode: record.mode, invite: invited, first: tourFirst, admin: tourAdmin, phone: tourPhone, workspace: workspaceName, teamTiles, apps, menuAppId, canAdd, name: greetingName, edit: !!doc, hostStops: stops });
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- the tiles' NAMES and the groups are read once, when the tour starts: rebuilding it as they arrive would restart the stop it is on
 	}, [touring, record.mode, menuAppId, canAdd, greetingName, hostStops, stopsFor, invited]);
 	// The tour's "Make it yours" stop puts the Desktop into edit mode while it shows (an invited person's only points at the pencil)
 	const tourEdit = useRef(false);

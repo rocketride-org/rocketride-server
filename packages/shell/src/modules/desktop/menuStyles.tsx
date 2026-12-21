@@ -57,6 +57,7 @@ const CSS = [
 	`.${MENU.back}{height:30px;padding:0 8px;border-radius:8px;font-size:12px;font-weight:600;line-height:1.45;color:var(--rr-text-secondary)}`,
 	`.${MENU.back}>svg{flex:none;margin-right:6px}`,
 	`.${MENU.back}:hover,[data-rr-kbd] .${MENU.back}:focus{background:${SOFT};color:var(--rr-text-primary)}`,
+	`[data-rr-kbd] .${MENU.row}:focus,[data-rr-kbd] .${MENU.back}:focus{box-shadow:inset 0 0 0 2px var(--rr-border-focus,#0089b8)}`,
 	`.${MENU.sep}{height:1px;margin:4px 8px;background:var(--k-line,rgba(10,10,10,.1))}`,
 	`.${MENU.srOnly}{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}`,
 	// A phone: rows big enough for a finger

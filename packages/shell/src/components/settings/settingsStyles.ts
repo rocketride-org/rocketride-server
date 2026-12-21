@@ -66,6 +66,7 @@ export const SETTINGS_CSS = [
 	`.rr-set button{font-family:${F}}`,
 	`.rr-set button:focus,.rr-set input:focus,.rr-set select:focus{outline:0}`,
 	`[data-rr-kbd] .rr-set button:focus,[data-rr-kbd] .rr-set a:focus{outline:2px solid ${C.focus};outline-offset:2px}`,
+	`[data-rr-kbd] .rr-set input[type=checkbox]:focus{outline:2px solid ${C.focus};outline-offset:2px}`,
 
 	// Nav
 	`.rr-set-nav{position:relative;flex:none;width:224px;display:flex;flex-direction:column;min-height:0;background:${C.nav};border-right:1px solid ${C.line}}`,
@@ -144,7 +145,8 @@ export const SETTINGS_CSS = [
 	`.rr-set-input[readonly]{background:${C.soft};color:${C.text2}}`,
 	`select.rr-set-input{cursor:pointer}`,
 	`.rr-set-field{display:block;position:relative}`,
-	`.rr-set-field > span{display:block;margin-bottom:6px;font:${T.small};font-weight:600;color:${C.text2}}`,
+	`.rr-set-field.is-group{margin:0;padding:0;border:0;min-width:0}`,
+	`.rr-set-field > span,.rr-set-field > legend{display:block;margin-bottom:6px;padding:0;font:${T.small};font-weight:600;color:${C.text2}}`,
 	`.rr-set-form{padding:16px 0}`,
 	`.rr-set-form > * + *{margin-top:14px}`,
 	`.rr-set-inline{display:flex;align-items:center;padding:14px 0;border-top:1px solid ${C.line}}`,
@@ -271,6 +273,7 @@ export const SETTINGS_CSS = [
 	`.rr-set-nav-fold > span{flex:1}`,
 	`.rr-set-nav-fold[aria-expanded='true'] .rr-set-nav-count{display:none}`,
 	`.rr-set-nav-find{display:block;box-sizing:border-box;width:calc(100% - 8px);height:32px;margin:4px 4px 6px;padding:0 10px;border:1px solid ${C.inputLine};border-radius:8px;background:${C.input};color:${C.text};font:${T.body}}`,
+	`.rr-set-nav-find:focus{border-color:${C.focus}}`,
 	`.rr-set-nav-none{margin:4px 10px 8px 18px;font:${T.small};color:${C.text2}}`,
 	`.rr-set.is-narrow .rr-set-nav-find{height:44px}`,
 	`@media (prefers-reduced-motion: reduce){.rr-set-nav-fold > svg{transition:none}}`,

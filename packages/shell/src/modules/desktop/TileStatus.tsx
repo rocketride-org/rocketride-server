@@ -37,14 +37,16 @@ export interface TileStatusLine {
  * @param admin - Whether the person is an admin of the workspace.
  * @param canAsk - Whether the person may ask for it (the workspace takes requests).
  * @param asked - Whether they have asked already.
+ * @param pastDue - Whether the plan is held but its payment failed (an admin fixes the payment).
  * @returns The status, or null when the plan has not ended.
  */
-export function planStatus(lapsed: boolean, admin: boolean, canAsk: boolean, asked: boolean): TileStatusLine | null {
+export function planStatus(lapsed: boolean, admin: boolean, canAsk: boolean, asked: boolean, pastDue = false): TileStatusLine | null {
 	if (!lapsed) return null;
-	if (admin) return { kind: 'plan', words: 'Plan ended', act: true, menu: 'Renew the plan' };
+	const words = pastDue ? 'Payment past due' : 'Plan ended';
+	if (admin) return { kind: 'plan', words, act: true, menu: pastDue ? 'Fix payment' : 'Renew the plan' };
 	if (asked) return { kind: 'plan', words: 'Requested', act: false, menu: 'Requested' };
-	if (canAsk) return { kind: 'plan', words: 'Plan ended', act: true, menu: 'Request permission' };
-	return { kind: 'plan', words: 'Plan ended', act: false, menu: '' };
+	if (canAsk) return { kind: 'plan', words, act: true, menu: 'Request permission' };
+	return { kind: 'plan', words, act: false, menu: '' };
 }
 
 /**

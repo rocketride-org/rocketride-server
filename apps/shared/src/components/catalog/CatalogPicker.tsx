@@ -472,6 +472,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 			patchApp(app.id, { onDesktop: false });
 			setDetailApp((prev) => (prev && prev.id === app.id ? { ...prev, onDesktop: false } : prev));
 			setJustAddedId((id) => (id === app.id ? null : id));
+			say(err instanceof CommandException ? err.message : `Couldn't add ${app.name}. Try again.`);
 		});
 		// An agent is there to be used, whether or not its desktop row is
 		// written: it opens at once, as Open would, and a refused add takes

@@ -47,7 +47,7 @@ const APP = { id: 'acme.notes', moduleId: 'acme_notes', name: 'Notes', descripti
  * @returns The tree.
  */
 function drawTile(props: Partial<DesktopAppCardProps> = {}): React.ReactElement {
-	return shallow(DesktopAppCard as (p: DesktopAppCardProps) => React.ReactElement, { app: APP, onLaunch: () => {}, adapter: {}, allowRemove: false, ...props }).render();
+	return shallow(DesktopAppCard as (p: DesktopAppCardProps) => React.ReactElement, { app: APP, onLaunch: () => {}, adapter: {}, allowRemove: false, onRemoved: () => {}, ...props }).render();
 }
 
 /** The style of an element. */
@@ -79,18 +79,18 @@ const gridOf = (tree: React.ReactElement): React.ReactElement => {
 	return all[0];
 };
 
-test('an Icons tile drops the description; a past-due one says Plan ended and does not open', () => {
+test('an Icons tile drops the description; a past-due one says Payment past due and does not open', () => {
 	const onLaunch = mock.fn();
 	const tree = drawTile({ look: 'icons', status: 'past_due', onLaunch });
 	assert.ok(!hasText(tree, 'Write things down.'), 'the description is drawn');
-	assert.equal((find(tree, (element) => element.type === TileStatus)?.props as AnyProps).status.words, 'Plan ended');
-	(find(tree, (element) => element.type === 'button' && (element.props as AnyProps)['aria-label'] === 'Notes, Plan ended')?.props as AnyProps).onClick({ detail: 1 });
+	assert.equal((find(tree, (element) => element.type === TileStatus)?.props as AnyProps).status.words, 'Payment past due');
+	(find(tree, (element) => element.type === 'button' && (element.props as AnyProps)['aria-label'] === 'Notes, Payment past due')?.props as AnyProps).onClick({ detail: 1 });
 	assert.equal(onLaunch.mock.callCount(), 0);
 });
 
 test('while editing, a press selects a tile and Enter opens its menu, never the app', () => {
 	const onLaunch = mock.fn();
-	const view = shallow(DesktopAppCard as (p: DesktopAppCardProps) => React.ReactElement, { app: APP, onLaunch, adapter: {}, allowRemove: false, editing: true });
+	const view = shallow(DesktopAppCard as (p: DesktopAppCardProps) => React.ReactElement, { app: APP, onLaunch, adapter: {}, allowRemove: false, onRemoved: () => {}, editing: true });
 	const hit = (tree: React.ReactElement) => find(tree, (element) => element.type === 'button' && (element.props as AnyProps)['aria-label'] === 'Notes')?.props as AnyProps;
 	const menuOpen = () => (find(view.render(), (element) => element.type === TileMenu)?.props as AnyProps).open;
 	hit(view.render()).onClick({ detail: 1, currentTarget: { focus: () => {} } });

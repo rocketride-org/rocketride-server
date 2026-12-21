@@ -729,9 +729,9 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 			if (!client || !orgId) return;
 			await client.account.deleteTeam(orgId, teamId);
 			setActiveTeamId(null);
-			await loadTeams();
+			await Promise.all([loadTeams(), loadMembers()]);
 		},
-		[client, orgId, loadTeams]
+		[client, orgId, loadTeams, loadMembers]
 	);
 
 	/** Adds a member to a team with specified permissions. */
@@ -739,9 +739,9 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 		async (params: { teamId: string; userId: string; permissions: string[] }) => {
 			if (!client || !orgId) return;
 			await client.account.addTeamMember(orgId, params);
-			await loadTeamDetail(params.teamId);
+			await Promise.all([loadTeamDetail(params.teamId), loadMembers()]);
 		},
-		[client, orgId, loadTeamDetail]
+		[client, orgId, loadTeamDetail, loadMembers]
 	);
 
 	/** Updates a team member's permissions. */
@@ -759,9 +759,9 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 		async (params: { teamId: string; userId: string }) => {
 			if (!client || !orgId) return;
 			await client.account.removeTeamMember(orgId, params);
-			await loadTeamDetail(params.teamId);
+			await Promise.all([loadTeamDetail(params.teamId), loadMembers()]);
 		},
-		[client, orgId, loadTeamDetail]
+		[client, orgId, loadTeamDetail, loadMembers]
 	);
 
 	/** Requests loading of full detail for a specific team. */

@@ -33,6 +33,8 @@ import { PLATFORM_APP_ID, isPlatformAppId } from '../../modules/billing/platform
 import { CheckoutSummarySheet } from '../../modules/checkout/CheckoutSummarySheet';
 import { checkoutSummary, type CheckoutSummary } from '../../modules/checkout/summary';
 import { showToast } from '../toast/Toast';
+import { openBillingSettings } from '../../modules/billing/components/PlanTokensCard';
+import { isOrgAdminOf } from '../../modules/requests/requestRule';
 
 // =============================================================================
 // COMPONENT
@@ -111,6 +113,19 @@ export const CheckoutFlow: React.FC<CheckoutFlowProps> = ({ stripeKey, orgId }) 
 			'shell:subscribe',
 			({ app, plan, promo, team: forTeam }: { app: unknown; plan?: CheckoutPlan; promo?: PromoValidation | null; team?: string }) => {
 				const entry = app as AppManifestEntry;
+				// A past-due payment is fixed in Billing, not bought again (the server refuses it)
+				const cm = ConnectionManager.getInstance();
+				const account = cm.getAccountInfo();
+				if (entry.appStatus === 'past_due' || (isPlatformAppId(entry.id) && account?.platformPlan?.status === 'past_due')) {
+					cm.emit('shell:checkoutDismissed', { appId: entry.id });
+					if (isOrgAdminOf(account)) {
+						openBillingSettings();
+						return;
+					}
+					// They stay where they are, as after the summary sheet: a toast, not the status bar
+					showToast(`Payment for ${entry.name} is past due. A workspace admin fixes it in Settings › Billing.`);
+					return;
+				}
 				setSummary(null);
 				setPresetPlan(plan ?? null);
 				setPresetPromo(promo ?? null);

@@ -323,6 +323,8 @@ class AppManifestEntry(TypedDict, total=False):
             block, label to URL. Absent on an app.
         defaultSource (str): The source an agent entry's address names
             when it names none. Absent on an app.
+        teamId (str): The answering team's id on a team-rung entry (the
+            Desktop says 'In <team>'); may be ''. Absent otherwise.
     """
 
     id: str
@@ -358,6 +360,7 @@ class AppManifestEntry(TypedDict, total=False):
     tags: list[str]
     links: dict[str, str]
     defaultSource: str
+    teamId: str
 
 
 class ConnectResult(TypedDict, total=False):
