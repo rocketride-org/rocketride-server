@@ -51,6 +51,7 @@ import { isAgent } from './launch';
 import { getGreeting, plainGreeting } from './greeting';
 import { ComposedGrid, ComposedHeader } from './ComposedDesktop';
 import { useComposed } from './useComposed';
+import { useFlip } from './useFlip';
 import type { ComposedGroup, Day1TileSize } from './day1Layout';
 import { DESKTOP_QUOTES, currentQuoteIndex } from './quotes';
 import { PlanTokensCard } from '../billing/components/PlanTokensCard';
@@ -616,6 +617,9 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	});
 	// Its tiles: the one group that has apps (the Desktop's own order without groups)
 	const day1Group = ownGroups?.find((group) => group.apps.length > 0);
+
+	// Motion: the Day 1 look ending, a tile style swap and the plan box opening or minimising glide; reduced motion is instant
+	useFlip(rootRef, { composed: day1.composed, style: tileStyle, planOpen });
 	const hostAppId = useOptionalWorkspace()?.activeAppId ?? '';
 	const asking = !!firstUse?.askMode && record.ready && !!hostAppId && !record.mode;
 	const appTour = useAppTour(firstUse ? hostAppId : '', asking);
