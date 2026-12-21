@@ -104,7 +104,10 @@ def test_a_custom_moonshot_v1_model_keeps_temperature_zero(monkeypatch):
         rocketlib.getServiceSchema(_LOGICAL_TYPE), {'model': 'custom', 'custom': {'customModel': 'moonshot-v1-auto'}}
     )
     with chat.calling(chat.resolve_call(settings)):
-        assert chat.call_kwargs()['temperature'] == 0
+        kwargs = chat.call_kwargs()
+
+    assert kwargs['model'] == 'moonshot-v1-auto'
+    assert kwargs['temperature'] == 0
 
 
 def test_a_moonshot_v1_model_keeps_temperature_zero(monkeypatch):
