@@ -544,8 +544,9 @@ async def test_send_data_whose_dial_fails_after_a_stop_began_gets_task_stopped(s
     assert str(err.value) == 'Subprocess exited with code -15'
 
 
+@pytest.mark.parametrize('code', [None, 'X'])  # 'X': the answer's own code, kept whether or not a stop is on
 @pytest.mark.parametrize('stopping', [True, False])  # False: the task ended by itself (a crash)
-async def test_send_data_answered_with_an_uncoded_failure_after_a_stop_began_gets_task_stopped(stopping):
+async def test_send_data_answered_with_an_uncoded_failure_after_a_stop_began_gets_task_stopped(stopping, code):
     client = _client('c1')
     client.did_fail = MagicMock(return_value=True)
     t = _engine(client)
@@ -554,13 +555,13 @@ async def test_send_data_answered_with_an_uncoded_failure_after_a_stop_began_get
     async def answered(*args, **kwargs):
         t._is_terminating = True
         t._stop_reason = 'user' if stopping else None
-        return {'success': False, 'message': 'Pipeline aborted'}
+        return {'success': False, 'message': 'Pipeline aborted', **({'code': code} if code else {})}
 
     client.dap_request = answered
 
     with pytest.raises(RuntimeError) as err:
         await TaskEngine._send_data(t, {'command': 'x', 'arguments': {}})
-    assert getattr(err.value, 'code', None) == (TaskError.STOPPED if stopping else None)
+    assert getattr(err.value, 'code', None) == (code or (TaskError.STOPPED if stopping else None))
     assert str(err.value) == 'Pipeline aborted'
 
 
