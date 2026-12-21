@@ -60,3 +60,17 @@ export function takeOpenNode(projectId: string | undefined): string | undefined 
 	waiting = null;
 	return nodeId;
 }
+
+/**
+ * Whether a pipeline document holds a node: a node the Publish dialog names
+ * that the pipeline open now lacks is in the published version only, and a
+ * request for it would open nothing.
+ *
+ * @param project - The pipeline document, as the editor holds it.
+ * @param nodeId - The node's id.
+ * @returns True when one of its components has that id.
+ */
+export function pipelineHasNode(project: unknown, nodeId: string): boolean {
+	const components = (project as { components?: unknown } | null)?.components;
+	return Array.isArray(components) && components.some((component) => (component as { id?: unknown } | null)?.id === nodeId);
+}

@@ -66,6 +66,17 @@ test('Choose another is offered only when the host can open the node', () => {
 	assert.equal((withIt.match(/Choose another…/g) ?? []).length, 1);
 });
 
+test('a node only the published version has: no Choose another, and one sentence saying to edit the pipeline and publish a new version', () => {
+	const props = { check: ONE_MISSING, audience: DEVELOPMENT, canProvide: false, onChooseAnother: () => undefined, hasNode: (use: ConnectionUse) => use.node !== 'db_1' };
+	const html = renderToStaticMarkup(<PublishCheckSection {...props} />);
+	assert.doesNotMatch(html, /Choose another/);
+	assert.equal((html.match(/This node is in this published version only\. Edit the pipeline and publish a new version to change it\./g) ?? []).length, 1);
+	// A node the pipeline still has: offered as before
+	const kept = renderToStaticMarkup(<PublishCheckSection {...props} hasNode={() => true} />);
+	assert.equal((kept.match(/Choose another…/g) ?? []).length, 1);
+	assert.doesNotMatch(kept, /published version only/);
+});
+
 test("Provide is offered to an admin of the audience's level only", () => {
 	const admin = renderToStaticMarkup(<PublishCheckSection check={ONE_MISSING} audience={DEVELOPMENT} canProvide onProvide={() => undefined} />);
 	assert.match(admin, />Provide Sales DB for Development…<\/button>/);

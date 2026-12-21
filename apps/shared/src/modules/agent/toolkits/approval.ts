@@ -1025,8 +1025,12 @@ export class Approvals {
 	/** The checked client view: hand it to every toolkit and the save hook, never to the model call. */
 	readonly client: ClientGetter;
 
-	/** The passes of asked calls let through and still running, by `name(params)`. One pass is one call. */
-	private readonly passes = new Map<string, Set<object>>();
+	/**
+	 * The asked calls let through and still running, by `name(params)`: how many
+	 * such runs there are, and how many passes they hold unused. One pass is one
+	 * call; there is never more than one unused pass per running run.
+	 */
+	private readonly passes = new Map<string, { running: number; left: number }>();
 	/** The app folders whose code was let run in a preview this turn, each with its stamp then; any change under one ends it (bootApproved). */
 	private readonly booted = new Map<string, FolderStamp>();
 	/** The boot approvals still waiting, by folder, so two calls on one app share one card. */
@@ -1409,14 +1413,16 @@ export class Approvals {
 	private withPass(act: ToolAct, run: () => Promise<string>): () => Promise<string> {
 		const key = passKey(act.name, callParams(act));
 		return async () => {
-			const pass = {};
-			const held = this.passes.get(key) ?? new Set<object>();
-			this.passes.set(key, held.add(pass));
+			const held = this.passes.get(key) ?? { running: 0, left: 0 };
+			held.running += 1;
+			held.left += 1;
+			this.passes.set(key, held);
 			try {
 				return await run();
 			} finally {
-				held.delete(pass);
-				if (held.size === 0 && this.passes.get(key) === held) this.passes.delete(key);
+				held.running -= 1;
+				held.left = Math.min(held.left, held.running);
+				if (held.running === 0 && this.passes.get(key) === held) this.passes.delete(key);
 			}
 		};
 	}
@@ -1424,9 +1430,25 @@ export class Approvals {
 	/** Takes one pass for a call, if a let-through run holds one. */
 	private take(key: string): boolean {
 		const held = this.passes.get(key);
-		const pass = held?.values().next().value;
-		if (!held || pass === undefined) return false;
-		held.delete(pass);
+		if (!held || held.left === 0) return false;
+		held.left -= 1;
+		return true;
+	}
+
+	/**
+	 * Gives a let-through call that is still running one more use of the
+	 * checked client, for the same call only: its retry once the user answered
+	 * the consent question its first use was refused with. Its pass must be
+	 * spent; a renew that is not used is dropped when the run settles.
+	 *
+	 * @param name - The method's dotted name.
+	 * @param params - The call's arguments, as the client gets them.
+	 * @returns True when a pass was given; false when no let-through run of this call is running or its pass is unused.
+	 */
+	renew(name: string, params: readonly unknown[]): boolean {
+		const held = this.passes.get(passKey(name, params));
+		if (!held || held.left >= held.running) return false;
+		held.left += 1;
 		return true;
 	}
 

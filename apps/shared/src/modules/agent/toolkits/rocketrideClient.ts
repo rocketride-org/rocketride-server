@@ -311,20 +311,24 @@ export class RocketRideClientToolkit extends AgentToolkit {
 	private readonly runs?: Pick<RunLedger, 'afterCall'>;
 	/** Asks the user the consent question a refused run carries; resolves true once they allowed it. */
 	private readonly allow?: (question: ConsentQuestion) => Promise<boolean>;
+	/** Gives the running call one more use of the checked client once the user allowed it (the run's approvals). */
+	private readonly renew?: (method: string, params: readonly unknown[]) => boolean;
 
 	/**
 	 * Builds the toolkit.
 	 *
 	 * @param runs - The run ledger, when the run keeps one.
 	 * @param allow - Asks the user a refused run's consent question, when the conversation can show it; without it the refusal is the call's failure.
+	 * @param renew - The run's approvals' renew, so the retry of an asked call the user allowed passes the checked client.
 	 */
-	constructor(client: ClientGetter, vfs: IWorkspaceFileSystem, hide = (text: string): string => text, runs?: Pick<RunLedger, 'afterCall'>, allow?: (question: ConsentQuestion) => Promise<boolean>) {
+	constructor(client: ClientGetter, vfs: IWorkspaceFileSystem, hide = (text: string): string => text, runs?: Pick<RunLedger, 'afterCall'>, allow?: (question: ConsentQuestion) => Promise<boolean>, renew?: (method: string, params: readonly unknown[]) => boolean) {
 		super();
 		this.client = client;
 		this.vfs = vfs;
 		this.hide = hide;
 		this.runs = runs;
 		this.allow = allow;
+		this.renew = renew;
 	}
 
 	tools(): AgentTool[] {
@@ -363,7 +367,7 @@ export class RocketRideClientToolkit extends AgentToolkit {
 		return {
 			act: { name: method, params: actParams },
 			run: async () => {
-				const result = await this.call(method, () => fn.apply(owner, clientParams));
+				const result = await this.call(method, clientParams, () => fn.apply(owner, clientParams));
 				await this.runs?.afterCall(method, params, result);
 				return resultText(method, result, this.hide);
 			},
@@ -373,20 +377,22 @@ export class RocketRideClientToolkit extends AgentToolkit {
 	/**
 	 * Makes a prepared call. A run the server refused only because its uses wait for their owners'
 	 * answers asks the user the question it carries (the conversation shows the consent dialog), and
-	 * is made once more when they allowed it.
+	 * is made once more when they allowed it: the answer renews the call's approval for that one retry.
 	 *
 	 * @param method - The method, for the failure's words.
+	 * @param params - The call's arguments, as the client gets them.
 	 * @param make - Makes the call.
 	 * @returns The call's result.
 	 * @throws When the call fails, is refused again, or the user did not allow the run; the message says which.
 	 */
-	private async call(method: string, make: () => unknown): Promise<unknown> {
+	private async call(method: string, params: readonly unknown[], make: () => unknown): Promise<unknown> {
 		try {
 			return await make();
 		} catch (err) {
 			const question = this.allow && refusalDialogOf(err) === 'consent' ? consentQuestionOf(err) : null;
 			if (!question || !this.allow) throw callFailure(method, err);
 			if (!(await this.allow(question))) throw new Error(`${method} failed: ${NOT_ALLOWED}`);
+			this.renew?.(method, params);
 			try {
 				return await make();
 			} catch (again) {

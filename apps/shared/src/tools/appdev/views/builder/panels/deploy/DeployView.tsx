@@ -595,6 +595,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 		const openNode = publishCheck.openNode;
 		return {
 			uses: (version, target) => publishCheck.uses(version, target),
+			...(publishCheck.hasNode ? { hasNode: publishCheck.hasNode.bind(publishCheck) } : {}),
 			...(openNode
 				? {
 						openNode: (use) => {

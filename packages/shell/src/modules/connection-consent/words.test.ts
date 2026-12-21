@@ -108,6 +108,19 @@ const AGENT = 'Steak company info';
 // THE DIALOG: VIEWS A TO E
 // =============================================================================
 
+test('a model id typed by hand is shown as typed, with "custom" beside it: a value none of the type\'s choices holds', () => {
+	const choices = [{ value: 'claude-sonnet-4-6', title: 'Sonnet 4.6', service: 'llm_anthropic', serviceTitle: 'Anthropic' }];
+	const reader = { ...READER, types: [{ type: 'anthropic', label: 'Anthropic', standardName: 'Anthropic', fields: null, scopes: [{ field: 'model', kind: 'choice', title: 'Model', choices }] }] } as IConsentReader;
+	const typed = { ...LLM_MINE, settings: { model: 'my-fine-tune' } };
+	// The dialog's lines
+	const view = consentViewOf(asked(OUTSIDE, [LLM_MINE, typed]), reader, AGENT);
+	assert.deepEqual(view.lines.map((line) => line.detail), ['model claude-sonnet-4-6', 'model my-fine-tune (custom)']);
+	// The "what this agent uses" list of a grant
+	const record = grant('g-1', { kind: 'user', id: 'u-1', name: 'Rod' }, OUTSIDE, [typed], '2026-12-01T00:00:00Z');
+	const groups = consentGroupsOf({ grants: [record], requests: [] }, reader);
+	assert.ok(JSON.stringify(groups).includes('Claude (model my-fine-tune (custom))'));
+});
+
 test('A: every use is the person\'s own: their connections, what for, Trust and Allow', () => {
 	const view = consentViewOf(asked(OUTSIDE, [DB_MINE, LLM_MINE]), READER, AGENT);
 	assert.equal(view.title, '"Steak company info" wants to use your connections');

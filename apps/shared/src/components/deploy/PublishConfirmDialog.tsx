@@ -33,7 +33,9 @@
  * warning and turns Publish into "Publish anyway"; nothing is blocked.
  *
  * A line nobody provides offers "Choose another…", which closes the dialog
- * and opens the node. An admin of the audience's level also gets "Provide
+ * and opens the node; when the pipeline open now lacks the node (the host's
+ * `hasNode`), the line says instead that the node is in the published version
+ * only and a new version changes it. An admin of the audience's level also gets "Provide
  * <name> for <audience>…", which opens the connection screen set to add the
  * name for the audience's level. The dialog gives way to the screen while it
  * is open (PaneOverDialog) and comes back when it closes, checking again.
@@ -51,6 +53,13 @@ import type { IAudience, IPublishCheckLine, PublishCheck } from './publishCheck'
 import type { IPublishCheckHost } from './publishCheckHost';
 
 // =============================================================================
+// WORDS
+// =============================================================================
+
+/** What a line says in place of "Choose another…" when the node is in the version only, not in the pipeline open now. */
+export const PUBLISHED_ONLY_NODE = 'This node is in this published version only. Edit the pipeline and publish a new version to change it.';
+
+// =============================================================================
 // PROPS
 // =============================================================================
 
@@ -64,6 +73,8 @@ export interface IPublishCheckSectionProps {
 	canProvide: boolean;
 	/** "Choose another…" on a line; absent: not offered. */
 	onChooseAnother?: (use: ConnectionUse) => void;
+	/** Whether the pipeline open now has the node a use names; absent: it does. A node it lacks gets {@link PUBLISHED_ONLY_NODE} in place of "Choose another…". */
+	hasNode?: (use: ConnectionUse) => boolean;
 	/** "Provide <name> for <audience>…" on a line. */
 	onProvide?: (line: IPublishCheckLine) => void;
 }
@@ -160,7 +171,7 @@ const S = {
  * @param props - See {@link IPublishCheckSectionProps}.
  * @returns The section.
  */
-export const PublishCheckSection: React.FC<IPublishCheckSectionProps> = ({ check, audience, canProvide, onChooseAnother, onProvide }) => {
+export const PublishCheckSection: React.FC<IPublishCheckSectionProps> = ({ check, audience, canProvide, onChooseAnother, hasNode, onProvide }) => {
 	if (check.state === 'refused') return <div style={S.error}>{check.text}</div>;
 	const note = publishCheckNote(check);
 	if (note) return <div style={{ ...S.section, ...S.note }}>{note}</div>;
@@ -168,29 +179,34 @@ export const PublishCheckSection: React.FC<IPublishCheckSectionProps> = ({ check
 	const warning = publishCheckWarning(check, audience);
 	return (
 		<div style={S.section}>
-			{lines.map((line) => (
-				// Raw row: the shell has no list-row control with a two-line label and trailing actions.
-				<div key={line.key} style={S.line}>
-					<div style={S.lineText}>
-						<b>{line.name}</b>
-						{line.after}
-						<span style={S.lineSentence(line.ok)}>{line.sentence}</span>
+			{lines.map((line) => {
+				// A node the pipeline open now lacks has nothing to open: the line says how to change it instead
+				const versionOnly = line.chooseAnother && Boolean(onChooseAnother) && hasNode !== undefined && !hasNode(line.use);
+				return (
+					// Raw row: the shell has no list-row control with a two-line label and trailing actions.
+					<div key={line.key} style={S.line}>
+						<div style={S.lineText}>
+							<b>{line.name}</b>
+							{line.after}
+							<span style={S.lineSentence(line.ok)}>{line.sentence}</span>
+							{versionOnly ? <span style={S.lineSentence(null)}>{PUBLISHED_ONLY_NODE}</span> : null}
+						</div>
+						<div style={S.lineActions}>
+							{line.ok === true ? <StatusBadge variant="success">ok</StatusBadge> : null}
+							{line.chooseAnother && onChooseAnother && !versionOnly ? (
+								<Button variant="secondary" small onClick={() => onChooseAnother(line.use)}>
+									Choose another…
+								</Button>
+							) : null}
+							{line.provide && onProvide ? (
+								<Button variant="secondary" small onClick={() => onProvide(line)}>
+									{provideLabel(line, audience)}
+								</Button>
+							) : null}
+						</div>
 					</div>
-					<div style={S.lineActions}>
-						{line.ok === true ? <StatusBadge variant="success">ok</StatusBadge> : null}
-						{line.chooseAnother && onChooseAnother ? (
-							<Button variant="secondary" small onClick={() => onChooseAnother(line.use)}>
-								Choose another…
-							</Button>
-						) : null}
-						{line.provide && onProvide ? (
-							<Button variant="secondary" small onClick={() => onProvide(line)}>
-								{provideLabel(line, audience)}
-							</Button>
-						) : null}
-					</div>
-				</div>
-			))}
+				);
+			})}
 			{warning ? (
 				<div style={S.warning}>
 					<Banner variant="warning">{warning}</Banner>
@@ -285,6 +301,7 @@ export const PublishConfirmDialog: React.FC<IPublishConfirmDialogProps> = ({ tit
 									},
 								}
 							: {})}
+						{...(check?.hasNode ? { hasNode: check.hasNode.bind(check) } : {})}
 						onProvide={(line) => setPane(provideRequestOf(line, audience))}
 					/>
 				) : null}

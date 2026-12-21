@@ -54,7 +54,7 @@ import { fetchDeployLifecycle as fetchLifecycleOp, fetchDeployment as fetchDeplo
 import { createLatestGate } from '../../utils/latestGate';
 import { createBusAppBuilderHost } from '../appdev/busHost';
 import { isShortId } from './panels/package/requirements';
-import { requestOpenNode } from './openNodeRequest';
+import { pipelineHasNode, requestOpenNode } from './openNodeRequest';
 import type { IReviewHost } from '../appdev/views/builder/panels/review/ReviewView';
 import type { DeployTeamRefDTO, TeamDeploymentRowDTO, DeploymentLoadPayload, SchedulePreviewResultDTO } from './deploy/deployTypes';
 import { defaultStoreBlock, registryIdOf } from 'rocketride';
@@ -630,11 +630,15 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 	/** The Publish confirmation's check: what the version uses and what the
 	 *  chosen audience lacks. One identity for the editor's life, so the
 	 *  dialog asks once per audience, not on every render. "Choose another…"
-	 *  opens the node on this pipeline's canvas (openNodeRequest). */
+	 *  opens the node on this pipeline's canvas (openNodeRequest), when the
+	 *  pipeline as it is now still has it. */
+	const projectRef = useRef(project);
+	projectRef.current = project;
 	const publishCheck = useMemo<IPublishCheckHost>(
 		() => ({
 			uses: (version, teamId) => deploymentActions.uses(projectIdRef.current, teamId, version),
 			openNode: (use) => requestOpenNode({ projectId: projectIdRef.current, nodeId: use.node }),
+			hasNode: (use) => pipelineHasNode(projectRef.current, use.node),
 		}),
 		[]
 	);

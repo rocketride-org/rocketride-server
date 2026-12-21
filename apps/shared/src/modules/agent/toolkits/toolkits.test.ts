@@ -715,6 +715,50 @@ test("a run refused until the user allows its connections asks them through the 
 	assert.deepEqual([again.asked.length, again.calls.length], [1, 2]);
 });
 
+test('an asked call refused for consent is made once more through the checked client once the user allows it', async () => {
+	const question = {
+		subject: { kind: 'pipeline', publisherOrgId: 'o-1', publisher: 'me', name: 'chat', version: null },
+		uses: [{ node: 'llm_1', type: 'anthropic', label: 'Anthropic', name: 'Claude', level: 'user', connectionId: 'c-1', settings: {}, platformNode: true, answerable: true, granted: false }],
+	};
+	const waiting = { node: 'llm_1', type: 'anthropic', label: 'Anthropic', name: 'Claude', reason: 'consent_needed', level: 'user', text: 'Claude (yours) has not been allowed for this agent' };
+	let left = 1;
+	const { client, calls } = scriptedClient({
+		'deploy.setSchedule': () => {
+			if (left-- > 0) throw Object.assign(new Error('Nodes cannot run on the connection they name'), { code: 'TASK_AUTH_REQUIRED', missing: [waiting], consent: question });
+			return { scheduled: true };
+		},
+	});
+	const approvals = approvalsFor(client, fakeAsk(['approve']).ask);
+	const toolkit = new RocketRideClientToolkit(approvals.client, new MemoryWorkspace({}), undefined, undefined, async () => true, (method, params) => approvals.renew(method, params));
+	const shown = await toolOf(toolkit, 'rocketride_client', approvals)
+		.execute({ method: 'deploy.setSchedule', params: ['p1', 'cron_1', null, 't1'] })
+		.catch((error: unknown) => String(error));
+	assert.equal(calls.length, 2, shown);
+	assert.match(shown, /scheduled/);
+});
+
+test("a renew gives the running let-through call one more use: not another call's, not a second without a new renew, not once the call has ended", async () => {
+	const { client, calls } = scriptedClient({ publishApp: {} });
+	const approvals = approvalsFor(client, fakeAsk(['approve']).ask);
+	const renew = (name: string, params: readonly unknown[]): unknown => (approvals as unknown as { renew?: (name: string, params: readonly unknown[]) => boolean }).renew?.(name, params);
+	const checked = approvals.client() as unknown as { publishApp(...params: unknown[]): unknown };
+	const seen: unknown[] = [];
+	const work = await approvals.approve({ name: 'publishApp', params: ['acme.a', 4, '@me'] }, async () => {
+		checked.publishApp('acme.a', 4, '@me');
+		assert.throws(() => checked.publishApp('acme.a', 4, '@me'), /publishApp needs the user's OK/, 'the pass is one call');
+		seen.push(renew('publishApp', ['acme.a', 4, '@me']), renew('publishApp', ['acme.a', 4, '@me']), renew('publishApp', ['acme.b', 4, '@me']));
+		assert.doesNotThrow(() => checked.publishApp('acme.a', 4, '@me'), 'a renewed call goes through once');
+		assert.throws(() => checked.publishApp('acme.a', 4, '@me'), /publishApp needs the user's OK/, 'a renew is one more call, not two');
+		assert.throws(() => checked.publishApp('acme.b', 4, '@me'), /publishApp needs the user's OK/, 'a renew is for the same call only');
+		return 'done';
+	});
+	assert.equal(await work(), 'done');
+	assert.deepEqual(seen, [true, false, false]);
+	assert.equal(renew('publishApp', ['acme.a', 4, '@me']), false, 'an ended call is not renewed');
+	assert.throws(() => checked.publishApp('acme.a', 4, '@me'), /publishApp needs the user's OK/);
+	assert.equal(calls.length, 2);
+});
+
 // =============================================================================
 // SECRETS — markers in files, redaction at every boundary, pasted keys held back
 // =============================================================================

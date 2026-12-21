@@ -568,7 +568,7 @@ export async function runAgent(request: string, callback: (type: string, content
 		files,
 		new InventoryToolkit(vfs, (id) => host.devSession(id) !== null),
 		// a refused run's consent question holds the tool clocks while the user answers it
-		new RocketRideClientToolkit(approvals.client, vfs, hide, ledger, allow && ((question) => userTime.during(allow(question)))),
+		new RocketRideClientToolkit(approvals.client, vfs, hide, ledger, allow && ((question) => userTime.during(allow(question))), (method, params) => approvals.renew(method, params)),
 		// a scaffold writes files the Undo record does not hold, so a turn that creates an app cannot be undone
 		new AppToolkit(approvals.client, host, { signal: options.signal, hide, created: (path) => files.tracker.created(path), onScaffold: () => files.undo.unavailable('this turn created an app') }),
 		// a check borrows this turn's use_app page of the app when the user has no preview open, and asks the

@@ -50,4 +50,13 @@ export interface IPublishCheckHost {
 	 * @param use - The use (its `node`, and its `pipe` on an app).
 	 */
 	openNode?(use: ConnectionUse): void;
+	/**
+	 * Whether the pipeline open now has the node a use names. A node it lacks
+	 * is in the published version only: the dialog says so in place of
+	 * "Choose another…". Absent: every node is taken to be there.
+	 *
+	 * @param use - The use (its `node`, and its `pipe` on an app).
+	 * @returns True when the node is there.
+	 */
+	hasNode?(use: ConnectionUse): boolean;
 }

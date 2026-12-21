@@ -12,7 +12,23 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import * as openNode from './openNodeRequest';
 import { requestOpenNode, takeOpenNode, watchOpenNode } from './openNodeRequest';
+
+test('whether the pipeline open now has a node: by its id among the components; nothing to read is no node', () => {
+	const has = (project: unknown, nodeId: string): unknown => (openNode as { pipelineHasNode?: (project: unknown, nodeId: string) => boolean }).pipelineHasNode?.(project, nodeId);
+	const project = {
+		project_id: 'docs',
+		components: [
+			{ id: 'db_1', provider: 'mysql' },
+			{ id: 'llm_1', provider: 'llm_anthropic' },
+		],
+	};
+	assert.equal(has(project, 'db_1'), true);
+	assert.equal(has(project, 'db_2'), false, 'a node only a published version has');
+	assert.equal(has({ project_id: 'docs' }, 'db_1'), false);
+	assert.equal(has(null, 'db_1'), false);
+});
 
 test('a request is heard as it is made, and taken once, by its own pipeline only', () => {
 	const heard: string[] = [];

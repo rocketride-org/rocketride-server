@@ -49,7 +49,7 @@
 
 import { ConsentApi } from 'rocketride';
 import type { ConsentAnswerParams, ConsentListing, ConsentQuestion, ConsentRecord, ConsentRefused, ConsentRequestParams, ConsentSubject, ConsentUse, ConsentUseAnswer, CredentialScope } from 'rocketride';
-import type { ConnectionPaneRequest, IAgentConnectionsContext, IConnection } from '../agent-connections/api';
+import type { ConnectionPaneRequest, IAgentConnectionsContext, IConnection, IConnectionType } from '../agent-connections/api';
 import { connectionWithType } from '../agent-connections/connections';
 
 // =============================================================================
@@ -62,6 +62,8 @@ export interface IConsentReader {
 	context: IAgentConnectionsContext | null;
 	/** The connections the person can see (whose a use's connection is, by its id). */
 	connections: readonly IConnection[];
+	/** The connection types, whose choices tell a value typed by hand; absent: none is marked. */
+	types?: readonly IConnectionType[];
 }
 
 /** What the dialog asks about: the question a refused start carried, or a member's waiting request. */
@@ -206,6 +208,25 @@ function valueWords(value: unknown): string {
  */
 export function consentSettingWords(settings: Record<string, unknown>): string[] {
 	return Object.entries(settings).map(([setting, value]) => `${setting.replace(/_/g, ' ')} ${valueWords(value)}`);
+}
+
+/**
+ * Each scoped setting a use stores, in plain words ({@link consentSettingWords}),
+ * with "(custom)" beside a value typed by hand: a value of a choice setting
+ * that none of the type's choices holds, such as a model id the list does not name.
+ *
+ * @param use - The use.
+ * @param types - The connection types, when known.
+ * @returns One phrase per setting, in order.
+ */
+function settingPhrasesOf(use: Pick<ConsentUseAnswer, 'settings' | 'type'>, types: readonly IConnectionType[] | undefined): string[] {
+	const scopes = types?.find((type) => type.type === use.type)?.scopes ?? [];
+	return Object.entries(use.settings ?? {}).map(([setting, value]) => {
+		const [words] = consentSettingWords({ [setting]: value });
+		const choices = scopes.find((scope) => scope.field === setting && scope.kind === 'choice')?.choices;
+		const custom = typeof value === 'string' && !!choices && choices.length > 0 && !choices.some((choice) => choice.value === value);
+		return custom ? `${words} (custom)` : words;
+	});
 }
 
 /**
@@ -354,10 +375,11 @@ function useKey(use: Pick<ConsentUseAnswer, 'node' | 'pipe'>): string {
  * What a use is for: its settings in plain words, and the node it is handed to when that is not a platform node.
  *
  * @param use - The use.
+ * @param types - The connection types, when known (a value typed by hand is marked custom).
  * @returns The phrases.
  */
-function purposeOf(use: Pick<ConsentUseAnswer, 'settings' | 'platformNode' | 'provider'>): string[] {
-	const words = consentSettingWords(use.settings ?? {});
+function purposeOf(use: Pick<ConsentUseAnswer, 'settings' | 'platformNode' | 'provider' | 'type'>, types: readonly IConnectionType[] | undefined): string[] {
+	const words = settingPhrasesOf(use, types);
 	if (use.platformNode === false) words.push(`handed to the node ${use.provider ?? 'unknown'}, which is not a platform node`);
 	return words;
 }
@@ -482,9 +504,9 @@ function personView(question: ConsentQuestion, reader: IConsentReader, agentName
 
 	// Step 3: one line per use: what for, whose, and where its answer stands; a widened use against what was granted
 	const lines = uses.map((use): IConsentLine => {
-		const purpose = purposeOf(use).join(' · ');
+		const purpose = purposeOf(use, reader.types).join(' · ');
 		const state: IConsentLine['state'] = use.granted ? 'granted' : use.answerable ? 'answer' : 'admin';
-		const before = !use.granted && use.grantedSettings !== undefined ? consentSettingWords(use.grantedSettings).join(' · ') : null;
+		const before = !use.granted && use.grantedSettings !== undefined ? settingPhrasesOf({ settings: use.grantedSettings, type: use.type }, reader.types).join(' · ') : null;
 		let detail = purpose;
 		if (state === 'granted') detail = [purpose, 'unchanged'].filter(Boolean).join(' · ');
 		else if (more && before === null) detail = `new: ${purpose || 'uses it'}`;
@@ -546,7 +568,7 @@ function adminView(request: ConsentRecord, reader: IConsentReader, agentName?: s
 	const requester = requesterWords(request, reader);
 	const custom = uses.some((use) => use.platformNode === false);
 	const lines = uses.map(
-		(use): IConsentLine => ({ key: useKey(use), name: use.name, after: afterName(use), detail: purposeOf(use).join(' · '), was: null, requested: null, whose: ownerWhose(owner), state: 'answer', needs: null, own: null }),
+		(use): IConsentLine => ({ key: useKey(use), name: use.name, after: afterName(use), detail: purposeOf(use, reader.types).join(' · '), was: null, requested: null, whose: ownerWhose(owner), state: 'answer', needs: null, own: null }),
 	);
 	const buttons: IConsentButton[] = [{ action: 'refuse', label: 'Refuse', primary: false }];
 	if (!custom) buttons.push({ action: 'trust', label: `Trust ${publisherWords(subject)} for ${level}`, primary: false });
@@ -656,12 +678,13 @@ export function mayRevoke(record: ConsentRecord, context: IAgentConnectionsConte
  *
  * @param uses - The uses.
  * @param withSettings - Whether the settings are said (a publisher's trust covers a connection whatever the setting).
+ * @param types - The connection types, when known (a value typed by hand is marked custom).
  * @returns The words.
  */
-function usesWords(uses: readonly ConsentUseAnswer[], withSettings = true): string {
+function usesWords(uses: readonly ConsentUseAnswer[], withSettings: boolean, types: readonly IConnectionType[] | undefined): string {
 	const phrases = uses.map((use) => {
 		if (use.platformNode === false) return `${use.name}, handed to ${use.provider ?? 'a node'}`;
-		const settings = withSettings ? consentSettingWords(use.settings ?? {}) : [];
+		const settings = withSettings ? settingPhrasesOf(use, types) : [];
 		return settings.length > 0 ? `${use.name} (${settings.join(', ')})` : use.name;
 	});
 	return [...new Set(phrases)].join(' · ');
@@ -700,7 +723,7 @@ export function consentGroupsOf(listing: ConsentListing | null, reader: IConsent
 			title: agentNameOf(record.subject),
 			publisher: publisherWords(record.subject),
 			address: addressBeneath(record.subject),
-			detail: dated(`${requester} to use ${usesWords(record.uses)}`, dateWords(record.updatedAt ?? record.createdAt), false),
+			detail: dated(`${requester} to use ${usesWords(record.uses, true, reader.types)}`, dateWords(record.updatedAt ?? record.createdAt), false),
 			whose: ownerWhose(record.owner),
 			verb: 'Answer…',
 			lock: null,
@@ -713,11 +736,11 @@ export function consentGroupsOf(listing: ConsentListing | null, reader: IConsent
 		const lock = revocable ? null : record.owner.kind === 'org' ? 'workspace admins' : record.owner.kind === 'team' ? 'team admins' : 'its owner';
 		const since = dateWords(record.createdAt);
 		if (record.subject.kind === 'publisher') {
-			const names = usesWords(record.uses, false);
+			const names = usesWords(record.uses, false, reader.types);
 			const reach = record.owner.kind === 'user' ? `Any of their agents may use ${names}` : `Trusted for ${record.owner.name}: any of their agents may use ${names}`;
 			groups.publishers.push({ id: record.id, record, title: publisherWords(record.subject), publisher: null, address: publisherWords(record.subject) === record.subject.publisher ? null : record.subject.publisher, detail: dated(reach, since, true), whose: ownerWhose(record.owner), verb: revocable ? 'Stop trusting' : null, lock });
 		} else {
-			groups.agents.push({ id: record.id, record, title: agentNameOf(record.subject), publisher: publisherWords(record.subject), address: addressBeneath(record.subject), detail: dated(usesWords(record.uses), since, true), whose: ownerWhose(record.owner), verb: revocable ? 'Revoke' : null, lock });
+			groups.agents.push({ id: record.id, record, title: agentNameOf(record.subject), publisher: publisherWords(record.subject), address: addressBeneath(record.subject), detail: dated(usesWords(record.uses, true, reader.types), since, true), whose: ownerWhose(record.owner), verb: revocable ? 'Revoke' : null, lock });
 		}
 	}
 	return groups;
