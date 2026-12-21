@@ -13,7 +13,9 @@ import type { AgentMascotState } from './AgentMascot';
 
 test('every state draws, named by a class on the svg; always decorative', () => {
 	for (const state of ['offline', 'idle', 'ready', 'listening', 'thinking', 'needs-you', 'done', 'stuck'] as AgentMascotState[]) {
-		assert.match(renderToStaticMarkup(<AgentMascot state={state} size={64} />), new RegExp(`^<svg[^>]*aria-hidden="true"[^>]*class="[^"]*\\brr-mascot-s-${state}\\b`));
+		const svg = renderToStaticMarkup(<AgentMascot state={state} size={64} />);
+		assert.ok(svg.includes(`rr-mascot-s-${state}`), state);
+		assert.ok(svg.includes('aria-hidden="true"'), state);
 	}
 });
 

@@ -652,7 +652,8 @@ interface AppLayoutProps {
 	sidebarViews?: SidebarViewContainer[]; // optional: one activity-rail icon per view; REQUIRED for the rail chromes
 	sidebarMode?: 'rocketride' | 'vscode' | 'cursor'; // chrome projection ('vscode' default when sidebarViews is declared; without sidebarViews always the classic column); a non-'default' General > Sidebar user setting overrides it
 	showStatus?: boolean;   // show the status bar (default false)
-	status?: ReactNode;     // status-bar middle slot; implies showStatus
+	status?: ReactNode;     // status-bar app slot, after the connection identity; implies showStatus
+	statusCenter?: ReactNode; // centred status-bar column (e.g. a mode switch); implies showStatus
 	children: ReactNode;    // the client-area content
 }
 ```
@@ -673,13 +674,13 @@ without their own `content` share the `sidebar` node and read
 an explicit opt-in. `sidebarMode: 'cursor'` swaps the vertical rail for a
 horizontal icon strip across the panel top (closed, a slim reopen strip
 remains). The status bar's connection identity is stock; your
-`status` node fills its middle slot.
+`status` node follows it, and a `statusCenter` node sits in a centred column.
 
 | Zone | Owner | Content |
 |---|---|---|
 | **Sidebar** | Shell frame + your `sidebar` node / `sidebarViews` | Activity rail, app-identity panel header, your navigation, account footer |
 | **Client Area** | Your app | Whatever you render inside `AppLayout` |
-| **Status Bar** | Shell (opt-in via `showStatus`/`status`) | Connection status + your middle slot |
+| **Status Bar** | Shell (opt-in via `showStatus`/`status`) | Connection status + your slot, optional centre |
 | **Debug Panel** | Shell (ALT+D) | Live log of every `shell:*` event |
 | **Overlays** | Shell | Account, Settings, Environment (sidebar footer, or `shell:openOverlay`) |
 

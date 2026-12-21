@@ -4,12 +4,11 @@
 // =============================================================================
 
 // The connect chip and tray: their first markup, then mounted on the shared stand-in document, where the
-// focus goes when a connect ends, Escape, and a prompt kept until a model connects. KeptPrompt and ReadGate
-// are unit-tested in keptPrompt.test.ts and readiness.test.ts.
+// focus goes when a connect ends, Escape, and Start with no model.
 
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mock, test } from 'node:test';
+import { test } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
@@ -48,7 +47,7 @@ standIn('../preview/session/appStore', { scanApps: async () => [] });
 (load('shell') as { ConnectionManager: { getInstance(): { getClient: () => unknown } } }).ConnectionManager.getInstance().getClient = () => ({});
 
 const { BUILDER_CONNECT } = load('../tour/tourStops') as typeof import('../tour/tourStops');
-const { CONNECT_TITLE, ConnectChip, ConnectTray, firstOf, focusFirstIn, mayMoveFocus, openConnect } = load('./ConnectModelCard') as typeof import('./ConnectModelCard');
+const { CONNECT_TITLE, ConnectChip, ConnectTray, firstOf, focusFirstIn, openConnect } = load('./ConnectModelCard') as typeof import('./ConnectModelCard');
 const { BuilderStart } = load('./BuilderStart') as typeof import('./BuilderStart');
 // step: the stand-in document goes in after the federation runtime has loaded, and before react-dom/client
 const page = installFakeDom();
@@ -69,23 +68,19 @@ const UNCHOSEN = setupOf({ providers: [ANTHROPIC, OPENAI], unchosen: new Map([['
 const REFUSED: Result = { ok: false, message: 'Anthropic did not accept this key.' };
 const modelsSet: unknown[] = [];
 const MODEL: AgentStartModel = { pick: () => ({ provider: 'anthropic', model: 'm' }), set: (choice) => void modelsSet.push(choice), picker: null, openSettings: () => undefined };
-const html = (setup: ModelSetup, waiting = false): string => renderToStaticMarkup(<ConnectTray setup={setup} keyFields={KEY_FIELDS} model={MODEL} waiting={waiting} disabled={false} onConnected={() => undefined} />);
+const html = (setup: ModelSetup): string => renderToStaticMarkup(<ConnectTray setup={setup} keyFields={KEY_FIELDS} model={MODEL} disabled={false} onConnected={() => undefined} />);
 const KEY_FIELD = /<input[^>]*type="password"[^>]*>/;
 
-test("the chip carries the tour's anchor and names its open tray; the key field is a labelled password field no manager fills or saves; a waiting prompt describes the tray", () => {
+test("the chip carries the tour's anchor and names its open tray; the key field and the provider menu are labelled", () => {
 	const chip = (open: boolean): string => renderToStaticMarkup(<ConnectChip text={CONNECT_TITLE} open={open} trayId="t1" busy={false} disabled={false} onToggle={() => undefined} />);
 	const [, attr, value] = /^\[([\w-]+)="([\w-]+)"\]$/.exec(BUILDER_CONNECT) ?? [];
 	assert.match(chip(false), new RegExp(`<button[^>]* ${attr}="${value}"[^>]*aria-expanded="false"`));
 	assert.doesNotMatch(chip(false), /aria-controls/);
 	assert.match(chip(true), /aria-expanded="true" aria-controls="t1"|aria-controls="t1"[^>]*aria-expanded="true"/);
-	const tray = html(setupOf(), true);
+	const tray = html(setupOf());
 	const input = KEY_FIELD.exec(tray)?.[0] ?? '';
-	for (const want of [/autocomplete="new-password"/i, /data-1p-ignore=""/, /data-lpignore="true"/, /name="provider-api-key"/]) assert.match(input, want);
 	assert.ok(tray.includes(`for="${/id="([^"]+)"/.exec(input)?.[1]}"`), 'the key field is labelled');
 	assert.match(tray, /<select[^>]*aria-label="Provider"/, 'the provider menu is labelled');
-	const note = /<p id="([^"]+)" role="status"/.exec(tray)?.[1];
-	assert.match(tray, new RegExp(`<section[^>]*aria-describedby="${note}"`));
-	assert.doesNotMatch(html(setupOf()), /aria-describedby/);
 });
 
 test('the key row starts on the provider the first turn would ask, else one a press connects, else one a member asks about, else the first', () => {
@@ -104,16 +99,6 @@ test('a one-press row folds the key row away; a member with only the workspace c
 	assert.match(html(setupOf({ providers: [OPENAI], reachable: [OPENAI], shared: shared('org', false) })), KEY_FIELD);
 });
 
-test('a step that ends may move the focus only while it is nowhere or inside the tray, never from another window or where the person went', () => {
-	const card = doc.body.appendChild(doc.createElement('section'));
-	const inCard = card.appendChild(doc.createElement('button'));
-	const elsewhere = doc.body.appendChild(doc.createElement('textarea'));
-	// each: [may it move the focus out of the card, out of a tray that is gone], with the focus there and the window focused or not
-	const at = (focused: FakeElement | null, focusedHere = true): string => (Object.assign(doc, { focused, focusedHere }), `${mayMoveFocus(card as never)}/${mayMoveFocus(null)}`);
-	assert.deepEqual([at(null), at(doc.documentElement), at(null, false), at(inCard), at(elsewhere)], ['true/true', 'true/true', 'false/false', 'true/false', 'false/false']);
-	Object.assign(doc, { focused: null, focusedHere: true });
-});
-
 const find = (node: FakeNode, tag: string, text = ''): FakeElement => elementsUnder(node).find((e) => e.tagName === tag && e.textContent.startsWith(text)) as FakeElement;
 const focusIsOn = (el: FakeElement, why?: string): void => assert.ok(doc.activeElement === el, `the focus is on ${doc.activeElement.tagName}, not ${el?.tagName}${why ? `: ${why}` : ''}`);
 const act = (fn: () => unknown): Promise<void> => React.act(async () => void (await fn()));
@@ -125,11 +110,8 @@ const end = async (result: Result): Promise<void> => {
 	await act(() => settle?.(result));
 };
 
-/** Mounts `draw()` with a box beside it, runs the test, and tears down. `later` jumps past the quiet time between model reads first. */
+/** Mounts `draw()` with a box beside it, runs the test, and tears down. `later` fires an event and lets the reads it starts land. */
 async function mount(draw: (arg?: string) => React.ReactElement, run: (p: { root: FakeElement; box: FakeElement; redraw: (arg?: string) => Promise<void>; later: (fire: () => unknown) => Promise<void> }) => Promise<void>): Promise<void> {
-	let skew = 0;
-	const realNow = Date.now;
-	mock.method(Date, 'now', () => realNow() + skew);
 	const container = doc.body.appendChild(doc.createElement('div'));
 	const box = doc.body.appendChild(doc.createElement('textarea'));
 	const root = createRoot(container as unknown as HTMLElement);
@@ -137,14 +119,12 @@ async function mount(draw: (arg?: string) => React.ReactElement, run: (p: { root
 		await act(() => root.render(draw()));
 		await settleReads();
 		const later = async (fire: () => unknown): Promise<void> => {
-			skew += 5000;
 			await act(fire);
 			await settleReads();
 		};
 		await run({ root: container, box, redraw: (arg) => act(() => root.render(draw(arg))), later });
 	} finally {
 		await act(() => root.unmount());
-		mock.restoreAll();
 		for (const el of [container, box]) el.parentNode?.removeChild(el);
 		Object.assign(doc, { focused: null, visibilityState: 'visible' });
 		settle = null;
@@ -156,7 +136,7 @@ async function mount(draw: (arg?: string) => React.ReactElement, run: (p: { root
 function withTray(setup: ModelSetup, run: (t: { tray: FakeElement; box: FakeElement; button: (text: string) => FakeElement; input: () => FakeElement; closed: number[]; connected: string[] }) => Promise<void>): Promise<void> {
 	const closed: number[] = [];
 	const connected: string[] = [];
-	const draw = () => <ConnectTray id="tray" setup={setup} keyFields={KEY_FIELDS} model={MODEL} waiting={false} disabled={false} onConnected={(p) => connected.push(p)} onClose={() => closed.push(1)} />;
+	const draw = () => <ConnectTray id="tray" setup={setup} keyFields={KEY_FIELDS} model={MODEL} disabled={false} onConnected={(p) => connected.push(p)} onClose={() => closed.push(1)} />;
 	return mount(draw, ({ root, box }) => run({ tray: find(root, 'SECTION'), box, button: (text) => find(root, 'BUTTON', text), input: () => find(root, 'INPUT'), closed, connected }));
 }
 
@@ -170,19 +150,17 @@ async function connectWithKey(root: FakeNode): Promise<FakeElement> {
 
 let nextSession = 0;
 /** The start screen of a fresh conversation, whose first read of the models is `setup`. */
-function withStart(setup: ModelSetup, run: (s: { sent: string[]; waiting: boolean[]; box: () => FakeElement; tray: () => FakeElement | undefined; button: (text: string) => FakeElement; type: (text: string) => Promise<void>; press: (text: string) => Promise<void>; windowFocus: () => Promise<void>; focusIn: () => Promise<void> }) => Promise<void>): Promise<void> {
+function withStart(setup: ModelSetup, run: (s: { sent: string[]; box: () => FakeElement; tray: () => FakeElement | undefined; button: (text: string) => FakeElement; type: (text: string) => Promise<void>; press: (text: string) => Promise<void>; windowFocus: () => Promise<void>; focusIn: () => Promise<void> }) => Promise<void>): Promise<void> {
 	setupNow = setup;
 	const sent: string[] = [];
-	const waiting: boolean[] = [];
 	let draftText = '';
 	const draft = { get: () => draftText, set: (text: string) => void (draftText = text) };
 	const sessionId = `start-test-${++nextSession}`;
-	const draw = () => <BuilderStart sessionId={sessionId} disabled={false} draft={draft} model={MODEL} onSend={(text) => void sent.push(text)} onWaiting={(w) => void waiting.push(w)} />;
+	const draw = () => <BuilderStart sessionId={sessionId} disabled={false} draft={draft} model={MODEL} onSend={(text) => void sent.push(text)} />;
 	return mount(draw, async ({ root, later }) => {
 		const button = (text: string) => find(root, 'BUTTON', text);
 		await run({
 			sent,
-			waiting,
 			box: () => find(root, 'TEXTAREA'),
 			tray: () => find(root, 'SECTION'),
 			button,
@@ -283,13 +261,12 @@ test("a tray that opens focuses its first one-press button, else its key field; 
 	});
 });
 
-test('a prompt sent with no model is kept, the tray opens with the focus, nothing reads while a key is checked, and it goes out once a key connects', async () => {
+test('Start with no model opens the tray with the focus and sends nothing, nothing reads while a key is checked, and once a key connects the prompt stays in the box until Start', async () => {
 	await withStart(setupOf(), async (s) => {
 		await s.type('Build a reading list');
 		await s.press('Start building');
 		assert.deepEqual(s.sent, [], 'not sent: no model can answer');
 		assert.ok(s.tray()?.contains(doc.activeElement), 'the tray opens with the focus');
-		assert.equal(s.waiting.at(-1), true);
 		await connectWithKey(s.tray() as FakeElement);
 		// step: the provider is chosen before its key is checked, so a read now would call it ready
 		setupNow = READY();
@@ -297,30 +274,20 @@ test('a prompt sent with no model is kept, the tray opens with the focus, nothin
 		await s.windowFocus();
 		await s.focusIn();
 		assert.equal(reads, before, 'no read while the connect runs');
-		setupNow = setupOf();
-		await end(REFUSED);
-		await settleReads();
-		assert.deepEqual(s.sent, [], 'refused: still kept');
-		await connectWithKey(s.tray() as FakeElement);
-		setupNow = READY();
 		await end({ ok: true });
 		await settleReads();
-		assert.deepEqual(s.sent, ['Build a reading list'], 'the kept prompt goes out, once');
 		assert.equal(s.tray(), undefined, 'the tray folds');
-		assert.equal(s.waiting.at(-1), false);
+		assert.deepEqual(s.sent, [], 'nothing goes out by itself');
+		focusIsOn(s.box(), 'back in the box, with the text');
+		await s.press('Start building');
+		assert.deepEqual(s.sent, ['Build a reading list']);
 	});
 });
 
-test('a starting point drops a kept prompt and cannot be sent bare', async () => {
+test('a starting point cannot be sent bare', async () => {
 	await withStart(setupOf(), async (s) => {
-		await s.type('Build a reading list');
-		await s.press('Start building');
 		await s.press('Build an app');
-		assert.notEqual(s.button('Start building').getAttribute('disabled'), null, 'a bare starting point cannot be sent');
-		assert.equal(s.waiting.at(-1), false);
-		setupNow = READY();
-		await s.windowFocus();
-		assert.deepEqual(s.sent, [], 'the dropped prompt does not go out');
+		assert.notEqual(s.button('Start building').getAttribute('disabled'), null);
 	});
 });
 

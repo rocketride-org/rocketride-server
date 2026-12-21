@@ -4,7 +4,7 @@
 // =============================================================================
 
 /**
- * The Coder / Builder switch in the centre of Rocket Builder's status bar, in
+ * The Coder / Builder switch in the centre of the RocketRide app's status bar, in
  * the same place in both modes and whatever module the sidebar shows. A
  * two-segment switch: the active side is filled with the theme's link colour. It is
  * shorter than the bar (26px in a 32px bar), so the bar stays as tall as it was.
@@ -90,6 +90,8 @@ export const ModeSlider: React.FC = () => {
 		if (e.altKey || e.ctrlKey || e.metaKey) return;
 		if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
 		e.preventDefault();
+		// a held arrow flips the mode once, not on every repeat
+		if (e.repeat) return;
 		const next: RocketMode = mode === 'builder' ? 'coder' : 'builder';
 		setMode(next);
 		const target = e.currentTarget.querySelector<HTMLButtonElement>(`[data-mode="${next}"]`);

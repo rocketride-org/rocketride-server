@@ -14,7 +14,7 @@ import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState } f
 import type { CSSProperties, ReactNode } from 'react';
 import { AlertCircle, ChevronDown } from 'lucide-react';
 import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
-import { Button, InputField, getClient } from 'shell';
+import { Button, InputField, commonStyles, getClient } from 'shell';
 import { chooseConnection, connectProvider, providerMenu } from 'shared/modules/agent/connectModel';
 import type { AgentStartModel } from 'shared/modules/agent/host';
 import type { Provider, ProviderId } from 'shared/modules/agent/model';
@@ -26,9 +26,6 @@ import { levelOf, type ModelSetup, type SharedConnection } from 'shared/modules/
 
 /** The chip's text when no one press would do it, and the tray's name. */
 export const CONNECT_TITLE = 'Connect a model';
-
-/** The line shown while a prompt waits for a model. */
-export const KEPT_LINE = 'Your prompt is kept. It starts once a model is connected.';
 
 /** The link to the Connections page: it manages connections, it does not choose one for the agent. */
 export const ADVANCED_LINK = 'Manage connections in Settings';
@@ -158,12 +155,8 @@ export function openConnect(chip: HTMLElement): void {
 // STYLES
 // =============================================================================
 
-/** Read by screen readers only. Local, not the shell's commonStyles.srOnly, which hosts before contract v15 lack. */
-export const SR_ONLY: CSSProperties = { position: 'absolute', width: 1, height: 1, margin: -1, padding: 0, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap', border: 0 };
-
 const styles: Record<string, CSSProperties> = {
 	text: { margin: 0, fontSize: 12, lineHeight: 1.5, color: 'var(--rr-text-secondary)' },
-	note: { margin: 0, fontSize: 12, fontWeight: 600, color: 'var(--rr-text-primary)' },
 	// the text in the primary colour (the error colour is too faint on paper in some themes), marked by an
 	// icon and a bar in the error colour
 	error: { display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', columnGap: 6, alignItems: 'start', margin: 0, paddingLeft: 8, borderLeft: '2px solid var(--rr-color-error)', fontSize: 12, lineHeight: 1.5, color: 'var(--rr-text-primary)' },
@@ -243,25 +236,22 @@ export interface ConnectTrayProps {
 	/** The key field of each provider a key alone connects. */
 	keyFields: ReadonlyMap<ProviderId, string>;
 	model: AgentStartModel;
-	/** A prompt waits for a model: the tray says so. */
-	waiting: boolean;
 	disabled: boolean;
 	/** The provider the first turn would ask, when it has one. */
 	preselect?: ProviderId;
 	narrow?: boolean;
 	/** A provider is ready (its title): read the setup again. */
 	onConnected: (provider: string) => void;
-	/** A connect starts (true) or has ended (false), even if the tray is gone by then: the provider may look ready before its key is checked. */
+	/** A connect starts (true) or has ended (false), even if the tray is gone by then: the provider may look ready before the connect has finished. */
 	onBusy?: (busy: boolean) => void;
 	/** Escape: the tray asks to close (never while a step runs). */
 	onClose?: () => void;
 }
 
 /** The connect tray; its ref takes the focus after a failed one-press step. */
-export const ConnectTray = forwardRef<HTMLElement, ConnectTrayProps>(({ id, setup, keyFields, model, waiting, disabled, preselect, narrow = false, onConnected, onBusy, onClose }, forwarded) => {
+export const ConnectTray = forwardRef<HTMLElement, ConnectTrayProps>(({ id, setup, keyFields, model, disabled, preselect, narrow = false, onConnected, onBusy, onClose }, forwarded) => {
 	const keyId = useId();
 	const selectId = useId();
-	const noteId = useId();
 	const rows = quickRows(setup, preselect);
 	const hasRow = (pid: ProviderId | undefined): boolean => !!pid && rows.some((row) => row.provider.id === pid);
 	const [picked, setPicked] = useState<ProviderId>(() => firstOf(setup.providers, setup, preselect));
@@ -387,7 +377,6 @@ export const ConnectTray = forwardRef<HTMLElement, ConnectTrayProps>(({ id, setu
 			id={id}
 			tabIndex={-1}
 			aria-label={CONNECT_TITLE}
-			aria-describedby={waiting ? noteId : undefined}
 			style={trayStyle(focus === 'tray')}
 			onFocus={(e) => {
 				if (e.target === e.currentTarget) setFocus('tray');
@@ -406,12 +395,6 @@ export const ConnectTray = forwardRef<HTMLElement, ConnectTrayProps>(({ id, setu
 				onClose();
 			}}
 		>
-			{waiting && (
-				<p id={noteId} role="status" style={styles.note}>
-					{KEPT_LINE}
-				</p>
-			)}
-
 			{setup.providers.length === 0 && <p style={styles.text}>This server offers no model providers.</p>}
 
 			{rows.map((row, i) => (
@@ -471,7 +454,7 @@ export const ConnectTray = forwardRef<HTMLElement, ConnectTrayProps>(({ id, setu
 						</select>
 						{provider && !pickedIsReady && !pickedUnchosen && keyField && (
 							<>
-								<label htmlFor={keyId} style={SR_ONLY}>
+								<label htmlFor={keyId} style={commonStyles.srOnly}>
 									{provider.title} API key
 								</label>
 								{/* step: never filled from, nor offered for saving as, a login: password managers ignore autocomplete off on a password field */}

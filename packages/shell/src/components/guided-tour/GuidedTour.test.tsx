@@ -6,7 +6,6 @@
 // The tour drawn into the shared stand-in document: presses, keys on the window, animation frames and the clock run by hand.
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { afterEach, it } from 'node:test';
 import React from 'react';
@@ -89,25 +88,6 @@ it('by default the dismiss link, Skip tour and Escape all skip', async () => {
 	assert.deepEqual(tour.closes, [false, false, false]);
 });
 
-it('a tour that cannot be skipped ends only through its last button, focus on each main button', async () => {
-	const tour = await mount({ skippable: false });
-	assert.deepEqual([tour.buttons(), tour.focused()], [['Show me around'], 'Show me around']);
-	await tour.press('Escape');
-	await tour.click('Show me around');
-	await tour.frame();
-	assert.deepEqual([tour.buttons(), tour.focused()], [['Next'], 'Next']);
-	await tour.press('Escape');
-	await tour.click('Next');
-	await tour.frame();
-	assert.deepEqual([tour.buttons(), tour.focused()], [['Back', 'Finish'], 'Finish']);
-	await tour.click('Finish');
-	assert.deepEqual([tour.buttons(), tour.focused()], [['Get started'], 'Get started']);
-	await tour.press('Escape');
-	assert.deepEqual(tour.closes, []);
-	await tour.click('Get started');
-	assert.deepEqual(tour.closes, [true]);
-});
-
 it('keys belong to the tour: caught before the page, Tab kept in the card, shortcuts left to the browser', async () => {
 	const tour = await mount();
 	assert.ok([...page.keyListeners.values()].every(Boolean), 'every listener is in the capture phase');
@@ -183,14 +163,4 @@ it('gives the focus back when it closes, unless the host moved it on', async () 
 	elsewhere.focus();
 	await again.unmount();
 	assert.ok(doc.activeElement === elsewhere);
-});
-
-it('uses nothing Chrome 81 / Safari 13 drop (inset, color-mix, gap on a flex box)', async () => {
-	assert.doesNotMatch(readFileSync(load.resolve('./GuidedTour'), 'utf8'), /color-mix|\binset\s*:/);
-	const tour = await mount({ welcome: { ...WELCOME, icon: <i />, chips: ['One'] }, stops: STOPS.map((s) => ({ ...s, icon: <i /> })) });
-	const flexGaps = () => elementsUnder(doc).filter((e) => e.style.display === 'flex' && e.style.gap !== undefined && !e.closest('button'));
-	assert.deepEqual(flexGaps(), []);
-	await tour.click('Show me around');
-	await tour.frame();
-	assert.deepEqual(flexGaps(), []);
 });

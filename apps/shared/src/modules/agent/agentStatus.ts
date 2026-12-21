@@ -25,12 +25,10 @@
 // =============================================================================
 //
 // Each open conversation holds its session open while mounted
-// (openAgentSession) and reports its own state (reportAgentSession); the agent
-// sidebar reports which session is fronted; the connection level follows the
-// retained `host:connection` topic. The rail shows one aggregate: offline when
-// not connected, idle with no open sessions, otherwise the most urgent session
-// state (PRIORITY; ties go to the focused session, then the latest change).
-// 'done' reverts to 'ready' after DONE_HOLD_MS.
+// (openAgentSession) and reports its own state (reportAgentSession). The rail
+// shows one aggregate: idle with no open sessions, otherwise the most urgent
+// session state (PRIORITY). The hooks show 'offline' while the shell is not
+// connected (useShellConnection). 'done' reverts to 'ready' after DONE_HOLD_MS.
 //
 // The store is anchored on globalThis, not module scope: Module Federation
 // can load this module once per remote. It is not mirrored on the shell bus:
@@ -38,7 +36,7 @@
 // =============================================================================
 
 import { useSyncExternalStore } from 'react';
-import { ConnectionManager, HOST_CONNECTION_TOPIC } from 'shell';
+import { useShellConnection } from 'shell';
 
 // =============================================================================
 // TYPES
@@ -47,20 +45,10 @@ import { ConnectionManager, HOST_CONNECTION_TOPIC } from 'shell';
 /** The mascot's states (AgentMascot re-exports this type, so the modules layer never imports the tools layer). */
 export type AgentMascotState = 'offline' | 'idle' | 'ready' | 'listening' | 'thinking' | 'needs-you' | 'done' | 'stuck';
 
-/** The derived aggregate the rail renders. */
-export type AgentStatus = {
-	/** The aggregate state. */
-	state: AgentMascotState;
-	/** The session that drove `state` (absent for offline/idle). */
-	sessionId?: string;
-};
-
 /** A per-session report. Each field is optional; omitted fields keep their value. */
 export type AgentSessionPatch = {
 	/** The session's own state (counts only while the session is held open). */
 	state?: AgentMascotState;
-	/** Whether this session's document is the fronted one. */
-	focused?: boolean;
 	/** The session's document closed — forget it. */
 	closed?: boolean;
 };
@@ -68,7 +56,6 @@ export type AgentSessionPatch = {
 /** One open session's entry. */
 interface SessionEntry {
 	state: AgentMascotState;
-	since: number;
 	doneTimer?: ReturnType<typeof setTimeout>;
 }
 
@@ -77,11 +64,7 @@ interface StoreRecord {
 	sessions: Map<string, SessionEntry>;
 	/** The holds of the mounted views that keep each session open (see openAgentSession). */
 	holds: Map<string, Set<object>>;
-	focusedId?: string;
-	connected: boolean;
-	connectionBound: boolean;
 	listeners: Set<() => void>;
-	snapshot?: AgentStatus;
 }
 
 // =============================================================================
@@ -110,74 +93,18 @@ function store(): StoreRecord {
 	const g = globalThis as unknown as Record<symbol, StoreRecord | undefined>;
 	let st = g[STORE_KEY];
 	if (!st) {
-		st = { sessions: new Map(), holds: new Map(), connected: false, connectionBound: false, listeners: new Set() };
+		st = { sessions: new Map(), holds: new Map(), listeners: new Set() };
 		g[STORE_KEY] = st;
 	}
 	return st;
 }
 
 /**
- * Binds the connection level to the retained `host:connection` topic, once
- * per realm. Seeds from the realm's own ConnectionManager so the first
- * snapshot is already truthful; the topic (published by the host on every
- * connection edge, and replayed on subscribe) keeps it live. Never notifies
- * synchronously — it can run inside a getSnapshot call during render.
- *
- * @param st - The store.
- */
-function ensureConnectionBinding(st: StoreRecord): void {
-	if (st.connectionBound) return;
-	st.connectionBound = true;
-	try {
-		const cm = ConnectionManager.getInstance();
-		st.connected = cm.isConnected();
-		st.snapshot = undefined;
-		cm.subscribe(HOST_CONNECTION_TOPIC, (snapshot: unknown) => {
-			// A retraction is "no idea", not a disconnect — keep the last level.
-			if (snapshot === undefined) return;
-			setAgentConnection((snapshot as { connected?: unknown }).connected === true);
-		});
-	} catch (err) {
-		// No connection manager in this realm (tests, bare embeds) — the
-		// level stays whatever setAgentConnection says.
-		console.log('[agentStatus] connection binding unavailable', err);
-	}
-}
-
-/**
- * Derives the aggregate from the store record.
- *
- * @param st - The store.
- * @returns The aggregate state and the session behind it.
- */
-function derive(st: StoreRecord): AgentStatus {
-	if (!st.connected) return { state: 'offline' };
-	if (st.sessions.size === 0) return { state: 'idle' };
-	let best: { id: string; entry: SessionEntry; rank: number } | undefined;
-	for (const [id, entry] of st.sessions) {
-		const rank = PRIORITY.indexOf(entry.state);
-		const r = rank < 0 ? PRIORITY.length : rank;
-		if (!best || r < best.rank) {
-			best = { id, entry, rank: r };
-			continue;
-		}
-		if (r > best.rank) continue;
-		// Tie: the focused session wins, then the most recent change.
-		if (best.id === st.focusedId) continue;
-		if (id === st.focusedId || entry.since > best.entry.since) best = { id, entry, rank: r };
-	}
-	// A session whose state is outside PRIORITY (offline/idle) never wins over ready.
-	if (!best || best.rank >= PRIORITY.length) return { state: 'ready', ...(best ? { sessionId: best.id } : {}) };
-	return { state: best.entry.state, sessionId: best.id };
-}
-
-/**
- * Invalidates the cached snapshot and notifies subscribers.
+ * Notifies subscribers.
  *
  * @param st - The store.
  */
 function changed(st: StoreRecord): void {
-	st.snapshot = undefined;
 	for (const cb of [...st.listeners]) {
 		try {
 			cb();
@@ -192,30 +119,31 @@ function changed(st: StoreRecord): void {
 // =============================================================================
 
 /**
- * The current aggregate. Referentially stable between changes (safe as a
- * useSyncExternalStore snapshot).
+ * The current aggregate: 'idle' with no open sessions, else the most urgent session state ('ready'
+ * when none ranks). A string, so it is a stable useSyncExternalStore snapshot.
  *
- * @returns The derived status.
+ * @returns The aggregate state.
  */
-export function getAgentStatus(): AgentStatus {
+export function getAgentStatus(): AgentMascotState {
 	const st = store();
-	ensureConnectionBinding(st);
-	if (!st.snapshot) st.snapshot = derive(st);
-	return st.snapshot;
+	if (st.sessions.size === 0) return 'idle';
+	let best = PRIORITY.length;
+	for (const entry of st.sessions.values()) {
+		const rank = PRIORITY.indexOf(entry.state);
+		if (rank >= 0 && rank < best) best = rank;
+	}
+	return best < PRIORITY.length ? PRIORITY[best] : 'ready';
 }
 
 /**
- * One session's own state — what its conversation's mascot shows. 'offline'
- * while disconnected; 'ready' for a session that has not reported.
+ * One session's own state — what its conversation's mascot shows. 'ready' for a session that has not
+ * reported.
  *
  * @param sessionId - The session GUID.
  * @returns The session's state.
  */
 export function getAgentSessionState(sessionId: string): AgentMascotState {
-	const st = store();
-	ensureConnectionBinding(st);
-	if (!st.connected) return 'offline';
-	return st.sessions.get(sessionId)?.state ?? 'ready';
+	return store().sessions.get(sessionId)?.state ?? 'ready';
 }
 
 /**
@@ -226,7 +154,6 @@ export function getAgentSessionState(sessionId: string): AgentMascotState {
  */
 export function subscribeAgentStatus(cb: () => void): () => void {
 	const st = store();
-	ensureConnectionBinding(st);
 	st.listeners.add(cb);
 	return () => {
 		st.listeners.delete(cb);
@@ -234,12 +161,10 @@ export function subscribeAgentStatus(cb: () => void): () => void {
 }
 
 /**
- * Reports one session's state, focus, or close. A `state` counts only
- * while a view holds the session open (openAgentSession), so a late report
- * from a view already gone never opens it again; `closed` forgets the
- * session and its holds. `focused: true` makes this the one focused
- * session; `focused: false` clears focus only when this session holds it. A 'done' state reverts to 'ready' after DONE_HOLD_MS
- * unless something newer was reported first.
+ * Reports one session's state, or its close. A `state` counts only while a view holds the session
+ * open (openAgentSession), so a late report from a view already gone never opens it again; `closed`
+ * forgets the session and its holds. A 'done' state reverts to 'ready' after DONE_HOLD_MS unless
+ * something newer was reported first.
  *
  * @param sessionId - The session GUID.
  * @param patch - What changed.
@@ -247,44 +172,29 @@ export function subscribeAgentStatus(cb: () => void): () => void {
 export function reportAgentSession(sessionId: string, patch: AgentSessionPatch): void {
 	if (!sessionId) return;
 	const st = store();
-	ensureConnectionBinding(st);
-	let dirty = false;
-
-	if (patch.focused === true && st.focusedId !== sessionId) {
-		st.focusedId = sessionId;
-		dirty = true;
-	} else if (patch.focused === false && st.focusedId === sessionId) {
-		st.focusedId = undefined;
-		dirty = true;
-	}
-
 	if (patch.closed) {
-		// Focus stays: the fronted document is the sidebar's fact, and derive skips a session that is not open
 		st.holds.delete(sessionId);
 		const entry = st.sessions.get(sessionId);
-		if (entry) {
-			if (entry.doneTimer) clearTimeout(entry.doneTimer);
-			st.sessions.delete(sessionId);
-			dirty = true;
-		}
-	} else if (patch.state && st.holds.has(sessionId)) {
-		// Only a held session reports a state: a late report from a view already gone must not open it again
-		const entry = st.sessions.get(sessionId);
-		if (!entry || entry.state !== patch.state) {
-			if (entry?.doneTimer) clearTimeout(entry.doneTimer);
-			const next: SessionEntry = { state: patch.state, since: Date.now() };
-			if (patch.state === 'done') {
-				next.doneTimer = setTimeout(() => {
-					// Revert only if this very 'done' is still current.
-					if (st.sessions.get(sessionId) === next) reportAgentSession(sessionId, { state: 'ready' });
-				}, DONE_HOLD_MS);
-			}
-			st.sessions.set(sessionId, next);
-			dirty = true;
-		}
+		if (!entry) return;
+		if (entry.doneTimer) clearTimeout(entry.doneTimer);
+		st.sessions.delete(sessionId);
+		changed(st);
+		return;
 	}
-
-	if (dirty) changed(st);
+	// Only a held session reports a state: a late report from a view already gone must not open it again
+	if (!patch.state || !st.holds.has(sessionId)) return;
+	const entry = st.sessions.get(sessionId);
+	if (entry && entry.state === patch.state) return;
+	if (entry?.doneTimer) clearTimeout(entry.doneTimer);
+	const next: SessionEntry = { state: patch.state };
+	if (patch.state === 'done') {
+		next.doneTimer = setTimeout(() => {
+			// Revert only if this very 'done' is still current.
+			if (st.sessions.get(sessionId) === next) reportAgentSession(sessionId, { state: 'ready' });
+		}, DONE_HOLD_MS);
+	}
+	st.sessions.set(sessionId, next);
+	changed(st);
 }
 
 /**
@@ -311,40 +221,30 @@ export function openAgentSession(sessionId: string): () => void {
 	};
 }
 
-/**
- * Sets the connection level. Normally driven by the `host:connection`
- * binding; exposed for hosts without that topic (and for tests).
- *
- * @param connected - Whether the server connection is up.
- */
-export function setAgentConnection(connected: boolean): void {
-	const st = store();
-	ensureConnectionBinding(st);
-	if (st.connected === connected) return;
-	st.connected = connected;
-	changed(st);
-}
-
 // =============================================================================
 // HOOKS
 // =============================================================================
 
 /**
- * The live aggregate status (re-renders on change).
+ * The live aggregate (re-renders on change); 'offline' while the shell is not connected.
  *
- * @returns The derived status.
+ * @returns The aggregate state.
  */
-export function useAgentStatus(): AgentStatus {
-	return useSyncExternalStore(subscribeAgentStatus, getAgentStatus, getAgentStatus);
+export function useAgentStatus(): AgentMascotState {
+	const { isConnected } = useShellConnection();
+	const state = useSyncExternalStore(subscribeAgentStatus, getAgentStatus, getAgentStatus);
+	return isConnected ? state : 'offline';
 }
 
 /**
- * One session's live state (re-renders on change).
+ * One session's live state (re-renders on change); 'offline' while the shell is not connected.
  *
  * @param sessionId - The session GUID.
  * @returns The session's state.
  */
 export function useAgentSessionState(sessionId: string): AgentMascotState {
+	const { isConnected } = useShellConnection();
 	const get = () => getAgentSessionState(sessionId);
-	return useSyncExternalStore(subscribeAgentStatus, get, get);
+	const state = useSyncExternalStore(subscribeAgentStatus, get, get);
+	return isConnected ? state : 'offline';
 }

@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T13:51:57.626Z
-// Source commit: 108841f06b9292dfbb753fbeee0c6ef766e9931d
+// Generated:     2026-12-21T20:09:11.254Z
+// Source commit: 09c0e6e94b449e5d3dfb87b6ec252062f1d74753
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -16330,12 +16330,6 @@ export interface IGuidedTourProps {
      * @param completed - True when the user went through to the end, false when they skipped.
      */
     onClose: (completed: boolean) => void;
-    /**
-     * Whether the user may leave the tour before its end. Default true: a
-     * Skip button on each stop, the cards' `dismiss` link, and Escape. False:
-     * none of these, so the tour ends only through its last button.
-     */
-    skippable?: boolean;
 }
 /**
  * A guided tour over the current screen. Mount it to start the tour; it calls
@@ -16344,7 +16338,7 @@ export interface IGuidedTourProps {
  * @param props - {@link IGuidedTourProps}.
  * @returns The tour, drawn over the whole page.
  */
-export declare function GuidedTour({ stops, welcome, finish, onStop, onClose, skippable }: IGuidedTourProps): React$1.ReactElement | null;
+export declare function GuidedTour({ stops, welcome, finish, onStop, onClose }: IGuidedTourProps): React$1.ReactElement | null;
 /** The bus surface the client needs (realm or root ConnectionManager). */
 export interface IWorkspaceFsBus {
     request(op: string, params: unknown): Promise<unknown>;
@@ -18154,11 +18148,6 @@ export interface IChatViewProps {
     turn?: ChatTurnView;
     /** Handles a press on a row's card. Without it the card's links and buttons show disabled. */
     onCardAction?: (messageId: number, action: ChatCardAction) => void;
-    /**
-     * Hides the composer (it stays mounted, so its text survives): for an empty
-     * thread whose `emptySlot` brings its own prompt box.
-     */
-    composerHidden?: boolean;
 }
 /** Options for useChatMessages. */
 export interface UseChatMessagesOptions {

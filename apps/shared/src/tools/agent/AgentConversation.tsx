@@ -43,9 +43,9 @@
 // thread: a title and a row of starting points ("Build a pipeline"), each of
 // which fills the composer with the start of a sentence and sends nothing.
 // A host with a start screen (AgentHost.startScreen; rocket-ui's in Builder
-// mode) draws that instead, with its own prompt box, and the composer stays
-// hidden until the first message: the start screen IS this conversation, so
-// its first prompt continues the same session in place.
+// mode) draws that in place of the chat, with its own prompt box, until the
+// first message: the start screen IS this conversation, so its first prompt
+// continues the same session in place.
 //
 // Each conversation also REPORTS its live state to the agent-status store
 // (modules/agent/agentStatus): ready, listening (text in the prompt box),
@@ -53,8 +53,7 @@
 // turn just ended) or stuck (a failure since the conversation opened is the
 // last row, or the load failed; an error row it was loaded ending on is old news).
 // That drives the rail mascot and the mascot in this conversation's welcome.
-// The session is held open while a view of it is mounted; focus comes from
-// the agent sidebar (AgentTool), which knows the fronted document.
+// The session is held open while a view of it is mounted.
 //
 // Beside the composer, ApprovalModeSwitch sets the approval mode for every agent chat (the Settings setting),
 // and ModelPicker sets this conversation's model.
@@ -124,6 +123,15 @@ const styles: Record<string, CSSProperties> = {
 	root: {
 		...commonStyles.columnFill,
 		background: 'var(--rr-bg-default)',
+		minHeight: 0,
+	},
+	// the start screen in place of the chat: centred, as the chat's empty thread is
+	start: {
+		flex: 1,
+		display: 'flex',
+		alignItems: 'center',
+		justifyContent: 'center',
+		padding: '16px 20px',
 		minHeight: 0,
 	},
 	loading: {
@@ -259,7 +267,6 @@ const SessionMascot: React.FC<{ sessionId: string }> = ({ sessionId }) => <Agent
  * @param props.phase - The turn slot's phase.
  * @param props.returned - Text the chat last handed back to the box.
  * @param props.pulse - Bumped on each keystroke and start screen draft write.
- * @param props.startWaiting - The start screen waits on the person.
  */
 const StatusReport: React.FC<{
 	session: AgentSession;
@@ -270,8 +277,7 @@ const StatusReport: React.FC<{
 	phase: TurnControls['phase'];
 	returned: TurnControls['returned'];
 	pulse: Pulse;
-	startWaiting: boolean;
-}> = ({ session, isTyping, asks, lastIsError, draft, phase, returned, pulse, startWaiting }) => {
+}> = ({ session, isTyping, asks, lastIsError, draft, phase, returned, pulse }) => {
 	const sessionId = session.sessionId;
 	// step: hold the session open before reporting (a report counts only while the session is held; an
 	// effect declared first runs first)
@@ -286,7 +292,7 @@ const StatusReport: React.FC<{
 	// step: a finished turn's needs-you card (a question, or a connection to choose) waits on the user too, until a reply answers it
 	const subscribeSession = useCallback((listener: () => void) => session.subscribe(listener), [session]);
 	const openRequest = useSyncExternalStore(subscribeSession, () => session.hasOpenRequest);
-	const waiting = asks > 0 || (openRequest && !isTyping) || startWaiting;
+	const waiting = asks > 0 || (openRequest && !isTyping);
 	const listening = useRef(!!draft?.get().trim());
 	const wasTyping = useRef(isTyping);
 	const stopped = useRef(false);
@@ -424,9 +430,6 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 		},
 		[pulse]
 	);
-	// step: the start screen is waiting on the person (a prompt kept until a model is connected): that is
-	// 'needs-you', as the same blocker is once a sent turn ends on it
-	const [startWaiting, setStartWaiting] = useState(false);
 
 	/**
 	 * Composer submit. A key is redacted before the row is made; while an Undo runs, the message waits for it,
@@ -489,16 +492,15 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 		</div>
 	);
 
-	// step: the host's start screen, when it wants one now, replaces the welcome and hides the composer
-	// while the thread is empty; the composer stays mounted, so nothing remounts when it shows again.
-	// A turn that runs before its first row lands shows the composer, so the start screen gives way to
+	// step: the host's start screen, when it wants one now, is drawn in place of the chat while the thread is
+	// empty. A turn that runs before its first row lands brings the chat back, so the start screen gives way to
 	// the welcome then: only one prompt box is ever on screen
 	const startScreen = findAgentHost()?.startScreen;
 	const startSource = startScreen ?? NO_START_SCREEN;
 	const startShown = useSyncExternalStore(startSource.subscribe, startSource.shown);
 	const StartView = startScreen?.View;
-	const composerHidden = startShown && messages.length === 0 && !isTyping;
-	// A send from the start screen: the composer that shows next takes the focus (below)
+	const startOn = startShown && messages.length === 0 && !isTyping;
+	// A send from the start screen: the composer drawn next takes the focus (below)
 	const startSent = useRef(false);
 	const sendFromStart = useCallback(
 		(...args: Parameters<typeof handleSend>) => {
@@ -507,12 +509,12 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 		},
 		[handleSend]
 	);
-	// step: the conversation's model picker, drawn by the composer, or by the start screen while the composer is hidden
+	// step: the conversation's model picker, drawn by the composer, or by the start screen while it shows
 	// the connection also redraws the picker, since nothing can be read before it
 	const picker = useMemo(() => <ModelPicker session={session} disabled={isTyping} offers={readOffers} refreshKey={`${ends}:${isConnected}`} onOpenSettings={openSettings} />, [session, isTyping, ends, isConnected]);
 	const startModel = useMemo<AgentStartModel>(() => ({ pick: (ready, reachable) => session.readyModel(ready, reachable), set: (choice) => session.setModel(choice), picker, openSettings }), [session, picker]);
-	// The draft the start screen writes on every change of its box, typed or filled by code (a starting point, a
-	// kept prompt): each write pulses the reporter, so 'listening' follows the box with no input event
+	// The draft the start screen writes on every change of its box, typed or filled by code (a starting point):
+	// the composer reads it when it is drawn, and each write pulses the reporter, so 'listening' follows the box with no input event
 	const chatDraft = controls.draft;
 	const startDraft = useMemo(
 		() =>
@@ -525,20 +527,15 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 			},
 		[chatDraft, pulse]
 	);
-	const startProps: AgentStartViewProps = { sessionId: session.sessionId, disabled: !isConnected, draft: startDraft, onSend: sendFromStart, model: startModel, onWaiting: setStartWaiting };
-	const emptySlot = composerHidden && StartView ? <StartView {...startProps} /> : welcome;
-	// A start screen that went away waits on nothing; the one drawn next says again if it does
-	useEffect(() => {
-		if (!composerHidden) setStartWaiting(false);
-	}, [composerHidden]);
+	const startProps: AgentStartViewProps = { sessionId: session.sessionId, disabled: !isConnected, draft: startDraft, onSend: sendFromStart, model: startModel };
 
 	// step: the start screen's box sent the first message and went away with the focus in it: hand the
-	// focus to the composer that now shows. Only after a send from the start screen (a mode switch shows
-	// the composer too, and Safari leaves a clicked button unfocused), and only when the focus fell to nothing
-	const wasHidden = useRef(composerHidden);
+	// focus to the composer drawn now. Only after a send from the start screen (a mode switch draws the
+	// composer too, and Safari leaves a clicked button unfocused), and only when the focus fell to nothing
+	const wasStart = useRef(startOn);
 	useEffect(() => {
-		const showsNow = wasHidden.current && !composerHidden;
-		wasHidden.current = composerHidden;
+		const showsNow = wasStart.current && !startOn;
+		wasStart.current = startOn;
 		if (!showsNow) return;
 		const sent = startSent.current;
 		startSent.current = false;
@@ -548,7 +545,7 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 		// The composer comes after the thread, so its box is the last one in the conversation
 		const boxes = rootRef.current?.querySelectorAll<HTMLTextAreaElement>('textarea');
 		boxes?.[boxes.length - 1]?.focus();
-	}, [composerHidden]);
+	}, [startOn]);
 
 	// Along the composer box's bottom edge: the approval switch at the left, the model picker at the right
 	const composerControls = useMemo(
@@ -562,9 +559,15 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 	return (
 		<div ref={rootRef} style={styles.root} onInput={handleInput}>
 			{watch && <AgentWatchSlot place={watch} variant="strip" />}
-			<ChatView messages={shown} isTyping={isTyping} isConnected={isConnected} onSend={handleSend} placeholder="Reply to the agent..." emptySlot={emptySlot} controlsRow={composerControls} turn={controls} onCardAction={handleCardAction} composerHidden={composerHidden} />
+			{startOn && StartView ? (
+				<div style={styles.start}>
+					<StartView {...startProps} />
+				</div>
+			) : (
+				<ChatView messages={shown} isTyping={isTyping} isConnected={isConnected} onSend={handleSend} placeholder="Reply to the agent..." emptySlot={welcome} controlsRow={composerControls} turn={controls} onCardAction={handleCardAction} />
+			)}
 			{/* After the chat: its effects run after the box's, which has stored the draft by then */}
-			<StatusReport session={session} isTyping={isTyping} asks={controls.asks?.length ?? 0} lastIsError={lastIsError} draft={controls.draft} phase={controls.phase} returned={controls.returned} pulse={pulse} startWaiting={startWaiting && composerHidden} />
+			<StatusReport session={session} isTyping={isTyping} asks={controls.asks?.length ?? 0} lastIsError={lastIsError} draft={controls.draft} phase={controls.phase} returned={controls.returned} pulse={pulse} />
 		</div>
 	);
 };

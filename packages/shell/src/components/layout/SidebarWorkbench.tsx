@@ -722,7 +722,6 @@ const SidebarWorkbench: React.FC<SidebarWorkbenchProps> = ({ variant, themeConfi
 								<button
 									key={v.id}
 									role="tab"
-									data-rr-view={v.id}
 									aria-selected={isActive}
 									title={v.title}
 									aria-label={v.title}
@@ -868,7 +867,6 @@ const SidebarWorkbench: React.FC<SidebarWorkbenchProps> = ({ variant, themeConfi
 					    icon — so keyboard and touch users can expand without
 					    hovering. */}
 					<button
-						data-rr-tour="sidebar-expand"
 						title="Expand sidebar"
 						aria-label="Expand sidebar"
 						onClick={openPanel}

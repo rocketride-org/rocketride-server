@@ -36,7 +36,6 @@ import type { DevToolProps, ShellNotification } from 'shell';
 import { showConfirmDialog } from 'shell';
 import { ConnectionManager, useShellConnection, useWorkspace } from 'shell';
 import { AgentSession, AGENTS_DIR } from '../../modules/agent/agent';
-import { reportAgentSession } from '../../modules/agent/agentStatus';
 import type { AgentSessionMeta } from '../../modules/agent/agent';
 import { useToolHost } from '../core/ToolContext';
 import { AgentSidebarPanel } from './AgentSidebarPanel';
@@ -90,14 +89,6 @@ export const AgentTool: React.FC<DevToolProps> = ({ documents, activeDocKey }) =
 	// (the session GUID, null when another editor is fronted) when the host
 	// supplies it, else the services.activeDocKey URI.
 	const activeSessionId = activeDocKey !== undefined ? activeDocKey || undefined : services.activeDocKey?.startsWith('tool:agent/') ? services.activeDocKey.slice('tool:agent/'.length) : undefined;
-
-	// Focus feeds the agent-status store's tie-break: the rail mascot favours
-	// the fronted conversation among equally urgent ones.
-	useEffect(() => {
-		if (!activeSessionId) return;
-		reportAgentSession(activeSessionId, { focused: true });
-		return () => reportAgentSession(activeSessionId, { focused: false });
-	}, [activeSessionId]);
 
 	// Conversations are THIS TOOL's documents (tool:agent/<sessionId>) —
 	// opened through DevToolProps.documents like any per-document tool.

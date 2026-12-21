@@ -9,6 +9,7 @@
 // tour opens, so its step count is true. Both leave out the stops inside the
 // closed compact sidebar drawer, which keeps its size but is hidden.
 
+import { useSyncExternalStore } from 'react';
 import { AppWindow, ArrowLeftRight, BookOpen, Check, CircleUser, FolderTree, Home, Lightbulb, MessagesSquare, PanelsTopLeft, PenLine, Plug, Settings, SquareStack, Wifi } from 'lucide-react';
 import { RocketRideMark } from 'shell';
 import type { IGuidedTourCard, IGuidedTourStop } from 'shell';
@@ -24,8 +25,6 @@ const ICON = 22;
 export const BUILDER_PROMPT = '[data-rr-tour="builder-prompt"]';
 /** The start screen's connect chip (in the prompt box, while no model is ready). */
 export const BUILDER_CONNECT = '[data-rr-tour="builder-connect"]';
-/** A start screen's prompt box while the screen still settles (disconnected, or its models not read yet). */
-export const BUILDER_SETTLING = '[data-rr-tour="builder-prompt"][data-rr-tour-settling]';
 /** The start screen's starting points. */
 export const BUILDER_IDEAS = '[data-rr-tour="builder-ideas"]';
 /** The start screen's "Your apps" list (only once the user has an app). */
@@ -36,7 +35,7 @@ export const BUILDER_SESSIONS = '#rr-shell-sidebar [data-rr-tour="sessions"]';
  * What opens the sessions list while the panel is closed: the rail's Agent
  * tab, or the sidebar's expand button where there is no rail. At most one shows.
  */
-export const BUILDER_SESSIONS_CLOSED = '#rr-shell-sidebar [role="tab"][data-rr-view="agent"], #rr-shell-sidebar [data-rr-tour="sidebar-expand"]';
+export const BUILDER_SESSIONS_CLOSED = '#rr-shell-sidebar [role="tab"][aria-label="Agent"], #rr-shell-sidebar [aria-label="Expand sidebar"]';
 /**
  * A shell overlay (Settings, Account) or a modal dialog that is not the tour's
  * own: a tour waits until none is on view. The compact sidebar is a dialog
@@ -191,6 +190,7 @@ export const BUILDER_WELCOME: IGuidedTourCard = {
 	text: 'A quick look around before you build your first app.',
 	icon: <RocketRideMark size={46} />,
 	action: 'Show me around',
+	dismiss: 'Skip the tour',
 };
 
 export const BUILDER_FINISH: IGuidedTourCard = {
@@ -215,27 +215,58 @@ export function builderStops(onScreen: (selector: string) => boolean): IGuidedTo
 	return [PROMPT_STOP, CONNECT_STOP, ideas, sessions, MODE_STOP, SETTINGS_STOP].filter((stop) => (stop === ideas ? onScreen(BUILDER_IDEAS) : onScreen(stop.selector)));
 }
 
-/** One mode's tour: its stops, its two cards, and whether it can be skipped. */
+/** One mode's tour: its stops and its two cards. */
 export interface ModeTour {
 	stops: readonly IGuidedTourStop[];
 	welcome: IGuidedTourCard;
 	finish: IGuidedTourCard;
-	skippable: boolean;
 }
 
 /** The Builder finish card: it leads to the connect chip while that is on view, else to the prompt box. */
-export function builderFinish(onScreen: (selector: string) => boolean): IGuidedTourCard {
+function builderFinish(onScreen: (selector: string) => boolean): IGuidedTourCard {
 	return onScreen(BUILDER_CONNECT) ? BUILDER_FINISH_CONNECT : BUILDER_FINISH;
 }
 
 /**
  * The tour for a mode. Coder leaves out a stop whose elements are all hidden,
- * but keeps one with no element yet (the tour waits for it). A first Coder
- * tour can come mid-task, so it can be skipped; the Builder tour cannot.
+ * but keeps one with no element yet (the tour waits for it). Either can be skipped.
  */
 export function tourFor(mode: RocketMode, onScreen: (selector: string) => boolean): ModeTour {
-	if (mode === 'coder') return { stops: CODER_STOPS.filter((stop) => !isPutAway(stop.selector)), welcome: CODER_WELCOME, finish: CODER_FINISH, skippable: true };
-	return { stops: builderStops(onScreen), welcome: BUILDER_WELCOME, finish: builderFinish(onScreen), skippable: false };
+	if (mode === 'coder') return { stops: CODER_STOPS.filter((stop) => !isPutAway(stop.selector)), welcome: CODER_WELCOME, finish: CODER_FINISH };
+	return { stops: builderStops(onScreen), welcome: BUILDER_WELCOME, finish: builderFinish(onScreen) };
+}
+
+// =============================================================================
+// A SETTLED START SCREEN
+// =============================================================================
+
+/** The start screens on view (several session tabs can each draw one), and whether each has settled. */
+const startsOnView = new Map<object, 'loading' | 'settled'>();
+const startListeners = new Set<() => void>();
+
+/**
+ * A start screen (`token`) reports itself: on view and still loading, on view and settled (connected,
+ * its models and apps read), or null when it is off view or gone.
+ */
+export function setStartState(token: object, state: 'loading' | 'settled' | null): void {
+	if ((startsOnView.get(token) ?? null) === state) return;
+	if (state) startsOnView.set(token, state);
+	else startsOnView.delete(token);
+	startListeners.forEach((listener) => listener());
+}
+
+const subscribeStarts = (listener: () => void): (() => void) => {
+	startListeners.add(listener);
+	return () => void startListeners.delete(listener);
+};
+const startView = (): 'none' | 'loading' | 'settled' => {
+	const states = [...startsOnView.values()];
+	return states.includes('settled') ? 'settled' : states.length ? 'loading' : 'none';
+};
+
+/** Whether a start screen is on view and has settled: what a first Builder tour waits for. */
+export function useStartView(): 'none' | 'loading' | 'settled' {
+	return useSyncExternalStore(subscribeStarts, startView, startView);
 }
 
 /** Hidden though it may keep its box, as everything in the closed compact sidebar is. */

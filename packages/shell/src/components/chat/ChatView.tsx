@@ -19,7 +19,7 @@ import React, { type CSSProperties } from 'react';
 import { commonStyles } from '../../themes/styles';
 import type { IChatViewProps } from './types';
 import { MessageList } from './components/MessageList';
-import { ChatComposer } from './components/ChatInputField';
+import { ChatInputField } from './components/ChatInputField';
 
 // =============================================================================
 // STYLES
@@ -51,13 +51,10 @@ const styles = {
  *   the links and buttons of a row's card.
  * @returns The chat view element.
  */
-export const ChatView: React.FC<IChatViewProps> = ({ messages, isTyping, isConnected, onSend, placeholder, emptyTitle, emptyDescription, emptySlot, leadingInputSlot, controlsRow, turn, onCardAction, composerHidden = false }) => (
+export const ChatView: React.FC<IChatViewProps> = ({ messages, isTyping, isConnected, onSend, placeholder, emptyTitle, emptyDescription, emptySlot, leadingInputSlot, controlsRow, turn, onCardAction }) => (
 	<div style={styles.root}>
 		<MessageList messages={messages} isTyping={isTyping} emptyTitle={emptyTitle} emptyDescription={emptyDescription} emptySlot={emptySlot} turn={turn} onCardAction={onCardAction} />
-		{/* Always mounted, only hidden: nothing remounts when it shows again, and it then takes up the held draft */}
-		<div style={{ display: composerHidden ? 'none' : 'contents' }}>
-			<ChatComposer onSend={onSend} disabled={!isConnected} placeholder={placeholder} leadingInputSlot={leadingInputSlot} controlsRow={controlsRow} turn={turn} hidden={composerHidden} />
-		</div>
+		<ChatInputField onSend={onSend} disabled={!isConnected} placeholder={placeholder} leadingInputSlot={leadingInputSlot} controlsRow={controlsRow} turn={turn} />
 	</div>
 );
 

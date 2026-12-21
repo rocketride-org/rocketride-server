@@ -801,6 +801,11 @@ test("a turn keeps the conversation's model when its provider's node could not b
 	const other = nodeReads(withoutOpenAi, [], new Set(['rocketride.llm_openai_api']));
 	const otherUnread = { ...MODEL_READS, getServices: other.getServices, getService: other.getService };
 	assert.deepEqual((await turnModel(() => otherUnread as never, [own, last])).choice, last, 'an unrelated failed read does not hold the turn on a provider the engine lacks');
+
+	// No connection at all, but the conversation names a model: the turn asks it, and finds that provider's key missing
+	const none = { ...MODEL_READS, credentials: { ...MODEL_READS.credentials, list: async () => [] } };
+	const r = await turnModel(() => none as never, [own, last]);
+	assert.deepEqual({ choice: r.choice, noProvider: r.noProvider }, { choice: own, noProvider: false });
 });
 
 // =============================================================================
@@ -861,12 +866,6 @@ test("the model a turn asks: the conversation's own while offered, then the last
 		{ provider: 'openai', model: 'gpt-5.2' },
 		'nothing picked: a provider with a chosen connection first'
 	);
-});
-
-test("the start screen's model is the turn's: a last pick on a reachable provider no one chose is that provider's, not a ready one's default", () => {
-	const [anthropic, openai] = providersOf(summariesOf(SERVICES) as never, SERVICES as never);
-	setAgentHost({ ...hostOver(workspace({}).vfs), lastModel: { read: () => ({ provider: 'openai', model: 'gpt-5.4' }), write: () => undefined } });
-	assert.deepEqual(AgentSession.newSession().readyModel([anthropic], [anthropic, openai]), { provider: 'openai', model: 'gpt-5.4' });
 });
 
 test("a new conversation with nothing picked starts on Anthropic's node default and keeps it; with no model to give it and none readable, its turn fails saying so and sends nothing", async () => {

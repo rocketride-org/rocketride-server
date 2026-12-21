@@ -474,7 +474,8 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	const sidebarViews = useMemo<SidebarViewContainer[]>(() => {
 		// The Agent's icon is the live mascot: it follows the agent-status store itself, so the rail never
 		// redraws it to change state. zoom 1.35 draws the planet ~27px (the ring tips spill into the button's
-		// padding) inside the same 20px slot as its neighbours, so the layout does not change
+		// padding) inside the same 20px slot as its neighbours, so the layout does not change. The first glyph
+		// mounted announces the agent's state; the title is the tour's selector
 		const agentView: SidebarViewContainer = { id: 'agent', title: 'Agent', icon: <LiveAgentMascot size={20} zoom={1.35} />, isDefault: true };
 		if (builder) return [agentView];
 		const containers = new Map<string, SidebarViewContainer>([

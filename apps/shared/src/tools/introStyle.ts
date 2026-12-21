@@ -53,27 +53,14 @@ export const INTRO_STYLE = `
     --bad: #b3261e;
 
     /* type */
-    --f-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-    --f-display: 'Mona Sans', 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-    --f-mono: 'Geist Mono', ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, Consolas, monospace;
+    --f-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    --f-display: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    --f-mono: ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, Consolas, monospace;
 
     /* shape */
     --r-inner: 6px;
     --r-card: 12px;
     --r-surface: 16px;
-
-    /* legacy names (inline styles in page bodies still use these) */
-    --bg: var(--sand);
-    --surface: var(--sand-light);
-    --ink-soft: var(--ink-2);
-    --ink-faint: var(--ink-3);
-    --accent: var(--cyan);
-    --accent-soft: var(--sand-dark);
-    --accent-border: var(--line-2);
-    --accent-ink: var(--ink);
-    --code-bg: var(--sand-dark);
-    --warn: #8a5300;
-    --radius: var(--r-card);
   }
 
   * { box-sizing: border-box; }

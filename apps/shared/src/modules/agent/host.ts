@@ -369,8 +369,8 @@ export interface AgentHost {
 	 */
 	readonly report?: AgentReport;
 	/**
-	 * A start screen a new conversation shows in place of its empty thread, with its own prompt box (the
-	 * composer is hidden until the first message). `shown()` says, live, whether the host wants it now
+	 * A start screen a new conversation shows in place of its chat while the thread is empty, with its own
+	 * prompt box (the composer is drawn from the first message on). `shown()` says, live, whether the host wants it now
 	 * (rocket-ui: Builder mode); when it is false, or the host leaves this out, the stock welcome shows.
 	 */
 	startScreen?: AgentStartScreen;
@@ -384,15 +384,13 @@ export interface AgentStartViewProps {
 	readonly disabled: boolean;
 	/**
 	 * The conversation's unsent text, held by the chat and shared with its composer: text typed here
-	 * is still in the box when it is drawn again, and is in the composer when the composer shows.
+	 * is still in the box when it is drawn again, and is in the composer when the composer is drawn.
 	 */
 	readonly draft?: { get(): string; set(text: string): void };
 	/** Sends the first message of this conversation; the thread then replaces the start screen. */
 	onSend(text: string): void;
 	/** The conversation's model, so the start screen can connect a provider and show the picker. */
 	readonly model: AgentStartModel;
-	/** Says whether the start screen waits on the person (a prompt kept until a model is connected); the conversation then shows that it needs them. */
-	readonly onWaiting: (waiting: boolean) => void;
 }
 
 /** The conversation's model, as its start screen connects and shows it. */
