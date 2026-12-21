@@ -58,6 +58,7 @@
 
 import asyncio
 import json
+import sys
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Tuple
 
 from rocketlib import debug
@@ -131,17 +132,32 @@ if TYPE_CHECKING:
     from ..task_server import TaskServer
 
 
+#: The engine keeps an integer from the int64 low end up to, not including, the end of uint64: its JSON reader
+#: stores a plain integer literal up to 2^64 - 1 as an integer (``uintValue`` above 2^63 - 1), and a Python node
+#: receives it as an int (``IJson.cpp``)
+_ENGINE_INT_LOW = -(2.0**63)
+_ENGINE_INT_END = 2.0**64
+
+
 def _canonical_json(value: Any) -> Any:
-    """A pipeline dict with integer-valued floats as ints, for comparing a client's dict with the bundle's text.
+    """A pipeline dict with each whole number spelled one way: how a client's dict is compared, and how a version is stored.
 
     JavaScript has no integer type: a TypeScript client sends ``1.0`` as
     ``1``, while the bundle's ``.pipe`` text parses to the Python float
-    ``1.0``. Both describe one pipeline; the comparison must say so. The
-    caller compares the sorted JSON of the result, never Python equality:
-    ``True == 1`` there, and a boolean is not a number in the file.
+    ``1.0``. Both describe one pipeline; the comparison must say so, and the
+    version stored from either must be the same bytes. The caller compares
+    the sorted JSON of the result, never Python equality: ``True == 1``
+    there, and a boolean is not a number in the file.
+
+    A whole number is an int where the engine keeps one, from -2^63 up to
+    2^64 - 1, and a float beyond (JavaScript sends ``1e20`` as digits). Digits
+    beyond that no float holds exactly are left as sent.
     """
-    if isinstance(value, float) and value.is_integer():
-        return int(value)
+    if type(value) is int or (isinstance(value, float) and value.is_integer()):
+        if _ENGINE_INT_LOW <= value < _ENGINE_INT_END:
+            return int(value)
+        if abs(value) <= sys.float_info.max and float(value) == value:
+            return float(value)
     if isinstance(value, dict):
         return {key: _canonical_json(item) for key, item in value.items()}
     if isinstance(value, list):
@@ -830,6 +846,10 @@ class DeployCommands(_DeployBase):
                 _canonical_json(bundle.pipeline), sort_keys=True
             ):
                 raise ValueError("pipeline differs from the bundle's .pipe - deploy the bundle as it is on disk")
+        # One file is one version from Python and from JavaScript, which has
+        # no 1.0: both 1.0 and 1 are stored as 1, with one sha256. Versions
+        # already stored keep theirs
+        pipeline = _canonical_json(pipeline)
         # Shape first, then content: a missing/empty pipeline must report
         # itself, not a misleading "name is required".
         if not isinstance(pipeline, dict) or not pipeline:
