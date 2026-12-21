@@ -15,6 +15,7 @@ from __future__ import annotations
 import importlib
 import importlib.metadata
 import re
+import stat
 from functools import lru_cache
 from pathlib import Path
 from typing import Optional
@@ -83,7 +84,8 @@ def _resolve_constraints(requirements_path: Optional[str] = None) -> Optional[Pa
 
     Raises:
         ConstraintsUnavailable: When the engine env is present but compiling
-            constraints fails, returns no path, or yields a missing file.
+            constraints fails, returns no path, or yields a missing,
+            inaccessible, or non-file path.
     """
     mod = _try_import_engine_depends()
     if mod is None:
@@ -100,8 +102,14 @@ def _resolve_constraints(requirements_path: Optional[str] = None) -> Optional[Pa
         raise
     except Exception as e:
         raise ConstraintsUnavailable(f'cannot compile constraints: {type(e).__name__}: {e}') from e
-    if not path.is_file():
-        raise ConstraintsUnavailable(f'constraints file does not exist: {path}')
+    try:
+        is_regular = stat.S_ISREG(path.stat().st_mode)
+    except FileNotFoundError as e:
+        raise ConstraintsUnavailable(f'constraints file does not exist: {path}') from e
+    except (OSError, ValueError) as e:
+        raise ConstraintsUnavailable(f'cannot access constraints file {path}: {type(e).__name__}: {e}') from e
+    if not is_regular:
+        raise ConstraintsUnavailable(f'constraints path is not a file: {path}')
     return path
 
 
@@ -226,18 +234,18 @@ def use_constraints_of(requirements_path: str) -> None:
 
 
 @lru_cache(maxsize=1)
-def _load_constraints() -> dict[str, str] | ConstraintsUnavailable:
-    """Load and parse constraints once per cache generation, caching failures too."""
+def _load_constraints() -> dict[str, str] | str:
+    """Load and parse constraints once per cache generation, caching failure messages too."""
     try:
         constraints_path = _resolve_constraints(_constraints_of)
     except ConstraintsUnavailable as e:
-        return e
+        return str(e)
     if constraints_path is None:
         return {}
     try:
         text = constraints_path.read_text(encoding='utf-8')
     except (OSError, UnicodeDecodeError) as e:
-        return ConstraintsUnavailable(f'cannot read constraints file {constraints_path}: {type(e).__name__}: {e}')
+        return f'cannot read constraints file {constraints_path}: {type(e).__name__}: {e}'
     pins: dict[str, str] = {}
     for raw in text.splitlines():
         line = raw.strip()
@@ -269,8 +277,8 @@ def read_constraints() -> dict[str, str]:
             constraints file could not be compiled or read.
     """
     result = _load_constraints()
-    if isinstance(result, ConstraintsUnavailable):
-        raise result
+    if isinstance(result, str):
+        raise ConstraintsUnavailable(result)
     return result
 
 

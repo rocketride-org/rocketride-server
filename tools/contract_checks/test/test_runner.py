@@ -923,7 +923,8 @@ def test_read_constraints_returns_empty_outside_engine_env(monkeypatch):
         ('compile_error', 'PermissionError', True),
         ('returns_none', 'returned no path', True),
         ('missing_file', 'does not exist', True),
-        ('directory_path', 'does not exist', True),
+        ('directory_path', 'is not a file', True),
+        ('stat_error', 'cannot access constraints file', True),
         ('bad_encoding', 'cannot read constraints file', False),
     ],
 )
@@ -931,14 +932,27 @@ def test_read_constraints_raises_and_caches_failure_in_engine_env(
     monkeypatch, tmp_path, failure, expected_text, ensure_is_none
 ):
     """When the engine env is present, failed compiles or reads raise ConstraintsUnavailable and are cached."""
+    from pathlib import Path
+
     from contract_checks import engine_env
 
     calls = 0
     missing = tmp_path / 'missing-constraints.txt'
     directory = tmp_path / 'constraints-dir'
     directory.mkdir()
+    denied = tmp_path / 'denied-constraints.txt'
     bad_utf8 = tmp_path / 'bad-constraints.txt'
     bad_utf8.write_bytes(b'\xff\xfe')
+
+    if failure == 'stat_error':
+        real_stat = Path.stat
+
+        def _deny_stat(self, *args, **kwargs):
+            if self == denied:
+                raise PermissionError(13, 'parent dir denied')
+            return real_stat(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, 'stat', _deny_stat)
 
     class _FakeDepends:
         @staticmethod
@@ -953,17 +967,20 @@ def test_read_constraints_raises_and_caches_failure_in_engine_env(
                 return str(missing)
             if failure == 'directory_path':
                 return str(directory)
+            if failure == 'stat_error':
+                return str(denied)
             return str(bad_utf8)
 
     monkeypatch.setattr(engine_env, '_constraints_of', None)
     monkeypatch.setattr(engine_env, '_try_import_engine_depends', lambda: _FakeDepends)
     engine_env.read_constraints.cache_clear()
     try:
-        with pytest.raises(ConstraintsUnavailable, match=expected_text):
+        with pytest.raises(ConstraintsUnavailable, match=expected_text) as first:
             engine_env.read_constraints()
-        # Second call reuses the cached failure instead of retrying depends.ensure_constraints().
-        with pytest.raises(ConstraintsUnavailable, match=expected_text):
+        # Second call reuses the cached failure message without retrying or reusing a traceback object.
+        with pytest.raises(ConstraintsUnavailable, match=expected_text) as second:
             engine_env.read_constraints()
+        assert first.value is not second.value
         assert calls == 1
         assert (engine_env.ensure_constraints() is None) is ensure_is_none
     finally:
@@ -1031,9 +1048,8 @@ def test_cli_exits_nonzero_when_constraints_unavailable(monkeypatch, tmp_path, c
     monkeypatch.syspath_prepend(str(site))
 
     root = tmp_path / 'tree'
-    comp = root / 'sample_node'
-    comp.mkdir(parents=True)
-    (comp / 'node.py').write_text('import ccfailpinpkg\n', encoding='utf-8')
+    root.mkdir(parents=True)
+    (root / 'node.py').write_text('import ccfailpinpkg\n', encoding='utf-8')
 
     class _FakeDepends:
         @staticmethod
