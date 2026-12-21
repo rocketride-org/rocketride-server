@@ -586,3 +586,19 @@ def test_a_render_reads_every_chunk_within_pinecone_s_query_limits(contents):
     out, _peak = render_with_peak(store, 'a')
 
     assert ''.join(out) == ''.join(contents)
+
+
+def test_a_render_reads_past_a_gap_of_a_whole_group_of_chunk_ids():
+    """A chunk stored after a run of missing chunk IDs longer than one query's group is still rendered."""
+    store = _store()
+    store.doesCollectionExist = lambda *_args, **_kwargs: True
+    store.renderChunkSize = type(store).renderChunkSize
+    index = _QueryLimitedIndex(['first '])
+    index.records.insert(
+        0, {'score': 1.0, 'metadata': {'objectId': 'a', 'chunkId': 128, 'isDeleted': False, 'content': 'last'}}
+    )
+    store._index = lambda: index
+
+    out, _peak = render_with_peak(store, 'a')
+
+    assert ''.join(out) == 'first last'

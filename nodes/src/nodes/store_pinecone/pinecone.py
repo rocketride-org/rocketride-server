@@ -752,6 +752,22 @@ class Store(DocumentStoreBase):
         # Return them
         return docs
 
+    def _hasChunkFrom(self, objectId: str, chunkId: int) -> bool:
+        """Return whether the object has a stored chunk at or after chunkId (one match, no metadata)."""
+        docFilter = DocFilter()
+        docFilter.objectIds = [objectId]
+        docFilter.minChunkId = chunkId
+        index = self._index()
+        vector_size = int(index.describe_index_stats()['dimension'])
+        matches = index.query(
+            vector=[1] * vector_size,
+            top_k=1,
+            filter=self._convertFilter(docFilter=docFilter),
+            include_metadata=False,
+            include_values=False,
+        )['matches']
+        return len(matches) > 0
+
     def get(self, docFilter: DocFilter, checkCollection: bool = True) -> List[Doc]:
         """
         Given a filter, return the document groups matching the filter.
@@ -1064,15 +1080,13 @@ class Store(DocumentStoreBase):
             # Compute the number of items we are going to process
             numberOfItems = lastIndex + 1
 
-            # If we got no items back, we are done
+            # An empty group ends the document only when no later chunk is stored
             if numberOfItems < 1:
-                break
+                if not self._hasChunkFrom(objectId, offset + self.renderChunkSize):
+                    break
+            else:
+                # Join it together and call the output function
+                callback(''.join(text[index] for index in sorted(text)))
 
-            # Join it together
-            fullText = ''.join(text[index] for index in sorted(text))
-
-            # Call the output function
-            callback(fullText)
-
-            # A group can end on a missing chunk, so only an empty group ends the document
+            # A group can end on a missing chunk, or be a gap, so the next group is read
             offset += self.renderChunkSize
