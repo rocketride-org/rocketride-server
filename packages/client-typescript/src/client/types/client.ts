@@ -375,6 +375,8 @@ export interface DesktopLayout {
 	version: 1;
 	rev: number;
 	groups: DesktopGroup[];
+	/** Set when team and workspace apps arrive by push; a Remove on their tiles then sticks. */
+	push?: boolean;
 }
 
 export interface ConnectResult {

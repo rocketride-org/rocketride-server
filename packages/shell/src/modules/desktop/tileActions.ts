@@ -45,6 +45,8 @@ export interface TileActions {
  * app that is not public (an @me/@team deploy, a local dev registration). The
  * server lists every such pin; removing a desktop row takes nothing away, and
  * the next rebuild lists the tile again, so the desktop does not offer it.
+ * A tile a team or the workspace put in a stored layout that says `push`
+ * offers Remove: the server takes it out of that layout.
  *
  * @param entry - The desktop entry.
  * @returns True for a non-agent entry whose `public` is false.
@@ -60,6 +62,7 @@ export function listedByPin(entry: TileEntry): boolean {
  * @param status - Its subscription status (`'subscribed'`, `'trialing'`, `'past_due'`, `'free'`, ...).
  * @param can - Which actions the host's adapter supports.
  * @param allowRemove - Whether the host allows the ✕ at all.
+ * @param removeSticks - Whether a Remove on this tile sticks even though the server lists it by pin (see `removeSticks` in tileFrom.ts).
  * @returns What the ✕ offers, and whether it shows.
  */
 export function tileActions(
@@ -67,11 +70,12 @@ export function tileActions(
 	status: string | undefined,
 	can: { remove: boolean; unsubscribe: boolean },
 	allowRemove: boolean,
+	removeSticks = false,
 ): TileActions {
 	const pastDue = status === 'past_due';
 	const subscribed = status === 'subscribed' || status === 'trialing';
-	// Remove: not past due (cancel first), and only a tile the desktop row governs
-	const remove = allowRemove && can.remove && !pastDue && !listedByPin(entry);
+	// Remove: not past due (cancel first), and only a tile the desktop row or the stored layout governs
+	const remove = allowRemove && can.remove && !pastDue && (removeSticks || !listedByPin(entry));
 	// Cancel: a subscription the org holds, past due included
 	const unsubscribe = allowRemove && can.unsubscribe && (subscribed || pastDue);
 	return { remove, unsubscribe, any: remove || unsubscribe };

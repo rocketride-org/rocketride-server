@@ -32,6 +32,8 @@ import { ShareMenu } from './ShareMenu';
 import { SHARE_COPY, canShare, shareTeams, type ShareTeam } from './teamShare';
 import { tileActions } from './tileActions';
 import type { Day1TileSize } from './day1Layout';
+import { fromLine, removeSticks } from './tileFrom';
+import { readLayout } from './groups';
 import type { DesktopApp, DesktopAdapter, DesktopVersionRow, DesktopVersionOverride } from './types';
 
 // =============================================================================
@@ -165,6 +167,8 @@ const S = {
 	} as CSSProperties,
 	menuRow: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, minHeight: 26 } as CSSProperties,
 	menuLabel: { fontSize: 11, fontWeight: 500, color: 'var(--rr-text-secondary)', whiteSpace: 'nowrap' } as CSSProperties,
+	/** The "From" line: the hover card's first line, plain text that wraps. */
+	menuFrom: { display: 'block', fontSize: 11, fontWeight: 500, color: 'var(--rr-text-secondary)', marginBottom: 6 } as CSSProperties,
 	menuRemove: { marginLeft: 'auto' } as CSSProperties,
 	/** Icons: the tile's root, centred (margins, not flexbox gap). */
 	iconsRoot: { alignItems: 'center', padding: '12px 4px 6px', textAlign: 'center' } as CSSProperties,
@@ -305,16 +309,30 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 		};
 	}, [versionsOpen, popoverBoundarySelector]);
 
+	// Who put the tile here (its marks in the stored layout) and whether a Remove sticks. The marks
+	// travel with the app when it moves, so the server's layout from the sign-in reply has them.
+	const identity = useAuthUser();
+	const rawLayout = identity?.desktopLayout;
+	const layout = React.useMemo(() => readLayout(rawLayout), [rawLayout]);
+	const by = React.useMemo(
+		() => layout?.groups.flatMap((group) => group.apps).find((entry) => entry.id === app.id)?.by ?? [],
+		[layout, app.id],
+	);
+	const org = identity?.organization;
+	const from = fromLine(by, (id) => org?.teams?.find((team) => team.id === id)?.name, org?.name ?? '');
+
 	// Subscription state
 	const blocked = status === 'past_due';
 	const isPastDue = status === 'past_due';
 	// What the ✕ offers: Remove only where the desktop row governs the tile (not a tile listed by pin, an
-	// @me/@team deploy or a local dev registration), Cancel on a held subscription; the ✕ shows while one remains
+	// @me/@team deploy or a local dev registration) or a team or workspace tile whose Remove sticks,
+	// Cancel on a held subscription; the ✕ shows while one remains
 	const actions = tileActions(
 		app,
 		status,
 		{ remove: typeof adapter.removeApp === 'function', unsubscribe: typeof adapter.unsubscribeApp === 'function' },
 		allowRemove,
+		removeSticks(layout, by),
 	);
 	const canRemove = actions.any;
 
@@ -425,7 +443,6 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 
 	// Share with a team: the person's own teams they may publish to, for a
 	// published app the workspace holds. A pick shares at once.
-	const identity = useAuthUser();
 	const shareable = canShare(app, status, identity);
 	const [shareOpen, setShareOpen] = useState(false);
 	const shareRef = useRef<HTMLSpanElement | null>(null);
@@ -459,7 +476,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 
 	// The hover card: open while the tile is pointed at or focused, kept open
 	// by its own popups and by the tour. A tile with nothing to put in it has none.
-	const hasMenu = !!category || !!versionLabel || canRemove || shareable || !!moveTo;
+	const hasMenu = !!from || !!category || !!versionLabel || canRemove || shareable || !!moveTo;
 	const showMenu = hasMenu && (hover || focusWithin || versionsOpen || confirmOpen || shareOpen || moveOpen || !!menuOpen);
 
 	// Icons: a big icon with the name under it, centred, no description.
@@ -598,6 +615,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 			{showMenu && (
 				<div style={S.menuSlot}>
 					<div data-rr-desktop-tile-menu="" style={S.menu}>
+						{from && <div style={S.menuFrom}>{from}</div>}
 						<div style={S.menuRow}>
 							{category && <span style={S.menuLabel}>{category}</span>}
 							{category && versionLabel && <span style={S.menuLabel} aria-hidden="true">&middot;</span>}

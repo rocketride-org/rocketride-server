@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T00:45:22.395Z
-// Source commit: 43445659ee7f8f87b5fb51dca4dfb3aa0d14a81d
+// Generated:     2026-12-21T00:46:42.575Z
+// Source commit: bf662a837bdceb8d796440685f9b55c33fbce0c0
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -3252,6 +3252,8 @@ export interface DesktopLayout {
     version: 1;
     rev: number;
     groups: DesktopGroup[];
+    /** Set when team and workspace apps arrive by push; a Remove on their tiles then sticks. */
+    push?: boolean;
 }
 export interface ConnectResult {
     /**
