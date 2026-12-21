@@ -440,16 +440,20 @@ class TestPublish:
     @pytest.mark.parametrize(
         ('digits', 'kept'),
         [
-            # What the engine takes as an integer stays one
+            # What the engine keeps as an integer stays one, up to 2^64 - 1 (its uintValue)
             (2**63 - 1, 2**63 - 1),
             (-(2**63), -(2**63)),
+            (2**63, 2**63),
+            (10**19, 10**19),
+            (2**64 - 1, 2**64 - 1),
             # Beyond, the float that holds exactly these digits
-            (2**63, 2.0**63),
+            (2**64, 2.0**64),
             (-(2**63) - 2048, -(2.0**63) - 2048),
             (2**1023, 2.0**1023),
             (int(sys.float_info.max), sys.float_info.max),
-            # No number changes its value: the engine refuses these, as before
+            # No number changes its value
             (12345678901234567891, 12345678901234567891),
+            (2**64 + 1, 2**64 + 1),
             (-(2**63) - 1, -(2**63) - 1),
             (2**1024, 2**1024),
             (-(2**1024), -(2**1024)),
@@ -487,11 +491,15 @@ class TestPublish:
             ('1e16', '10000000000000000'),
             ('9223372036854774784.0', '9223372036854774784'),
             ('-9223372036854775808.0', '-9223372036854775808'),
-            # Beyond -2^63 and 2^63 - 1 the engine takes no integer, so the number stays a float
-            ('9223372036854775808.0', '9.223372036854776e+18'),
+            # Up to 2^64 - 1 the engine keeps an integer, as a Python node receives it
+            ('9223372036854775808.0', '9223372036854775808'),
+            ('1e19', '10000000000000000000'),
+            ('18446744073709549568.0', '18446744073709549568'),
+            # Below -2^63 and from 2^64 on the engine takes no integer, so the number stays a float
             ('-9223372036854777856.0', '-9.223372036854778e+18'),
-            ('1e19', '1e+19'),
-            ('[1e19, -1e20, 1.0]', '[1e+19, -1e+20, 1]'),
+            ('18446744073709551616.0', '1.8446744073709552e+19'),
+            ('1e20', '1e+20'),
+            ('[1e19, -1e20, 1.0]', '[10000000000000000000, -1e+20, 1]'),
             ('3.3333333333333333e20', '3.333333333333333e+20'),
             # Nothing else changes
             ('1.5', '1.5'),

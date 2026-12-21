@@ -132,8 +132,11 @@ if TYPE_CHECKING:
     from ..task_server import TaskServer
 
 
-#: The engine takes an integer from minus this number up to, not including, this number
-_ENGINE_INT_LIMIT = 2.0**63
+#: The engine keeps an integer from the int64 low end up to, not including, the end of uint64: its JSON reader
+#: stores a plain integer literal up to 2^64 - 1 as an integer (``uintValue`` above 2^63 - 1), and a Python node
+#: receives it as an int (``IJson.cpp``)
+_ENGINE_INT_LOW = -(2.0**63)
+_ENGINE_INT_END = 2.0**64
 
 
 def _canonical_json(value: Any) -> Any:
@@ -146,12 +149,12 @@ def _canonical_json(value: Any) -> Any:
     the sorted JSON of the result, never Python equality: ``True == 1``
     there, and a boolean is not a number in the file.
 
-    A whole number is an int where the engine takes one and a float beyond
-    (JavaScript sends ``1e19`` as digits). Digits no float holds exactly are
-    left as sent, for the engine to refuse.
+    A whole number is an int where the engine keeps one, from -2^63 up to
+    2^64 - 1, and a float beyond (JavaScript sends ``1e20`` as digits). Digits
+    beyond that no float holds exactly are left as sent.
     """
     if type(value) is int or (isinstance(value, float) and value.is_integer()):
-        if -_ENGINE_INT_LIMIT <= value < _ENGINE_INT_LIMIT:
+        if _ENGINE_INT_LOW <= value < _ENGINE_INT_END:
             return int(value)
         if abs(value) <= sys.float_info.max and float(value) == value:
             return float(value)

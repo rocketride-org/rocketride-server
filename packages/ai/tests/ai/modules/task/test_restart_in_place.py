@@ -2468,11 +2468,11 @@ async def test_a_restart_with_the_deployed_file_is_no_change_however_it_spells_w
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('person', ['user-a', 'user-b'], ids=['own person', 'teammate'])
-@pytest.mark.parametrize('sent', [[1.0, 1e19], [1, 10**19]], ids=['python', 'typescript'])
+@pytest.mark.parametrize('sent', [[1.0, 1e20], [1, 10**20]], ids=['python', 'typescript'])
 async def test_a_number_the_engine_takes_only_as_a_float_is_no_change_either(catalog, engines, person, sent):
-    """The version holds 1e+19; JavaScript sends its twenty digits, which the engine cannot take as an integer."""
+    """The version holds 1e+20; JavaScript sends its 21 digits, which the engine cannot take as an integer."""
     ts = _server()
-    control = await _team_run(ts, _numbered([1, 1e19]))
+    control = await _team_run(ts, _numbered([1, 1e20]))
     stored, key = json.dumps(control.pipeline, sort_keys=True), control.global_key
 
     await _restart_as(ts, control, _numbered(sent), _person(person))
