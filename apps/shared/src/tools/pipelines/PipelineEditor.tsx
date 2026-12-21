@@ -36,6 +36,7 @@ import type { IProject } from 'shell';
 import { createMirroredPrefsStore, ConnectionManager, ConnectionState, PrefsProvider, useAuthUser, useConnectionStatus } from 'shell';
 import ProjectView from './ProjectView';
 import type { IAssetsHost } from '../../components/assets';
+import type { IPublishCheckHost } from '../../components/deploy';
 import { parseServerEvent, isDevLiveEvent, isTeamLiveEvent } from './hostEvents';
 import { foldRunningControls } from './runningControls';
 import type { RunningBySource } from './runningControls';
@@ -53,6 +54,7 @@ import { fetchDeployLifecycle as fetchLifecycleOp, fetchDeployment as fetchDeplo
 import { createLatestGate } from '../../utils/latestGate';
 import { createBusAppBuilderHost } from '../appdev/busHost';
 import { isShortId } from './panels/package/requirements';
+import { requestOpenNode } from './openNodeRequest';
 import type { IReviewHost } from '../appdev/views/builder/panels/review/ReviewView';
 import type { DeployTeamRefDTO, TeamDeploymentRowDTO, DeploymentLoadPayload, SchedulePreviewResultDTO } from './deploy/deployTypes';
 import { defaultStoreBlock, registryIdOf } from 'rocketride';
@@ -625,6 +627,18 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 		[fetchDeployLifecycle]
 	);
 
+	/** The Publish confirmation's check: what the version uses and what the
+	 *  chosen audience lacks. One identity for the editor's life, so the
+	 *  dialog asks once per audience, not on every render. "Choose another…"
+	 *  opens the node on this pipeline's canvas (openNodeRequest). */
+	const publishCheck = useMemo<IPublishCheckHost>(
+		() => ({
+			uses: (version, teamId) => deploymentActions.uses(projectIdRef.current, teamId, version),
+			openNode: (use) => requestOpenNode({ projectId: projectIdRef.current, nodeId: use.node }),
+		}),
+		[]
+	);
+
 	/** Where-live row / version-badge click → a deployment record drawer: the
 	 *  TEAM record without a sourceId, one source's record with it. */
 	const loadDeployment = useCallback((teamId: string, sourceId?: string): void => {
@@ -814,6 +828,7 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 								fetchLifecycle: fetchDeployLifecycle,
 								publish: host.publish,
 								deployVersion: handleDeployVersion,
+								publishCheck,
 								// Where-live rows enriched with the folded run state
 								// (the running badges track live without polling).
 								teamDeployments: teamDeployments.map((d) => ({ ...d, ...(deployRunsByTeam[d.teamId] ? { runningSources: deployRunsByTeam[d.teamId] } : {}) })),

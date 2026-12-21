@@ -8,17 +8,23 @@
  *   - the caller's upload list, each file with its progress (BODY_UPLOAD);
  *   - the agent's answer: a progress line and the thinking messages while
  *     it runs, then "Thought for N s ▸" and the results, with Copy and
- *     Download (Advanced adds Raw) (BODY_ANSWER);
+ *     Download (Advanced adds Raw) (BODY_ANSWER); a request refused for its
+ *     connections lists each node the refusal names with the button that
+ *     opens the connection screen for it, and one refused until its uses are
+ *     allowed has the one button that opens the consent dialog;
  *   - the agent's one-sentence refusal of files it does not take (BODY_REFUSAL).
  */
 
 import React, { useEffect, useState, type CSSProperties } from 'react';
 import { Button, formatBytes } from 'shell';
-import type { ChatMessage, ChatMessageBodyRenderer } from 'shell';
+import type { ChatMessage, ChatMessageBodyRenderer, ConnectionPaneRequest } from 'shell';
+import type { ConsentQuestion } from 'rocketride';
 import { JsonTree } from 'shared/components/json-tree/JsonTree';
 import { elapsedWords } from '../core/friendly';
 import { BODY_ANSWER, BODY_REFUSAL, BODY_UPLOAD } from '../core/model';
 import type { AnswerBodyData, RefusalBodyData, UploadBodyData, UploadFile } from '../core/model';
+import { consentActionOf, failureSentence, refusalLines } from '../core/refusal';
+import type { IRefusalLine } from '../core/refusal';
 import { plainTextOf } from '../core/results';
 import { ResultView } from './results/ResultView';
 
@@ -191,6 +197,29 @@ const styles = {
 		marginTop: 8,
 		fontSize: 11.5,
 	} as CSSProperties,
+	lines: {
+		display: 'flex',
+		flexDirection: 'column',
+		gap: 8,
+		marginTop: 8,
+	} as CSSProperties,
+	line: {
+		display: 'flex',
+		alignItems: 'center',
+		gap: 12,
+		fontSize: 12.5,
+	} as CSSProperties,
+	lineText: {
+		flex: 1,
+		minWidth: 0,
+		color: 'var(--rr-text-primary)',
+	} as CSSProperties,
+	lineReason: {
+		color: 'var(--rr-color-error)',
+	} as CSSProperties,
+	consent: {
+		marginTop: 8,
+	} as CSSProperties,
 };
 
 // =============================================================================
@@ -249,18 +278,30 @@ export const UploadBody: React.FC<{ data: UploadBodyData }> = ({ data }) => {
 // =============================================================================
 
 /**
- * The plain-words sentence for a failed request (Simple shows only this).
+ * The nodes a refused request names, each with its sentence and the one
+ * button that opens the connection screen for it.
  *
- * @param data - The answer.
- * @param agentName - The agent's name.
- * @returns The sentence.
+ * @param props - The lines and the opener of the connection screen.
+ * @returns The lines.
  */
-function failureSentence(data: AnswerBodyData, agentName: string): string {
-	if (data.code === 'SUBSCRIPTION_REQUIRED') return `${agentName} needs a subscription. Subscribe in the store, then send again.`;
-	if (data.code === 'OUT_OF_CREDITS') return `Your organization is out of credits, so ${agentName} couldn't run. An organization admin can add credits.`;
-	if (data.code === 'TASK_NOT_REGISTERED' || data.code === 'permission_denied') return "This agent isn't available to you. It may have been removed, or it isn't shared with you.";
-	return `${agentName} couldn't answer: ${data.error ?? 'the request failed'}`;
-}
+const RefusalLines: React.FC<{ lines: IRefusalLine[]; onOpenPane: (request: ConnectionPaneRequest) => void }> = ({ lines, onOpenPane }) => (
+	<div style={styles.lines}>
+		{lines.map((line) => (
+			<div key={line.node} style={styles.line}>
+				<div style={styles.lineText}>
+					<b>{line.title}</b>
+					{line.after}
+					<div style={styles.lineReason}>{line.sentence}</div>
+				</div>
+				{line.action && (
+					<Button variant={line.action.request.mode === 'add' ? 'primary' : 'secondary'} small onClick={() => onOpenPane(line.action!.request)}>
+						{line.action.label}
+					</Button>
+				)}
+			</div>
+		))}
+	</div>
+);
 
 /**
  * Copies text to the clipboard (best effort).
@@ -291,6 +332,12 @@ export interface IAnswerBodyProps {
 	data: AnswerBodyData;
 	simple: boolean;
 	agentName: string;
+	/** The ids of the connections the person may edit: a refusal's line offers Edit for those, View for the rest. */
+	editable: ReadonlySet<string>;
+	/** Opens the connection screen for a node a refusal names. */
+	onOpenPane: (request: ConnectionPaneRequest) => void;
+	/** Opens the consent dialog on the question a refusal carried. */
+	onReviewConsent: (question: ConsentQuestion) => void;
 }
 
 /**
@@ -299,7 +346,7 @@ export interface IAnswerBodyProps {
  * @param props - {@link IAnswerBodyProps}.
  * @returns The body.
  */
-export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName }) => {
+export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName, editable, onOpenPane, onReviewConsent }) => {
 	const [now, setNow] = useState(Date.now());
 	const [showThinking, setShowThinking] = useState(false);
 	const [showRaw, setShowRaw] = useState(false);
@@ -357,6 +404,15 @@ export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName
 
 	// ── Settled ───────────────────────────────────────────────────────────
 	const seconds = data.endedAt ? Math.max(1, Math.round((data.endedAt - data.startedAt) / 1000)) : null;
+	const lines = refusalLines(data, editable);
+	const consent = consentActionOf(data);
+	const consentButton = consent && (
+		<div style={styles.consent}>
+			<Button variant="primary" small onClick={() => onReviewConsent(consent.question)}>
+				{consent.label}
+			</Button>
+		</div>
+	);
 	const rawBody = files.length > 0 ? files.map((f) => ({ file: f.name, ...(f.result ? { result: f.result } : { error: f.error }) })) : (data.result ?? { error: data.error });
 	const text =
 		files.length > 0
@@ -387,7 +443,17 @@ export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName
 			{data.state === 'failed' && files.length === 0 && (
 				<div>
 					<div style={styles.sentence}>{failureSentence(data, agentName)}</div>
+					{lines.length > 0 && <RefusalLines lines={lines} onOpenPane={onOpenPane} />}
+					{consentButton}
 					{!simple && data.code && <div style={styles.code}>{data.code}</div>}
+				</div>
+			)}
+			{/* Files refused for a connection, or until their uses are allowed: the same sentence and action above what each file got */}
+			{files.length > 0 && (lines.length > 0 || consent) && (
+				<div>
+					<div style={styles.sentence}>{failureSentence(data, agentName)}</div>
+					{lines.length > 0 && <RefusalLines lines={lines} onOpenPane={onOpenPane} />}
+					{consentButton}
 				</div>
 			)}
 			{data.state !== 'interrupted' && !(data.state === 'failed' && files.length === 0) && <ResultView result={data.result} files={files.length > 0 ? files : undefined} simple={simple} agentName={agentName} />}
@@ -427,14 +493,17 @@ export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName
  *
  * @param simple - Simple view.
  * @param agentName - The agent's name.
+ * @param editable - The ids of the connections the person may edit.
+ * @param onOpenPane - Opens the connection screen for a node a refusal names, with that answer's row id.
+ * @param onReviewConsent - Opens the consent dialog on the question a refused answer carried, with that answer's row id.
  * @returns The renderer.
  */
-export function playgroundBodies(simple: boolean, agentName: string): ChatMessageBodyRenderer {
+export function playgroundBodies(simple: boolean, agentName: string, editable: ReadonlySet<string>, onOpenPane: (request: ConnectionPaneRequest, answerId: number) => void, onReviewConsent: (question: ConsentQuestion, answerId: number) => void): ChatMessageBodyRenderer {
 	return (message: ChatMessage) => {
 		const body = message.body;
 		if (!body) return null;
 		if (body.kind === BODY_UPLOAD) return <UploadBody data={body.data as UploadBodyData} />;
-		if (body.kind === BODY_ANSWER) return <AnswerBody data={body.data as AnswerBodyData} simple={simple} agentName={agentName} />;
+		if (body.kind === BODY_ANSWER) return <AnswerBody data={body.data as AnswerBodyData} simple={simple} agentName={agentName} editable={editable} onOpenPane={(request) => onOpenPane(request, message.id)} onReviewConsent={(question) => onReviewConsent(question, message.id)} />;
 		if (body.kind === BODY_REFUSAL) return <div style={styles.sentence}>{(body.data as RefusalBodyData).text}</div>;
 		return null;
 	};

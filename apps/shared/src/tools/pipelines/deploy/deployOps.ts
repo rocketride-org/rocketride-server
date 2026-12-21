@@ -247,6 +247,10 @@ export async function fetchDeployment(projectId: string, teamId: string, sourceI
 export const deploymentActions = {
 	setDisabled: (projectId: string, teamId: string, disabled: boolean) => (disabled ? needClient().deploy.disable(projectId, teamId) : needClient().deploy.enable(projectId, teamId)),
 	deployVersion: (projectId: string, teamId: string, version: number) => needClient().deploy.deploy(projectId, version, teamId),
+	/** The check before pointing a team at a version: what the version uses
+	 *  and what that audience lacks. Reads only; the Publish confirmation
+	 *  asks it for the chosen audience. */
+	uses: (projectId: string, teamId: string, version: number) => needClient().deploy.uses(teamId, { projectId, version }),
 	remove: (projectId: string, teamId: string) => needClient().deploy.remove(projectId, teamId),
 	/** Delete one deployed version from the server (plan 2.3); the server
 	 *  refuses by name while a rung pins it, it is in review, or it builds. */
