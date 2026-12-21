@@ -262,6 +262,26 @@ test('a load of a record that is no longer open is not applied', async () => {
 	assert.deepEqual(failed, ['gone']);
 });
 
+test('a load whose record is closed while it is on its way is not applied', async () => {
+	// The drawer was open when the load began and is closed before the answer lands; no other load began
+	const answer = deferred<string>();
+	let open = true;
+	const applied: string[] = [];
+	const failed: string[] = [];
+	const load = drawerLoader(
+		() => answer.promise,
+		() => open,
+		(payload) => applied.push(payload),
+		(message) => failed.push(message)
+	);
+	load(ORG, 'web');
+	open = false;
+	answer.resolve('record of the closed drawer');
+	await new Promise((r) => setImmediate(r));
+	assert.deepEqual(applied, []);
+	assert.deepEqual(failed, []);
+});
+
 test("a reload of a record closed meanwhile does not hold back the open record's load", async () => {
 	// Stop on drawer A was pending when drawer B opened; A's reload after the Stop comes after B's load began
 	const answers: Record<string, ReturnType<typeof deferred<string>>> = { '=team/a': deferred<string>(), '=team/b': deferred<string>() };
