@@ -29,7 +29,7 @@ export const INTRO = {
 	points: [
 		'A curated list of apps and agents from RocketRide and our partners, plus the ones your workspace shares with you.',
 		'Add puts it on your Desktop, just for you. Some need a connection first, such as Slack or a model key; the listing says so.',
-		'Built something other people could use? Publish it here. By default you keep 100% of its subscription revenue and 30% of its usage, after payment fees.',
+		'Built something other people could use? Publish it here. By default you keep 100% of its subscription revenue and 30% of its usage.',
 	],
 	showAgain: 'Show the line again',
 	done: 'Done',
