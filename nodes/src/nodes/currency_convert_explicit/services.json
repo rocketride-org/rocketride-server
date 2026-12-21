@@ -78,7 +78,6 @@
 			"title": "Source currency",
 			"description": "Currency code to convert FROM (e.g. EUR). Only facts tagged with this currency are converted; case-insensitive.",
 			"default": "EUR",
-			"minLength": 1,
 			"maxLength": 16,
 			"param": true
 		},
@@ -87,7 +86,6 @@
 			"title": "Target currency",
 			"description": "Currency code to convert TO (e.g. USD).",
 			"default": "USD",
-			"minLength": 1,
 			"maxLength": 16,
 			"param": true
 		},

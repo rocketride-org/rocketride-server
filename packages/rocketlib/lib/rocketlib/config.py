@@ -421,12 +421,40 @@ def _type_error(kind: str, value: Any) -> Optional[str]:
     return f'expects {kind}, got {type(value).__name__}'
 
 
-def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: List[str]) -> None:
+def _blank_is_refused(descriptor: Dict[str, Any]) -> bool:
+    """
+    Whether empty text in this setting of a node is refused by the setting's own ``minLength`` or ``pattern``.
+
+    The default never stands in for empty text. So where there is a default, and a rule empty text does not meet, the
+    node would get a value it may be unable to use. A choice (``enum``) is left to its node, as several read an empty one as
+    "none chosen"; a selector is judged by ``resolveConfig``. The whole rule for empty text is in
+    ``docs/development/nodes/services-schema.md``.
+    """
+    if descriptor.get('type') != 'string' or not descriptor.get('default') or descriptor.get('enum') is not None:
+        return False
+    if (descriptor.get('minLength') or 0) > 0:
+        return True
+    pattern = descriptor.get('pattern')
+    if not isinstance(pattern, str) or not pattern:
+        return False
+    try:
+        return re.search(pattern, '') is None
+    except re.error:
+        return False
+
+
+def _validate_value(
+    key: str, value: Any, descriptor: Dict[str, Any], problems: List[str], *, setting: bool = False
+) -> None:
     """
     Check one value against its leaf descriptor, appending any problem to ``problems``.
 
     Step 1: required leaves need a value; text of nothing but whitespace is
     none. Step 2: type, enum, bounds, every value as written.
+
+    ``setting`` is True for a setting of the node itself, whose empty text its
+    own rule may refuse (``_blank_is_refused``). Inside a list that rule is not
+    asked: some nodes skip a half-filled row.
     """
     kind = descriptor.get('type')
     required = bool(descriptor.get('required')) and kind not in UNCHECKED_TYPES
@@ -436,7 +464,8 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
     if value is None or value == '' or (required and isinstance(value, str) and not value.strip()):
         if required:
             problems.append(f'"{key}" is required')
-        return
+        if required or value is None or not (setting and _blank_is_refused(descriptor)):
+            return
     if kind in UNCHECKED_TYPES:
         return
 
@@ -517,6 +546,12 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
         if not isinstance(item, dict):
             return
         fields = _group_fields(item)
+        # A null is no element of any declared kind: a node that reads its list would fail on it, or drop the request
+        if fields is not None or (item.get('type') is not None and item['type'] not in UNCHECKED_TYPES):
+            missing = [index for index, element in enumerate(value) if element is None]
+            if missing:
+                problems.extend(f'"{key}[{index}]" needs a value' for index in missing)
+                return
         if fields is not None:
             for index, element in enumerate(value):
                 _validate_object(f'{key}[{index}]', element, fields, problems)
@@ -1048,7 +1083,7 @@ class ConfigView(Mapping):
                 continue
             descriptor = index.leaves[path].descriptor if index is not None else self._descriptors[self._short(path)]
             found: List[str] = []
-            _validate_value(path, value, descriptor, found)
+            _validate_value(path, value, descriptor, found, setting=True)
             if found:
                 problems[str(target)] = '; '.join(found)
                 continue
@@ -1355,7 +1390,7 @@ def resolveConfig(
         if not reachable(path):
             continue
         value = value_of(path)
-        _validate_value(path, value, leaf.descriptor, problems)
+        _validate_value(path, value, leaf.descriptor, problems, setting=True)
         name = leaf.name
         if name in paths:
             problems.append(f'"{path}" and "{paths[name]}" both resolve to "{name}"; one of them must be renamed')
