@@ -959,8 +959,10 @@ async def test_unowned_traced_status_user_note_drops_detail_routing_and_run_log(
     writer.record.assert_not_called()
 
     # On a self-driven private engine with a single holder, an unclaimed traced note still routes to that holder.
+    from ai.modules.task.task_engine import EVENT_TYPE
+
     t.self_driven = True
-    assert TaskEngine._route_recipients(t, EVENT_TYPE.DETAIL, 'apaevt_status_user', {'traceId': 'eng-1:1:99'}) == [
+    assert TaskEngine._route(t, EVENT_TYPE.DETAIL, 'apaevt_status_user', {'traceId': 'eng-1:1:99'}) == [
         ('ctrl-b', None, False)
     ]
 
