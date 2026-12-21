@@ -1316,6 +1316,37 @@ def test_a_private_clone_setting_that_cannot_work_stops_startup(monkeypatch, log
 
 
 @pytest.mark.parametrize(
+    'url', ['http://github.com/', 'https://git.example.com:8443/', 'https://10.0.0.5/acme/', 'https://github.com/a b/']
+)
+@pytest.mark.parametrize('secret', [None, '', '   '], ids=['absent', 'empty', 'blank'])
+def test_a_prefix_is_refused_even_with_no_secret_named(monkeypatch, logs, url, secret):
+    """
+    The breaking change the CHANGELOG lists: the setting's pattern holds whatever the secret is.
+
+    The node reads the prefix only when a secret is named, so a pipeline with such a prefix and no secret ran before;
+    a schema rule cannot read a sibling setting, so it is refused at validate, publish and start now.
+    """
+    cfg = {'apikey': _KEY, 'git_auth_url': url}
+    if secret is not None:
+        cfg['git_auth_secret'] = secret
+    glb, _ = _global(monkeypatch, cfg)
+    with pytest.raises(ValueError, match='"git_auth_url" must be an https URL on a hostname'):
+        glb.beginGlobal()
+
+
+@pytest.mark.parametrize('secret', [None, ''], ids=['absent', 'empty'])
+def test_with_no_secret_an_empty_or_good_prefix_still_starts(monkeypatch, logs, secret):
+    """The way out the CHANGELOG names: clear the prefix, or make it an https URL on a hostname."""
+    for url in ['', '   ', 'https://git.example.com/acme/']:
+        cfg = {'apikey': _KEY, 'git_auth_url': url}
+        if secret is not None:
+            cfg['git_auth_secret'] = secret
+        glb, _ = _global(monkeypatch, cfg)
+        glb.beginGlobal()
+        assert (glb.git_auth_url, glb.git_auth_secret) == ('', '')
+
+
+@pytest.mark.parametrize(
     ('url', 'refusal'),
     [
         ('https://u:p@github.com/', 'not shown'),
