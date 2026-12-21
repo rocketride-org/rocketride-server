@@ -41,7 +41,7 @@ import { getClient, TurnController } from 'shell';
 import type { ChatCard, ChatCardAction, ChatMessage, ChatTurn, TextResult } from 'shell';
 import { provenAbsent } from '../vfs/staging';
 import { findAgentHost, getAgentHost } from './host';
-import { modelAmong, parseModelChoice, type ModelChoice, type Provider } from './model';
+import { modelAmong, parseModelChoice, type ModelChoice, type Provider, type ProviderId } from './model';
 import { openChatModel, turnModel } from './modelEngine';
 import { BUILDER_PROMPTS } from './prompts';
 import { runAgent } from './run';
@@ -49,7 +49,7 @@ import { configureSessions, deleteAgentGroup, deleteAgentGroupIfEmpty, deleteSes
 import type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
 import { looksLikeCredential, messageOf, redactDeep, redactText } from './toolkits/common';
 import type { UndoOutcome, UndoRecord } from './toolkits/undo';
-import { choiceAction, CONTINUE, CONTINUE_TEXT, failedTurn, OPEN_CONNECTIONS, TurnError, turnCard, turnEvent, turnReport, UNDO, undoParts, usageMeta, type RunRecord, type TurnRecord, type TurnReport, type TurnResult } from './turn';
+import { choiceAction, CONTINUE, CONTINUE_TEXT, failedTurn, noProviderRequest, OPEN_CONNECTIONS, TurnError, turnCard, turnEvent, turnReport, UNDO, undoParts, usageMeta, type RunRecord, type TurnRecord, type TurnReport, type TurnResult } from './turn';
 
 export type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
 export { AGENTS_DIR } from './sessions';
@@ -71,7 +71,7 @@ function routeChunks(onStatus?: AgentCallback): { callback: AgentCallback; resul
 	return { callback, results };
 }
 
-/** A turn of a conversation that has no model yet, when the engine's models could not be read to give it one. */
+/** A turn of a conversation that has no model yet, when the engine's models could not be read to give it one. A person with no connection to any provider is asked for one instead (noProviderRequest). */
 export const NO_MODEL_MESSAGE = "The agent could not read the engine's models to choose this chat's model. Try again, or pick a model.";
 
 // =============================================================================
@@ -168,6 +168,8 @@ export class AgentSession {
 	readonly turns: TurnRecord[];
 	/** The pipeline runs this conversation started, which Auto may stop or restart. */
 	readonly runsStarted: RunRecord[];
+	/** The id of the error row the conversation was loaded ending on, if it was: seen before, so it does not make the agent 'stuck'. */
+	readonly restoredError: number | undefined;
 	/** Whether the conversation has a session file (loaded from one, or saved since). */
 	private stored = false;
 	/** What screen() sent in place of a message with a key, each with what the key looked like. */
@@ -221,6 +223,8 @@ export class AgentSession {
 		this.date = date;
 		this.contextRefs = contextRefs;
 		this.messages = messages;
+		const last = messages.length > 0 ? messages[messages.length - 1] : undefined;
+		this.restoredError = last !== undefined && last.isError === true ? last.id : undefined;
 		this.scopeKey = scopeKey;
 		this.turns = turns;
 		this.runsStarted = runsStarted;
@@ -463,9 +467,33 @@ export class AgentSession {
 		return [this.chosen, findAgentHost()?.lastModel?.read()];
 	}
 
-	/** The model a turn asks among the providers the user can reach (modelAmong): the picker shows this one. */
-	modelAmong(providers: readonly Provider[]): ModelChoice | undefined {
-		return modelAmong(providers, this.wanted) ?? this.chosen;
+	/**
+	 * The model a turn asks among the providers the user can reach (modelAmong): the picker shows this one.
+	 *
+	 * @param ready - Whether a provider's agent has a connection chosen, as the turn reads it.
+	 */
+	modelAmong(providers: readonly Provider[], ready?: (provider: ProviderId) => boolean): ModelChoice | undefined {
+		return modelAmong(providers, this.wanted, ready) ?? this.chosen;
+	}
+
+	/**
+	 * The model a turn would ask, by the turn's own rule (turnModel): the first of the conversation's
+	 * own model and the last pick that a reachable provider takes, else a ready provider's default. It
+	 * can answer now only when its provider is among `ready`; a start screen that finds it is not shows
+	 * that provider's connect step. Undefined when none would be taken (only a provider that takes a
+	 * typed name, and no name picked for it). Never the conversation's own model when its provider is
+	 * not reachable.
+	 *
+	 * @param ready - The providers that can answer now.
+	 * @param reachable - The providers the person can reach, `ready` among them; unset, only `ready`.
+	 */
+	readyModel(ready: readonly Provider[], reachable: readonly Provider[] = ready): ModelChoice | undefined {
+		return modelAmong(reachable, this.wanted, (id) => ready.some((provider) => provider.id === id));
+	}
+
+	/** Whether a turn's needs-you request is still open: no reply has answered it, and no card press is sending one. */
+	get hasOpenRequest(): boolean {
+		return [...this.turns, ...this.pending.map((p) => p.turn)].some((t) => t.request !== undefined && t.request.answeredBy === undefined && t.request.id !== this.claimed);
 	}
 
 	/**
@@ -519,9 +547,7 @@ export class AgentSession {
 		// counted from here, so a chat closed while the turn reads its model waits for the turn
 		this.running++;
 		// the turn holds its model, so a pick during it changes neither what it asks nor what it reports
-		const { choice, listed } = await turnModel(getClient, this.wanted);
-		// step: a conversation that had no model keeps the one its first turn asks, so another conversation's pick never moves it
-		if (choice && !this.chosen) this.chosen = choice;
+		const { choice, listed, noProvider } = await turnModel(getClient, this.wanted);
 		const report = turnReport(findAgentHost()?.report, { turnId, conversationId: this.sessionId, model: choice?.model ?? '', modelListed: listed });
 		const opening = turn.history.length;
 		let result: TurnResult | undefined;
@@ -534,6 +560,7 @@ export class AgentSession {
 				turn,
 				turnId,
 				choice,
+				noProvider,
 				report,
 				() => {
 					started = true;
@@ -551,6 +578,12 @@ export class AgentSession {
 			throw err;
 		} finally {
 			this.running--;
+			// step: a conversation that had no model keeps the one its first turn asks, so another conversation's
+			// pick never moves it; not a turn that ended because that model's own connection is missing or was
+			// refused, so the next one takes whichever provider gets connected. That request names no node: a
+			// connection ask_user asks for names the pipeline node that needs it, and the model that asked is kept.
+			const modelConnection = result?.outcome === 'needs_input' && result.request?.kind === 'connection' && !result.request.node;
+			if (choice && !this.chosen && !modelConnection) this.chosen = choice;
 			this.keepUndo(turnId, record);
 			if (result) {
 				const recorded = this.ended(result, opening);
@@ -577,7 +610,7 @@ export class AgentSession {
 	}
 
 	/** The body of execute: scope rule, title, key check, model check, then the run (`starting` fires just before it) on the turn's model, reporting to `report`. */
-	private async run(text: string, onStatus: AgentCallback | undefined, turn: ChatTurn, turnId: string, choice: ModelChoice | undefined, report: TurnReport, starting: () => void, undo: (record: UndoRecord) => void): Promise<{ results: TextResult[]; turn: TurnResult }> {
+	private async run(text: string, onStatus: AgentCallback | undefined, turn: ChatTurn, turnId: string, choice: ModelChoice | undefined, noProvider: boolean, report: TurnReport, starting: () => void, undo: (record: UndoRecord) => void): Promise<{ results: TextResult[]; turn: TurnResult }> {
 		// step: a conversation runs in the scope it started in; the chat shows the refusal as an error
 		const host = getAgentHost();
 		const scopeKey = host.scopeKey;
@@ -604,6 +637,16 @@ export class AgentSession {
 		// step: a request that looks like it holds a key, or that screen() sent without one, never reaches the model
 		const kind = looksLikeCredential(text) ?? this.withheld.get(text);
 		if (kind) throw new Error(pastedKeyMessage(kind));
+		// step: no provider is connected, so no model can answer: the turn ends asking for a connection, which
+		// answers any request still open, and Continue asks again once one is connected
+		if (!choice && noProvider) {
+			this.takeRequest(turnId);
+			const request = noProviderRequest();
+			return {
+				results: [{ text: request.question, key: '' }],
+				turn: { turnId, ...(this.scopeKey !== undefined ? { scopeKey: this.scopeKey } : {}), outcome: 'needs_input', reason: 'needs_input', finalText: request.question, files: [], checks: [], usage: { waves: 0, modelRequests: 0, toolCalls: 0 }, request },
+			};
+		}
 		// step: a conversation with no model of its own, when no model could be read to give it one, asks nothing
 		if (!choice) throw new Error(NO_MODEL_MESSAGE);
 		// step: this message is the user's reply to an open needs-you request, so it answers it, and the model reads which

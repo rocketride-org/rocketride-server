@@ -34,7 +34,7 @@
  */
 
 import { Answer, Question, agentConnectionsSection } from 'rocketride';
-import type { AgentConnections, AnswerError, CredentialRecord, PIPELINE_RESULT, RocketRideClient, ServiceDefinition, ServiceProperty, ServiceSummary, SUBMIT_RESULT } from 'rocketride';
+import type { AgentConnections, AnswerError, ConnectionLevel, CredentialRecord, PIPELINE_RESULT, RocketRideClient, ServiceDefinition, ServiceProperty, ServiceSummary, SUBMIT_RESULT } from 'rocketride';
 
 import { isAuthRequiredRefusal, pipelineKeyOf } from '../../tools/pipelines/authRequired';
 import { listsModel, ModelFailure, modelAmong, modelSetting, type ChatModel, type ModelChoice, type ModelOffer, type ModelRequest, type ModelResponse, type Provider, type ProviderId, type ProviderModels, type ProviderOffer } from './model';
@@ -188,17 +188,33 @@ interface Reach {
 	readonly all: readonly Provider[];
 	readonly reachable: readonly Provider[];
 	readonly homeTeamId: string | undefined;
+	/** The person's usable connections, as `credentials.list` gives them. */
+	readonly usable: readonly CredentialRecord[];
 	/** The providers `all` lacks because their node could not be read: the engine has them. */
 	readonly unread: readonly ProviderId[];
+	/** Who reads, and in which org: the person's id and their workspace's, as `credentials.context` gives them. */
+	readonly account: string;
+	/** Whether the person administers the workspace: they may choose a connection for an agent at the org's level. */
+	readonly workspaceAdmin: boolean;
+	/** Whether the person administers their home team: they may choose a connection for an agent at its level. */
+	readonly homeTeamAdmin: boolean;
+}
+
+/** The account a read is for: a choice is the person's own, and kept per org. */
+function accountOf(context: { user?: { id?: string } | null; workspace?: { id?: string } | null } | null | undefined): string {
+	return `${context?.user?.id ?? ''}@${context?.workspace?.id ?? ''}`;
 }
 
 /** One read of the engine's providers and the person's connections, or null when either cannot be read. Connections are read fresh, so one added since counts. */
 async function readReach(c: RocketRideClient): Promise<Reach | null> {
 	try {
-		const [{ providers: all, unread }, connections, { homeTeam }] = await Promise.all([readProviderRead(c), c.credentials.list({ status: 'active' }), c.credentials.context()]);
-		const homeTeamId = homeTeam?.id;
-		const types = new Set(connections.filter((connection) => usable(connection, homeTeamId)).map((connection) => connection.type));
-		return { all, reachable: all.filter((provider) => types.has(provider.credentialType)), homeTeamId, unread };
+		const [{ providers: all, unread }, connections, context] = await Promise.all([readProviderRead(c), c.credentials.list({ status: 'active' }), c.credentials.context()]);
+		const homeTeamId = context.homeTeam?.id;
+		const workspaceAdmin = context.workspaceAdmin === true;
+		const homeTeamAdmin = homeTeamId !== undefined && (context.teamsAdministered ?? []).some((team) => team.id === homeTeamId);
+		const usableOnes = connections.filter((connection) => usable(connection, homeTeamId));
+		const types = new Set(usableOnes.map((connection) => connection.type));
+		return { all, reachable: all.filter((provider) => types.has(provider.credentialType)), homeTeamId, usable: usableOnes, unread, account: accountOf(context), workspaceAdmin, homeTeamAdmin };
 	} catch (err) {
 		console.log(`[agent] could not read the providers or connections: ${messageOf(err)}`);
 		return null;
@@ -207,23 +223,29 @@ async function readReach(c: RocketRideClient): Promise<Reach | null> {
 
 /**
  * The model a turn asks: the first of `wanted` the person can reach, by the picker's rule
- * (modelAmong), read fresh. When nothing can be read, or nothing is reachable, the conversation's own,
- * else the last pick, and the turn finds out.
+ * (modelAmong), read fresh, starting among the providers whose agent has a connection chosen. When
+ * nothing can be read, or nothing is reachable, the conversation's own, else the last pick, and the
+ * turn finds out. When everything was read and the person has no connection to any provider, no model
+ * can answer: `noProvider` says so, and the turn asks for a connection instead.
  *
  * @param wanted - The conversation's own model, then the user's last pick; either may be unset.
- * @returns The model, undefined only when nothing gave one (no model of its own, no last pick, and no
- *   provider read), and whether its provider lists it: telemetry names only those. Never rejects.
+ * @returns The model, undefined when nothing gave one (no model of its own, no last pick, and no
+ *   provider read) or no provider is connected, and whether its provider lists it: telemetry names
+ *   only those. Never rejects.
  */
-export async function turnModel(client: ClientGetter, wanted: readonly [ModelChoice | undefined, ModelChoice | undefined]): Promise<{ choice: ModelChoice | undefined; listed: boolean }> {
+export async function turnModel(client: ClientGetter, wanted: readonly [ModelChoice | undefined, ModelChoice | undefined]): Promise<{ choice: ModelChoice | undefined; listed: boolean; noProvider: boolean }> {
 	const c = client();
-	const reach = c ? await readReach(c) : null;
+	const [reach, agents] = c ? await Promise.all([readReach(c), readAgents(c)]) : [null, null];
+	// step: every provider was read and none is reachable, so no connection could answer: the turn asks for one
+	if (reach && reach.reachable.length === 0 && reach.unread.length === 0) return { choice: undefined, listed: false, noProvider: true };
 	const [own, last] = wanted;
 	// A conversation's provider that is missing only because its node could not be read keeps the
 	// conversation's model: the send reads again, and fails as retryable if the node is still unreadable
 	const unread = reach !== null && own !== undefined && reach.unread.includes(own.provider);
-	const choice = (!unread && reach && modelAmong(reach.reachable, wanted)) || own || last;
+	const ready = (id: ProviderId): boolean => reach !== null && connectionOf(c, agents, id, reach) === 'chosen';
+	const choice = (!unread && reach && modelAmong(reach.reachable, wanted, ready)) || own || last;
 	const provider = choice ? reach?.all.find((p) => p.id === choice.provider) : undefined;
-	return { choice, listed: choice !== undefined && provider !== undefined && listsModel(provider, choice.model) };
+	return { choice, listed: choice !== undefined && provider !== undefined && listsModel(provider, choice.model), noProvider: false };
 }
 
 // =============================================================================
@@ -239,12 +261,12 @@ const PUBLISHER = 'rocketride';
  * level's connection choice for it under, and the agent's key in Agent Connections, so one choice
  * covers every chat and every model of the provider.
  */
-function agentKeyOf(provider: ProviderId): string {
+export function agentKeyOf(provider: ProviderId): string {
 	return `${PUBLISHER}.rocket-agent-${provider}`;
 }
 
 /** The provider's node in its published pipeline. */
-function nodeIdOf(provider: ProviderId): string {
+export function nodeIdOf(provider: ProviderId): string {
 	return `llm_${provider}_1`;
 }
 
@@ -277,10 +299,13 @@ const textOnly = new Set<string>();
 const LLM_ERROR_PREFIX = '**LLM error** — ';
 
 /**
- * A provider's refusal of the key (the list in packages/ai/src/ai/common/chat.py:348, and a malformed
- * key's wording). Only an answer's text means this: a thrown 401 may be the user's RocketRide session.
+ * A provider's refusal of the key (the list in packages/ai/src/ai/common/chat.py:348, a malformed
+ * key's wording, and the sentence a node gives a refused key, `<node>: <service> refused the key: …`,
+ * packages/ai/src/ai/common/provider_errors.py, for a 401 or a 403). Only an answer's text means this: a
+ * thrown 401 may be the user's RocketRide session. Only the agent's own model pipelines are read here, so
+ * a tool node's refusal never reaches this.
  */
-const PROVIDER_REFUSAL = /\b40[13]\b|authentication|unauthori[sz]ed|forbidden|invalid[ _-]+(?:[\w-]+[ _-]+)?api[ _-]?key|api[ _-]?key not valid/i;
+const PROVIDER_REFUSAL = /\b40[13]\b|authentication|unauthori[sz]ed|forbidden|refused the key\b|invalid[ _-]+(?:[\w-]+[ _-]+)?api[ _-]?key|api[ _-]?key not valid/i;
 
 /** The provider is busy or down: asking again now would bill again and likely fail. */
 const PROVIDER_BUSY = /\b429\b|\b5\d\d\b|overloaded|rate[ _-]?limit|timeout|timed out/i;
@@ -463,6 +488,39 @@ async function providerFor(c: RocketRideClient, id: ProviderId): Promise<Provide
 // =============================================================================
 
 /**
+ * The connections this page chose for a provider's agent (chooseForAgent), per client and per account
+ * (the person and their org), by provider. An agent the person's org has never run is not listed among
+ * their agents, so its choice reads 'unknown' until its first run records it; a choice made here is
+ * known to be there, for as long as the connection it chose is still one of the person's usable ones.
+ * Another account on the same page (a sign-out, an org switch) never sees it.
+ */
+const chosenHere = new WeakMap<RocketRideClient, Map<string, Map<ProviderId, { connectionId: string; account: string | undefined }>>>();
+
+/** The choices this page made on a client: by account ('' when it could not be read), then by provider. */
+function chosenOn(c: RocketRideClient): Map<string, Map<ProviderId, { connectionId: string; account: string | undefined }>> {
+	let byProvider = chosenHere.get(c);
+	if (!byProvider) {
+		byProvider = new Map();
+		chosenHere.set(c, byProvider);
+	}
+	return byProvider;
+}
+
+/**
+ * Whether this page chose a connection for the provider's agent, for the account `reach` was read for,
+ * and that connection is still usable. A record that no longer holds (another account, or the
+ * connection is gone) is dropped.
+ */
+function choseHere(c: RocketRideClient, provider: ProviderId, reach: Pick<Reach, 'account' | 'usable'>): boolean {
+	const records = chosenOn(c).get(reach.account) ?? chosenOn(c).get('');
+	const record = records?.get(provider);
+	if (!record) return false;
+	const holds = (record.account === undefined || record.account === reach.account) && reach.usable.some((connection) => connection.id === record.connectionId);
+	if (!holds) records?.delete(provider);
+	return holds;
+}
+
+/**
  * Everything the picker shows: the providers the person can reach, and whether a connection is chosen
  * for each one's published pipeline. Connections and choices are read fresh every call. A pipeline
  * the person's org has never run is not listed among their agents yet (the server records its needs
@@ -477,7 +535,7 @@ export async function readModelOffers(client: ClientGetter): Promise<ProviderOff
 	const reach = await readReach(c);
 	if (!reach) return null;
 	const agents = await readAgents(c);
-	return reach.reachable.map((provider) => ({ ...provider, connection: connectionOf(agents, provider.id, reach.homeTeamId), section: agentConnectionsSection(agentKeyOf(provider.id)) }));
+	return reach.reachable.map((provider) => ({ ...provider, connection: connectionOf(c, agents, provider.id, reach), section: agentConnectionsSection(agentKeyOf(provider.id)) }));
 }
 
 /** The user's agents, or null when they cannot be read: the picker then says nothing, and the turn finds out. */
@@ -493,11 +551,171 @@ async function readAgents(client: RocketRideClient): Promise<readonly AgentConne
 /**
  * Whether a level a run reads chose a connection for the provider's agent: the person's own, their
  * home team's or the org's. Another team's choice is not one their run uses. 'unknown' when the agents
- * could not be read, or the agent is not listed.
+ * could not be read, or the agent is not listed, unless this page chose one for it (chooseForAgent)
+ * for the same account, and that connection is still usable.
  */
-function connectionOf(agents: readonly AgentConnections[] | null, provider: ProviderId, homeTeamId: string | undefined): ProviderOffer['connection'] {
+function connectionOf(c: RocketRideClient | null | undefined, agents: readonly AgentConnections[] | null, provider: ProviderId, reach: Pick<Reach, 'account' | 'usable' | 'homeTeamId'>): ProviderOffer['connection'] {
 	const node = agents?.find((agent) => agent.key === agentKeyOf(provider))?.nodes.find((n) => n.nodeId === nodeIdOf(provider));
-	if (!node) return 'unknown';
+	if (!node) return c && choseHere(c, provider, reach) ? 'chosen' : 'unknown';
 	const { user, teams, org } = node.choices;
+	const { homeTeamId } = reach;
 	return user || org || (homeTeamId !== undefined && teams?.[homeTeamId]) ? 'chosen' : 'missing';
+}
+
+// =============================================================================
+// THE FIRST CONNECTION
+// =============================================================================
+
+/**
+ * Chooses a connection for a provider's agent at a level, the person's own unless said: the one step
+ * that makes a connection the one a turn on that provider uses. The server takes it before the agent
+ * is listed. A level other than the person's own takes a connection of that level's, and an admin of it.
+ *
+ * @param c - The client.
+ * @param provider - The provider.
+ * @param connectionId - A connection of the provider's type, at `level`'s scope.
+ * @param level - The level the choice is made at; the person's own by default.
+ */
+export async function chooseForAgent(c: RocketRideClient, provider: ProviderId, connectionId: string, level: ConnectionLevel = { kind: 'user' }): Promise<void> {
+	await c.credentials.choose(agentKeyOf(provider), nodeIdOf(provider), [{ level, connectionId }]);
+	// step: the account the choice was made for; when it cannot be read, the connection alone ties the record to the person
+	let account: string | undefined;
+	try {
+		account = accountOf(await c.credentials.context());
+	} catch {
+		account = undefined;
+	}
+	const records = chosenOn(c);
+	const key = account ?? '';
+	const byProvider = records.get(key) ?? new Map<ProviderId, { connectionId: string; account: string | undefined }>();
+	byProvider.set(provider, { connectionId, account });
+	records.set(key, byProvider);
+}
+
+/**
+ * Forgets a choice this page made for a provider's agent: its connection was removed again (a key the
+ * provider refused).
+ *
+ * @param c - The client.
+ * @param provider - The provider.
+ */
+export function forgetChoice(c: RocketRideClient, provider: ProviderId): void {
+	for (const byProvider of chosenOn(c).values()) byProvider.delete(provider);
+}
+
+/** What a start screen needs before a first turn: which providers there are, which can answer now, and what one press could fix. */
+export interface ModelSetup {
+	/** Every provider the engine has, by title. */
+	readonly providers: readonly Provider[];
+	/** The providers the person can reach: with at least one usable connection of their type. A turn picks its model among these. */
+	readonly reachable: readonly Provider[];
+	/** The providers that can answer now: reachable, with a connection chosen for their agent. */
+	readonly ready: readonly Provider[];
+	/** Per provider that is not ready, the person's own usable connection of its type: choosing it is all it takes. */
+	readonly unchosen: ReadonlyMap<ProviderId, CredentialRecord>;
+	/**
+	 * Per provider that is not ready and has no connection of the person's own, a usable connection their
+	 * org or home team has: an admin of that level chooses it, or the person adds their own key.
+	 */
+	readonly shared: ReadonlyMap<ProviderId, SharedConnection>;
+}
+
+/** A connection of the org's or the home team's that no one chose for a provider's agent. */
+export interface SharedConnection {
+	/** Whose it is: the org's (the workspace's) or the person's home team's. */
+	readonly level: 'org' | 'team';
+	/** The connection's id. */
+	readonly connectionId: string;
+	/** The home team's id, for a team's connection. */
+	readonly teamId?: string;
+	/** Whether the person administers that level, so may choose it for the agent there. */
+	readonly mayChoose: boolean;
+}
+
+/**
+ * The level a shared connection is chosen at for the agent.
+ *
+ * @param shared - The connection.
+ */
+export function levelOf(shared: SharedConnection): ConnectionLevel {
+	return shared.level === 'team' && shared.teamId !== undefined ? { kind: 'team', teamId: shared.teamId } : { kind: 'org' };
+}
+
+/**
+ * Reads what the start screen shows about models, fresh. A provider is ready when a connection is
+ * chosen for its agent at a level a run reads, or this page chose one for this account. A read that
+ * cannot say is no setup: when the providers, the connections or the agents cannot be read, or a
+ * provider's node could not be read and nothing else is ready.
+ *
+ * @returns The setup; null when it cannot be told which providers can answer. Never rejects.
+ */
+export async function readModelSetup(client: ClientGetter): Promise<ModelSetup | null> {
+	const c = client();
+	if (!c) return null;
+	const [reach, agents] = await Promise.all([readReach(c), readAgents(c)]);
+	if (!reach || agents === null) return null;
+	const isReady = (id: ProviderId): boolean => connectionOf(c, agents, id, reach) === 'chosen';
+	const ready = reach.reachable.filter((provider) => isReady(provider.id));
+	// step: a provider whose node could not be read may be the one that is set up: nothing can be told yet
+	if (ready.length === 0 && reach.unread.length > 0) return null;
+	const unchosen = new Map<ProviderId, CredentialRecord>();
+	const shared = new Map<ProviderId, SharedConnection>();
+	for (const provider of reach.reachable) {
+		if (isReady(provider.id)) continue;
+		const ofType = reach.usable.filter((connection) => connection.type === provider.credentialType);
+		// step: only the person's own connection can be chosen at their own level
+		const own = ofType.find((connection) => connection.scope === 'user');
+		if (own) {
+			unchosen.set(provider.id, own);
+			continue;
+		}
+		// step: else the org's, then the home team's (usable team connections are the home team's only)
+		const org = ofType.find((connection) => connection.scope === 'org');
+		const team = ofType.find((connection) => connection.scope === 'team');
+		const orgRow: SharedConnection | undefined = org && { level: 'org', connectionId: org.id, mayChoose: reach.workspaceAdmin };
+		const teamRow: SharedConnection | undefined = team && { level: 'team', connectionId: team.id, teamId: reach.homeTeamId, mayChoose: reach.homeTeamAdmin && reach.homeTeamId !== undefined };
+		// step: the level the person may choose at comes first (a team's admin is offered the team's), else the org's
+		const row = [orgRow, teamRow].find((r) => r?.mayChoose) ?? orgRow ?? teamRow;
+		if (row) shared.set(provider.id, row);
+	}
+	return { providers: reach.all, reachable: reach.reachable, ready, unchosen, shared };
+}
+
+// =============================================================================
+// THE KEY CHECK
+// =============================================================================
+
+/** How long a key check may take before the connect goes on without its answer (the engine may still be starting the pipeline). */
+const KEY_CHECK_MS = 30_000;
+
+/** The one question a key check asks: the smallest request the provider answers. */
+const KEY_CHECK_QUESTION = 'Reply with the single word OK.';
+
+/**
+ * Checks a provider's key with one tiny request on its published pipeline, for a server whose
+ * connection test cannot say: the connection must already be chosen for the agent. 'refused' when the
+ * provider refused the key; 'unknown' for anything else that went wrong (busy, the engine, no answer
+ * in time), which the first turn finds out.
+ *
+ * @param c - The client.
+ * @param provider - A provider that lists its models.
+ * @returns 'accepted', 'refused' or 'unknown'. Never rejects.
+ */
+export async function checkKey(c: RocketRideClient, provider: Provider): Promise<'accepted' | 'refused' | 'unknown'> {
+	if (provider.models.kind !== 'listed') return 'unknown';
+	const model = openChatModel({ provider: provider.id, model: provider.models.default }, () => c);
+	const spec = { role: 'You check that a connection works.', instructions: [], history: [], goals: [], context: [], question: KEY_CHECK_QUESTION, expectJson: false, cachePrefix: false };
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const late = new Promise<'unknown'>((resolve) => {
+		timer = setTimeout(() => resolve('unknown'), KEY_CHECK_MS);
+	});
+	const asked = model.send({ kind: 'text', spec }, { fresh: true }).then(
+		(): 'accepted' => 'accepted',
+		(err: unknown): 'refused' | 'unknown' => (err instanceof ModelFailure && err.key?.state === 'rejected' ? 'refused' : 'unknown')
+	);
+	try {
+		return await Promise.race([asked, late]);
+	} finally {
+		clearTimeout(timer);
+	}
 }

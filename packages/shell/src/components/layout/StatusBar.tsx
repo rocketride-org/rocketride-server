@@ -21,7 +21,7 @@
 // SOFTWARE.
 
 // =============================================================================
-// STATUS BAR — bottom shell bar: connection identity + app slot + status
+// STATUS BAR — bottom shell bar: connection identity + app slot (+ centre) + status
 // =============================================================================
 
 import React, { CSSProperties } from 'react';
@@ -63,6 +63,55 @@ const styles = {
 	}),
 };
 
+/** The sections' styles for one of the bar's two layouts. */
+interface BarLayout {
+	bar: CSSProperties;
+	left: CSSProperties;
+	app: CSSProperties;
+	right: CSSProperties;
+	/** Added to the status message; none in the row layout. */
+	text?: CSSProperties;
+}
+
+/** Shrinks a flex-item span below its text and ends the text with an ellipsis. */
+const ELLIPSIS: CSSProperties = { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' };
+
+/** No centre content: identity, app slot and status in one row. */
+const ROW_LAYOUT: BarLayout = { bar: styles.bar, left: styles.left, app: styles.app, right: styles.right };
+
+/**
+ * Room the centred layout keeps for everything beside the app slot: the
+ * identity, the centre content, the status column's "Ready", the column gaps
+ * and the bar's padding. The app slot never asks for more than the viewport
+ * minus this, so on a narrow window its own content gives way (text with an
+ * ellipsis) instead of pushing the centre off the bar.
+ */
+const APP_SLOT_RESERVE = 440;
+
+/**
+ * With centre content: three columns. While the left content fits in half
+ * the bar, the two sides share what is left equally, so the centre column is
+ * centred on the bar itself (not on the gap between the sides). The left
+ * column never shrinks below its content (its minimum is `auto`, and it does
+ * not clip): when the identity and the app slot need more than half, the
+ * left column takes what they need and the centre moves right, the way the
+ * app slot had the whole middle of the bar in the row layout. Only the app
+ * slot's width is capped (by the viewport, see APP_SLOT_RESERVE), so a long
+ * app message ends with an ellipsis instead. The right column shrinks to
+ * nothing first and clips its text with an ellipsis. The app slot joins the
+ * left column after the identity.
+ */
+const CENTRED_LAYOUT: BarLayout = {
+	bar: { ...styles.bar, display: 'grid', gridTemplateColumns: 'minmax(auto, 1fr) auto minmax(0, 1fr)', justifyContent: 'normal', columnGap: 12, overflow: 'hidden' },
+	left: { ...styles.left, whiteSpace: 'nowrap' },
+	app: { ...styles.app, padding: '0 0 0 12px', maxWidth: `calc(100vw - ${APP_SLOT_RESERVE}px)` },
+	right: { ...styles.right, justifyContent: 'flex-end', minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap' },
+	text: ELLIPSIS,
+};
+
+/** The centre column: auto-sized to its content, full bar height. */
+const CENTER_STYLE: CSSProperties = { display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%' };
+
 // =============================================================================
 // Types
 // =============================================================================
@@ -97,6 +146,10 @@ interface StatusBarProps {
 	/** App-declared content (via useStatusBarContent), mounted between the
 	    connection identity and the shell status message. */
 	appContent?: ReactNode | null;
+	/** App-declared centre content (via useStatusBarContent's `center`),
+	    mounted in the bar's centred column. Without it the bar keeps its
+	    one-row layout. */
+	centerContent?: ReactNode | null;
 }
 
 // =============================================================================
@@ -106,27 +159,38 @@ interface StatusBarProps {
 /**
  * The shell's bottom status bar: connection identity on the left, the active
  * app's registered content in the flexible middle, shell status on the right.
+ * When the app also registers centre content, the bar becomes three columns:
+ * identity and app content on the left, the centre content centred on the
+ * bar, shell status on the right.
  *
  * @param props - See {@link StatusBarProps}.
  */
-const StatusBar: React.FC<StatusBarProps> = ({ appName, isConnected, isAuthenticated, statusMessage, onToggleBottomPanel, appContent }) => {
+const StatusBar: React.FC<StatusBarProps> = ({ appName, isConnected, isAuthenticated, statusMessage, onToggleBottomPanel, appContent, centerContent }) => {
 	// The identity section always renders — a hidden indicator reads as a bug
 	// and silently masks the anonymous-session state. Signed-out wins over
 	// disconnected: an anonymous session has no socket to be "down".
 	const state: ConnectionState = !isAuthenticated ? 'signedOut' : isConnected ? 'connected' : 'disconnected';
+	const centred = centerContent != null;
+	const layout = centred ? CENTRED_LAYOUT : ROW_LAYOUT;
+	// In the capped app slot, plain text from the app ends with an ellipsis;
+	// element content is the app's own to lay out, and is clipped.
+	const appText = typeof appContent === 'string' || typeof appContent === 'number';
+	// App slot — present only when the active app registered content.
+	const appSlot = appContent != null && <div style={layout.app}>{centred && appText ? <span style={ELLIPSIS}>{appContent}</span> : appContent}</div>;
 	return (
-		<div data-rr-tour="status-bar" style={styles.bar}>
-			<div style={styles.left}>
+		<div data-rr-tour="status-bar" style={layout.bar}>
+			<div style={layout.left}>
 				<span style={{ cursor: 'pointer' }} onClick={onToggleBottomPanel}>{appName}</span>
 				<span style={styles.dot(state)} />
 				<span>{STATE_LABELS[state]}</span>
+				{centred && appSlot}
 			</div>
-			{/* App slot — present only when the active app registered content. */}
-			{appContent != null && <div style={styles.app}>{appContent}</div>}
-			<div style={styles.right}>
+			{!centred && appSlot}
+			{centred && <div style={CENTER_STYLE}>{centerContent}</div>}
+			<div style={layout.right}>
 				{isAuthenticated && (
 					<>
-						{statusMessage && <span>{statusMessage}</span>}
+						{statusMessage && <span style={layout.text}>{statusMessage}</span>}
 						<span style={styles.readyLabel(isConnected)}>
 							{isConnected ? 'Ready' : 'Offline'}
 						</span>

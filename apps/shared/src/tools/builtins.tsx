@@ -41,7 +41,7 @@
 import { registerBuiltinTool } from './core/registry';
 import { AgentTool } from './agent/AgentTool';
 import { AgentConversationTool } from './agent/AgentConversation';
-import { AgentIcon } from './agent/AgentIcon';
+import { LiveAgentMascot } from './agent/LiveAgentMascot';
 import { AppDevTool } from './appdev/AppDevTool';
 import { AppsToolFrame } from './appdev/AppsToolFrame';
 import { NodesTool } from './nodes/NodesTool';
@@ -83,7 +83,8 @@ export function registerBuiltinTools(): void {
 		descriptor: {
 			id: BUILTIN_TOOL_IDS.agent,
 			name: 'Agent',
-			icon: <AgentIcon size={16} />,
+			// zoom 1.3: the planet's canvas margin made it read small beside its 16px neighbours
+			icon: <LiveAgentMascot size={16} zoom={1.3} />,
 			devToolSidebar: AgentTool,
 			devToolFrame: AgentConversationTool,
 		},
