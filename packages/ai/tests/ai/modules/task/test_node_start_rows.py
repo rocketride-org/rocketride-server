@@ -210,11 +210,14 @@ async def test_a_version_that_moves_the_run_to_another_engine_is_read_by_the_nam
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('moves', [False, True], ids=['on the same engine', 'to another engine'])
-async def test_a_row_the_node_was_handed_while_versions_changed_leaves_the_text_out(keyring, moves):  # noqa: F811
+@pytest.mark.parametrize(
+    'how', ['same', 'moves', 'shared'], ids=['on the same engine', 'to another engine', 'a shared engine of other ids']
+)
+async def test_a_row_the_node_was_handed_while_versions_changed_leaves_the_text_out(keyring, how):  # noqa: F811
     """F4. Let in on the team's row; a version published while the node started handed it a personal row, and the next
     one put the team's row back before the node failed. Before: the row let in and the present row were alike, so the
-    text of the personal row went into a row the team reads.
+    text of the personal row went into a row the team reads. What was handed is kept by the engine's id of the node, which
+    on a shared engine is not the name the control gives it.
     """
     from ai.modules.task import task_credentials
     from ai.modules.task.task_control import Drain
@@ -234,24 +237,30 @@ async def test_a_row_the_node_was_handed_while_versions_changed_leaves_the_text_
     keyring.add('row-personal', 'user', 'user-a', 'placeholder-personal-key')
     control = _shaped(['hook_1', 'store_1'], {})
     control.credentials = chosen(store_1=('team', 'row-team'))
-    engine = _engine(control)
-    if moves:
-        engine._index_cache = IndexMap(['hook_1', 'store_1'], 2, engine_indexes=True)
+    node = 'store_1'
+    if how == 'shared':
+        # The engine was built with its first starter's ids; this control holds it too, and names the store otherwise
+        engine = _engine(_shaped(['hook_e', 'store_e'], {}), control, shared=True)
+        node = 'store_e'
+    else:
+        engine = _engine(control)
+    if how != 'same':
+        engine._index_cache = IndexMap(['hook_e' if how == 'shared' else 'hook_1', node], 2, engine_indexes=True)
     engine.admit_binding('cid-1', control.key, None, credentials=control.credentials, index_map=control.index_map)
     # Version 2, while the node starts: its connection is a personal one now
-    if moves:
+    if how == 'moves':
         control.draining = [Drain(engine=engine, global_key='gk-old', index_map=control.index_map)]
         control.index_map = IndexMap(['hook_1', 'a_new', 'store_1'], 3, engine_indexes=True)
     control.credentials = chosen(store_1=('user', 'row-personal'))
-    assert (await _fetch(engine, 'cid-1'))['fields']['apikey'] == 'placeholder-personal-key'
+    assert (await _fetch(engine, 'cid-1', node=node))['fields']['apikey'] == 'placeholder-personal-key'
     # Version 3 puts the team's row back; then the node fails to start
     control.credentials = chosen(store_1=('team', 'row-team'))
 
     binding = engine._bindings['cid-1']
-    assert node_credentials.connection_of(engine, control, binding, 'store_1') == ('user', False)
+    assert node_credentials.connection_of(engine, control, binding, node) == ('user', False)
     # Handed only the row it was let in with, it keeps the team's
     binding.served.clear()
-    assert node_credentials.connection_of(engine, control, binding, 'store_1') == ('team', True)
+    assert node_credentials.connection_of(engine, control, binding, node) == ('team', True)
 
 
 @pytest.mark.parametrize('names', [['src', 'db_1'], ['src', 'db_main']], ids=['the same name', 'renamed'])
