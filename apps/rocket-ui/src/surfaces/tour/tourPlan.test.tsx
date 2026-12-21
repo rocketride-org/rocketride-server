@@ -387,9 +387,7 @@ test('Coder with the sidebar panel closed has no home button, so the tour starts
 	const page: Record<string, FakeElement[]> = {};
 	for (const selector of [...CODER_SIDEBAR, ...CODER_MAIN]) if (selector !== home) page[selector] = [shown];
 	onPage(page, () => {
-		const stops = tourFor('coder', isOnScreen).stops;
-		assert.equal(stops[0].id, 'toolbar');
-		assert.deepEqual(stops.map((s) => s.id), ['toolbar', 'sidebar', 'editors', 'docs', 'account', 'status-bar']);
+		assert.deepEqual(tourFor('coder', isOnScreen).stops.map((s) => s.id), ['toolbar', 'sidebar', 'editors', 'docs', 'account', 'status-bar']);
 	});
 });
 

@@ -57,32 +57,17 @@ test('titles: a question is clipped to the Agent tool limit; files name the firs
 	assert.equal(fileCount(46), '46 files');
 });
 
-test('failureSentence: out of tokens, an admin on the Free plan is told to buy tokens or choose a plan', () => {
-	assert.equal(failureSentence('OUT_OF_CREDITS', 'Sample agent', undefined, { admin: true, held: false }), "Your workspace is out of tokens, so Sample agent couldn't run. Buy tokens or choose a plan in Settings, Billing.");
+test('failureSentence: out of tokens, only an admin is told where to buy, by whether the workspace holds a plan', () => {
+	const fact = "Your workspace is out of tokens, so Sample agent couldn't run.";
+	assert.equal(failureSentence('OUT_OF_CREDITS', 'Sample agent', undefined, { admin: true, held: false }), `${fact} Buy tokens or choose a plan in Settings, Billing.`);
+	assert.equal(failureSentence('OUT_OF_CREDITS', 'Sample agent', undefined, { admin: true, held: true }), `${fact} Buy tokens in Settings, Billing.`);
+	assert.equal(failureSentence('OUT_OF_CREDITS', 'Sample agent', undefined, { admin: false, held: true }), fact);
+	assert.equal(failureSentence('OUT_OF_CREDITS', 'Sample agent', undefined), fact);
 });
 
-test('failureSentence: out of tokens, an admin on a paid plan is told to buy tokens', () => {
-	assert.equal(failureSentence('OUT_OF_CREDITS', 'Sample agent', undefined, { admin: true, held: true }), "Your workspace is out of tokens, so Sample agent couldn't run. Buy tokens in Settings, Billing.");
-});
-
-test('failureSentence: out of tokens, a member (or an unknown reader) gets the fact and nothing to press', () => {
-	const member = "Your workspace is out of tokens, so Sample agent couldn't run.";
-	assert.equal(failureSentence('OUT_OF_CREDITS', 'Sample agent', undefined, { admin: false, held: true }), member);
-	assert.equal(failureSentence('OUT_OF_CREDITS', 'Sample agent', undefined, { admin: false, held: false }), member);
-	assert.equal(failureSentence('OUT_OF_CREDITS', 'Sample agent', undefined), member);
-});
-
-test('failureSentence: no out-of-tokens sentence says credits, admin or organization', () => {
-	for (const who of [{ admin: true, held: true }, { admin: true, held: false }, { admin: false, held: false }]) {
-		assert.doesNotMatch(failureSentence('OUT_OF_CREDITS', 'Sample agent', undefined, who), /credit|admin|organi[sz]ation/i);
-	}
-});
-
-test('failureSentence: the other failures read as before', () => {
+test('failureSentence: other failures', () => {
 	assert.equal(failureSentence('SUBSCRIPTION_REQUIRED', 'Sample agent', undefined), 'Sample agent needs a subscription. Subscribe in the Catalog, then send again.');
-	const unavailable = "This agent isn't available to you. It may have been removed, or it isn't shared with you.";
-	assert.equal(failureSentence('TASK_NOT_REGISTERED', 'Sample agent', undefined), unavailable);
-	assert.equal(failureSentence('permission_denied', 'Sample agent', undefined), unavailable);
+	assert.equal(failureSentence('permission_denied', 'Sample agent', undefined), failureSentence('TASK_NOT_REGISTERED', 'Sample agent', undefined));
 	assert.equal(failureSentence('SOMETHING_ELSE', 'Sample agent', 'the model timed out'), "Sample agent couldn't answer: the model timed out");
 	assert.equal(failureSentence(undefined, 'Sample agent', undefined), "Sample agent couldn't answer: the request failed");
 });

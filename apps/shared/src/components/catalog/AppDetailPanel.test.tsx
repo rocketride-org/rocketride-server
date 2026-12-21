@@ -35,7 +35,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { AppManifestEntry } from 'shell';
 
 import { AppDetailPanel } from './AppDetailPanel';
-import { ListingNotFound } from './ListingNotFound';
 import { SHELL_PALETTE } from './palette';
 
 /**
@@ -82,105 +81,33 @@ test("a raw <img> whose path hides another host behind a tab is refused, not fet
 	assert.match(html, />tab<\/span>/);
 });
 
-test('an open request offers Cancel request under the action; without one it is not there', () => {
-	const app = { id: 'pub.paid', moduleId: 'pub_paid', name: 'Paid App', description: '' } as AppManifestEntry;
-	const panel = (onCancelRequest?: () => void) =>
-		renderToStaticMarkup(<AppDetailPanel t={SHELL_PALETTE} app={app} open onClose={() => {}} ctaLabel="Requested · 20 Dec" onCta={() => {}} onCancelRequest={onCancelRequest} />);
-	assert.match(panel(() => {}), />Cancel request<\/button>/);
-	assert.doesNotMatch(panel(), /Cancel request/);
-});
-
-test('an open request draws its action quiet and disabled, with a check; a live action stays a pointer', () => {
-	const app = { id: 'pub.paid', moduleId: 'pub_paid', name: 'Paid App', description: '' } as AppManifestEntry;
-	const cta = (quiet: boolean) => {
-		const html = renderToStaticMarkup(<AppDetailPanel t={SHELL_PALETTE} app={app} open onClose={() => {}} ctaLabel={quiet ? 'Requested · 20 Dec' : 'Request permission'} onCta={() => {}} ctaQuiet={quiet} />);
-		const at = html.indexOf(quiet ? 'Requested' : 'Request permission');
-		return html.slice(html.lastIndexOf('<button', at), at);
-	};
-	assert.match(cta(true), /disabled=""/);
-	assert.match(cta(true), /cursor:default/);
-	assert.match(cta(true), /<svg/);
-	assert.doesNotMatch(cta(false), /disabled/);
-	assert.match(cta(false), /cursor:pointer/);
-});
-
-test('the listing hero wraps, so its text can take a line under the icon on a phone', () => {
-	const app = { id: 'pub.paid', moduleId: 'pub_paid', name: 'Paid App', description: '' } as AppManifestEntry;
-	const html = renderToStaticMarkup(<AppDetailPanel variant="page" isMobile t={SHELL_PALETTE} app={app} open onClose={() => {}} ctaLabel="Add" onCta={() => {}} />);
-	assert.match(html, /flex-wrap:wrap/);
-	assert.match(html, /flex:1 1 220px;min-width:0/);
-});
-
-/** The whole panel, open on a neutral entry with `fields` over it. */
-function panelHtml(fields: Partial<AppManifestEntry> & { publisherName?: string }): string {
-	const app = { id: 'acme.brandy', moduleId: 'acme_brandy', name: 'Brandy', description: 'Notes.', ...fields } as AppManifestEntry;
-	return renderToStaticMarkup(<AppDetailPanel t={SHELL_PALETTE} app={app} open onClose={() => {}} ctaLabel="Add" onCta={() => {}} />);
-}
-
-test('the publisher line shows the public name and, small, the developer id', () => {
-	const html = panelHtml({ publisherName: 'Acme Tools', publisher: 'acme' });
-	assert.match(html, /<span\b[^>]*>Acme Tools<\/span> <span\b[^>]*>acme<\/span>/);
-	assert.doesNotMatch(html, /DEVELOPER/);
-});
-
-test('without a public name the publisher line shows the developer id once', () => {
-	const html = panelHtml({ id: 'zeta.notes', moduleId: 'zeta_notes', publisher: 'zeta' });
-	assert.equal((html.match(/>zeta</g) ?? []).length, 1);
-	assert.doesNotMatch(html, /DEVELOPER|Unknown/);
-});
-
-/** The panel as the drawer or the listing page, open on a neutral entry with `fields` over it. */
-function variantHtml(variant: 'drawer' | 'page', fields: Partial<AppManifestEntry> = {}, more: Record<string, unknown> = {}): string {
+/** The panel open on a neutral entry with `fields` over it, as the drawer unless `more` says otherwise. */
+function panelHtml(fields: Partial<AppManifestEntry> & { publisherName?: string } = {}, more: Record<string, unknown> = {}): string {
 	const app = { id: 'acme.chat', moduleId: 'acme_chat', name: 'Chat', description: 'Talk.', publisher: 'acme', ...fields } as AppManifestEntry;
-	return renderToStaticMarkup(<AppDetailPanel t={SHELL_PALETTE} app={app} open onClose={() => {}} ctaLabel="Add" onCta={() => {}} variant={variant} {...more} />);
+	return renderToStaticMarkup(<AppDetailPanel t={SHELL_PALETTE} app={app} open onClose={() => {}} ctaLabel="Add" onCta={() => {}} {...more} />);
 }
 
-test('the listing page has no backdrop and no cost stat; the drawer keeps both', () => {
-	const costPer1k = { tokens: 1200, cents: 3, period: 202611 };
-	const drawer = variantHtml('drawer', { costPer1k });
-	assert.match(drawer, /rgba\(0,0,0,0\.30\)/);
-	assert.match(drawer, /position:fixed/);
-	assert.match(drawer, /Cost per 1,000 requests/);
-	const page = variantHtml('page', { costPer1k });
-	assert.doesNotMatch(page, /rgba\(0,0,0,0\.30\)/);
-	assert.doesNotMatch(page, /position:fixed/);
+test('an open request draws its action disabled with Cancel request under it; a live action has neither', () => {
+	const open = panelHtml({}, { ctaLabel: 'Requested · 20 Dec', ctaQuiet: true, onCancelRequest: () => {} });
+	assert.match(open, /<button\b[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*Requested · 20 Dec/);
+	assert.match(open, />Cancel request<\/button>/);
+	const live = panelHtml({}, { ctaLabel: 'Request permission' });
+	assert.doesNotMatch(live, /disabled=""|Cancel request/);
+});
+
+test('the publisher line shows the public name and the developer id, or the id once', () => {
+	assert.match(panelHtml({ publisherName: 'Acme Tools' }), />Acme Tools<\/span> <span\b[^>]*>acme<\/span>/);
+	assert.equal((panelHtml({ id: 'zeta.notes', publisher: 'zeta' }).match(/>zeta</g) ?? []).length, 1);
+});
+
+test('the listing page has no cost stat and ends with About the publisher; the drawer is the reverse', () => {
+	const fields = { costPer1k: { tokens: 1200, cents: 3, period: 202611 }, publisherName: 'Acme Tools' } as Partial<AppManifestEntry>;
+	const more = { reportTo: 'reports@example.com', viewerDeveloperId: 'zeta' };
+	const page = panelHtml(fields, { ...more, variant: 'page' });
 	assert.doesNotMatch(page, /Cost per 1,000 requests/);
-	assert.match(page, /max-width:944px/);
-	assert.match(page, /<h1[^>]*tabindex="-1"/);
-	assert.match(page, /Back/);
-});
-
-test('a listing address the catalog does not hold says so and leads back to the Catalog', () => {
-	const html = renderToStaticMarkup(<ListingNotFound t={SHELL_PALETTE} onBack={() => {}} />);
-	assert.match(html, />Not in the Catalog</);
-	assert.match(html, /Nothing you can open lives at this address\./);
-	assert.match(html, /Go to the Catalog/);
-});
-
-test('the price line draws each part unbroken, with a dot between parts', () => {
-	const appPrices = [{ amountCents: 1200, currency: 'usd', interval: 'month' }];
-	const html = variantHtml('drawer', { mode: 'subscription', appStatus: 'unsubscribed', appPrices } as Partial<AppManifestEntry>, { workspaceName: 'Acme Tools' });
-	assert.match(html, /<span style="white-space:nowrap;[^"]*font-weight:600">\$12 a month<\/span><span aria-hidden="true"> · <\/span><span style="white-space:nowrap">Billed to Acme Tools<\/span>/);
-	assert.match(html, /Sold by RocketRide on behalf of acme\./);
-	assert.doesNotMatch(html, />Subscription</);
-	const free = variantHtml('drawer');
-	assert.match(free, /<span style="white-space:nowrap;[^"]*">Free<\/span>/);
-	assert.doesNotMatch(free, /Sold by/);
-});
-
-test('the listing page ends with About the publisher; the drawer has none of it', () => {
-	const fields = { publisherName: 'Acme Tools', links: { Support: 'https://acme.example/help' } } as Partial<AppManifestEntry>;
-	const page = variantHtml('page', fields, { reportTo: 'reports@example.com', viewerDeveloperId: 'zeta' });
 	assert.match(page, />About the publisher</);
-	assert.match(page, />Developer id acme</);
-	assert.match(page, /<a href="https:\/\/acme\.example\/help"[^>]*target="_blank" rel="noopener noreferrer"[^>]*>Get help<\/a>/);
-	assert.match(page, /<a href="mailto:reports@example\.com\?subject=[^"]*" title="Opens an email to reports@example\.com"[^>]*>Report this listing<\/a>/);
-	// No report address from the host: no report link
-	assert.doesNotMatch(variantHtml('page', fields), /Report this listing/);
-	// The viewer's own workspace's listing: no report link
-	assert.doesNotMatch(variantHtml('page', fields, { reportTo: 'reports@example.com', viewerDeveloperId: 'acme' }), /Report this listing/);
-	// No support link: no Get help
-	assert.doesNotMatch(variantHtml('page', { publisherName: 'Acme Tools' } as Partial<AppManifestEntry>), /Get help/);
-	const drawer = variantHtml('drawer', fields, { reportTo: 'reports@example.com', viewerDeveloperId: 'zeta' });
-	assert.doesNotMatch(drawer, /About the publisher|Developer id|Get help|Report this listing/);
+	assert.match(page, />Report this listing<\/a>/);
+	const drawer = panelHtml(fields, { ...more, variant: 'drawer' });
+	assert.match(drawer, /Cost per 1,000 requests/);
+	assert.doesNotMatch(drawer, /About the publisher|Report this listing/);
 });

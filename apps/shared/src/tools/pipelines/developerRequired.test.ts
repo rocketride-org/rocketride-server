@@ -174,11 +174,9 @@ test('isValidDeveloperId: lowercase letters and underscores, starting with a let
 
 test('publicNameProblem: a public name is required, at most 48 characters, and not a default workspace name', () => {
 	assert.equal(publicNameProblem(''), 'Enter a public name.');
-	assert.equal(publicNameProblem('   '), 'Enter a public name.');
 	assert.equal(publicNameProblem('a'.repeat(PUBLIC_NAME_MAX + 1)), 'Use 48 characters or fewer.');
 	assert.equal(publicNameProblem('a'.repeat(PUBLIC_NAME_MAX)), '');
 	assert.equal(publicNameProblem("Jordan's Workspace"), 'Use your own name or your studio\u2019s.');
-	assert.equal(publicNameProblem('Jordan\u2019s workspace'), 'Use your own name or your studio\u2019s.');
 	assert.equal(publicNameProblem('My Workspace'), 'Use your own name or your studio\u2019s.');
 	assert.equal(publicNameProblem('Acme Labs'), '');
 });

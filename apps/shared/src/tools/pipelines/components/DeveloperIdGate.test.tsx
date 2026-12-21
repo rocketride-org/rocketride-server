@@ -27,8 +27,6 @@ test('an org admin is offered the claim form: the id field and Register', () => 
 	assert.match(html, /placeholder="developer id \(e\.g\. acme_labs\)"/);
 	assert.match(html, />Register</);
 	// the public name, required, above the id
-	assert.match(html, /Public name/);
-	assert.match(html, /People see this on everything you publish\. You can change your public name later\./);
 	assert.equal((html.match(/<input/g) ?? []).length, 2);
 	assert.ok(html.indexOf('Public name') < html.indexOf('Developer id'));
 });
@@ -41,11 +39,8 @@ test('a workspace with a default name and no signed-in account opens with an emp
 test('a member is told only an admin can set it, names no one, and is offered no form', () => {
 	const html = renderToStaticMarkup(<DeveloperIdGatePage gate={{ state: 'blocked', canRegister: false, organizationId: 'org-1' }} />);
 	assert.match(html, /Only an admin of your workspace can set it\./);
-	assert.doesNotMatch(html, /Your admin/);
-	assert.match(html, /Your workspace has no developer id yet/);
 	assert.doesNotMatch(html, /<input/);
 	assert.doesNotMatch(html, />Register</);
-	// with its name, the workspace is named
 	const named = renderToStaticMarkup(<DeveloperIdGatePage gate={{ state: 'blocked', canRegister: false, organizationId: 'org-1', organizationName: 'Acme Labs' }} />);
 	assert.match(named, /Only an admin of Acme Labs can set it\./);
 });

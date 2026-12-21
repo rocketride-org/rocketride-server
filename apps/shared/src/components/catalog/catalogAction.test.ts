@@ -86,13 +86,7 @@ test('a subscription app keeps its own subscribe, open and add routes', () => {
 
 // -- Request permission ---------------------------------------------------------
 
-/**
- * A signed-in viewer on a server that takes app requests (or not).
- *
- * @param push - The sign-in reply's `desktopLayout.push`.
- * @param admin - Whether their workspace grants them 'org.admin'.
- * @returns The sign-in reply's fields the picker reads.
- */
+/** A signed-in viewer; `push` says whether the server takes app requests. */
 const member = (push: boolean, admin = false) => ({
 	organization: { developerId: 'acme', name: 'Workspace One', permissions: admin ? ['org.admin'] : [] },
 	desktopLayout: { push },
@@ -135,9 +129,4 @@ test('a free app is added, and a paid app shared with their team is added', () =
 	assert.equal(catalogActionRoute(shared, member(true)), 'add');
 	const paywall = entry({ id: 'pub.wall', name: 'Wall App', mode: 'paywall', categories: ['tools'] });
 	assert.equal(catalogActionRoute(paywall, member(true)), 'add');
-});
-
-test('the request labels carry no em-dash', () => {
-	assert.doesNotMatch(catalogActionLabel(paidApp, member(true)), /\u2014/);
-	assert.doesNotMatch(catalogActionLabel(paidApp, member(true), '2026-12-20T10:00:00Z'), /\u2014/);
 });

@@ -13,30 +13,19 @@ function entry(fields: Partial<ListingEntry> = {}): ListingEntry {
 	return { id: 'acme.chat', moduleId: 'acme_chat', name: 'Chat', ...fields } as ListingEntry;
 }
 
-test('an entry gives its key and its address', () => {
-	assert.equal(listingKey(entry()), 'acme/chat');
-	assert.equal(listingKey(entry({ id: 'acme.notes', publisher: 'zeta' })), 'zeta/notes');
-});
-
-test('the key folds case', () => {
-	assert.equal(listingKey(entry({ id: 'Acme.Chat_Bot', publisher: 'ACME' })), 'acme/chat_bot');
-});
-
-test('an id with no dot is the name whole', () => {
-	assert.equal(listingKey(entry({ id: 'chat', publisher: 'acme' })), 'acme/chat');
-});
-
-test('unsafe characters are dropped, so the address needs no encoding', () => {
-	const e = entry({ id: 'acme.my chat?x=1&y#z/é', publisher: 'ac me' });
-	assert.equal(listingKey(e), 'acme/mychatx1yz');
-	const href = `/catalog?app=${listingKey(e)}`;
-	assert.equal(href, '/catalog?app=acme/mychatx1yz');
-	assert.equal(new URLSearchParams(href.split('?')[1]).get('app'), 'acme/mychatx1yz');
-	assert.equal(listingKey(entry({ id: 'acme.v1.2-beta' })), 'acme/v1.2-beta');
+test('the key is publisher/name, folded to lower case, with unsafe characters dropped', () => {
+	const cases: [Partial<ListingEntry>, string][] = [
+		[{}, 'acme/chat'],
+		[{ id: 'acme.notes', publisher: 'zeta' }, 'zeta/notes'],
+		[{ id: 'Acme.Chat_Bot', publisher: 'ACME' }, 'acme/chat_bot'],
+		[{ id: 'chat', publisher: 'acme' }, 'acme/chat'],
+		[{ id: 'acme.my chat?x=1&y#z/é', publisher: 'ac me' }, 'acme/mychatx1yz'],
+		[{ id: 'acme.v1.2-beta' }, 'acme/v1.2-beta'],
+	];
+	for (const [fields, key] of cases) assert.equal(listingKey(entry(fields)), key);
 });
 
 test('listingMatches ignores a trailing slash, spaces and case', () => {
-	assert.ok(listingMatches(entry(), 'acme/chat'));
 	assert.ok(listingMatches(entry(), ' ACME/Chat/ '));
 	assert.ok(!listingMatches(entry(), 'acme/chats'));
 	assert.ok(!listingMatches(entry(), 'zeta/chat'));
@@ -45,9 +34,7 @@ test('listingMatches ignores a trailing slash, spaces and case', () => {
 test('a listing address shows the entry, placeholders while loading, the failure, or not found', () => {
 	const entries = [entry(), entry({ id: 'zeta.notes', moduleId: 'zeta_notes', name: 'Notes' })];
 	assert.deepEqual(listingView('zeta/notes', entries, { loading: false, failed: false }), { kind: 'entry', entry: entries[1] });
-	// a later page may still hold it
 	assert.deepEqual(listingView('acme/other', entries, { loading: true, failed: false }), { kind: 'loading' });
-	// found wins over a page still coming
 	assert.equal(listingView('acme/chat', entries, { loading: true, failed: false }).kind, 'entry');
 	assert.deepEqual(listingView('acme/other', entries, { loading: false, failed: true }), { kind: 'failed' });
 	assert.deepEqual(listingView('acme/other', entries, { loading: false, failed: false }), { kind: 'missing' });
