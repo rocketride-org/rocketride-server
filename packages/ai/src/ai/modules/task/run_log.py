@@ -123,6 +123,12 @@ _SPOOL_DIR_PREFIX = 'rocketride-log-spool-'
 # sweep deletes it: such a server may be running, and nothing names it.
 _FLAT_SPOOL_STALE_SECONDS = 24 * 60 * 60
 
+# How long a dead server's spool folder that salvage could not finish is kept
+# for a later start to retry. After it the folder is logged and removed, so an
+# error that never clears (a stream whose control file is gone for good) does
+# not keep the folder on disk forever.
+_PRESERVED_SPOOL_MAX_SECONDS = 7 * _FLAT_SPOOL_STALE_SECONDS
+
 # This process's spool folder per spool root: root -> (pid that made it, path).
 _PROCESS_SPOOL_DIRS: Dict[str, Tuple[int, str]] = {}
 
@@ -982,6 +988,23 @@ def _spool_is_deleted(
     return False
 
 
+# Streams whose dead-process spool salvage failed in this process: writer key ->
+# the salvage's arguments. A writer that opens one of these streams retries the
+# salvage first; while it still fails, the writer keeps clear of the kept
+# segments' ids and logSeqs (``_hold_unsalvaged_ids``), so a later salvage can
+# still upload them and never mistakes them for segments already stored.
+_UNSALVAGED: Dict[str, Tuple[str, str, str, str, str, Optional[int], List[Tuple[int, str]], Any]] = {}
+
+
+def _unsalvaged_key(owner: str, project_id: str, source: str, run_kind: str, version: Optional[int]) -> Optional[str]:
+    """The writer key of a salvaged stream, or None when its owner names no scope."""
+    try:
+        _scope_prefix, scope_id = scope_paths(owner)
+    except ValueError:
+        return None
+    return writer_key(scope_id, stream_name(project_id, source, run_kind, version))
+
+
 async def _salvage_stream(
     owner: str,
     ident: str,
@@ -993,210 +1016,282 @@ async def _salvage_stream(
     store_factory: Optional[Callable[[str], 'FileStore']],
 ) -> bool:
     """Upload one stream's dead-process spool segments and advance its control file."""
-    try:
-        scope_prefix, scope_id = scope_paths(owner)
-    except ValueError:
+    key = _unsalvaged_key(owner, project_id, source, run_kind, version)
+    if key is None:
         for _seg_id, path in files:
             _try_remove(path)
         return True
-    stream = stream_name(project_id, source, run_kind, version)
-    key = writer_key(scope_id, stream)
     async with stream_lock(key):
         if WRITERS.get(key) is not None:
-            return False
-        try:
-            if store_factory is not None:
-                file_store = store_factory(ident)
-            else:
-                from ai.account import RequestContext
-
-                file_store = Store.file_store(RequestContext.internal('run-log-recovery'), client_id=ident)
-            ctrl_path = scope_prefix + control_store_path(project_id, source, run_kind, version)
-            tombstone_path = scope_prefix + delete_tombstone_path(project_id, source, run_kind, version)
-            deleted_ids, deleted_at = await _read_delete_tombstone(file_store, tombstone_path)
-        except Exception:
-            return False
-
-        control: Optional[Dict[str, Any]] = None
-        control_missing = False
-        try:
-            raw = await file_store.read(ctrl_path)
-        except StorageNotFoundError:
-            control_missing = True
-        except Exception:
-            return False
-
-        if not control_missing:
-            try:
-                control = json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
-            except Exception as exc:
-                logging.getLogger(__name__).warning('run-log recovery: unreadable control for %s: %s', ctrl_path, exc)
-                return False
-            if not isinstance(control, dict):
-                logging.getLogger(__name__).warning('run-log recovery: non-object control for %s', ctrl_path)
-                return False
-            if 'segments' not in control:
-                control['segments'] = []
-            if not isinstance(control['segments'], list):
-                logging.getLogger(__name__).warning('run-log recovery: malformed segments field in %s', ctrl_path)
-                return False
-            try:
-                for seg in control['segments']:
-                    if not isinstance(seg, dict):
-                        raise TypeError('segment entry must be an object')
-                    int(seg['id'])
-            except (KeyError, TypeError, ValueError) as exc:
-                logging.getLogger(__name__).warning(
-                    'run-log recovery: malformed segment entry in %s: %s', ctrl_path, exc
-                )
-                return False
-
-        # Scan all spool files first so we can check stream incarnation, deletion evidence,
-        # and uncommitted first-run recovery without prematurely discarding live spools.
-        scanned_files: List[
-            Tuple[
-                int,
-                str,
-                bytes,
-                int,
-                int,
-                float,
-                float,
-                bool,
-                Optional[str],
-                Optional[Dict[str, Any]],
-                List[Tuple[str, Optional[int], Optional[float], Dict[str, Any]]],
-            ]
-        ] = []
-        for seg_id, path in sorted(files):
-            try:
-                scanned = _scan_spool_segment(path)
-            except FileNotFoundError:
-                continue
-            except OSError as exc:
-                logging.getLogger(__name__).warning('run-log recovery: unreadable spool %s: %s', path, exc)
-                return False
-            if scanned is None:
-                _try_remove(path)
-                continue
-            data, first_seq, last_seq, start_time, end_time, has_chapter_start = scanned
-            spool_stream_id, first_run_begin, lifecycle_events = _extract_segment_lifecycle(data)
-            if _spool_is_deleted(spool_stream_id, end_time, deleted_ids, deleted_at):
-                _try_remove(path)
-                continue
-            scanned_files.append(
-                (
-                    seg_id,
-                    path,
-                    data,
-                    first_seq,
-                    last_seq,
-                    start_time,
-                    end_time,
-                    has_chapter_start,
-                    spool_stream_id,
-                    first_run_begin,
-                    lifecycle_events,
-                )
+            _salvage_log().info(
+                'run-log recovery: %s/%s.%s.%s has a live writer; spool kept for the next start',
+                owner,
+                project_id,
+                source,
+                run_kind,
             )
+            return False
+        return await _salvage_stream_locked(owner, ident, project_id, source, run_kind, version, files, store_factory)
 
-        if not scanned_files:
-            return True
 
-        if control is None:
-            # Missing control with no deletion evidence: only recover when the spool
-            # establishes an uncommitted first run (segment 0 with run-begin); otherwise preserve.
-            first = scanned_files[0]
-            if first[0] != 0 or first[9] is None:
-                return False
-            first_begin = first[9]
-            control = {
-                'schemaVer': int(first_begin.get('schemaVer') or LOG_SCHEMA_VERSION),
-                'streamId': first[8] or uuid.uuid4().hex,
-                'projectId': project_id,
-                'source': source,
-                'runKind': run_kind,
-                'owner': owner,
-                'version': version,
-                'orgId': str(first_begin.get('orgId') or ''),
-                'teamId': str(first_begin.get('teamId') or ''),
-                'startTime': None,
-                'endTime': None,
-                'lastSeq': 0,
-                'nextSegmentId': 0,
-                'horizonSeq': 0,
-                'segments': [],
-                'chapters': [],
-                'completed': False,
-            }
+def _salvage_log() -> logging.Logger:
+    """The logger salvage reports a kept spool on."""
+    return logging.getLogger(__name__)
 
-        segments = control['segments']
-        by_id: Dict[int, Dict[str, Any]] = {int(seg['id']): seg for seg in segments}
-        control_stream_id = control.get('streamId') if isinstance(control.get('streamId'), str) else None
 
-        for (
-            seg_id,
-            path,
-            data,
-            first_seq,
-            last_seq,
-            start_time,
-            end_time,
-            has_chapter_start,
-            spool_stream_id,
-            _first_run_begin,
-            lifecycle_events,
-        ) in scanned_files:
-            # Never attach a different stream incarnation's spool to a newer stream.
-            if spool_stream_id is not None and control_stream_id is not None and spool_stream_id != control_stream_id:
-                _try_remove(path)
-                continue
-            existing = by_id.get(seg_id)
-            next_seg_id = int(control.get('nextSegmentId', 0))
-            if existing is not None and existing.get('state') == 'uploaded':
-                _try_remove(path)
-                continue
-            if existing is None and seg_id < next_seg_id:
-                _try_remove(path)
-                continue
-            seg_path = scope_prefix + segment_store_path(project_id, source, run_kind, seg_id, version)
-            try:
-                await file_store.put_bytes(seg_path, data)
-            except Exception:
-                return False
-            if existing is not None:
-                existing['state'] = 'uploaded'
-                existing['bytes'] = len(data)
-            else:
-                entry = {
-                    'startTime': start_time,
-                    'endTime': end_time,
-                    'chapterStart': has_chapter_start,
-                    'seq': first_seq,
-                    'id': seg_id,
-                    'state': 'uploaded',
-                    'bytes': len(data),
-                }
-                segments.append(entry)
-                by_id[seg_id] = entry
-                segments.sort(key=lambda s: int(s.get('id', 0)))
-            control['nextSegmentId'] = max(next_seg_id, seg_id + 1)
-            control['lastSeq'] = max(int(control.get('lastSeq') or 0), last_seq)
-            control['endTime'] = max(float(control.get('endTime') or 0), end_time)
-            if control.get('startTime') is None:
-                control['startTime'] = start_time
-            active = control.get('active')
-            if isinstance(active, dict) and int(active.get('id', -1)) == seg_id:
-                control.pop('active', None)
-            _reconcile_recovered_chapters(control, lifecycle_events, end_time, last_seq)
-            try:
-                await file_store.put_bytes(
-                    ctrl_path, dumps_json(control, separators=(',', ':'), default=str).encode('utf-8')
-                )
-            except Exception:
-                return False
+async def _salvage_stream_locked(
+    owner: str,
+    ident: str,
+    project_id: str,
+    source: str,
+    run_kind: str,
+    version: Optional[int],
+    files: List[Tuple[int, str]],
+    store_factory: Optional[Callable[[str], 'FileStore']],
+) -> bool:
+    """The body of ``_salvage_stream``, run under the stream's lock by it or by a writer's open."""
+    scope_prefix, _scope_id = scope_paths(owner)
+    try:
+        if store_factory is not None:
+            file_store = store_factory(ident)
+        else:
+            from ai.account import RequestContext
+
+            file_store = Store.file_store(RequestContext.internal('run-log-recovery'), client_id=ident)
+        ctrl_path = scope_prefix + control_store_path(project_id, source, run_kind, version)
+        tombstone_path = scope_prefix + delete_tombstone_path(project_id, source, run_kind, version)
+        deleted_ids, deleted_at = await _read_delete_tombstone(file_store, tombstone_path)
+    except Exception as exc:
+        _salvage_log().warning(
+            'run-log recovery: could not open the store or read the delete tombstone for %s/%s.%s.%s; spool kept: %s',
+            owner,
+            project_id,
+            source,
+            run_kind,
+            exc,
+        )
+        return False
+
+    control: Optional[Dict[str, Any]] = None
+    control_missing = False
+    try:
+        raw = await file_store.read(ctrl_path)
+    except StorageNotFoundError:
+        control_missing = True
+    except Exception as exc:
+        _salvage_log().warning('run-log recovery: could not read control %s; spool kept: %s', ctrl_path, exc)
+        return False
+
+    if not control_missing:
+        try:
+            control = json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
+        except Exception as exc:
+            logging.getLogger(__name__).warning('run-log recovery: unreadable control for %s: %s', ctrl_path, exc)
+            return False
+        if not isinstance(control, dict):
+            logging.getLogger(__name__).warning('run-log recovery: non-object control for %s', ctrl_path)
+            return False
+        if 'segments' not in control:
+            control['segments'] = []
+        if not isinstance(control['segments'], list):
+            logging.getLogger(__name__).warning('run-log recovery: malformed segments field in %s', ctrl_path)
+            return False
+        try:
+            for seg in control['segments']:
+                if not isinstance(seg, dict):
+                    raise TypeError('segment entry must be an object')
+                int(seg['id'])
+        except (KeyError, TypeError, ValueError) as exc:
+            logging.getLogger(__name__).warning('run-log recovery: malformed segment entry in %s: %s', ctrl_path, exc)
+            return False
+
+    # Scan all spool files first so we can check stream incarnation, deletion evidence,
+    # and uncommitted first-run recovery without prematurely discarding live spools.
+    scanned_files: List[
+        Tuple[
+            int,
+            str,
+            bytes,
+            int,
+            int,
+            float,
+            float,
+            bool,
+            Optional[str],
+            Optional[Dict[str, Any]],
+            List[Tuple[str, Optional[int], Optional[float], Dict[str, Any]]],
+        ]
+    ] = []
+    for seg_id, path in sorted(files):
+        try:
+            scanned = _scan_spool_segment(path)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            logging.getLogger(__name__).warning('run-log recovery: unreadable spool %s: %s', path, exc)
+            return False
+        if scanned is None:
             _try_remove(path)
+            continue
+        data, first_seq, last_seq, start_time, end_time, has_chapter_start = scanned
+        spool_stream_id, first_run_begin, lifecycle_events = _extract_segment_lifecycle(data)
+        if _spool_is_deleted(spool_stream_id, end_time, deleted_ids, deleted_at):
+            _try_remove(path)
+            continue
+        scanned_files.append(
+            (
+                seg_id,
+                path,
+                data,
+                first_seq,
+                last_seq,
+                start_time,
+                end_time,
+                has_chapter_start,
+                spool_stream_id,
+                first_run_begin,
+                lifecycle_events,
+            )
+        )
+
+    if not scanned_files:
+        return True
+
+    if control is None:
+        # Missing control with no deletion evidence: only recover when the spool
+        # establishes an uncommitted first run (segment 0 with run-begin); otherwise preserve.
+        first = scanned_files[0]
+        if first[0] != 0 or first[9] is None:
+            _salvage_log().warning(
+                'run-log recovery: control %s is missing and the spool holds no first run '
+                '(segment 0 with its run-begin); spool kept',
+                ctrl_path,
+            )
+            return False
+        first_begin = first[9]
+        control = {
+            'schemaVer': int(first_begin.get('schemaVer') or LOG_SCHEMA_VERSION),
+            'streamId': first[8] or uuid.uuid4().hex,
+            'projectId': project_id,
+            'source': source,
+            'runKind': run_kind,
+            'owner': owner,
+            'version': version,
+            'orgId': str(first_begin.get('orgId') or ''),
+            'teamId': str(first_begin.get('teamId') or ''),
+            'startTime': None,
+            'endTime': None,
+            'lastSeq': 0,
+            'nextSegmentId': 0,
+            'horizonSeq': 0,
+            'segments': [],
+            'chapters': [],
+            'completed': False,
+        }
+
+    segments = control['segments']
+    by_id: Dict[int, Dict[str, Any]] = {int(seg['id']): seg for seg in segments}
+    control_stream_id = control.get('streamId') if isinstance(control.get('streamId'), str) else None
+
+    for (
+        seg_id,
+        path,
+        data,
+        first_seq,
+        last_seq,
+        start_time,
+        end_time,
+        has_chapter_start,
+        spool_stream_id,
+        _first_run_begin,
+        lifecycle_events,
+    ) in scanned_files:
+        # Never attach a different stream incarnation's spool to a newer stream.
+        if spool_stream_id is not None and control_stream_id is not None and spool_stream_id != control_stream_id:
+            _try_remove(path)
+            continue
+        existing = by_id.get(seg_id)
+        next_seg_id = int(control.get('nextSegmentId', 0))
+        if existing is not None and existing.get('state') == 'uploaded':
+            _try_remove(path)
+            continue
+        pending = control.get('salvagePending')
+        held = isinstance(pending, list) and seg_id in pending
+        if existing is None and seg_id < next_seg_id and not held:
+            _try_remove(path)
+            continue
+        seg_path = scope_prefix + segment_store_path(project_id, source, run_kind, seg_id, version)
+        try:
+            await file_store.put_bytes(seg_path, data)
+        except Exception as exc:
+            _salvage_log().warning('run-log recovery: could not upload %s; spool kept: %s', seg_path, exc)
+            return False
+        if held:
+            pending.remove(seg_id)
+            if not pending:
+                control.pop('salvagePending', None)
+        if existing is not None:
+            existing['state'] = 'uploaded'
+            existing['bytes'] = len(data)
+        else:
+            entry = {
+                'startTime': start_time,
+                'endTime': end_time,
+                'chapterStart': has_chapter_start,
+                'seq': first_seq,
+                'id': seg_id,
+                'state': 'uploaded',
+                'bytes': len(data),
+            }
+            segments.append(entry)
+            by_id[seg_id] = entry
+            segments.sort(key=lambda s: int(s.get('id', 0)))
+        control['nextSegmentId'] = max(next_seg_id, seg_id + 1)
+        control['lastSeq'] = max(int(control.get('lastSeq') or 0), last_seq)
+        control['endTime'] = max(float(control.get('endTime') or 0), end_time)
+        if control.get('startTime') is None:
+            control['startTime'] = start_time
+        active = control.get('active')
+        if isinstance(active, dict) and int(active.get('id', -1)) == seg_id:
+            control.pop('active', None)
+        _reconcile_recovered_chapters(control, lifecycle_events, end_time, last_seq)
+        try:
+            await file_store.put_bytes(
+                ctrl_path, dumps_json(control, separators=(',', ':'), default=str).encode('utf-8')
+            )
+        except Exception as exc:
+            _salvage_log().warning('run-log recovery: could not write control %s; spool kept: %s', ctrl_path, exc)
+            return False
+        _try_remove(path)
     return True
+
+
+def _hold_unsalvaged_ids(control: Dict[str, Any], files: List[Tuple[int, str]]) -> None:
+    """Keep a writer's ``control`` clear of the segment ids and logSeqs a kept, unsalvaged spool holds.
+
+    The writer's next segment id moves past the kept ones, and they are listed
+    under ``salvagePending`` so a later salvage uploads them instead of
+    discarding them as ids below ``nextSegmentId``. Its logSeq floor moves past
+    the kept segments' last event, so no two stored events share a logSeq.
+    """
+    held: List[int] = []
+    last_seq = int(control.get('lastSeq') or 0)
+    for seg_id, path in files:
+        try:
+            scanned = _scan_spool_segment(path)
+        except OSError:
+            continue
+        if scanned is None:
+            continue
+        held.append(seg_id)
+        last_seq = max(last_seq, scanned[2])
+    if not held:
+        return
+    pending = control.get('salvagePending')
+    pending = [int(i) for i in pending] if isinstance(pending, list) else []
+    control['salvagePending'] = sorted(set(pending) | set(held))
+    control['nextSegmentId'] = max(int(control.get('nextSegmentId', 0)), max(held) + 1)
+    control['lastSeq'] = last_seq
 
 
 def _spool_dir_mtime(path: str, fallback: float) -> float:
@@ -1271,18 +1366,35 @@ async def recover_spool_root(
             )
         preserved = False
         for (owner, ident, project_id, source, run_kind, version), files in grouped.items():
+            salvaged = False
             try:
-                if not await _salvage_stream(owner, ident, project_id, source, run_kind, version, files, store_factory):
-                    preserved = True
+                salvaged = await _salvage_stream(
+                    owner, ident, project_id, source, run_kind, version, files, store_factory
+                )
             except Exception as exc:
-                preserved = True
                 logging.getLogger(__name__).warning(
                     'run-log recovery: failed to salvage %s/%s.%s.%s: %s', owner, project_id, source, run_kind, exc
                 )
+            key = _unsalvaged_key(owner, project_id, source, run_kind, version)
+            if salvaged:
+                if key is not None:
+                    _UNSALVAGED.pop(key, None)
+                continue
+            preserved = True
+            if key is not None:
+                _UNSALVAGED[key] = (owner, ident, project_id, source, run_kind, version, files, store_factory)
         try:
             os.rmdir(path)
         except OSError:
-            if not preserved and now - _spool_dir_mtime(path, status.st_mtime) >= _FLAT_SPOOL_STALE_SECONDS:
+            age = now - _spool_dir_mtime(path, status.st_mtime)
+            if not preserved and age >= _FLAT_SPOOL_STALE_SECONDS:
+                shutil.rmtree(path, ignore_errors=True)
+            elif preserved and age >= _PRESERVED_SPOOL_MAX_SECONDS:
+                logging.getLogger(__name__).warning(
+                    'run-log recovery: removing spool folder %s, kept unsalvaged for %.0f days; its segments are lost',
+                    path,
+                    age / 86400,
+                )
                 shutil.rmtree(path, ignore_errors=True)
     _sweep_flat_and_legacy(root, now)
 
@@ -1966,7 +2078,23 @@ class RunLogWriter:
             if adopting:
                 self._control = self._reconcile_control(copy.deepcopy(prev._control), prev._upload_queue)
             else:
+                # A dead server's spool of this stream that the startup salvage
+                # could not finish: retry it before reading the catalog, so the
+                # catalog this open reads already lists those segments
+                unsalvaged = _UNSALVAGED.get(self.key)
+                if unsalvaged is not None:
+                    try:
+                        retried = await _salvage_stream_locked(*unsalvaged)
+                    except Exception as exc:
+                        self._debug(f'run-log {self._stream}: salvage retry failed ({exc})')
+                        retried = False
+                    if retried:
+                        _UNSALVAGED.pop(self.key, None)
                 self._control = await self._load_control()
+                unsalvaged = _UNSALVAGED.get(self.key)
+                if unsalvaged is not None:
+                    # Still kept: this run's segments and logSeqs start past it
+                    _hold_unsalvaged_ids(self._control, unsalvaged[6])
 
             # Retention counts stored bytes: a segment listed without its
             # size is measured now, before this run's first seal needs it

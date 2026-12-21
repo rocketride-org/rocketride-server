@@ -240,6 +240,12 @@ async def read_stream_lines(istore, spool_root, stream=STREAM, *, decode=True, k
 # =============================================================================
 
 
+@pytest.fixture(autouse=True)
+def _no_unsalvaged_streams(monkeypatch):
+    """Each test starts with no stream held back by an earlier test's failed salvage."""
+    monkeypatch.setattr(run_log, '_UNSALVAGED', {})
+
+
 @pytest.fixture
 def istore():
     temp_path = tempfile.mkdtemp()
@@ -2679,6 +2685,132 @@ async def test_recover_spool_root_preserves_stale_folder_when_salvage_fails(tmp_
 
     await run_log.recover_spool_root(str(tmp_path), store_factory=lambda _cid: _CorruptControlStore())
     assert seg.exists()
+
+
+@pytest.mark.asyncio
+async def test_recover_spool_root_logs_why_a_spool_is_kept_and_drops_it_past_the_age_limit(
+    istore, tmp_path, monkeypatch, caplog
+):
+    """A kept spool says why at each start; past _PRESERVED_SPOOL_MAX_SECONDS it is logged and removed."""
+    import logging
+
+    monkeypatch.setattr(run_log, '_PROCESS_SPOOL_DIRS', {})
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    kept_dir = tmp_path / f'rocketride-log-spool-{dead_pid()}-s{run_log._store_tag()}-aabbccdd'
+    kept_dir.mkdir()
+    # Segment 1 with no control in the store: no first run to rebuild from, so salvage keeps it
+    seg = kept_dir / f'{SCOPE_ID}.{STREAM}.000001.jsonl'
+    seg.write_text('{"event":"output","body":{"logSeq":1,"eventTime":1.0,"output":"x"}}\n', encoding='utf-8')
+    factory = lambda _cid: make_file_store(istore)  # noqa: E731
+
+    old = time.time() - run_log._FLAT_SPOOL_STALE_SECONDS - 3600
+    os.utime(seg, (old, old))
+    with caplog.at_level(logging.WARNING, logger=run_log.__name__):
+        await run_log.recover_spool_root(str(tmp_path), store_factory=factory)
+    assert seg.exists()
+    assert any('no first run' in r.getMessage() for r in caplog.records)
+
+    caplog.clear()
+    ancient = time.time() - run_log._PRESERVED_SPOOL_MAX_SECONDS - 3600
+    os.utime(seg, (ancient, ancient))
+    os.utime(kept_dir, (ancient, ancient))
+    with caplog.at_level(logging.WARNING, logger=run_log.__name__):
+        await run_log.recover_spool_root(str(tmp_path), store_factory=factory)
+    assert not kept_dir.exists()
+    assert any(str(kept_dir) in r.getMessage() and 'removing' in r.getMessage() for r in caplog.records)
+
+
+class _BreakableStore:
+    """A FileStore whose writes fail while ``broken`` is set (a store that is down at startup)."""
+
+    def __init__(self, inner, switch):
+        self._inner = inner
+        self._switch = switch
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    async def put_bytes(self, path, data):
+        if self._switch['broken']:
+            raise StorageError('store is down')
+        return await self._inner.put_bytes(path, data)
+
+
+async def _kill_writer_mid_segment(istore, tmp_path, monkeypatch):
+    """Open a writer, spool three events in active segment 0 without storing them, then drop the process."""
+    monkeypatch.setattr(run_log, '_PROCESS_SPOOL_DIRS', {})
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setenv('RR_LOG_SPOOL_ROOT', str(tmp_path))
+    stamp, raise_floor, _ = make_stamp()
+    writer = RunLogWriter(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, stamp, raise_floor)
+    await writer.open(trigger='manual', user=CLIENT, pipeline_hash='abc123', trace_level='summary')
+    writer._worker.cancel()
+    try:
+        await writer._worker
+    except asyncio.CancelledError:
+        pass
+    for i in range(3):
+        writer.append(stamp(output_event(f'first-run-{i}')))
+    last_seq = writer.last_seq
+    writer._close_spool_handle()
+    run_log.WRITERS.clear()
+    run_log._PROCESS_SPOOL_DIRS.clear()
+    return last_seq
+
+
+@pytest.mark.asyncio
+async def test_a_new_writer_does_not_reuse_the_ids_of_a_spool_whose_salvage_failed(istore, tmp_path, monkeypatch):
+    """Salvage fails at startup; a new run of the stream starts past the kept segment, which a later start uploads."""
+    first_last_seq = await _kill_writer_mid_segment(istore, tmp_path, monkeypatch)
+    switch = {'broken': True}
+    factory = lambda _cid: _BreakableStore(make_file_store(istore), switch)  # noqa: E731
+    await run_log.recover_spool_root(str(tmp_path), store_factory=factory)
+    assert run_log._UNSALVAGED, 'the failed salvage was not remembered for the stream'
+
+    # The store still refuses the salvage's writes when the next run opens: the run keeps clear of segment 0
+    stamp2, raise_floor2, state2 = make_stamp()
+    writer2 = RunLogWriter(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, stamp2, raise_floor2)
+    await writer2.open(trigger='manual', user=CLIENT, pipeline_hash='abc123', trace_level='summary')
+    assert state2['floor_calls'][0] == first_last_seq + 1
+    assert int(writer2._control['nextSegmentId']) >= 1
+    assert writer2._control['salvagePending'] == [0]
+    writer2.append(stamp2(output_event('second-run')))
+    await writer2.end_run('ok')
+    run_log.WRITERS.clear()
+    run_log._PROCESS_SPOOL_DIRS.clear()
+
+    # The store recovers; the next start uploads the kept segment instead of discarding it as stored
+    switch['broken'] = False
+    await run_log.recover_spool_root(str(tmp_path), store_factory=factory)
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND)
+    events = (await reader.read(from_seq=0))['events']
+    outputs = [e['body']['output'] for e in events if e.get('event') == 'output']
+    assert outputs == ['first-run-0', 'first-run-1', 'first-run-2', 'second-run']
+    seqs = [e['body']['logSeq'] for e in events]
+    assert len(seqs) == len(set(seqs)), 'two stored events share a logSeq'
+
+
+@pytest.mark.asyncio
+async def test_a_new_writer_retries_a_failed_salvage_before_it_reads_the_catalog(istore, tmp_path, monkeypatch):
+    """When the store is writable again by the next run's open, that open finishes the salvage first."""
+    await _kill_writer_mid_segment(istore, tmp_path, monkeypatch)
+    switch = {'broken': True}
+    factory = lambda _cid: _BreakableStore(make_file_store(istore), switch)  # noqa: E731
+    await run_log.recover_spool_root(str(tmp_path), store_factory=factory)
+
+    switch['broken'] = False
+    stamp2, raise_floor2, _ = make_stamp()
+    writer2 = RunLogWriter(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, stamp2, raise_floor2)
+    await writer2.open(trigger='manual', user=CLIENT, pipeline_hash='abc123', trace_level='summary')
+    assert not run_log._UNSALVAGED
+    assert 'salvagePending' not in writer2._control
+    writer2.append(stamp2(output_event('second-run')))
+    await writer2.end_run('ok')
+
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND)
+    events = (await reader.read(from_seq=0))['events']
+    outputs = [e['body']['output'] for e in events if e.get('event') == 'output']
+    assert outputs == ['first-run-0', 'first-run-1', 'first-run-2', 'second-run']
 
 
 def test_store_tag_includes_backend_endpoint_and_ignores_credential_rotation(monkeypatch):
