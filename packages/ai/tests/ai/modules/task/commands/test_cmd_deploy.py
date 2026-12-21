@@ -33,7 +33,6 @@ from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import json
-import time
 
 import pytest
 
@@ -1367,18 +1366,21 @@ class TestPersonalDeploy:
         # A publication switched off after that moment refuses the run (TaskServer._refuse_if_revoked)
         dispatch = AsyncMock(return_value='=control/c0ffee00c0ffee00c0ffee00c0ffee00')
         monkeypatch.setattr('ai.modules.task.task_server_facade.start_server_task_as_team', dispatch)
+        # A made-up clock that moves one step on each reading: the order of two readings is strict, never a tie
+        tick = iter(range(1, 1000)).__next__
+        monkeypatch.setattr(pipe_mod, 'time', SimpleNamespace(monotonic=tick))
         read_at = []
         real = account_stub.deployments_get
 
         async def deployments_get(*args):
-            read_at.append(time.monotonic())
+            read_at.append(tick())
             return await real(*args)
 
         account_stub.deployments_get = deployments_get
         conn = _make_conn(_account_info())
-        before = time.monotonic()
+        before = tick()
         await conn._deploy_run({}, {'projectId': 'proj-1', 'sourceId': 'webhook_1', 'teamId': '=team/team-1'})
-        assert before <= dispatch.await_args.kwargs['deployment_epoch'] <= read_at[0]
+        assert before < dispatch.await_args.kwargs['deployment_epoch'] < read_at[0]
 
     @pytest.mark.asyncio
     async def test_me_run_refuses_without_a_billing_stamp(self, account_stub, monkeypatch):
