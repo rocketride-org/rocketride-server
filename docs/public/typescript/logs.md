@@ -23,7 +23,13 @@ survives disconnects and server restarts, powers replay of past runs through the
 same panels that render live monitoring, and is retained by size (the last ~1 GB
 of the stream), by a history age (7 days dev / 30 days deploy) and by count (at
 most 4,096 segments; every run end seals at least one, so once 4,096 runs or
-fewer have ended the oldest go even under the size and age limits). The oldest
+fewer have ended the oldest go even under the size and age limits). Retention
+(size, count, and the 7-day / 30-day age cutoff) runs only when the stream seals
+a new segment (at run end, at the 16 MB segment threshold, or at the 24-hour
+backstop seal) — there is no background store sweeper. Idle streams that do not
+run again keep their stored segments past 7 or 30 days until the next run seals
+a segment, an explicit `client.log.delete()` removes them, or a cloud bucket
+lifecycle policy expires the underlying objects. The oldest
 data goes first: a run larger than the budget keeps its newest part, and a read
 from its beginning returns `truncatedAtSeq`. `chapters()` lists only the newest
 512 runs, even when older runs' data is still held.
@@ -63,7 +69,7 @@ const session = client.log.openEventStream(stream);
 // Canonical startup: position, seed the panels, then roll.
 await session.seek('live');
 const status = await session.getStatus();           // state as of the position
-const consoleLines = await session.getConsole(500); // exactly what the console showed
+const consoleLines = await session.getConsole(500); // console scrollback as of the position
 const traces = await session.getTraces(50);         // all in-flight + last 50 closed
 await session.play(undefined, 0, ({ event }) => fold(event));
 
@@ -83,10 +89,37 @@ session.closeEventStream(); // dispose
 plus a sliding window of the 50 most recently closed; any older trace is still
 reachable by seeking to a position inside its lifetime. `getTrace(traceId)`
 resolves a trace by its begin event's continuum seq (pass the trace's own
-`beginSeq` from its `LogTraceSummary`, not the chapter's). That seq is the permanent identity (slot
-ids recycle; `beginSeq` never does). Hosts that own a live subscription feed
+`beginSeq` from its `LogTraceSummary`, not the chapter's). That seq is
+monotonic and unique across normal runs, segment seals, and engine restarts
+(unlike pipe slot IDs, which recycle within a run), **unless** the stream is
+wiped with `delete(stream, { all: true })`, which removes the control file and
+resets `logSeq` from `1`. Hosts that own a live subscription feed
 arriving events to the session via `ingestLive(event)`; while pinned, arrival
 paces delivery.
+
+Two DVR session caveats to keep in mind:
+
+- **Console scrollback across mid-run segment seals:** when an active segment
+  seals mid-run (at 16 MB or the 24-hour backstop), the next segment opens with
+  a keyframe whose console scrollback keeps at most the trailing **2,000 lines**,
+  truncates each line to **400 characters** without a marker, and normalizes
+  line endings via Python's `splitlines()` (splitting on `\r`, `\x0c`, `\x85`,
+  `\u2028`, `\u2029`, etc., and preserving blank lines as `''`). Seeking to a
+  position after a mid-run seal returns that bounded keyframe scrollback plus
+  subsequent output lines. Use `client.log.read(stream, { types: ['output'] })`
+  or `client.log.segment()` when you need exact, untruncated output across seals.
+- **Seeking before retained history:** calling `seek(pos)` with a timestamp
+  earlier than the first surviving segment span (for example, after
+  `delete(stream, { beforeTime })` or retention eviction) succeeds without error
+  or a truncation marker. Seeded reads return empty state (`getStatus()` returns
+  `null`, `getConsole()` returns `[]`, and `getTraces()` returns empty `open`
+  and `closed` arrays) when no segments survive or when the first surviving
+  segment starts a run; if earlier segments of a multi-segment run were dropped
+  so the first surviving segment is a mid-run continuation, seeded reads return
+  that segment's opening keyframe state instead. Compare `pos` against
+  `chapters()` / `getChapters()` (or use `read()`, which reports
+  `truncatedAtSeq`, or `getTrace()`, which throws) to detect positions before
+  the retention horizon.
 
 ## `streams()`
 
@@ -137,9 +170,10 @@ do {
 
 Every event carries the continuum stamps in its **body**, the only place they
 exist: `body.eventTime` (epoch seconds, stamped once at engine ingress) and
-`body.logSeq` (catalog-seeded, a fresh stream starts at 1 and continues from the
-recorded `lastSeq + 1` across runs and restarts; strictly monotonic): identical
-live and on replay. The DAP envelope's own `seq` is per-connection protocol
+`body.logSeq` (catalog-seeded: a fresh stream starts at 1 and continues from the
+recorded `lastSeq + 1` across normal runs, segment seals, and restarts,
+resetting to 1 only if the stream is wiped with `delete(stream, { all: true })`):
+identical live and on replay. The DAP envelope's own `seq` is per-connection protocol
 bookkeeping and says nothing about the continuum.
 
 ## `segment()`
@@ -168,8 +202,16 @@ use `read()` for filtered or narrow ranged queries.
 ## `delete()`
 
 Destructive. `beforeTime` drops segments wholly older than the cutoff (chapters
-trimmed, horizon advanced); `all` removes the entire stream including its control
-file.
+trimmed, horizon advanced). `all: true` deletes all sealed historical segments,
+clears the chapter list, and removes the control file — so the next fresh run
+restarts `logSeq` from `1` (previously held `logSeq` / `beginSeq` values may be
+reissued).
+
+Calling `delete(stream, { all: true })` **during a live run** deletes historical
+sealed segments and clears the chapter list, while the currently running run
+continues writing its active segment (its events remain readable via `read()`
+and `segment()`, though `chapters()` will not list that run's cleared chapter).
+Terminate the live run first if you want to clear the stream completely.
 
 ```typescript
 await client.log.delete(stream, { beforeTime: Date.now() / 1000 - 86400 });

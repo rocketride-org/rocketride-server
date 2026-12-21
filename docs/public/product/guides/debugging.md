@@ -128,8 +128,11 @@ for track in timeline['chapters']:
     print(track['beginTime'], track.get('endTime'), track.get('outcome'))
 ```
 
-Runs are kept for up to 7 days on a dev stream and up to 30 days on a deployment. See
-[Run logs](/clients/python/logs) and [Observability](/guides/observability).
+Runs are retained for 7 days on a dev stream and 30 days on a deployment; age
+eviction runs when the stream seals a new segment (there is no background store
+sweeper, so idle streams rely on `client.log.delete()` or bucket lifecycle
+policies). See [Run logs](/clients/python/logs) and
+[Observability](/guides/observability).
 To send traces and metrics to your own tooling, use the
 [OpenTelemetry bridge](/clients/python/otel-bridge).
 

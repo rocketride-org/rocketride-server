@@ -587,7 +587,13 @@ export class LogEventStream {
 	 * A seek only positions: it stops the current delivery at once (events
 	 * that arrive meanwhile are kept), and nothing is delivered until the
 	 * next `play()` or `show()`. A later transport call supersedes a seek
-	 * still reading: it then positions nothing (see OWNERSHIP).
+	 * still reading: it then positions nothing (see OWNERSHIP). Seeking before
+	 * the first surviving segment span (for example, into a deleted or evicted
+	 * range) succeeds without error or a truncation marker: seeded reads return
+	 * empty state (`getStatus()` is `null`, `getConsole()` is `[]`,
+	 * `getTraces()` has empty `open`/`closed` arrays) when no segments survive
+	 * or when the first surviving segment starts a run, or that segment's
+	 * opening keyframe state if it is a mid-run continuation.
 	 *
 	 * @param pos - Epoch seconds, or 'live' to pin to now.
 	 */
@@ -716,8 +722,15 @@ export class LogEventStream {
 	}
 
 	/**
-	 * The console exactly as it read at the position (terminal semantics:
-	 * the keyframe scrollback + everything printed since, last `n` lines).
+	 * Console scrollback at the position (terminal semantics: the segment
+	 * keyframe scrollback plus output printed since, last `n` lines).
+	 *
+	 * After a mid-run segment seal (16 MB or 24-hour backstop), the keyframe
+	 * scrollback holds at most the trailing 2,000 lines, truncates lines to
+	 * 400 characters without a marker, and normalizes line endings via Python's
+	 * `splitlines()` (preserving blank lines as `''`). Use
+	 * `client.log.read(stream, { types: ['output'] })` for exact raw output
+	 * across seals.
 	 *
 	 * @param n - Number of trailing lines wanted.
 	 * @returns The last `n` console lines as of the position.
@@ -757,7 +770,9 @@ export class LogEventStream {
 	 * One trace's complete event set (its call tree's raw material).
 	 *
 	 * IDENTITY CONTRACT: a trace is identified by its BEGIN event's continuum
-	 * seq — the only key that is unique forever. The flow events' `body.id`
+	 * seq — monotonic and unique across normal runs, segment seals, and engine
+	 * restarts (resetting to 1 only if the stream is wiped with
+	 * `delete(stream, { all: true })`). The flow events' `body.id`
 	 * is a pipe SLOT, reused across requests, and cannot name a trace.
 	 * Resolution is deterministic and position-independent: locate the
 	 * segment containing the seq (the span table carries each segment's

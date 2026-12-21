@@ -18,7 +18,7 @@ fix to the right phase. No re-running until the cause is identified and the fix 
    `log_chapters` to find the run → `log_read` for paged events (≤200/page; follow the cursor) →
    `log_traces` to list per-object traces → `log_trace` for one object's full per-node
    `enter`/`leave` with `lane`, `data`, `result`, `error`. Retention: 7 days dev / 30 days
-   deploy. A run started with `pipelineTraceLevel="none"` has chapters/console but **empty
+   deploy (evicted on segment seal; no background sweeper for idle streams). A run started with `pipelineTraceLevel="none"` has chapters/console but **empty
    traces** — re-run with `"summary"`/`"full"` for flow evidence. SDK: the same run log through a DVR session's
    `get_traces()` / `get_trace()` (Python) or `getTraces()` / `getTrace()` (TypeScript)
    (`client.log`); a `'flow'` monitor subscription shows a running run's `apaevt_flow` events

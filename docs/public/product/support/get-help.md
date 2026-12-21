@@ -104,7 +104,10 @@ debugging). See [run logs](/clients/python/logs) and the
 ### How long are run logs kept?
 
 7 days for dev runs, 30 days for deployments, on a bounded log ring,
-evicted earlier under storage pressure. See [run logs](/clients/python/logs).
+evicted earlier under storage pressure. Age eviction runs when a stream seals a
+new segment rather than via a background sweeper, so idle streams rely on
+explicit `client.log.delete()` or cloud bucket lifecycle policies. See
+[run logs](/clients/python/logs).
 
 ### My pipeline stopped by itself after ~15 minutes.
 

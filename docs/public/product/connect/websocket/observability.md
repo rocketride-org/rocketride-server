@@ -342,7 +342,8 @@ Besides `rrext_monitor`, sent the same way over the socket:
 
 - **No global run id.** There is no `event_id`, but task-built event bodies are
   stamped with `eventTime` and `logSeq` — a per-task sequence, strictly monotonic
-  across runs and engine restarts — and an engine's `apaevt_task` `begin` body
+  across normal runs, seals, and engine restarts (resetting to `1` only if the
+  stream is wiped with `delete(all=True)`) — and an engine's `apaevt_task` `begin` body
   carries `beginSeq` as the run's chapter key. Give each `begin` a run id of
   your own and close it on the next `end` of its `controlId`: one control can
   send several `begin`s without a `beginSeq`. Order within a task by

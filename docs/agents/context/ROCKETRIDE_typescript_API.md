@@ -849,7 +849,7 @@ if (org) {
 - `client.log.chapters(stream): Promise<LogChaptersResult>` — the whole timeline in one small read: per-run chapters (`beginTime`, `beginSeq`, `endTime`, `outcome`), segment activity spans, the retained window, the retention horizon (`horizonSeq`), and `completed` (false while a run is writing)
 - `client.log.read(stream, params?): Promise<LogReadResult>` — read a seq/time range of events, paged. Range forms: `fromSeq`/`toSeq`, `fromTime`/`toTime` (omit the upper bound for "to now"), or `fromTime` → `toSegment`. Optional `types` filters server-side (e.g. `['output']`); `maxEvents`/`maxBytes` bound the page. When the response carries `nextSeq`, pass it back as `cursor` to continue; `truncatedAtSeq` means the request reached below the retention horizon
 - `client.log.segment(stream, segment, params?): Promise<LogSegmentResult>` — one segment's raw JSONL bytes, chunked by byte offset (the bulk replay path). Every chunk ends on a line boundary, so each parses standalone; repeat with the returned `nextOffset` until `final`. The segment table (ids + time extents) comes from `chapters()`
-- `client.log.delete(stream, options): Promise<LogDeleteResult>` — destructive: `{ beforeTime }` drops segments wholly older than the cutoff; `{ all: true }` removes the entire stream
+- `client.log.delete(stream, options): Promise<LogDeleteResult>` — destructive: `{ beforeTime }` drops segments wholly older than the cutoff; `{ all: true }` removes sealed segments, clears the chapter list, and deletes the control file (so the next fresh run resets `logSeq` from `1`; during a live run it deletes historical sealed segments while the active run keeps writing its live log without a chapter entry)
 - `client.log.openEventStream(stream): LogEventStream` — open a DVR session (below); dispose with `closeEventStream()`
 
 ### LogEventStream — the DVR Session
@@ -862,7 +862,7 @@ const stream = client.log.openEventStream({ projectId: 'proj-123', source: 'webh
 await stream.seek('live');                    // or an epoch-seconds number
 const chapters = await stream.getChapters();  // runs: begin/end/outcome
 const status = await stream.getStatus();      // full status snapshot at the position
-const lines = await stream.getConsole(100);   // console exactly as it read at the position
+const lines = await stream.getConsole(100);   // console scrollback at the position (bounded at mid-run seals)
 const traces = await stream.getTraces(20);    // all in-flight + last 20 closed traces (n <= 50)
 
 // One trace's complete event set. Identity = the BEGIN event's continuum seq
@@ -878,6 +878,11 @@ stream.pause();                 // freeze the position (a later play resumes her
 console.log(stream.position()); // epoch seconds; rides the wall clock when live
 stream.closeEventStream();      // dispose (stops playback, releases the monitor)
 ```
+
+DVR session caveats:
+
+- `seek(pos)` before the first surviving segment span (after deletion or retention eviction) succeeds without error or a truncation marker: seeded reads return empty state (`null` status, `[]` console, empty `open`/`closed` traces) when no segments survive or when the first surviving segment starts a run, or that segment's opening keyframe state if it is a mid-run continuation.
+- `getConsole(n)` across a mid-run segment seal (16 MB or 24-hour backstop) seeds from the segment's keyframe scrollback, which holds at most the trailing 2,000 lines, truncates lines to 400 characters without a marker, and normalizes line endings via Python's `splitlines()` (preserving blank lines as `''`). Use `client.log.read(stream, { types: ['output'] })` for exact raw output across seals.
 
 **The one call: `show(pos, speed, cb)`.** "Show this time, and play forward": it does `seek`, the status seed and `play` for you. `cb` receives exactly one `{ snapshot: { position, status } }` first (the state at `pos`), then `{ event }` items in order, rolling into live. Use it for any view that follows a stream:
 
