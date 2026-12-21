@@ -171,14 +171,25 @@ def test_begin_global_app_corrupt_pem_upload_raises(rsa_private_key_pem, upload)
 
 
 @pytest.mark.parametrize(
-    'installation_id', ['../x', '12 34', '１２３', 'https://github.com/settings/installations/456']
+    'installation_id', ['../x', '12 34', '１２３', 'https://github.com/settings/installations/456', '0', '000', ' 0 ']
 )
-def test_begin_global_app_non_numeric_installation_id_raises(rsa_private_key_pem, installation_id):
+def test_begin_global_app_installation_id_the_node_refuses_raises(rsa_private_key_pem, installation_id):
+    """Refused while the config resolves, in the setting's words: validate, publish and a start check that too."""
     with scoped_stubs(_app_config(rsa_private_key_pem, installationId=installation_id)):
         from tool_github.IGlobal import IGlobal
 
         glb = _make_global(IGlobal)
-        with pytest.raises(ValueError, match='installation ID must be numeric'):
+        with pytest.raises(ConfigError, match='"app.installationId" must be a number greater than 0'):
+            glb.beginGlobal()
+
+
+@pytest.mark.parametrize('app_id', ['0', '000', '-1', '+0', ' 0 '])
+def test_begin_global_app_id_of_zero_or_less_raises_in_the_settings_words(rsa_private_key_pem, app_id):
+    with scoped_stubs(_app_config(rsa_private_key_pem, appId=app_id)):
+        from tool_github.IGlobal import IGlobal
+
+        glb = _make_global(IGlobal)
+        with pytest.raises(ConfigError, match='"app.appId" must be greater than 0 when it is a number'):
             glb.beginGlobal()
 
 
@@ -239,6 +250,12 @@ def test_validate_config_needs_no_pat_without_a_map():
 def test_validate_config_warns_on_missing_app_fields():
     warnings = _validate_warnings({'authType': 'app'})
     assert warnings == ['tool_github: App ID, private key required for GitHub App auth']
+
+
+def test_validate_config_refuses_a_non_numeric_installation_id(rsa_private_key_pem):
+    """An error, not a warning: the setting's pattern refuses it, so the config does not resolve."""
+    with pytest.raises(ConfigError, match='"app.installationId" must be a number greater than 0'):
+        _validate_warnings(_app_config(rsa_private_key_pem, installationId='../x'))
 
 
 def test_validate_config_no_warning_on_valid_app_config(rsa_private_key_pem):

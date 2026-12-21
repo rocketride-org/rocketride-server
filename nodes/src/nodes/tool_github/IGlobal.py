@@ -133,7 +133,7 @@ class IGlobal(IGlobalBase):
             if self.on_connection:
                 # The connection's fields, as stored: its personal access token
                 creds = self.server.credentials('github')
-                self.token = creds.fields['pat']
+                self.token = node_config.check_connection_token(creds.fields['pat'])
                 self._credential = credentials.PatCredential(self.token)
             elif 'appId' in auth:
                 self.app_id = auth['appId']
