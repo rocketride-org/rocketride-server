@@ -218,6 +218,8 @@ export class WorkspaceStore {
 	private diskLoaded = false;
 	/** The server and user the in-memory state was read for. */
 	private loadedOwner = '';
+	/** A global.json save was asked for before the file was read. */
+	private globalSaveHeld = false;
 
 	/** ONE debounce timer PER PARTITION. A single shared timer would drop a
 	 *  write to partition A when B changed inside the same window — which the
@@ -364,6 +366,7 @@ export class WorkspaceStore {
 	private forgetLoaded(): void {
 		clearTimeout(this.globalSaveTimer);
 		this.globalSaveTimer = undefined;
+		this.globalSaveHeld = false;
 		const attached = Object.keys(this.partitions);
 		this.partitions = {};
 		this.shellPrefs = {};
@@ -440,6 +443,9 @@ export class WorkspaceStore {
 			this.loaded = true;
 			this.commit();
 		}
+		// A shell write made during the read: on a server with no global.json
+		// yet it is still in memory, and nothing else would save it.
+		if (this.globalSaveHeld) this.scheduleGlobalWrite();
 	}
 
 	/** Overlays the shell-wide prefs onto a slice, for visual consistency. */
@@ -489,9 +495,28 @@ export class WorkspaceStore {
 		};
 	}
 
+	/**
+	 * Puts off a write to a partition whose file is being read (a first
+	 * attach, or the re-read for another server): made now it would seed
+	 * defaults, and they would be saved over the file.
+	 *
+	 * @param partition - The partition written to.
+	 * @param write - The write, run when the read lands.
+	 * @returns Whether the write was put off.
+	 */
+	private afterRead(partition: Partition, write: () => void): boolean {
+		const read = this.partitionLoads.get(partition);
+		if (!read || this.partitions[partition]) return false;
+		void read.then(write);
+		return true;
+	}
+
 	private scheduleGlobalWrite(): void {
+		if (!this.canSave()) return;
 		// Not before global.json is read: the body would be saved over the file.
-		if (!this.canSave() || !this.loaded) return;
+		// load() saves when the read lands.
+		this.globalSaveHeld = !this.loaded;
+		if (!this.loaded) return;
 		clearTimeout(this.globalSaveTimer);
 		this.globalSaveTimer = setTimeout(() => {
 			this.client!.fsWriteJson(partitionPath(this.workspaceDir, SHELL_PARTITION), this.globalFileBody()).catch(() => {});
@@ -631,6 +656,7 @@ export class WorkspaceStore {
 	 * @param value - The override, or undefined to delete it.
 	 */
 	public updateSetting = (partition: Partition, key: string, value: SettingValue | undefined): void => {
+		if (this.afterRead(partition, () => this.updateSetting(partition, key, value))) return;
 		if (partition === SHELL_PARTITION) {
 			const next = { ...this.shellSettings };
 			if (value === undefined) delete next[key];
@@ -703,6 +729,7 @@ export class WorkspaceStore {
 	 * @param value - The value, stored verbatim.
 	 */
 	public setPref(partition: Partition, key: string, value: unknown): void {
+		if (this.afterRead(partition, () => this.setPref(partition, key, value))) return;
 		if (partition === SHELL_PARTITION) {
 			this.shellPrefs = { ...this.shellPrefs, [key]: value };
 			this.scheduleGlobalWrite();
@@ -743,6 +770,7 @@ export class WorkspaceStore {
 	 * @param value - The value, stored verbatim. `undefined` DELETES it.
 	 */
 	public setAppStateKey(partition: Partition, key: string, value: unknown): void {
+		if (this.afterRead(partition, () => this.setAppStateKey(partition, key, value))) return;
 		const current = this.partitions[partition] ?? makeDefaultAppState();
 		const appState = { ...current.appState };
 		if (value === undefined) delete appState[key];

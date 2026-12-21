@@ -85,3 +85,29 @@ test('a shell pref set while global.json is still being read is not saved over i
 	await settle();
 	assert.deepEqual([writes, store.settingsFor(SHELL)], [[], { kept: 1 }]);
 });
+
+test('a write made while its file is being read is merged into the file, and saved where there is no file yet', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const held: Array<() => void> = [];
+	const writes: Record<string, unknown> = {};
+	const client = {
+		// A server with no global.json yet; the tool's file is there.
+		fsReadJson: (path: string) => new Promise((resolve, reject) => held.push(() => (path === GLOBAL ? reject(new Error('ENOENT')) : resolve({ prefs: { kept: 1 }, appState: { doc: 1 } })))),
+		fsWriteJson: async (path: string, body: unknown) => void (writes[path] = body),
+	} as unknown as RocketRideClient;
+	const store = new WorkspaceStore({ defaultAppId: 'vscode', headless: true });
+	store.setConnection(client, true);
+	void store.ensurePartition(TOOL);
+	// The extension host's own writers call the store directly, without waiting for the read.
+	store.setPref(SHELL, 'theme', 'dark');
+	store.setPref(TOOL, 'x', 1);
+	store.setAppStateKey(TOOL, 'doc2', 2);
+	store.updateSetting(TOOL, 'y', 3);
+	for (const release of held) release();
+	await settle();
+	t.mock.timers.tick(1000);
+	assert.deepEqual(writes, {
+		[GLOBAL]: { version: 3, activeAppId: 'vscode', shellPrefs: { theme: 'dark' }, settings: {} },
+		[TOOL_FILE]: { prefs: { kept: 1, x: 1 }, appState: { doc: 1, doc2: 2 }, settings: { y: 3 } },
+	});
+});

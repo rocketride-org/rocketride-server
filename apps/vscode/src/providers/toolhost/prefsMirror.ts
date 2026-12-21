@@ -70,10 +70,6 @@ export function startPrefsMirror(deps: IPrefsMirrorDeps): { store: WorkspaceStor
 
 	const impls: OpImplTable<HostOpMap> = {
 		'shell.setPref': async (p) => {
-			// Read the partition first: a write during its read (a first attach,
-			// or the re-read after a change of server) would seed defaults and
-			// save them over the file.
-			await store.ensurePartition(p.partition);
 			store.setPref(p.partition, p.key, p.value);
 		},
 		// Always publishes, even for an empty bag — the realm's `ready` hangs
@@ -83,7 +79,6 @@ export function startPrefsMirror(deps: IPrefsMirrorDeps): { store: WorkspaceStor
 			publish(p.partition);
 		},
 		'shell.updateSetting': async (p) => {
-			await store.ensurePartition(p.partition);
 			store.updateSetting(p.partition, p.key, p.value);
 		},
 		'shell.settings.attach': async (p) => {
