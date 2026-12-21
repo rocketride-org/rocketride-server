@@ -338,9 +338,11 @@ def test_ending_an_instance_mid_stream_does_not_play_what_was_cached(monkeypatch
 
     inst = _fresh_instance()
     from ai.common.avi import reader
+    from audio_player.player import Player
 
     started = []
     monkeypatch.setattr(reader.AVIReader, '_start_decoder', lambda self: started.append(self))
+    monkeypatch.setattr(Player, 'STOP_TIMEOUT', 0.2)
 
     inst.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', b'')
     inst.writeAudio(AVI_ACTION.WRITE, 'audio/wav', b'not a stream ffmpeg reads from stdin')

@@ -358,6 +358,8 @@ class AVIReader(ABC):
         reads to EOF and reports the end, later writes are dropped, and ``stop()`` at
         the end of the stream joins the threads. It never waits, so it may be called
         from the data thread's callback, where ``stop()`` would wait on its own join.
+        Called while the input is still being cached (ffmpeg not started yet), it
+        makes ``stop()`` drop the cache instead of decoding it.
         """
         # start() creates the handle; before it there is nothing to end
         process = getattr(self, '_ffmpeg_process', None)
@@ -380,10 +382,12 @@ class AVIReader(ABC):
 
         Raises:
             Exception: The first error the data callback raised on the data thread.
+            RuntimeError: A piped ffmpeg produced no output for ``STALL_TIMEOUT``
+                seconds while no callback ran, so this method ended it; the output
+                is incomplete.
             RuntimeError: ffmpeg exited nonzero by itself (it could not read or
                 decode the input); its last stderr line is in the message. An exit
-                the consumer caused (``end_decoding``) or this method's own kill
-                after the wait timed out is not reported here.
+                the consumer caused (``end_decoding``) is not reported here.
         """
         debug(f'[Reader] Stopping {self._name}')
 
