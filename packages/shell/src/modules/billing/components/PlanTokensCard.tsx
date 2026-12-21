@@ -31,7 +31,8 @@
  * left show as a ring (`PlanRing`). Where the host lets it, anyone can
  * minimise the box to its ring and open it again; the choice is saved
  * (`usePlanBoxMinimised`). A server that sells no plans (open source) sends
- * no platformPlan with its sign-in reply, and the card draws nothing there.
+ * no platformPlan with its sign-in reply, and the card draws nothing there;
+ * nor while the server could not read the org's plan (`shownPlan`).
  *
  * Two parts: `PlanTokensCardView` is props in, callbacks out (what the tests
  * draw), and `PlanTokensCard` reads the signed-in user and wires the shell's
@@ -47,7 +48,7 @@ import { formatCount, TOKEN_RESOURCE } from '../../account/components/billingRea
 import { alertWords, allowanceCaption, isMinimised, MINIMISED_BELOW, PLAN_ACTION_LABEL, planActions, planAlert, planName, planSummary, ringPercent } from '../planBox';
 import type { PlanAction } from '../planBox';
 import { usePlanBoxMinimised } from '../usePlanBoxMinimised';
-import { holdsPlatformPlan, PLATFORM_APP_ID, PLATFORM_APP_NAME } from '../platform';
+import { holdsPlatformPlan, PLATFORM_APP_ID, PLATFORM_APP_NAME, shownPlan } from '../platform';
 import type { PlatformPlan } from '../platform';
 import type { CreditBalance } from '../types';
 import type { CheckoutPlan } from '../../checkout';
@@ -79,14 +80,24 @@ const BOX_ID = 'rr-plan-box';
 // READS
 // =============================================================================
 
+/** The last token balance a reply carried for each org. */
+const lastTokens = new Map<string, number>();
+
 /**
- * The org's token balance: the net balance of the token resource.
+ * The org's token balance: the net balance of the token resource. An org's
+ * balance, once on record, stays on record, so a later reply without it is
+ * one whose wallet could not be read (the server still answers the sign-in):
+ * the last balance the org's replies carried stands.
  *
  * @param credits - The sign-in reply's credits, when it carries them.
- * @returns The balance; 0 when the reply carries none, below 0 when the org owes tokens.
+ * @param orgId - The org the reply is for.
+ * @returns The balance; the last one known, or 0, when the reply carries none; below 0 when the org owes tokens.
  */
-export function tokenBalance(credits: CreditBalance | null | undefined): number {
-	return credits?.balances?.[TOKEN_RESOURCE] ?? 0;
+export function tokenBalance(credits: CreditBalance | null | undefined, orgId = ''): number {
+	const tokens = credits?.balances?.[TOKEN_RESOURCE];
+	if (typeof tokens !== 'number') return lastTokens.get(orgId) ?? 0;
+	lastTokens.set(orgId, tokens);
+	return tokens;
 }
 
 // =============================================================================
@@ -321,7 +332,7 @@ export function PlanTokensCard({ minimisable = false, windowWidth = MINIMISED_BE
 	const client = isConnected ? shellClient : null;
 	// The token packs on sale, loaded when the purchase dialog is asked for; null while it is closed
 	const [packs, setPacks] = useState<CheckoutPlan[] | null>(null);
-	const plan = user?.platformPlan;
+	const plan = shownPlan(user?.platformPlan);
 	const orgId = user?.organization?.id ?? '';
 	const held = holdsPlatformPlan(plan);
 	injectPlanBoxStyles();
@@ -372,7 +383,7 @@ export function PlanTokensCard({ minimisable = false, windowWidth = MINIMISED_BE
 	}, [minimised]);
 
 	// The ring sweeps in once per balance
-	const tokens = tokenBalance((user as { credits?: CreditBalance } | null)?.credits);
+	const tokens = tokenBalance((user as { credits?: CreditBalance } | null)?.credits, orgId);
 	const sweepKey = `${user?.userId ?? ''}|${orgId}|${tokens}|${ringPercent(tokens, plan?.allowance?.tokens ?? null)}`;
 	const hasPlan = !!plan;
 	useEffect(() => (hasPlan && boxRef.current ? arrive(boxRef.current, sweepKey) : undefined), [sweepKey, hasPlan]);

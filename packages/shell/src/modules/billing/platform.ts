@@ -69,6 +69,21 @@ export interface PlatformPlan {
 	allowance?: PlanAllowance | null;
 }
 
+/** The status a reply gives the plan when the server could not read it; the org is then treated as holding none. */
+export const PLAN_UNREAD = 'unknown';
+
+/**
+ * The plan the Desktop's plan box shows: none on a server that sells no
+ * plans, and none while the server could not read the org's plan (a guess
+ * would offer a paying org the Free plan's checkout).
+ *
+ * @param plan - The sign-in reply's platformPlan.
+ * @returns The plan, or undefined.
+ */
+export function shownPlan(plan: PlatformPlan | undefined | null): PlatformPlan | undefined {
+	return plan && plan.status !== PLAN_UNREAD ? plan : undefined;
+}
+
 /** The subscription statuses under which an org holds its plan. */
 const HELD = new Set(['active', 'trialing', 'past_due']);
 

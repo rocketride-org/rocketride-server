@@ -41,10 +41,10 @@ import React from 'react';
 import { ConnectionManager } from '../../../connection/connection';
 import { ShellIdentityContext } from '../../../hooks/useAuthUser';
 import { findAll, shallow } from '../../../util/testShallow';
-import { PLATFORM_APP_ID, PLATFORM_APP_NAME } from '../platform';
+import { PLAN_UNREAD, PLATFORM_APP_ID, PLATFORM_APP_NAME } from '../platform';
 import type { PlatformPlan } from '../platform';
 import { NO_PLAN } from '../planBox';
-import { BILLING_SECTION_ID, NO_PLAN_SENTENCE, PlanTokensCard, PlanTokensCardView } from './PlanTokensCard';
+import { BILLING_SECTION_ID, NO_PLAN_SENTENCE, PlanTokensCard, PlanTokensCardView, tokenBalance } from './PlanTokensCard';
 import { PlanRing } from './PlanRing';
 import { PB } from './planBoxStyles';
 import type { PlanTokensCardViewProps } from './PlanTokensCard';
@@ -198,9 +198,10 @@ function rings(tree: React.ReactElement): AnyProps[] {
 	return findAll(tree, (element) => element.type === PlanRing).map((each) => each.props as AnyProps);
 }
 
-test('nothing is drawn with nobody signed in, or on a server that sells no plans', () => {
+test('nothing is drawn with nobody signed in, on a server that sells no plans, or while the plan could not be read', () => {
 	assert.equal(card(null), null);
 	assert.equal(card(user(undefined, true)), null);
+	assert.equal(card(user({ ...NONE, status: PLAN_UNREAD }, true)), null);
 });
 
 test('an admin of an org on the Free plan sees "Free plan", what a paid plan is for, the balance, a big Choose a plan and a Buy tokens link', () => {
@@ -353,4 +354,11 @@ test('the card starts minimised only when minimisable and on a narrow window', (
 		const first = React.Children.toArray((element.props as { children?: React.ReactNode }).children)[0] as React.ReactElement;
 		assert.equal((first.props as AnyProps).minimised, minimised, `${minimisable} ${windowWidth}`);
 	}
+});
+
+test("a reply whose wallet could not be read keeps the org's last balance; with none known it is 0", () => {
+	assert.equal(tokenBalance({ balances: {} } as never, 'org-wallet'), 0);
+	assert.equal(tokenBalance({ balances: { tokens: 13580 } } as never, 'org-wallet'), 13580);
+	assert.equal(tokenBalance({ balances: {} } as never, 'org-wallet'), 13580);
+	assert.equal(tokenBalance({ balances: {} } as never, 'org-other'), 0);
 });

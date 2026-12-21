@@ -68,6 +68,7 @@ import type { Day1Layout, Day1TileSize } from './day1Layout';
 import { PlanTokensCard } from '../billing/components/PlanTokensCard';
 import { usePlanBoxMinimised } from '../billing/usePlanBoxMinimised';
 import { isMinimised, MINIMISED_BELOW, railOn } from '../billing/planBox';
+import { shownPlan } from '../billing/platform';
 import { PlanRail, useRailRoom } from './PlanRail';
 import { PB } from '../billing/components/planBoxStyles';
 import { useViewportSize } from '../../hooks/useViewportSize';
@@ -524,7 +525,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// Greeting — picked once per mount so it stays stable through re-renders.
 	// The plan box has a column of its own only where there is one to draw
 	const authUser = useAuthUser();
-	const hasPlanBox = showHeader && !!authUser?.platformPlan;
+	const hasPlanBox = showHeader && !!shownPlan(authUser?.platformPlan);
 	// With the host's anchor and room for it, the box hangs at the window's right edge under the account
 	// button and the content keeps clear of the open card; with the anchor but too narrow a window, it takes
 	// its own line under the greeting. Without an anchor (older hosts, or a host whose account button is hidden
