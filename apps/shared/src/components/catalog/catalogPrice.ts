@@ -18,7 +18,7 @@ import { publisherOf, ROCKETRIDE_DEVELOPER_ID, type ListingEntry } from './listi
 // =============================================================================
 
 /**
- * One price in words: "$12 a month", "$12.50 a year". Cents show only when
+ * One price in words: "$12 a month", "$12.50 a year", "$5" once. Cents show only when
  * the amount is not whole. A currency other than USD shows its code
  * ("12 EUR a month").
  *
@@ -30,7 +30,8 @@ function onePrice(price: { amountCents: number; currency: string; interval: stri
 	const amount = cents % 100 === 0 ? String(cents / 100) : (cents / 100).toFixed(2);
 	const currency = (price.currency || 'usd').toUpperCase();
 	const money = currency === 'USD' ? `$${amount}` : `${amount} ${currency}`;
-	return price.interval ? `${money} a ${price.interval}` : money;
+	// A one-time price has no interval to say
+	return price.interval && price.interval !== 'one_time' ? `${money} a ${price.interval}` : money;
 }
 
 /**

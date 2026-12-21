@@ -23,6 +23,7 @@ test('price in words: the lowest price, its interval and currency', () => {
 	assert.equal(priceWords(entry({ appPrices: [month(1250)] })), '$12.50 a month');
 	assert.equal(priceWords(entry({ appPrices: [{ amountCents: 9900, currency: 'usd', interval: 'year' }] })), '$99 a year');
 	assert.equal(priceWords(entry({ appPrices: [{ amountCents: 1200, currency: 'eur', interval: 'month' }] })), '12 EUR a month');
+	assert.equal(priceWords(entry({ appPrices: [{ amountCents: 500, currency: 'usd', interval: 'one_time' }] })), '$5');
 	assert.equal(priceWords(entry({ appPrices: [month(1900), month(900), month(1500)] })), 'From $9 a month');
 	assert.equal(priceWords(entry()), null);
 });
