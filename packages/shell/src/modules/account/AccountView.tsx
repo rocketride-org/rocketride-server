@@ -37,7 +37,7 @@ import { OrganizationPanel } from './components/OrganizationPanel';
 import { TeamsPanel } from './components/TeamsPanel';
 import { MembersPanel } from './components/MembersPanel';
 import { ProfilePane, WorkspacesPane } from './components/SettingsPanes';
-import { PeoplePane, TeamsPane } from './components/TeamsPanes';
+import { TeamsPane } from './components/TeamsPanes';
 import { AccountPaneContext } from './accountPane';
 
 // =============================================================================
@@ -453,7 +453,7 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 						<ContentHeader title="Members" subtitle="Everyone in this organization and their roles." />
 						<div style={commonStyles.tabContent}>
 							{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 }}>{sectionError}</p>}
-							<MembersPanel members={members} teams={teams} profile={profile} isOrgAdmin={isOrgAdmin} onInviteMember={onInviteMember} onUpdateMemberRole={onUpdateMemberRole} onRemoveMember={onRemoveMember} onResendInvite={onResendInvite} />
+							<MembersPanel members={members} teams={teams} profile={authUser ?? profile} isOrgAdmin={isOrgAdmin} onInviteMember={onInviteMember} onUpdateMemberRole={onUpdateMemberRole} onRemoveMember={onRemoveMember} onResendInvite={onResendInvite} />
 						</div>
 					</>
 				),
@@ -502,7 +502,7 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 				{embeddedSection === 'profile' && pane === 'people' && (
 					<div className="rr-set-stack">
 						{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, margin: 0 }}>{sectionError}</p>}
-						<PeoplePane members={members} teams={teams} authUser={authUser ?? profile} isOrgAdmin={isOrgAdmin} onInviteMember={onInviteMember} onRemoveMember={onRemoveMember} onResendInvite={onResendInvite} onUpdateMemberRole={onUpdateMemberRole} onNavigateSection={onNavigateSection} />
+						<MembersPanel members={members} teams={teams} profile={authUser ?? profile} isOrgAdmin={isOrgAdmin} onInviteMember={onInviteMember} onUpdateMemberRole={onUpdateMemberRole} onRemoveMember={onRemoveMember} onResendInvite={onResendInvite} onNavigateSection={onNavigateSection} />
 					</div>
 				)}
 				{embeddedSection === 'billing' && (

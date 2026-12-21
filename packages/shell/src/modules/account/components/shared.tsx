@@ -16,6 +16,7 @@
 
 import React from 'react';
 import type { CSSProperties } from 'react';
+import { showToast } from '../../../components/toast/Toast';
 import { commonStyles } from '../../../themes/styles';
 
 // =============================================================================
@@ -360,3 +361,47 @@ export const ExpiryOpts: React.FC<{ value: number | null; onChange: (v: number |
 		))}
 	</div>
 );
+
+// =============================================================================
+// PERSON ROW
+// =============================================================================
+
+/** One person: initials, name with "(you)" and a role pill, the email under it, then what is on the right. */
+export const PersonRow: React.FC<{ name: string; email?: string; you?: boolean; role?: string; invited?: boolean; children?: React.ReactNode }> = ({ name, email, you, role, invited, children }) => (
+	<div className="rr-set-person">
+		<span className={`rr-set-av${invited ? ' is-invited' : ''}`} aria-hidden="true">
+			{initials(name, email ?? '')}
+		</span>
+		<div className="rr-set-pmain">
+			<div className="rr-set-pname">
+				<span>{name || email}</span>
+				{you && <span className="rr-set-you">(you)</span>}
+				{role && <span className="rr-set-role">{role}</span>}
+			</div>
+			{email && <span className="rr-set-mail">{email}</span>}
+		</div>
+		{children}
+	</div>
+);
+
+// =============================================================================
+// ATTEMPT
+// =============================================================================
+
+/**
+ * Runs a change and says how it went.
+ *
+ * @param action - The change.
+ * @param done - The toast after it.
+ * @returns True when it went.
+ */
+export async function attempt(action: () => Promise<unknown>, done: string): Promise<boolean> {
+	try {
+		await action();
+		if (done) showToast(done);
+		return true;
+	} catch (err) {
+		showToast(err instanceof Error && err.message ? err.message : 'That could not be changed. Try again.');
+		return false;
+	}
+}

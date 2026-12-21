@@ -14,10 +14,6 @@
 // requests, its apps (Add app from your Desktop, Remove) and the whole
 // workspace's page, "Everyone", for its admins.
 //
-// People: everyone in the workspace with their teams as chips, then who is
-// invited, with Invite people, Resend and Cancel invite for admins, and
-// the workspace role and Remove from workspace in a row's "..." menu.
-//
 // Drawn with the Settings classes, so each host's theme shows through. The
 // changes go through the account provider's calls; a team's apps change
 // through the app's publish targets, as Share does on the Desktop.
@@ -34,7 +30,7 @@ import { shareTargets } from '../../desktop/teamShare';
 import { requestsOn } from '../../requests/requestRule';
 import { TileIcon } from '../../desktop/TileIcon';
 import type { ConnectResult, MemberRecord, TeamDetail, TeamRecord } from '../types';
-import { initials, PERMS } from './shared';
+import { DEFAULT_TEAM_PERMS, PERMS, PersonRow, attempt } from './shared';
 
 // =============================================================================
 // RULES (pure)
@@ -42,9 +38,6 @@ import { initials, PERMS } from './shared';
 
 /** The id of the whole workspace's own page. */
 const EVERYONE = '@org';
-
-/** The permissions a person gets on a team they are added to or invited into. */
-const TEAM_PERMS = ['task.control', 'task.monitor'];
 
 /**
  * Names as a sentence: "Ana", "Ana and Bo", "Ana, Bo and Cy".
@@ -118,42 +111,6 @@ const TeamName: React.FC<{ name: string; isDefault: boolean }> = ({ name, isDefa
 		{isDefault && <span className="rr-set-default">(default)</span>}
 	</>
 );
-
-/** One person: initials, name with "(you)" and a role pill, the email under it, then what is on the right. */
-const PersonRow: React.FC<{ name: string; email?: string; you?: boolean; role?: string; invited?: boolean; children?: React.ReactNode }> = ({ name, email, you, role, invited, children }) => (
-	<div className="rr-set-person">
-		<span className={`rr-set-av${invited ? ' is-invited' : ''}`} aria-hidden="true">
-			{initials(name, email ?? '')}
-		</span>
-		<div className="rr-set-pmain">
-			<div className="rr-set-pname">
-				<span>{name || email}</span>
-				{you && <span className="rr-set-you">(you)</span>}
-				{role && <span className="rr-set-role">{role}</span>}
-			</div>
-			{email && <span className="rr-set-mail">{email}</span>}
-		</div>
-		{children}
-	</div>
-);
-
-/**
- * Runs a change and says how it went.
- *
- * @param action - The change.
- * @param done - The toast after it.
- * @returns True when it went.
- */
-async function attempt(action: () => Promise<unknown>, done: string): Promise<boolean> {
-	try {
-		await action();
-		if (done) showToast(done);
-		return true;
-	} catch (err) {
-		showToast(err instanceof Error && err.message ? err.message : 'That could not be changed. Try again.');
-		return false;
-	}
-}
 
 // =============================================================================
 // TEAMS
@@ -390,7 +347,7 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 		const names: string[] = [];
 		for (const id of adding) {
 			const p = members.find((m) => m.userId === id);
-			if (await attempt(() => onAddTeamMember({ teamId: team.id, userId: id, permissions: TEAM_PERMS }), '')) names.push((p?.displayName || p?.email || '').split(/\s+/)[0] ?? '');
+			if (await attempt(() => onAddTeamMember({ teamId: team.id, userId: id, permissions: DEFAULT_TEAM_PERMS }), '')) names.push((p?.displayName || p?.email || '').split(/\s+/)[0] ?? '');
 		}
 		if (names.length) showToast(`${nameList(names)} ${names.length === 1 ? 'is' : 'are'} on ${team.name} now.`);
 		setAdding(null);
@@ -707,286 +664,5 @@ const AppsCard: React.FC<IAppsCardProps> = ({ authUser, listId, listName, people
 			</div>
 			{!target && <p className="rr-set-note">{everyone ? 'Only workspace admins change this list.' : 'Only people with permission change this list.'}</p>}
 		</div>
-	);
-};
-
-// =============================================================================
-// PEOPLE
-// =============================================================================
-
-/** Props for {@link PeoplePane}. */
-export interface IPeoplePaneProps {
-	members: MemberRecord[];
-	teams: TeamRecord[];
-	authUser: ConnectResult | null;
-	isOrgAdmin: boolean;
-	onInviteMember: (params: { email: string; givenName: string; familyName: string; role: string; teamAssignments?: Array<{ teamId: string; permissions: string[] }>; devTeamId?: string }) => Promise<void>;
-	onRemoveMember: (userId: string) => Promise<void>;
-	onResendInvite: (userId: string) => Promise<void>;
-	onUpdateMemberRole: (userId: string, role: string) => Promise<void>;
-	/** Opens another Settings section (a team chip opens Teams). */
-	onNavigateSection?: ((sectionId: string) => void) | undefined;
-}
-
-/** The shape of an email address, checked before the server sees it. */
-const EMAIL_RE = /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/;
-
-/**
- * An invite's sent day, "3 Dec".
- *
- * @param iso - When it was sent.
- * @returns The day, or ''.
- */
-function sentDay(iso: string | null | undefined): string {
-	if (!iso) return '';
-	const d = new Date(iso);
-	return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
-}
-
-/**
- * Settings > Workspace > People.
- *
- * @param props - See {@link IPeoplePaneProps}.
- * @returns The pane.
- */
-export const PeoplePane: React.FC<IPeoplePaneProps> = ({ members, teams, authUser, isOrgAdmin, onInviteMember, onRemoveMember, onResendInvite, onUpdateMemberRole, onNavigateSection }) => {
-	injectSettingsStyles();
-	const me = authUser?.userId ?? '';
-	const ws = authUser?.organization?.name ?? 'the workspace';
-	const defaultId = authUser?.organization?.defaultDevTeamId ?? null;
-	const [inviting, setInviting] = useState(false);
-	const [removing, setRemoving] = useState<string | null>(null);
-	const [sent, setSent] = useState<string | null>(null);
-	const [busy, setBusy] = useState(false);
-	const byName = (a: MemberRecord, b: MemberRecord): number => (b.userId === me ? 1 : 0) - (a.userId === me ? 1 : 0) || a.displayName.localeCompare(b.displayName);
-	const joined = members.filter((m) => m.status !== 'pending').sort(byName);
-	const invited = members.filter((m) => m.status === 'pending').sort(byName);
-
-	/** Sends an invite again; the button says Sent for a moment. */
-	const resend = async (m: MemberRecord): Promise<void> => {
-		if (await attempt(() => onResendInvite(m.userId), `Invite sent again to ${m.email}.`)) {
-			setSent(m.userId);
-			setTimeout(() => setSent((s) => (s === m.userId ? null : s)), 2000);
-		}
-	};
-
-	/** Removes someone from the workspace (or cancels their invite). */
-	const remove = async (m: MemberRecord, invite: boolean): Promise<void> => {
-		setBusy(true);
-		await attempt(() => onRemoveMember(m.userId), invite ? `Cancelled the invite to ${m.email}.` : `${m.displayName || m.email} is no longer in ${ws}.`);
-		setRemoving(null);
-		setBusy(false);
-	};
-
-	/** A person's teams as chips: two, then +N. */
-	const chips = (m: MemberRecord): React.ReactNode => {
-		const ts = m.teams ?? [];
-		if (!ts.length) return null;
-		return (
-			<span className="rr-set-chips">
-				{ts.slice(0, 2).map((t) => (
-					<button key={t.id} type="button" className="rr-set-chip" onClick={() => onNavigateSection?.('workspace:teams')}>
-						{t.name}
-					</button>
-				))}
-				{ts.length > 2 && (
-					<span className="rr-set-chip is-more" title={ts.slice(2).map((t) => t.name).join(', ')}>
-						+{ts.length - 2}
-					</span>
-				)}
-			</span>
-		);
-	};
-
-	return (
-		<div className="rr-set-stack">
-			<div className="rr-set-card">
-				<div className="rr-set-card-head">
-					<h4>
-						In the workspace <QuietCount n={joined.length} />
-					</h4>
-					{isOrgAdmin ? (
-						<button type="button" className="rr-set-btn is-ink" aria-expanded={inviting} disabled={inviting} onClick={() => setInviting(true)}>
-							<UserPlus size={14} aria-hidden="true" />
-							Invite people
-						</button>
-					) : (
-						<span className="rr-set-note" style={{ margin: 0 }}>
-							Only workspace admins can invite.
-						</span>
-					)}
-				</div>
-				{inviting && <InviteForm ws={ws} teams={teams} defaultId={defaultId} members={members} onInvite={onInviteMember} onClose={() => setInviting(false)} />}
-				{joined.map((m) => {
-					const isMe = m.userId === me;
-					return (
-						<React.Fragment key={m.userId}>
-							<PersonRow name={m.displayName} email={isOrgAdmin || isMe ? m.email : ''} you={isMe} role={m.role === 'admin' ? 'Admin' : ''}>
-								{chips(m)}
-								{isOrgAdmin && !isMe && (
-									<RowMenu
-										label={`More for ${m.displayName || m.email}`}
-										items={[
-											{ label: m.role === 'admin' ? 'Make member' : 'Make workspace admin', onPick: () => void attempt(() => onUpdateMemberRole(m.userId, m.role === 'admin' ? 'member' : 'admin'), `${m.displayName || m.email} is ${m.role === 'admin' ? 'a member' : 'a workspace admin'} now.`) },
-											{ label: 'Remove from workspace', onPick: () => setRemoving(m.userId) },
-										]}
-									/>
-								)}
-							</PersonRow>
-							{removing === m.userId && (
-								<div className="rr-set-person-ask">
-									<Ask yes="Remove" busy={busy} onYes={() => void remove(m, false)} onNo={() => setRemoving(null)}>
-										Remove <b>{m.displayName || m.email}</b> from {ws}? They lose its Desktop, its teams and what was shared with them.
-									</Ask>
-								</div>
-							)}
-						</React.Fragment>
-					);
-				})}
-				{isOrgAdmin && joined.length === 1 && joined[0]?.userId === me && !invited.length && (
-					<p className="rr-set-note" style={{ margin: '0 0 14px', paddingLeft: 44 }}>
-						Invite people to share apps with them.
-					</p>
-				)}
-			</div>
-			{invited.length > 0 && (
-				<div className="rr-set-card">
-					<div className="rr-set-card-head">
-						<h4>
-							Invited <QuietCount n={invited.length} />
-						</h4>
-					</div>
-					{invited.map((m) => {
-						const day = sentDay(m.createdAt);
-						return (
-							<PersonRow key={m.userId} name={m.displayName || m.email} email={isOrgAdmin ? `${m.email}${day ? `, sent ${day}` : ''}` : day ? `Invited ${day}` : ''} invited>
-								{isOrgAdmin && (
-									<span className="rr-set-pacts">
-										{sent === m.userId ? (
-											<span className="rr-set-note" style={{ margin: 0, lineHeight: '28px' }}>
-												Sent
-											</span>
-										) : (
-											<button type="button" className="rr-set-btn is-quiet" aria-label={`Resend the invite to ${m.email}`} onClick={() => void resend(m)}>
-												Resend
-											</button>
-										)}
-										<button type="button" className="rr-set-btn is-quiet" disabled={busy} aria-label={`Cancel the invite to ${m.email}`} onClick={() => void remove(m, true)}>
-											Cancel invite
-										</button>
-									</span>
-								)}
-							</PersonRow>
-						);
-					})}
-				</div>
-			)}
-		</div>
-	);
-};
-
-/** Props for {@link InviteForm}. */
-interface IInviteFormProps {
-	ws: string;
-	teams: TeamRecord[];
-	defaultId: string | null;
-	members: MemberRecord[];
-	onInvite: IPeoplePaneProps['onInviteMember'];
-	onClose: () => void;
-}
-
-/**
- * The invite form: an email and a name, the teams they join (the default
- * team ticked to start) and their role.
- *
- * @param props - See {@link IInviteFormProps}.
- * @returns The form.
- */
-const InviteForm: React.FC<IInviteFormProps> = ({ ws, teams, defaultId, members, onInvite, onClose }) => {
-	const [email, setEmail] = useState('');
-	const [name, setName] = useState('');
-	const [picked, setPicked] = useState<string[]>(() => (defaultId && teams.some((t) => t.id === defaultId) ? [defaultId] : teams[0] ? [teams[0].id] : []));
-	const [role, setRole] = useState<'member' | 'admin'>('member');
-	const [error, setError] = useState<string | null>(null);
-	const [busy, setBusy] = useState(false);
-
-	/** Checks the form, then sends the invite. */
-	const submit = async (e: React.FormEvent): Promise<void> => {
-		e.preventDefault();
-		const address = email.trim().toLowerCase();
-		const who = name.trim().replace(/\s+/g, ' ');
-		const there = members.find((m) => m.email.toLowerCase() === address);
-		if (!address) return setError('Add their email.');
-		if (!EMAIL_RE.test(address)) return setError('That email does not look right.');
-		if (there) return setError(there.status === 'pending' ? 'Already invited.' : `${there.displayName || there.email} is already in ${ws}.`);
-		if (!who) return setError('Add their name.');
-		if (teams.length && !picked.length) return setError('Pick at least one team.');
-		const [givenName = '', ...rest] = who.split(' ');
-		setBusy(true);
-		setError(null);
-		try {
-			await onInvite({ email: address, givenName, familyName: rest.join(' '), role, teamAssignments: picked.map((teamId) => ({ teamId, permissions: TEAM_PERMS })), ...(picked[0] ? { devTeamId: picked[0] } : {}) });
-			showToast(`Invite sent to ${address}.`);
-			onClose();
-		} catch (err) {
-			setError(err instanceof Error && err.message ? err.message : 'That invite did not go. Try again.');
-		} finally {
-			setBusy(false);
-		}
-	};
-
-	return (
-		<form className="rr-set-form" style={{ borderTop: '1px solid var(--rr-border)' }} onSubmit={(e) => void submit(e)} noValidate aria-label={`Invite people to ${ws}`}>
-			<p className="rr-set-note" style={{ margin: 0 }}>
-				Someone who already has a RocketRide account joins straight away. Anyone else gets an email.
-			</p>
-			<label className="rr-set-field">
-				<span>Email</span>
-				<input className="rr-set-input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@company.com" autoComplete="off" spellCheck={false} maxLength={254} autoFocus />
-			</label>
-			<label className="rr-set-field">
-				<span>Name</span>
-				<input className="rr-set-input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Their name" autoComplete="off" maxLength={60} />
-			</label>
-			{teams.length > 0 && (
-				<fieldset className="rr-set-field is-group">
-					<legend>Teams</legend>
-					<div className="rr-set-pick">
-						{teams.map((t) => (
-							<label key={t.id}>
-								<input type="checkbox" checked={picked.includes(t.id)} onChange={(e) => setPicked(e.target.checked ? [...picked, t.id] : picked.filter((x) => x !== t.id))} />
-								<span>{t.name}</span>
-							</label>
-						))}
-					</div>
-				</fieldset>
-			)}
-			<fieldset className="rr-set-field is-group">
-				<legend>Role</legend>
-				<div className="rr-set-pick">
-					<label>
-						<input type="radio" name="rr-invite-role" checked={role === 'member'} onChange={() => setRole('member')} />
-						<span>Member</span>
-					</label>
-					<label>
-						<input type="radio" name="rr-invite-role" checked={role === 'admin'} onChange={() => setRole('admin')} />
-						<span>Workspace admin</span>
-					</label>
-				</div>
-			</fieldset>
-			{error && (
-				<p className="rr-set-error" role="alert" style={{ margin: 0 }}>
-					{error}
-				</p>
-			)}
-			<div className="rr-set-actions" style={{ paddingBottom: 0 }}>
-				<button type="button" className="rr-set-btn" onClick={onClose} disabled={busy}>
-					Cancel
-				</button>
-				<button type="submit" className="rr-set-btn is-ink" disabled={busy}>
-					Invite to workspace
-				</button>
-			</div>
-		</form>
 	);
 };
