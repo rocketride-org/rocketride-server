@@ -35,8 +35,8 @@ connection is refused (:func:`unnamed_problems`), naming the node.
 
 Publishing to a level warns of the connections nobody there has (:func:`unavailable_at`): each recorded use whose
 type and name no connection provides at that level or above it (:func:`publication_levels`), with the reason the
-start would give, and each one whose node is not a platform node, which a run with no person uses only once its
-connection's owner allowed it. It never blocks. The same answer is read before a publish (:func:`audience_uses`).
+start would give, and each one whose node is not a platform node that no grant of its connection's owner covers
+yet, which a run with no person uses only once that owner allowed it. It never blocks. The same answer is read before a publish (:func:`audience_uses`).
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ from rocketlib import warning
 
 from ai.account.audience import parse_audience
 from ai.account.roots import KIND_ORG, KIND_PUBLIC, KIND_TEAM, KIND_USER
-from ai.credentials.consent import consent_backend
+from ai.credentials.consent import ConsentSubject, consent_backend
 from ai.credentials.keyring import clean_name, is_internal_type, keyring_backend, name_key
 
 from . import task_credentials
@@ -308,7 +308,14 @@ def _lacking(found: Any, kind: str) -> Optional[str]:
     return None
 
 
-async def unavailable_at(uses: Optional[List[Dict[str, Any]]], *, org_id: str, levels: Levels) -> Optional[List]:
+async def unavailable_at(
+    uses: Optional[List[Dict[str, Any]]],
+    *,
+    org_id: str,
+    levels: Levels,
+    subject: Optional[ConsentSubject],
+    account_info: Any,
+) -> Optional[List]:
     """
     The recorded uses whose connection no level of ``levels`` provides: what a publication's people will lack.
 
@@ -316,50 +323,69 @@ async def unavailable_at(uses: Optional[List[Dict[str, Any]]], *, org_id: str, l
     the start's own lookup) holds an active one. Each type and name is asked once. Each entry not provided carries
     ``reason``, the code the start refuses it with: ``no_connection_name`` for a use that names none,
     ``name_not_found``, ``connection_disabled`` or ``sign_in_needed`` (:func:`_lacking`). On a server that keeps
-    consents, a use provided whose node is not a platform node is listed too, with ``admin_consent_needed``: a run
-    with no person behind it (a schedule, a webhook) hands it the connection only once the connection's owner has
-    allowed that node for the agent (``task_consent``), and is refused until then.
+    consents, a use provided whose node is not a platform node is listed too, with ``admin_consent_needed``, unless
+    a grant of the connection's owner already covers it (``task_consent.already_granted``, the start's own
+    judgment): a run with no person behind it (a schedule, a webhook) hands it the connection only once that owner
+    has allowed that node for the agent, and is refused until then.
 
     Args:
         uses: The version's record (:func:`recorded_uses`), or None for a version that records nothing.
         org_id: The publishing organization.
         levels: The publication's levels (:func:`publication_levels`).
+        subject: What the publication's runs are, or None for a pipeline that is not published yet (no grant
+            names it).
+        account_info: The publisher, whose levels serve the nodes.
 
     Returns:
         The entries of ``uses`` not provided, or waiting for an owner's consent, in their order, each with its
-        ``reason``; None when the version records nothing, the server has no keyring, or the keyring did not answer
-        (nothing can then be said).
+        ``reason``; None when the version records nothing, the server has no keyring, or the keyring or the consent
+        store did not answer (nothing can then be said).
     """
+    # Imported here: task_consent imports this module
+    from .task_consent import already_granted
+
     backend = keyring_backend()
     if uses is None or backend is None:
         return None
     asks = consent_backend() is not None
     lacking: Dict[Tuple[str, str], Optional[str]] = {}
-    missing: List[Dict[str, Any]] = []
+    found_of: Dict[Tuple[str, str], Any] = {}
+    judged: List[Tuple[Dict[str, Any], str]] = []
+    # The uses waiting for consent: their places in judged, and each with the connection its name found
+    waiting: List[int] = []
+    waits: List[Tuple[Dict[str, Any], Any]] = []
     try:
         for use in uses:
             kind, name = use.get('type'), use.get('name')
             if not isinstance(kind, str) or not isinstance(name, str) or not name:
-                missing.append({**use, 'reason': task_credentials.NO_CONNECTION_NAME})
+                judged.append((use, task_credentials.NO_CONNECTION_NAME))
                 continue
             key = (kind, name_key(name))
             if key not in lacking:
                 lacking[key] = task_credentials.NAME_NOT_FOUND
                 # A name no connection can have finds nothing, and is never sent to the keyring
                 if _clean(name) and org_id and levels:
-                    found = await asyncio.to_thread(
+                    found_of[key] = await asyncio.to_thread(
                         backend.named, org_id=org_id, levels=list(levels), provider=kind, name=name
                     )
-                    lacking[key] = _lacking(found, kind)
+                    lacking[key] = _lacking(found_of[key], kind)
             if lacking[key] is not None:
-                missing.append({**use, 'reason': lacking[key]})
+                judged.append((use, lacking[key]))
             elif asks and not use.get('platformNode'):
-                missing.append({**use, 'reason': ADMIN_CONSENT_NEEDED})
+                waiting.append(len(judged))
+                judged.append((use, ADMIN_CONSENT_NEEDED))
+                waits.append((use, found_of[key]))
+        granted = (
+            await already_granted(waits, subject=subject, org_id=org_id, levels=levels, account_info=account_info)
+            if subject is not None
+            else [False] * len(waits)
+        )
     except Exception as exc:
-        # The type only: a keyring's error may name a row
+        # The type only: a keyring's or a consent store's error may name a row
         warning(f'The connections of a publication were not checked: {type(exc).__name__}')
         return None
-    return missing
+    covered = {place for place, allowed in zip(waiting, granted) if allowed}
+    return [{**use, 'reason': reason} for place, (use, reason) in enumerate(judged) if place not in covered]
 
 
 def _clean(name: str) -> bool:
@@ -371,7 +397,9 @@ def _clean(name: str) -> bool:
     return True
 
 
-async def publication_uses(entry: Any, audience: str, *, org_id: str, account_info: Any) -> Dict[str, Any]:
+async def publication_uses(
+    entry: Any, audience: str, *, org_id: str, account_info: Any, subject: ConsentSubject
+) -> Dict[str, Any]:
     """
     What a reply to publishing a version to an audience adds: ``uses``, and ``unavailable`` for that audience.
 
@@ -380,15 +408,23 @@ async def publication_uses(entry: Any, audience: str, *, org_id: str, account_in
         audience: The audience published to.
         org_id: The organization whose people the audience holds (the publisher's).
         account_info: The publisher's session, whose own levels a personal publication reads.
+        subject: What the publication's runs are: the pipeline by its registry name, or the app.
 
     Returns:
         :func:`audience_uses` of the version's record (:func:`recorded_uses`).
     """
-    return await audience_uses(recorded_uses(entry), audience, org_id=org_id, account_info=account_info)
+    return await audience_uses(
+        recorded_uses(entry), audience, org_id=org_id, account_info=account_info, subject=subject
+    )
 
 
 async def audience_uses(
-    uses: Optional[List[Dict[str, Any]]], audience: str, *, org_id: str, account_info: Any
+    uses: Optional[List[Dict[str, Any]]],
+    audience: str,
+    *,
+    org_id: str,
+    account_info: Any,
+    subject: Optional[ConsentSubject],
 ) -> Dict[str, Any]:
     """
     What a version that uses ``uses`` would answer once published to an audience: ``uses``, and ``unavailable``.
@@ -401,6 +437,7 @@ async def audience_uses(
         audience: The audience published to.
         org_id: The organization whose people the audience holds (the publisher's).
         account_info: The publisher's session, whose own levels a personal publication reads.
+        subject: What the publication's runs are, or None for a pipeline that is not published yet.
 
     Returns:
         ``{uses, unavailable}``; no ``unavailable`` when nothing can be said of it (:func:`unavailable_at`), and
@@ -418,7 +455,7 @@ async def audience_uses(
         home_team=home_team(account_info) if account_info is not None else '',
     )
     answer: Dict[str, Any] = {USES_KEY: uses}
-    unavailable = await unavailable_at(uses, org_id=org_id, levels=levels)
+    unavailable = await unavailable_at(uses, org_id=org_id, levels=levels, subject=subject, account_info=account_info)
     if unavailable is not None:
         answer['unavailable'] = unavailable
     return answer

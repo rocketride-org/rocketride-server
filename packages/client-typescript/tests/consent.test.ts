@@ -83,11 +83,11 @@ describe('ConsentApi', () => {
 		});
 	});
 
-	it('answerFor sends back the code of a node that is not a platform node, which the answer covers alone', () => {
-		const custom = { ...USE, provider: 'acme.store', platformNode: false, nodeVersion: 2, nodeSha256: 'a'.repeat(64) };
+	it('answerFor sends back the level that serves a node that is not a platform node, which names the node the answer covers', () => {
+		const custom = { ...USE, provider: 'acme.store', platformNode: false, nodeLevel: '=team/team-1' };
 		const question: ConsentQuestion = { subject: SUBJECT, uses: [{ ...custom, level: 'user', answerable: true, granted: false }] };
 		const [use] = ConsentApi.answerFor(question).uses;
-		expect([use.nodeVersion, use.nodeSha256]).toEqual([2, 'a'.repeat(64)]);
+		expect(use.nodeLevel).toEqual('=team/team-1');
 	});
 
 	it('request sends the subject and the uses for an admin, and returns the waiting requests and the refused', async () => {

@@ -65,8 +65,7 @@ _ANSWER_KEYS = (
     'label',
     'provider',
     'platformNode',
-    'nodeVersion',
-    'nodeSha256',
+    'nodeLevel',
     'pipe',
 )
 

@@ -1090,9 +1090,16 @@ class DeployCommands(_DeployBase):
             self._scheduler.sync(org_id, dep)
             body['deployment'] = self._describe(dep)
             await self._notify_deploy_changed(org_id, deploy_team, project_id, 'deploy')
-            # Which of the connections the version uses the target's people have none of: a warning, never a refusal
+            # Which of the connections the version uses the target's people have none of: a warning, never a
+            # refusal. Imported here: task_consent imports the task package's modules this one does
+            from ..task_consent import publication_subject
+
             used = await connection_uses.publication_uses(
-                published, deploy_team, org_id=org_id, account_info=self._account_info
+                published,
+                deploy_team,
+                org_id=org_id,
+                account_info=self._account_info,
+                subject=publication_subject(org_id, project_id, int(entry['version'])),
             )
             if 'unavailable' in used:
                 body['unavailable'] = used['unavailable']
@@ -1236,8 +1243,13 @@ class DeployCommands(_DeployBase):
             PermissionError: The caller could not publish there.
             ValueError: No target, a version that is not on the rail, or a ``pipeline`` that is not an object.
         """
+        # Imported here: task_consent imports the task package's modules this one does
+        from ..task_consent import publication_subject
+
         org_id = self._org_id()
         pipeline = args.get('pipeline')
+        # A working copy is no publication yet: no grant names it
+        subject = None
         if pipeline is not None:
             # A working copy: the add door's checks of the caller, then its pipeline read as that door reads it
             if not isinstance(pipeline, dict) or not pipeline:
@@ -1263,7 +1275,10 @@ class DeployCommands(_DeployBase):
             if entry is None:
                 raise ValueError(f'version {version} is not published for {project_id}')
             uses = connection_uses.recorded_uses(entry)
-        body = await connection_uses.audience_uses(uses, team_id, org_id=org_id, account_info=self._account_info)
+            subject = publication_subject(org_id, project_id, version)
+        body = await connection_uses.audience_uses(
+            uses, team_id, org_id=org_id, account_info=self._account_info, subject=subject
+        )
         return self.build_response(request, body=body)
 
     async def _deploy_artifact(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:

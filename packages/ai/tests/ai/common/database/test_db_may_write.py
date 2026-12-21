@@ -18,6 +18,7 @@ import pytest
 from rocketlib.credentials import CredentialRefused
 from rocketlib.testing.credentials import StandInServer
 
+from ai.common.database.db_connection import TransactionAbortedError
 from ai.common.database.db_global_base import DatabaseGlobalBase
 from ai.common.database.db_instance_base import DatabaseInstanceBase
 from ai.common.database.logins import login_of
@@ -194,12 +195,8 @@ def test_a_generated_query_on_the_read_only_login_is_refused_after_an_unacknowle
     session = EngineSqlSession(glb)
     session.pipe_connection._ended = True
 
-    try:
+    with pytest.raises(TransactionAbortedError):
         getattr(session, call)('SELECT 1')
-    except _Sent:
-        pass
-    except Exception as refused:  # noqa: BLE001 - the refusal is what the test reads
-        assert type(refused).__name__ == 'TransactionAbortedError'
 
     assert (glb.engine.connects, glb.read_engine.connects) == (0, 0)
 

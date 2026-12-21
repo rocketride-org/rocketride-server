@@ -390,6 +390,37 @@ async def test_a_repoint_that_awaited_while_the_control_became_a_sent_run_leaves
 
 
 @pytest.mark.asyncio
+async def test_a_repoint_whose_consent_grant_was_revoked_while_it_awaited_leaves_the_version(
+    catalog, engines, deployments, monkeypatch
+):
+    """A grant the new version's check rested on, revoked before the version goes on, refuses the repoint."""
+    import time
+
+    from ai.modules.task.task_consent import ConsentBasis, Revoked
+
+    ts = _server()
+    published = await _published(ts, deployments)
+    deployments.deploy('=team/team-2', version=2, pipeline=_pipeline(instructions=['v2']))
+    grant = Revoked('org-1', 'user', 'user-a', 'org-1', 'pipeline:acme.v2')
+    build_spec = ts._build_spec
+
+    async def checked(control, *args, **kwargs):
+        shape = await build_spec(control, *args, **kwargs)
+        if control.deployment is not None and control.version == 2:
+            # The new version's check rested on the grant; the grant is revoked before the version goes on
+            control.consent_basis = ConsentBasis(read_at=time.monotonic(), grants=frozenset({grant}))
+            ts._consent_revoked_at = {grant: time.monotonic()}
+        return shape
+
+    monkeypatch.setattr(ts, '_build_spec', checked)
+    answer = await asyncio.wait_for(rules._attempt(rules._call(ts)), 5)
+
+    assert published.version == 1
+    assert isinstance(answer, TaskError) and answer.code == TaskError.ENGINE_UNAVAILABLE
+    assert answer.reason == 'consent revoked'
+
+
+@pytest.mark.asyncio
 async def test_an_isolation_that_awaited_while_an_edit_went_on_the_control_never_restores_the_old_pipeline(
     catalog, engines, deployments, monkeypatch
 ):

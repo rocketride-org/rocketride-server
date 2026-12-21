@@ -69,8 +69,8 @@ OWNER_KINDS = ('user', 'team', 'org')
 
 #: The keys of one use a record keeps, as the server describes it (``task_consent``): the connection's type, its
 #: type's label and the name the node gives it, the connection's id, the scoped settings the node stores, the
-#: node's id, title and provider, whether it is a platform node, for a node that is not a platform node the version
-#: and content digest of its code as the node store served it, and, for an app, the pipeline file it is in.
+#: node's id, title and provider, whether it is a platform node, for a node that is not a platform node the level of
+#: the node store that serves it (``task_consent.node_level``), and, for an app, the pipeline file it is in.
 USE_KEYS = (
     'type',
     'label',
@@ -81,8 +81,7 @@ USE_KEYS = (
     'title',
     'provider',
     'platformNode',
-    'nodeVersion',
-    'nodeSha256',
+    'nodeLevel',
     'pipe',
 )
 
@@ -193,19 +192,19 @@ def iso_time(value: Any) -> Optional[str]:
 def use_key(use: Mapping[str, Any]) -> Tuple[str, str, str, str]:
     """
     What tells two uses apart in one record: the connection's type and id, and, for a node that is not a platform
-    node, which node it is and which code of it (its content digest).
+    node, which node it is (``task_consent.node_level``: its provider and the node store's level that serves it).
 
     Args:
         use: A use, as the server describes it or a record keeps it.
 
     Returns:
-        ``(type, connection id, provider, content digest)``; the provider and the digest are ``''`` for a platform
-        node, and the digest is ``''`` for a node the node store serves no row of.
+        ``(type, connection id, provider, node level)``; the provider and the level are ``''`` for a platform
+        node, and the level is ``''`` for a node the node store serves no row of.
     """
     platform = bool(use.get('platformNode'))
     provider = '' if platform else str(use.get('provider') or '')
-    digest = '' if platform else str(use.get('nodeSha256') or '')
-    return str(use.get('type') or ''), str(use.get('connectionId') or ''), provider, digest
+    level = '' if platform else str(use.get('nodeLevel') or '')
+    return str(use.get('type') or ''), str(use.get('connectionId') or ''), provider, level
 
 
 def stored_use(use: Mapping[str, Any]) -> Dict[str, Any]:

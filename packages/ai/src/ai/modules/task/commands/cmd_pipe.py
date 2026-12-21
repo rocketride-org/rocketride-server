@@ -387,8 +387,16 @@ class DeployPipeCommands(_DeployBase):
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, 'deploy')
         # What the version uses, and which of those connections the audience's people have none of: a warning,
-        # never a refusal
-        used = await connection_uses.publication_uses(entry, team_id, org_id=org_id, account_info=self._account_info)
+        # never a refusal. Imported here: task_consent imports the task package's modules this one does
+        from ..task_consent import publication_subject
+
+        used = await connection_uses.publication_uses(
+            entry,
+            team_id,
+            org_id=org_id,
+            account_info=self._account_info,
+            subject=publication_subject(org_id, project_id, version),
+        )
         self._require_same_session(standing, done=_DEPLOY_DONE_SESSION_CHANGED)
         return self.build_response(request, body={**self._describe(dep), **used})
 
