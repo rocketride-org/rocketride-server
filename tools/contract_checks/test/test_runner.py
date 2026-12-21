@@ -281,7 +281,19 @@ def test_verify_heavy_class_construct_allows_set_dummy(stub_module):
 # --------------------------------------------------------------------------- #
 
 
-def test_auto_extracted_heavy_class_failure_demotes_to_skip(stub_module, tmp_path):
+@pytest.fixture
+def no_engine_constraints(monkeypatch):
+    """
+    Give the dispatch's last check, the constraint match, an empty set of pins.
+
+    The real read compiles the engine's constraints under its install.lock, which
+    a build step installing the test dependencies beside this run may hold for
+    minutes; these tests check the heavy-class rows only.
+    """
+    monkeypatch.setattr('contract_checks.runner.read_constraints', lambda: {})
+
+
+def test_auto_extracted_heavy_class_failure_demotes_to_skip(stub_module, tmp_path, no_engine_constraints):
     """
     Auto-extracted heavy_class failures (``hc.source`` set) become SKIP rows,
     not FAIL — the framework guessed and the guess didn't pan out. Add a
@@ -310,7 +322,7 @@ def test_auto_extracted_heavy_class_failure_demotes_to_skip(stub_module, tmp_pat
     assert not any(t[0] == 'fail' for t in heavy_rows), heavy_rows
 
 
-def test_manifest_heavy_class_failure_stays_fail(stub_module, tmp_path):
+def test_manifest_heavy_class_failure_stays_fail(stub_module, tmp_path, no_engine_constraints):
     """
     Manifest-declared heavy_class failures (``hc.source`` empty) stay FAIL —
     the maintainer asserted this contract; a break is real signal.
@@ -336,7 +348,7 @@ def test_manifest_heavy_class_failure_stays_fail(stub_module, tmp_path):
     assert any(t[0] == 'fail' for t in heavy_rows), heavy_rows
 
 
-def test_auto_extracted_heavy_class_chain_success_still_passes(stub_module, tmp_path):
+def test_auto_extracted_heavy_class_chain_success_still_passes(stub_module, tmp_path, no_engine_constraints):
     """
     Demotion is failure-only: auto-extracted heavy_class entries whose chains
     DO resolve still report OK. The framework keeps detecting real coverage,

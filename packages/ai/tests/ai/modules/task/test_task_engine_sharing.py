@@ -2486,7 +2486,13 @@ def unkillable(monkeypatch):
         # The subprocess reports its service up at once; docker wait never answers
         self.state = EngineState.STARTING
         self._confirm_running()
-        self._launch = MagicMock(returncode=None, lost=None, wait=AsyncMock(side_effect=runs_on), cleanup=AsyncMock())
+        self._launch = MagicMock(
+            returncode=None,
+            lost=None,
+            ended_before_kill=False,
+            wait=AsyncMock(side_effect=runs_on),
+            cleanup=AsyncMock(),
+        )
         started.append(self)
 
     monkeypatch.setattr(TaskEngine, 'start_task', start)
