@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T15:19:41.628Z
-// Source commit: b89379e08f10cc2380b53cb804bf1d60986b14a7
+// Generated:     2026-12-21T15:34:39.646Z
+// Source commit: 2c1c29d9d080ca518b7ebb76b3b44e99161ace35
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -180,7 +180,8 @@ export declare class DAPException extends Error {
      * Machine-readable error code sent by the server, when the failure has one.
      *
      * Task failures carry one (`TASK_NOT_REGISTERED`, `TASK_AMBIGUOUS`,
-     * `TASK_COMPLETED`, `TASK_STOPPED`; `TASK_AUTH_REQUIRED` when nodes
+     * `TASK_COMPLETED`, `TASK_STOPPED` (also a data request to a task that is
+     * stopping); `TASK_AUTH_REQUIRED` when nodes
      * have no connection to use, listed in `missing`, with `authUrl` and
      * `pipelineKey`); classify on it rather than on the message text, which
      * is written for people and may be reworded.
@@ -16819,6 +16820,16 @@ export interface ITabControlProps {
      * neither drag sources nor drop targets. Optional.
      */
     onReorder?: (dragId: string, targetId: string, position: "before" | "after") => void;
+    /**
+     * Fired with an entry id when the user asks to close that tab. Shows a
+     * close button beside each tab and lets Delete close the focused tab.
+     * The host removes the entry and picks the next active one. Optional.
+     */
+    onClose?: (id: string) => void;
+    /** Fired when the user presses the add button shown after the tabs. Optional. */
+    onAdd?: () => void;
+    /** Accessible name and tooltip of the add button. Optional; default 'Add tab'. */
+    addLabel?: string;
 }
 /**
  * Renders a ViewMenu as the top page strip.
@@ -16826,7 +16837,7 @@ export interface ITabControlProps {
  * @param props - {@link ITabControlProps}.
  * @returns The strip element.
  */
-export declare function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onReorder }: ITabControlProps): React$1.ReactElement;
+export declare function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onReorder, onClose, onAdd, addLabel }: ITabControlProps): React$1.ReactElement;
 /** One page body in the stack, keyed by its entry id in the panels map. */
 export interface ITabPanelPanel {
     /** The panel's rendered content. */
