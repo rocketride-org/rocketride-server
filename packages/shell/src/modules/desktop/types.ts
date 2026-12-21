@@ -230,6 +230,8 @@ export interface DesktopViewProps {
 	aboveApps?: ReactNode;
 	/** Where the host's account button is, for the plan box: given, the box hangs under it at the window's right edge (from 760px wide). Absent: the box sits in the desktop's own column, as before. */
 	planRail?: { right: number; top: number };
+	/** Opt in to the Day 1 look (one group of up to six apps, centred, the greeting sized to the window). Off by default. */
+	composed?: boolean;
 	/** Show Find in the header row: filters tiles by name and lists team and workspace apps not on the Desktop. Default false. */
 	find?: boolean;
 	/** Find's "Search the Catalog": open the Catalog with this text in its search field. Absent: the button falls back to onAddApps. */

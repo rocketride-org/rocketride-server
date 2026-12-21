@@ -48,7 +48,10 @@ import { APP_TRACK_MIN, tileGridStyle } from './tileStyle';
 import { useTileStyle } from './useTileStyle';
 import { createShellDesktopAdapter, defaultLaunch, launchAgent } from './adapter';
 import { isAgent } from './launch';
-import { getGreeting } from './greeting';
+import { getGreeting, plainGreeting } from './greeting';
+import { ComposedGrid, ComposedHeader } from './ComposedDesktop';
+import { useComposed } from './useComposed';
+import type { ComposedGroup, Day1TileSize } from './day1Layout';
 import { DESKTOP_QUOTES, currentQuoteIndex } from './quotes';
 import { PlanTokensCard } from '../billing/components/PlanTokensCard';
 import { usePlanBoxMinimised } from '../billing/usePlanBoxMinimised';
@@ -488,6 +491,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	planRail,
 	find = false,
 	onSearchCatalog,
+	composed = false,
 }) => {
 	// The adapter is built once — all server affordances flow through it.
 	const adapter = useMemo(() => adapterProp ?? createShellDesktopAdapter(), [adapterProp]);
@@ -591,6 +595,27 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// Tile style: Details (cards) or Icons, the person's choice in Settings > Appearance
 	const [tileStyle] = useTileStyle();
 	const gridStyle = useMemo(() => tileGridStyle(tileStyle), [tileStyle]);
+
+	// Day 1: one group of up to six apps draws centred, the greeting sized to
+	// the window. Derived, never stored: it holds while the Desktop is edited,
+	// searched or dragged in, and ends for the session once it no longer fits.
+	const ownGroups = useMemo(() => (doc ? showGroups(doc, apps) : null), [doc, apps]);
+	const day1Groups = useMemo<ComposedGroup[]>(
+		() => (ownGroups ? ownGroups.map((group) => ({ id: group.id, count: group.apps.length, first: group.mine })) : [{ id: 'mine', count: apps.length, first: true }]),
+		[ownGroups, apps.length],
+	);
+	const planOpen = rail && open;
+	const day1 = useComposed({
+		workspaceId: authUser?.defaultOrgId ?? '',
+		groups: day1Groups,
+		n: apps.length,
+		frozen: editing || query.trim() !== '' || drag !== null,
+		enabled: composed && showHeader,
+		planOpen,
+		style: tileStyle,
+	});
+	// Its tiles: the one group that has apps (the Desktop's own order without groups)
+	const day1Group = ownGroups?.find((group) => group.apps.length > 0);
 	const hostAppId = useOptionalWorkspace()?.activeAppId ?? '';
 	const asking = !!firstUse?.askMode && record.ready && !!hostAppId && !record.mode;
 	const appTour = useAppTour(firstUse ? hostAppId : '', asking);
@@ -614,7 +639,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 
 	const menuAppId = tourMenuApp(record.mode, apps);
 	const hostStops = firstUse?.tourStops ?? NO_STOPS;
-	const canAdd = !!onAddApps;
+	// Day 1 has no add tile, so its tour has no stop for one
+	const canAdd = !!onAddApps && !day1.composed;
 	const tour = useMemo(
 		() => (touring ? desktopTour({ mode: record.mode, apps, menuAppId, canAdd, name: greetingName, hostStops }) : null),
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- the tiles' NAMES are read once, when the tour starts: rebuilding it as tiles arrive would restart the stop it is on
@@ -632,9 +658,10 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	 * @param app - The app.
 	 * @param i - Its place in the entrance cascade, counted across the whole Desktop.
 	 * @param gid - The group it is in, when the Desktop has groups (Move to and drag).
+	 * @param day1Size - Its Day 1 size, in the Day 1 look (which has no entrance cascade).
 	 * @returns The card.
 	 */
-	const renderCard = (app: DesktopApp, i: number, gid?: string): React.ReactElement => (
+	const renderCard = (app: DesktopApp, i: number, gid?: string, day1Size?: Day1TileSize): React.ReactElement => (
 		<DesktopAppCard
 			key={app.id}
 			app={app}
@@ -644,9 +671,10 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			allowRemove={allowRemove}
 			resolveIcon={resolveIcon}
 			popoverBoundarySelector={popoverBoundarySelector}
-			animStyle={reveal.getItemStyle(i)}
+			animStyle={day1Size ? undefined : reveal.getItemStyle(i)}
 			menuOpen={tourStop === TILE_MENU_STOP && app.id === menuAppId}
 			look={tileStyle}
+			day1={day1Size}
 			{...(doc && gid !== undefined ? moveProps(doc, app, gid) : null)}
 		/>
 	);
@@ -870,11 +898,52 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// Find: "Search the Catalog" carries the text when the host can take it; else it just opens the Catalog
 	const searchCatalog = onSearchCatalog ? () => onSearchCatalog(findText.trim()) : onAddApps;
 
+	// The pencil and the Find field: one element each, in the header row or in the Day 1 header
+	const pencil = doc && (
+		<button
+			type="button"
+			aria-pressed={editing}
+			aria-label={editing ? COPY.doneEditing : COPY.editDesktop}
+			style={{ ...S.pencil, opacity: pencilLit ? 1 : 0.5 }}
+			onMouseEnter={() => setPencilLit(true)}
+			onMouseLeave={() => setPencilLit(false)}
+			onFocus={() => setPencilLit(true)}
+			onBlur={() => setPencilLit(false)}
+			onClick={() => setEditing((on) => !on)}
+		>
+			{editing ? <Check size={18} aria-hidden="true" /> : <Pencil size={18} aria-hidden="true" />}
+		</button>
+	);
+	const findField = findOn && (
+		<InputField
+			type="search"
+			aria-label="Search Desktop"
+			placeholder="Search Desktop"
+			autoComplete="off"
+			spellCheck={false}
+			value={findText}
+			onChange={(e) => setFindText(e.target.value)}
+			onKeyDown={onFindKey}
+			style={FIND_S.field}
+		/>
+	);
+
 	// The desktop itself: the greeting row, the notice, the host's slot and the cards
 	const content = (
 		<>
+			{/* Day 1: the centred greeting, the pencil after it, Find under it */}
+			{day1.layout && (
+				<ComposedHeader
+					greeting={greetingOverride ?? plainGreeting(greetingName)}
+					greetingAttrs={greetingAttrs}
+					afterGreeting={pencil}
+					headerEnd={findField}
+					layout={day1.layout}
+				/>
+			)}
+
 			{/* Header row — greeting (40%) / spacer (20%) / quote (40%) */}
-			{showHeader && (
+			{showHeader && !day1.layout && (
 			<div style={findOn ? FIND_S.headerRow : S.headerRow}>
 				<div style={S.headerLeft} {...{ [HEADER_ATTR]: '' }}>
 					{/* data-rr-private: the greeting carries the user's real first name —
@@ -887,21 +956,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 							<RevealText key={greeting} text={greeting} />
 						</h1>
 						{/* The pencil: edit the groups, and Done */}
-						{doc && (
-							<button
-								type="button"
-								aria-pressed={editing}
-								aria-label={editing ? COPY.doneEditing : COPY.editDesktop}
-								style={{ ...S.pencil, opacity: pencilLit ? 1 : 0.5 }}
-								onMouseEnter={() => setPencilLit(true)}
-								onMouseLeave={() => setPencilLit(false)}
-								onFocus={() => setPencilLit(true)}
-								onBlur={() => setPencilLit(false)}
-								onClick={() => setEditing((on) => !on)}
-							>
-								{editing ? <Check size={18} aria-hidden="true" /> : <Pencil size={18} aria-hidden="true" />}
-							</button>
-						)}
+						{pencil}
 					</div>
 					<p style={S.greetingSub}>
 						{apps.length > 0 ? subtitle : emptyMessage}
@@ -910,21 +965,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 				<div style={S.headerSpacer} />
 				<div style={findOn ? FIND_S.headerRight : S.headerRight}>
 					{/* Find: the search field, above the quote */}
-					{findOn && (
-						<div style={quote ? FIND_S.fieldRowAboveQuote : FIND_S.fieldRow}>
-							<InputField
-								type="search"
-								aria-label="Search Desktop"
-								placeholder="Search Desktop"
-								autoComplete="off"
-								spellCheck={false}
-								value={findText}
-								onChange={(e) => setFindText(e.target.value)}
-								onKeyDown={onFindKey}
-								style={FIND_S.field}
-							/>
-						</div>
-					)}
+					{findOn && <div style={quote ? FIND_S.fieldRowAboveQuote : FIND_S.fieldRow}>{findField}</div>}
 					{quote && (
 						<>
 							{/* Quote slightly bolder; attribution italic underneath */}
@@ -954,7 +995,14 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 
 			{/* App grid: with a Catalog to open, it is there even when empty; the add tile is the way to fill it.
 			    With the person's groups, one grid per group, My apps first; the add tile is the last cell of My apps. */}
-			{(apps.length > 0 || onAddApps) && (
+			{day1.layout ? (
+				// Day 1: the one group's tiles as one centred block, no add tile
+				<ComposedGrid
+					layout={day1.layout}
+					apps={(day1Group ? day1Group.apps : apps).filter(shownTile)}
+					renderTile={(app, size) => renderCard(app, 0, day1Group?.id, size)}
+				/>
+			) : (apps.length > 0 || onAddApps) && (
 				doc ? (
 					renderGroups(doc)
 				) : (
@@ -998,7 +1046,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	);
 
 	return (
-		<div ref={rootRef} onKeyDown={onRootKey} style={rail ? { ...S.root, ...style, paddingRight: reserve } : { ...S.root, ...style }}>
+		<div ref={rootRef} onKeyDown={onRootKey} style={rail && !day1.composed ? { ...S.root, ...style, paddingRight: reserve } : { ...S.root, ...style }}>
 			{/* The org's plan and tokens (subscribe, manage, top up), the same on every host's desktop. Only where
 			    the server sells plans (the sign-in reply carries one) and the greeting row is shown. Hung at the
 			    window's right edge when the host says where its account button is; else a column of its own at

@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T00:25:28.441Z
-// Source commit: 0ea5b7d62f8318d3cfaedaf352c1c779e8af6d72
+// Generated:     2026-12-21T00:45:22.395Z
+// Source commit: 43445659ee7f8f87b5fb51dca4dfb3aa0d14a81d
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -19968,6 +19968,8 @@ export interface DesktopViewProps {
         right: number;
         top: number;
     };
+    /** Opt in to the Day 1 look (one group of up to six apps, centred, the greeting sized to the window). Off by default. */
+    composed?: boolean;
     /** Show Find in the header row: filters tiles by name and lists team and workspace apps not on the Desktop. Default false. */
     find?: boolean;
     /** Find's "Search the Catalog": open the Catalog with this text in its search field. Absent: the button falls back to onAddApps. */

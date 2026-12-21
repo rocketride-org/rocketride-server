@@ -104,3 +104,17 @@ export function getGreeting(firstName?: string, now: Date = new Date()): string 
 	const message = pool[Math.floor(Math.random() * pool.length)];
 	return firstName ? message.replace('{name}', firstName) : message;
 }
+
+/**
+ * The plain greeting the Day 1 look shows: the part of the day, then the
+ * first name when there is one. No variation, no punctuation at the end.
+ *
+ * @param firstName - User's first name; omitted, the greeting alone.
+ * @param now - Current time, injectable for testing; defaults to new Date().
+ * @returns For example "Good afternoon, Ada".
+ */
+export function plainGreeting(firstName?: string, now: Date = new Date()): string {
+	const hour = now.getHours();
+	const part = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+	return firstName ? `${part}, ${firstName}` : part;
+}

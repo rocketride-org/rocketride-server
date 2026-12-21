@@ -31,6 +31,7 @@ import { MoveToMenu } from './MoveToMenu';
 import { ShareMenu } from './ShareMenu';
 import { SHARE_COPY, canShare, shareTeams, type ShareTeam } from './teamShare';
 import { tileActions } from './tileActions';
+import type { Day1TileSize } from './day1Layout';
 import type { DesktopApp, DesktopAdapter, DesktopVersionRow, DesktopVersionOverride } from './types';
 
 // =============================================================================
@@ -130,6 +131,8 @@ export interface DesktopAppCardProps {
 	};
 	/** The Desktop is being edited: pressing the tile opens Move to instead of the app. */
 	editing?: boolean;
+	/** The Day 1 size: a big card or a big icon, sized to the window. Absent: the tile's own size. */
+	day1?: Day1TileSize;
 }
 
 // =============================================================================
@@ -184,6 +187,25 @@ const S = {
 	menuMove: { marginLeft: 'auto' } as CSSProperties,
 	/** Takes the row's free space so Share sits at the right, beside Remove. */
 	menuShare: { flex: '1 1 auto', display: 'flex', justifyContent: 'flex-end' } as CSSProperties,
+	/** Day 1 Details: the big icon and the words beside it, from the top. */
+	day1Top: { display: 'flex', flexDirection: 'row', alignItems: 'flex-start' } as CSSProperties,
+	/** Day 1 Details: the words column (margins, not flexbox gap). */
+	day1Words: { flex: 1, minWidth: 0, paddingTop: 4 } as CSSProperties,
+	/** Day 1 Details: the name at the heading size, never cut short. */
+	day1Heading: { fontSize: 18, fontWeight: 700, lineHeight: 1.3, letterSpacing: -0.3, color: 'var(--rr-text-primary)', whiteSpace: 'normal', wordBreak: 'break-word' } as CSSProperties,
+	/** Day 1 Details: the name at the title size, on a big screen. */
+	day1Title: { fontSize: 24, fontWeight: 800, lineHeight: 1.2, letterSpacing: -0.4, color: 'var(--rr-text-primary)', whiteSpace: 'normal', wordBreak: 'break-word' } as CSSProperties,
+	/** Day 1 Details: the description under the name, up to three lines. */
+	day1Description: {
+		marginTop: 4,
+		fontSize: 14,
+		lineHeight: 1.45,
+		color: 'var(--rr-text-secondary)',
+		display: '-webkit-box',
+		WebkitLineClamp: 3,
+		WebkitBoxOrient: 'vertical',
+		overflow: 'hidden',
+	} as CSSProperties,
 };
 
 // =============================================================================
@@ -197,7 +219,7 @@ const S = {
  * confirmation.
  */
 export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
-	app, onLaunch, adapter, status, allowRemove, resolveIcon, popoverBoundarySelector, animStyle, menuOpen, look = 'cards', moveTo, drag, editing = false,
+	app, onLaunch, adapter, status, allowRemove, resolveIcon, popoverBoundarySelector, animStyle, menuOpen, look = 'cards', moveTo, drag, editing = false, day1,
 }) => {
 	const icon = resolveIcon ? resolveIcon(app) : app.icon;
 	const [hover, setHover] = useState(false);
@@ -440,14 +462,23 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 	const hasMenu = !!category || !!versionLabel || canRemove || shareable || !!moveTo;
 	const showMenu = hasMenu && (hover || focusWithin || versionsOpen || confirmOpen || shareOpen || moveOpen || !!menuOpen);
 
-	// Icons: a big icon with the name under it, centred, no description
-	const icons = look === 'icons';
-	const radius = 12;
-	const chip = icons ? 64 : 52;
+	// Icons: a big icon with the name under it, centred, no description.
+	// Day 1: the same two looks, bigger, at the sizes the window gives.
+	const icons = day1 ? day1.look === 'icons' : look === 'icons';
+	const day1Cards = day1?.look === 'cards' ? day1 : null;
+	const radius = day1 ? (day1Cards ? 20 : 16) : 12;
+	const chip = day1 ? day1.icon : icons ? 64 : 52;
+	const day1Root: CSSProperties | null = day1Cards
+		? { padding: `${day1Cards.pad}px 48px ${day1Cards.pad}px ${day1Cards.pad}px` }
+		: day1
+			? { padding: '14px 4px 10px' }
+			: null;
 
 	return (
 		<div
 			data-rr-desktop-tile={app.id}
+			data-flip-key={`tile:${app.id}`}
+			data-flip-kind="box"
 			draggable={drag ? true : undefined}
 			onDragStart={drag?.onDragStart}
 			onDragEnd={drag?.onDragEnd}
@@ -462,6 +493,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 				display: 'flex', flexDirection: 'column', gap: icons ? undefined : 14,
 				padding: 20, borderRadius: radius, boxSizing: 'border-box',
 				...(icons ? S.iconsRoot : null),
+				...day1Root,
 				backgroundColor: surface,
 				fontFamily: 'var(--rr-font-family)',
 				transform: hover && !blocked && !REDUCE_MOTION ? 'translateY(-2px)' : 'none',
@@ -500,9 +532,9 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 
 			{/* Top row — icon chip + name. Borderless icon chip — the
 			    surface tint alone frames the icon. */}
-			<div style={icons ? S.iconsTop : { display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+			<div style={icons ? S.iconsTop : day1Cards ? S.day1Top : { display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 14 }}>
 				<div style={{
-					width: chip, height: chip, flexShrink: 0, borderRadius: icons ? 14 : 12, overflow: 'hidden',
+					width: chip, height: chip, flexShrink: 0, borderRadius: day1Cards ? Math.round(chip * 0.23) : icons ? 14 : 12, overflow: 'hidden',
 					backgroundColor: 'var(--rr-bg-surface-alt)',
 					display: 'flex', alignItems: 'center', justifyContent: 'center',
 					color: 'var(--rr-brand)', fontSize: 22, fontWeight: 800,
@@ -526,13 +558,19 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 				</div>
 
 				{/* Name */}
-				<div style={icons ? { maxWidth: '100%' } : { flex: 1, minWidth: 0 }}>
-					<div style={icons ? S.iconsName : {
+				<div style={icons ? { maxWidth: '100%' } : day1Cards ? { ...S.day1Words, marginLeft: day1Cards.pad + 4 } : { flex: 1, minWidth: 0 }}>
+					<div style={icons ? (day1 ? { ...S.iconsName, marginTop: 10 } : S.iconsName) : day1Cards ? (day1Cards.name === 'title' ? S.day1Title : S.day1Heading) : {
 						fontSize: 16, fontWeight: 700, color: 'var(--rr-text-primary)',
 						whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
 					}}>
 						{app.name}
 					</div>
+					{/* Day 1 Details: the description under the name, up to three lines; a blank one shows nothing */}
+					{day1Cards && app.description?.trim() && (
+						<div style={S.day1Description} title={app.description}>
+							{app.description}
+						</div>
+					)}
 				</div>
 
 				{/* Payment blocked badge */}
@@ -549,7 +587,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 			</div>
 
 			{/* Description — one full-width line; a blank one shows nothing */}
-			{!icons && app.description?.trim() && (
+			{!icons && !day1Cards && app.description?.trim() && (
 				<div style={S.description} title={app.description}>
 					{app.description}
 				</div>
