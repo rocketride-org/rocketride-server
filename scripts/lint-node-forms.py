@@ -980,11 +980,14 @@ def unresolved_items(parsed: dict) -> list[Finding]:
     """
     out: list[Finding] = []
 
-    def walk(node, where: str, name: str) -> None:
+    def walk(node, where: str, name: str, names: bool = False) -> None:
+        # names: the node is a map whose keys are names, not field metadata (a selector's enum map, or
+        # propertyDefinitions), so a branch or definition called "items" or "default" is walked as one
         if isinstance(node, dict):
             items = node.get('items')
             if (
-                isinstance(items, dict)
+                not names
+                and isinstance(items, dict)
                 and isinstance(items.get('properties'), list)
                 and (name, where) not in ITEMS_KEPT
             ):
@@ -997,8 +1000,14 @@ def unresolved_items(parsed: dict) -> list[Finding]:
                     )
                 )
             for key, child in node.items():
-                if key != 'default':
-                    walk(child, key if where in ('', 'propertyDefinitions') else f'{where}.{key}', name)
+                if key == 'default' and not names:
+                    continue
+                walk(
+                    child,
+                    key if where in ('', 'propertyDefinitions') else f'{where}.{key}',
+                    name,
+                    not names and key in ('enum', 'propertyDefinitions'),
+                )
         elif isinstance(node, list):
             for index, child in enumerate(node):
                 walk(child, f'{where}[{index}]', name)
