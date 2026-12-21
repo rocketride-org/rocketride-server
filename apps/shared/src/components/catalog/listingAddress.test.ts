@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { listingHref, listingKey, listingMatches, listingView } from './listingAddress';
+import { listingKey, listingMatches, listingView } from './listingAddress';
 import type { ListingEntry } from './listingPublisher';
 
 /** An entry with the given fields over a neutral base. */
@@ -15,7 +15,6 @@ function entry(fields: Partial<ListingEntry> = {}): ListingEntry {
 
 test('an entry gives its key and its address', () => {
 	assert.equal(listingKey(entry()), 'acme/chat');
-	assert.equal(listingHref(entry()), '/catalog?app=acme/chat');
 	assert.equal(listingKey(entry({ id: 'acme.notes', publisher: 'zeta' })), 'zeta/notes');
 });
 
@@ -30,7 +29,7 @@ test('an id with no dot is the name whole', () => {
 test('unsafe characters are dropped, so the address needs no encoding', () => {
 	const e = entry({ id: 'acme.my chat?x=1&y#z/é', publisher: 'ac me' });
 	assert.equal(listingKey(e), 'acme/mychatx1yz');
-	const href = listingHref(e);
+	const href = `/catalog?app=${listingKey(e)}`;
 	assert.equal(href, '/catalog?app=acme/mychatx1yz');
 	assert.equal(new URLSearchParams(href.split('?')[1]).get('app'), 'acme/mychatx1yz');
 	assert.equal(listingKey(entry({ id: 'acme.v1.2-beta' })), 'acme/v1.2-beta');

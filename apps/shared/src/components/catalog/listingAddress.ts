@@ -42,17 +42,6 @@ export function listingKey(e: ListingEntry): string {
 }
 
 /**
- * The address of an entry's listing. Every character of the key, the slash
- * included, is legal in a query, so nothing is encoded.
- *
- * @param e - The catalog entry.
- * @returns The address, for example `/catalog?app=acme/chat`.
- */
-export function listingHref(e: ListingEntry): string {
-	return `/catalog?app=${listingKey(e)}`;
-}
-
-/**
  * Whether an address's `app` value names this entry. Spaces around it, a
  * trailing slash and case are ignored.
  *

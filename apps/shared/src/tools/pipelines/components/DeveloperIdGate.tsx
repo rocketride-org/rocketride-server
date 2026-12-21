@@ -35,7 +35,7 @@ import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Button, Card, ConnectionManager, EmptyState, InputField } from 'shell';
 
-import { claimSteps, currentAccountOf, developerGateOf, isValidDeveloperId, noteRegistered, PUBLIC_NAME_MAX, publicNameDefault, publicNameProblem } from '../developerRequired';
+import { currentAccountOf, developerGateOf, isValidDeveloperId, noteRegistered, PUBLIC_NAME_MAX, publicNameDefault, publicNameProblem } from '../developerRequired';
 import type { IDeveloperGate } from '../developerRequired';
 import { DEVELOPER_STATUS_TIMEOUT_MS, watchDeveloperGate } from '../developerGateWatch';
 import type { IDeveloperGateWatch } from '../developerGateWatch';
@@ -188,7 +188,7 @@ export const DeveloperIdGatePage: React.FC<IDeveloperIdGatePageProps> = ({ gate,
 			);
 			// The public name first: the workspace takes it when it differs (kept if the claim then fails)
 			const renameFor = claimedFor ?? organizationId;
-			if (renameFor && claimSteps(publicName, organizationName)[0] === 'rename') {
+			if (renameFor && publicName.trim() !== (organizationName ?? '')) {
 				await client.account.updateOrgName(renameFor, publicName.trim());
 			}
 			const registered = await claim(developerId);

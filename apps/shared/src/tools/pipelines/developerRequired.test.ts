@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { claimSteps, currentAccountOf, developerGateOf, developerStateOf, isDeveloperRequiredRefusal, isValidDeveloperId, lacksDeveloperId, noteRegistered, PUBLIC_NAME_MAX, publicNameDefault, publicNameProblem } from './developerRequired';
+import { currentAccountOf, developerGateOf, developerStateOf, isDeveloperRequiredRefusal, isValidDeveloperId, lacksDeveloperId, noteRegistered, PUBLIC_NAME_MAX, publicNameDefault, publicNameProblem } from './developerRequired';
 import type { IPlayAccount } from './developerRequired';
 
 test('noteRegistered: an id just registered is the organization\'s before the account push arrives, and only that organization\'s', () => {
@@ -187,10 +187,4 @@ test('publicNameDefault: the workspace name unless it is a default one, then the
 	assert.equal(publicNameDefault('Acme Labs', 'Jordan Lee'), 'Acme Labs');
 	assert.equal(publicNameDefault("Jordan's Workspace", 'Jordan Lee'), 'Jordan Lee');
 	assert.equal(publicNameDefault(undefined, undefined), '');
-});
-
-test('claimSteps: the workspace is renamed before the claim only when the public name differs', () => {
-	assert.deepEqual(claimSteps('Acme Labs', "Jordan's Workspace"), ['rename', 'claim']);
-	assert.deepEqual(claimSteps(' Acme Labs ', 'Acme Labs'), ['claim']);
-	assert.deepEqual(claimSteps('Acme Labs', undefined), ['rename', 'claim']);
 });

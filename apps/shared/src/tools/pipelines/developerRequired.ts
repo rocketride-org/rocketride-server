@@ -314,16 +314,6 @@ export const PUBLIC_NAME_MAX = 48;
 const DEFAULT_WORKSPACE_NAME_RE = /(^my workspace$)|(['\u2019]s workspace$)/i;
 
 /**
- * Whether a workspace name is one sign-up gave it, not one a person chose.
- *
- * @param name - The name, trimmed.
- * @returns True for a default name.
- */
-function isDefaultWorkspaceName(name: string): boolean {
-	return DEFAULT_WORKSPACE_NAME_RE.test(name);
-}
-
-/**
  * What is wrong with a public name, if anything.
  *
  * @param name - The name as typed.
@@ -333,7 +323,7 @@ export function publicNameProblem(name: string): string {
 	const trimmed = name.trim();
 	if (!trimmed) return 'Enter a public name.';
 	if (trimmed.length > PUBLIC_NAME_MAX) return `Use ${PUBLIC_NAME_MAX} characters or fewer.`;
-	if (isDefaultWorkspaceName(trimmed)) return 'Use your own name or your studio\u2019s.';
+	if (DEFAULT_WORKSPACE_NAME_RE.test(trimmed)) return 'Use your own name or your studio\u2019s.';
 	return '';
 }
 
@@ -347,18 +337,6 @@ export function publicNameProblem(name: string): string {
  */
 export function publicNameDefault(workspaceName: string | undefined, personName: string | undefined): string {
 	const workspace = (workspaceName ?? '').trim();
-	if (workspace && !isDefaultWorkspaceName(workspace)) return workspace;
+	if (workspace && !DEFAULT_WORKSPACE_NAME_RE.test(workspace)) return workspace;
 	return (personName ?? '').trim();
-}
-
-/**
- * What registering does, in order: rename the workspace first when the
- * public name differs from its current name, then claim the id.
- *
- * @param publicName - The public name as typed.
- * @param currentName - The workspace's current name.
- * @returns The steps.
- */
-export function claimSteps(publicName: string, currentName: string | undefined): Array<'rename' | 'claim'> {
-	return publicName.trim() !== (currentName ?? '') ? ['rename', 'claim'] : ['claim'];
 }

@@ -280,11 +280,10 @@ export function builderFinish(onScreen: (selector: string) => boolean): IGuidedT
  * with the panel closed it never comes, and the tour would open on step 2.
  *
  * @param putAway - Whether a selector matches only hidden elements.
- * @param absent - Whether a selector matches no element at all.
  * @returns The stops, in order.
  */
-export function coderStops(putAway: (selector: string) => boolean, absent: (selector: string) => boolean = isAbsent): IGuidedTourStop[] {
-	return CODER_STOPS.filter((stop) => !putAway(stop.selector) && !(stop.id === 'home' && absent(stop.selector)));
+export function coderStops(putAway: (selector: string) => boolean): IGuidedTourStop[] {
+	return CODER_STOPS.filter((stop) => !putAway(stop.selector) && !(stop.id === 'home' && isAbsent(stop.selector)));
 }
 
 /**
@@ -334,7 +333,7 @@ export function isOnScreen(selector: string): boolean {
  * @param selector - A CSS selector.
  * @returns True when nothing matches.
  */
-export function isAbsent(selector: string): boolean {
+function isAbsent(selector: string): boolean {
 	if (typeof document === 'undefined') return false;
 	return document.querySelectorAll(selector).length === 0;
 }

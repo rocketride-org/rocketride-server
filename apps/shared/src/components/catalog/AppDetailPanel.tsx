@@ -303,10 +303,11 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 	if (!app) return null;
 
 	const icon = iconOf(t, app);
+	const listing = app as ListingEntry;
 
 	// The price line's parts, and who sells a paid third-party app
-	const priceParts = priceLine(app as ListingEntry, workspaceName);
-	const soldBy = soldByLine(app as ListingEntry);
+	const priceParts = priceLine(listing, workspaceName);
+	const soldBy = soldByLine(listing);
 
 	// Stats bar items
 	const stats: { label: string; value: string; caption?: string; title?: string }[] = [
@@ -416,7 +417,7 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 						<p style={{ margin: '4px 0 0', fontSize: 14, color: t.textSec }}>
 							{app.description}
 						</p>
-						<PublisherByline t={t} entry={app as ListingEntry} />
+						<PublisherByline t={t} entry={listing} />
 						{/* The price line wraps between its parts, never inside one */}
 						<p style={{ margin: '6px 0 0', fontSize: 13, color: t.textSec }}>
 							{priceParts.map((part, i) => (
@@ -435,9 +436,8 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 						{/* CTA button */}
 						<button
 							type="button"
-							onClick={ctaQuiet ? undefined : () => onCta(app)}
+							onClick={() => onCta(app)}
 							disabled={ctaQuiet}
-							aria-disabled={ctaQuiet || undefined}
 							style={{
 								marginTop: 14, padding: '8px 28px', borderRadius: 4, maxWidth: '100%',
 								border: 'none', backgroundColor: ctaQuiet ? t.bgSurfaceHover : t.accent, color: ctaQuiet ? t.textMuted : '#fff',
@@ -613,7 +613,7 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 				)}
 
 				{/* About the publisher: the listing page only, last */}
-				{page && <AboutPublisher t={t} entry={app as ListingEntry} reportTo={reportTo} viewerDeveloperId={viewerDeveloperId} isMobile={isMobile} />}
+				{page && <AboutPublisher t={t} entry={listing} reportTo={reportTo} viewerDeveloperId={viewerDeveloperId} isMobile={isMobile} />}
 			</div>
 		</>
 	);

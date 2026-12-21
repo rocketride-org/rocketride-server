@@ -98,7 +98,6 @@ test('an open request draws its action quiet and disabled, with a check; a live 
 		return html.slice(html.lastIndexOf('<button', at), at);
 	};
 	assert.match(cta(true), /disabled=""/);
-	assert.match(cta(true), /aria-disabled="true"/);
 	assert.match(cta(true), /cursor:default/);
 	assert.match(cta(true), /<svg/);
 	assert.doesNotMatch(cta(false), /disabled/);
