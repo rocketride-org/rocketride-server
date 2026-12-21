@@ -108,7 +108,9 @@ rather than returning partial silence.
   engine the block holds your control's own charges, not the engine total, and
   a run log read by anyone other than that control's user leaves it out.
 - **LLM token counts:** a `send()` or `chat()` result carries `tokens`, the
-  model's token counts, when the model reports them (see
+  model's token counts, when the model reports them. A turn-mode answer (an
+  entry with `message`, `stopReason` or `error`) carries its counts in that
+  entry's `tokens` instead, and they are not in the result-level total (see
   [What send() returns](/quickstart/sdk-integration#what-send-returns)). These
   are the provider's tokens, separate from the compute credits above.
 - **OpenTelemetry export:** `rocketride otel` ships with the Python client

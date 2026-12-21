@@ -597,9 +597,9 @@ response = await client.chat(token=token, question=question, on_sse=handle_sse)
 
 Ask a question to RocketRide's AI and get an intelligent response. All arguments are keyword-only: `token` (the control id a `use()`/`submit()` result returns as `token`, or the pipeline's address), `question` (a `Question` object, never a plain string), and optional `on_sse` for streamed SSE events (see [Streaming Callback](#streaming-callback-on_sse)).
 
-**Returns:** Response dictionary containing answers (typically `response['answers']`, a list with one entry per answer: a string, or for `expectJson=True` questions a parsed dict/list), plus `result_types`, `objectId` and, when the model reports them, `tokens`. A node failure adds an `error` key.
+**Returns:** Response dictionary containing answers (typically `response['answers']`, a list with one entry per answer: a string, or for `expectJson=True` questions a parsed dict/list), plus `result_types`, `objectId` and, when the model reports them, `tokens`. A node failure found when the object closes adds an `error` key.
 
-**Raises:** `RuntimeError` if the question is empty or the chat operation fails; `PipeException` when the server refuses or fails the request itself (open, process or close); a node failing the object is the `error` key above, not an exception.
+**Raises:** `RuntimeError` if the question is empty or the chat operation fails; `PipeException` when the server refuses or fails the request itself (open, process or close), including a node that raises while the question is written. Check `error` on the result and catch `PipeException` around the call.
 
 **Important:** Use this method with pipelines that have `chat` as the source component. This is for ALL conversational interfaces (web, console, API, mobile), not just web-based UIs. For document processing/uploads, use `send()` or `send_files()` with a `webhook` source instead.
 
