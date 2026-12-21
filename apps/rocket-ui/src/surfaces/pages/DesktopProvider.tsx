@@ -11,14 +11,18 @@
 // Renders shell's shared DesktopView (greeting + rotating quote + app-card
 // grid); launch, version switching, remove and subscription status are all
 // internal to the component. rocket-ui runs inside the shell runtime, so the
-// component's built-in server adapter applies — this provider only supplies
-// the app list and a scrollable document body.
+// component's built-in server adapter applies — this provider supplies the
+// app list, a scrollable document body and the host props: the plan box hangs
+// from this pane's right edge, Day 1 and Find are on, and "Search the Catalog"
+// opens the Catalog on the engine's own origin in a new tab.
 // =============================================================================
 
-import React, { useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { getShellApi } from 'shell';
 import type { DesktopViewProps } from 'shell';
+import { catalogSearchUrl, railAnchorOf } from './desktopHost';
+import type { IRailAnchor } from './desktopHost';
 
 // DesktopView postdates older shell contracts: `shell` is a shared module
 // with `import: null`, so against a host whose shell predates the member
@@ -34,12 +38,15 @@ const DesktopView: React.FC<DesktopViewProps> | null =
 // STYLES
 // =============================================================================
 
+/** The pane's side padding: the plan box lines up with the tiles inside it. */
+const SIDE_PAD = 40;
+
 const styles: Record<string, CSSProperties> = {
 	container: {
 		flex: 1,
 		overflowY: 'auto',
 		backgroundColor: 'var(--rr-bg-default)',
-		padding: '48px 40px 64px',
+		padding: `48px ${SIDE_PAD}px 64px`,
 		boxSizing: 'border-box',
 	},
 	unavailable: {
@@ -70,14 +77,36 @@ const DesktopProvider: React.FC = () => {
 		[desktopApps],
 	);
 
+	// Where the plan box hangs: this pane's right edge and top, measured on
+	// mount and on a window resize (no ResizeObserver: a pane resized without
+	// the window keeps its anchor until the next window resize). A hidden tab
+	// has no width, so no anchor: the box then sits in the Desktop's column.
+	const paneRef = useRef<HTMLDivElement>(null);
+	const [planRail, setPlanRail] = useState<IRailAnchor | undefined>(undefined);
+	useEffect(() => {
+		const measure = (): void => {
+			const pane = paneRef.current;
+			const next = pane ? railAnchorOf(pane.getBoundingClientRect(), document.documentElement.clientWidth, SIDE_PAD) : undefined;
+			setPlanRail((prev) => (prev?.right === next?.right && prev?.top === next?.top ? prev : next));
+		};
+		measure();
+		window.addEventListener('resize', measure);
+		return () => window.removeEventListener('resize', measure);
+	}, []);
+
+	// Find's "Search the Catalog": the Catalog on the engine's own origin, in a new tab
+	const onSearchCatalog = useCallback((text: string) => {
+		window.open(catalogSearchUrl(text, window.location.origin), '_blank', 'noopener');
+	}, []);
+
 	// A host whose shell predates DesktopView gets a notice, not a crash
 	if (!DesktopView) {
 		return <div style={styles.unavailable}>The desktop requires a newer shell.</div>;
 	}
 
 	return (
-		<div style={styles.container}>
-			<DesktopView apps={apps} />
+		<div ref={paneRef} style={styles.container}>
+			<DesktopView apps={apps} planRail={planRail} composed find onSearchCatalog={onSearchCatalog} />
 		</div>
 	);
 };
