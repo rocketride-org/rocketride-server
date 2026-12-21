@@ -125,6 +125,13 @@ def test_of_every_node_the_engine_serves_only_zip_and_indexer_cannot_run():
         ({'lanes': {}, 'capabilities': ['invoke']}, True),
         ({'lanes': {}, 'capabilities': ['internal', 'invoke']}, True),  # internal is not the test: it runs
         ({'capabilities': 'invoke'}, True),
+        ({'capabilities': ['Invoke']}, True),  # the engine reads capabilities case-blind
+        ({'lanes': {}, 'capabilities': ['INVOKE']}, True),
+        ({'capabilities': 'iNvOkE'}, True),
+        ({'capabilities': ['invoke ']}, False),  # the engine refuses this cap: no trimming
+        ({'capabilities': ['\u0130nvoke']}, False),  # only A to Z fold, as in the engine
+        ({'capabilities': ['invo\u212ae']}, False),  # the Kelvin sign is not k to the engine
+        ({'capabilities': [None, 7, ['invoke']]}, False),
         ({'lanes': {'_source': ['tags']}, 'capabilities': ['internal']}, True),
         ({'lanes': {}, 'capabilities': ['internal']}, False),
         ({'capabilities': ['internal']}, False),

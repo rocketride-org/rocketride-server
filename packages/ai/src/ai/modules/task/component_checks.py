@@ -474,8 +474,24 @@ def _runs_in_a_pipeline(provider: Any) -> bool:
     capabilities = definition.get('capabilities')
     if isinstance(capabilities, str):
         capabilities = [capabilities]
-    invoked = isinstance(capabilities, list) and 'invoke' in capabilities
+    invoked = isinstance(capabilities, list) and any(_is_invoke(capability) for capability in capabilities)
     return bool(definition.get('lanes')) or invoked
+
+
+def _is_invoke(capability: Any) -> bool:
+    """
+    Whether a capability names ``invoke`` as the engine reads it.
+
+    The engine reads capabilities as case-blind text that folds only A to Z (``NoCase``), so ``Invoke`` and
+    ``INVOKE`` count and a letter outside ASCII never does.
+
+    Args:
+        capability: One entry of a definition's ``capabilities``.
+
+    Returns:
+        True when it is text equal to ``invoke`` with A to Z folded.
+    """
+    return isinstance(capability, str) and capability.isascii() and capability.lower() == 'invoke'
 
 
 def _is_source_node(provider: Any) -> bool:
