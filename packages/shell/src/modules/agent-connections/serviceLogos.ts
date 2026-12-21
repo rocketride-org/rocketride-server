@@ -164,7 +164,7 @@ function readColours(element: Element, colours: Set<string>, filled: boolean, pa
  * @param text - The icon's SVG text.
  * @returns A CSS `url(...)` for a mask image, or null when the icon is not one colour or not usable.
  */
-export function oneColourMask(text: string): string | null {
+function oneColourMask(text: string): string | null {
 	if (text.length > MAX_SVG_LENGTH) return null;
 	const root = parseSvg(text);
 	// An SVG drawn as an image needs its namespace
