@@ -336,6 +336,9 @@ class FakePipe:
         if self.cancelled:
             raise RuntimeError('TASK_CANCELLED')
         await self.sdk.gate.wait()
+        if self.data == b'fail':
+            # The engine answers a close normally for an object the pipeline failed, with the error on the body
+            return {'error': {'message': 'parse: bad input'}, 'traceId': 't-1'}
         return {'answers': [self.data.decode().upper()]}
 
     async def cancel(self):
@@ -462,6 +465,23 @@ async def test_a_pipe_runs_by_address_with_text_store_files_and_the_params_a_mod
     assert by_name['error_type'] == 'UsePipe' and 'kind: "pipe"' in by_name['hint']
     assert chat['error_type'] == 'UsePipe'
     assert sdk.submitted == ['@me/dev.echo:3']
+
+
+@pytest.mark.asyncio
+async def test_a_pipe_run_whose_pipeline_failed_an_input_is_a_failed_call():
+    sdk = PipeSDK()
+    async with Client(_server(sdk)) as client:
+        failed = await client.call_tool('execute_read', _pipe({'text': 'fail'}))
+        fine = await client.call_tool('execute_read', _pipe({'text': 'hi'}))
+
+    payload = _payload(failed)
+    assert failed.is_error and payload['ok'] is False and payload['error_type'] == 'PipelineFailed'
+    assert 'parse: bad input' in payload['message'] and 'the text' in payload['message']
+    # the rest of the run stays on the answer and in the store, the engine's error and trace included
+    assert payload['result']['status'] == 'failed'
+    assert payload['result']['outputs'][0]['result']['traceId'] == 't-1'
+    assert json.loads(sdk.files[payload['result']['output_path']])['error_type'] == 'PipelineFailed'
+    assert not fine.is_error and _payload(fine)['result']['status'] == 'completed'
 
 
 @pytest.mark.asyncio

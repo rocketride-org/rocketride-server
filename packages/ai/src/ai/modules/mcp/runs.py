@@ -38,6 +38,8 @@ import mcp.types as types
 from mcp.shared.exceptions import MCPError
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
+from ai.common.close_body import object_failed
+
 from . import identity
 from .errors import HardError, ToolError, normalize_error
 from .functions import encode, run_signals
@@ -303,7 +305,11 @@ class Runs:
                 outputs.append({'input': 'text', 'result': answer})
             for path in files:
                 outputs.append({'input': path, 'result': await _send_file(sdk, run.token, path, params)})
-            payload = {'ok': True, 'result': encode({'status': 'completed', **result})}
+            failed = next((out for out in outputs if object_failed(out['result'])), None)
+            if failed is None:
+                payload = {'ok': True, 'result': encode({'status': 'completed', **result})}
+            else:
+                payload = {**_pipeline_failed(failed), 'result': encode({'status': 'failed', **result})}
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - a lost connection is raised by normalize_error
@@ -379,6 +385,20 @@ async def _submit(engine: Any, run: Run) -> Dict[str, Any]:
 
 async def _once(data: bytes) -> AsyncIterator[bytes]:
     yield data
+
+
+def _pipeline_failed(output: Dict[str, Any]) -> Dict[str, Any]:
+    """The failure for an input the pipe failed: the engine answers its close normally, with the error on it."""
+    error = output['result']['error']
+    message = error.get('message') if isinstance(error, dict) else error
+    where = 'the text' if output['input'] == 'text' else output['input']
+    return {
+        'ok': False,
+        'error_type': 'PipelineFailed',
+        'message': f'The pipe failed {where}: {message or "no reason given"}',
+        'hint': 'The run is saved at output_path: the result.error of each output names the cause. '
+        'execute_read log_traces shows the node that raised it when the run was traced.',
+    }
 
 
 async def _send(
