@@ -34,7 +34,6 @@
 
 import { KeyboardEvent, ReactElement, ReactNode } from 'react';
 import { SettingsButton } from '../../components/settings/SettingsParts';
-import { injectSettingsStyles } from '../../components/settings/settingsStyles';
 
 // =============================================================================
 // COMPONENT
@@ -60,7 +59,6 @@ export interface IOpenableRowProps {
  */
 export function OpenableRow({ onOpen, actionLabel = 'Edit', children, node }: IOpenableRowProps): ReactElement {
 	/** Enter / Space on the focused row open it, as its click does; a key on the Edit button is the button's. */
-	injectSettingsStyles();
 	const onKey = (event: KeyboardEvent<HTMLDivElement>): void => {
 		if (event.target !== event.currentTarget) return;
 		if (event.key === 'Enter' || event.key === ' ') {

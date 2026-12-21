@@ -16,7 +16,6 @@ import React from 'react';
 import { Moon, Palette, Sun } from 'lucide-react';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import { SettingsCard } from './SettingsParts';
-import { injectSettingsStyles } from './settingsStyles';
 
 /** A theme's picture: its title bar over its page colour. */
 const THEME_ART: Record<string, [string, string]> = {
@@ -91,7 +90,6 @@ export function themeIcon(id: string): React.ReactNode {
  * @returns The card.
  */
 export const ThemeCard: React.FC = () => {
-	injectSettingsStyles();
 	const { themeOptions, prefs, setTheme } = useWorkspace();
 	return (
 		<div className="rr-set-stack">

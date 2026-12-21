@@ -13,7 +13,6 @@
 import React, { useState } from 'react';
 import { Check, Plus } from 'lucide-react';
 import { Ask, type IRowMenuItem, RowMenu, SettingsButton, SettingsCard } from '../../../components/settings/SettingsParts';
-import { injectSettingsStyles } from '../../../components/settings/settingsStyles';
 import type { ConnectResult } from '../types';
 
 // =============================================================================
@@ -78,7 +77,6 @@ export interface OrganizationPanelProps {
  * @returns The panel.
  */
 export const OrganizationPanel: React.FC<OrganizationPanelProps> = ({ profile, authUser, onSwitch, onRename, onCreate, onLeave, onDelete, onDeletePrecheck }) => {
-	injectSettingsStyles();
 	const { list, currentId } = workspacesOf(profile, authUser);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);

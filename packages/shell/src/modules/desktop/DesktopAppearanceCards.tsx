@@ -18,7 +18,6 @@ import { LayoutGrid, LayoutList } from 'lucide-react';
 import { useWorkspace } from '../../components/workspace/WorkspaceContext';
 import { ChoiceTile, themeArt, themeIcon } from '../../components/settings/AppearanceCards';
 import { SettingsCard } from '../../components/settings/SettingsParts';
-import { injectSettingsStyles } from '../../components/settings/settingsStyles';
 import { themeIdForMode } from '../../themes/deskTokens';
 import { useTileStyle } from './useTileStyle';
 import { useWallpaper } from './useWallpaper';
@@ -61,7 +60,6 @@ const ICONS_ART = (
  * @returns The cards.
  */
 export function DesktopAppearanceCards(): React.ReactElement {
-	injectSettingsStyles();
 	injectWallpaperStyles();
 	const { prefs, setTheme } = useWorkspace();
 	const [tiles, setTiles] = useTileStyle();

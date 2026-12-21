@@ -16,7 +16,6 @@
 import React, { useState } from 'react';
 import { UserPlus } from 'lucide-react';
 import { Ask, QuietCount, RowMenu, SettingsButton, SettingsCard } from '../../../components/settings/SettingsParts';
-import { injectSettingsStyles } from '../../../components/settings/settingsStyles';
 import { showToast } from '../../../components/toast/Toast';
 import type { ConnectResult, MemberRecord, TeamRecord } from '../types';
 import { DEFAULT_TEAM_PERMS, PersonRow, attempt } from './shared';
@@ -77,7 +76,6 @@ function sentDay(iso: string | null | undefined): string {
  * @returns The panel.
  */
 export const MembersPanel: React.FC<MembersPanelProps> = ({ members, teams, profile, isOrgAdmin, onInviteMember, onUpdateMemberRole, onRemoveMember, onResendInvite, onNavigateSection }) => {
-	injectSettingsStyles();
 	const me = profile?.userId ?? '';
 	const ws = profile?.organization?.name ?? 'the workspace';
 	const defaultId = profile?.organization?.defaultDevTeamId ?? null;

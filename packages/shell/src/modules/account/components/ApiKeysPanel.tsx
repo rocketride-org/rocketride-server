@@ -17,7 +17,6 @@
 import React, { useState } from 'react';
 import { Copy, Plus } from 'lucide-react';
 import { Ask, SettingsButton, SettingsCard } from '../../../components/settings/SettingsParts';
-import { injectSettingsStyles } from '../../../components/settings/settingsStyles';
 import type { ApiKeyRecord, TeamRecord } from '../types';
 import { DEFAULT_TEAM_PERMS, PermGrid, parseWireDate } from './shared';
 
@@ -152,7 +151,6 @@ async function copyText(text: string): Promise<boolean> {
  * @returns The panel.
  */
 export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({ keys, teams, homeTeamId, onCreateKey, onRevokeKey }) => {
-	injectSettingsStyles();
 	const [name, setName] = useState('');
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);

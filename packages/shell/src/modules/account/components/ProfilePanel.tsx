@@ -13,7 +13,6 @@
 import React, { useState } from 'react';
 import { Check } from 'lucide-react';
 import { SettingsButton, SettingsCard } from '../../../components/settings/SettingsParts';
-import { injectSettingsStyles } from '../../../components/settings/settingsStyles';
 import { ConnectionManager } from '../../../connection/connection';
 import { isInVSCode } from '../../../themes/vscode';
 import type { ConnectResult, ProfileUpdate } from '../types';
@@ -41,7 +40,6 @@ export interface ProfilePanelProps {
  * @returns The panel.
  */
 export const ProfilePanel: React.FC<ProfilePanelProps> = ({ profile, authUser, onSave, onNavigateSection }) => {
-	injectSettingsStyles();
 	// Sign out goes through the shell's own flow; the editor signs out its own way
 	const onLogout = isInVSCode() ? null : () => ConnectionManager.getInstance().emit('shell:logoutRequest', {});
 	const who = profile ?? authUser;

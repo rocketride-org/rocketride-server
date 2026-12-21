@@ -17,7 +17,6 @@
 import React, { useState } from 'react';
 import { ConnectionManager } from '../../../connection/connection';
 import { SettingsButton, SettingsCard } from '../../../components/settings/SettingsParts';
-import { injectSettingsStyles } from '../../../components/settings/settingsStyles';
 import type { PromoRedemption, PromoValidation } from '../../checkout/types';
 
 /** The two billing calls the card makes. */
@@ -66,7 +65,6 @@ export async function redeemCode(billing: IRedeemBilling, orgId: string, code: s
  * @returns The card.
  */
 export const RedeemCodeCard: React.FC = () => {
-	injectSettingsStyles();
 	const [code, setCode] = useState('');
 	const [busy, setBusy] = useState(false);
 	const [result, setResult] = useState<RedeemResult | null>(null);

@@ -21,7 +21,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronRight, Plus, UserPlus } from 'lucide-react';
 import { Ask, QuietCount, RowMenu, SettingsButton, SettingsCard } from '../../../components/settings/SettingsParts';
 import { setSettingsDeep } from '../../../components/settings/settingsDeep';
-import { injectSettingsStyles } from '../../../components/settings/settingsStyles';
 import { showToast } from '../../../components/toast/Toast';
 import { ConnectionManager } from '../../../connection/connection';
 import { shareTargets } from '../../desktop/teamShare';
@@ -135,7 +134,6 @@ export interface TeamsPanelProps {
  * @returns The panel.
  */
 export const TeamsPanel: React.FC<TeamsPanelProps> = (props) => {
-	injectSettingsStyles();
 	const { teams, members, profile, isOrgAdmin, onCreateTeam, onLoadTeamDetail, onNavigateSection } = props;
 	const [open, setOpen] = useState<string | null>(null);
 	const [naming, setNaming] = useState<string | null>(null);

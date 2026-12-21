@@ -52,7 +52,6 @@ import type { IBillingReads } from './billingReads';
 import { TokenLotsCard } from './TokenLotsCard';
 import { EarningsPanel } from './EarningsPanel';
 import { SettingsButton, SettingsCard } from '../../../components/settings/SettingsParts';
-import { injectSettingsStyles } from '../../../components/settings/settingsStyles';
 import { setSettingsDeep } from '../../../components/settings/settingsDeep';
 import { InvoicesCard, PlanCard, TokensCard } from './BillingCards';
 import { choosePlatformPlan } from '../../billing/components/PlanTokensCard';
@@ -461,7 +460,6 @@ export interface BillingPanelProps {
  * confirmation and its error handling live HERE, not in AccountView.
  */
 export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscriptions, loading, error, creditBalance, onCancelSubscription, onOpenPortal, isOrgAdmin, onSubscribe, allPlans, onPurchaseTopup, pricesError, onRetryPrices, onUpgradeSubscription, reads, isPublisher, platformPlan, workspaceName }) => {
-	injectSettingsStyles();
 	// ── Earnings: the publisher's side, one level down ──────────────────────
 	// An org admin of an org with a developer id; the head band's arrow comes back.
 	const [earningsOpen, setEarningsOpen] = useState(false);

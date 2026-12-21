@@ -37,7 +37,6 @@ import type { ConsentState } from './consent';
 import { COOKIE_POLICY_PATH, PRIVACY_POLICY_PATH } from './ConsentBanner';
 import { privacyToggleAction } from './consentUi';
 import { SettingsCard, Toggle } from '../components/settings/SettingsParts';
-import { injectSettingsStyles } from '../components/settings/settingsStyles';
 import { useAuthUser } from '../hooks/useAuthUser';
 
 /** Where a request for a copy of your data goes. */
@@ -61,7 +60,6 @@ function dataRequestHref(email: string): string {
  * its status, a request for a copy of your data, and the policy links.
  */
 export const PrivacyPanel: React.FC = () => {
-	injectSettingsStyles();
 	const user = useAuthUser();
 	const [state, setState] = useState<ConsentState>(() => {
 		return getConsentState();

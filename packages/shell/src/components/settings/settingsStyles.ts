@@ -376,8 +376,11 @@ const SETTINGS_CSS = [
 ].join('\n');
 
 /**
- * Injects the Settings stylesheet once per document. Call it while
- * rendering: it is idempotent, and the rules must exist before first paint.
+ * Injects the Settings stylesheet once per document. The roots call it while
+ * rendering (SettingsPage, the Settings dialog, AccountView's tabs), so the
+ * rules exist before first paint and before any section draws. Not at module
+ * load: the sheet would then sit before the Desktop's own sheets, which load
+ * later, and the rules both write for .rr-dk-sw would resolve the other way.
  */
 export function injectSettingsStyles(): void {
 	if (typeof document === 'undefined' || document.getElementById(SHEET_ID)) return;
