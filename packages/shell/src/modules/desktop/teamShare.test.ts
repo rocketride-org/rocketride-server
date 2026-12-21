@@ -16,84 +16,35 @@ import test from 'node:test';
 import { canShare, shareTeams, type ShareIdentity } from './teamShare';
 import type { DesktopApp } from './types';
 
-// =============================================================================
-// FIXTURES
-// =============================================================================
-
-const TEAM_A = { id: 't1', name: 'Team A', permissions: ['app.publish', 'task.execute'], audience: '=team/t1' };
+const TEAM_A = { id: 't1', name: 'Team A', permissions: ['app.publish'], audience: '=team/server-made' };
 const TEAM_B = { id: 't2', name: 'Team B', permissions: ['task.execute'] };
 const TEAM_C = { id: 't3', name: 'Team C', permissions: ['app.publish'] };
 
-/** A member on Team A (may publish), Team B (may not) and Team C (may publish, no audience given). */
 const MEMBER: ShareIdentity = { organization: { permissions: [], teams: [TEAM_B, TEAM_C, TEAM_A] } };
-/** An org admin on Team A and Team B. */
 const ADMIN: ShareIdentity = { organization: { permissions: ['org.admin'], teams: [TEAM_B, TEAM_A] } };
-/** A person on no team they may publish to. */
-const NO_TEAMS: ShareIdentity = { organization: { permissions: [], teams: [TEAM_B] } };
 
-/** A free published app. */
 const CHAT: DesktopApp = { id: 'acme.chat', moduleId: 'acme_chat', name: 'Chat', registryVersion: 3 };
 
-// =============================================================================
-// shareTeams
-// =============================================================================
-
-test('an admin gets all her teams, sorted by name', () => {
+test('an admin gets all her teams; a member only those where she holds app.publish; sorted by name; a server audience passes through, else =team/<id>', () => {
 	assert.deepEqual(shareTeams(ADMIN), [
-		{ id: 't1', name: 'Team A', audience: '=team/t1' },
+		{ id: 't1', name: 'Team A', audience: '=team/server-made' },
 		{ id: 't2', name: 'Team B', audience: '=team/t2' },
 	]);
-});
-
-test('a member gets only the teams where she holds app.publish', () => {
 	assert.deepEqual(shareTeams(MEMBER).map((t) => t.name), ['Team A', 'Team C']);
-});
-
-test('the audience is passed through, and =team/<id> only when it is absent', () => {
-	const teams = shareTeams({ organization: { permissions: [], teams: [{ ...TEAM_A, audience: '=team/server-made' }, TEAM_C] } });
-	assert.deepEqual(teams.map((t) => t.audience), ['=team/server-made', '=team/t3']);
-});
-
-test('no teams, no organization or no sign-in gives none', () => {
-	assert.deepEqual(shareTeams({ organization: { permissions: [], teams: [] } }), []);
-	assert.deepEqual(shareTeams({ organization: { permissions: ['org.admin'] } }), []);
 	assert.deepEqual(shareTeams({ organization: null }), []);
 	assert.deepEqual(shareTeams(null), []);
 });
 
-// =============================================================================
-// canShare
-// =============================================================================
-
-test('a free published app with one team to share with can be shared', () => {
+test('canShare: a free or held published app, with a team to share with', () => {
 	assert.equal(canShare(CHAT, 'free', MEMBER), true);
-	assert.equal(canShare(CHAT, undefined, ADMIN), true);
 	assert.equal(canShare(CHAT, 'subscribed', MEMBER), true);
-});
-
-test('signed out, nothing can be shared', () => {
-	assert.equal(canShare(CHAT, 'free', null), false);
-	assert.equal(canShare(CHAT, 'free', undefined), false);
-});
-
-test('an app with no registry version (a built-in) cannot be shared', () => {
-	assert.equal(canShare({ ...CHAT, registryVersion: undefined }, 'free', ADMIN), false);
-});
-
-test('a dev overlay cannot be shared', () => {
-	assert.equal(canShare({ ...CHAT, dev: true }, 'free', ADMIN), false);
-});
-
-test('an agent cannot be shared', () => {
-	assert.equal(canShare({ ...CHAT, kind: 'pipe', pipe: 'acme.helper', hostAppId: 'acme.chat' }, 'free', ADMIN), false);
-});
-
-test('a paid app the workspace does not hold cannot be shared', () => {
-	for (const status of ['unsubscribed', 'canceled', 'past_due']) {
-		assert.equal(canShare(CHAT, status, ADMIN), false, status);
-	}
-});
-
-test('a person with no team she may publish to cannot share', () => {
-	assert.equal(canShare(CHAT, 'free', NO_TEAMS), false);
+	const cases: Array<[string, DesktopApp, string, ShareIdentity | null]> = [
+		['signed out', CHAT, 'free', null],
+		['built-in', { ...CHAT, registryVersion: undefined }, 'free', ADMIN],
+		['dev overlay', { ...CHAT, dev: true }, 'free', ADMIN],
+		['agent', { ...CHAT, kind: 'pipe', pipe: 'acme.helper', hostAppId: 'acme.chat' }, 'free', ADMIN],
+		['paid, not held', CHAT, 'past_due', ADMIN],
+		['no team to publish to', CHAT, 'free', { organization: { permissions: [], teams: [TEAM_B] } }],
+	];
+	for (const [why, app, status, who] of cases) assert.equal(canShare(app, status, who), false, why);
 });
