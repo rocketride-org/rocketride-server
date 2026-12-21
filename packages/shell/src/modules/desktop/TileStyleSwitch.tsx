@@ -27,24 +27,6 @@ const S = {
 	} as CSSProperties,
 };
 
-/** Props for {@link TileStyleSwitch}. */
-export interface ITileStyleSwitchProps {
-	/** The style shown as chosen. */
-	value: TileStyle;
-	/** Called with the style picked. */
-	onChange: (s: TileStyle) => void;
-}
-
-/**
- * The Details | Icons switch.
- *
- * @param props - {@link ITileStyleSwitchProps}.
- * @returns The segmented control.
- */
-export function TileStyleSwitch({ value, onChange }: ITileStyleSwitchProps): React.ReactElement {
-	return <ToggleGroup options={OPTIONS} value={value} onChange={onChange} aria-label="Desktop tiles" />;
-}
-
 /**
  * The Settings card for the Desktop's tile style, wired to the person's choice.
  *
@@ -54,7 +36,7 @@ export function DesktopTilesCard(): React.ReactElement {
 	const [style, setStyle] = useTileStyle();
 	return (
 		<Card header="Desktop tiles">
-			<TileStyleSwitch value={style} onChange={setStyle} />
+			<ToggleGroup options={OPTIONS} value={style} onChange={setStyle} aria-label="Desktop tiles" />
 			<p style={S.hint}>How apps look on your Desktop. Only you see this.</p>
 		</Card>
 	);

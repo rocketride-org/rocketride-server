@@ -17,14 +17,14 @@
 import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
 import React, { Children, isValidElement, type CSSProperties } from 'react';
-import { realmPrefsHub, typedPrefs, type PrefsStore, type ShellPrefsMap } from '../../components/workspace/prefsStore';
+import { realmPrefsHub, type PrefsStore } from '../../components/workspace/prefsStore';
 import { ConnectionManager } from '../../connection/connection';
 import { ShellIdentityContext } from '../../hooks/useAuthUser';
 import { find, findAll, shallow } from '../../util/testShallow';
 import { SHELL_PARTITION } from '../../workspace/workspaceStore';
 import { DesktopAppCard, type DesktopAppCardProps } from './DesktopAppCard';
 import { DesktopView } from './DesktopView';
-import { DEFAULT_TILE_STYLE, readTileStyle, tileGridStyle, tileStyleOf, writeTileStyle } from './tileStyle';
+import { tileGridStyle, tileStyleOf } from './tileStyle';
 import type { DesktopViewProps } from './types';
 
 // =============================================================================
@@ -33,30 +33,6 @@ import type { DesktopViewProps } from './types';
 
 /** An element's props, read loosely. */
 type AnyProps = Record<string, any>;
-
-/**
- * An in-memory prefs store over a plain object.
- *
- * @returns The store, typed by the shell's map.
- */
-function memoryPrefs() {
-	let values: Record<string, unknown> = {};
-	const subs = new Set<() => void>();
-	const store: PrefsStore = {
-		snapshot: () => values,
-		get: (key) => values[key],
-		set(key, value) {
-			values = { ...values, [key]: value };
-			subs.forEach((cb) => cb());
-		},
-		subscribe(cb) {
-			subs.add(cb);
-			return () => subs.delete(cb);
-		},
-		ready: Promise.resolve(),
-	};
-	return typedPrefs<ShellPrefsMap>(store);
-}
 
 /** The identity context's value slot, which the shallow render's useContext reads. */
 const identity = ShellIdentityContext as unknown as { _currentValue: unknown };
@@ -115,26 +91,11 @@ const gridOf = (tree: React.ReactElement): React.ReactElement => {
 // =============================================================================
 
 test('only "icons" reads as Icons; anything else is Details', () => {
-	assert.equal(DEFAULT_TILE_STYLE, 'cards');
 	assert.equal(tileStyleOf(undefined), 'cards');
 	assert.equal(tileStyleOf('cards'), 'cards');
 	assert.equal(tileStyleOf('bogus'), 'cards');
 	assert.equal(tileStyleOf(1), 'cards');
 	assert.equal(tileStyleOf('icons'), 'icons');
-});
-
-test('an empty store reads Details', () => {
-	assert.equal(readTileStyle(memoryPrefs()), 'cards');
-});
-
-test('a written style is stored as desktopTiles and reads back', () => {
-	const p = memoryPrefs();
-	writeTileStyle(p, 'icons');
-	assert.equal(p.get('desktopTiles'), 'icons');
-	assert.equal(readTileStyle(p), 'icons');
-	writeTileStyle(p, 'cards');
-	assert.equal(p.get('desktopTiles'), 'cards');
-	assert.equal(readTileStyle(p), 'cards');
 });
 
 // =============================================================================

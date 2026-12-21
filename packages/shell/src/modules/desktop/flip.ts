@@ -16,14 +16,8 @@
 
 import type { TileStyle } from './tileStyle';
 
-/** How long every glide takes, in ms. */
-export const COMPOSED_MS = 320;
-
-/** The one easing curve every glide uses. */
-export const COMPOSED_EASE = 'cubic-bezier(.4,0,.2,1)';
-
-/** The timing every glide runs with: the mode only decides whether to glide. */
-export const FLIP_TIMING = { duration: COMPOSED_MS, easing: COMPOSED_EASE };
+/** The timing every glide runs with: 320ms on one easing curve. */
+export const FLIP_TIMING = { duration: 320, easing: 'cubic-bezier(.4,0,.2,1)' };
 
 /** An element's box, in px. */
 export interface Box {
@@ -43,22 +37,9 @@ export interface FlipState {
 	planOpen: boolean;
 }
 
-/** Why the Desktop changed look. */
-export type FlipMode = 'composed' | 'swap' | 'plan';
-
-/**
- * Why the Desktop changed look between two states: the Day 1 look first,
- * then the tile style, then the plan box.
- *
- * @param prev - The state before.
- * @param next - The state now.
- * @returns The mode, or null when nothing that glides changed.
- */
-export function flipMode(prev: FlipState, next: FlipState): FlipMode | null {
-	if (prev.composed !== next.composed) return 'composed';
-	if (prev.style !== next.style) return 'swap';
-	if (prev.planOpen !== next.planOpen) return 'plan';
-	return null;
+/** Whether anything that glides changed between two states. */
+export function lookChanged(prev: FlipState, next: FlipState): boolean {
+	return prev.composed !== next.composed || prev.style !== next.style || prev.planOpen !== next.planOpen;
 }
 
 /**

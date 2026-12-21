@@ -32,6 +32,7 @@ import { ShareMenu } from './ShareMenu';
 import { SHARE_COPY, canShare, shareTeams, type ShareTeam } from './teamShare';
 import { tileActions } from './tileActions';
 import type { Day1TileSize } from './day1Layout';
+import type { TileStyle } from './tileStyle';
 import { fromLine, removeSticks } from './tileFrom';
 import { readLayout } from './groups';
 import type { DesktopApp, DesktopAdapter, DesktopVersionRow, DesktopVersionOverride } from './types';
@@ -112,7 +113,7 @@ export interface DesktopAppCardProps {
 	/** Hold the hover card open (the guided tour points at it). */
 	menuOpen?: boolean;
 	/** The tile's look: 'cards' (Details: the icon beside the name, a line of description; the default) or 'icons' (a big icon, the name under it). */
-	look?: 'cards' | 'icons';
+	look?: TileStyle;
 	/** "Move to" in the hover card: the person's groups, the one the tile is in, and what a pick does. Absent: no Move to. */
 	moveTo?: {
 		groups: { id: string; name: string }[];

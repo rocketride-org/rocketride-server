@@ -14,7 +14,7 @@
  */
 
 import { useLayoutEffect, useRef, type RefObject } from 'react';
-import { FLIP_TIMING, flipDelta, flipMode, isStill, relBox, type Box, type FlipKind, type FlipState } from './flip';
+import { FLIP_TIMING, flipDelta, isStill, lookChanged, relBox, type Box, type FlipKind, type FlipState } from './flip';
 
 /** One measured element. */
 interface Measured {
@@ -71,7 +71,7 @@ export function useFlip(rootRef: RefObject<HTMLElement>, state: FlipState): void
 		const prev = last.current;
 		last.current = { boxes, state: { ...state } };
 
-		if (!prev || !flipMode(prev.state, state)) return;
+		if (!prev || !lookChanged(prev.state, state)) return;
 		if (!Array.from(prev.boxes.keys()).some((key) => key.startsWith('tile:'))) return;
 		if (typeof Element.prototype.animate !== 'function' || reducedMotion()) return;
 

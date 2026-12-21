@@ -13,7 +13,7 @@ import { SHELL_PARTITION } from '../../workspace/workspaceStore';
 import { realmPrefsHub, typedPrefs } from '../../components/workspace/prefsStore';
 import type { ShellPrefsMap } from '../../components/workspace/prefsStore';
 import { usePref } from '../../components/workspace/usePref';
-import { tileStyleOf, writeTileStyle, type TileStyle } from './tileStyle';
+import { tileStyleOf, type TileStyle } from './tileStyle';
 
 /**
  * The Desktop's tile style and its setter, through the shell partition of
@@ -24,6 +24,6 @@ import { tileStyleOf, writeTileStyle, type TileStyle } from './tileStyle';
 export function useTileStyle(): [TileStyle, (s: TileStyle) => void] {
 	const prefs = useMemo(() => typedPrefs<ShellPrefsMap>(realmPrefsHub(ConnectionManager.getInstance()).partition(SHELL_PARTITION)), []);
 	const value = usePref(prefs, 'desktopTiles');
-	const set = useCallback((s: TileStyle) => writeTileStyle(prefs, s), [prefs]);
+	const set = useCallback((s: TileStyle) => prefs.set('desktopTiles', s), [prefs]);
 	return [tileStyleOf(value), set];
 }
