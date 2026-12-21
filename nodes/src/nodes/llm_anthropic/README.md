@@ -41,8 +41,8 @@ response.
 
 For the smallest working agent with this node, a `webhook` source, `llm_anthropic`
 and `response_answers`, with the pipeline file and the Python script, follow
-[Build your first agent](/quickstart/first-agent). Validate the file first so the
-Anthropic connection you choose is recorded for the `llm` node.
+[Build your first agent](https://docs.rocketride.ai/quickstart/first-agent). The `llm` node names its
+connection (`"connection": "Anthropic"`); add an Anthropic connection by that name before you validate.
 
 **LLM for an agent**
 

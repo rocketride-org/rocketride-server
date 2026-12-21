@@ -17,8 +17,10 @@ This node is experimental. Its service definition lists `experimental` in `capab
 | `agent_rocketride` (this node) | Experimental | RocketRide's own wave loop: up to eight tool calls run at once per wave | Required, exactly one | `max_waves`, `require_tool_call`, `verify_tool` and `verify_args`, `tool_timeout` |
 | [`agent_langchain`](/nodes/agent_langchain) | None | LangChain's agent loop, one model and the connected tools | Not used | `require_tool_call` |
 | [`agent_crewai`](/nodes/agent_crewai) | None | CrewAI: a standalone Agent, or a Manager that delegates to CrewAI Subagents | Not used | `require_tool_call`, plus CrewAI's role, goal, backstory and task fields |
+| [`agent_llamaindex`](/nodes/agent_llamaindex) | None | LlamaIndex ReAct loop: text reasoning steps that work with any LLM that follows the format | Not used | `require_tool_call` |
+| [`agent_deepagent`](/nodes/agent_deepagent) | None | Deep Agents (LangChain and LangGraph): planning and persistent state, with optional Deep Agent Subagent nodes | Not used | `system_prompt`, `require_tool_call` |
 
-All three take questions on the `questions` lane, answer on `answers`, need one `llm` connection, take optional `tool` connections, and register `<nodeId>.run_agent` so another agent can call them as a tool. Pick `agent_langchain` or `agent_crewai` when a node without the experimental mark matters more than the wave features in the table.
+All five take questions on the `questions` lane, answer on `answers`, need one `llm` connection, take optional `tool` connections, and register `<nodeId>.run_agent` so another agent can call them as a tool. Pick `agent_langchain`, `agent_crewai`, `agent_llamaindex` or `agent_deepagent` when a node without the experimental mark matters more than the wave features in the table.
 
 What each part of this node has behind it today:
 

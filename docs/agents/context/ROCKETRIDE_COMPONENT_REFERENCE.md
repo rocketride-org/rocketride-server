@@ -296,11 +296,11 @@ Some components require control-plane connections: typically an LLM, tools, or m
   "control": [{"classType": "llm", "from": "agent_rocketride_1"}]
 }
 
-// The same LLM node with Anthropic: only provider and model change
+// The same LLM node with Anthropic: provider, model and the connection it names change
 {
   "id": "llm_anthropic_1",
   "provider": "rocketride.llm_anthropic",
-  "config": { "model": "claude-sonnet-4-6" },
+  "config": { "connection": "Anthropic", "model": "claude-sonnet-5-5" },
   "control": [{"classType": "llm", "from": "agent_rocketride_1"}]
 }
 
@@ -407,10 +407,10 @@ The `model` field selects the model. Every LLM node for a hosted provider takes 
 The same for `llm_anthropic`:
 
 ```json
-"config": { "model": "claude-sonnet-4-6" }
+"config": { "connection": "Anthropic", "model": "claude-sonnet-5-5" }
 ```
 
-On RocketRide Cloud, over MCP and on a self-hosted engine alike, the key comes from the connection: add an Anthropic or OpenAI connection in Settings > Agent Connections (the web app, or the VS Code extension), validate the pipeline once so the node shows in the connection picker, and choose the connection for the node. From code, `client.credentials.create()` and `client.credentials.choose()` do the same.
+On RocketRide Cloud, over MCP and on a self-hosted engine alike, the key comes from the connection: add an Anthropic or OpenAI connection by the name the node gives in Settings > Agent Connections (the web app, or the VS Code extension), then validate the pipeline. From code, `client.credentials.create()` adds the connection.
 
 ### Embedding Nodes
 
@@ -679,7 +679,7 @@ text → question → questions → llm → answers
 tags → parse → text → preprocessor_langchain → documents → embedding_transformer → documents → qdrant (stored)
 ```
 
-In the flows below, `llm_anthropic` can take the place of `llm_openai` in the model step with no other change: both take `questions` and give `answers`. `embedding_openai` is a separate node with its own OpenAI connection; `embedding_transformer` needs none.
+In the flows below, `llm_anthropic` can take the place of `llm_openai` in the model step: both take `questions` and give `answers`. The model node then names an Anthropic connection (`"connection": "Anthropic"`): a name finds only a connection of the node's own type, so add an Anthropic connection by that name and validate the changed pipeline. `embedding_openai` is a separate node with its own OpenAI connection; `embedding_transformer` needs none.
 
 **Question to RAG answer (simple):**
 

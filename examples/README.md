@@ -231,7 +231,7 @@ The LLM nodes are `llm_openai_api` on a local Ollama server, and hold no key or 
 **Seven runnable agent templates** (support-triage, review-loop, research-assistant, nightly-report, booking, booking-approval, lead-qualification) and a shared `run.py` that runs any of them.
 
 - Run a template with `python run.py <template>.pipe "<message>"` from the `agent-templates/` folder
-- `booking-approval.pipe` has its own script, `booking_approval.py`: `request` saves the agent's proposal, and a later `approve` checks that the slot is still in the offered list and books
+- `booking-approval.pipe` has its own script, `booking_approval.py`: `request` saves the agent's proposal, and a later `approve` checks that the slot is offered and not already booked, then books
 - See the [agent templates guide](https://docs.rocketride.ai/examples/agent-templates/) for what each template does
 
 The `llm_anthropic` nodes hold no key: each names `"connection": "Anthropic"`. Add an **Anthropic** connection named `Anthropic` in Settings > Agent Connections (VS Code extension or web app) once, then run `rocketride validate <template>.pipe`: it exits 0 when the name finds the connection, and prints `connection: llm_1: no Anthropic connection called "Anthropic" is available to you` when it does not. Every template that names `Anthropic` uses the same connection.

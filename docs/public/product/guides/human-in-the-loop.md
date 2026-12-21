@@ -193,137 +193,13 @@ one run to the next, and a person who approves the result or sends it back.
 
 ### The loop: draft, critique, revise
 
-The pipeline below is
+The pipeline is
 [`review-loop.pipe`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/agent-templates/review-loop.pipe)
 from [Agent Templates](/examples/agent-templates). An editor agent calls a
 writer agent for a draft, a reviewer agent for a critique, and the writer again
 to revise, until the reviewer replies `ACCEPT` or three reviews have run. The
 writer and the reviewer are `agent_rocketride` nodes wired to the editor as
 tools, and all three share one model node and one memory node.
-
-```json
-{
-	"components": [
-		{
-			"id": "chat_1",
-			"provider": "rocketride.chat",
-			"config": {
-				"hideForm": true,
-				"mode": "Source",
-				"type": "rocketride.chat"
-			}
-		},
-		{
-			"id": "editor_1",
-			"provider": "rocketride.agent_rocketride",
-			"config": {
-				"instructions": [
-					"You run a write-and-review loop with two agents. Call writer_1.run_agent with the brief to get a first draft. Then call reviewer_1.run_agent with a query that holds the brief and the draft, labeled 'Brief:' and 'Draft:'. Do the same for every later review.",
-					"The reviewer replies 'ACCEPT' or 'REVISE:' followed by feedback. If it replies REVISE, call writer_1.run_agent again with the previous draft and the feedback, then review the new draft.",
-					"Stop when the reviewer replies ACCEPT or after 3 reviews, whichever comes first. Final answer: the last draft, then a line 'Reviews: <number> (accepted)' or 'Reviews: 3 (not accepted, limit reached)'."
-				],
-				"max_waves": 12
-			},
-			"input": [
-				{
-					"lane": "questions",
-					"from": "chat_1"
-				}
-			]
-		},
-		{
-			"id": "writer_1",
-			"provider": "rocketride.agent_rocketride",
-			"config": {
-				"instructions": [
-					"You are a writer. Write the text the brief asks for, in plain English. When you are given a draft and feedback, return a revised draft that addresses every point. Return only the draft."
-				],
-				"max_waves": 8,
-				"agent_description": "Writer. Give it a brief, or a previous draft plus reviewer feedback, and it returns a draft."
-			},
-			"control": [
-				{
-					"classType": "tool",
-					"from": "editor_1"
-				}
-			]
-		},
-		{
-			"id": "reviewer_1",
-			"provider": "rocketride.agent_rocketride",
-			"config": {
-				"instructions": [
-					"You are a strict reviewer. Check the draft against the brief for accuracy, clarity and length (at most 60 words). If it is good, reply with exactly 'ACCEPT'. Otherwise reply 'REVISE:' followed by at most three specific changes."
-				],
-				"max_waves": 8,
-				"agent_description": "Reviewer. Give it a draft; it replies ACCEPT or REVISE with feedback."
-			},
-			"control": [
-				{
-					"classType": "tool",
-					"from": "editor_1"
-				}
-			]
-		},
-		{
-			"id": "llm_1",
-			"provider": "rocketride.llm_anthropic",
-			"config": {
-				"model": "claude-haiku-4-5"
-			},
-			"control": [
-				{
-					"classType": "llm",
-					"from": "editor_1"
-				},
-				{
-					"classType": "llm",
-					"from": "writer_1"
-				},
-				{
-					"classType": "llm",
-					"from": "reviewer_1"
-				}
-			]
-		},
-		{
-			"id": "memory_1",
-			"provider": "rocketride.memory_internal",
-			"config": {},
-			"control": [
-				{
-					"classType": "memory",
-					"from": "editor_1"
-				},
-				{
-					"classType": "memory",
-					"from": "writer_1"
-				},
-				{
-					"classType": "memory",
-					"from": "reviewer_1"
-				}
-			]
-		},
-		{
-			"id": "response_answers_1",
-			"provider": "rocketride.response_answers",
-			"config": {
-				"laneName": "answers"
-			},
-			"input": [
-				{
-					"lane": "answers",
-					"from": "editor_1"
-				}
-			]
-		}
-	],
-	"project_id": "template-review-loop",
-	"schema": 2,
-	"version": 1
-}
-```
 
 The three-review stop is an instruction to the editor. The limit the engine
 enforces is each agent's `max_waves`: at that limit an agent ends with a
@@ -346,10 +222,11 @@ keeps the draft and the feedback itself and puts them in the next question.
 
 This script runs the loop, shows the result to a person, and either stops on
 approval or starts the next round with the person's feedback in the question.
-Save the pipeline above as `review-loop.pipe` next to it:
+Download `review-loop.pipe` from the link above and save it next to the script:
 
 ```python
 import asyncio
+import uuid
 
 from rocketride import Question, RocketRideClient
 
@@ -357,7 +234,8 @@ BRIEF = 'Write a 40-word product blurb for a reusable water bottle. It must ment
 
 
 async def run_loop(client, text):
-    task = await client.use(filepath='review-loop.pipe')
+    # A run id of its own, so terminate() never stops another copy's run of this pipe
+    task = await client.use(filepath='review-loop.pipe', token=f'review-loop-{uuid.uuid4().hex[:8]}')
     try:
         question = Question()
         question.addQuestion(text)
@@ -390,10 +268,11 @@ the person. A pipeline left running through a slow decision can stop on its
 idle `ttl`. The next round starts from what the script kept, the brief, the
 last draft and the feedback, which is the only state that crosses rounds.
 
-The model key is a connection, as in the first example: validate the pipeline
-once (`rocketride validate review-loop.pipe`), add an Anthropic connection in
-Settings > Agent Connections, choose it for `llm_1`, and validate again before
-the first run.
+The model key is a connection, as in the first example: `llm_1` names an
+Anthropic connection called `Anthropic`. Add one by that name in Settings >
+Agent Connections if you, your home team and your workspace have none, then
+validate the pipeline (`rocketride validate review-loop.pipe`) before the first
+run.
 
 ## What is not built in
 
