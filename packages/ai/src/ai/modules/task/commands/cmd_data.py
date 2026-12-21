@@ -557,6 +557,9 @@ class DataCommands(DAPConn):
                     # The wait is no activity of its own: an admitted request is from its frame on (_forward), and
                     # one refused at its admission (its version deleted during the wait) does not extend the ttl
                     control.end_request(activity=False)
+            # A re-check reading whether the run's version was deleted answers first: a request on a deleted
+            # version is refused below, before its frame, and a call by name may look again
+            await self._server.wait_version_read(control)
             require_session(self, epoch, _SESSION_CHANGED)
             # The deploy dispatch is known by its connection (TaskConn.deploy_dispatch),
             # never by the credential; a connection that does not say so is not it

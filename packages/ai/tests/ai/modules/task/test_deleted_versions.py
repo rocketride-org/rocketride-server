@@ -637,13 +637,15 @@ async def test_a_start_under_way_during_a_gap_is_checked_when_it_registers(rungs
         assert other.ts._versions_deleted == frozenset()
 
     _once(monkeypatch, rungs.deployments, 'deployments_artifact', lost_meanwhile)
-    token = (await _call(other))['token']
+    body = await _call(other)
     await _settle(other.ts)
 
     assert other.ts._versions_deleted == {('org-1', NAME, 1)}
-    with pytest.raises(TaskError) as refused:
-        await _call(other, name=token)
-    _refused_as_deleted(refused.value)
+    # The call itself waited for the history of its run's version: refused before its frame, it looked again and
+    # moved the run to the published version (before: it was taken on version 1, and only the next request refused)
+    assert body['version'] == 2 and other.control('me').control_id == body['token']
+    assert other.moves() == [f'Call to "{ADDRESS}" moved from @me v1 to @me v2: its version was deleted']
+    assert (await _call(other, name=body['token']))['version'] == 2
 
 
 async def test_a_move_under_way_during_a_gap_is_checked_on_its_new_version(rungs, history, bus, monkeypatch):
@@ -665,14 +667,14 @@ async def test_a_move_under_way_during_a_gap_is_checked_on_its_new_version(rungs
         return left
 
     monkeypatch.setattr(other.ts, '_left_version', left_version)
-    await _call(other)
-    assert (len(reads), other.control('me').version) == (2, 2)
+    body = await _call(other)
     await _settle(other.ts)
 
     assert other.ts._versions_deleted == {('org-1', NAME, 2)}
-    with pytest.raises(TaskError) as refused:
-        await _call(other, name=token)
-    _refused_as_deleted(refused.value, version=2)
+    # The call waited for the history of version 2, the one it moved the run to: refused before its frame, it looked
+    # again and moved the run on to version 3 (before: it was taken on version 2, and only the next request refused)
+    assert (body['version'], body['token'], len(reads)) == (3, token, 4)
+    assert other.moves() == [f'Call to "{ADDRESS}" moved from @me v2 to @me v3: its version was deleted']
 
 
 async def test_a_history_that_cannot_be_read_after_a_gap_refuses_nothing_and_says_so(rungs, bus, monkeypatch):
@@ -742,6 +744,134 @@ async def test_a_history_read_again_is_given_up_once_no_run_is_on_the_version(ru
     other.ts._recheck_unread_versions()
     await _settle(other.ts)
     assert len(reads) == 1 and other.ts._versions_retry is None and other.ts._versions_unread == frozenset()
+
+
+def _history_held_back(monkeypatch):
+    """The history read a re-check starts, held until the test answers it: ``answer(True|False|None)``."""
+    asked, gate = [], asyncio.get_running_loop().create_future()
+
+    async def read_version_deleted(*version):
+        asked.append(version)
+        return await asyncio.shield(gate)
+
+    monkeypatch.setattr(deploy_events, 'read_version_deleted', read_version_deleted)
+    return asked, gate.set_result
+
+
+async def _turns(n=20):
+    """Let the loop run without waiting for what is in the background."""
+    for _ in range(n):
+        await asyncio.sleep(0)
+
+
+@pytest.mark.parametrize('answer', [True, False, None], ids=['deleted', 'not-deleted', 'unreadable'])
+@pytest.mark.parametrize('door', ['submit', 'stream', 'tool'])
+async def test_a_request_during_the_history_read_after_a_gap_waits_for_its_answer(
+    rungs, history, bus, monkeypatch, door, answer
+):
+    """D10: before, the request was taken on the deleted version while the re-check was still reading its history."""
+    other = await _other_process(rungs)
+    token = await _run_on_1(other)
+    _forget(rungs, history)
+    asked, read = _history_held_back(monkeypatch)
+    bus._subscribers.gap()
+    await _turns()
+    assert asked == [('org-1', NAME, 1)]
+    other.sent.clear()
+
+    if door == 'stream':
+        request = asyncio.ensure_future(_call(other, name=token, data=None))
+    else:
+        request = asyncio.ensure_future(_call(other, door, token))
+    await _turns()
+    assert not request.done() and other.sent == []
+
+    read(answer)
+    if answer:
+        with pytest.raises(TaskError) as refused:
+            await request
+        _refused_as_deleted(refused.value)
+        assert other.sent == []
+        # Refused before any frame: the name finds the published version
+        assert (await _call(other))['version'] == 2
+    else:
+        # Not deleted, or a history that cannot be read: taken, as before the gap
+        await request
+        assert other.ts._versions_deleted == frozenset()
+        assert other.ts._versions_unread == (frozenset() if answer is False else {('org-1', NAME, 1)})
+    await _settle(other.ts)
+
+
+@pytest.mark.parametrize('answer', [True, None], ids=['deleted', 'unreadable'])
+async def test_the_first_request_on_a_run_that_registers_after_a_gap_waits_for_its_history(
+    rungs, history, bus, monkeypatch, answer
+):
+    """D10: the start's re-check reads in the background; the first request on the run waits for the answer."""
+    other = await _other_process(rungs)
+    other.publish(ME, 1)
+    asked, read = [], None
+
+    async def gap_meanwhile():
+        """The bus is away after the start read its version; nothing is held yet, so nothing is read."""
+        nonlocal asked, read
+        bus._subscribers.gap()
+        await _settle(other.ts)
+        asked, read = _history_held_back(monkeypatch)
+
+    control = await _fire(other, meanwhile=gap_meanwhile)
+    _forget(rungs, history)
+    await _turns()
+    assert asked == [('org-1', NAME, 1)]
+
+    request = asyncio.ensure_future(_call(other, 'tool', control.control_id))
+    await _turns()
+    assert not request.done() and other.sent == []
+
+    read(answer)
+    if answer:
+        with pytest.raises(TaskError) as refused:
+            await request
+        _says_to_stop_it_first(refused.value)
+        assert other.sent == []
+    else:
+        await request
+        assert len(other.sent) == 1
+    await _settle(other.ts)
+
+
+async def test_a_history_read_under_way_holds_up_no_other_version(rungs, history, bus, monkeypatch):
+    """A read of version 1 that has not answered: a call by name on version 2 is served at once."""
+    other = await _other_process(rungs)
+    token = await _run_on_1(other)
+    asked, read = _history_held_back(monkeypatch)
+    bus._subscribers.gap()
+    await _turns()
+    assert asked == [('org-1', NAME, 1)]
+
+    # The call moves the run onto version 2, which no read is about
+    assert (await asyncio.wait_for(_call(other), 5))['version'] == 2
+    assert other.control('me').control_id == token
+    read(False)
+    await _settle(other.ts)
+
+
+async def test_a_history_read_that_does_not_answer_in_time_takes_the_request(rungs, history, bus, monkeypatch):
+    """D10: a read that hangs counts as one that could not be read: the request is taken, and the version read again."""
+    from ai.modules.task import task_server as task_server_module
+
+    monkeypatch.setattr(task_server_module, 'CONST_VERSION_READ_TIMEOUT', 0.05)
+    said = []
+    monkeypatch.setattr(task_server_module, 'warning', said.append)
+    other = await _other_process(rungs)
+    token = await _run_on_1(other)
+    _history_held_back(monkeypatch)
+    bus._subscribers.gap()
+    await _turns()
+
+    assert (await asyncio.wait_for(_call(other, name=token), 5))['version'] == 1
+    assert other.ts._versions_unread == {('org-1', NAME, 1)}
+    assert f'[DEPLOY] {NAME} v1: whether it was deleted was not read in time' in said
+    other.ts._versions_retry.cancel()
 
 
 async def test_a_message_the_bus_does_not_carry_is_said_and_the_delete_goes_on(rungs, history, monkeypatch):
