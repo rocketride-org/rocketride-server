@@ -8,8 +8,8 @@
  * the database explorers share. See docs/development/apps/explorer-library.md.
  */
 
-export type { ExplorerEndpoint } from './types';
-export { endpointFromChoice } from './discovery';
+export type { ExplorerEndpoint, ExplorerClient } from './types';
+export { endpointKey, endpointFromChoice } from './discovery';
 export { createExplorerSession } from './session';
 export type { ExplorerSession } from './session';
 export { createSavedConnectionsStore, newConnectionId } from './savedConnections';

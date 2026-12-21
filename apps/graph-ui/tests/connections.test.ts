@@ -120,11 +120,10 @@ describe('the graph saved connections', () => {
 		try {
 			const owner = ownerClient([NEO]);
 			await loadSavedConnections(owner.client);
-			const controller = createSidebarToolBridge({ channel });
+			createSidebarToolBridge({ channel });
 			const detachFrame = attachGraphDocumentHost({ channel });
 			await sendConnectionSave({ channel }, AGE);
 			detachFrame();
-			controller.dispose();
 			assert.deepEqual(owner.writes, [[PATH, [NEO, AGE]]]);
 		} finally {
 			delete (globalThis as { document?: unknown }).document;

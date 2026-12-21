@@ -14,8 +14,9 @@ it. Apps import from the barrel, `shared/explorer`.
 | Export | What it is |
 |---|---|
 | `ExplorerEndpoint` | One node of a pipe: `key` (`${address}:${nodeId}`), `address`, `pipelineName`, `nodeId`, `nodeName`, optional `provider`. |
-| `endpointFromChoice` | The endpoint of a `PipePicker` choice. |
-| `createExplorerSession(client, endpoint, options)` | `invoke(tool, input, { idempotent? })`: one tool borrow on the endpoint's address. `client` is the `tool` and `interfaces` slice of `RocketRideClient`. |
+| `ExplorerClient` | `Pick<RocketRideClient, 'tool' \| 'interfaces'>`, the client slice an explorer calls. |
+| `endpointKey`, `endpointFromChoice` | Build the key, or the endpoint of a `PipePicker` choice. |
+| `createExplorerSession(client, endpoint, options)` | `invoke(tool, input, { idempotent? })`: one tool borrow on the endpoint's address. |
 
 Session options: `addressFor(key)` returns the address an endpoint answers on
 now (a revived direct connection gets a new control id); `reviveFor(key)`
