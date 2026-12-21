@@ -53,11 +53,12 @@ test('pageStep: whole rows in the viewport, one when a size is unknown', () => {
 	assert.equal(pageStep(300, 0), 1);
 });
 
-test('resolveFocusIndex: same row by key, else the neighbour by position; a missing key never matches', () => {
+test('resolveFocusIndex: same row by key, else the neighbour by position; a missing or repeated key never matches', () => {
 	assert.equal(resolveFocusIndex({ index: 1, key: 'b' }, ['x', 'a', 'c', 'b']), 3);
 	assert.equal(resolveFocusIndex({ index: 1, key: 'b' }, ['a', 'c', 'd']), 1);
 	assert.equal(resolveFocusIndex({ index: 2, key: 'c' }, ['a', 'b']), 1);
 	assert.equal(resolveFocusIndex({ index: 0, key: undefined }, ['a', undefined]), 0);
+	assert.equal(resolveFocusIndex({ index: 3, key: 7 }, [0, 7, 2, 7, 4]), 3);
 	assert.equal(resolveFocusIndex({ index: -1, key: 'z' }, ['a', 'b']), 0);
 	assert.equal(resolveFocusIndex({ index: 0, key: 'a' }, []), -1);
 });

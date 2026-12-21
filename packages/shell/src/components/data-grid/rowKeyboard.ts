@@ -139,7 +139,8 @@ export function focusAfterRemoval(removedIndex: number, newCount: number): numbe
 
 /**
  * The row to refocus after a re-render: the same row when its key is still
- * displayed, otherwise its neighbour by position.
+ * displayed, otherwise its neighbour by position. A key that more than one
+ * displayed row has names no row, so it counts as not displayed.
  *
  * @param prev - The focused row before the re-render.
  * @param keys - The displayed rows' keys after it.
@@ -148,7 +149,7 @@ export function focusAfterRemoval(removedIndex: number, newCount: number): numbe
 export function resolveFocusIndex(prev: IRowFocus, keys: readonly unknown[]): number {
 	if (prev.key != null) {
 		const kept = keys.indexOf(prev.key);
-		if (kept >= 0) return kept;
+		if (kept >= 0 && keys.indexOf(prev.key, kept + 1) < 0) return kept;
 	}
 	return focusAfterRemoval(prev.index, keys.length);
 }

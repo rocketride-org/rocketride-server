@@ -801,7 +801,8 @@ into the grid continues from the row focused last. Enter calls
 on a control inside a row (an action button) are left alone. When a redraw drops
 the focused row (data replace, sort, filter, page turn, `deleteRow`), focus
 returns to the same row if its Tabulator index value (`id` unless
-`options.index` names another field) is still displayed, else to the row
+`options.index` names another field) is still displayed and no other
+displayed row has it, else to the row
 now in its place, else to the row before, without scrolling it into view
 (a row scrolled too far off to be drawn leaves focus on the row area).
 Grids without this prop are unchanged.
