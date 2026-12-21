@@ -245,9 +245,15 @@ _MAX_DOMAINS = 256
 _MAX_DOMAIN_CHARS = 253
 
 
+# An address whose last part is hexadecimal (0x7f000001, 127.0.0.0x1). inet_aton reads some of these differently by
+# platform (macOS takes 0x100000000 and an empty 0x before the last part, glibc refuses both), so their shape decides,
+# on every platform, as the setting's pattern does.
+_HEX_ADDRESS = re.compile(r'(([0-9]+|0x[0-9a-f]*)\.){0,3}0x[0-9a-f]+')
+
+
 def _is_ip_address(host: str) -> bool:
     """Whether host is an IPv4 address in any form inet_aton reads (0x7f000001, 127.1), or ends in an all-digit label."""
-    if host.rsplit('.', 1)[-1].isdigit():
+    if host.rsplit('.', 1)[-1].isdigit() or _HEX_ADDRESS.fullmatch(host.lower()):
         return True
     try:
         socket.inet_aton(host)

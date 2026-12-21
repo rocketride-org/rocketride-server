@@ -37,6 +37,7 @@ import json
 import os
 import posixpath
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -1112,9 +1113,8 @@ def test_allowed_domains_are_sent_as_tenki_normalizes_them(monkeypatch, logs):
     'entry', ['https://pypi.org', 'pypi.org:443', 'under_score.org', '*.*.org', '10.0.0.0/8', 'ｐypi.org']
 )
 def test_an_allowlist_entry_tenki_refuses_stops_startup_naming_the_rule_first(monkeypatch, logs, entry):
-    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': ['ok.org', entry]})
     with pytest.raises(ValueError) as refused:
-        glb.beginGlobal()
+        mod._allowed_domains(['ok.org', entry])
     assert str(refused.value).startswith('tenki.allow_domains has an entry Luxor refuses (entry 2). Use bare hostnames')
 
 
@@ -1124,20 +1124,37 @@ def test_an_allowlist_entry_tenki_refuses_stops_startup_naming_the_rule_first(mo
 )
 def test_an_ip_address_in_the_allowlist_stops_startup_saying_the_filter_matches_hostnames(monkeypatch, logs, entry):
     # Dylan's review of #2950: hex and short forms are addresses too, and the API takes them, so the node says why.
-    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': ['ok.org', entry]})
     with pytest.raises(ValueError) as refused:
-        glb.beginGlobal()
+        mod._allowed_domains(['ok.org', entry])
     assert str(refused.value) == (
         "tenki.allow_domains lists an IP address (entry 2), which the sandbox's egress filter never matches: it "
         f'matches hostnames only, so list the hostname instead. Refused: {entry.lower()}'
     )
 
 
+@pytest.mark.parametrize('host', ['0x100000000', '0x.0x1', '1.0x.0x1', '0X7F000001', '127.0.0.0x1'])
+def test_a_hex_address_is_an_address_whatever_the_platform_inet_aton_says(monkeypatch, host):
+    # glibc's inet_aton refuses 0x100000000 and an empty 0x part that macOS's reads; the shape decides on both.
+    def refuse(_host):
+        raise OSError('illegal IP address string passed to inet_aton')
+
+    monkeypatch.setattr(mod.socket, 'inet_aton', refuse)
+    assert mod._is_ip_address(host)
+
+
+@pytest.mark.parametrize('host', ['0x', 'a.0x', '0x.org', '0xg', 'pypi.org'])
+def test_a_hostname_shaped_like_hex_is_not_an_address_whatever_the_platform_inet_aton_says(monkeypatch, host):
+    def refuse(_host):
+        raise OSError('illegal IP address string passed to inet_aton')
+
+    monkeypatch.setattr(mod.socket, 'inet_aton', refuse)
+    assert not mod._is_ip_address(host)
+
+
 def test_an_allowlist_with_an_address_and_a_refused_entry_names_both_in_one_error(monkeypatch, logs):
     # Joshua's review of #2950: an operator with both kinds fixes the config in one pass.
-    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': ['ok.org', '*.10.0.0.1', '*.*.org', '127.1']})
     with pytest.raises(ValueError) as refused:
-        glb.beginGlobal()
+        mod._allowed_domains(['ok.org', '*.10.0.0.1', '*.*.org', '127.1'])
     assert str(refused.value) == (
         'tenki.allow_domains has an entry Luxor refuses (entry 3). Use bare hostnames such as pypi.org, '
         'optionally starting with one wildcard label (an asterisk and a dot), with no scheme, path or port. '
@@ -1149,9 +1166,8 @@ def test_an_allowlist_with_an_address_and_a_refused_entry_names_both_in_one_erro
 
 
 def test_one_address_beside_a_refused_entry_is_named_in_the_singular(monkeypatch, logs):
-    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': ['*.*.org', '127.1']})
     with pytest.raises(ValueError) as refused:
-        glb.beginGlobal()
+        mod._allowed_domains(['*.*.org', '127.1'])
     assert str(refused.value).endswith(
         "It also lists an IP address (entry 2), which the sandbox's egress filter never matches: it matches "
         'hostnames only, so list the hostname instead. Refused: *.*.org; IP address: 127.1'
@@ -1161,9 +1177,8 @@ def test_one_address_beside_a_refused_entry_is_named_in_the_singular(monkeypatch
 def test_a_refused_entry_is_named_by_its_place_in_the_list_as_configured(monkeypatch, logs):
     """A blank or repeated entry before it still counts: the engine cuts the error before the entry's own text."""
     allow = ['ok.org', '', 'ok.org', '*.10.0.0.1', ' ', '*.*.org']
-    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': allow})
     with pytest.raises(ValueError) as refused:
-        glb.beginGlobal()
+        mod._allowed_domains(allow)
     shown = str(refused.value).split('*', 1)[0]
     assert 'has an entry Luxor refuses (entry 6)' in shown
     assert 'It also lists an IP address (entry 4)' in shown
@@ -1176,10 +1191,34 @@ def test_a_hostname_that_only_looks_numeric_is_allowed(monkeypatch, logs):
 
 
 def test_an_allowlist_entry_that_may_carry_a_credential_is_not_repeated(monkeypatch, logs):
-    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': ['https://user:hunter2@host.org']})
     with pytest.raises(ValueError) as refused:
-        glb.beginGlobal()
+        mod._allowed_domains(['https://user:hunter2@host.org'])
     assert 'hunter2' not in str(refused.value) and 'may hold a credential' in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    'entry',
+    [
+        'https://pypi.org',
+        'pypi.org:443',
+        'under_score.org',
+        '*.*.org',
+        '10.0.0.0/8',
+        'ｐypi.org',
+        '10.0.0.5',
+        '127.1',
+        '0x7f000001',
+        '*.10.0.0.1',
+        'https://user:hunter2@host.org',
+        'a.' * 127 + 'com',
+    ],
+)
+def test_an_allowlist_entry_the_node_refuses_stops_the_pipeline_before_it_starts(monkeypatch, logs, entry):
+    """The entries' pattern refuses it while the config resolves: validate, publish and a start check that, not a call."""
+    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': ['ok.org', entry]})
+    with pytest.raises(ValueError, match=r'"allow_domains\[1\]" must be a bare hostname') as refused:
+        glb.beginGlobal()
+    assert 'hunter2' not in str(refused.value)
 
 
 @pytest.mark.parametrize(
@@ -1250,10 +1289,14 @@ def test_the_private_prefix_is_kept_in_the_form_git_matches(monkeypatch, logs, u
 @pytest.mark.parametrize(
     ('cfg', 'refusal'),
     [
-        ({'git_auth_url': 'https://u:p@github.com/'}, 'not shown'),
+        # The setting's pattern refuses these while the config resolves, in its own words (never the value)
+        ({'git_auth_url': 'https://u:p@github.com/'}, '"git_auth_url" must be an https URL'),
         ({'git_auth_url': 'https://github.com:8443/'}, 'must be an https URL'),
         ({'git_auth_url': 'http://github.com/'}, 'must be an https URL'),
-        ({'git_auth_url': 'https://10.0.0.5/acme/'}, 'is on 10.0.0.5, an IP address'),
+        (
+            {'git_auth_url': 'https://10.0.0.5/acme/'},
+            '"git_auth_url" must be an https URL on a hostname, not an IP address',
+        ),
         ({'git_auth_url': 'https://github.com/a/../b'}, 'must be an https URL'),
         ({'git_auth_url': 7}, 'expects string'),
         ({'git_auth_secret': '9lives'}, 'must be the name of a Luxor secret'),
@@ -1269,7 +1312,24 @@ def test_a_private_clone_setting_that_cannot_work_stops_startup(monkeypatch, log
     glb, _ = _global(monkeypatch, {'apikey': _KEY, **_PRIVATE, **cfg})
     with pytest.raises(ValueError, match=refusal) as refused:
         glb.beginGlobal()
-    assert 'ghp_' not in str(refused.value) and 'abcdefgh' not in str(refused.value)
+    assert 'ghp_' not in str(refused.value) and 'abcdefgh' not in str(refused.value) and 'u:p' not in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    ('url', 'refusal'),
+    [
+        ('https://u:p@github.com/', 'not shown'),
+        ('https://github.com:8443/', 'must be an https URL'),
+        ('https://10.0.0.5/acme/', 'is on 10.0.0.5, an IP address'),
+        ('https://127.1/', 'is on 127.1, an IP address'),
+        ('https://0x7f000001/', 'is on 0x7f000001, an IP address'),
+    ],
+)
+def test_the_nodes_own_reader_refuses_a_prefix_it_cannot_use(url, refusal):
+    """The node's reader still refuses what the setting's pattern refuses first, should a value ever reach it."""
+    with pytest.raises(ValueError, match=refusal) as refused:
+        mod._git_auth_url(url)
+    assert 'u:p' not in str(refused.value)
 
 
 @pytest.mark.parametrize('name', ['lx_github_basic', 'tk_github_basic', 'sk-shared-github', 'AKIA_LEGACY_POLICY'])
@@ -2921,3 +2981,156 @@ def test_every_field_the_editor_offers_is_read_by_the_node_and_only_the_key_is_s
     arrays = {name for name, field in fields.items() if field['type'] == 'array'}
     assert arrays == {'tenki.secret_policies', 'tenki.allow_domains', 'tenki.toolGroups'}
     assert set(_SERVICES['properties']) == {'type', *fields}
+
+
+# ---------------------------------------------------------------------------
+# The settings' schema patterns take exactly what the node takes
+# ---------------------------------------------------------------------------
+
+_DOMAIN_ATOMS = [
+    '',
+    ' ',
+    '\u3000',
+    '*.',
+    '.',
+    '-',
+    'a',
+    'Z9',
+    'pypi',
+    'org',
+    '0',
+    '10',
+    '255',
+    '0x7f',
+    '0X1',
+    '0x',
+    '_',
+    ':443',
+    '/',
+    '@',
+    'https://',
+    'ｐ',
+]
+#: A hostname of exactly 253 characters, four labels
+_LONG_253 = ('a' * 63 + '.') * 3 + 'a' * 61
+_ENTRIES = sorted(
+    {''.join(parts) for size in (1, 2, 3) for parts in itertools.product(_DOMAIN_ATOMS, repeat=size)}
+    | {
+        'pypi.org',
+        'PyPI.org.',
+        'pypi.org..',
+        '*.github.com',
+        '1password.com',
+        '0x.org',
+        '*.0x.org',
+        'a1.b2.io',
+        '127.1',
+        '10.0.0.5',
+        '0x7f000001',
+        '127.0.0.0x1',
+        '*.10.0.0.1',
+        '1.2.3.4.5',
+        '0x7f.1',
+        '017.0.0.1',
+        '\tpypi.org\n',
+        'a' * 63 + '.org',
+        'a' * 64 + '.org',
+        '-a.org',
+        'a-.org',
+        'a--b.org',
+        '*.*.org',
+        '0x100000000',
+        '*.0x100000000',
+        # The node's 253-character limit, counted with a leading *. and without trailing dots
+        _LONG_253,
+        _LONG_253 + 'b',
+        _LONG_253 + '.',
+        _LONG_253 + '...',
+        ' ' + _LONG_253 + '.\t',
+        '*.' + _LONG_253[2:],
+        '*.' + _LONG_253[1:],
+        'a.' * 127 + 'com',
+        'a.' * 125 + 'com',
+        '0x.0x1',
+        '1.0x.0x1',
+        'a.0x',
+    }
+)
+_URL_ATOMS = [
+    '',
+    ' ',
+    'https://',
+    'HTTPS://',
+    'http://',
+    'github.com',
+    'GitHub.com',
+    '10.0.0.5',
+    '127.1',
+    '0x7f000001',
+    '0x.org',
+    ':',
+    ':8443',
+    '/',
+    '/acme',
+    '/..',
+    '/.',
+    '/a.b',
+    '?',
+    '#',
+    'u:p@',
+    '*.',
+]
+_URLS = sorted(
+    {''.join(parts) for size in (1, 2, 3) for parts in itertools.product(_URL_ATOMS, repeat=size)}
+    | {
+        'https://github.com/a/../b',
+        'https://github.com/a/..b/',
+        'https://github.com/~x/_y-z.',
+        ' https://github.com/acme/ ',
+        'https://github.com./',
+        'https://[::1]/',
+        'https://git hub.com/',
+        'https://github.com/a b',
+        'https://0x100000000/',
+        'https://0x.0x1/acme/',
+        'https://0x/',
+    }
+)
+
+
+def _tenki_pattern(setting: str) -> str:
+    text = (_NODES_SRC / 'nodes' / 'tool_tenki' / 'services.json').read_text(encoding='utf-8')
+    leaf = json.loads('\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('//')))[
+        'propertyDefinitions'
+    ][setting]
+    return leaf.get('pattern') or leaf['items']['pattern']
+
+
+def _taken(read) -> bool:
+    try:
+        read()
+    except ValueError:
+        return False
+    return True
+
+
+def test_the_allowlist_entry_pattern_takes_exactly_the_entries_the_node_takes():
+    """Every entry the node refuses at its first call is refused at validate, publish and start, and no other.
+
+    Empty text is no value to the resolver, and the node skips a blank entry, so the two agree on it too.
+    """
+    pattern = re.compile(_tenki_pattern('tenki.allow_domains'))
+    apart = [e for e in _ENTRIES if (pattern.search(e) is not None) is not _taken(lambda: mod._allowed_domains([e]))]
+    assert apart == []
+
+
+def test_the_private_prefix_pattern_takes_exactly_the_prefixes_the_node_takes():
+    """A blank prefix is the default one; any other the node refuses is refused before a start, and no other."""
+    pattern = re.compile(_tenki_pattern('tenki.git_auth_url'))
+    apart = [
+        u
+        for u in _URLS
+        if (u == '' or pattern.search(u) is not None)
+        is not _taken(lambda: mod._git_auth_url(u.strip() or mod._DEFAULT_GIT_AUTH_URL))
+    ]
+    assert apart == []

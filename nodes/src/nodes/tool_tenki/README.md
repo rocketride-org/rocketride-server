@@ -67,8 +67,9 @@ new, empty session.
 
 Restricts outbound traffic to the listed hostnames, on any port; empty leaves it open. List only
 what the work needs, such as `pypi.org` and `files.pythonhosted.org` for pip: every listed host can
-receive data. Entries are hostnames with at most one leading `*.`; anything else stops the
-pipeline at startup.
+receive data. Entries are hostnames of at most 253 characters with at most one leading `*.`; anything
+else, an IP address in any form (`10.0.0.5`, `127.1`, `0x7f000001`) included, is refused when the pipeline is validated,
+published or started, so it never reaches a call.
 
 ### Secret policies
 
@@ -87,7 +88,9 @@ its policy covers, such as `https://github.com/acme/`. The policy needs `GET` an
 that path and the `Authorization` header. `git_clone` then sends the placeholder for URLs under
 the prefix only. Keep the token read-only: a push matches the `POST` rule. `git_clone` refuses
 URLs carrying credentials, a query string or a fragment, because git stores the URL in
-`.git/config`.
+`.git/config`. A prefix that is not an `https://` URL on a hostname (an IP address, a port, a
+login, a query, a fragment, or a `.` or `..` path part) is refused when the pipeline is validated,
+published or started, whether or not a secret is named yet.
 
 ### Sandbox gateway URL
 
