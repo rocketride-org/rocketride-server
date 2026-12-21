@@ -2662,6 +2662,59 @@ class TestStoreIntegration:
         assert full_path not in filesystem._PATH_WRITE_FENCES
 
     @pytest.mark.asyncio
+    async def test_delete_file_cancel_holds_lock_until_fenced_unlink_finishes(self, temp_dir, monkeypatch):
+        """Cancelling delete_file mid-fence-wait must keep the OS lock held until unlink completes."""
+        from ai.account.store_providers.filesystem import filesystem
+
+        store = FilesystemStore(f'filesystem://{temp_dir}')
+        await store.write_object('cancel-del.bin', b'initial')
+
+        write_entered = threading.Event()
+        unlink_entered = threading.Event()
+        release = threading.Event()
+        real_replace = filesystem._replace_or_write_in_place
+        real_invalidate = filesystem._invalidate_path_write_fence
+
+        def slow_first_replace(temporary, target, in_place=True):
+            if not write_entered.is_set():
+                write_entered.set()
+                release.wait(10)
+            return real_replace(temporary, target, in_place)
+
+        def tracked_invalidate(path):
+            fence = real_invalidate(path)
+            unlink_entered.set()
+            return fence
+
+        monkeypatch.setattr(filesystem, '_replace_or_write_in_place', slow_first_replace)
+        monkeypatch.setattr(filesystem, '_invalidate_path_write_fence', tracked_invalidate)
+
+        write_task = asyncio.create_task(store.write_object('cancel-del.bin', b'in-flight'))
+        await asyncio.to_thread(write_entered.wait, 10)
+
+        delete_task = asyncio.create_task(store.delete_file('cancel-del.bin'))
+        await asyncio.to_thread(unlink_entered.wait, 10)
+
+        # Cancel delete_file while _fenced_unlink is waiting on fence.lock: OS lock must stay held
+        delete_task.cancel()
+        await asyncio.sleep(0.02)
+        assert not delete_task.done()
+
+        # A successor locked write must block until the fenced unlink finishes and releases the lock
+        successor_write = asyncio.create_task(store.write_file_atomic('cancel-del.bin', 'successor'))
+        await asyncio.sleep(0.02)
+        assert not successor_write.done()
+
+        release.set()
+        await asyncio.wait_for(write_task, 5.0)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(delete_task, 5.0)
+        await asyncio.wait_for(successor_write, 5.0)
+
+        assert await store.read_file('cancel-del.bin') == 'successor'
+        assert store._get_full_path('cancel-del.bin') not in filesystem._PATH_WRITE_FENCES
+
+    @pytest.mark.asyncio
     async def test_cancelled_queued_write_object_releases_fence_reference(self, temp_dir, monkeypatch):
         """Cancelling a queued write_object before worker start releases its fence ref without leaking."""
         from concurrent.futures import ThreadPoolExecutor

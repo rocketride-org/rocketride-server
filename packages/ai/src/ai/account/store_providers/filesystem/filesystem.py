@@ -1252,7 +1252,8 @@ class FilesystemStore(IStore):
                         )
 
                 # Delete file while holding lock, fencing out any in-flight write_object worker
-                # without blocking the event loop on fence.lock.
+                # without blocking the event loop on fence.lock. Runs to its end so a cancel
+                # never releases the OS lock under an unlink worker still running.
                 def _fenced_unlink() -> None:
                     fence = _invalidate_path_write_fence(full_path)
                     if fence is not None:
@@ -1262,7 +1263,7 @@ class FilesystemStore(IStore):
                     else:
                         full_path.unlink()
 
-                await asyncio.to_thread(_fenced_unlink)
+                await run_to_end(asyncio.to_thread(_fenced_unlink))
 
             finally:
                 # Release lock and close file descriptor. The lock file itself stays: another caller may be
