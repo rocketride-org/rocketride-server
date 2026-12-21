@@ -839,6 +839,33 @@ async def test_the_first_request_on_a_run_that_registers_after_a_gap_waits_for_i
     await _settle(other.ts)
 
 
+async def test_a_streamed_submit_has_its_params_checked_on_the_version_it_is_told(rungs, history, bus, monkeypatch):
+    """
+    Before, the params were checked before the wait for a history read: a run moved to another version during the
+    wait was told it had begun there, with params that version does not take.
+    """
+    other = await _other_process(rungs)
+    other.publish(ME, 1, pipeline={**sharing._pipeline(), 'parameters': {'tone': 'prompt_1.instructions'}})
+    await _call(other)
+    _, read = _history_held_back(monkeypatch)
+    bus._subscribers.gap()
+    await _turns()
+
+    request = asyncio.ensure_future(_call(other, name=f'@me/{ADDRESS}', data=None, params={'tone': ['Be brief.']}))
+    await _turns()
+    assert not request.done()
+    # Meanwhile a call by name moves the run onto version 2, which has no parameter
+    other.publish(ME, 2)
+    assert (await asyncio.wait_for(_call(other), 5))['version'] == 2
+    read(False)
+
+    with pytest.raises(TaskError) as refused:
+        await request
+    assert refused.value.code == TaskError.PARAM_REJECTED
+    assert str(refused.value) == f"params rejected on '{ADDRESS}' (@me, version 2): tone"
+    await _settle(other.ts)
+
+
 async def test_a_history_read_under_way_holds_up_no_other_version(rungs, history, bus, monkeypatch):
     """A read of version 1 that has not answered: a call by name on version 2 is served at once."""
     other = await _other_process(rungs)
