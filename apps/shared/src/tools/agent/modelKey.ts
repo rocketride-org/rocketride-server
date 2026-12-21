@@ -29,14 +29,17 @@ import { DEFAULT_PROVIDER, type ProviderOffer } from '../../modules/agent/model'
 /**
  * The providers the key card offers as buttons: one per connection type, since one key serves every
  * node of its type, taken from the engine's catalogue as the model menu reads it. The default
- * provider's comes first, the rest in the menu's order.
+ * provider's comes first, the rest in the menu's order. The provider the conversation asked
+ * stands for its type, so the card can start on it.
  *
  * @param offers - Every provider, as the model menu reads them.
+ * @param service - The chat node of the provider the conversation asked, if any.
  * @returns The providers, one per type.
  */
-export function keyProviders(offers: readonly ProviderOffer[]): ProviderOffer[] {
+export function keyProviders(offers: readonly ProviderOffer[], service?: string): ProviderOffer[] {
 	const ordered = [...offers.filter((offer) => offer.id === DEFAULT_PROVIDER), ...offers.filter((offer) => offer.id !== DEFAULT_PROVIDER)];
-	return ordered.filter((offer, index) => ordered.findIndex((first) => first.credentialType === offer.credentialType) === index);
+	const asked = ordered.find((offer) => offer.service === service);
+	return ordered.filter((offer, index) => (asked && offer.credentialType === asked.credentialType ? offer === asked : ordered.findIndex((first) => first.credentialType === offer.credentialType) === index));
 }
 
 /**

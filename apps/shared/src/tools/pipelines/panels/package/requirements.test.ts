@@ -227,4 +227,10 @@ describe('requirementsLead', () => {
 		assert.match(requirementsLead(deployRequirements({ ...COMPLETE, store: { mode: 'free' } as IRequirementsProject['store'] }, 'acme', NONE_USED)), /1 optional item would complete its listing/);
 		assert.match(requirementsLead(deployRequirements(COMPLETE, 'acme', NONE_USED)), /^Everything is in place/);
 	});
+
+	it('says an unchecked connections row is unchecked, and a connections warning is no optional listing item', () => {
+		assert.equal(requirementsLead(deployRequirements(COMPLETE, 'acme', null)), '1 item is not checked yet.');
+		assert.equal(requirementsLead(deployRequirements(COMPLETE, 'acme', { state: 'checking' })), '1 item is not checked yet.');
+		assert.equal(requirementsLead(deployRequirements(COMPLETE, 'acme', { state: 'refused', text: 'offline' })), 'Nothing stops it deploying, but the connections it uses need a look.');
+	});
 });

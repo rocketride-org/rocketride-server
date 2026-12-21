@@ -333,8 +333,8 @@ test('the waiting count is the number of requests the person may answer', () => 
 });
 
 test('the revoke confirmation: its title and verb', () => {
-	assert.deepEqual(revokeConfirmOf(LISTING.grants[2]), { title: 'Revoke "acme.steak"?', message: 'Runs of acme.steak that are using your connections are ended. The next start will ask again.', confirmLabel: 'Revoke' });
-	assert.deepEqual(revokeConfirmOf(LISTING.grants[0]), { title: 'Stop trusting acme?', message: "Runs of acme's agents that are using your connections are ended. The next start will ask again.", confirmLabel: 'Stop trusting' });
+	assert.deepEqual(revokeConfirmOf(LISTING.grants[2]), { title: 'Revoke "acme.steak"?', message: 'Runs of acme.steak that rely on this to use your connections are ended, and their next start will ask again.', confirmLabel: 'Revoke' });
+	assert.deepEqual(revokeConfirmOf(LISTING.grants[0]), { title: 'Stop trusting acme?', message: "Runs of acme's agents that rely on this to use your connections are ended, and their next start will ask again.", confirmLabel: 'Stop trusting' });
 });
 
 test('no word says or implies that consent protects against a harmful agent', () => {
@@ -468,7 +468,8 @@ test('D, mixed: a widened use, a new one and one unchanged: each says what it is
 // =============================================================================
 
 test('a use already asked of an admin says when and of whom, and the button asks again', () => {
-	const requested = { ...DB_ORG, requested: { at: '2026-12-19T09:00:00Z', of: 'org' } } as ConsentUse;
+	// Asked at nine on 19 Dec where the test runs: the words give the local date
+	const requested = { ...DB_ORG, requested: { at: new Date(2026, 11, 19, 9).toISOString(), of: 'org' } } as ConsentUse;
 	const view = consentViewOf(asked(OUTSIDE, [requested]), READER, AGENT);
 	assert.equal((view.lines[0] as { requested?: unknown }).requested, 'Asked on 19 Dec: waiting for a workspace admin');
 	assert.deepEqual(view.buttons, [
@@ -476,7 +477,7 @@ test('a use already asked of an admin says when and of whom, and the button asks
 		{ action: 'ask', label: 'Ask again', primary: true },
 	]);
 	// A team's: the team is named
-	const team = consentViewOf(asked(OUTSIDE, [{ ...DB_TEAM, requested: { at: '2026-12-19T09:00:00Z', of: 'team' } } as ConsentUse]), READER, AGENT);
+	const team = consentViewOf(asked(OUTSIDE, [{ ...DB_TEAM, requested: { at: new Date(2026, 11, 19, 9).toISOString(), of: 'team' } } as ConsentUse]), READER, AGENT);
 	assert.equal((team.lines[0] as { requested?: unknown }).requested, 'Asked on 19 Dec: waiting for a Development admin');
 	// Not asked yet: nothing said, and the button asks an admin
 	const fresh = consentViewOf(asked(OUTSIDE, [DB_ORG]), READER, AGENT);
@@ -496,8 +497,8 @@ test("adding one's own connection from the question for a use answers that use, 
 
 test('the revoke confirmation says the runs it allowed are ended and the next start asks again', () => {
 	const named = (record: ConsentRecord): ConsentRecord => ({ ...record, subject: { ...record.subject, publisherName: 'Acme Analytics', ...(record.subject.kind === 'publisher' ? {} : { title: 'Steak company info' }) } as ConsentRecord['subject'] });
-	assert.equal(revokeConfirmOf(named(LISTING.grants[2])).message, 'Runs of Steak company info that are using your connections are ended. The next start will ask again.');
-	assert.equal(revokeConfirmOf(named(LISTING.grants[0])).message, "Runs of Acme Analytics's agents that are using your connections are ended. The next start will ask again.");
-	assert.equal(revokeConfirmOf(LISTING.grants[4]).message, "Runs of northwind.leads that are using Development's connections are ended. The next start will ask again.");
-	assert.equal(revokeConfirmOf(named(LISTING.grants[1])).message, "Runs of Acme Analytics's agents that are using the workspace's connections are ended. The next start will ask again.");
+	assert.equal(revokeConfirmOf(named(LISTING.grants[2])).message, 'Runs of Steak company info that rely on this to use your connections are ended, and their next start will ask again.');
+	assert.equal(revokeConfirmOf(named(LISTING.grants[0])).message, "Runs of Acme Analytics's agents that rely on this to use your connections are ended, and their next start will ask again.");
+	assert.equal(revokeConfirmOf(LISTING.grants[4]).message, "Runs of northwind.leads that rely on this to use Development's connections are ended, and their next start will ask again.");
+	assert.equal(revokeConfirmOf(named(LISTING.grants[1])).message, "Runs of Acme Analytics's agents that rely on this to use the workspace's connections are ended, and their next start will ask again.");
 });

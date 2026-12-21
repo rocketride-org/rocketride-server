@@ -746,15 +746,16 @@ export function waitingConsentLine(count: number): string {
 
 /**
  * What a revoke does, as the confirmation says it: the server ends the runs
- * the grant allowed, and the next start asks again.
+ * that rest on the grant, and their next start asks again; a run another
+ * grant still covers goes on.
  *
  * @param record - The grant.
- * @returns `Runs of <agent> that are using <whose> connections are ended. The next start will ask again.`
+ * @returns `Runs of <agent> that rely on this to use <whose> connections are ended, and their next start will ask again.`
  */
 function revokeNoteOf(record: ConsentRecord): string {
 	const runs = record.subject.kind === 'publisher' ? `${publisherWords(record.subject)}'s agents` : agentNameOf(record.subject);
 	const whose = record.owner.kind === 'user' ? 'your' : record.owner.kind === 'org' ? "the workspace's" : `${record.owner.name}'s`;
-	return `Runs of ${runs} that are using ${whose} connections are ended. The next start will ask again.`;
+	return `Runs of ${runs} that rely on this to use ${whose} connections are ended, and their next start will ask again.`;
 }
 
 /**

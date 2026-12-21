@@ -103,7 +103,7 @@ export const ModelKeyCard: React.FC<IModelKeyCardProps> = ({ title, offers, serv
 	const [key, setKey] = useState('');
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const providers = offers ? keyProviders(offers) : [];
+	const providers = offers ? keyProviders(offers, service) : [];
 	const current = providers.find((offer) => offer.id === picked) ?? startingProvider(providers, service);
 	const type = current && types.find((candidate) => candidate.type === current.credentialType);
 	// step: the key alone only for a type that is nothing but its key, and only while the person has no connection of its name

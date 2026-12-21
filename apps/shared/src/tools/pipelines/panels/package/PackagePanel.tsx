@@ -756,6 +756,9 @@ function RequirementsSection({ project, developerId, review, onOpenSection }: IP
 	const projectRef = useRef(project);
 	projectRef.current = project;
 	const nodesKey = useMemo(() => JSON.stringify(project.components ?? []), [project.components]);
+	// Each connection the host makes asks again: a check refused while disconnected, or never asked, is not kept
+	const [linked, setLinked] = useState(0);
+	useEffect(() => ConnectionManager.getInstance().on('shell:connected', () => setLinked((count) => count + 1)), []);
 	useEffect(() => {
 		const client = ConnectionManager.getInstance().getClient();
 		if (!client) {
@@ -775,7 +778,7 @@ function RequirementsSection({ project, developerId, review, onOpenSection }: IP
 		return () => {
 			live = false;
 		};
-	}, [nodesKey]);
+	}, [nodesKey, linked]);
 
 	const deploy = useMemo(() => deployRequirements(project, developerId, connections), [project, developerId, connections]);
 	const parameters = useMemo(() => publicParametersOf(project), [project]);

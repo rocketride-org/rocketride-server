@@ -324,7 +324,7 @@ export function redGearNotice(count: number): string {
 
 export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactElement {
 	const { isLocked, projectLayout, updateProjectLayout } = useFlowPreferences();
-	const { currentProject, initialViewport, servicesJson, requestNodeSchema, onContentChanged, patchToolchainState } = useFlowProject();
+	const { currentProject, initialViewport, servicesJson, requestNodeSchema, onContentChanged, patchToolchainState, isReadonly } = useFlowProject();
 	const { connections, types: connectionTypes, forgetValidations, problemOf } = useFlowConnections();
 
 	// --- ReactFlow hooks ---------------------------------------------------
@@ -960,7 +960,8 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 	// A node another screen asked to open (the Publish dialog's "Choose another…"): taken for this
 	// pipeline when the canvas is drawn or when the request arrives, and opened once the canvas holds it
 	const [wantedNodeId, setWantedNodeId] = useState<string | undefined>(undefined);
-	const projectIdForRequests = currentProject?.project_id;
+	// A readonly canvas (a published version in its drawer) takes none: the node opens where it can be changed
+	const projectIdForRequests = isReadonly ? undefined : currentProject?.project_id;
 	useEffect(() => {
 		const waiting = takeOpenNode(projectIdForRequests);
 		if (waiting) setWantedNodeId(waiting);

@@ -84,3 +84,14 @@ test('the key card starts on the provider the conversation asked, else on Anthro
 	assert.equal(startingProvider(offers.filter((offer) => offer.id !== 'anthropic'))?.id, 'openai');
 	assert.equal(startingProvider([]), undefined);
 });
+
+test('the provider the conversation asked stands for its connection type, so the card starts on it', async () => {
+	const offers = await offersOf({
+		'rocketride.llm_anthropic': node('Anthropic', 'anthropic'),
+		'rocketride.llm_gemini': node('Gemini', 'gemini'),
+		'rocketride.llm_gemini_flash': node('Gemini Flash', 'gemini'),
+	});
+	const providers = keyProviders(offers, 'rocketride.llm_gemini_flash');
+	assert.deepEqual(providers.map((offer) => offer.typeLabel), ['Anthropic', 'Google Gemini']);
+	assert.equal(startingProvider(providers, 'rocketride.llm_gemini_flash')?.service, 'rocketride.llm_gemini_flash');
+});

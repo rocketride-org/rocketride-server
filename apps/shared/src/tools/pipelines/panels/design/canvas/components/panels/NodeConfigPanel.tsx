@@ -86,7 +86,7 @@ import { formProblemsText } from './formProblemsText';
 import { NodeConnectionField } from './NodeConnectionField';
 import { allowedFor, connectionActionOf, connectionNameOf, credentialEntryOf, credentialsOf, nodeConnectionProblem, nodeSaveVerdictOf, withConnectionDefaults, withConnectionName } from '../../../../../connectionCheck';
 import { sentenceOf } from '../../../../../authRequired';
-import type { IServerWord } from '../../../../../connectionCheck';
+import type { IConnectionAction, IServerWord } from '../../../../../connectionCheck';
 import { Banner, Button, ConfirmDialog, DetailPanel, NodeConfigForm, OAuthEnvProvider, PIPELINE_SCHEMA_VERSION, commonStyles, constantMarkers, credentialsDeclOf, hasConfigurableSchema, takesConnection, validateConfig, withoutCredentialFields, withoutStaleCredentialValues } from 'shell';
 import type { ConnectionPaneRequest, IConfigProblem, IConfigTree, INodeConfigExposure, INodeConfigFormHandle, INodeSchema } from 'shell';
 
@@ -262,7 +262,8 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 	// open; the config a Save wrote and the server's word on it.
 	const [connectionName, setConnectionName] = useState<string | undefined>(() => connectionNameOf(node.data.config));
 	const [paneRequest, setPaneRequest] = useState<ConnectionPaneRequest | null>(null);
-	const [savedCheck, setSavedCheck] = useState<{ config: IConfigTree; word?: IServerWord } | null>(null);
+	// The server's own refusal rides along when the check could not word it (connections still loading)
+	const [savedCheck, setSavedCheck] = useState<{ config: IConfigTree; word?: IServerWord; refusal?: { text: string; action: IConnectionAction | null } } | null>(null);
 
 	// The node's service as the connection rules read it, and its config as
 	// the panel holds it, the name included
@@ -274,7 +275,9 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 
 	// What stops the saved connection from serving the node, by the one check
 	// the gear uses: it clears as the gear does when the connections change
-	const connectionNotice = savedCheck ? nodeConnectionProblem(connectionService, savedCheck.config, connections, savedCheck.word) : null;
+	const checked = savedCheck ? nodeConnectionProblem(connectionService, savedCheck.config, connections, savedCheck.word) : null;
+	// Its sentence and button, else the server's refusal the check could not word
+	const connectionNotice = checked ? { text: sentenceOf(checked.text), action: connectionActionOf(checked, connectionService?.credentials?.type ?? '', connectionName, node.data.provider) } : (savedCheck?.refusal ?? null);
 
 	/**
 	 * The Connection field (or the pane) chose a name: the node gives it once
@@ -442,7 +445,7 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 				// pane; then the validation's errors. A warning refuses nothing
 				const verdict = nodeSaveVerdictOf(resp, node.id, connectionService, next, connections, node.data.provider);
 				if (verdict.kind === 'connection') {
-					setSavedCheck({ config: next, ...(verdict.word ? { word: verdict.word } : {}) });
+					setSavedCheck({ config: next, ...(verdict.word ? { word: verdict.word } : { refusal: { text: verdict.text, action: verdict.action } }) });
 					return;
 				}
 				if (verdict.kind === 'errors') throw new Error(verdict.text);
@@ -486,7 +489,7 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 
 	// The button the connection notice offers: Add for a missing name or one
 	// nothing has, View or Edit for the connection the name found; it opens on this node's choices
-	const noticeAction = connectionNotice ? connectionActionOf(connectionNotice, connectionService?.credentials?.type ?? '', connectionName, node.data.provider) : null;
+	const noticeAction = connectionNotice?.action ?? null;
 
 	return (
 		<>
@@ -529,7 +532,7 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 					<div style={styles.bannerWrap}>
 						<Banner variant="error">
 							<div style={styles.noticeRow}>
-								<span style={styles.noticeText}>{sentenceOf(connectionNotice.text)}</span>
+								<span style={styles.noticeText}>{connectionNotice.text}</span>
 								{noticeAction && !isReadonly && (
 									<Button variant="secondary" small onClick={() => setPaneRequest(noticeAction.request)}>
 										{noticeAction.label}

@@ -254,8 +254,12 @@ export function storeLadder(project: IRequirementsProject, versions: IRequiremen
  */
 export function requirementsLead(deploy: IRequirementItem[]): string {
 	const failing = deploy.filter((c) => c.state === 'fail').length;
+	const pending = deploy.filter((c) => c.state === 'pending').length;
 	const warning = deploy.filter((c) => c.state === 'warn').length;
 	if (failing > 0) return `${failing} item${failing === 1 ? ' needs' : 's need'} fixing before this pipeline can deploy.`;
+	if (pending > 0) return `${pending} item${pending === 1 ? ' is' : 's are'} not checked yet.`;
+	// step: the connections row's warning is about the person's connections, not the store listing
+	if (deploy.some((c) => c.id === 'connections' && c.state === 'warn')) return 'Nothing stops it deploying, but the connections it uses need a look.';
 	if (warning > 0) return `Everything deploying needs is in place. ${warning} optional item${warning === 1 ? '' : 's'} would complete its listing.`;
 	return 'Everything is in place. Deploy it from DEPLOY whenever you like.';
 }
