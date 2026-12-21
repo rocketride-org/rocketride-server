@@ -36,46 +36,33 @@ import { privacySignalOn } from 'rocketride/analytics';
 import type { ConsentState } from './consent';
 import { COOKIE_POLICY_PATH, PRIVACY_POLICY_PATH } from './ConsentBanner';
 import { privacyToggleAction } from './consentUi';
+import { Toggle } from '../components/settings/SettingsParts';
+import { injectSettingsStyles } from '../components/settings/settingsStyles';
+import { useAuthUser } from '../hooks/useAuthUser';
 
-// ==== styles ================================================================
+/** Where a request for a copy of your data goes. */
+export const DATA_REQUEST_ADDRESS = 'support@rocketride.ai';
 
-const styles = {
-	root: {
-		display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 560,
-		color: 'var(--rr-text-primary)', fontSize: 13, lineHeight: '19px',
-	} as React.CSSProperties,
-	title: { fontSize: 15, fontWeight: 600, margin: 0 } as React.CSSProperties,
-	row: {
-		display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16,
-		padding: '12px 14px', borderRadius: 6,
-		background: 'var(--rr-bg-paper)', border: '1px solid var(--rr-border)',
-	} as React.CSSProperties,
-	rowText: { display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 } as React.CSSProperties,
-	rowTitle: { fontWeight: 600 } as React.CSSProperties,
-	rowDetail: { color: 'var(--rr-text-secondary)' } as React.CSSProperties,
-	toggle: (on: boolean, disabled: boolean) => ({
-		position: 'relative', flex: 'none', width: 40, height: 22, borderRadius: 11,
-		border: '1px solid var(--rr-border)',
-		background: on ? 'var(--rr-brand)' : 'var(--rr-bg-titleBar-inactive)',
-		cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.5 : 1,
-		transition: 'background 120ms ease',
-	}) as React.CSSProperties,
-	knob: (on: boolean) => ({
-		position: 'absolute', top: 2, left: on ? 20 : 2, width: 16, height: 16,
-		borderRadius: '50%', background: 'var(--rr-fg-button)',
-		transition: 'left 120ms ease',
-	}) as React.CSSProperties,
-	muted: { color: 'var(--rr-text-secondary)', margin: 0 } as React.CSSProperties,
-	link: { color: 'var(--rr-brand)', textDecoration: 'none' } as React.CSSProperties,
-} as const;
+/**
+ * The address of a data request: an email with its subject and body filled
+ * in, so support knows who asked.
+ *
+ * @param email - The account's email.
+ * @returns The mailto address.
+ */
+export function dataRequestHref(email: string): string {
+	return `mailto:${DATA_REQUEST_ADDRESS}?subject=${encodeURIComponent('Data request')}&body=${encodeURIComponent(`Please send me a copy of my RocketRide data.\n\nAccount: ${email}\n`)}`;
+}
 
 // ==== component =============================================================
 
 /**
- * The Settings overlay's Privacy section: consent status, the opt-in/out
- * toggle, what the opt-in enables, and the policy links.
+ * The Settings overlay's Privacy section: the usage-data switch, a request
+ * for a copy of your data, and the policy links.
  */
 export const PrivacyPanel: React.FC = () => {
+	injectSettingsStyles();
+	const user = useAuthUser();
 	const [state, setState] = useState<ConsentState>(() => {
 		return getConsentState();
 	});
@@ -102,49 +89,43 @@ export const PrivacyPanel: React.FC = () => {
 		}
 	};
 
-	let statusDetail = 'You have not decided yet; only anonymous, cookieless measurement runs.';
-	if (signal && isOn) {
-		statusDetail = 'Your browser sends a privacy signal (Do Not Track / Global Privacy Control), so nothing is captured; you can still turn off the analytics cookies you allowed earlier.';
-	} else if (signal) {
-		statusDetail = 'Your browser sends a privacy signal (Do Not Track / Global Privacy Control), so nothing is captured and the opt-in is unavailable.';
-	} else if (state === 'accepted') {
-		statusDetail = 'Analytics cookies are on for this browser: product analytics and session replay on signed-out pages.';
-	} else if (state === 'rejected') {
-		statusDetail = 'Analytics cookies are off for this browser; only anonymous, cookieless measurement runs.';
-	}
+	// What the switch does, and why it is off when a privacy signal holds it
+	let detail = 'Which screens and buttons are used, never what you type or upload. Helps us fix what is confusing.';
+	if (signal && isOn) detail = 'Your browser sends a privacy signal, so nothing is captured. You can still turn this off.';
+	else if (signal) detail = 'Your browser sends a privacy signal, so nothing is captured and this stays off.';
+	const email = user?.email ?? '';
 
 	return (
-		<div style={styles.root}>
-			<h3 style={styles.title}>Privacy</h3>
-			<div style={styles.row}>
-				<div style={styles.rowText}>
-					<span style={styles.rowTitle}>Analytics cookies</span>
-					<span style={styles.rowDetail}>{statusDetail}</span>
-				</div>
-				<div
-					role="switch"
-					aria-checked={isOn}
-					aria-label="Analytics cookies"
-					aria-disabled={isDisabled}
-					tabIndex={isDisabled ? -1 : 0}
-					style={styles.toggle(isOn, isDisabled)}
-					onClick={onToggle}
-					onKeyDown={(e) => {
-						if (e.key === 'Enter' || e.key === ' ') {
-							e.preventDefault();
-							onToggle();
-						}
-					}}
-				>
-					<div style={styles.knob(isOn)} />
+		<div className="rr-set-stack">
+			<div className="rr-set-card">
+				<div className="rr-set-row">
+					<div className="rr-set-row-main">
+						<b>Share anonymous usage data</b>
+						<span>{detail}</span>
+					</div>
+					<Toggle on={isOn} label="Share anonymous usage data" disabled={isDisabled} onChange={onToggle} />
 				</div>
 			</div>
-			<p style={styles.muted}>
-				This choice applies to this browser only — it is never stored on your account, and signed-in
-				screens are never recorded either way. Details:{' '}
-				<a href={PRIVACY_POLICY_PATH} target="_blank" rel="noreferrer" style={styles.link}>Privacy Policy</a>
-				{' '}·{' '}
-				<a href={COOKIE_POLICY_PATH} target="_blank" rel="noreferrer" style={styles.link}>Cookie Policy</a>.
+			<div className="rr-set-card">
+				<h4>Your data</h4>
+				<div className="rr-set-row">
+					<div className="rr-set-row-main">
+						<b>Download my data</b>
+					</div>
+					<a className="rr-set-btn" href={dataRequestHref(email)}>
+						Request
+					</a>
+				</div>
+			</div>
+			<p className="rr-set-help">
+				Usage data is chosen for this browser only.{' '}
+				<a href={PRIVACY_POLICY_PATH} target="_blank" rel="noreferrer" className="rr-set-link">
+					Privacy Policy
+				</a>
+				{' · '}
+				<a href={COOKIE_POLICY_PATH} target="_blank" rel="noreferrer" className="rr-set-link">
+					Cookie Policy
+				</a>
 			</p>
 		</div>
 	);
