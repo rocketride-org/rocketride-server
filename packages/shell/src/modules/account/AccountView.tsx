@@ -33,7 +33,6 @@ import { ProfilePanel } from './components/ProfilePanel';
 import { BillingPanel } from './components/BillingPanel';
 import type { IBillingReads } from './components/billingReads';
 import { ApiKeysPanel } from './components/ApiKeysPanel';
-import { ApiKeysPane } from './components/ApiKeysPane';
 import { OrganizationPanel } from './components/OrganizationPanel';
 import { TeamsPanel } from './components/TeamsPanel';
 import { MembersPanel } from './components/MembersPanel';
@@ -517,7 +516,7 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 					<>
 						<div>
 							{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 }}>{sectionError}</p>}
-							<ApiKeysPane keys={keys} onCreateKey={onCreateKey} onRevokeKey={onRevokeKey} />
+							<ApiKeysPanel keys={keys} teams={teams} homeTeamId={homeTeamId} onCreateKey={onCreateKey} onRevokeKey={onRevokeKey} />
 						</div>
 					</>
 				)}

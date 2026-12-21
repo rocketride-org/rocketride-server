@@ -131,6 +131,9 @@ export const PERMS = [
 	{ key: 'team.admin', desc: 'Manage team members' },
 ];
 
+/** The permissions a person or key gets on a team unless someone picks others. */
+export const DEFAULT_TEAM_PERMS = ['task.control', 'task.monitor'];
+
 /**
  * Predefined expiry duration options for API key creation.
  * `days: null` represents "no expiry".
@@ -321,69 +324,21 @@ export const Modal: React.FC<{ title: string; onClose: () => void; footer: React
 // =============================================================================
 
 /**
- * An interactive 2-column grid of permission checkboxes.
- * Clicking a cell toggles the corresponding permission key in the `value` array.
+ * The permissions as checkboxes, one per known permission.
  *
  * @param value    - The currently selected permission keys.
  * @param onChange - Called with the updated array after each toggle.
  */
-export const PermGrid: React.FC<{ value: string[]; onChange: (v: string[]) => void }> = ({ value, onChange }) => {
-	/** Toggles a single permission key in or out of the selection array. */
-	const toggle = (key: string) => {
-		const next = value.includes(key) ? value.filter((p) => p !== key) : [...value, key];
-		onChange(next);
-	};
-	return (
-		<div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-			{PERMS.map(({ key, desc }) => {
-				const checked = value.includes(key);
-				// Admin permission uses orange highlight; capability flags use blue.
-				const isAdmin = key === 'team.admin';
-				const accent = isAdmin ? 'var(--rr-brand)' : 'var(--rr-color-info)';
-				return (
-					<div
-						key={key}
-						onClick={() => toggle(key)}
-						style={{
-							display: 'flex',
-							alignItems: 'center',
-							gap: 7,
-							padding: '7px 9px',
-							background: checked ? 'var(--rr-bg-list-active)' : 'var(--rr-bg-surface-alt)',
-							border: `1px solid ${checked ? accent : 'var(--rr-border)'}`,
-							borderRadius: 5,
-							cursor: 'pointer',
-							transition: 'border-color 0.12s',
-						}}
-					>
-						{/* Custom checkbox square */}
-						<div
-							style={{
-								width: 13,
-								height: 13,
-								borderRadius: 3,
-								flexShrink: 0,
-								display: 'flex',
-								alignItems: 'center',
-								justifyContent: 'center',
-								fontSize: 9,
-								border: `1px solid ${checked ? accent : 'var(--rr-border-input)'}`,
-								background: checked ? accent : 'var(--rr-bg-input)',
-								color: 'var(--rr-fg-button)',
-							}}
-						>
-							{checked && '\u2713'}
-						</div>
-						<div>
-							<div style={{ fontSize: 11, fontWeight: 500, color: checked ? 'var(--rr-fg-button)' : 'var(--rr-text-primary)' }}>{PERM_DISPLAY[key] || key}</div>
-							<div style={{ fontSize: 10, color: checked ? 'var(--rr-fg-button)' : 'var(--rr-text-secondary)', opacity: checked ? 0.8 : 1 }}>{desc}</div>
-						</div>
-					</div>
-				);
-			})}
-		</div>
-	);
-};
+export const PermGrid: React.FC<{ value: string[]; onChange: (v: string[]) => void }> = ({ value, onChange }) => (
+	<div className="rr-set-pick">
+		{PERMS.map(({ key, desc }) => (
+			<label key={key} title={PERM_DISPLAY[key] ?? key}>
+				<input type="checkbox" checked={value.includes(key)} onChange={(e) => onChange(e.target.checked ? [...value, key] : value.filter((p) => p !== key))} />
+				<span>{desc}</span>
+			</label>
+		))}
+	</div>
+);
 
 // =============================================================================
 // EXPIRY SELECTOR
