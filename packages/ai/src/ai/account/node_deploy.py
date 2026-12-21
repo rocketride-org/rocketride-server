@@ -309,6 +309,34 @@ def summary_record(node: Dict[str, Any], upload: bool = False) -> Dict[str, Any]
     return record
 
 
+async def read_credential_types(node: Dict[str, Any]) -> None:
+    """
+    Before an upload's checks (:func:`summary_record`), read the platform's declarations again when the credential
+    type the node's definition names is not one the server holds.
+
+    A seed or another server may have written a platform node of the type since this server read the rail: a
+    request that resolves such a node reads it again, and so does the upload, the same way
+    (``node_store._learn_types``: requests that meet a type together share one read, at most one in
+    ``UNKNOWN_TYPE_READ_SECONDS``, and none before the server's first read). Never raises.
+
+    Args:
+        node: The version's ``metadata.node`` (``inspect_package``'s result).
+    """
+    from ai.modules.task import node_store
+
+    definition = own_definition(node)
+    if definition is None or 'credentials' not in definition:
+        return
+    nodes = [{'definition': definition, 'entry': None}]
+    try:
+        # The server's table may ask the engine: off the event loop, as the upload's other engine calls are
+        unknown = await asyncio.to_thread(node_store._unknown_types, nodes)
+    except Exception:  # noqa: BLE001 - the upload's own check of the type answers for it
+        return
+    if unknown:
+        await node_store._learn_types(nodes)
+
+
 # The longest pattern a refusal may show in place of a sentence, as the node tests hold every shipped node to it
 # (nodes/test/test_schema_patterns.py): past it, a leaf says its form in words with patternDescription
 PATTERN_READABLE_LENGTH = 80
@@ -334,14 +362,21 @@ def _check_upload_rules(node: Dict[str, Any], definition: Dict[str, Any], entry:
         NodePackageInvalid: The definition breaks one of these rules; the message names it.
     """
     name = next(key for key, value in node['services'].items() if value is definition)
-    _check_field_rules(name, definition)
+    _check_field_rules(name, definition, entry)
     if 'credentials' in definition:
         schema = {key: entry[key] for key in ('properties', 'params', 'capabilities') if key in entry}
         _check_credentials(str(node.get('nodeId') or ''), definition, schema)
 
 
-def _check_field_rules(name: str, definition: Dict[str, Any]) -> None:
-    """Refuse a field rule that would check nothing, or answer with a wall of regex (``_check_upload_rules``)."""
+def _check_field_rules(name: str, definition: Dict[str, Any], entry: Dict[str, Any]) -> None:
+    """
+    Refuse a field rule that would check nothing, or answer with a wall of regex (``_check_upload_rules``).
+
+    A pattern is read on the definition as written, where the node tests read one; a ``reserved`` rule on the
+    fields as the engine resolved them (``entry``), where every validate reads one (``rocketlib.reserved_problems``):
+    a field declared in place in ``properties`` has one, and a field takes the rule of its ``base`` merged with its own.
+    """
+    from rocketlib.config import _reserved_rule
 
     # A pattern wherever the node tests look for one (every member holding a string ``pattern``)
     def walk(value: Any, key: Optional[str]) -> None:
@@ -369,26 +404,21 @@ def _check_field_rules(name: str, definition: Dict[str, Any]) -> None:
             walk(item, member if isinstance(member, str) else key)
 
     walk(definition, None)
-    # A reserved rule only on a field, where rocketlib reads one (config._reserved_rule): an enum value may be
-    # named "reserved"
-    for key, descriptor in _field_descriptors(definition):
-        if 'reserved' not in descriptor:
-            continue
-        rule = descriptor['reserved']
-        listed = rule.get('values') if isinstance(rule, dict) else None
-        message = rule.get('message') if isinstance(rule, dict) else None
-        if not (isinstance(listed, list) and listed and isinstance(message, str) and message):
+    # A reserved rule only on a field, where rocketlib reads one, with its predicate: an enum value may be named
+    # "reserved"
+    for key, descriptor in _field_descriptors(entry):
+        if 'reserved' in descriptor and _reserved_rule(descriptor) is None:
             raise NodePackageInvalid(
                 f'{name}: the reserved rule on "{key}" needs "values" (the values it may not take) and "message" '
                 '(the sentence that says so), or it checks nothing'
             )
 
 
-def _field_descriptors(definition: Dict[str, Any]) -> List[Tuple[str, Dict[str, Any]]]:
+def _field_descriptors(entry: Dict[str, Any]) -> List[Tuple[str, Dict[str, Any]]]:
     """
-    Every field a definition declares, as (key, descriptor): its ``propertyDefinitions``, and in each the fields
-    of its ``item``/``items``, of its ``properties`` and of its enum's branches. A field named by a string is
-    declared elsewhere; an enum's mapping and its branches are values, not fields.
+    Every field of a definition as the engine resolved it, as (key, descriptor): its ``properties``, and in each the
+    fields of its ``item``/``items``, of its ``properties`` and of its enum's branches. An enum's mapping and its
+    branches are values, not fields; a field with no name of its own is named by the one that holds it.
     """
     found: List[Tuple[str, Dict[str, Any]]] = []
 
@@ -417,7 +447,7 @@ def _field_descriptors(definition: Dict[str, Any]) -> List[Tuple[str, Dict[str, 
             if isinstance(branch, dict):
                 fields(branch.get('properties'), key)
 
-    fields(definition.get('propertyDefinitions'), '')
+    fields(entry.get('properties'), '')
     return found
 
 

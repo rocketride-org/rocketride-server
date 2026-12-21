@@ -144,6 +144,48 @@ async def test_a_node_with_no_credentials_block_needs_no_credential_types(monkey
     await _stored(_package())
 
 
+@pytest.fixture
+def stale(monkeypatch):
+    """
+    The server read the platform's declarations before a platform node of the shared type was written (a seed,
+    another server): the rail holds it, and a read of it finds it. Yields how many reads were made.
+    """
+    reads = []
+
+    async def refresh():
+        reads.append(1)
+        node_store._declarations = [_platform_declaration()]
+        forget_credential_types()
+
+    monkeypatch.setattr(node_store, '_declarations', [])
+    monkeypatch.setattr(node_store, '_unknown_type_read', None)
+    monkeypatch.setattr(node_store, '_unknown_type_read_at', None)
+    monkeypatch.setattr(node_store, 'refresh_declarations', refresh)
+    forget_credential_types()
+    yield reads
+    forget_credential_types()
+
+
+@pytest.mark.asyncio
+async def test_a_form_is_compared_with_the_platforms_form_the_rail_holds_since_the_servers_last_read(stale):
+    await _refused(
+        _with_credentials(_form(label='Not QA shared')),
+        'The engine refuses the credential form of acme.echo: .*declared one way.*its label differs',
+    )
+    assert stale == [1]
+
+
+@pytest.mark.asyncio
+async def test_the_rail_is_read_again_only_for_a_type_the_server_does_not_hold(stale):
+    """A node with no credentials block, or one whose type the server holds, asks for no read."""
+    await _stored(_package())
+    node_store._declarations = [_platform_declaration()]
+    forget_credential_types()
+    await _add(_conn(), _with_credentials(_form()))
+
+    assert stale == []
+
+
 # =============================================================================
 # THE FORM OF A SHARED TYPE
 # =============================================================================
@@ -217,9 +259,9 @@ LONG_PATTERN = '^(?:' + '|'.join(f'item{index:02d}' for index in range(14)) + ')
 @pytest.mark.parametrize(
     'leaf, refusal',
     [
-        ({'reserved': {'values': ['a']}}, 'the reserved rule on "echo.leaf" needs "values"'),
-        ({'reserved': {'values': [], 'message': 'No.'}}, 'the reserved rule on "echo.leaf" needs "values"'),
-        ({'reserved': ['a']}, 'the reserved rule on "echo.leaf" needs "values"'),
+        ({'reserved': {'values': ['a']}}, 'the reserved rule on "leaf" needs "values"'),
+        ({'reserved': {'values': [], 'message': 'No.'}}, 'the reserved rule on "leaf" needs "values"'),
+        ({'reserved': ['a']}, 'the reserved rule on "leaf" needs "values"'),
         ({'pattern': '([a-z'}, 'the pattern on "echo.leaf" does not compile'),
         ({'pattern': LONG_PATTERN}, f'the pattern on "echo.leaf" is {len(LONG_PATTERN)} characters'),
         ({'pattern': LONG_PATTERN, 'patternDescription': ''}, 'the pattern on "echo.leaf" is 103 characters'),
@@ -275,7 +317,7 @@ async def test_a_rule_on_a_field_of_an_enum_branch_is_checked():
     mode = {'type': 'string', 'title': 'Mode', 'default': 'b', 'enum': {'b': {'title': 'B', 'properties': [leaf]}}}
     data = _package(services={'propertyDefinitions': {'echo.mode': mode}, 'properties': ['echo.mode']})
 
-    await _refused(data, 'the reserved rule on "echo.mode" needs "values"')
+    await _refused(data, 'the reserved rule on "mode" needs "values"')
 
 
 @pytest.mark.asyncio
@@ -295,7 +337,7 @@ async def test_a_rule_inside_an_array_item_is_checked_as_a_top_level_one():
 @pytest.mark.parametrize(
     'leaf, refusal',
     [
-        ({'reserved': {'values': ['a']}}, 'the reserved rule on "echo.pair" needs "values"'),
+        ({'reserved': {'values': ['a']}}, 'the reserved rule on "pair" needs "values"'),
         ({'pattern': '(('}, 'the pattern on "items" does not compile'),
     ],
     ids=['reserved', 'pattern'],
@@ -310,6 +352,42 @@ async def test_a_rule_inside_a_list_is_checked_as_a_top_level_one(leaf, refusal)
     )
 
     await _refused(data, refusal)
+
+
+LANE = {'type': 'string', 'title': 'Lane'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'field, key',
+    [
+        ({'name': 'laneName', 'type': 'string', 'title': 'Lane name', 'reserved': {'values': ['text']}}, 'laneName'),
+        ({'base': 'echo.lane', 'reserved': {'values': ['text']}}, 'lane'),
+    ],
+    ids=['a-field-declared-in-place', 'a-base-with-a-rule-in-place'],
+)
+async def test_a_reserved_rule_declared_in_the_properties_list_is_checked(field, key):
+    """The rule is read where every validate reads it: on the fields the engine resolved, not the authored ones."""
+    data = _package(services={'propertyDefinitions': {'echo.lane': LANE}, 'properties': [field]})
+
+    await _refused(data, f'the reserved rule on "{key}" needs "values"')
+
+
+@pytest.mark.asyncio
+async def test_a_reserved_rule_its_base_completes_is_stored():
+    """The engine merges a field over its base, so the base's sentence completes the field's own values."""
+    lane = {**LANE, 'reserved': {'values': ['text'], 'message': 'Lane {keys} is reserved'}}
+    data = _package(
+        services={
+            'propertyDefinitions': {
+                'echo.lane': lane,
+                'echo.lane2': {'base': 'echo.lane', 'reserved': {'values': ['a']}},
+            },
+            'properties': ['echo.lane2'],
+        }
+    )
+
+    await _stored(data)
 
 
 def test_the_rules_are_checked_on_an_upload_only_and_on_the_definition_the_row_records():

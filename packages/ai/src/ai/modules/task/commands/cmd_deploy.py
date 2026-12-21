@@ -895,7 +895,13 @@ class DeployCommands(_DeployBase):
 
     async def _deploy_add_node(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """Check an uploaded ``.rrnode`` and store it as the next version of ``<developerId>.<name>``."""
-        from ai.account.node_deploy import inspect_package, summary_record, write_package, write_requirement_files
+        from ai.account.node_deploy import (
+            inspect_package,
+            read_credential_types,
+            summary_record,
+            write_package,
+            write_requirement_files,
+        )
 
         # A node is code that runs inside a run, so uploading one needs the node publish permission on at
         # least one team, whatever rung it is then pointed at, the caller's own space included
@@ -917,7 +923,8 @@ class DeployCommands(_DeployBase):
         # The row also holds the node's summary (the list of nodes reads it) and its credential declaration,
         # from its own definition as the engine expands it: one the engine refuses refuses the upload. So does
         # one that breaks a rule the server holds it to at every validate and start, which no build or node test
-        # has checked for an uploaded node
+        # has checked for an uploaded node. Its credential type is read against the rail as a validate reads it
+        await read_credential_types(node)
         node.update(await asyncio.to_thread(summary_record, node, True))
         artifact = {'kind': 'node', 'nodeId': node['nodeId'], 'module': node['module'], 'sha256': node['sha256']}
 
