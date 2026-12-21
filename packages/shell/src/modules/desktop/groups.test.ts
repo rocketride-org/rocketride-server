@@ -13,7 +13,27 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { COPY, MINE, NAME_MAX, appCount, drawnGroups, isWritable, readLayout, showGroups, showHeadings, type LayoutDoc } from './groups';
+import {
+	COPY,
+	MINE,
+	NAME_MAX,
+	appCount,
+	canMoveGroup,
+	createGroup,
+	deleteGroup,
+	drawnGroups,
+	isWritable,
+	moveGroup,
+	nameError,
+	newGroupId,
+	readLayout,
+	renameGroup,
+	setCollapsed,
+	showGroups,
+	showHeadings,
+	type EditResult,
+	type LayoutDoc,
+} from './groups';
 
 // =============================================================================
 // FIXTURES
@@ -312,4 +332,182 @@ test('the words: no banned terms and no long dashes', () => {
 		assert.doesNotMatch(text, /\b(row|rows|shortcut|undo|everyone|coming soon)\b/i, text);
 		assert.doesNotMatch(text, /\u2014/, text);
 	}
+});
+
+// =============================================================================
+// EDIT: THE GROUP RULES
+// =============================================================================
+
+/**
+ * The document an edit gave; fails when it was refused.
+ *
+ * @param result - The edit's result.
+ * @returns The new document.
+ */
+function done(result: EditResult): LayoutDoc {
+	assert.ok('doc' in result, 'the edit was refused: ' + ('error' in result ? result.error : ''));
+	return result.doc;
+}
+
+/**
+ * A layout of My apps, Reading and Tools.
+ *
+ * @param mine - My apps' app ids.
+ * @param reading - Reading's app ids.
+ * @param tools - Tools' app ids.
+ * @returns The tidy document.
+ */
+function three(mine: string[], reading: string[], tools: string[] = []): LayoutDoc {
+	const apps = (list: string[]) => list.map((id) => ({ id, by: ['me'] }));
+	return read({
+		version: 1,
+		rev: 4,
+		groups: [
+			{ id: MINE, name: 'My apps', collapsed: false, apps: apps(mine) },
+			{ id: 'g_reading', name: 'Reading', collapsed: false, apps: apps(reading) },
+			{ id: 'g_tools', name: 'Tools', collapsed: false, apps: apps(tools) },
+		],
+	});
+}
+
+/** Every edit a person can make, run on one document with only that document and its own arguments. */
+const EVERY_EDIT: Array<[string, (doc: LayoutDoc) => EditResult]> = [
+	['create', (doc) => createGroup(doc, 'g_new')],
+	['rename', (doc) => renameGroup(doc, 'g_reading', 'Books')],
+	['rename mine', (doc) => renameGroup(doc, MINE, 'Mine')],
+	['collapse', (doc) => setCollapsed(doc, 'g_reading', true)],
+	['collapse mine', (doc) => setCollapsed(doc, MINE, true)],
+	['move down', (doc) => moveGroup(doc, 'g_reading', 1, ['mine', 'g_reading', 'g_tools'])],
+	['move up', (doc) => moveGroup(doc, 'g_tools', -1, ['mine', 'g_reading', 'g_tools'])],
+	['delete', (doc) => deleteGroup(doc, 'g_reading')],
+	['delete mine', (doc) => deleteGroup(doc, MINE)],
+];
+
+test('rule 1, My apps can be renamed and collapsed, never deleted', () => {
+	const doc = three(['acme.planner'], ['acme.notes']);
+	assert.equal(done(renameGroup(doc, MINE, 'Mine')).groups[0].name, 'Mine');
+	assert.equal(done(renameGroup(doc, MINE, 'Mine')).groups[0].id, MINE);
+	assert.equal(done(setCollapsed(doc, MINE, true)).groups[0].collapsed, true);
+	assert.deepEqual(deleteGroup(doc, MINE), { error: "My apps can't be deleted." });
+});
+
+test('rule 1, deleting a group sends its apps to the end of My apps, with no doubles, and says where', () => {
+	// Planner in both is not possible on read, so it is put there by hand
+	const doc = three(['acme.planner'], ['acme.notes']);
+	doc.groups[1].apps.push({ id: 'acme.planner', by: ['me'] });
+	const result = deleteGroup(doc, 'g_reading');
+	assert.deepEqual(ids(done(result)), [
+		[MINE, ['acme.planner', 'acme.notes']],
+		['g_tools', []],
+	]);
+	assert.equal('text' in result && result.text, 'Deleted Reading. Its apps are in My apps.');
+
+	// My apps' current name, after a rename
+	const renamed = done(renameGroup(doc, MINE, 'Mine'));
+	const again = deleteGroup(renamed, 'g_reading');
+	assert.equal('text' in again && again.text, 'Deleted Reading. Its apps are in Mine.');
+
+	// an empty group: just its name
+	const empty = deleteGroup(doc, 'g_tools');
+	assert.equal('text' in empty && empty.text, 'Deleted Tools.');
+});
+
+test('rule 2, no Undo: every edit gives a document (and maybe a sentence) or a refusal, never anything to take it back', () => {
+	const doc = three(['acme.planner'], ['acme.notes']);
+	for (const [name, edit] of EVERY_EDIT) {
+		const result = edit(doc);
+		const keys = Object.keys(result).sort();
+		assert.ok(['doc', 'doc,text', 'error'].includes(keys.join(',')), `${name}: ${keys.join(',')}`);
+		if ('text' in result && result.text) assert.doesNotMatch(result.text, /\bundo\b/i, name);
+	}
+});
+
+test('rule 3, no edit gives a document that may not be written', () => {
+	const doc = three(['acme.planner'], ['acme.notes']);
+	for (const [name, edit] of EVERY_EDIT) {
+		const result = edit(doc);
+		if ('doc' in result) assert.equal(isWritable(result.doc), true, name);
+	}
+	// moving up past My apps is not possible
+	assert.deepEqual(ids(done(moveGroup(doc, 'g_reading', -1, [MINE, 'g_reading', 'g_tools']))).map(([id]) => id), [MINE, 'g_reading', 'g_tools']);
+});
+
+test('rule 4, a new group goes at the end, named New group, never above My apps', () => {
+	const doc = three(['acme.planner'], ['acme.notes']);
+	const made = done(createGroup(doc, 'g_new'));
+	assert.deepEqual(made.groups.map((group) => group.id), [MINE, 'g_reading', 'g_tools', 'g_new']);
+	assert.deepEqual(made.groups[3], { id: 'g_new', name: 'New group', collapsed: false, apps: [] });
+	// an id already there makes nothing
+	assert.equal(done(createGroup(doc, 'g_reading')), doc);
+});
+
+test('rule 5, the edits take no person or permission: only the document and what changes', () => {
+	assert.equal(createGroup.length, 2);
+	assert.equal(renameGroup.length, 3);
+	assert.equal(setCollapsed.length, 3);
+	assert.equal(moveGroup.length, 4);
+	assert.equal(deleteGroup.length, 2);
+	const doc = three(['acme.planner'], ['acme.notes']);
+	for (const [name, edit] of EVERY_EDIT) assert.ok(edit(doc), name);
+});
+
+test('edits never change the document they are given, its marks or its rev, and keep ids not shown', () => {
+	const doc = three(['acme.planner', 'acme.gone'], ['acme.notes']);
+	doc.groups[1].apps[0].by = ['team:t1', 'org'];
+	doc.push = true;
+	const before = JSON.stringify(doc);
+	for (const [name, edit] of EVERY_EDIT) {
+		const result = edit(doc);
+		assert.equal(JSON.stringify(doc), before, name);
+		if (!('doc' in result)) continue;
+		assert.equal(result.doc.rev, 4, name);
+		assert.equal(result.doc.push, true, name);
+		const all = result.doc.groups.flatMap((group) => group.apps);
+		assert.ok(all.some((app) => app.id === 'acme.gone'), `${name} dropped an id`);
+		assert.deepEqual(all.find((app) => app.id === 'acme.notes')?.by, ['team:t1', 'org'], name);
+	}
+});
+
+test('an edit that changes nothing gives the same document back', () => {
+	const doc = three(['acme.planner'], ['acme.notes']);
+	assert.equal(done(renameGroup(doc, 'g_reading', ' Reading ')), doc);
+	assert.equal(done(setCollapsed(doc, 'g_reading', false)), doc);
+	assert.equal(done(moveGroup(doc, MINE, 1, [MINE, 'g_reading'])), doc);
+	assert.equal(done(deleteGroup(doc, 'g_nothing')), doc);
+});
+
+test('a name must have something in it and be 40 characters or fewer', () => {
+	assert.equal(nameError(''), 'Give the group a name.');
+	assert.equal(nameError('   '), 'Give the group a name.');
+	assert.equal(nameError('x'.repeat(41)), 'Use 40 characters or fewer.');
+	assert.equal(nameError('x'.repeat(40)), '');
+	const doc = three(['acme.planner'], ['acme.notes']);
+	assert.deepEqual(renameGroup(doc, 'g_reading', '  '), { error: 'Give the group a name.' });
+	assert.equal(done(renameGroup(doc, 'g_reading', '  Books  ')).groups[1].name, 'Books');
+});
+
+test('moving a group steps over a hidden empty one, never above My apps, and says which ways it can go', () => {
+	const doc = read({
+		version: 1,
+		groups: [
+			{ id: MINE, name: 'My apps', collapsed: false, apps: [] },
+			{ id: 'g_reading', name: 'Reading', collapsed: false, apps: [{ id: 'acme.notes', by: [] }] },
+			{ id: 'g_empty', name: 'Empty', collapsed: false, apps: [] },
+			{ id: 'g_tools', name: 'Tools', collapsed: false, apps: [{ id: 'acme.sheets', by: [] }] },
+		],
+	});
+	const drawn = [MINE, 'g_reading', 'g_tools'];
+	assert.deepEqual(done(moveGroup(doc, 'g_tools', -1, drawn)).groups.map((group) => group.id), [MINE, 'g_tools', 'g_reading', 'g_empty']);
+	assert.deepEqual(done(moveGroup(doc, 'g_reading', 1, drawn)).groups.map((group) => group.id), [MINE, 'g_empty', 'g_tools', 'g_reading']);
+	assert.equal(done(moveGroup(doc, 'g_reading', -1, drawn)), doc);
+	assert.equal(done(moveGroup(doc, 'g_tools', 1, drawn)), doc);
+	assert.deepEqual(canMoveGroup(doc, 'g_reading', drawn), { up: false, down: true });
+	assert.deepEqual(canMoveGroup(doc, 'g_tools', drawn), { up: true, down: false });
+	assert.deepEqual(canMoveGroup(doc, MINE, drawn), { up: false, down: false });
+});
+
+test('a new group id is g_ and ten base-36 characters, different each time', () => {
+	const a = newGroupId();
+	assert.match(a, /^g_[0-9a-z]{10}$/);
+	assert.notEqual(newGroupId(), a);
 });

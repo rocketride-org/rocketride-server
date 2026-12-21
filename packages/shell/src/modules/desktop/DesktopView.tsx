@@ -23,7 +23,7 @@
 // the way to add it; the question itself does not come back.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Plus } from 'lucide-react';
+import { Check, Pencil, Plus } from 'lucide-react';
 import { useSubscriptions } from '../../hooks/useSubscriptions';
 import { Banner } from '../../components/banner/Banner';
 import { Button } from '../../components/button/Button';
@@ -34,12 +34,14 @@ import { useAppTour, useFirstUse, type FirstUseMode } from '../../components/wor
 import { useOptionalWorkspace } from '../../components/workspace/WorkspaceContext';
 import { DesktopAppCard } from './DesktopAppCard';
 import { DesktopGroup } from './DesktopGroup';
+import type { GroupAct } from './GroupMenu';
 import { FindOffDesktop } from './FindOffDesktop';
 import { findTiles, offDesktopRows, type FindEntry, type FindGroup } from './findDesktop';
 import { FirstUseDialog } from './FirstUseDialog';
 import { ADD_ATTR, HEADER_ATTR, TILE_MENU_STOP, desktopTour, tourMenuApp } from './desktopTour';
 import { startAppName, startChanges } from './firstUseApps';
-import { drawnGroups, readLayout, showGroups, showHeadings } from './groups';
+import { COPY, canMoveGroup, createGroup, deleteGroup, drawnGroups, moveGroup, newGroupId, readLayout, renameGroup, setCollapsed, showGroups, showHeadings, type LayoutDoc } from './groups';
+import { useDesktopLayout } from './useDesktopLayout';
 import { RevealText } from './RevealText';
 import { useStaggerReveal } from './useStaggerReveal';
 import { APP_TRACK_MIN, tileGridStyle } from './tileStyle';
@@ -177,6 +179,54 @@ const S = {
 	/** Each group after the first, spaced from the one above (margins, not flexbox gap). */
 	groupAfter: {
 		marginTop: 32,
+	} as CSSProperties,
+
+	/** The greeting and the pencil, on one line. */
+	greetingLine: {
+		display: 'flex',
+		alignItems: 'center',
+	} as CSSProperties,
+
+	/** The pencil after the greeting: ink, faint until pointed at or focused. */
+	pencil: {
+		display: 'flex',
+		alignItems: 'center',
+		justifyContent: 'center',
+		flexShrink: 0,
+		width: 32,
+		height: 32,
+		margin: '0 0 6px 8px',
+		padding: 0,
+		border: 'none',
+		borderRadius: 8,
+		background: 'none',
+		color: 'var(--rr-text-primary)',
+		cursor: 'pointer',
+	} as CSSProperties,
+
+	/** The "New group" well after the last group while editing. */
+	newGroup: {
+		display: 'flex',
+		alignItems: 'center',
+		justifyContent: 'center',
+		width: '100%',
+		minHeight: 48,
+		marginTop: 32,
+		padding: '0 16px',
+		borderRadius: 12,
+		boxSizing: 'border-box',
+		border: '1.5px dashed var(--rr-border)',
+		backgroundColor: 'transparent',
+		color: 'var(--rr-text-secondary)',
+		fontFamily: 'inherit',
+		fontSize: 13,
+		fontWeight: 600,
+		cursor: 'pointer',
+	} as CSSProperties,
+
+	/** The well's icon, spaced from its words (margins, not flexbox gap). */
+	newGroupIcon: {
+		marginRight: 8,
 	} as CSSProperties,
 
 	/** The "Add apps and agents" tile — a dashed outline the size of its neighbours. */
@@ -455,6 +505,12 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// document keeps its identity between renders.
 	const rawLayout = (authUser as { desktopLayout?: unknown } | null)?.desktopLayout;
 	const layout = useMemo(() => (showHeader ? readLayout(rawLayout) : null), [showHeader, rawLayout]);
+	// The groups on screen: the server's, or the person's own copy while a change of theirs is saved
+	const { doc, apply } = useDesktopLayout(layout);
+	// Editing (the pencil): every group drawn, headings always, the "New group" well; and the group being renamed
+	const [editing, setEditing] = useState(false);
+	const [renaming, setRenaming] = useState<string | null>(null);
+	const [pencilLit, setPencilLit] = useState(false);
 
 	// Find: names only, over every group (a collapsed one opens for the search
 	// only; nothing is saved). On only with the header row; off, the text is
@@ -464,10 +520,10 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const query = findOn ? findText : '';
 	const findGroups = useMemo<FindGroup[]>(
 		() =>
-			layout
-				? drawnGroups(showGroups(layout, apps), { editing: false, dragging: null }).map((group) => ({ id: group.id, collapsed: group.collapsed, appIds: group.apps.map((app) => app.id) }))
+			doc
+				? drawnGroups(showGroups(doc, apps), { editing: false, dragging: null }).map((group) => ({ id: group.id, collapsed: group.collapsed, appIds: group.apps.map((app) => app.id) }))
 				: [{ id: 'all', appIds: apps.map((app) => app.id) }],
-		[layout, apps],
+		[doc, apps],
 	);
 	const nameOf = useMemo(() => {
 		const names = new Map(apps.map((app) => [app.id, app.name] as const));
@@ -577,27 +633,85 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	);
 
 	/**
-	 * The person's groups, one grid each, in their order: My apps first,
-	 * headings once more than one group is drawn. A lone group is never
-	 * folded away, as it has no heading to open it from.
+	 * Ends a rename: a new name is saved; none, or the same one, changes nothing.
 	 *
-	 * @param doc - The tidy layout.
+	 * @param gid - The group.
+	 * @param name - The name typed, or null when cancelled.
+	 * @param current - Its name now.
+	 */
+	const finishRename = (gid: string, name: string | null, current: string): void => {
+		setRenaming(null);
+		if (name === null || name.trim() === current) return;
+		apply((d) => renameGroup(d, gid, name));
+	};
+
+	/** Makes a new group at the end and opens its name for typing. */
+	const newGroup = (): void => {
+		const id = newGroupId();
+		const made = apply((d) => createGroup(d, id));
+		if (made && 'doc' in made) setRenaming(id);
+	};
+
+	/**
+	 * The person's groups, one grid each, in their order: My apps first,
+	 * headings once more than one group is drawn, or while editing. A lone
+	 * group is never folded away, as it has no heading to open it from.
+	 *
+	 * @param layoutDoc - The tidy layout.
 	 * @returns The groups' column.
 	 */
-	const renderGroups = (doc: NonNullable<typeof layout>): React.ReactElement => {
-		const drawn = drawnGroups(showGroups(doc, apps), { editing: false, dragging: null });
-		const heading = showHeadings(drawn.length, false);
+	const renderGroups = (layoutDoc: LayoutDoc): React.ReactElement => {
+		const drawn = drawnGroups(showGroups(layoutDoc, apps), { editing, dragging: null });
+		const heading = showHeadings(drawn.length, editing);
+		const drawnIds = drawn.map((group) => group.id);
 		let index = 0;
 		return (
 			<div key={reveal.revealKey} style={S.groups}>
-				{drawn.filter((group) => !found.hiddenGroupIds.has(group.id)).map((group, g) => (
-					<DesktopGroup key={group.id} group={group} heading={heading} collapsed={heading && group.collapsed && !found.openGroupIds.has(group.id)} gridStyle={gridStyle} style={g > 0 ? S.groupAfter : undefined}>
-						{group.apps.filter(shownTile).map((app) => renderCard(app, index++))}
-						{group.mine && addTile}
-					</DesktopGroup>
-				))}
+				{drawn.filter((group) => !found.hiddenGroupIds.has(group.id)).map((group, g) => {
+					const collapsed = heading && group.collapsed && !found.openGroupIds.has(group.id);
+					/** One item of the group's menu. */
+					const onMenu = (act: GroupAct): void => {
+						if (act === 'rename') setRenaming(group.id);
+						else if (act === 'collapse') apply((d) => setCollapsed(d, group.id, !collapsed));
+						else if (act === 'up' || act === 'down') apply((d) => moveGroup(d, group.id, act === 'up' ? -1 : 1, drawnIds));
+						else apply((d) => deleteGroup(d, group.id));
+					};
+					const controls = {
+						editing,
+						renaming: renaming === group.id,
+						moves: canMoveGroup(layoutDoc, group.id, drawnIds),
+						onToggle: () => apply((d) => setCollapsed(d, group.id, !collapsed)),
+						onRename: (name: string | null) => finishRename(group.id, name, group.name),
+						onMenu,
+					};
+					return (
+						<DesktopGroup key={group.id} group={group} heading={heading} collapsed={collapsed} gridStyle={gridStyle} style={g > 0 ? S.groupAfter : undefined} controls={controls}>
+							{group.apps.filter(shownTile).map((app) => renderCard(app, index++))}
+							{group.mine && addTile}
+						</DesktopGroup>
+					);
+				})}
+				{editing && (
+					<button type="button" style={S.newGroup} onClick={newGroup}>
+						<Plus size={16} style={S.newGroupIcon} aria-hidden="true" />
+						{COPY.newGroup}
+					</button>
+				)}
 			</div>
 		);
+	};
+
+	/**
+	 * Escape on the Desktop ends editing; not while a name is being typed, and
+	 * not from a field or a menu (theirs closes them).
+	 *
+	 * @param e - The key event.
+	 */
+	const onRootKey = (e: React.KeyboardEvent<HTMLDivElement>): void => {
+		if (e.key !== 'Escape' || !editing || renaming !== null) return;
+		const target = e.target as Element | null;
+		if (target?.closest?.('input, textarea, [role="menu"]')) return;
+		setEditing(false);
 	};
 
 	// Find: Enter opens the first match as its tile would; Esc clears the text, or leaves the field when it is empty
@@ -630,9 +744,27 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			    telemetry selectors; see replay.ts maskTextSelector). Hosts add
 			    their own masking markers via greetingAttrs; the built-in marker
 			    is spread last so it can never be overridden away. */}
-			<h1 {...greetingAttrs} data-rr-private="" style={S.greetingTitle}>
-						<RevealText key={greeting} text={greeting} />
-					</h1>
+					<div style={S.greetingLine}>
+						<h1 {...greetingAttrs} data-rr-private="" style={S.greetingTitle}>
+							<RevealText key={greeting} text={greeting} />
+						</h1>
+						{/* The pencil: edit the groups, and Done */}
+						{doc && (
+							<button
+								type="button"
+								aria-pressed={editing}
+								aria-label={editing ? COPY.doneEditing : COPY.editDesktop}
+								style={{ ...S.pencil, opacity: pencilLit ? 1 : 0.5 }}
+								onMouseEnter={() => setPencilLit(true)}
+								onMouseLeave={() => setPencilLit(false)}
+								onFocus={() => setPencilLit(true)}
+								onBlur={() => setPencilLit(false)}
+								onClick={() => setEditing((on) => !on)}
+							>
+								{editing ? <Check size={18} aria-hidden="true" /> : <Pencil size={18} aria-hidden="true" />}
+							</button>
+						)}
+					</div>
 					<p style={S.greetingSub}>
 						{apps.length > 0 ? subtitle : emptyMessage}
 					</p>
@@ -685,8 +817,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			{/* App grid: with a Catalog to open, it is there even when empty; the add tile is the way to fill it.
 			    With the person's groups, one grid per group, My apps first; the add tile is the last cell of My apps. */}
 			{(apps.length > 0 || onAddApps) && (
-				layout ? (
-					renderGroups(layout)
+				doc ? (
+					renderGroups(doc)
 				) : (
 					<div key={reveal.revealKey} style={gridStyle}>
 						{apps.filter(shownTile).map(renderCard)}
@@ -722,7 +854,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	);
 
 	return (
-		<div ref={rootRef} style={rail ? { ...S.root, ...style, paddingRight: reserve } : { ...S.root, ...style }}>
+		<div ref={rootRef} onKeyDown={onRootKey} style={rail ? { ...S.root, ...style, paddingRight: reserve } : { ...S.root, ...style }}>
 			{/* The org's plan and tokens (subscribe, manage, top up), the same on every host's desktop. Only where
 			    the server sells plans (the sign-in reply carries one) and the greeting row is shown. Hung at the
 			    window's right edge when the host says where its account button is; else a column of its own at

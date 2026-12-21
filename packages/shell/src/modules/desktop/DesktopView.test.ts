@@ -471,7 +471,7 @@ test('a layout that cannot be read leaves the one grid', () => {
 
 test('a collapsed group keeps its heading, says how many apps it holds, and hides its grid', () => {
 	const group = { id: 'g_reading', name: 'Reading', collapsed: true, mine: false, apps: GROUP_APPS };
-	const tree = DesktopGroup({ group, heading: true, collapsed: true, gridStyle: { display: 'grid' }, children: null });
+	const tree = shallow(DesktopGroup, { group, heading: true, collapsed: true, gridStyle: { display: 'grid' }, children: null }).render();
 	assert.equal((tree.props as AnyProps)['aria-labelledby'], 'rr-group-g_reading-h');
 	const name = find(tree, (element) => element.type === 'h2');
 	assert.equal((name?.props as AnyProps).children, 'Reading');
@@ -482,7 +482,67 @@ test('a collapsed group keeps its heading, says how many apps it holds, and hide
 	assert.equal(((grid?.props as AnyProps).style as CSSProperties).display, 'none');
 
 	// with no heading, the section is named for the reader and has no h2
-	const lone = DesktopGroup({ group: { ...group, collapsed: false }, heading: false, collapsed: false, gridStyle: { display: 'grid' }, children: null });
+	const lone = shallow(DesktopGroup, { group: { ...group, collapsed: false }, heading: false, collapsed: false, gridStyle: { display: 'grid' }, children: null }).render();
 	assert.equal((lone.props as AnyProps)['aria-label'], 'Your apps');
 	assert.equal(find(lone, (element) => element.type === 'h2'), undefined);
+});
+
+/** The pencil in a tree: the button that turns editing on and off. */
+const pencilOf = (tree: React.ReactElement): React.ReactElement | undefined => find(tree, (element) => element.type === 'button' && (element.props as AnyProps)['aria-pressed'] !== undefined);
+
+test('the pencil shows only with a layout, after the greeting', () => {
+	assert.equal(pencilOf(drawWithLayout(undefined)), undefined);
+	assert.equal(pencilOf(drawWithLayout(READING_LAYOUT, { showHeader: false })), undefined);
+	const pencil = pencilOf(drawWithLayout(READING_LAYOUT));
+	assert.ok(pencil, 'no pencil with a layout');
+	assert.equal((pencil.props as AnyProps)['aria-label'], 'Edit Desktop');
+	assert.equal((pencil.props as AnyProps)['aria-pressed'], false);
+});
+
+test('editing draws every group with headings, the New group well, and Done; Escape ends it', () => {
+	identity._currentValue = { userId: 'u1', desktopLayout: { ...READING_LAYOUT, groups: [...READING_LAYOUT.groups, { id: 'g_tools', name: 'Tools', collapsed: false, apps: [] }] } };
+	Reflect.set(globalThis, 'document', { getElementById: () => ({}) });
+	try {
+		const view = shallow(DesktopView as (p: DesktopViewProps) => React.ReactElement, { apps: GROUP_APPS, showQuote: false, onAddApps: () => {} });
+		let tree = view.render();
+		// at rest the empty Tools group is not drawn
+		assert.deepEqual(findAll(tree, (element) => element.type === DesktopGroup).map((group) => (group.props as AnyProps).group.id), ['mine', 'g_reading']);
+		(pencilOf(tree)?.props as AnyProps).onClick();
+		tree = view.render();
+		const groups = findAll(tree, (element) => element.type === DesktopGroup);
+		assert.deepEqual(groups.map((group) => (group.props as AnyProps).group.id), ['mine', 'g_reading', 'g_tools']);
+		assert.ok(groups.every((group) => (group.props as AnyProps).heading === true && (group.props as AnyProps).controls.editing === true));
+		assert.ok(find(tree, (element) => element.type === 'button' && Children.toArray((element.props as AnyProps).children).includes('New group')), 'no New group well');
+		assert.equal((pencilOf(tree)?.props as AnyProps)['aria-label'], 'Done editing');
+
+		// Escape on the Desktop ends it
+		(tree.props as AnyProps).onKeyDown({ key: 'Escape', target: { closest: () => null } });
+		tree = view.render();
+		assert.equal((pencilOf(tree)?.props as AnyProps)['aria-pressed'], false);
+		assert.equal(find(tree, (element) => element.type === 'button' && Children.toArray((element.props as AnyProps).children).includes('New group')), undefined);
+	} finally {
+		Reflect.deleteProperty(globalThis, 'document');
+	}
+});
+
+test('a group with controls: its name opens and folds it, and its three dots open its menu', () => {
+	const group = { id: 'g_reading', name: 'Reading', collapsed: false, mine: false, apps: GROUP_APPS };
+	let toggled = 0;
+	const controls = { editing: false, renaming: false, moves: { up: false, down: false }, onToggle: () => toggled++, onRename: () => {}, onMenu: () => {} };
+	const tree = shallow(DesktopGroup, { group, heading: true, collapsed: false, gridStyle: { display: 'grid' }, controls, children: null }).render();
+	const toggle = find(tree, (element) => element.type === 'button' && (element.props as AnyProps)['aria-controls'] === 'rr-group-g_reading-g');
+	assert.ok(toggle, 'no toggle');
+	assert.equal((toggle.props as AnyProps)['aria-expanded'], true);
+	assert.equal((toggle.props as AnyProps)['aria-label'], 'Collapse Reading');
+	(toggle.props as AnyProps).onClick();
+	assert.equal(toggled, 1);
+	const dots = find(tree, (element) => element.type === 'button' && (element.props as AnyProps)['aria-haspopup'] === 'menu');
+	assert.equal((dots?.props as AnyProps)['aria-label'], 'More for Reading');
+
+	// renaming: a field with the name, and no three dots
+	const renaming = shallow(DesktopGroup, { group, heading: true, collapsed: false, gridStyle: { display: 'grid' }, controls: { ...controls, renaming: true }, children: null }).render();
+	const field = find(renaming, (element) => typeof element.type === 'function' && element.type.name === 'RenameField');
+	assert.equal((field?.props as AnyProps)?.name, 'Reading');
+	assert.equal((field?.props as AnyProps)?.id, 'rr-group-g_reading-h');
+	assert.equal(find(renaming, (element) => element.type === 'button' && (element.props as AnyProps)['aria-haspopup'] === 'menu'), undefined);
 });

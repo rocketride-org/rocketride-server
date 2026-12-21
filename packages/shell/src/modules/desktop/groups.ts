@@ -249,3 +249,170 @@ export function showHeadings(drawnCount: number, editing: boolean): boolean {
 export function appCount(n: number): string {
 	return n === 1 ? '1 app' : `${n} apps`;
 }
+
+// =============================================================================
+// EDIT
+// =============================================================================
+//
+// Every edit is pure: it takes the document and gives a new one, or the same
+// one when nothing changes (so nothing is sent), or a sentence saying why
+// not. None changes an app's marks (`by`), the document's `rev`, or drops an
+// entry the Desktop does not show. None takes a person or a permission:
+// anyone may arrange their own groups.
+
+/** What an edit gives: the new document (and a sentence to show, for a delete), or why it was refused. */
+export type EditResult = { doc: LayoutDoc; text?: string } | { error: string };
+
+/**
+ * A copy of the document with new groups; every other field is kept.
+ *
+ * @param doc - The document.
+ * @param groups - The new groups.
+ * @returns The new document.
+ */
+function withGroups(doc: LayoutDoc, groups: LayoutGroup[]): LayoutDoc {
+	return { ...doc, groups };
+}
+
+/**
+ * What is wrong with a group name, if anything.
+ *
+ * @param name - The name as typed.
+ * @returns '' when it is fine, else the sentence to show.
+ */
+export function nameError(name: string): string {
+	const trimmed = name.trim();
+	if (!trimmed) return COPY.nameEmpty;
+	if (trimmed.length > NAME_MAX) return COPY.nameLong;
+	return '';
+}
+
+/**
+ * A new group id: "g_" then ten random base-36 characters.
+ *
+ * @returns The id.
+ */
+export function newGroupId(): string {
+	const bytes = new Uint8Array(10);
+	const random = typeof globalThis.crypto?.getRandomValues === 'function' ? globalThis.crypto : null;
+	if (random) random.getRandomValues(bytes);
+	else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+	return 'g_' + Array.from(bytes, (byte) => (byte % 36).toString(36)).join('');
+}
+
+/**
+ * Adds an empty group named "New group" at the end, so never above My apps.
+ *
+ * @param doc - The document.
+ * @param id - The new group's id (from {@link newGroupId}).
+ * @returns The new document; the same one when the id is taken.
+ */
+export function createGroup(doc: LayoutDoc, id: string): EditResult {
+	if (doc.groups.some((group) => group.id === id)) return { doc };
+	return { doc: withGroups(doc, [...doc.groups, { id, name: COPY.newGroup, collapsed: false, apps: [] }]) };
+}
+
+/**
+ * Renames a group. My apps can be renamed too; its id never changes.
+ *
+ * @param doc - The document.
+ * @param gid - The group.
+ * @param name - The new name, as typed.
+ * @returns The new document, or why the name cannot be used.
+ */
+export function renameGroup(doc: LayoutDoc, gid: string, name: string): EditResult {
+	const error = nameError(name);
+	if (error) return { error };
+	const trimmed = name.trim();
+	const at = doc.groups.findIndex((group) => group.id === gid);
+	if (at < 0 || doc.groups[at].name === trimmed) return { doc };
+	const groups = [...doc.groups];
+	groups[at] = { ...groups[at], name: trimmed };
+	return { doc: withGroups(doc, groups) };
+}
+
+/**
+ * Folds a group away or opens it. My apps can be collapsed too.
+ *
+ * @param doc - The document.
+ * @param gid - The group.
+ * @param collapsed - True to fold it away.
+ * @returns The new document.
+ */
+export function setCollapsed(doc: LayoutDoc, gid: string, collapsed: boolean): EditResult {
+	const at = doc.groups.findIndex((group) => group.id === gid);
+	if (at < 0 || doc.groups[at].collapsed === collapsed) return { doc };
+	const groups = [...doc.groups];
+	groups[at] = { ...groups[at], collapsed };
+	return { doc: withGroups(doc, groups) };
+}
+
+/**
+ * The drawn group a group would step past when moved up or down, if any.
+ * My apps never moves and nothing goes above it.
+ *
+ * @param doc - The document.
+ * @param gid - The group to move.
+ * @param dir - -1 for up, 1 for down.
+ * @param drawnIds - The groups on screen, so a hidden empty group is stepped over.
+ * @returns The id of the group it steps past, or null when it cannot move that way.
+ */
+function moveTarget(doc: LayoutDoc, gid: string, dir: -1 | 1, drawnIds: readonly string[]): string | null {
+	if (gid === MINE) return null;
+	const drawn = doc.groups.filter((group) => group.id === gid || drawnIds.includes(group.id)).map((group) => group.id);
+	const at = drawn.indexOf(gid);
+	const next = drawn[at + dir];
+	if (at < 0 || next === undefined || next === MINE) return null;
+	return next;
+}
+
+/**
+ * Moves a group one place up or down among the groups on screen.
+ *
+ * @param doc - The document.
+ * @param gid - The group to move (never My apps).
+ * @param dir - -1 for up, 1 for down.
+ * @param drawnIds - The groups on screen.
+ * @returns The new document; the same one when it cannot move that way.
+ */
+export function moveGroup(doc: LayoutDoc, gid: string, dir: -1 | 1, drawnIds: readonly string[]): EditResult {
+	const past = moveTarget(doc, gid, dir, drawnIds);
+	if (past === null) return { doc };
+	const moving = doc.groups.find((group) => group.id === gid) as LayoutGroup;
+	const groups = doc.groups.filter((group) => group.id !== gid);
+	const at = groups.findIndex((group) => group.id === past);
+	groups.splice(dir < 0 ? at : at + 1, 0, moving);
+	return { doc: withGroups(doc, groups) };
+}
+
+/**
+ * Which ways a group can move, for its menu.
+ *
+ * @param doc - The document.
+ * @param gid - The group.
+ * @param drawnIds - The groups on screen.
+ * @returns Whether it can move up and down.
+ */
+export function canMoveGroup(doc: LayoutDoc, gid: string, drawnIds: readonly string[]): { up: boolean; down: boolean } {
+	return { up: moveTarget(doc, gid, -1, drawnIds) !== null, down: moveTarget(doc, gid, 1, drawnIds) !== null };
+}
+
+/**
+ * Deletes a group. Its apps go to the end of the first group (My apps),
+ * skipping any already there. My apps cannot be deleted.
+ *
+ * @param doc - The document.
+ * @param gid - The group.
+ * @returns The new document and the sentence to show, or why not.
+ */
+export function deleteGroup(doc: LayoutDoc, gid: string): EditResult {
+	if (gid === MINE) return { error: COPY.cantDeleteMine };
+	const gone = doc.groups.find((group) => group.id === gid);
+	if (!gone) return { doc };
+	const rest = doc.groups.filter((group) => group.id !== gid);
+	const first = rest[0];
+	const held = new Set(first.apps.map((app) => app.id));
+	rest[0] = { ...first, apps: [...first.apps, ...gone.apps.filter((app) => !held.has(app.id))] };
+	const text = gone.apps.length > 0 ? `Deleted ${gone.name}. Its apps are in ${first.name}.` : `Deleted ${gone.name}.`;
+	return { doc: withGroups(doc, rest), text };
+}
