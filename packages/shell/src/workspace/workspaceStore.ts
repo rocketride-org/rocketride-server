@@ -373,6 +373,9 @@ export class WorkspaceStore {
 		this.shellSettings = {};
 		this.loaded = false;
 		this.commit();
+		// A mirror publishes each dropped bag as empty: a realm that went on
+		// reading the previous one during the read would merge it into a write.
+		for (const partition of attached) this.notifyPrefs(partition);
 		// load() reads the startup app's partition itself.
 		const startup = appPartition(this.startupAppId ?? this.defaultAppId, this.preview);
 		for (const partition of attached) if (partition !== startup) void this.ensurePartition(partition);

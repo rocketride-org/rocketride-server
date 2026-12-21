@@ -53,7 +53,11 @@ test("another server or user is read again, even when both servers call their us
 	assert.deepEqual(shown(), [{ owner: A, edit: 'kept' }, { owner: A }, { owner: A, edit: 'kept' }], 'the same server and user: nothing is read again');
 
 	// The user picks server B; A's edits come due for their save before B's files are read.
+	const published: unknown[] = [];
+	const offPublished = store.onPrefsChanged((partition) => partition === TOOL && published.push(store.prefsFor(TOOL)));
 	connectAs({ uri: 'ws://b:5565' });
+	offPublished();
+	assert.deepEqual(published, [{}], "a mirror stops showing A's bag while B's file is read");
 	assert.equal(store.getSnapshot().loaded, false, 'a view keyed on loaded tears down at once');
 	t.mock.timers.tick(1000);
 	await settle();

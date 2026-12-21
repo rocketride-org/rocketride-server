@@ -127,7 +127,11 @@ text, 1 KiB error) and `MAX_HISTORY_BAG_CHARS` (256 KiB).
   detach. Only a realm that flipped a switch writes the switch map.
 - The store is not cleared when the connection moves to another server or
   user: its next read or write drops the entries it had saved for the earlier
-  one, and a run still in the 300 ms batch is written to the new file.
+  one, and a run still in the 300 ms batch is written to the new file. In a
+  dev-tool frame the bag reads empty while the new file is being read, so a
+  batch that fires then replaces the history saved there. The switches in
+  memory are kept until the bridge next mounts: one absent from the new file
+  stays as it was, and the next switch flipped writes it there.
 - Before each write, `history/trim.ts` collapses repeats, bounds text and
   errors, caps the count (pins go last) and keeps the bag within budget.
 

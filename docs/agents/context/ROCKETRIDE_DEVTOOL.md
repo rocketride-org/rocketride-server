@@ -199,10 +199,14 @@ across realms); if two realms append to one key, re-read it before you write
 and merge, as the shared explorer history store does. When the connection moves
 to another server or user, `usePrefs()` re-renders with that workspace's bag,
 in a frame already open and in one opened later, and a write lands in its
-file. State your tool copied out of prefs is yours to drop: the shared
+file. While that bag is being read `usePrefs()` reads an empty one, and a
+write made then is applied when the read lands and replaces the key the file
+holds. State your tool copied out of prefs is yours to drop: the shared
 explorer history store drops, at its next read or write, the entries it had
 already saved for the earlier connection, and writes a run still in its 300 ms
-batch to the new file.
+batch to the new file (replacing the history saved there if that write fires
+during the read). It keeps its recording switches: a connection switched off
+for the earlier one stays off unless the new file holds a switch for it.
 
 ---
 
