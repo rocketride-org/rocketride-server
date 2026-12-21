@@ -142,9 +142,9 @@ const CSS = [
 			`.${T.root}.${I.icons} .${T.name}{margin-top:6px;font-size:12px}`,
 		].join('') +
 		'}',
-	// Edit mode: the icon's box wobbles, each tile on its own period and phase (--jd, --jp); not a held, dragged or vanishing tile
+	// Edit mode: the icon's box wobbles, each tile on its own period and phase (--jd, --jp); not a held, dragged, vanishing or landing tile
 	'@keyframes rr-dk-jiggle{0%,100%{-webkit-transform:rotate(-1.75deg);transform:rotate(-1.75deg)}50%{-webkit-transform:rotate(1.75deg);transform:rotate(1.75deg)}}',
-	`.${T.root}.${I.editing}:not(.${I.held}):not(.${I.placeholder}):not(.${I.vanishing}) .${T.box}{-webkit-animation:rr-dk-jiggle var(--jd,.32s) ease-in-out var(--jp,0s) infinite;animation:rr-dk-jiggle var(--jd,.32s) ease-in-out var(--jp,0s) infinite}`,
+	`.${T.root}.${I.editing}:not(.${I.held}):not(.${I.placeholder}):not(.${I.vanishing}):not(.${I.landing}) .${T.box}{-webkit-animation:rr-dk-jiggle var(--jd,.32s) ease-in-out var(--jp,0s) infinite;animation:rr-dk-jiggle var(--jd,.32s) ease-in-out var(--jp,0s) infinite}`,
 	// The minus at the icon's top left, only while editing
 	`.${T.minus}{position:absolute;z-index:2;top:-7px;left:-7px;display:none;align-items:center;justify-content:center;width:22px;height:22px;margin:0;padding:0;border:0;border-radius:50%;background:var(--k-panel,#f6f5f1);color:var(--rr-text-primary);box-shadow:0 0 0 1px ${LINE2},0 1px 3px rgba(0,0,0,.18);cursor:pointer;pointer-events:auto;outline:none;line-height:0}`,
 	`.${T.minus}:hover{background:var(--k-ink,#0a0a0a);color:var(--k-on-ink,#f0efe9)}`,

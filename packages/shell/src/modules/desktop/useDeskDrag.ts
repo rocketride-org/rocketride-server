@@ -467,6 +467,13 @@ export function useDeskDrag(options: DeskDragOptions): {
 		const o = opts.current;
 		const name = o.nameOf(d.kind, d.id);
 		const r = d.ghost.getBoundingClientRect();
+		// An app taken off the Desktop mid-drag is no longer drawn: nothing is saved for it, the copy just fades
+		const root = o.rootRef.current;
+		if (d.kind === 'tile' && (!root || !findEl(root, 'tile', d.id))) {
+			fadeGhost(d.ghost);
+			setDrag(null);
+			return;
+		}
 		if (d.kind === 'tile' && d.overFold) {
 			const fold = d.overFold;
 			o.apply((doc) => moveApp(doc, d.id, fold, null));
@@ -551,6 +558,12 @@ export function useDeskDrag(options: DeskDragOptions): {
 			const d = live.current;
 			if (d) {
 				if (ev.pointerId !== d.pointerId) return;
+				// The button came up where we could not hear it (another window took the pointer): the drag is cancelled
+				if (ev.pointerType === 'mouse' && ev.buttons === 0) {
+					cancelDrag();
+					unlisten();
+					return;
+				}
 				d.x = ev.clientX;
 				d.y = ev.clientY;
 				moveGhost(d);
@@ -560,6 +573,12 @@ export function useDeskDrag(options: DeskDragOptions): {
 			}
 			const q = press.current;
 			if (!q || ev.pointerId !== q.pointerId) return;
+			// The same for a press: a button that came up elsewhere never starts a drag
+			if (ev.pointerType === 'mouse' && ev.buttons === 0) {
+				dropPress();
+				unlisten();
+				return;
+			}
 			if (Math.abs(ev.clientX - q.x0) + Math.abs(ev.clientY - q.y0) < SLOP) return;
 			// A touch that moves before the hold is a scroll; My apps' heading never moves; nor anything while a name is typed or the Desktop is searched
 			if (!q.armed || (q.kind === 'group' && q.id === MINE) || opts.current.blocked) {
@@ -579,6 +598,12 @@ export function useDeskDrag(options: DeskDragOptions): {
 			}
 			unlisten();
 		};
+		// The window losing focus mid-drag (Cmd or Alt-Tab) cancels it, as Escape does
+		const onBlur = (): void => {
+			if (live.current) cancelDrag();
+			else dropPress();
+			unlisten();
+		};
 		const onKey = (ev: KeyboardEvent): void => {
 			if (ev.key !== 'Escape' || !live.current) return;
 			ev.preventDefault();
@@ -596,6 +621,7 @@ export function useDeskDrag(options: DeskDragOptions): {
 		document.addEventListener('pointerup', onUp);
 		document.addEventListener('pointercancel', onUp);
 		document.addEventListener('keydown', onKey, true);
+		window.addEventListener('blur', onBlur);
 		document.addEventListener('touchmove', onTouchMove, { passive: false });
 		el.addEventListener('touchmove', onTouchMove, { passive: false });
 		off.current = () => {
@@ -603,6 +629,7 @@ export function useDeskDrag(options: DeskDragOptions): {
 			document.removeEventListener('pointerup', onUp);
 			document.removeEventListener('pointercancel', onUp);
 			document.removeEventListener('keydown', onKey, true);
+			window.removeEventListener('blur', onBlur);
 			document.removeEventListener('touchmove', onTouchMove);
 			el.removeEventListener('touchmove', onTouchMove);
 		};
@@ -621,6 +648,12 @@ export function useDeskDrag(options: DeskDragOptions): {
 			else fadeGhost(l.ghost);
 			return;
 		}
+		// A glide from the last preview may still be playing on it, and would win over the styles set here (the wobble is left alone)
+		[el, from].forEach((n) =>
+			n.getAnimations?.().forEach((a) => {
+				if (!('animationName' in a)) a.cancel();
+			}),
+		);
 		el.style.transition = 'none';
 		el.style.transform = '';
 		const to = settledRect(from, root);
