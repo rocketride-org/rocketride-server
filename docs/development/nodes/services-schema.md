@@ -118,6 +118,8 @@ Each entry is one of:
   `exclusiveMinimum`/`exclusiveMaximum` for numbers, and `pattern` for strings.
   As in JSON Schema, an `integer` setting takes a number with no fraction
   however it is written (`5`, `5.0`, `1e1`), and the node reads it as an int.
+  The pipeline file keeps the number as written: the engine converts it only
+  for the node, and the node panel writes `5` the next time it saves the node.
 - **`pattern` and `patternDescription`** — `pattern` is the form a string value
   must have, and it is enforced: the engine refuses a value its leaf's pattern
   refuses while the config resolves, and the node panel refuses it before the
