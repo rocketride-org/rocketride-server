@@ -368,6 +368,20 @@ export function nodeSaveVerdictOf(response: unknown, nodeId: string, service: IC
 }
 
 /**
+ * The server's refusal a Save kept because the check could not word it,
+ * while the connections are the ones that Save saw. Any change to them (the
+ * list loaded, a connection edited or added) takes it away: the next Save or
+ * the gear says what still stands.
+ *
+ * @param saved - What the Save kept: its refusal, if any, and the connections it saw.
+ * @param connections - The connections the person can see now, or null before they are known.
+ * @returns The refusal, or null.
+ */
+export function standingRefusal<T>(saved: { refusal?: T; seen?: readonly IConnection[] | null } | null, connections: readonly IConnection[] | null): T | null {
+	return saved?.refusal && saved.seen === connections ? saved.refusal : null;
+}
+
+/**
  * A validate reply without the errors of the nodes its `credentials` entries
  * say cannot run: those are the connection's sentence, drawn with its button.
  *

@@ -15,7 +15,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { ADD_CONNECTION, EDIT_CONNECTION, VIEW_CONNECTION, allowedFor, connectionActionOf, connectionNameOf, connectionsBasis, credentialEntryOf, credentialsOf, gearOf, nameAfterPaneSave, nodeConnectionProblem, nodeSaveVerdictOf, serverWordOf, withConnectionDefaults, withConnectionName, withInitialConnection } from './connectionCheck';
+import { ADD_CONNECTION, EDIT_CONNECTION, VIEW_CONNECTION, allowedFor, connectionActionOf, connectionNameOf, connectionsBasis, credentialEntryOf, credentialsOf, gearOf, nameAfterPaneSave, nodeConnectionProblem, nodeSaveVerdictOf, serverWordOf, standingRefusal, withConnectionDefaults, withConnectionName, withInitialConnection } from './connectionCheck';
 import { sentenceOf } from './authRequired';
 import { installConnectionStandIns, connectionOf, ANTHROPIC_TYPE } from './connectionStandIns.testkit';
 
@@ -345,5 +345,24 @@ describe('nodeSaveVerdictOf: what a Save of one node shows', () => {
 	it('errors when the connection serves the node; nothing for warnings alone', () => {
 		assert.deepEqual(nodeSaveVerdictOf(reply({ name: 'Claude', status: 'bound' }, { errors: [{ message: 'no answer route' }] }), 'llm_1', LLM, { connection: 'Claude' }, ALL), { kind: 'errors', text: 'Validation error: no answer route' });
 		assert.deepEqual(nodeSaveVerdictOf(reply({ name: 'Claude', status: 'bound' }, { warnings: [{ id: 'llm_1', message: 'Model: "Claude Opus 4.1" is deprecated' }] }), 'llm_1', LLM, { connection: 'Claude' }, ALL), { kind: 'saved' });
+	});
+});
+
+describe('standingRefusal: a refusal the check could not word', () => {
+	const refusal = { text: 'The connection is inactive.', action: null };
+
+	it('stands while the connections are the ones the Save saw', () => {
+		assert.equal(standingRefusal({ refusal, seen: null }, null), refusal);
+		assert.equal(standingRefusal({ refusal, seen: ALL }, ALL), refusal);
+	});
+
+	it('goes when the connections change: loaded, or one edited', () => {
+		assert.equal(standingRefusal({ refusal, seen: null }, ALL), null);
+		assert.equal(standingRefusal({ refusal, seen: ALL }, [...ALL]), null);
+	});
+
+	it('nothing when the Save kept no refusal', () => {
+		assert.equal(standingRefusal({ seen: ALL }, ALL), null);
+		assert.equal(standingRefusal(null, ALL), null);
 	});
 });
