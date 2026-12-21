@@ -7,13 +7,14 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+import uvicorn
 
 # The real modules, imported the way the sibling tests import them: the suite
 # runs inside the engine, which provides rocketlib, ai.account and the rest.
 # Stand-in modules placed in sys.modules would break the suite's own set-up
 # (tests/conftest.py imports ai.account.store around every test) whenever
 # this file runs without another test having loaded the real ones first
-from ai.web.server import WebServer, _build_bound_port_publisher, _build_signal_safe_capture
+from ai.web.server import WebServer, _Server, _build_bound_port_publisher, _build_signal_safe_capture
 from ai.modules import ALL as ALLOWED_MODULES
 
 
@@ -223,6 +224,31 @@ def no_base_url(monkeypatch):
     monkeypatch.delenv('RR_BASE_URL')
 
 
+class TestExitListeners:
+    """The web server tells its exit listeners the moment its stop begins, however it begins."""
+
+    @pytest.mark.parametrize('how', ['should_exit', 'force_exit', 'a signal', 'WebServer.stop'])
+    def test_a_listener_hears_the_start_of_the_stop(self, how):
+        server = _Server(uvicorn.Config(app=None, log_config=None))
+        heard = []
+        server.exit_listeners.append(lambda: heard.append(server.should_exit or server.force_exit))
+        assert not server.should_exit and not server.force_exit
+        if how == 'a signal':
+            server.handle_exit(signal.SIGTERM, None)
+        elif how == 'WebServer.stop':
+            WebServer.stop(SimpleNamespace(server=server))
+        else:
+            setattr(server, how, True)
+        assert heard == [True]
+
+    def test_a_listener_that_raises_keeps_the_stop_and_the_others(self):
+        server = _Server(uvicorn.Config(app=None, log_config=None))
+        heard = []
+        server.exit_listeners.extend([MagicMock(side_effect=RuntimeError('broken')), lambda: heard.append(True)])
+        server.should_exit = True
+        assert server.should_exit and heard == [True]
+
+
 class TestBoundPortPublisher:
     """With port 0 the port is resolved, and RR_BASE_URL published, as soon as uvicorn has bound."""
 
@@ -250,7 +276,7 @@ class TestBoundPortPublisher:
         bound.assert_not_called()
 
     async def test_a_port_0_server_publishes_rr_base_url_once_bound(self, monkeypatch, no_base_url):
-        monkeypatch.setattr('ai.web.server.uvicorn.Server', _FakeUvicornServer)
+        monkeypatch.setattr('ai.web.server._Server', _FakeUvicornServer)
         web = WebServer(config={'host': '127.0.0.1', 'port': 0}, load_env=False)
 
         # Nothing is bound yet, so nothing is published
@@ -262,7 +288,7 @@ class TestBoundPortPublisher:
 
     async def test_an_operators_rr_base_url_is_kept(self, monkeypatch):
         monkeypatch.setenv('RR_BASE_URL', 'https://files.example.com')
-        monkeypatch.setattr('ai.web.server.uvicorn.Server', _FakeUvicornServer)
+        monkeypatch.setattr('ai.web.server._Server', _FakeUvicornServer)
         web = WebServer(config={'host': '127.0.0.1', 'port': 0}, load_env=False)
 
         await web.server.startup()
@@ -288,7 +314,7 @@ class TestPublishedBaseUrlHost:
 
     @pytest.mark.parametrize(('host', 'published'), _PUBLISHED_BASE_URLS)
     def test_a_configured_port_publishes_the_host_in_url_form(self, monkeypatch, no_base_url, host, published):
-        monkeypatch.setattr('ai.web.server.uvicorn.Server', _FakeUvicornServer)
+        monkeypatch.setattr('ai.web.server._Server', _FakeUvicornServer)
         WebServer(config={'host': host, 'port': 5565}, load_env=False)
         assert os.environ['RR_BASE_URL'] == published
 
@@ -296,7 +322,7 @@ class TestPublishedBaseUrlHost:
     async def test_a_port_0_server_publishes_the_host_in_url_form_once_bound(
         self, monkeypatch, no_base_url, host, published
     ):
-        monkeypatch.setattr('ai.web.server.uvicorn.Server', _FakeUvicornServer)
+        monkeypatch.setattr('ai.web.server._Server', _FakeUvicornServer)
         web = WebServer(config={'host': host, 'port': 0}, load_env=False)
         await web.server.startup()
         assert os.environ['RR_BASE_URL'] == published.replace(':5565', f':{BOUND_PORT}')

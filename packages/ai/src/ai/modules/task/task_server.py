@@ -72,6 +72,7 @@ Central orchestration server managing:
 - Multi-tenant security (API key isolation and access control)
 """
 
+import functools
 import itertools
 import json
 import time
@@ -186,6 +187,7 @@ from .engine_key import (
 )
 from .node_id import node_id
 from .task_engine import (
+    END_WAITS,
     TaskEngine,
     _is_saas_engine,
     component_facts,
@@ -1267,6 +1269,7 @@ class TaskServer(DAPBase):
         # Store reference to parent server for statistics integration
         self._server = server
         self._config = server.config
+        self._hear_web_server_stop()
 
         # The runtime every TaskEngine of this process starts with (see launcher()); its
         # one-time work (docker: info and the startup sweep) runs now, before the first task
@@ -1653,6 +1656,16 @@ class TaskServer(DAPBase):
         task.add_done_callback(self._ttl_stops.discard)
         await asyncio.wait({task}, timeout=0)
 
+    def _hear_web_server_stop(self) -> None:
+        """
+        Let a call waiting for an engine's end go the moment the web server begins to stop (:meth:`_is_stopping`).
+
+        A signal handler or another thread may begin that stop: the news reaches each wait through its own event loop.
+        """
+        exit_listeners = getattr(getattr(self._server, 'server', None), 'exit_listeners', None)
+        if isinstance(exit_listeners, list):
+            exit_listeners.append(functools.partial(END_WAITS.wake, from_outside=True))
+
     def _is_stopping(self) -> bool:
         """True once the server stop has begun (restart seal set, or uvicorn exiting before lifespan shutdown)."""
         if getattr(self, '_restarts_stopped', False):
@@ -1673,6 +1686,8 @@ class TaskServer(DAPBase):
         swept at the next start. Called before every seal of a stop.
         """
         self._restarts_stopped = True
+        # A call waiting for an engine's end is let go now (_is_stopping)
+        END_WAITS.wake()
         for task in list(getattr(self, '_restart_tasks', ())):
             if not task.done():
                 task.cancel()

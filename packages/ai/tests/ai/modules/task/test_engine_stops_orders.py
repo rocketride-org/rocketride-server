@@ -24,9 +24,9 @@
 One call against every event that can end its engine or its run, at every step of the call, alone and in pairs.
 
 Each round plays one call through a door of the real server while one or two events happen, each at a given step of the
-event loop, before the call or during it, or at a given second of its wait. The loop's clock is a made-up one, so a wait
-of twenty seconds takes no time and a round is the same each time it is played. What is checked after each round is in
-``_Round.check``.
+event loop, before the call or during it, or at a given second of its wait. The loop's clock is a made-up one
+(``test_engine_stops.Loop``), so a wait of twenty seconds takes no time and a round is the same each time it is
+played. What is checked after each round is in ``_Round.check``.
 ``RR_ENGINE_STOPS_ROUNDS`` plays more pairs than the few the suite does.
 """
 
@@ -34,6 +34,7 @@ import asyncio
 import itertools
 import os
 import random
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -66,25 +67,6 @@ SECONDS = [0.04, 0.06, 0.1, 0.2, 0.36, 1.0, 2.96, 3.0, 3.01, 3.04, 3.06, 3.2, 19
 NODE_ERROR = 'the node threw'
 
 INNER_WORDS = ('belongs to a call', 'endpoint is ending', 'Task is not running', 'Connection closed', '.py')
-
-
-class _Loop(asyncio.SelectorEventLoop):
-    """An event loop on a made-up clock: when only timers are left, the clock is moved to the next one."""
-
-    def __init__(self, now: float) -> None:
-        super().__init__()
-        self._now = now
-
-    def time(self) -> float:
-        """No two reads are of the same instant, as the server's own clock is taken to be."""
-        self._now += 1e-6
-        return self._now
-
-    def _run_once(self) -> None:
-        waiting = [timer.when() for timer in self._scheduled if not timer.cancelled()]
-        if not self._ready and waiting:
-            self._now = max(self._now, min(waiting))
-        super()._run_once()
 
 
 class _Round:
@@ -121,7 +103,7 @@ class _Round:
             return False
         process.ending = True
         process.cut_running()
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(0.5)  # fake-clock: the process leaves half a second after it was told to
         return await self.crash()
 
     async def break_connection(self):
@@ -161,13 +143,11 @@ class _Round:
         engine._channel_signalled, engine._data_client = True, None
         engine._data_connected.clear()
         end(process)
-        await asyncio.sleep(CONST_CHANNEL_DATA_WAIT - 0.5)
+        await asyncio.sleep(CONST_CHANNEL_DATA_WAIT - 0.5)  # fake-clock: half a second before the wait for it is over
         engine._data_client = process
         engine._data_connected.set()
-        for _ in range(100):
-            if self.world.told:
-                break
-            await asyncio.sleep(0.01)
+        # The process answers the request the connection brings before it is gone
+        await stops._quiet()
         return await self.stuck_crash()
 
     async def node_fails(self):
@@ -219,7 +199,7 @@ class _Round:
             assert {'terminate', 'stop_engine', 'unpublish', 'stop_server'} & set(self.begun), refused
 
     async def stop_server(self):
-        self.world.ts._restarts_stopped = True
+        self.world.ts.stop_listener_restarts()
 
     async def complete(self):
         """The engine's work is done: it says so and leaves with 0."""
@@ -239,7 +219,7 @@ class _Round:
         """Let ``name`` happen ``at`` that step of the loop, or second, counted from the call, which begins at ``lead``."""
         await self.steps(lead + at if isinstance(at, int) else lead)
         if isinstance(at, float):
-            await asyncio.sleep(at)
+            await asyncio.sleep(at)  # fake-clock: the event happens so many seconds into the call
         self.begun.append(name)
         if await getattr(self, name)() is False:
             # Another end was first
@@ -278,7 +258,7 @@ class _Round:
         self.ran, self.sent, self.told = list(world.ran), list(world.sent), list(world.told)
         self.made = len(world.made)
         await asyncio.gather(*self.tasks)
-        await asyncio.sleep(3 * CONST_ENGINE_END_WAIT)
+        await asyncio.sleep(3 * CONST_ENGINE_END_WAIT)  # fake-clock: every wait of the round runs out
         world.answers.clear()
         try:
             await _call(world.rungs, self.door, name, **more)
@@ -370,7 +350,7 @@ def play(request, monkeypatch):
     """Play one round on a loop of its own."""
     world = request.getfixturevalue('engine_world')
     loops = []
-    clock = SimpleNamespace(**{name: getattr(stops.time, name) for name in dir(stops.time) if name[0] != '_'})
+    clock = SimpleNamespace(**{name: getattr(time, name) for name in dir(time) if name[0] != '_'})
     clock.monotonic = clock.time = lambda: loops[-1].time()
     for module in (task_control, task_engine, task_server):
         monkeypatch.setattr(module, 'time', clock)
@@ -381,14 +361,14 @@ def play(request, monkeypatch):
             world.on_start(self)
             # An engine takes its time to start: whatever happens meanwhile finds callers waiting for it
             self.state = EngineState.STARTING
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(0.3)  # fake-clock: the start takes 0.3 s
             if self._stop_reason is not None:
                 raise RuntimeError('the task was stopped before it started')
         await start(self)
 
     async def dial(self):
         # An ending engine closed its door; one that lives takes a new connection
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(0.1)  # fake-clock: a dial takes 0.1 s
         if self._terminated_called or self not in world.process or self in world.down:
             raise ConnectionError('Connection refused')
         self._dialled = None
@@ -429,7 +409,7 @@ def play(request, monkeypatch):
     monkeypatch.setattr(TaskEngine, '_forward_task_event', AsyncMock())
 
     def played(door, how, events):
-        loops.append(_Loop(loops[-1].time() + 1 if loops else 1000.0))
+        loops.append(stops.Loop(loops[-1].time() + 1 if loops else 1000.0))
         loop = loops[-1]
         world.ts._restarts_stopped = False
         world.made.clear()
@@ -539,7 +519,7 @@ def test_a_dial_that_holds_the_connection_is_part_of_the_calls_one_wait(play, mo
 
             async def slow_dial():
                 async with engine._data_lock:
-                    await asyncio.sleep(3 * CONST_ENGINE_END_WAIT)
+                    await asyncio.sleep(3 * CONST_ENGINE_END_WAIT)  # fake-clock: the dial holds it a minute
                     engine._data_client = process
                     engine._data_connected.set()
 

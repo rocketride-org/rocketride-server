@@ -2110,6 +2110,63 @@ def merge_status_notes(existing: List[Any], incoming: List[Any]) -> List[Any]:
 END_WAITED: ContextVar[float] = ContextVar('END_WAITED', default=0.0)
 
 
+class _EndWaits:
+    """
+    The calls waiting in :meth:`TaskEngine.settled` for an engine's end, and what wakes them.
+
+    That wait reads the engine's state, the cause of its stop, its data connection, and whether the server is stopping.
+    Each change of one of them wakes every such wait (``TaskEngine.__setattr__``, ``TaskServer.stop_listener_restarts``,
+    the web server's start of its stop); each looks at its own engine again, and one woken for another engine waits on.
+    """
+
+    def __init__(self) -> None:
+        self._waiting: Set['asyncio.Future[None]'] = set()
+
+    async def change(self) -> None:
+        """Wait for the next change. The wait is taken before the first await, so no change between a look and it is lost."""
+        woken = asyncio.get_running_loop().create_future()
+        self._waiting.add(woken)
+        try:
+            await woken
+        finally:
+            self._waiting.discard(woken)
+
+    def wake(self, *, from_outside: bool = False) -> None:
+        """
+        A change: every wait looks again.
+
+        Args:
+            from_outside: Made outside the event loop's own code (a signal handler, another thread): each wait is woken
+                through its loop's thread-safe call.
+        """
+        if not self._waiting:
+            return
+        try:
+            here = None if from_outside else asyncio.get_running_loop()
+        except RuntimeError:
+            here = None
+        for woken in list(self._waiting):
+            if woken.get_loop() is here:
+                _wake(woken)
+            else:
+                with contextlib.suppress(RuntimeError):  # its loop is closed
+                    woken.get_loop().call_soon_threadsafe(_wake, woken)
+
+
+def _wake(woken: 'asyncio.Future[None]') -> None:
+    if not woken.done():
+        woken.set_result(None)
+
+
+#: The calls waiting for an engine's end (TaskEngine.settled)
+END_WAITS = _EndWaits()
+
+#: What :meth:`TaskEngine.settled` reads of an engine: setting one wakes the calls waiting there
+_READ_BY_END_WAITS = frozenset(
+    {'state', 'dormant_reason', '_stop_reason', '_ended_stop', '_is_terminating', '_data_client'}
+)
+
+
 class TaskEngine(DAPBase):
     """
     Pipeline task execution and lifecycle management system.
@@ -2323,6 +2380,12 @@ class TaskEngine(DAPBase):
             self._parent_task._on_data_client_gone(self)
             # Nothing can answer the requests still waiting on this channel
             await super().on_disconnected(reason or 'Task data connection closed', has_error)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Set an attribute; one that the wait for an end reads wakes the calls waiting there (:class:`_EndWaits`)."""
+        super().__setattr__(name, value)
+        if name in _READ_BY_END_WAITS:
+            END_WAITS.wake()
 
     def __init__(
         self,
@@ -3475,6 +3538,9 @@ class TaskEngine(DAPBase):
         """
         Wait for an end nobody asked for, at most ``CONST_ENGINE_END_WAIT`` in all for one call.
 
+        The wait is woken by each change of what it reads (:class:`_EndWaits`), never by a timer; the call's one budget
+        bounds it.
+
         Args:
             gone: What an engine without a connection has for one; the wait is over once it has another, so it lives on.
 
@@ -3482,12 +3548,14 @@ class TaskEngine(DAPBase):
             True once the engine has ended, its final state set.
         """
         spent, began = END_WAITED.get(), time.monotonic()
-        while not self.is_task_complete() and self.ends_unasked and not self._server._is_stopping():
-            if gone is not None and not self._is_terminating and self._data_client not in gone:
-                break
-            if spent + time.monotonic() - began >= CONST_ENGINE_END_WAIT:
-                break
-            await asyncio.sleep(0.05)
+        left = CONST_ENGINE_END_WAIT - spent
+        if left > 0:
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(left):
+                    while not self.is_task_complete() and self.ends_unasked and not self._server._is_stopping():
+                        if gone is not None and not self._is_terminating and self._data_client not in gone:
+                            break
+                        await END_WAITS.change()
         END_WAITED.set(spent + time.monotonic() - began)
         return self.is_task_complete()
 

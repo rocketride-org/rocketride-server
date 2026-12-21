@@ -159,6 +159,47 @@ def _is_restorable_signal_handler(handler: Any) -> bool:
     return handler in (signal.SIG_IGN, signal.SIG_DFL) or callable(handler)
 
 
+class _Server(uvicorn.Server):
+    """
+    uvicorn's server, which tells its ``exit_listeners`` the moment its stop begins.
+
+    That is when ``should_exit`` or ``force_exit`` turns true: by a signal, by :meth:`WebServer.stop`, or by uvicorn
+    itself. A listener may be called from a signal handler or from another thread, so it only hands the news on to its
+    own event loop.
+    """
+
+    def __init__(self, config: uvicorn.Config) -> None:
+        self.exit_listeners: List[Callable[[], None]] = []
+        super().__init__(config)
+
+    def _exiting(self) -> None:
+        for listener in list(self.exit_listeners):
+            try:
+                listener()
+            except Exception as exc:
+                debug(f'An exit listener of the web server raised: {exc}')
+
+    @property
+    def should_exit(self) -> bool:
+        return self.__dict__.get('_should_exit', False)
+
+    @should_exit.setter
+    def should_exit(self, value: bool) -> None:
+        self.__dict__['_should_exit'] = value
+        if value:
+            self._exiting()
+
+    @property
+    def force_exit(self) -> bool:
+        return self.__dict__.get('_force_exit', False)
+
+    @force_exit.setter
+    def force_exit(self, value: bool) -> None:
+        self.__dict__['_force_exit'] = value
+        if value:
+            self._exiting()
+
+
 def _build_signal_safe_capture(server: uvicorn.Server):
     """
     Build a Uvicorn-compatible signal capture context manager.
@@ -612,7 +653,7 @@ class WebServer:
         install_access_log_redaction()
 
         # Return the configured server instance
-        server = uvicorn.Server(config)
+        server = _Server(config)
 
         signal_safe_capture = _build_signal_safe_capture(server)
         if signal_safe_capture is not None:
