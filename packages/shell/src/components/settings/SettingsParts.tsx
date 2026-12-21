@@ -7,13 +7,90 @@
 // SETTINGS PARTS: small pieces the Settings sections share
 // =============================================================================
 //
-// A row's "..." menu, the small question asked in place before something
-// that cannot be undone, a quiet count, and an on/off switch. Drawn with the
-// Settings classes (settingsStyles), so each host's theme shows through.
+// The button, card and lead line every section is built from, a row's "..."
+// menu, the small question asked in place before something that cannot be
+// undone, a quiet count, and an on/off switch. Drawn with the Settings
+// classes (settingsStyles), so each host's theme and each look show through.
 // =============================================================================
 
 import React, { useEffect, useRef, useState } from 'react';
 import { Ellipsis } from 'lucide-react';
+import type { ButtonVariant } from '../button/Button';
+
+// =============================================================================
+// BUTTON, CARD, LEAD
+// =============================================================================
+//
+// Rod's Button and Card style themselves inline, and an inline style wins over
+// the sheet's hover, narrow and per-look rules. So these take his prop names
+// and draw the sheet's classes instead.
+
+/** Props for {@link SettingsButton}: Rod's variant names plus the native button's own. */
+export interface ISettingsButtonProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'className'> {
+	/** Defaults to `'secondary'`, the plain bordered button. */
+	variant?: ButtonVariant;
+	/** A square button holding only an icon (give it an aria-label). */
+	iconOnly?: boolean;
+}
+
+/**
+ * A Settings button.
+ *
+ * @param props - {@link ISettingsButtonProps}.
+ * @returns The button.
+ */
+export const SettingsButton = React.forwardRef<HTMLButtonElement, ISettingsButtonProps>(({ variant = 'secondary', iconOnly, type = 'button', ...rest }, ref) => <button ref={ref} type={type} className={`rr-set-btn${variant === 'secondary' ? '' : ` is-${variant}`}${iconOnly ? ' is-icon' : ''}`} {...rest} />);
+SettingsButton.displayName = 'SettingsButton';
+
+/** Props for {@link SettingsCard}: Rod's Card names. */
+export interface ISettingsCardProps {
+	/** The title, drawn as the card's heading. */
+	header?: React.ReactNode;
+	/** Given (even when it renders nothing), the title is a row with these at its right. */
+	headerActions?: React.ReactNode;
+	/** Draw the title as a small uppercase caption. */
+	caption?: boolean;
+	/** An extra class for the card. */
+	className?: string;
+	/** The rows. */
+	children?: React.ReactNode;
+}
+
+/**
+ * A Settings card.
+ *
+ * @param props - {@link ISettingsCardProps}.
+ * @returns The card.
+ */
+export const SettingsCard: React.FC<ISettingsCardProps> = ({ header, headerActions, caption, className, children }) => {
+	const title = header !== undefined && <h4 className={caption ? 'rr-set-cap' : undefined}>{header}</h4>;
+	return (
+		<div className={className ? `rr-set-card ${className}` : 'rr-set-card'}>
+			{headerActions === undefined ? (
+				title
+			) : (
+				<div className="rr-set-card-head">
+					{title}
+					{headerActions}
+				</div>
+			)}
+			{children}
+		</div>
+	);
+};
+
+/**
+ * A section's lead line, with an action or a status at its right.
+ *
+ * @param props - The words and what sits at the right.
+ * @returns The line.
+ */
+export const SettingsLead: React.FC<{ text: string; right?: React.ReactNode }> = ({ text, right }) => (
+	<div className="rr-set-actop">
+		<p className="rr-set-lead">{text}</p>
+		{right}
+	</div>
+);
 
 // =============================================================================
 // ROW MENU
@@ -74,9 +151,9 @@ export const RowMenu: React.FC<{ label: string; items: IRowMenuItem[] }> = ({ la
 
 	return (
 		<span ref={wrap} className="rr-set-menu-wrap" onKeyDown={open ? onKey : undefined}>
-			<button ref={btn} type="button" className="rr-set-btn is-quiet is-icon" aria-haspopup="menu" aria-expanded={open} aria-label={label} onClick={() => setOpen(!open)}>
+			<SettingsButton ref={btn} variant="ghost" iconOnly aria-haspopup="menu" aria-expanded={open} aria-label={label} onClick={() => setOpen(!open)}>
 				<Ellipsis size={16} aria-hidden="true" />
-			</button>
+			</SettingsButton>
 			{open && (
 				<span className="rr-set-menu" role="menu" aria-label={label}>
 					{items.map((item) => (
@@ -123,13 +200,13 @@ export const Ask: React.FC<{ children: React.ReactNode; yes?: string | undefined
 		<div className="rr-set-ask" role="group">
 			<p className="rr-set-p">{children}</p>
 			<div className="rr-set-actions">
-				<button ref={cancel} type="button" className="rr-set-btn" onClick={onNo} disabled={busy}>
+				<SettingsButton ref={cancel} onClick={onNo} disabled={busy}>
 					{onYes ? 'Cancel' : 'OK'}
-				</button>
+				</SettingsButton>
 				{onYes && (
-					<button type="button" className="rr-set-btn is-danger" onClick={onYes} disabled={busy}>
+					<SettingsButton variant="danger" onClick={onYes} disabled={busy}>
 						{yes}
-					</button>
+					</SettingsButton>
 				)}
 			</div>
 		</div>

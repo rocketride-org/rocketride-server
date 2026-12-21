@@ -33,6 +33,7 @@
  */
 
 import { KeyboardEvent, ReactElement, ReactNode } from 'react';
+import { SettingsButton } from '../../components/settings/SettingsParts';
 import { injectSettingsStyles } from '../../components/settings/settingsStyles';
 
 // =============================================================================
@@ -73,9 +74,7 @@ export function OpenableRow({ onOpen, actionLabel = 'Edit', children, node }: IO
 		<div className={node ? 'rr-set-acrow is-node' : 'rr-set-acrow'} role="button" tabIndex={0} onClick={onOpen} onKeyDown={onKey}>
 			{children}
 			{/* No handler of its own: its click bubbles to the row's, so it opens the record once */}
-			<button type="button" className="rr-set-btn">
-				{actionLabel}
-			</button>
+			<SettingsButton>{actionLabel}</SettingsButton>
 		</div>
 	);
 }

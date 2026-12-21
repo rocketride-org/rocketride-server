@@ -16,6 +16,7 @@
 
 import React, { useState } from 'react';
 import { ConnectionManager } from '../../../connection/connection';
+import { SettingsButton, SettingsCard } from '../../../components/settings/SettingsParts';
 import { injectSettingsStyles } from '../../../components/settings/settingsStyles';
 import type { PromoRedemption, PromoValidation } from '../../checkout/types';
 
@@ -95,8 +96,7 @@ export const RedeemCodeCard: React.FC = () => {
 
 	const isError = result?.kind === 'error';
 	return (
-		<div className="rr-set-card">
-			<h4>Redeem a code</h4>
+		<SettingsCard header="Redeem a code">
 			<form onSubmit={handleSubmit} noValidate>
 				<div className="rr-set-inline">
 					<input
@@ -114,9 +114,9 @@ export const RedeemCodeCard: React.FC = () => {
 						autoComplete="off"
 						spellCheck={false}
 					/>
-					<button type="submit" className="rr-set-btn" disabled={busy || !code.trim()} aria-busy={busy}>
+					<SettingsButton type="submit" disabled={busy || !code.trim()} aria-busy={busy}>
 						{busy ? 'Redeeming' : 'Redeem'}
-					</button>
+					</SettingsButton>
 				</div>
 				{result && (
 					<p id="rr-redeem-msg" role={isError ? 'alert' : 'status'} className={isError ? 'rr-set-error' : 'rr-set-note'} style={{ margin: '-6px 0 14px' }}>
@@ -124,6 +124,6 @@ export const RedeemCodeCard: React.FC = () => {
 					</p>
 				)}
 			</form>
-		</div>
+		</SettingsCard>
 	);
 };

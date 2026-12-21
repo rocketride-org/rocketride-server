@@ -41,7 +41,7 @@
 
 import { ReactElement, useState } from 'react';
 
-import { AcButton, AcCard, AcLead } from './acParts';
+import { SettingsButton, SettingsCard, SettingsLead } from '../../components/settings/SettingsParts';
 import type { IAgent, IAgentConnectionsContext, IConnection, IConnectionType } from './api';
 import { ConnectionPanel } from './ConnectionPanel';
 import type { IConnectionActions } from './ConnectionPanel';
@@ -126,22 +126,22 @@ export function LandingPageView({ rows: owned, others: unowned, onAdd, onOpen, a
 	const others = unowned.filter((type) => !apps[type.type]);
 
 	const add = (
-		<AcButton ink onClick={onAdd}>
+		<SettingsButton variant="primary" onClick={onAdd}>
 			{ADD_CONNECTION}
-		</AcButton>
+		</SettingsButton>
 	);
 
 	return (
 		<div className="rr-set-stack">
-			<AcLead text="The services your apps and agents connect to. Select a service to see your connections to it." right={add} />
+			<SettingsLead text="The services your apps and agents connect to. Select a service to see your connections to it." right={add} />
 			{/* The services the person has connections to, or a calm card saying there are none */}
 			{rows.length === 0 ? (
-				<section className="rr-set-card rr-set-acempty">
+				<SettingsCard className="rr-set-acempty">
 					<b>{NO_CONNECTIONS}</b>
 					<p className="rr-set-note">Add a connection to a service (Qdrant, OpenAI…) so your agents can reach it.</p>
-				</section>
+				</SettingsCard>
 			) : (
-				<AcCard header={<span>Services</span>}>
+				<SettingsCard header="Services" caption className="rr-set-accard">
 					{rows.map((row) => (
 						<OpenableRow key={row.type.type} actionLabel="Open" onOpen={() => onOpen(row.type)}>
 							<TypeTile label={row.type.label} type={row.type.type} size={20} />
@@ -150,11 +150,11 @@ export function LandingPageView({ rows: owned, others: unowned, onAdd, onOpen, a
 							{row.count > 0 && <span className="rr-set-acmeta is-used">{connectionCountWords(row.count)}</span>}
 						</OpenableRow>
 					))}
-				</AcCard>
+				</SettingsCard>
 			)}
 			{/* The served types with no connection yet, each opening its page; none when every type has one */}
 			{others.length > 0 && (
-				<AcCard header={<span>{OTHER_SERVICES}</span>}>
+				<SettingsCard header={OTHER_SERVICES} caption className="rr-set-accard">
 					{others.map((type) => (
 						<OpenableRow key={type.type} actionLabel="Open" onOpen={() => onOpen(type)}>
 							<TypeTile label={type.label} type={type.type} size={20} />
@@ -162,7 +162,7 @@ export function LandingPageView({ rows: owned, others: unowned, onAdd, onOpen, a
 							<span className="rr-set-acmeta" />
 						</OpenableRow>
 					))}
-				</AcCard>
+				</SettingsCard>
 			)}
 		</div>
 	);

@@ -84,6 +84,7 @@ import type { RegistryEntry, RegistrySection, SettingsRegistry } from '../compon
 import type { SettingsLook, SettingValue } from '../components/workspace/types';
 import { SettingsNav } from '../components/settings/SettingsNav';
 import { SettingsCloseContext } from '../components/settings/SettingsCloseContext';
+import { SettingsButton } from '../components/settings/SettingsParts';
 import { injectSettingsStyles } from '../components/settings/settingsStyles';
 import { mergeSettingsSections } from '../components/settings/settingsMerge';
 import { getSettingsDeep, onSettingsDeep, setSettingsDeep } from '../components/settings/settingsDeep';
@@ -833,9 +834,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 					<div className="rr-set-card" style={{ marginBottom: 16 }}>
 						<div className="rr-set-row">
 							<div className="rr-set-row-main">{bannerApp.name ?? bannerApp.id} requires a subscription. These settings apply once it is active.</div>
-							<button type="button" className="rr-set-btn is-ink" onClick={() => handleSubscribe(bannerApp)}>
+							<SettingsButton variant="primary" onClick={() => handleSubscribe(bannerApp)}>
 								Subscribe to {bannerApp.name ?? 'RocketRide'}
-							</button>
+							</SettingsButton>
 						</div>
 					</div>
 				)}
@@ -859,9 +860,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 								<div className="rr-set-row-main">
 									<b>{rich.title}</b>
 								</div>
-								<button type="button" className="rr-set-btn" onClick={() => handleNavSelect(rich.id)}>
-									Open
-								</button>
+								<SettingsButton onClick={() => handleNavSelect(rich.id)}>Open</SettingsButton>
 							</div>
 						))}
 					</div>
@@ -889,12 +888,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 
 	const footer = dirty && (
 		<div className="rr-set-foot">
-			<button type="button" className={desk ? 'rr-set-btn is-quiet' : 'rr-set-btn'} onClick={handleCancel}>
+			<SettingsButton variant={desk ? 'ghost' : 'secondary'} onClick={handleCancel}>
 				Cancel
-			</button>
-			<button type="button" className="rr-set-btn is-ink" onClick={handleSave}>
+			</SettingsButton>
+			<SettingsButton variant="primary" onClick={handleSave}>
 				Save
-			</button>
+			</SettingsButton>
 		</div>
 	);
 

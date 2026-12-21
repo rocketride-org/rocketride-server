@@ -12,6 +12,7 @@
 
 import React, { useState } from 'react';
 import { Check } from 'lucide-react';
+import { SettingsButton, SettingsCard } from '../../../components/settings/SettingsParts';
 import { injectSettingsStyles } from '../../../components/settings/settingsStyles';
 import { ConnectionManager } from '../../../connection/connection';
 import { isInVSCode } from '../../../themes/vscode';
@@ -87,7 +88,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({ profile, authUser, o
 			</div>
 
 			{/* Name and email */}
-			<div className="rr-set-card">
+			<SettingsCard>
 				<form className="rr-set-form" onSubmit={handleSave} noValidate>
 					<label className="rr-set-field">
 						<span>Name</span>
@@ -115,48 +116,41 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({ profile, authUser, o
 					</label>
 					{edited && (
 						<div className="rr-set-actions" style={{ paddingBottom: 0 }}>
-							<button type="button" className="rr-set-btn" onClick={() => setName(null)} disabled={saving}>
+							<SettingsButton onClick={() => setName(null)} disabled={saving}>
 								Cancel
-							</button>
-							<button type="submit" className="rr-set-btn is-ink" disabled={saving}>
+							</SettingsButton>
+							<SettingsButton type="submit" variant="primary" disabled={saving}>
 								Save
-							</button>
+							</SettingsButton>
 						</div>
 					)}
 				</form>
-			</div>
+			</SettingsCard>
 
 			{/* The workspace showing */}
 			{current && (
-				<div className="rr-set-card">
-					<h4>Workspaces</h4>
+				<SettingsCard header="Workspaces">
 					<div className="rr-set-row">
 						<div className="rr-set-row-main">
 							<b>{current.name}</b>
 							<span>Showing now. {list.length > 1 ? `You belong to ${list.length} workspaces.` : 'Your only workspace.'}</span>
 						</div>
-						{onNavigateSection && (
-							<button type="button" className="rr-set-btn" onClick={() => onNavigateSection(WORKSPACES_SECTION_ID)}>
-								Manage
-							</button>
-						)}
+						{onNavigateSection && <SettingsButton onClick={() => onNavigateSection(WORKSPACES_SECTION_ID)}>Manage</SettingsButton>}
 					</div>
-				</div>
+				</SettingsCard>
 			)}
 
 			{/* Sign out */}
 			{onLogout && (
-				<div className="rr-set-card">
+				<SettingsCard>
 					<div className="rr-set-row">
 						<div className="rr-set-row-main">
 							<b>Sign out</b>
 							<span>On this device only.</span>
 						</div>
-						<button type="button" className="rr-set-btn" onClick={onLogout}>
-							Sign out
-						</button>
+						<SettingsButton onClick={onLogout}>Sign out</SettingsButton>
 					</div>
-				</div>
+				</SettingsCard>
 			)}
 		</div>
 	);

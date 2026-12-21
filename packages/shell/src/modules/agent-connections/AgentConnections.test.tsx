@@ -35,7 +35,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DetailPanel } from '../../components/detail-panel/DetailPanel';
 
-import { AcLead } from './acParts';
+import { SettingsLead } from '../../components/settings/SettingsParts';
 import type { IConnection } from './api';
 import { AgentConnectionsPage, agentConnectionsSource, identityKey, onIdentityEvents, onSignOutEvent } from './AgentConnectionsSettings';
 import type { IIdentityAccount, IIdentityEvents } from './AgentConnectionsSettings';
@@ -402,7 +402,7 @@ test('with no connections the landing says so, under its one Add Connection, ove
 	// Every served type, by label, under Other services below the calm card; Add Connection once, in the lead line
 	assert.match(markup, /Add Connection No connections yet .* Other services G Google Open OA OpenAI Open PS PostgreSQL Open Q Qdrant Open $/);
 	assert.equal(occurrences(renderToStaticMarkup(element), ADD_CONNECTION), 1);
-	const lead = findElement(element.props.children, (candidate) => candidate.type === AcLead);
+	const lead = findElement(element.props.children, (candidate) => candidate.type === SettingsLead);
 	const action = (lead?.props as { right?: React.ReactElement } | undefined)?.right;
 	assert.ok(action);
 	(action.props as { onClick: () => void }).onClick();

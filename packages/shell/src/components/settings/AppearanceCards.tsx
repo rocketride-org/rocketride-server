@@ -15,6 +15,7 @@
 import React from 'react';
 import { Moon, Palette, Sun } from 'lucide-react';
 import { useWorkspace } from '../workspace/WorkspaceContext';
+import { SettingsCard } from './SettingsParts';
 import { injectSettingsStyles } from './settingsStyles';
 
 /** A theme's picture: its title bar over its page colour. */
@@ -94,14 +95,13 @@ export const ThemeCard: React.FC = () => {
 	const { themeOptions, prefs, setTheme } = useWorkspace();
 	return (
 		<div className="rr-set-stack">
-			<div className="rr-set-card">
-				<h4>Theme</h4>
+			<SettingsCard header="Theme">
 				<div className="rr-set-themes" role="group" aria-label="Theme">
 					{themeOptions.map((t) => (
 						<ChoiceTile key={t.id} on={prefs.theme === t.id} art={themeArt(t.id)} icon={themeIcon(t.id)} label={t.name} onPick={() => setTheme(t.id)} />
 					))}
 				</div>
-			</div>
+			</SettingsCard>
 		</div>
 	);
 };

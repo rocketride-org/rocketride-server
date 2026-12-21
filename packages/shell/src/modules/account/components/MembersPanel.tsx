@@ -15,7 +15,7 @@
 
 import React, { useState } from 'react';
 import { UserPlus } from 'lucide-react';
-import { Ask, QuietCount, RowMenu } from '../../../components/settings/SettingsParts';
+import { Ask, QuietCount, RowMenu, SettingsButton, SettingsCard } from '../../../components/settings/SettingsParts';
 import { injectSettingsStyles } from '../../../components/settings/settingsStyles';
 import { showToast } from '../../../components/toast/Toast';
 import type { ConnectResult, MemberRecord, TeamRecord } from '../types';
@@ -136,22 +136,25 @@ export const MembersPanel: React.FC<MembersPanelProps> = ({ members, teams, prof
 
 	return (
 		<div className="rr-set-stack">
-			<div className="rr-set-card">
-				<div className="rr-set-card-head">
-					<h4>
+			<SettingsCard
+				header={
+					<>
 						In the workspace <QuietCount n={joined.length} />
-					</h4>
-					{isOrgAdmin ? (
-						<button type="button" className="rr-set-btn is-ink" aria-expanded={inviting} disabled={inviting} onClick={() => setInviting(true)}>
+					</>
+				}
+				headerActions={
+					isOrgAdmin ? (
+						<SettingsButton variant="primary" aria-expanded={inviting} disabled={inviting} onClick={() => setInviting(true)}>
 							<UserPlus size={14} aria-hidden="true" />
 							Invite people
-						</button>
+						</SettingsButton>
 					) : (
 						<span className="rr-set-note" style={{ margin: 0 }}>
 							Only workspace admins can invite.
 						</span>
-					)}
-				</div>
+					)
+				}
+			>
 				{inviting && <InviteForm ws={ws} teams={teams} defaultId={defaultId} members={members} onInvite={onInviteMember} onClose={() => setInviting(false)} />}
 				{joined.map((m) => {
 					const isMe = m.userId === me;
@@ -176,14 +179,16 @@ export const MembersPanel: React.FC<MembersPanelProps> = ({ members, teams, prof
 						Invite people to share apps with them.
 					</p>
 				)}
-			</div>
+			</SettingsCard>
 			{invited.length > 0 && (
-				<div className="rr-set-card">
-					<div className="rr-set-card-head">
-						<h4>
+				<SettingsCard
+					header={
+						<>
 							Invited <QuietCount n={invited.length} />
-						</h4>
-					</div>
+						</>
+					}
+					headerActions={null}
+				>
 					{invited.map((m) => {
 						const day = sentDay(m.createdAt);
 						return (
@@ -195,19 +200,19 @@ export const MembersPanel: React.FC<MembersPanelProps> = ({ members, teams, prof
 												Sent
 											</span>
 										) : (
-											<button type="button" className="rr-set-btn is-quiet" aria-label={`Resend the invite to ${m.email}`} onClick={() => void resend(m)}>
+											<SettingsButton variant="ghost" aria-label={`Resend the invite to ${m.email}`} onClick={() => void resend(m)}>
 												Resend
-											</button>
+											</SettingsButton>
 										)}
-										<button type="button" className="rr-set-btn is-quiet" disabled={busy} aria-label={`Cancel the invite to ${m.email}`} onClick={() => void remove(m, true)}>
+										<SettingsButton variant="ghost" disabled={busy} aria-label={`Cancel the invite to ${m.email}`} onClick={() => void remove(m, true)}>
 											Cancel invite
-										</button>
+										</SettingsButton>
 									</span>
 								)}
 							</PersonRow>
 						);
 					})}
-				</div>
+				</SettingsCard>
 			)}
 		</div>
 	);
@@ -312,12 +317,12 @@ const InviteForm: React.FC<IInviteFormProps> = ({ ws, teams, defaultId, members,
 				</p>
 			)}
 			<div className="rr-set-actions" style={{ paddingBottom: 0 }}>
-				<button type="button" className="rr-set-btn" onClick={onClose} disabled={busy}>
+				<SettingsButton onClick={onClose} disabled={busy}>
 					Cancel
-				</button>
-				<button type="submit" className="rr-set-btn is-ink" disabled={busy}>
+				</SettingsButton>
+				<SettingsButton type="submit" variant="primary" disabled={busy}>
 					Invite to workspace
-				</button>
+				</SettingsButton>
 			</div>
 		</form>
 	);

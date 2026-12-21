@@ -38,7 +38,7 @@ import type { IAgent, IAgentConnectionsContext, IConnection, IConnectionType } f
 import { NodePanel } from './NodePanel';
 import type { INodePanelActions } from './NodePanel';
 import { agentProblemCount, attentionWords, connectionIndex, nodeRowStatus, scopeWords, unusableWords } from './model';
-import { AcCard, AcLead } from './acParts';
+import { SettingsCard, SettingsLead } from '../../components/settings/SettingsParts';
 import { OpenableRow } from './OpenableRow';
 import { TypeTile } from './TypeTile';
 
@@ -86,8 +86,8 @@ export function AgentPageView({ agent, ctx, connections, types, onEdit }: IAgent
 
 	return (
 		<div className="rr-set-stack">
-			<AcLead text="The nodes in this agent that connect to a service, and the connection you will use. Select a node to choose its connections." right={status} />
-			<AcCard header={<span>Nodes</span>}>
+			<SettingsLead text="The nodes in this agent that connect to a service, and the connection you will use. Select a node to choose its connections." right={status} />
+			<SettingsCard header="Nodes" caption className="rr-set-accard">
 				{agent.nodes.length === 0 && <p className="rr-set-acnone">No node in this agent connects to a service.</p>}
 				{agent.nodes.map((node) => {
 					// The row's status: the resolved connection and whence, or what is wrong
@@ -115,7 +115,7 @@ export function AgentPageView({ agent, ctx, connections, types, onEdit }: IAgent
 						</OpenableRow>
 					);
 				})}
-			</AcCard>
+			</SettingsCard>
 		</div>
 	);
 }

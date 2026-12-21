@@ -19,6 +19,7 @@ import React, { useEffect, useState } from 'react';
 import { planName } from '../../billing/planBox';
 import { holdsPlatformPlan, type PlatformPlan } from '../../billing/platform';
 import { formatCount, type HistoryItem, type IBillingReads } from './billingReads';
+import { SettingsButton, SettingsCard } from '../../../components/settings/SettingsParts';
 
 /** How many invoices the card lists. */
 const INVOICES_SHOWN = 6;
@@ -110,20 +111,15 @@ export interface IPlanCardProps {
 export const PlanCard: React.FC<IPlanCardProps> = ({ plan, admin, workspace, onPlan }) => {
 	const held = holdsPlatformPlan(plan);
 	return (
-		<div className="rr-set-card">
-			<h4>Plan</h4>
+		<SettingsCard header="Plan">
 			<div className="rr-set-row">
 				<div className="rr-set-row-main">
 					<b>{planName(plan)}</b>
 					<span>{planLine(held, admin, workspace, plan.status)}</span>
 				</div>
-				{admin && onPlan && (
-					<button type="button" className="rr-set-btn" onClick={onPlan}>
-						{plan.status === 'past_due' ? 'Fix payment' : held ? 'Change plan' : 'Choose a plan'}
-					</button>
-				)}
+				{admin && onPlan && <SettingsButton onClick={onPlan}>{plan.status === 'past_due' ? 'Fix payment' : held ? 'Change plan' : 'Choose a plan'}</SettingsButton>}
 			</div>
-		</div>
+		</SettingsCard>
 	);
 };
 
@@ -148,8 +144,7 @@ export const TokensCard: React.FC<ITokensCardProps> = ({ plan, tokens, onBuy }) 
 	const pct = allowance ? Math.min(100, Math.round((used / allowance) * 100)) : 0;
 	const line = tokensLine(plan, tokens);
 	return (
-		<div className="rr-set-card">
-			<h4>{holdsPlatformPlan(plan) && allowance ? 'Tokens this month' : 'Tokens'}</h4>
+		<SettingsCard header={holdsPlatformPlan(plan) && allowance ? 'Tokens this month' : 'Tokens'}>
 			{allowance > 0 && (
 				<div className="rr-set-meter" role="meter" aria-valuemin={0} aria-valuemax={allowance} aria-valuenow={used} aria-label="Tokens used">
 					<i style={{ width: `${pct}%` }} />
@@ -161,12 +156,10 @@ export const TokensCard: React.FC<ITokensCardProps> = ({ plan, tokens, onBuy }) 
 			</p>
 			{onBuy && (
 				<div className="rr-set-actions">
-					<button type="button" className="rr-set-btn" onClick={onBuy}>
-						Buy tokens
-					</button>
+					<SettingsButton onClick={onBuy}>Buy tokens</SettingsButton>
 				</div>
 			)}
-		</div>
+		</SettingsCard>
 	);
 };
 
@@ -213,8 +206,7 @@ export const InvoicesCard: React.FC<IInvoicesCardProps> = ({ reads, onOpenPortal
 	}, [reads]);
 	if (!items.length) return null;
 	return (
-		<div className="rr-set-card">
-			<h4>Invoices</h4>
+		<SettingsCard header="Invoices">
 			{items.map((item, i) => {
 				const w = invoiceWords(item);
 				return (
@@ -223,12 +215,10 @@ export const InvoicesCard: React.FC<IInvoicesCardProps> = ({ reads, onOpenPortal
 							<b>{w.month}</b>
 							{w.sub && <span>{w.sub}</span>}
 						</div>
-						<button type="button" className="rr-set-btn" onClick={onOpenPortal}>
-							Download
-						</button>
+						<SettingsButton onClick={onOpenPortal}>Download</SettingsButton>
 					</div>
 				);
 			})}
-		</div>
+		</SettingsCard>
 	);
 };

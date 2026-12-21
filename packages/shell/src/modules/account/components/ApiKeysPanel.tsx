@@ -16,7 +16,7 @@
 
 import React, { useState } from 'react';
 import { Copy, Plus } from 'lucide-react';
-import { Ask } from '../../../components/settings/SettingsParts';
+import { Ask, SettingsButton, SettingsCard } from '../../../components/settings/SettingsParts';
 import { injectSettingsStyles } from '../../../components/settings/settingsStyles';
 import type { ApiKeyRecord, TeamRecord } from '../types';
 import { DEFAULT_TEAM_PERMS, PermGrid, parseWireDate } from './shared';
@@ -231,22 +231,21 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({ keys, teams, homeTea
 			<p className="rr-set-lead">Keys let your own code call your endpoints and MCP servers. A key acts as you, so keep it out of shared code.</p>
 
 			{fresh && (
-				<div className="rr-set-card">
+				<SettingsCard>
 					<p className="rr-set-p">
 						<b>{fresh.name}</b> is ready. Copy it now: it will not be shown again.
 					</p>
 					<div className="rr-set-secret">
 						<code>{fresh.key}</code>
-						<button type="button" className="rr-set-btn" onClick={() => void copyText(fresh.key).then(setCopied)}>
+						<SettingsButton onClick={() => void copyText(fresh.key).then(setCopied)}>
 							<Copy size={14} aria-hidden="true" />
 							{copied ? 'Copied' : 'Copy'}
-						</button>
+						</SettingsButton>
 					</div>
-				</div>
+				</SettingsCard>
 			)}
 
-			<div className="rr-set-card">
-				<h4>Your keys</h4>
+			<SettingsCard header="Your keys">
 				{shown.length === 0 && <p className="rr-set-empty">No keys yet.</p>}
 				{shown.map((k) => {
 					const parts = [teamScope(k), endpointScope(k), k.createdAt ? `created ${day(k.createdAt)}` : '', `last used ${k.lastUsedAt ? day(k.lastUsedAt) : 'never'}`, k.expiresAt ? `expires ${day(k.expiresAt)}` : ''].filter(Boolean);
@@ -257,9 +256,9 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({ keys, teams, homeTea
 									<b>{k.name}</b>
 									<span>{parts.join(' · ')}</span>
 								</div>
-								<button type="button" className="rr-set-btn is-quiet" aria-expanded={asking === k.id} disabled={asking === k.id} onClick={() => setAsking(k.id)}>
+								<SettingsButton variant="ghost" aria-expanded={asking === k.id} disabled={asking === k.id} onClick={() => setAsking(k.id)}>
 									Revoke
-								</button>
+								</SettingsButton>
 							</div>
 							{asking === k.id && (
 								<Ask yes="Revoke" busy={busy} onYes={() => void revoke(k.id)} onNo={() => setAsking(null)}>
@@ -281,13 +280,13 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({ keys, teams, homeTea
 						aria-label="Key name"
 						maxLength={80}
 					/>
-					<button type="button" className="rr-set-btn is-quiet" aria-expanded={scoping} aria-controls="rr-key-scope" onClick={() => setScoping(!scoping)}>
+					<SettingsButton variant="ghost" aria-expanded={scoping} aria-controls="rr-key-scope" onClick={() => setScoping(!scoping)}>
 						Scope
-					</button>
-					<button type="submit" className="rr-set-btn is-ink" disabled={busy}>
+					</SettingsButton>
+					<SettingsButton type="submit" variant="primary" disabled={busy}>
 						<Plus size={14} aria-hidden="true" />
 						Create key
-					</button>
+					</SettingsButton>
 				</form>
 				{scoping && (
 					<div id="rr-key-scope" className="rr-set-form" role="group" aria-label="The new key's scope">
@@ -347,7 +346,7 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({ keys, teams, homeTea
 						{error}
 					</p>
 				)}
-			</div>
+			</SettingsCard>
 		</div>
 	);
 };

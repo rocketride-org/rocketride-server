@@ -12,7 +12,7 @@
 
 import React, { useState } from 'react';
 import { Check, Plus } from 'lucide-react';
-import { Ask, RowMenu, type IRowMenuItem } from '../../../components/settings/SettingsParts';
+import { Ask, type IRowMenuItem, RowMenu, SettingsButton, SettingsCard } from '../../../components/settings/SettingsParts';
 import { injectSettingsStyles } from '../../../components/settings/settingsStyles';
 import type { ConnectResult } from '../types';
 
@@ -122,7 +122,7 @@ export const OrganizationPanel: React.FC<OrganizationPanelProps> = ({ profile, a
 				</p>
 			)}
 
-			<div className="rr-set-card">
+			<SettingsCard>
 				{list.map((w) => {
 					const admin = w.permissions?.includes('org.admin') ?? false;
 					const isCurrent = w.id === currentId;
@@ -143,12 +143,12 @@ export const OrganizationPanel: React.FC<OrganizationPanelProps> = ({ profile, a
 								}}
 							>
 								<input className="rr-set-input" value={renaming.name} onChange={(e) => setRenaming({ id: w.id, name: e.target.value })} aria-label="Workspace name" autoFocus />
-								<button type="button" className="rr-set-btn" onClick={() => setRenaming(null)} disabled={busy}>
+								<SettingsButton onClick={() => setRenaming(null)} disabled={busy}>
 									Cancel
-								</button>
-								<button type="submit" className="rr-set-btn is-ink" disabled={busy || !renaming.name.trim()}>
+								</SettingsButton>
+								<SettingsButton type="submit" variant="primary" disabled={busy || !renaming.name.trim()}>
 									Save
-								</button>
+								</SettingsButton>
 							</form>
 						);
 					}
@@ -170,9 +170,9 @@ export const OrganizationPanel: React.FC<OrganizationPanelProps> = ({ profile, a
 									{isCurrent ? (
 										<CurrentMark />
 									) : (
-										<button type="button" className="rr-set-btn" disabled={busy} onClick={() => void run(() => onSwitch(w.id))}>
+										<SettingsButton disabled={busy} onClick={() => void run(() => onSwitch(w.id))}>
 											Switch
-										</button>
+										</SettingsButton>
 									)}
 									<RowMenu label={`More for ${w.name}`} items={items} />
 								</div>
@@ -194,19 +194,19 @@ export const OrganizationPanel: React.FC<OrganizationPanelProps> = ({ profile, a
 						</React.Fragment>
 					);
 				})}
-			</div>
+			</SettingsCard>
 
 			{/* Add workspace: unfolds a name field under the list */}
 			{onCreate &&
 				(adding === null ? (
 					<div className="rr-set-actions" style={{ paddingBottom: 0 }}>
-						<button type="button" className="rr-set-btn is-ink" onClick={() => setAdding('')}>
+						<SettingsButton variant="primary" onClick={() => setAdding('')}>
 							<Plus size={14} />
 							Add workspace
-						</button>
+						</SettingsButton>
 					</div>
 				) : (
-					<div className="rr-set-card">
+					<SettingsCard>
 						<form
 							className="rr-set-form"
 							noValidate
@@ -225,15 +225,15 @@ export const OrganizationPanel: React.FC<OrganizationPanelProps> = ({ profile, a
 								<input className="rr-set-input" value={adding} onChange={(e) => setAdding(e.target.value)} autoFocus />
 							</label>
 							<div className="rr-set-actions" style={{ paddingBottom: 0 }}>
-								<button type="button" className="rr-set-btn" onClick={() => setAdding(null)} disabled={busy}>
+								<SettingsButton onClick={() => setAdding(null)} disabled={busy}>
 									Cancel
-								</button>
-								<button type="submit" className="rr-set-btn is-ink" disabled={busy || !adding.trim()}>
+								</SettingsButton>
+								<SettingsButton type="submit" variant="primary" disabled={busy || !adding.trim()}>
 									Add workspace
-								</button>
+								</SettingsButton>
 							</div>
 						</form>
-					</div>
+					</SettingsCard>
 				))}
 		</div>
 	);

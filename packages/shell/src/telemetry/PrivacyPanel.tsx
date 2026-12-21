@@ -36,7 +36,7 @@ import { privacySignalOn } from 'rocketride/analytics';
 import type { ConsentState } from './consent';
 import { COOKIE_POLICY_PATH, PRIVACY_POLICY_PATH } from './ConsentBanner';
 import { privacyToggleAction } from './consentUi';
-import { Toggle } from '../components/settings/SettingsParts';
+import { SettingsCard, Toggle } from '../components/settings/SettingsParts';
 import { injectSettingsStyles } from '../components/settings/settingsStyles';
 import { useAuthUser } from '../hooks/useAuthUser';
 
@@ -99,7 +99,7 @@ export const PrivacyPanel: React.FC = () => {
 
 	return (
 		<div className="rr-set-stack">
-			<div className="rr-set-card">
+			<SettingsCard>
 				<div className="rr-set-row">
 					<div className="rr-set-row-main">
 						<b>Analytics cookies</b>
@@ -107,9 +107,8 @@ export const PrivacyPanel: React.FC = () => {
 					</div>
 					<Toggle on={isOn} label="Analytics cookies" disabled={isDisabled} onChange={onToggle} />
 				</div>
-			</div>
-			<div className="rr-set-card">
-				<h4>Your data</h4>
+			</SettingsCard>
+			<SettingsCard header="Your data">
 				<div className="rr-set-row">
 					<div className="rr-set-row-main">
 						<b>Request a copy of my data</b>
@@ -118,7 +117,7 @@ export const PrivacyPanel: React.FC = () => {
 						Request
 					</a>
 				</div>
-			</div>
+			</SettingsCard>
 			<p className="rr-set-help">
 				This choice applies to this browser only — it is never stored on your account, and signed-in screens are never recorded either way. Details:{' '}
 				<a href={PRIVACY_POLICY_PATH} target="_blank" rel="noreferrer" className="rr-set-link">

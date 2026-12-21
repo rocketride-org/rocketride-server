@@ -40,7 +40,7 @@ import type { IAgentConnectionsContext, IConnection, IConnectionType, LevelRef }
 import { ConnectionPanel } from './ConnectionPanel';
 import type { IConnectionActions } from './ConnectionPanel';
 import { connectionDot, connectionSummary, connectionsOwnedBy, levelKey, usedByWords } from './model';
-import { AcButton, AcCard, AcLead } from './acParts';
+import { SettingsButton, SettingsCard, SettingsLead } from '../../components/settings/SettingsParts';
 import { OpenableRow } from './OpenableRow';
 
 // =============================================================================
@@ -94,12 +94,12 @@ export function ServicePageView({ type, ctx, connections, onAdd, onEdit }: IServ
 	const member = !ctx.workspaceAdmin && ctx.teamsAdministered.length === 0;
 	return (
 		<div className="rr-set-stack">
-			<AcLead text={`Your ${type.label} servers and keys, at each level.`} />
+			<SettingsLead text={`Your ${type.label} servers and keys, at each level.`} />
 			{levelCards(ctx).map((card) => {
 				// The level's own connections of this type
 				const own = connectionsOwnedBy(connections, type.type, card.level);
 				return (
-					<AcCard key={levelKey(card.level)} header={<span>{card.heading}</span>}>
+					<SettingsCard key={levelKey(card.level)} header={card.heading} caption className="rr-set-accard">
 						{own.map((connection) => {
 							const dot = connectionDot(connection);
 							// The row, its Edit button and its keys open the connection, once; one that cannot be used says why under it
@@ -123,9 +123,9 @@ export function ServicePageView({ type, ctx, connections, onAdd, onEdit }: IServ
 						})}
 						{own.length === 0 && <p className="rr-set-acnone">{`No ${type.label} connections at this level.`}</p>}
 						<div className="rr-set-acadd">
-							<AcButton onClick={() => onAdd(card.level)}>+ Add Connection</AcButton>
+							<SettingsButton onClick={() => onAdd(card.level)}>+ Add Connection</SettingsButton>
 						</div>
-					</AcCard>
+					</SettingsCard>
 				);
 			})}
 			{member && <p className="rr-set-note">Team and workspace connections are managed by their admins.</p>}

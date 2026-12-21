@@ -17,6 +17,7 @@ import React from 'react';
 import { LayoutGrid, LayoutList } from 'lucide-react';
 import { useWorkspace } from '../../components/workspace/WorkspaceContext';
 import { ChoiceTile, themeArt, themeIcon } from '../../components/settings/AppearanceCards';
+import { SettingsCard } from '../../components/settings/SettingsParts';
 import { injectSettingsStyles } from '../../components/settings/settingsStyles';
 import { themeIdForMode } from '../../themes/deskTokens';
 import { useTileStyle } from './useTileStyle';
@@ -67,30 +68,27 @@ export function DesktopAppearanceCards(): React.ReactElement {
 	const [wall, setWall] = useWallpaper();
 	return (
 		<div className="rr-set-stack">
-			<div className="rr-set-card">
-				<h4>Theme</h4>
+			<SettingsCard header="Theme">
 				<div className="rr-set-themes" role="group" aria-label="Theme">
 					{MODES.map(({ mode, label }) => {
 						const id = themeIdForMode(mode);
 						return <ChoiceTile key={mode} on={prefs.theme === id} art={themeArt(id)} icon={themeIcon(id)} label={label} onPick={() => setTheme(id)} />;
 					})}
 				</div>
-			</div>
-			<div className="rr-set-card">
-				<h4>Desktop wallpaper</h4>
+			</SettingsCard>
+			<SettingsCard header="Desktop wallpaper">
 				<div className="rr-set-walls" role="group" aria-label="Wallpaper">
 					{WALLPAPERS.map((w) => (
 						<button key={w.id} type="button" className={`${SWATCH} ${wallClass(w.id)}${wall === w.id ? ' is-on' : ''}`} aria-pressed={wall === w.id} aria-label={w.label} title={w.label} onClick={() => setWall(w.id)} />
 					))}
 				</div>
-			</div>
-			<div className="rr-set-card">
-				<h4>Desktop tiles</h4>
+			</SettingsCard>
+			<SettingsCard header="Desktop tiles">
 				<div className="rr-set-themes" role="group" aria-label="Tiles">
 					<ChoiceTile on={tiles === 'cards'} art={CARDS_ART} icon={<LayoutList size={14} />} label="Details" onPick={() => setTiles('cards')} />
 					<ChoiceTile on={tiles === 'icons'} art={ICONS_ART} icon={<LayoutGrid size={14} />} label="Icons" onPick={() => setTiles('icons')} />
 				</div>
-			</div>
+			</SettingsCard>
 		</div>
 	);
 }
