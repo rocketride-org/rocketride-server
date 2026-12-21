@@ -2415,9 +2415,14 @@ class TaskMetrics:
 
         Residuals: on Windows, a child process that starts and exits between
         two samples is not measured, and on Linux a direct child reaped
-        between two samples is not either (both under-charge); and a node can
-        skew the split among one engine's callers through the in-process
-        weights, within the per-control bound.
+        between two samples is not either (both under-charge); a request's
+        thread CPU weighs as of the engine's last snapshot (sent at each
+        object's end and every ``CONST_ENGINE_SNAPSHOT_INTERVAL`` seconds while
+        a request is open), so at a window's edges a share trails the work by
+        up to that, and where the engine cannot read a thread's CPU from
+        another thread (it warns once) a running step weighs at its end only;
+        and a node can skew the split among one engine's callers through the
+        in-process weights, within the per-control bound.
         """
         from ai.account import account
 
@@ -2570,7 +2575,7 @@ class TaskMetrics:
 
         # How much of it the requests measured (their threads and children),
         # on any engine: a shape that measures little does most of its work
-        # where no stopwatch or child link reaches
+        # where no thread frame or child link reaches
         direct = sum(max(0.0, delta['cpu_child']) for delta in deltas.values())
         measured = direct + sum(max(0.0, delta['cpu_thread']) for delta in deltas.values())
         if used > CONST_HEALTH_MIN_ENGINE_MS and measured < used * CONST_HEALTH_MIN_MEASURED:

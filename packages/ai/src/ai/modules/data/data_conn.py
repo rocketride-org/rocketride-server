@@ -72,7 +72,7 @@ STREAM_VALUE_MAX_BYTES = CONST_WEB_WS_MAX_SIZE
 # this module or of ai.web.metrics redirects nothing data_conn books (R389)
 from ai.web.metrics import metrics as _metrics
 from ai.web.metrics.cpu import _REQUEST_PIPES
-from rocketlib.process import _HELD
+from rocketlib.process import _HELD, _THREADS
 from .caller_context import set_pending_caller
 from rocketlib import (
     APERR,
@@ -1441,12 +1441,18 @@ class DataConn(DAPConn):
         Everything the step books into ``metrics`` (hold time, model
         timings, counters) lands in that tree's bucket as well as the
         engine's totals. The step's own CPU, read from this thread's CPU
-        clock, is booked as ``cpu_thread``; the clock stands still while the
-        thread waits (on a provider, a lock, a child process), so waiting
-        books nothing. Pool threads are reused, so the binding is always
-        restored. The step also marks its thread (``_metrics._begin_step``):
-        work it runs in a context of its own on this thread is still the
-        request's (R389).
+        clock, is booked as ``cpu_thread`` as it is used: the step is a frame
+        of its request on this thread (``rocketlib.process._THREADS``), so
+        every snapshot carries what it used so far, and a step that runs for
+        minutes weighs in each window's split, not only in the one after it
+        ends. The clock stands still while the thread waits (on a provider, a
+        lock, a child process), so waiting books nothing. A node global built
+        or ended inside the step (``beginGlobal``, ``endGlobal``) runs as
+        engine work, a frame of no request (``rocketlib.process._engine_work``):
+        it serves every control that shares it, so its CPU is not the step's.
+        Pool threads are reused, so the binding is always restored. The step
+        also marks its thread (``_metrics._begin_step``): work it runs in a
+        context of its own on this thread is still the request's (R389).
 
         Args:
             trace_id: The engine's bare traceId of the binding's tree.
@@ -1456,15 +1462,13 @@ class DataConn(DAPConn):
             Whatever ``work`` returns.
         """
         step = _metrics._begin_step(trace_id)
-        # Engine work an earlier step left on this pool thread is not this step's
-        _metrics._take_excluded_thread_cpu()
-        started = time.thread_time()
+        frame = _THREADS.begin(trace_id)
         try:
             # The engine work the step triggers names the step's binding (R396)
             with _step_binding(_TRACE_BINDINGS.get(trace_id, '') if trace_id is not None else ''):
                 return work()
         finally:
-            DataConn._book_step_cpu(started)
+            _THREADS.end(frame)
             _metrics._end_step(step)
 
     @staticmethod
@@ -1486,21 +1490,6 @@ class DataConn(DAPConn):
         """
         with _step_binding(binding):
             return fn(*args)
-
-    @staticmethod
-    def _book_step_cpu(started: float) -> None:
-        """
-        Book a request step's thread CPU since ``started`` as ``cpu_thread``, less the engine work it ran.
-
-        A node global built or ended inside the step (``beginGlobal``,
-        ``endGlobal``) runs as engine work (``rocketlib.process._engine_work``):
-        it serves every control that shares it, so its CPU is not the step's.
-
-        Args:
-            started: ``time.thread_time()`` when the step began.
-        """
-        used = (time.thread_time() - started) * 1000 - _metrics._take_excluded_thread_cpu()
-        _metrics._add_engine_time({'cpu_thread': max(0.0, used)})
 
     def _write_text(self, conn_pipe: DataConnPipe, data: bytes) -> None:
         """
@@ -1701,7 +1690,7 @@ class DataConn(DAPConn):
         before its hand-off, an idle reap, a disconnect), so the nodes' close
         hooks run there, and it ends the binding on every node
         (``endInstance``). That is the request's own work, so it runs bound
-        to the request's tree on the step stopwatch (``_exec_request``). The
+        to the request's tree as one of its steps (``_exec_request``). The
         caller books the hold after this returns, and the hold closes the
         tree, so the CPU lands before it does. A pipe whose tree is not known
         goes back unbound: there is no request to book it to.
@@ -1748,7 +1737,7 @@ class DataConn(DAPConn):
 
             # Return pipe to the endpoint for reuse, its close work booked to
             # the request; the hold ends here, and its snapshot goes out
-            # outside the request's stopwatch. A put-back that fails (a
+            # outside the request's step. A put-back that fails (a
             # node's endInstance raising) still ends the request: its hold
             # is booked, its pool items go back and its tree closes
             if conn_pipe.pipe:
@@ -1933,7 +1922,7 @@ class DataConn(DAPConn):
         """
         pipe_instance = None
         hold_started = None
-        stopwatch = None  # set once the thread works for the binding's request tree
+        frame = None  # the thread's frame of the binding's request tree, once it works for it (_THREADS)
         step = None  # the step's mark on this thread (_metrics._begin_step)
 
         try:
@@ -1975,8 +1964,7 @@ class DataConn(DAPConn):
             # runs: the binding its work names (R396)
             _bind_trace(trace_id, caller)
             step = _metrics._begin_step(trace_id)
-            _metrics._take_excluded_thread_cpu()
-            stopwatch = time.thread_time()
+            frame = _THREADS.begin(trace_id)
             lane = self._determine_lane(mime_type, pipe_instance)
             self._warn_on_unconsumed_lane(mime_type, lane, pipe_instance)
 
@@ -2039,14 +2027,14 @@ class DataConn(DAPConn):
                 except Exception as cleanup_error:
                     self.debug_message(f'Error returning pipe during cleanup: {cleanup_error}')
                 # The step's CPU goes to the tree before the hold closes it
-                if stopwatch is not None:
-                    self._book_step_cpu(stopwatch)
-                    stopwatch = None
+                if frame is not None:
+                    _THREADS.end(frame)
+                    frame = None
                 self._record_hold(hold_started, 0, failed_trace_id)
             raise
         finally:
-            if stopwatch is not None:
-                self._book_step_cpu(stopwatch)
+            if frame is not None:
+                _THREADS.end(frame)
             if step is not None:
                 _metrics._end_step(step)
             _metrics._set_current_trace(None)
