@@ -2813,6 +2813,29 @@ async def test_a_new_writer_retries_a_failed_salvage_before_it_reads_the_catalog
     assert outputs == ['first-run-0', 'first-run-1', 'first-run-2', 'second-run']
 
 
+def test_store_tag_follows_an_s3_endpoint_set_in_the_aws_profile(monkeypatch, tmp_path):
+    """With no endpoint in the store's credentials or the environment, the tag follows the AWS profile's endpoint_url."""
+    pytest.importorskip('boto3')
+    config = tmp_path / 'aws-config'
+    monkeypatch.setenv('AWS_CONFIG_FILE', str(config))
+    monkeypatch.setenv('AWS_SHARED_CREDENTIALS_FILE', str(tmp_path / 'aws-credentials'))
+    monkeypatch.delenv('AWS_PROFILE', raising=False)
+    monkeypatch.delenv('AWS_DEFAULT_PROFILE', raising=False)
+    for name in ('AWS_ENDPOINT_URL', 'AWS_ENDPOINT_URL_S3', 'AWS_IGNORE_CONFIGURED_ENDPOINT_URLS'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv('RR_STORE_URL', 's3://shared-bucket/logs')
+    monkeypatch.delenv('RR_STORE_SECRET_KEY', raising=False)
+
+    config.write_text('[default]\nregion = us-east-1\n', encoding='utf-8')
+    aws_tag = run_log._store_tag()
+    config.write_text('[default]\nendpoint_url = https://minio-a.internal:9000\n', encoding='utf-8')
+    tag_a = run_log._store_tag()
+    config.write_text('[default]\nendpoint_url = https://minio-b.internal:9000\n', encoding='utf-8')
+    tag_b = run_log._store_tag()
+
+    assert len({aws_tag, tag_a, tag_b}) == 3
+
+
 def test_store_tag_includes_backend_endpoint_and_ignores_credential_rotation(monkeypatch):
     """Distinct S3/Azure endpoints yield distinct spool tags, while rotating secrets keeps the tag stable."""
     monkeypatch.setenv('RR_STORE_URL', 's3://shared-bucket/logs')

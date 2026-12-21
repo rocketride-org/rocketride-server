@@ -152,6 +152,30 @@ def _normalize_endpoint_url(raw: Optional[str]) -> str:
     return text.rstrip('/').lower()
 
 
+def _configured_s3_endpoint(region: str) -> str:
+    """The S3 endpoint boto3 resolves when the store names none, or '' when that is AWS's own.
+
+    The S3 store passes ``endpoint_url=None`` when its credentials name no
+    endpoint, and boto3 then reads one from the environment or the active
+    AWS profile (its ``endpoint_url``, or its ``services`` section). The same
+    resolution is asked for here, with placeholder keys so no credential is
+    looked up or kept, and nothing is sent.
+    """
+    try:
+        import boto3
+
+        client = boto3.session.Session().client(
+            's3', region_name=region, aws_access_key_id='spool-tag', aws_secret_access_key='spool-tag'
+        )
+        resolved = str(client.meta.endpoint_url or '')
+    except Exception:
+        return ''
+    host = (urlsplit(resolved).hostname or '').lower()
+    if not host or host == 'amazonaws.com' or host.endswith('.amazonaws.com'):
+        return ''
+    return _normalize_endpoint_url(resolved)
+
+
 def _canonical_store_namespace(url: str, secret_key: Optional[str] = None) -> str:
     """Build a credential-free canonical namespace string covering backend endpoint, account, bucket, and root."""
     from ai.account.store import split_store_target
@@ -175,6 +199,9 @@ def _canonical_store_namespace(url: str, secret_key: Optional[str] = None) -> st
         endpoint = _normalize_endpoint_url(
             creds.get('endpoint') or os.environ.get('AWS_ENDPOINT_URL_S3') or os.environ.get('AWS_ENDPOINT_URL')
         )
+        if not endpoint:
+            # The endpoint the S3 store's client resolves from the AWS profile, in the region it gives it
+            endpoint = _configured_s3_endpoint(str(creds.get('region') or 'us-east-1'))
         region = (
             str(
                 creds.get('region')
