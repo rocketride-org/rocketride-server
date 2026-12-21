@@ -93,7 +93,7 @@ from ai.account.models import (
     team_id_of_name,
 )
 from ai.account.pipe_bundle import listing_text_problems
-from ai.account.pipe_deploy import pipe_serving_block_of
+from ai.account.pipe_deploy import build_incomplete, pipe_serving_block_of
 from ai.account.roots import KIND_ORG, format_root
 
 #: The artifact kinds that walk the store review ladder (plan S8): apps,
@@ -2091,12 +2091,18 @@ def _row_block_of(row: Dict[str, Any], review_ladder: bool) -> str:
 
     An app row takes the app gate (app_rows.serving_block_of); a pipe row the pipe
     gate (pipe_deploy.pipe_serving_block_of: no build step, and the store
-    needs 'ready' on every server). The row's ``kind`` is the one
-    _visible_rows_of read it as.
+    needs 'ready' on every server), and then, as the resolver does, does not
+    serve when it is a seeded version whose files were not all stored
+    (pipe_deploy.build_incomplete), with the app gate's reasons. The row's
+    ``kind`` is the one _visible_rows_of read it as.
     """
     if row.get('kind') == 'pipe':
         public = (row.get('audience') or {}).get('type') == 'public'
-        return pipe_serving_block_of(str(row.get('state') or ''), str(row.get('artifactState') or ''), public)
+        block = pipe_serving_block_of(str(row.get('state') or ''), str(row.get('artifactState') or ''), public)
+        build = str(row.get('artifactBuild') or '')
+        if not block and build_incomplete(build):
+            block = 'build-failed' if build == 'failed' else 'building'
+        return block
     return serving_block_of(row, review_ladder)
 
 
@@ -2238,11 +2244,12 @@ def serving_dir_of(kind: str, artifact_path: str) -> str:
 
 def _version_serves(kind: str, state: str, build: str) -> bool:
     """Whether one registry version of ``kind`` has servable bytes: an app once its build is
-    ok, a pipe unless its content write failed (pipes never build).
+    ok, a pipe unless its content write failed or it is a seeded version whose files were not
+    all stored (``pipe_deploy.build_incomplete``; an uploaded pipe records no build).
     """
     if kind == 'app':
         return build == 'ok'
-    return state != 'failed'
+    return state != 'failed' and not build_incomplete(build)
 
 
 class ServingGrant(NamedTuple):

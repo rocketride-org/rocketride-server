@@ -167,6 +167,23 @@ async def test_an_added_version_served_nowhere_records_nothing_and_served_to_a_t
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('build', ['seeding', 'failed'])
+async def test_a_seeded_version_whose_files_were_not_all_stored_is_served_nowhere(world, build):
+    """No rung serves it (node_deploy._read_served_row, pipe_deploy._serving_pin), so it records nothing."""
+    ring, registry = world
+    registry.artifacts[1] = {'needs': [_need('store_1')]}
+
+    _serve(registry, 1, _row(1, TEAM, build=build))
+    await served.on_serve_change(ORG, PIPE, 'deploy')
+    assert ring.rows(PIPE) == []
+
+    # Its files all stored: it serves the team
+    _serve(registry, 1, _row(1, TEAM, build='ok'))
+    await served.on_serve_change(ORG, PIPE, 'deploy')
+    assert ring.rows(PIPE) == [_need('store_1')]
+
+
+@pytest.mark.asyncio
 async def test_a_pending_version_never_takes_a_live_versions_row_and_a_served_one_takes_it_only_when_wider(world):
     # The parity walk: v1 served, v2 pending with store_1's type changed, v2 served
     ring, registry = world

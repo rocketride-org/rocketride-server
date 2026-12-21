@@ -271,6 +271,37 @@ class TestStartRun:
         assert 'failed' in recorded.await_args.kwargs['text']
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize('status', ['seeding', 'failed'])
+    async def test_a_deployment_left_on_an_incomplete_seed_never_fires_and_marks_errored(
+        self, scheduler, account_stub, dispatch, monkeypatch, status
+    ):
+        # A rung pointed at a seeded version whose files were not all stored, before the door refused it:
+        # no rung serves that version, so its schedule is refused and stops retrying, as a failed one's
+        recorded = AsyncMock(return_value=True)
+        monkeypatch.setattr(sched_mod.deployment_failures, 'record', recorded)
+        account_stub.deployments_versions.return_value = [
+            {'version': 1, 'kind': 'pipe', 'state': 'ready', 'metadata': {'build': {'status': status}}}
+        ]
+        await scheduler._start_run(_entry(scheduler))
+        dispatch.assert_not_awaited()
+        account_stub.deployments_artifact.assert_not_awaited()
+        assert account_stub.deployments_set_state.await_args.args[3] == 'errored'
+        assert account_stub.deployments_set_state.await_args.kwargs == {'only_version': 1}
+        assert f"is not complete (build '{status}')" in recorded.await_args.kwargs['text']
+
+    @pytest.mark.asyncio
+    async def test_a_complete_seed_or_an_upload_fires(self, scheduler, account_stub, dispatch):
+        for version in (
+            {'version': 1, 'kind': 'pipe', 'state': 'ready', 'metadata': {'build': {'status': 'ok'}}},
+            {'version': 1, 'kind': 'pipe', 'state': 'ready'},
+        ):
+            account_stub.deployments_versions.return_value = [version]
+            scheduler._active_tokens.clear()
+            await scheduler._start_run(_entry(scheduler))
+        assert dispatch.await_count == 2
+        account_stub.deployments_set_state.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_a_deployment_moved_to_another_version_meanwhile_is_not_marked_errored(
         self, scheduler, account_stub, dispatch, monkeypatch
     ):

@@ -72,7 +72,7 @@ from ai.account.audience import PUBLIC_AUDIENCE, org_audience, team_audience, us
 from ai.account.deployment_backend import DEFAULT_REVIEW_STATE
 from ai.account.file_store import normalize_path, parse_scope
 from ai.account.roots import KIND_TEAM
-from ai.account.pipe_deploy import listing_of, version_deploy_failed
+from ai.account.pipe_deploy import incomplete_build_of, incomplete_build_refusal, listing_of, version_deploy_failed
 from ai.common.dap import TransportBase
 from ai.common.list_rows import paginate_rows
 
@@ -351,8 +351,9 @@ class DeployPipeCommands(_DeployBase):
         # any version that did not fail. The internal rungs ('@me', a team,
         # '@org') take the same gate's internal rule: any version that did
         # not fail, since a failed one's content never fully landed and no
-        # rung serves or runs it. A version missing from the rail is left
-        # to the pointer write, which refuses it by name
+        # rung serves or runs it. Nor one whose seed did not store all its
+        # files (its build is not 'ok'), as for the store. A version missing
+        # from the rail is left to the pointer write, which refuses it by name
         if team_id == PUBLIC_AUDIENCE:
             await self._require_store_publishable(org_id, project_id, version)
         else:
@@ -365,6 +366,8 @@ class DeployPipeCommands(_DeployBase):
                 False,
                 bool(account.review_ladder),
             )
+            if not refusal:
+                refusal = incomplete_build_refusal(project_id, version, incomplete_build_of(entries, version))
             if refusal:
                 raise ValueError(refusal)
 
@@ -687,6 +690,11 @@ class DeployPipeCommands(_DeployBase):
             raise ValueError(
                 f'Version {dep["version"]} of {project_id} failed to deploy and is never run; deploy it again'
             )
+        # Nor is a seeded version whose files were not all stored (a rung left on one from before the door
+        # refused it)
+        refusal = incomplete_build_refusal(project_id, dep['version'], incomplete_build_of(entries, dep['version']))
+        if refusal:
+            raise ValueError(refusal)
 
         # The manual path honors the SAME overlap guard as the cron loop:
         # two concurrent runs of one source would share the team storage

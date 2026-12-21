@@ -61,7 +61,7 @@ from rocketlib import debug, error, warning
 
 from ai.account import account
 from ai.account.deployment_backend import DeploymentMoved
-from ai.account.pipe_deploy import listing_of, version_deploy_failed
+from ai.account.pipe_deploy import incomplete_build_of, incomplete_build_refusal, listing_of, version_deploy_failed
 from . import deployment_failures, services_catalog
 from .deploy_events import broadcast_deploy_changed
 from .interfaces import schedule_refusal
@@ -424,6 +424,16 @@ class TaskScheduler:
                 await self._record_refusal(
                     entry.key, org_id, dep, f'Version {dep["version"]} failed to deploy and is never run'
                 )
+                await self._mark_errored(org_id, team_id, project_id, dep.get('version'))
+                return
+            # Nor a seeded version whose files were not all stored, left on the rung from before the door
+            # refused it: refused the same way, and it stops retrying. A failed build stays failed (a repaired
+            # seed is a new version, which the rung must be moved to); a seed still running when the rung was
+            # pointed at it may yet end 'ok', and re-enabling the deployment then runs it
+            refusal = incomplete_build_refusal(project_id, dep['version'], incomplete_build_of(entries, dep['version']))
+            if refusal:
+                error(f'[SCHEDULER] {entry.key}: {refusal}; marking errored')
+                await self._record_refusal(entry.key, org_id, dep, refusal)
                 await self._mark_errored(org_id, team_id, project_id, dep.get('version'))
                 return
 

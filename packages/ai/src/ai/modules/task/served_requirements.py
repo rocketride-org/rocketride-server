@@ -174,7 +174,7 @@ async def _served(
     from ai.account import account
     from ai.account.app_rows import needs_subscription, serving_block_of
     from ai.account.audience import PUBLIC_AUDIENCE, audience_of_fields
-    from ai.account.pipe_deploy import pipe_serving_block_of
+    from ai.account.pipe_deploy import build_incomplete, pipe_serving_block_of
 
     kind = (await account.deployments_kinds(org_id, [artifact_id])).get(artifact_id) or 'pipe'
     served: Dict[int, int] = {}
@@ -192,7 +192,10 @@ async def _served(
         if kind == 'app':
             blocked = serving_block_of(row, bool(account.review_ladder))
         else:
-            blocked = pipe_serving_block_of(row.get('state') or '', row.get('artifactState') or '', public=public)
+            # A seeded version whose files were not all stored serves no rung (node_deploy._read_served_row)
+            blocked = pipe_serving_block_of(
+                row.get('state') or '', row.get('artifactState') or '', public=public
+            ) or build_incomplete(str(row.get('artifactBuild') or ''))
         if blocked:
             continue
         # A subscription app's version, for a caller outside its publisher: only with the

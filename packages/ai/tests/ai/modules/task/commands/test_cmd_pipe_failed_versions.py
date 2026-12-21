@@ -93,6 +93,41 @@ class TestPointingAtAFailedVersion:
         rail.deployments_deploy.assert_awaited_once()
 
 
+def _seeded(status, kind='node'):
+    """A seeded version: born 'ready', its build recording whether its files were all stored."""
+    return {'version': 1, 'state': 'ready', 'kind': kind, 'metadata': {'build': {'status': status}}}
+
+
+class TestPointingAtAnIncompleteSeed:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('kind', ['node', 'pipe'])
+    @pytest.mark.parametrize('status', ['seeding', 'failed'])
+    @pytest.mark.parametrize('target', ['@me', '=team/team-1', '@org'])
+    async def test_no_internal_rung_is_pointed_at_a_seed_that_did_not_store_its_files(self, rail, target, status, kind):
+        rail.deployments_versions.return_value = [_seeded(status, kind)]
+        conn = _make_conn(_admin())
+        with pytest.raises(ValueError, match=rf"Version 1 of acme.proj-1 is not complete \(build '{status}'\)"):
+            await conn._deploy_deploy({}, {'projectId': 'proj-1', 'version': 1, 'teamId': target})
+        rail.deployments_deploy.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('version', [_seeded('ok'), {'version': 1, 'state': 'ready', 'kind': 'node'}])
+    @pytest.mark.parametrize('target', ['@me', '=team/team-1', '@org'])
+    async def test_an_internal_rung_takes_a_complete_seed_or_an_upload(self, rail, target, version):
+        rail.deployments_versions.return_value = [version]
+        conn = _make_conn(_admin())
+        await conn._deploy_deploy({}, {'projectId': 'proj-1', 'version': 1, 'teamId': target})
+        rail.deployments_deploy.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_an_apps_build_is_left_to_the_app_door(self, rail):
+        """An app version builds after it is pointed at; its serving gate waits for the build, not this door."""
+        rail.deployments_versions.return_value = [_seeded('running', kind='app')]
+        conn = _make_conn(_admin())
+        await conn._deploy_deploy({}, {'projectId': 'proj-1', 'version': 1, 'teamId': '@org'})
+        rail.deployments_deploy.assert_awaited_once()
+
+
 class TestRunningAFailedVersionNow:
     @pytest.mark.asyncio
     async def test_run_now_refuses_a_deployment_on_a_failed_version(self, rail, monkeypatch):
@@ -106,6 +141,19 @@ class TestRunningAFailedVersionNow:
         dispatch.assert_not_awaited()
         conn._test_scheduler.try_reserve_run.assert_not_called()
         rail.deployments_mark_run.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('status', ['seeding', 'failed'])
+    async def test_run_now_refuses_a_deployment_left_on_an_incomplete_seed(self, rail, monkeypatch, status):
+        """A rung pointed at a seed whose files were not all stored, before the door refused it, runs nothing."""
+        dispatch = AsyncMock(return_value='=control/c0ffee00c0ffee00c0ffee00c0ffee00')
+        monkeypatch.setattr('ai.modules.task.task_server_facade.start_server_task_as_team', dispatch)
+        rail.deployments_versions.return_value = [_seeded(status, 'pipe')]
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError, match=rf"Version 1 of acme.proj-1 is not complete \(build '{status}'\)"):
+            await conn._deploy_run({}, {'projectId': 'proj-1', 'sourceId': 's1', 'teamId': '=team/team-1'})
+        dispatch.assert_not_awaited()
+        conn._test_scheduler.try_reserve_run.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_run_now_starts_a_deployment_on_a_version_that_did_not_fail(self, rail, monkeypatch):
