@@ -201,12 +201,16 @@ to another server or user, `usePrefs()` re-renders with that workspace's bag,
 in a frame already open and in one opened later, and a write lands in its
 file. While that bag is being read `usePrefs()` reads an empty one, and a
 write made then is applied when the read lands and replaces the key the file
-holds. State your tool copied out of prefs is yours to drop: the shared
-explorer history store drops, at its next read or write, the entries it had
-already saved for the earlier connection, and writes a run still in its 300 ms
-batch to the new file (replacing the history saved there if that write fires
+holds. State your tool copied out of prefs is yours to drop, and nothing
+re-reads it for you. The shared explorer history store, in a VS Code frame,
+keeps listing the earlier connection's entries until its next write: that
+write drops the ones it had saved, merges in the new file's, and saves a run
+still in its 300 ms batch there (replacing the history saved there if it fires
 during the read). It keeps its recording switches: a connection switched off
-for the earlier one stays off unless the new file holds a switch for it.
+for the earlier one stays off unless the new file holds a switch for it. In
+Rocket Builder, as in the full app, its bridge detaches while the shell reads
+the workspace again, writes nothing meanwhile, and reads the new bag once the
+shell has loaded.
 
 ---
 

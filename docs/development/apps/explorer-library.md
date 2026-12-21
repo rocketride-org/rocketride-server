@@ -126,12 +126,18 @@ text, 1 KiB error) and `MAX_HISTORY_BAG_CHARS` (256 KiB).
   or removed since this store last read or wrote it, including across a
   detach. Only a realm that flipped a switch writes the switch map.
 - The store is not cleared when the connection moves to another server or
-  user: its next read or write drops the entries it had saved for the earlier
-  one, and a run still in the 300 ms batch is written to the new file. In a
-  dev-tool frame the bag reads empty while the new file is being read, so a
-  batch that fires then replaces the history saved there. The switches in
-  memory are kept until the bridge next mounts: one absent from the new file
-  stays as it was, and the next switch flipped writes it there.
+  user. Under the shell (`useOptionalWorkspace()` is there) the bridge
+  detaches while the workspace is read again, so nothing is written during
+  the read, and attaches when it has loaded: the hydrate reads the new file's
+  entries and switches, drops the entries the store had saved for the earlier
+  one, and a run that was waiting is written to the new file. In a VS Code
+  frame there is no workspace and the bridge stays attached: the list keeps
+  the earlier entries until the store's next write, which drops the saved
+  ones and merges in the new file's. The bag reads empty there while the new
+  file is being read, so a batch that fires then replaces the history saved
+  there. The switches in memory are kept until the bridge next attaches: one
+  absent from the new file stays as it was, and the next switch flipped
+  writes it there.
 - Before each write, `history/trim.ts` collapses repeats, bounds text and
   errors, caps the count (pins go last) and keeps the bag within budget.
 

@@ -70,7 +70,7 @@
 // =============================================================================
 
 import React, { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import { usePrefs } from 'shell';
+import { useOptionalWorkspace, usePrefs } from 'shell';
 import type { IPrefsApi } from 'shell';
 import type { HistoryEntryBase, HistoryTextField } from './types';
 import type { HistoryBag, HistoryLimits } from './trim';
@@ -391,6 +391,12 @@ function createPrefsSeam(hooks: IPrefsSeamHooks): IPrefsSeam {
 function createHistoryPrefsBridge(attachPrefs: (api: IPrefsApi) => () => void): React.FC {
 	const HistoryPrefsBridge: React.FC = () => {
 		const api = usePrefs();
+		// While the shell reads the workspace again (another server or user)
+		// `api` reads the defaults: the bridge detaches, so nothing is written
+		// during the read, and attaches again, hydrating from the new file,
+		// once it has landed. No workspace (a dev-tool frame): always attached.
+		const workspace = useOptionalWorkspace();
+		const ready = workspace ? workspace.loaded : true;
 
 		// The shell hands out a NEW accessor object whenever any preference
 		// changes; the store needs one stable identity for the mount's lifetime,
@@ -403,7 +409,7 @@ function createHistoryPrefsBridge(attachPrefs: (api: IPrefsApi) => () => void): 
 			setPref: (key: string, value: unknown) => latest.current.setPref(key, value),
 		}), []);
 
-		useEffect(() => attachPrefs(stable), [stable]);
+		useEffect(() => (ready ? attachPrefs(stable) : undefined), [stable, ready]);
 
 		return null;
 	};
