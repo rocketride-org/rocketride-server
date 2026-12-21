@@ -31,6 +31,7 @@ import { SettingsCloseContext } from '../settings/SettingsCloseContext';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import { injectSettingsStyles } from '../settings/settingsStyles';
 import { takeSettingsLink } from '../../util/settingsLink';
+import { WORKSPACES_SECTION_ID } from '../../modules/account/WorkspaceSettings';
 
 // =============================================================================
 // TYPES
@@ -50,9 +51,6 @@ const isOpenableOverlay = (id: unknown): id is (typeof OPENABLE_OVERLAYS)[number
 
 /** The Settings section id the legacy 'account' overlay maps to. */
 const ACCOUNT_SECTION_ID = 'account:profile';
-
-/** The Settings section a workspace switch lands back on. */
-const WORKSPACES_SECTION_ID = 'workspace:workspaces';
 
 /** sessionStorage flag the Workspaces list sets before committing a
  *  switch: a freshly (re)mounted OverlayManager that finds it opens Settings

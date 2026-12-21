@@ -221,6 +221,9 @@ export const PersonRow: React.FC<{ name: string; email?: string; you?: boolean; 
 // ATTEMPT
 // =============================================================================
 
+/** What a failed change says when the server gave no reason. */
+export const CHANGE_FAILED = 'That could not be changed. Try again.';
+
 /**
  * Runs a change and says how it went.
  *
@@ -234,7 +237,7 @@ export async function attempt(action: () => Promise<unknown>, done: string): Pro
 		if (done) showToast(done);
 		return true;
 	} catch (err) {
-		showToast(err instanceof Error && err.message ? err.message : 'That could not be changed. Try again.');
+		showToast(err instanceof Error && err.message ? err.message : CHANGE_FAILED);
 		return false;
 	}
 }

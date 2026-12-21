@@ -33,6 +33,9 @@ const WORKSPACE_GROUP = { id: 'workspace', label: 'Workspace' };
 /** The group's place in the nav: after Account (10), before Agent Connections (25). */
 const WORKSPACE_ORDER = 15;
 
+/** The Workspaces section: links and a workspace switch land on it. */
+export const WORKSPACES_SECTION_ID = 'workspace:workspaces';
+
 /** The account provider, loaded when a pane first opens. */
 const AccountProvider = React.lazy(() => import('../../providers/AccountProvider'));
 
@@ -42,13 +45,14 @@ const AccountProvider = React.lazy(() => import('../../providers/AccountProvider
 
 /**
  * The guard a workspace switch passes first: an unsaved settings draft is
- * discarded before the switch, after asking where the host can ask. An
- * editor webview cannot, so it discards without asking.
+ * discarded before the switch, so it never saves into the other workspace,
+ * after asking where the host can ask. An editor webview cannot, so it
+ * discards without asking.
  *
  * @param ctx - The page's context.
  * @returns True to go on with the switch.
  */
-function switchGuardOf(ctx?: ISettingsRichContext): () => boolean {
+export function switchGuardOf(ctx?: ISettingsRichContext): () => boolean {
 	return () => {
 		if (!ctx?.isDirty()) return true;
 		if (isInVSCode() || typeof window.confirm !== 'function' || window.confirm('You have unsaved settings changes. Discard them and switch workspace?')) {
@@ -84,7 +88,7 @@ function paneSection(pane: AccountPane, id: string, title: string): SettingsRich
 }
 
 /** The three sections, built once. */
-const SECTIONS: readonly SettingsRichSection[] = [paneSection('workspaces', 'workspace:workspaces', 'Workspaces'), paneSection('teams', 'workspace:teams', 'Teams'), paneSection('people', 'workspace:people', 'People')];
+const SECTIONS: readonly SettingsRichSection[] = [paneSection('workspaces', WORKSPACES_SECTION_ID, 'Workspaces'), paneSection('teams', 'workspace:teams', 'Teams'), paneSection('people', 'workspace:people', 'People')];
 
 /** No section. */
 const NONE: readonly SettingsRichSection[] = [];

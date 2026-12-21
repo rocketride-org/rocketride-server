@@ -14,13 +14,11 @@ import React, { useState } from 'react';
 import { Check, Plus } from 'lucide-react';
 import { Ask, type IRowMenuItem, RowMenu, SettingsButton, SettingsCard } from '../../../components/settings/SettingsParts';
 import type { ConnectResult } from '../types';
+import { CHANGE_FAILED } from './shared';
 
 // =============================================================================
 // HELPERS
 // =============================================================================
-
-/** The Workspaces section's id. Fixed: other screens link to it. */
-export const WORKSPACES_SECTION_ID = 'workspace:workspaces';
 
 /** The workspaces a person belongs to and the one showing. */
 export function workspacesOf(profile: ConnectResult | null, authUser: ConnectResult | null): { list: NonNullable<ConnectResult['memberships']>; currentId: string | undefined } {
@@ -91,7 +89,7 @@ export const OrganizationPanel: React.FC<OrganizationPanelProps> = ({ profile, a
 		try {
 			await action();
 		} catch (err) {
-			setError(err instanceof Error ? err.message : 'That could not be changed. Try again.');
+			setError(err instanceof Error ? err.message : CHANGE_FAILED);
 		} finally {
 			setBusy(false);
 		}

@@ -16,7 +16,8 @@ import { SettingsButton, SettingsCard } from '../../../components/settings/Setti
 import { ConnectionManager } from '../../../connection/connection';
 import { isInVSCode } from '../../../themes/vscode';
 import type { ConnectResult, ProfileUpdate } from '../types';
-import { WORKSPACES_SECTION_ID, workspacesOf } from './OrganizationPanel';
+import { workspacesOf } from './OrganizationPanel';
+import { WORKSPACES_SECTION_ID } from '../WorkspaceSettings';
 import { initials } from './shared';
 
 // =============================================================================

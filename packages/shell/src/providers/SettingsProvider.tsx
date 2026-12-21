@@ -93,6 +93,7 @@ import { Banner } from '../components/banner/Banner';
 import type { ViewMenu } from '../types/viewMenu';
 import { buildSettingsNav } from '../components/workspace/settingsNav';
 import AccountProvider from './AccountProvider';
+import { switchGuardOf } from '../modules/account/WorkspaceSettings';
 import { useAuthUser } from '../hooks/useAuthUser';
 import { lockedAppId } from '../util/devGate';
 import { telemetryEnabled } from '../telemetry/host';
@@ -917,22 +918,6 @@ export interface ISettingsProviderProps {
  */
 /** The Account group's nav identity (Profile / Billing / API Keys children). */
 const ACCOUNT_GROUP = { id: 'account', label: 'Account' };
-
-/**
- * Builds the workspace-switch guard for one render: a dirty schema draft is
- * confirmed-and-discarded BEFORE the switch commits — a workspace-A draft
- * must never save into workspace B.
- */
-function switchGuardOf(ctx?: ISettingsRichContext): () => boolean {
-	return () => {
-		if (!ctx?.isDirty()) return true;
-		if (window.confirm('You have unsaved settings changes. Discard them and switch workspace?')) {
-			ctx.discardDraft();
-			return true;
-		}
-		return false;
-	};
-}
 
 const SettingsProvider: React.FC<ISettingsProviderProps> = ({ initialSectionId, look }) => {
 	const { settingsRegistry, settingsOverrides, updateSetting } = useWorkspace();
