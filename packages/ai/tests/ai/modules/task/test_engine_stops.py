@@ -1214,14 +1214,15 @@ async def test_a_terminated_run_keeps_todays_answer(world):
     assert told.value.code == TaskError.STOPPED and not told.value.wire_fields() and not world.ts._cut_pipes
 
 
-@pytest.mark.parametrize('first', ['the engine says so', 'the connection closes'])
+@pytest.mark.parametrize('first', ['the engine says so', 'the connection closes', 'the engine is killed'])
 @pytest.mark.parametrize('stop', ['terminate', 'operator', 'unpublished'])
 @pytest.mark.parametrize('door', DOORS)
 async def test_a_request_a_stop_somebody_asked_for_cut_is_told_so_with_the_code(world, monkeypatch, door, stop, first):
     """E1. The engine said that the stop cut it, or its connection closed first: the same answer in either order.
 
-    Before: the uncoded "The engine stopped", or "Connection lost" when the connection closed first; before that,
-    TASK_CANCELLED.
+    Also when the engine did not take the stop's signal and was killed (stop_task's second phase), which says nothing.
+    Before: the uncoded "The engine stopped", or "Connection lost" when the connection closed first or the engine was
+    killed; before that, TASK_CANCELLED.
     """
     control, _ = await _started(world)
     engine, asked = world.engine, TaskEngine.stop_task
@@ -1236,6 +1237,8 @@ async def test_a_request_a_stop_somebody_asked_for_cut_is_told_so_with_the_code(
             world.process[self].cut_running()
             world.process[self].gate.set()
             await asyncio.sleep(0.05)
+        elif first == 'the engine is killed':
+            await world.exit(self, CRASH)
         await asked(self, reason, **kwargs)
 
     monkeypatch.setattr(TaskEngine, 'stop_task', cutting)
