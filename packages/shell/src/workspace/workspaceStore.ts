@@ -352,31 +352,46 @@ export class WorkspaceStore {
 
 		const owner = workspaceOwner(client);
 		if (this.diskLoaded && owner === this.loadedOwner) return;
-		if (this.diskLoaded) this.forgetLoaded();
+		const again = this.diskLoaded;
 		this.diskLoaded = true;
 		this.loadedOwner = owner;
-		void this.load();
+		if (again) this.forgetLoaded();
+		else void this.load();
 	}
 
 	/**
-	 * Drops what was read for the previous server or user and reads the
-	 * attached partitions again. The pending global.json save is dropped, not
+	 * Drops what was read for the previous server or user, loads again and
+	 * reads the attached partitions again. The pending global.json save is dropped, not
 	 * flushed: the connection is already the new one's.
 	 */
 	private forgetLoaded(): void {
 		clearTimeout(this.globalSaveTimer);
 		this.globalSaveTimer = undefined;
 		this.globalSaveHeld = false;
-		const attached = Object.keys(this.partitions);
+		// A switch still reading the previous one's file is given up.
+		this.requestedAppId = null;
+		// A partition whose read is still in flight is attached too: that read
+		// is the previous one's, so its answer is dropped and it is asked again.
+		const attached = [...new Set([...Object.keys(this.partitions), ...this.partitionLoads.keys()])];
+		this.partitionLoads.clear();
 		this.partitions = {};
 		this.shellPrefs = {};
 		this.shellSettings = {};
 		this.loaded = false;
 		this.commit();
-		// load() reads the startup app's partition itself.
+		// A mirror publishes each dropped bag as empty: a realm that went on
+		// reading the previous one during the read would merge it into a write.
+		for (const partition of attached) this.notifyPrefs(partition);
+		// load() reads the startup app's partition itself, so a write to it
+		// waits for the load (afterRead). It waits for the others: a view that
+		// comes back on `loaded` reads their bags too.
 		const startup = appPartition(this.startupAppId ?? this.defaultAppId, this.preview);
-		for (const partition of attached) if (partition !== startup) void this.ensurePartition(partition);
+		this.rereads = Promise.all(attached.filter((partition) => partition !== startup).map((partition) => this.ensurePartition(partition)));
+		void this.reading(startup, this.load());
 	}
+
+	/** The reads {@link forgetLoaded} started; `loaded` waits for them. */
+	private rereads: Promise<unknown> = Promise.resolve();
 
 	/** Whether writes are safe: a live client that exposes the store API. */
 	private canSave(): boolean {
@@ -403,8 +418,12 @@ export class WorkspaceStore {
 			return;
 		}
 
+		// An answer that lands after the server or user changed is the previous
+		// one's: it is dropped, and the load started for the new one stands.
+		const owner = this.loadedOwner;
 		try {
 			const globalFile = await client.fsReadJson<GlobalFile>(partitionPath(this.workspaceDir, SHELL_PARTITION)).catch(() => null);
+			if (owner !== this.loadedOwner) return;
 
 			// Active app: URL deep-link or built-in default.
 			this.activeAppId = this.startupAppId ?? this.defaultAppId;
@@ -424,6 +443,8 @@ export class WorkspaceStore {
 					/* no saved state */
 				}
 			}
+			await this.rereads;
+			if (owner !== this.loadedOwner) return;
 
 			// step: merge, never replace — a partition that entered memory
 			// during the awaits above (a realm's attach, an early write) must
@@ -507,7 +528,9 @@ export class WorkspaceStore {
 	private afterRead(partition: Partition, write: () => void): boolean {
 		const read = this.partitionLoads.get(partition);
 		if (!read || this.partitions[partition]) return false;
-		void read.then(write);
+		// A write held behind a read for a server or user since left is dropped.
+		const owner = this.loadedOwner;
+		void read.then(() => owner === this.loadedOwner && write());
 		return true;
 	}
 
@@ -792,20 +815,24 @@ export class WorkspaceStore {
 		// step: concurrent callers share ONE in-flight read — two reads of the
 		// same file race, and the later assignment would drop a write that
 		// landed between them
-		let pending = this.partitionLoads.get(partition);
-		if (!pending) {
-			pending = this.loadPartition(partition).finally(() => {
-				this.partitionLoads.delete(partition);
-			});
-			this.partitionLoads.set(partition, pending);
-		}
-		return pending;
+		return this.partitionLoads.get(partition) ?? this.reading(partition, this.loadPartition(partition));
+	}
+
+	/** Records a partition's read as in flight until it settles. */
+	private reading(partition: Partition, read: Promise<void>): Promise<void> {
+		const tracked = read.finally(() => {
+			// Not the read that replaced this one after a server or user change.
+			if (this.partitionLoads.get(partition) === tracked) this.partitionLoads.delete(partition);
+		});
+		this.partitionLoads.set(partition, tracked);
+		return tracked;
 	}
 
 	/** In-flight {@link ensurePartition} reads, one per partition. */
 	private partitionLoads = new Map<Partition, Promise<void>>();
 
 	private async loadPartition(partition: Partition): Promise<void> {
+		const owner = this.loadedOwner;
 		let slice: AppWorkspaceState | undefined;
 		if (this.canSave()) {
 			try {
@@ -815,6 +842,8 @@ export class WorkspaceStore {
 				/* no saved state for this partition */
 			}
 		}
+		// Read for a server or user since left: forgetLoaded() asked for it again.
+		if (owner !== this.loadedOwner) return;
 		// A partition that appeared during the read holds a NEWER write than
 		// the file — keep it.
 		if (this.partitions[partition]) return;

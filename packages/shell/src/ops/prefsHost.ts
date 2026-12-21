@@ -36,6 +36,29 @@ interface PrefsHostOpMap extends ShellOpMap {
 }
 
 /**
+ * The write ops. Each starts the partition's read and writes at once: the
+ * store holds the write until the read lands (seeded from defaults it would
+ * flush a defaults-plus-one-key slice over the saved file) and drops it if the
+ * server or user changes meanwhile. Written after awaiting the read, it would
+ * be taken for the next one's.
+ *
+ * @param store - The manager.
+ * @returns The `shell.setPref` and `shell.updateSetting` implementations.
+ */
+export function prefsWriteOps(store: WorkspaceStore): Pick<OpImplTable<PrefsHostOpMap>, 'shell.setPref' | 'shell.updateSetting'> {
+	return {
+		'shell.setPref': async (p) => {
+			void store.ensurePartition(p.partition);
+			store.setPref(p.partition, p.key, p.value);
+		},
+		'shell.updateSetting': async (p) => {
+			void store.ensurePartition(p.partition);
+			store.updateSetting(p.partition, p.key, p.value);
+		},
+	};
+}
+
+/**
  * Serves the prefs mirror from a {@link WorkspaceStore}.
  *
  * @param store - The manager; the single writer of every partition.
@@ -52,22 +75,12 @@ export function usePrefsHost(store: WorkspaceStore): void {
 		const offPrefs = store.onPrefsChanged(publish);
 
 		const impls: OpImplTable<PrefsHostOpMap> = {
-			'shell.setPref': async (p) => {
-				// step: load the partition first — a write landing during the
-				// attach's in-flight read would otherwise seed from defaults
-				// and flush a defaults-plus-one-key slice over the saved file
-				await store.ensurePartition(p.partition);
-				store.setPref(p.partition, p.key, p.value);
-			},
+			...prefsWriteOps(store),
 			// Always publishes, even for an empty bag — a realm's `ready`
 			// hangs otherwise, and an app with no saved prefs is the norm.
 			'shell.prefs.attach': async (p) => {
 				await store.ensurePartition(p.partition);
 				publish(p.partition);
-			},
-			'shell.updateSetting': async (p) => {
-				await store.ensurePartition(p.partition);
-				store.updateSetting(p.partition, p.key, p.value);
 			},
 			'shell.settings.attach': async (p) => {
 				await store.ensurePartition(p.partition);
