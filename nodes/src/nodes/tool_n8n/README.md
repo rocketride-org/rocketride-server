@@ -107,7 +107,8 @@ redirects.
 Webhook authentication is independent of the public API key. Set **Webhook
 auth** to match the target Webhook node (for header auth, with the header's
 name); the connection holds the credential that kind sends, and a connection
-without it fails the start naming the missing field. Keep the connection's TLS
+without it fails the start naming the missing field. Basic auth needs the
+username; its password may be empty, and an empty one is sent as it is. Keep the connection's TLS
 verification on unless a self-signed local HTTPS instance requires otherwise: the node verifies
 certificates against the system's certificate store and the bundled public CA
 list, so an instance behind a private CA that the system trusts works with
