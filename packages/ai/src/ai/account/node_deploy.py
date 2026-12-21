@@ -317,15 +317,22 @@ async def read_credential_types(node: Dict[str, Any]) -> None:
     A seed or another server may have written a platform node of the type since this server read the rail: a
     request that resolves such a node reads it again, and so does the upload, the same way
     (``node_store._learn_types``: requests that meet a type together share one read, at most one in
-    ``UNKNOWN_TYPE_READ_SECONDS``, and none before the server's first read). Never raises.
+    ``UNKNOWN_TYPE_READ_SECONDS``, and none before the server's first read). After a read that failed, the
+    declarations held may be stale, and a form is compared only with ones read since (:func:`_check_credentials`):
+    a definition that declares one reads the rail now, so an upload made once the rail answers again is checked.
+    Never raises.
 
     Args:
         node: The version's ``metadata.node`` (``inspect_package``'s result).
     """
+    from ai.common.node_summary import declaration_of
     from ai.modules.task import node_store
 
     definition = own_definition(node)
     if definition is None or 'credentials' not in definition:
+        return
+    if node_store.unavailable() and declaration_of(definition) is not None:
+        await node_store.refresh_declarations()
         return
     nodes = [{'definition': definition, 'entry': None}]
     try:
@@ -390,7 +397,9 @@ def _check_field_rules(name: str, definition: Dict[str, Any], entry: Dict[str, A
         if isinstance(pattern, str) and key:
             try:
                 re.compile(pattern)
-            except re.error as e:
+            # Past Python's own limits (a repeat count over its maximum, groups nested past the recursion limit)
+            # the compiler raises other errors than re.error: the pattern is refused all the same
+            except (re.error, OverflowError, RecursionError) as e:
                 raise NodePackageInvalid(
                     f'{name}: the pattern on "{key}" does not compile ({e}), so it would check nothing'
                 ) from None
@@ -467,7 +476,9 @@ def _check_credentials(node_id: str, definition: Dict[str, Any], schema: Dict[st
     declaration = declaration_of(definition)
     if declaration is not None:
         known, served = node_store.declarations()
-        if not known:
+        # Also after a read that failed: the declarations held are those of an earlier read, and a platform node
+        # written since would not be compared. A node that declares no form reads none, and is not held back
+        if not known or node_store.unavailable():
             reason = node_store.unavailable() or 'they have not been read yet'
             raise NodePackageInvalid(
                 f"The credential form of {node_id} cannot be checked: the server's node credential types are not "

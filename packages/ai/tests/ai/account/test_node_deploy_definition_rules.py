@@ -186,6 +186,87 @@ async def test_the_rail_is_read_again_only_for_a_type_the_server_does_not_hold(s
     assert stale == []
 
 
+@pytest.fixture
+def rail_reads(monkeypatch):
+    """
+    The node store's own reads of the platform's public rows, from a store that has read none: each read takes the
+    next answer, a list of declarations or an exception (the rail could not be read). Yields the answers left.
+    """
+    answers = []
+
+    async def publish_list(org_id, kind, audiences):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return [
+            {
+                'projectId': provider_of(one),
+                'orgId': 'platform',
+                'state': 'enabled',
+                'artifactState': 'ready',
+                'node': {'declaration': one},
+            }
+            for one in answer
+        ]
+
+    from ai.common.node_summary import provider_of
+
+    monkeypatch.setattr(node_store.account, 'publish_list', publish_list)
+    monkeypatch.setattr(node_store.account, 'platform_org_id', lambda: 'platform')
+    for name, value in (
+        ('_declarations', None),
+        ('_declarations_unreadable', False),
+        ('_refreshes_begun', 0),
+        ('_refresh_kept', 0),
+        ('_unknown_type_read', None),
+        ('_unknown_type_read_at', None),
+    ):
+        monkeypatch.setattr(node_store, name, value)
+    forget_credential_types()
+    yield answers
+    forget_credential_types()
+
+
+@pytest.mark.asyncio
+async def test_a_form_is_not_compared_with_declarations_a_failed_read_left_behind(rail_reads):
+    """A read succeeded, then the rail could not be read: the form is refused until the rail answers again."""
+    rail_reads.extend([[], OSError('rail down'), OSError('rail down'), OSError('rail down')])
+    await node_store.refresh_declarations()
+    await node_store.refresh_declarations()
+    assert node_store.declarations() == (True, []) and node_store.unavailable()
+
+    for credentials in (_form(label='Not QA shared'), _form()):
+        await _refused(
+            _with_credentials(credentials),
+            r"The credential form of acme.echo cannot be checked: the server's node credential types are not known "
+            r'\(NODE_REGISTRY_UNAVAILABLE: .*\); upload it again later',
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_form_is_checked_again_once_the_rail_answers_after_a_failed_read(rail_reads):
+    """The upload reads the rail itself after a failed read: a good form is stored and a differing one refused."""
+    rail_reads.extend([[_platform_declaration()], OSError('rail down'), [_platform_declaration()]])
+    await node_store.refresh_declarations()
+    await node_store.refresh_declarations()
+    assert node_store.unavailable()
+
+    await _stored(_with_credentials(_form()))
+    assert node_store.unavailable() is None and rail_reads == []
+    with pytest.raises(node_deploy.NodePackageInvalid, match='declared one way.*its label differs'):
+        await _add(_conn(), _with_credentials(_form(label='Not QA shared')))
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_holds_back_no_node_that_declares_no_form(rail_reads):
+    rail_reads.extend([[], OSError('rail down')])
+    await node_store.refresh_declarations()
+    await node_store.refresh_declarations()
+
+    await _stored(_package())
+    assert node_store.unavailable() and rail_reads == []
+
+
 # =============================================================================
 # THE FORM OF A SHARED TYPE
 # =============================================================================
@@ -263,6 +344,9 @@ LONG_PATTERN = '^(?:' + '|'.join(f'item{index:02d}' for index in range(14)) + ')
         ({'reserved': {'values': [], 'message': 'No.'}}, 'the reserved rule on "leaf" needs "values"'),
         ({'reserved': ['a']}, 'the reserved rule on "leaf" needs "values"'),
         ({'pattern': '([a-z'}, 'the pattern on "echo.leaf" does not compile'),
+        # Python's own limits, which it raises as other errors than re.error
+        ({'pattern': 'a{4294967296}'}, r'the pattern on "echo.leaf" does not compile \(the repetition number'),
+        ({'pattern': '(' * 2000 + ')' * 2000}, r'the pattern on "echo.leaf" does not compile \(maximum recursion'),
         ({'pattern': LONG_PATTERN}, f'the pattern on "echo.leaf" is {len(LONG_PATTERN)} characters'),
         ({'pattern': LONG_PATTERN, 'patternDescription': ''}, 'the pattern on "echo.leaf" is 103 characters'),
     ],
@@ -271,6 +355,8 @@ LONG_PATTERN = '^(?:' + '|'.join(f'item{index:02d}' for index in range(14)) + ')
         'reserved-without-values',
         'reserved-not-an-object',
         'pattern-does-not-compile',
+        'pattern-repeat-over-the-limit',
+        'pattern-nested-too-deep',
         'long-pattern-without-words',
         'long-pattern-with-empty-words',
     ],
