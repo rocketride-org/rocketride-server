@@ -33,13 +33,17 @@ import { removeNeedsConfirm, tileActions } from './tileActions';
 import { fromNames, listNames, removedLine, removeSticks } from './tileFrom';
 import { TileIcon, tileToneOf } from './TileIcon';
 import { TileInfo, INFO_BUTTON, INFO_BUTTON_INK } from './TileInfo';
+import { ShareConfirm, publisherOf, readShareState, type ShareState } from './ShareConfirm';
+import { shareKind } from './shareBox';
+import { canShare, shareTargets, type ShareTarget } from './teamShare';
 import { TileMenu } from './TileMenu';
-import { TileStatus, planStatus } from './TileStatus';
+import { TileStatus, planStatus, updateStatus } from './TileStatus';
 import { TILE, TILE_IS, injectTileStyles } from './tileStyles';
 import { pageSeconds, swingOf } from './wobble';
 import type { Day1TileSize } from './day1Layout';
 import type { TileStyle } from './tileStyle';
 import type { DesktopApp, DesktopAdapter } from './types';
+import type { TileUpdateReady } from '../../components/workspace/types';
 
 // =============================================================================
 // TYPES
@@ -48,7 +52,7 @@ import type { DesktopApp, DesktopAdapter } from './types';
 /** Props for one desktop app card. */
 export interface DesktopAppCardProps {
 	/** App facts to render; `public` is the manifest entry's audience flag (false on a tile listed by pin); `mode` its monetization model. */
-	app: DesktopApp & { public?: boolean; mode?: string; appStatus?: string };
+	app: DesktopApp & { public?: boolean; mode?: string; appStatus?: string; updateReady?: TileUpdateReady };
 	/** Called when the user activates the card. */
 	onLaunch: (appId: string) => void;
 	/** Server adapter (the view always supplies one). */
@@ -239,7 +243,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 	const admin = isOrgAdminOf(identity);
 	const asked = useSyncExternalStore(lapsed ? myRequests.subscribe : NO_SUBSCRIBE, () => (lapsed ? myRequests.get(app.id) : undefined));
 	const canAsk = lapsed && needsAppRequest(entry, identity);
-	const statusLine = planStatus(lapsed, admin, canAsk, !!asked);
+	const planLine = planStatus(lapsed, admin, canAsk, !!asked);
 
 	// The icon's tone: ink for an app made inside the workspace (not public, or under its developer id)
 	const [developerId, setDeveloperId] = useState('');
@@ -261,6 +265,40 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 	}, []);
 	const tone = tileToneOf(app, developerId);
 
+	// Share with...: the workspace (admins) and the teams the person may share it with. Which of them have it,
+	// and on which version, is read when the menu opens; until then the layout's marks say which have it.
+	const targets = useMemo<ShareTarget[]>(() => (canShare(app, identity) ? shareTargets(identity) : []), [app, identity]);
+	const [shared, setShared] = useState<ShareState | null>(null);
+	const sharable = targets.length > 0;
+	useEffect(() => {
+		if (!open || !sharable) return;
+		let alive = true;
+		const own = shareKind({ name: app.name, publisher: publisherOf(app), mode: app.mode }, org?.developerId || developerId) === 'own';
+		void readShareState(app.id, own).then((state) => {
+			if (alive && state) setShared(state);
+		});
+		return () => {
+			alive = false;
+		};
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- read each time the menu opens
+	}, [open, sharable, app.id]);
+	const [box, setBox] = useState<{ target: ShareTarget; update?: { was: number; to: number } } | null>(null);
+	// A list the person may update on an older version (the sign-in reply says which): "Update ready", after a plan that ended
+	const upReady = app.updateReady;
+	const upTarget = upReady ? targets.find((target) => target.audience === upReady.audience) : undefined;
+	const statusLine = planLine ?? (upReady && upTarget ? updateStatus(upReady.to) : null);
+	const pinOf = (target: ShareTarget): number | undefined => shared?.versions[target.audience];
+	const hasIt = (target: ShareTarget): boolean => (shared ? pinOf(target) !== undefined : by.includes(target.everyone ? 'org' : `team:${target.id}`));
+	// The first list on an older version than the newest
+	const behind = shared?.newest ? targets.find((target) => (pinOf(target) ?? Infinity) < (shared.newest as number)) : undefined;
+	const updateRow =
+		behind && shared?.newest && statusLine?.kind !== 'update'
+			? {
+					label: `Update ${behind.name} to version ${shared.newest}`,
+					run: () => setBox({ target: behind, update: { was: pinOf(behind) as number, to: shared.newest as number } }),
+				}
+			: null;
+
 	/** Asks the workspace for the app; the toast says how it went. */
 	const ask = (): void => {
 		const workspace = org?.name ?? 'your workspace';
@@ -276,7 +314,9 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 	/** The fix for the tile's status: renew (an admin), ask (a member), or say when they asked. */
 	const fix = (): void => {
 		if (!statusLine) return;
-		if (admin) {
+		if (statusLine.kind === 'update') {
+			if (upReady && upTarget) setBox({ target: upTarget, update: { was: upReady.from, to: upReady.to } });
+		} else if (admin) {
 			ConnectionManager.getInstance().emit('shell:subscribe', { app: checkoutAppOf({ ...entry, name: app.name }) } as never);
 		} else if (asked) {
 			showToast(`You requested this on ${dayOf(asked.createdAt)}.`);
@@ -472,6 +512,18 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 				onOpen={launchOrFix}
 				onInfo={() => setInfoOpen(true)}
 				move={moveTo}
+				share={
+					sharable
+						? {
+								targets: targets.map((target) => ({ id: target.id, name: target.name, everyone: target.everyone, isDefault: target.isDefault, has: hasIt(target) })),
+								onPick: (id) => {
+									const target = targets.find((t) => t.id === id);
+									if (target) setBox({ target });
+								},
+							}
+						: undefined
+				}
+				update={updateRow}
 				editing={editing}
 				onEdit={onEdit}
 				onRemove={actions.any ? remove : undefined}
@@ -526,6 +578,17 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 					adapter={adapter}
 					onLaunch={lapsed ? undefined : () => onLaunch(app.id)}
 					onClose={() => setInfoOpen(false)}
+				/>
+			)}
+
+			{box && (
+				<ShareConfirm
+					app={{ id: app.id, name: app.name, icon, publisher: (app as { publisher?: string }).publisher, mode: app.mode, registryVersion: app.registryVersion }}
+					tone={tone}
+					target={box.target}
+					update={box.update}
+					onDesktop
+					onClose={() => setBox(null)}
 				/>
 			)}
 		</div>

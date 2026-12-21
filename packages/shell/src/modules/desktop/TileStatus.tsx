@@ -19,8 +19,8 @@ import { TILE, TILE_IS } from './tileStyles';
 
 /** A tile's status. */
 export interface TileStatusLine {
-	/** What kind of status it is. */
-	kind: 'plan';
+	/** What kind of status it is: a plan that ended, or a newer version for a list the person may update. */
+	kind: 'plan' | 'update';
 	/** The line's words. */
 	words: string;
 	/** Whether there is something to do (a dot, and the line is a button). */
@@ -45,6 +45,17 @@ export function planStatus(lapsed: boolean, admin: boolean, canAsk: boolean, ask
 	if (asked) return { kind: 'plan', words: 'Requested', act: false, menu: 'Requested' };
 	if (canAsk) return { kind: 'plan', words: 'Plan ended', act: true, menu: 'Request permission' };
 	return { kind: 'plan', words: 'Plan ended', act: false, menu: '' };
+}
+
+/**
+ * The status of an app one of whose team or workspace lists is on an older
+ * version, for someone who may update that list.
+ *
+ * @param to - The newest version.
+ * @returns The status.
+ */
+export function updateStatus(to: number): TileStatusLine {
+	return { kind: 'update', words: 'Update ready', act: true, menu: `Update to version ${to}` };
 }
 
 /** Props for {@link TileStatus}. */

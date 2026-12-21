@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T15:09:57.559Z
-// Source commit: aeb665091165d712db5bce64a820725c4f3fe9e0
+// Generated:     2026-12-21T15:11:25.749Z
+// Source commit: 7ed69b0ed28d17606c357508ba4ecb32f3a4aea6
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -3472,6 +3472,8 @@ interface AppManifestEntry {
     requiredPermissions?: string[];
     /** The rung whose publication answers the caller: `'personal'`, `'team'`, `'org'` or `'public'`. */
     rung?: string;
+    /** The answering team's id on a `'team'` rung entry. Absent on every other rung. */
+    teamId?: string;
     /** An agent entry's one-line pitch from its store block. Absent on an app. */
     tagline?: string;
     /** An agent entry's search tags from its store block. Absent on an app. */
@@ -10071,6 +10073,15 @@ export interface AppConfiguration {
  * The `load` function is the only non-JSON field — it is synthesised at
  * runtime by `bootstrap.tsx` to trigger the dynamic MF import.
  */
+/** A list on an older version of an app than the newest: see {@link AppManifestEntry.updateReady}. */
+export interface TileUpdateReady {
+    /** The list's publish target (`=team/<id>`, `=org/<id>`, or the server's audience for it). */
+    audience: string;
+    /** The version the list is on. */
+    from: number;
+    /** The newest version it can be pointed at. */
+    to: number;
+}
 interface AppManifestEntry$1 {
     /** Stable unique identifier — matches the AppDescriptor id. */
     id: string;
@@ -10136,6 +10147,14 @@ interface AppManifestEntry$1 {
     appStatus?: string;
     /** Whether this app is on the user's desktop. */
     onDesktop?: boolean;
+    /**
+     * A team or workspace list this person may update that is on an older
+     * version of the app than the newest it can be pointed at: its publish
+     * target (`audience`, as the share list names it), the version it is on
+     * (`from`) and the newest (`to`). Absent when every such list is current.
+     * The desktop tile then reads "Update ready".
+     */
+    updateReady?: TileUpdateReady;
     /**
      * `'pipe'` on an AGENT entry: a published pipeline in the catalog or on
      * the desktop (plan 9.1). It is no app of its own: it opens `hostAppId`
@@ -20114,6 +20133,76 @@ export interface TileIconProps {
  * @returns The icon.
  */
 export declare function TileIcon({ size, src, tone, agent, dim, style }: TileIconProps): React$1.ReactElement;
+/** The parts of the sign-in reply the rules read (structural: the reply assigns unchanged). */
+export interface ShareIdentity {
+    organization?: {
+        id?: string;
+        name?: string;
+        permissions?: readonly string[];
+        audience?: string;
+        defaultDevTeamId?: string | null;
+        teams?: ReadonlyArray<{
+            id: string;
+            name: string;
+            permissions?: readonly string[];
+            audience?: string;
+        }>;
+    } | null;
+}
+/** One list an app can be shared with: the whole workspace, or a team. */
+export interface ShareTarget {
+    /** The team's id, or 'org' for the whole workspace. */
+    id: string;
+    /** The team's name, or the workspace's. */
+    name: string;
+    /** The publish target, passed to `publishApp` unchanged. */
+    audience: string;
+    /** The whole workspace. */
+    everyone: boolean;
+    /** The workspace's default team. */
+    isDefault: boolean;
+}
+/**
+ * The lists the person may share an app with: for an org admin first the
+ * whole workspace, then every one of her teams; for anyone else their teams
+ * where they hold 'app.publish'. Teams in the workspace's order.
+ *
+ * @param identity - The sign-in reply, if any.
+ * @returns The lists, each with its publish target (the server's audience, else `=team/<id>` or `=org/<id>`).
+ */
+export declare function shareTargets(identity: ShareIdentity | null | undefined): ShareTarget[];
+/** Props for {@link ShareConfirm}. */
+export interface ShareConfirmProps {
+    /** The app: its id, name and icon, and what the box reads (publisher, model, the version the person runs). */
+    app: {
+        id: string;
+        name: string;
+        icon?: string;
+        publisher?: string;
+        mode?: string;
+        registryVersion?: number;
+    };
+    /** Its icon's tone. */
+    tone?: TileIconTone;
+    /** The list it goes to. */
+    target: ShareTarget;
+    /** Moving the list to a newer version: the one it has and the one it gets. */
+    update?: {
+        was: number;
+        to: number;
+    };
+    /** The app is on the person's own Desktop. */
+    onDesktop?: boolean;
+    /** Closes the box. */
+    onClose: () => void;
+}
+/**
+ * The share confirm box.
+ *
+ * @param props - See {@link ShareConfirmProps}.
+ * @returns The box, drawn into the page body.
+ */
+export declare function ShareConfirm({ app, tone, target, update, onDesktop, onClose }: ShareConfirmProps): React$1.ReactElement;
 /** Possible environment scope levels. */
 export type EnvironmentScope = "org" | "team" | "user";
 /** Connection state and permissions for a single connection slot. */
@@ -20751,6 +20840,8 @@ export declare const shellApi: {
         decline: typeof decline;
         shareWithTeam: typeof shareWithTeam;
     };
+    readonly shareTargets: typeof shareTargets;
+    readonly ShareConfirm: typeof ShareConfirm;
     readonly getAppVersionOverride: typeof getAppVersionOverride;
     readonly applyAppVersionOverride: typeof applyAppVersionOverride;
     readonly versionedEntryUrl: typeof versionedEntryUrl;

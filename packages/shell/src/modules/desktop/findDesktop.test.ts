@@ -83,8 +83,10 @@ test('off-Desktop rows: Add, or Request permission when the requests rule says s
 	assert.equal(action({ mode: 'subscription', appStatus: 'unsubscribed' }), 'request');
 });
 
-test('the line under an off-Desktop app says where it comes from', () => {
-	assert.equal(sourceLine('org', 'Acme'), 'In Acme');
-	assert.equal(sourceLine('org', ''), 'In your workspace');
-	assert.equal(sourceLine('team', 'Acme'), 'From a team');
+test('the line under an off-Desktop app names the team or the workspace it is in', () => {
+	const teams = (id: string) => (id === 't1' ? 'Team A' : undefined);
+	const [row] = offDesktopRows([entry('acme.tasks', 'Tasks', { teamId: 't1' })], GROUPS, 'tasks', MEMBER, teams);
+	assert.equal(sourceLine(row, 'Acme'), 'In Team A');
+	assert.equal(sourceLine({ source: 'org' }, 'Acme'), 'In Acme');
+	assert.equal(sourceLine({ source: 'org' }, ''), 'In your workspace');
 });

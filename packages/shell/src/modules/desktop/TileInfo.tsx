@@ -101,7 +101,7 @@ const CSS = [
 ].join('');
 
 /** Inject the sheet's stylesheet once per document. */
-function injectSheetStyles(): void {
+export function injectSheetStyles(): void {
 	if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
 	if (document.getElementById(STYLE_ID)) return;
 	const el = document.createElement('style');
@@ -304,6 +304,8 @@ export function TileInfo({ app, icon, tone, dim, from, fromWorkspace, primary, o
 	);
 }
 
+/** The sheet's class names, for another sheet drawn the same way. */
+export const SHEET = C;
 /** The class of the sheet's buttons, for the main button a caller passes in. */
 export const INFO_BUTTON = C.btn;
 /** On a button: the ink look. */

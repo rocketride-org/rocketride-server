@@ -646,6 +646,9 @@ export interface AppManifestEntry {
 	/** The rung whose publication answers the caller: `'personal'`, `'team'`, `'org'` or `'public'`. */
 	rung?: string;
 
+	/** The answering team's id on a `'team'` rung entry. Absent on every other rung. */
+	teamId?: string;
+
 	/** An agent entry's one-line pitch from its store block. Absent on an app. */
 	tagline?: string;
 

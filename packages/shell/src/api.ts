@@ -198,7 +198,7 @@ import { BxPlus, BxEditAlt, BxTrash, BxDesktop, BxGridAlt, BxCog, BxListUl, BxSt
 // =============================================================================
 
 // Shell component prop contracts + workspace/config types
-export type { ShellAppProps, AppDescriptor, DevToolProps, AppManifestEntry, ShellConfig, ShellApiConfig, WorkspacePrefs, WorkspaceState, AppWorkspaceState, SettingValue, SettingSchema, SettingStore, AppConfiguration, ShellBrandingConfig, ShellThemeConfig, ShellThemeOption, ShellAccountConfig } from './components/workspace/types';
+export type { ShellAppProps, AppDescriptor, DevToolProps, AppManifestEntry, TileUpdateReady, ShellConfig, ShellApiConfig, WorkspacePrefs, WorkspaceState, AppWorkspaceState, SettingValue, SettingSchema, SettingStore, AppConfiguration, ShellBrandingConfig, ShellThemeConfig, ShellThemeOption, ShellAccountConfig } from './components/workspace/types';
 
 // Settings — contributions are REGISTERED (builtin/dev tools, host blocks;
 // registration, not discovery) and the registry flattens them with the app
@@ -605,7 +605,7 @@ export type { IConfigProblem } from './components/node-config/validate';
 
 import { formatNumber, formatTime, formatUptime, formatTimeAgo, formatDayTime } from './util/formatters';
 import AccountView from './modules/account';
-import { DesktopView, TileIcon } from './modules/desktop';
+import { DesktopView, TileIcon, ShareConfirm, shareTargets } from './modules/desktop';
 import { EnvironmentView } from './modules/environment';
 import { CheckoutModal, PlanPicker } from './modules/checkout';
 import { UpgradeModal, PlanTokensCard, PLATFORM_APP_ID, PLATFORM_APP_NAME, holdsPlatformPlan, isPlatformAppId } from './modules/billing';
@@ -631,7 +631,7 @@ export type { PlanAllowance, PlanTokensCardProps, PlatformPlan } from './modules
 
 // The shared desktop page's type surface (the component itself is exported
 // above and on shellApi; its default server adapter stays internal).
-export type { DesktopApp, DesktopViewProps, DesktopAdapter, DesktopFirstUse, DesktopQuote, DesktopVersionRow, DesktopVersionOverride, TileIconProps, TileIconTone } from './modules/desktop';
+export type { DesktopApp, DesktopViewProps, DesktopAdapter, DesktopFirstUse, DesktopQuote, DesktopVersionRow, DesktopVersionOverride, TileIconProps, TileIconTone, ShareConfirmProps, ShareTarget, ShareIdentity } from './modules/desktop';
 
 export type { CheckoutPlan, PlanAction, PromoRedemption, PromoValidation } from './modules/checkout/types';
 export type { EnvironmentSlotConfig, EnvironmentScope } from './modules/environment';
@@ -882,6 +882,9 @@ export const shellApi = {
 	get ToastHost() { return ToastHost; },
 	// Approve and Decline a member's request for an app
 	get requestsActions() { return requestsActions; },
+	// Sharing an app with a team or the whole workspace: the lists a person may share with, and the box that asks first
+	get shareTargets() { return shareTargets; },
+	get ShareConfirm() { return ShareConfirm; },
 	// The catalog picker (Open / Add / Adding tiles over rrext_public_catalog
 	// + rrext_app desktop_add) — the one picker both launcher hosts mount.
 	// Desktop version selector — session override read + apply/clear
@@ -993,6 +996,8 @@ export {
 	checkoutAppOf,
 	// The bell's panel and lines, the toast, and the answers to a request
 	BellPanel, useInbox, showToast, ToastHost, requestsActions,
+	// Sharing an app with a team or the whole workspace
+	shareTargets, ShareConfirm,
 };
 
 /**

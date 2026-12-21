@@ -59,6 +59,10 @@ export interface FindEntry {
 	/** This account's relationship to it, as the server stated it. */
 	appStatus?: string;
 	icon?: string;
+	/** The manifest entry's audience flag: false on an app made inside the workspace (its icon is drawn ink). */
+	public?: boolean;
+	/** The answering team's id, on a team entry. */
+	teamId?: string;
 }
 
 /** One app in the "Not on your Desktop" list. */
@@ -66,6 +70,8 @@ export interface OffDesktopRow {
 	entry: FindEntry;
 	/** Where it reaches the person from: the workspace or a team. */
 	source: 'org' | 'team';
+	/** The team's name, on a team row the person knows the team of. */
+	teamName?: string;
 	/** Its one button: Add to my Desktop, or Request permission. */
 	action: 'add' | 'request';
 }
@@ -136,9 +142,16 @@ export function findTiles(groups: readonly FindGroup[], nameOf: (id: string) => 
  * @param groups - The person's groups.
  * @param query - The text in the field.
  * @param identity - The sign-in reply, for the Request permission rule.
+ * @param teamName - The name of a team by id, or undefined for one the person does not know.
  * @returns One row per app, sorted by name ([] while no search is on).
  */
-export function offDesktopRows(entries: readonly FindEntry[], groups: readonly FindGroup[], query: string, identity: unknown): OffDesktopRow[] {
+export function offDesktopRows(
+	entries: readonly FindEntry[],
+	groups: readonly FindGroup[],
+	query: string,
+	identity: unknown,
+	teamName: (id: string) => string | undefined = () => undefined,
+): OffDesktopRow[] {
 	if (!needle(query)) return [];
 
 	const placed = new Set<string>();
@@ -151,7 +164,8 @@ export function offDesktopRows(entries: readonly FindEntry[], groups: readonly F
 		if (entry.rung !== 'team' && entry.rung !== 'org') continue;
 		if (entry.id === HOME_APP_ID || placed.has(entry.id) || !matchesName(entry.name, query)) continue;
 		seen.add(entry.id);
-		rows.push({ entry, source: entry.rung, action: needsAppRequest(entry, identity) ? 'request' : 'add' });
+		const team = entry.rung === 'team' && entry.teamId ? teamName(entry.teamId) : undefined;
+		rows.push({ entry, source: entry.rung, ...(team ? { teamName: team } : null), action: needsAppRequest(entry, identity) ? 'request' : 'add' });
 	}
 
 	return rows.sort((a, b) => a.entry.name.localeCompare(b.entry.name));
@@ -160,11 +174,11 @@ export function offDesktopRows(entries: readonly FindEntry[], groups: readonly F
 /**
  * The line under an off-Desktop app's name: where it reaches the person from.
  *
- * @param source - The workspace or a team.
+ * @param row - The row.
  * @param workspaceName - The workspace's name.
- * @returns e.g. "In Acme", or "From a team".
+ * @returns e.g. "In Team A", "In Acme".
  */
-export function sourceLine(source: 'org' | 'team', workspaceName: string | undefined): string {
-	if (source === 'team') return 'From a team';
+export function sourceLine(row: Pick<OffDesktopRow, 'source' | 'teamName'>, workspaceName: string | undefined): string {
+	if (row.source === 'team') return row.teamName ? `In ${row.teamName}` : 'In a team';
 	return workspaceName ? `In ${workspaceName}` : 'In your workspace';
 }

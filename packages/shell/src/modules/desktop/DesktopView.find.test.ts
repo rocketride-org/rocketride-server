@@ -13,11 +13,11 @@
 import assert from 'node:assert/strict';
 import test, { afterEach, mock } from 'node:test';
 import React from 'react';
-import { Button } from '../../components/button/Button';
 import { ShellIdentityContext } from '../../hooks/useAuthUser';
 import { find, findAll, shallow, type IShallow } from '../../util/testShallow';
 import { DesktopAppCard } from './DesktopAppCard';
 import { DesktopGroup } from './DesktopGroup';
+import { FindField } from './FindField';
 import { DesktopView } from './DesktopView';
 import type { DesktopApp, DesktopViewProps } from './types';
 
@@ -44,7 +44,7 @@ interface IDrawn {
 
 /** Runs a step with a stand-in document: the card cascade's effect looks for its keyframes there. */
 function withDocument<T>(step: () => T): T {
-	Reflect.set(globalThis, 'document', { getElementById: () => ({}) });
+	Reflect.set(globalThis, 'document', { getElementById: () => ({}), addEventListener: () => {}, removeEventListener: () => {} });
 	try {
 		return step();
 	} finally {
@@ -60,10 +60,10 @@ function draw(props: Partial<DesktopViewProps> = {}): IDrawn {
 }
 
 const redraw = (d: IDrawn): React.ReactElement => (d.tree = withDocument(() => d.view.render()));
-const field = (tree: React.ReactElement) => find(tree, (element) => (element.props as AnyProps)['aria-label'] === 'Search Desktop');
+const field = (tree: React.ReactElement) => find(tree, (element) => element.type === FindField);
 
 function type(d: IDrawn, value: string): React.ReactElement {
-	(field(d.tree)!.props as AnyProps).onChange({ target: { value } });
+	(field(d.tree)!.props as AnyProps).onChange(value);
 	return redraw(d);
 }
 
@@ -74,7 +74,7 @@ function press(d: IDrawn, key: string): React.ReactElement {
 
 const tileIds = (tree: React.ReactElement): string[] => findAll(tree, (element) => element.type === DesktopAppCard).map((card) => (card.props as AnyProps).app.id);
 const addTile = (tree: React.ReactElement) => find(tree, (element) => element.type === 'button' && (element.props as AnyProps).title !== undefined);
-const searchButton = (tree: React.ReactElement) => find(tree, (element) => element.type === Button && (element.props as AnyProps).children === 'Search the Catalog');
+const searchButton = (tree: React.ReactElement) => find(tree, (element) => element.type === 'button' && (element.props as AnyProps).children === 'Search the Catalog');
 
 test('the field shows only with find on and the header row drawn', () => {
 	const off = draw().tree;

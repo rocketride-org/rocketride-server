@@ -8,8 +8,10 @@
  * tile itself, on a right-click). The app's name heads it; under it, where
  * the tile came from ("From Team A"), never a person. Then, each only when
  * it applies: the fix for the tile's status, Open, Info, Move to group (a
- * page of its own in the same menu: the groups, then New group), Edit
- * Desktop or Done editing, and Remove from my Desktop.
+ * page of its own in the same menu: the groups, then New group), Share
+ * with... (a page of its own: the workspace, then the teams; one that has it
+ * already is ticked and off), Update <team> to version N, Edit Desktop or
+ * Done editing, and Remove from my Desktop.
  *
  * Keyboard: from the keyboard focus goes to the first row; Arrow Up and Down
  * (wrapping), Home and End move it; Escape closes the menu and focus goes
@@ -17,7 +19,7 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Check, ChevronLeft, ChevronRight, Folder, FolderPlus, Info, Move, Pencil, RefreshCw, Trash2 } from 'lucide-react';
+import { ArrowUpRight, Building2, Check, ChevronLeft, ChevronRight, Folder, FolderPlus, Info, Move, Pencil, RefreshCw, Trash2, Users } from 'lucide-react';
 import { COPY } from './groups';
 import { focusMenu, useMenuFocus } from './menuKeys';
 import { DeskMenu, MENU } from './menuStyles';
@@ -44,6 +46,10 @@ export interface TileMenuProps {
 	onInfo: () => void;
 	/** Move to group: the person's groups, the one the tile is in, and what a pick does. Absent: no row. */
 	move?: { groups: { id: string; name: string }[]; current: string; onMove: (gid: string) => void; onNew: () => void };
+	/** Share with...: the lists the person may share it with, which already have it, and what a pick does. Absent: no row. */
+	share?: { targets: { id: string; name: string; everyone: boolean; isDefault: boolean; has: boolean }[]; onPick: (id: string) => void };
+	/** Moves a team to a newer version: its words ("Update Team A to version 4"), and what it does. Absent: no row. */
+	update?: { label: string; run: () => void } | null;
 	/** Whether the Desktop is being edited. */
 	editing: boolean;
 	/** Starts or ends editing. Absent: no row. */
@@ -58,10 +64,10 @@ export interface TileMenuProps {
  * @param props - See {@link TileMenuProps}.
  * @returns The menu while open.
  */
-export function TileMenu({ anchorRef, open, byKey, onClose, appName, from, fix, onOpen, onInfo, move, editing, onEdit, onRemove }: TileMenuProps): React.ReactElement {
+export function TileMenu({ anchorRef, open, byKey, onClose, appName, from, fix, onOpen, onInfo, move, share, update, editing, onEdit, onRemove }: TileMenuProps): React.ReactElement {
 	const listRef = useRef<HTMLDivElement>(null);
 	const onKeyDown = useMenuFocus(open, listRef, anchorRef, onClose, byKey);
-	const [page, setPage] = useState<'main' | 'move'>('main');
+	const [page, setPage] = useState<'main' | 'move' | 'share'>('main');
 	// Each time it opens it starts on its first page
 	useEffect(() => {
 		if (open) setPage('main');
@@ -90,7 +96,7 @@ export function TileMenu({ anchorRef, open, byKey, onClose, appName, from, fix, 
 	 * @param to - The page.
 	 * @param e - The press (a keyboard press has no detail).
 	 */
-	const go = (to: 'main' | 'move', e: React.MouseEvent): void => {
+	const go = (to: 'main' | 'move' | 'share', e: React.MouseEvent): void => {
 		pageByKey.current = e.detail === 0;
 		setPage(to);
 	};
@@ -138,6 +144,16 @@ export function TileMenu({ anchorRef, open, byKey, onClose, appName, from, fix, 
 					</i>
 				</button>
 			)}
+			{share && (
+				<button type="button" role="menuitem" aria-haspopup="menu" className={MENU.row} onClick={(e) => go('share', e)}>
+					<Users size={15} aria-hidden="true" />
+					<span>Share with...</span>
+					<i className={MENU.more} aria-hidden="true">
+						<ChevronRight size={14} />
+					</i>
+				</button>
+			)}
+			{update && row('update', update.label, <RefreshCw size={15} aria-hidden="true" />, update.run)}
 			{onEdit &&
 				row('edit', editing ? COPY.doneEditing : COPY.editDesktop, editing ? <Check size={15} aria-hidden="true" /> : <Pencil size={15} aria-hidden="true" />, onEdit)}
 			{onRemove && (
@@ -183,9 +199,53 @@ export function TileMenu({ anchorRef, open, byKey, onClose, appName, from, fix, 
 		</>
 	);
 
+	const sharePage = share && (
+		<>
+			<button type="button" className={MENU.back} onClick={(e) => go('main', e)}>
+				<ChevronLeft size={14} aria-hidden="true" />
+				<span>
+					<span className={MENU.srOnly}>Back: </span>
+					{`Share ${appName} with`}
+				</span>
+			</button>
+			{share.targets.map((target) => {
+				const name = (
+					<>
+						{target.name}
+						{target.isDefault && <em>{' (default)'}</em>}
+					</>
+				);
+				return target.has ? (
+					<button key={target.id} type="button" role="menuitemcheckbox" aria-checked="true" disabled className={MENU.row}>
+						<Check size={15} aria-hidden="true" />
+						<span>
+							{name}
+							<span className={MENU.srOnly}>, already has it</span>
+						</span>
+					</button>
+				) : (
+					<button
+						key={target.id}
+						type="button"
+						role="menuitem"
+						className={MENU.row}
+						onClick={() => {
+							onClose();
+							share.onPick(target.id);
+						}}
+					>
+						{target.everyone ? <Building2 size={15} aria-hidden="true" /> : <Users size={15} aria-hidden="true" />}
+						<span>{name}</span>
+					</button>
+				);
+			})}
+		</>
+	);
+
+	const label = page === 'move' ? `Move ${appName} to` : page === 'share' ? `Share ${appName} with` : appName;
 	return (
-		<DeskMenu anchorRef={anchorRef} open={open} onClose={onClose} label={page === 'move' ? `Move ${appName} to` : appName} listRef={listRef} onKeyDown={onKeyDown}>
-			{page === 'move' && movePage ? movePage : main}
+		<DeskMenu anchorRef={anchorRef} open={open} onClose={onClose} label={label} listRef={listRef} onKeyDown={onKeyDown}>
+			{page === 'move' && movePage ? movePage : page === 'share' && sharePage ? sharePage : main}
 		</DeskMenu>
 	);
 }

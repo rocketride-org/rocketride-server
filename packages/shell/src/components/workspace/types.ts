@@ -236,6 +236,16 @@ export interface AppConfiguration {
  * The `load` function is the only non-JSON field — it is synthesised at
  * runtime by `bootstrap.tsx` to trigger the dynamic MF import.
  */
+/** A list on an older version of an app than the newest: see {@link AppManifestEntry.updateReady}. */
+export interface TileUpdateReady {
+	/** The list's publish target (`=team/<id>`, `=org/<id>`, or the server's audience for it). */
+	audience: string;
+	/** The version the list is on. */
+	from: number;
+	/** The newest version it can be pointed at. */
+	to: number;
+}
+
 export interface AppManifestEntry {
 	/** Stable unique identifier — matches the AppDescriptor id. */
 	id: string;
@@ -301,6 +311,14 @@ export interface AppManifestEntry {
 	appStatus?: string;
 	/** Whether this app is on the user's desktop. */
 	onDesktop?: boolean;
+	/**
+	 * A team or workspace list this person may update that is on an older
+	 * version of the app than the newest it can be pointed at: its publish
+	 * target (`audience`, as the share list names it), the version it is on
+	 * (`from`) and the newest (`to`). Absent when every such list is current.
+	 * The desktop tile then reads "Update ready".
+	 */
+	updateReady?: TileUpdateReady;
 	/**
 	 * `'pipe'` on an AGENT entry: a published pipeline in the catalog or on
 	 * the desktop (plan 9.1). It is no app of its own: it opens `hostAppId`

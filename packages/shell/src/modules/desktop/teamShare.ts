@@ -4,86 +4,88 @@
 // =============================================================================
 
 // =============================================================================
-// TEAM SHARE: who may share a Desktop app with a team, and with which teams
+// TEAM SHARE: who may share a Desktop app, and with which lists
 // =============================================================================
 //
-// A person shares an app from its tile with one of their own teams. The
-// server decides (`rrext_deploy_app` publish): the caller needs
-// 'app.publish' on the team, which an org admin holds on every team she is
-// on, and a team she is not on is refused. This file only decides what the
-// tile offers, from the sign-in reply. Pure: no React, no fetch.
+// A person shares an app from its tile with the whole workspace (org admins)
+// or with one of their own teams. The server decides (`rrext_deploy_app`
+// publish): the workspace target needs an org admin, a team needs
+// 'app.publish' there, which an org admin holds on every team she is on, and
+// a team she is not on is refused. This file only decides what the tile
+// offers, from the sign-in reply. Pure: no React, no fetch.
 
-import { NOT_SERVED_STATUSES } from '../../util/appServing';
 import { isOrgAdminOf } from '../requests/requestRule';
 import { isAgent } from './launch';
 import type { DesktopApp } from './types';
 
 // =============================================================================
-// TYPES AND WORDS
+// TYPES
 // =============================================================================
 
 /** The parts of the sign-in reply the rules read (structural: the reply assigns unchanged). */
 export interface ShareIdentity {
 	organization?: {
+		id?: string;
+		name?: string;
 		permissions?: readonly string[];
+		audience?: string;
+		defaultDevTeamId?: string | null;
 		teams?: ReadonlyArray<{ id: string; name: string; permissions?: readonly string[]; audience?: string }>;
 	} | null;
 }
 
-/** One team an app can be shared with. */
-export interface ShareTeam {
-	/** The team's id. */
+/** One list an app can be shared with: the whole workspace, or a team. */
+export interface ShareTarget {
+	/** The team's id, or 'org' for the whole workspace. */
 	id: string;
-	/** The team's name, as people read it. */
+	/** The team's name, or the workspace's. */
 	name: string;
-	/** The publish target for the team, passed to `publishApp` unchanged. */
+	/** The publish target, passed to `publishApp` unchanged. */
 	audience: string;
+	/** The whole workspace. */
+	everyone: boolean;
+	/** The workspace's default team. */
+	isDefault: boolean;
 }
-
-/** The words the share menu and its toasts show. */
-export const SHARE_COPY = {
-	button: 'Share with a team',
-	header: (app: string): string => `Share ${app} with`,
-	shared: (app: string, team: string): string => `Shared ${app} with ${team}.`,
-	failed: (app: string, team: string): string => `Couldn't share ${app} with ${team}.`,
-	already: (app: string, team: string): string => `${app} is already shared with ${team}.`,
-} as const;
 
 // =============================================================================
 // THE RULES
 // =============================================================================
 
 /**
- * The teams the person may share an app with: their own teams where they
- * hold 'app.publish', or all their teams when they are an org admin.
- * Sorted by name.
+ * The lists the person may share an app with: for an org admin first the
+ * whole workspace, then every one of her teams; for anyone else their teams
+ * where they hold 'app.publish'. Teams in the workspace's order.
  *
  * @param identity - The sign-in reply, if any.
- * @returns The teams, each with its publish target (`audience`, else `=team/<id>`).
+ * @returns The lists, each with its publish target (the server's audience, else `=team/<id>` or `=org/<id>`).
  */
-export function shareTeams(identity: ShareIdentity | null | undefined): ShareTeam[] {
+export function shareTargets(identity: ShareIdentity | null | undefined): ShareTarget[] {
 	const org = identity?.organization;
 	if (!org) return [];
 	const admin = isOrgAdminOf(identity);
-	return (org.teams ?? [])
-		.filter((team) => admin || (team.permissions?.includes('app.publish') ?? false))
-		.map((team) => ({ id: team.id, name: team.name, audience: team.audience || `=team/${team.id}` }))
-		.sort((a, b) => a.name.localeCompare(b.name));
+	const out: ShareTarget[] = [];
+	const orgAudience = org.audience || (org.id ? `=org/${org.id}` : '');
+	if (admin && orgAudience) out.push({ id: 'org', name: org.name || 'Your workspace', audience: orgAudience, everyone: true, isDefault: false });
+	for (const team of org.teams ?? []) {
+		if (!admin && !(team.permissions?.includes('app.publish') ?? false)) continue;
+		out.push({ id: team.id, name: team.name, audience: team.audience || `=team/${team.id}`, everyone: false, isDefault: !!org.defaultDevTeamId && team.id === org.defaultDevTeamId });
+	}
+	return out;
 }
 
 /**
- * Whether the tile offers "Share with a team": a signed-in person, a
- * published app (it has a registry version, is not a dev overlay and is not
- * an agent), held by the workspace, and at least one team to share it with.
+ * Whether the tile offers "Share with...": a signed-in person, a published
+ * app (it has a registry version and is not a dev overlay), and a list to
+ * share it with. Agents are not shared (no server verb binds an agent's
+ * version to a team). A paid app the workspace does not hold is offered: the
+ * team's tile stays locked until the workspace subscribes.
  *
  * @param app - The tile's app.
- * @param status - The app's subscription status, if any.
  * @param identity - The sign-in reply, if any.
- * @returns True when the share item shows.
+ * @returns True when the share row shows.
  */
-export function canShare(app: DesktopApp, status: string | undefined, identity: ShareIdentity | null | undefined): boolean {
+export function canShare(app: DesktopApp, identity: ShareIdentity | null | undefined): boolean {
 	if (typeof app.registryVersion !== 'number' || app.dev || isAgent(app)) return false;
-	// A paid app the workspace does not hold has nothing to share
-	if (status && NOT_SERVED_STATUSES.includes(status)) return false;
-	return shareTeams(identity).length > 0;
+	return shareTargets(identity).length > 0;
 }

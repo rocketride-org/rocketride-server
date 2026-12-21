@@ -9,4 +9,8 @@
 export { DesktopView } from './DesktopView';
 export { TileIcon } from './TileIcon';
 export type { TileIconProps, TileIconTone } from './TileIcon';
+export { ShareConfirm } from './ShareConfirm';
+export type { ShareConfirmProps } from './ShareConfirm';
+export { shareTargets } from './teamShare';
+export type { ShareTarget, ShareIdentity } from './teamShare';
 export type { DesktopApp, DesktopViewProps, DesktopAdapter, DesktopFirstUse, DesktopQuote, DesktopVersionRow, DesktopVersionOverride } from './types';

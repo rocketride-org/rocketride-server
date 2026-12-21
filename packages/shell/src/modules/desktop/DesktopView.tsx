@@ -28,7 +28,6 @@ import { Check, FolderPlus, Pencil, Plus } from 'lucide-react';
 import { useSubscriptions } from '../../hooks/useSubscriptions';
 import { Banner } from '../../components/banner/Banner';
 import { Button } from '../../components/button/Button';
-import { InputField } from '../../components/input-field/InputField';
 import { GuidedTour } from '../../components/guided-tour/GuidedTour';
 import { ToastHost } from '../../components/toast/Toast';
 import { useAppTour, useFirstUse, type FirstUseMode } from '../../components/workspace/firstUse';
@@ -36,6 +35,7 @@ import { useOptionalWorkspace } from '../../components/workspace/WorkspaceContex
 import { DesktopAppCard } from './DesktopAppCard';
 import { DesktopGroup, type IDesktopGroupControls } from './DesktopGroup';
 import type { GroupAct } from './GroupMenu';
+import { FIND_LINK, FindField } from './FindField';
 import { FindOffDesktop } from './FindOffDesktop';
 import { findTiles, offDesktopRows, type FindGroup } from './findDesktop';
 import { FirstUseDialog } from './FirstUseDialog';
@@ -154,16 +154,13 @@ const S = {
 
 	/** Find at the right of the header (margins, not flexbox gap). */
 	tools: {
-		flex: '0 1 320px',
-		minWidth: 0,
+		flex: 'none',
 		marginLeft: 16,
 	} as CSSProperties,
 
-	/** Find on a phone: a line of its own under the greeting. */
+	/** Find on a phone: its icon at the right of the greeting. */
 	toolsPhone: {
-		flexBasis: '100%',
-		marginLeft: 0,
-		marginTop: 12,
+		marginLeft: 8,
 	} as CSSProperties,
 
 	/** The minimised plan box's ring at the right of the greeting row, where the window has no room for its rail. */
@@ -292,26 +289,16 @@ const S = {
 
 /** Icons: the add tile keeps its look and spans two cells, so its words fit. */
 const ADD_TILE_WIDE: CSSProperties = { ...S.addTile, gridColumn: 'span 2' };
-/** Find's own styles: the field in the header row, and the line when no tile matches. */
+/** Find's line when no tile matches: one sentence, with Search the Catalog as a link in it. */
 const FIND_S = {
-	field: {
-		width: '100%',
-		maxWidth: 320,
-		boxSizing: 'border-box' as const,
-	} as CSSProperties,
-
-	/** "Nothing here called ..." and its Search the Catalog, on one line. */
 	none: {
-		display: 'flex',
-		flexWrap: 'wrap' as const,
-		alignItems: 'center',
 		width: '100%',
 		maxWidth: DESK_CONTENT_MAX,
-	} as CSSProperties,
-
-	noneText: {
-		margin: '0 12px 0 0',
-		fontSize: 14,
+		margin: 0,
+		padding: '0 8px',
+		boxSizing: 'border-box' as const,
+		fontSize: 13,
+		lineHeight: 1.5,
 		color: 'var(--rr-text-secondary)',
 	} as CSSProperties,
 };
@@ -1188,6 +1175,24 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		setEditing(false);
 	};
 
+	// Find: Escape anywhere on the page clears the text, once nothing nearer takes it (a menu, a sheet, a rename,
+	// a field, edit mode). The field's own Escape is onFindKey's.
+	const findTextRef = useRef(findText);
+	findTextRef.current = findText;
+	const escBlockedRef = useRef(false);
+	escBlockedRef.current = editing || renaming !== null || drag !== null;
+	useEffect(() => {
+		if (!findOn) return;
+		const onKey = (e: KeyboardEvent): void => {
+			if (e.key !== 'Escape' || e.defaultPrevented || !findTextRef.current || escBlockedRef.current) return;
+			const target = e.target as Element | null;
+			if (target?.closest?.('input, textarea, select, [contenteditable="true"], [role="menu"], [role="dialog"]')) return;
+			setFindText('');
+		};
+		document.addEventListener('keydown', onKey);
+		return () => document.removeEventListener('keydown', onKey);
+	}, [findOn]);
+
 	// Find: Enter opens the first match as its tile would; Esc clears the text, or leaves the field when it is empty
 	const onFindKey = (e: React.KeyboardEvent<HTMLInputElement>): void => {
 		if (e.key === 'Enter') {
@@ -1205,6 +1210,11 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 
 	// Find: "Search the Catalog" carries the text when the host can take it; else it just opens the Catalog
 	const searchCatalog = onSearchCatalog ? () => onSearchCatalog(findText.trim()) : onAddApps;
+	// Find: the team and workspace apps that match but sit in no group, each saying which team it is in
+	const offRows = useMemo(() => {
+		const teams = authUser?.organization?.teams;
+		return offDesktopRows(reachable, findGroups, query, authUser, (id) => teams?.find((team) => team.id === id)?.name);
+	}, [reachable, findGroups, query, authUser]);
 
 	// The pencil and the Find field: one element each, in the header row or in the Day 1 header.
 	// The pencil turns into a check while editing (a press ends it); the tip says what a press does.
@@ -1230,19 +1240,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			</span>
 		</span>
 	);
-	const findField = findOn && (
-		<InputField
-			type="search"
-			aria-label="Search Desktop"
-			placeholder="Search Desktop"
-			autoComplete="off"
-			spellCheck={false}
-			value={findText}
-			onChange={(e) => setFindText(e.target.value)}
-			onKeyDown={onFindKey}
-			style={FIND_S.field}
-		/>
-	);
+	const findField = findOn && <FindField value={findText} onChange={setFindText} onKeyDown={onFindKey} compact={isPhone} />;
 
 	// The desktop itself: the greeting row, the notice, the host's slot and the cards
 	const content = (
@@ -1345,19 +1343,19 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			)}
 
 			{/* Find: when no tile matches, the way to the Catalog with the text; then the team and workspace apps that match but sit in no group */}
-			{found.active && found.firstId === null && (
-				<div style={FIND_S.none}>
-					<p style={FIND_S.noneText}>{`Nothing here called “${findText.trim()}”.`}</p>
+			{found.active && found.firstId === null && offRows.length === 0 && (
+				<p style={FIND_S.none}>
+					{`Nothing here called “${findText.trim()}”. `}
 					{searchCatalog && (
-						<Button variant="ghost" small onClick={searchCatalog}>
+						<button type="button" className={FIND_LINK} onClick={searchCatalog}>
 							Search the Catalog
-						</Button>
+						</button>
 					)}
-				</div>
+				</p>
 			)}
 			{found.active && (
 				<FindOffDesktop
-					rows={offDesktopRows(reachable, findGroups, query, authUser)}
+					rows={offRows}
 					workspaceName={authUser?.organization?.name}
 					resolveIcon={resolveIcon}
 					onAdd={(id) => adapter.addApp?.(id)}
