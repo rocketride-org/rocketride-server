@@ -130,6 +130,12 @@ CONST_WATCH_SETTLE = 2.0
 ANNOTATION_TASK = 'rocketride.task-id'
 ANNOTATION_EAS = 'rocketride.eas-instance'
 
+# A task's pod is never replaced (backoffLimit 0), so node autoscalers are asked to leave its node alone while it runs
+DEFAULT_POD_ANNOTATIONS: Dict[str, str] = {
+    'karpenter.sh/do-not-disrupt': 'true',
+    'cluster-autoscaler.kubernetes.io/safe-to-evict': 'false',
+}
+
 # One line per watch event: its type, then the pod's name, Job, phase, IPs, exit code, waiting reason and why the
 # container ended
 # The task container's status, by name: a sidecar a mesh injects can be listed before it
@@ -200,6 +206,7 @@ DEFAULT_CONFIG: Dict[str, str] = {
     'instance': '',
     'node_selector': '',
     'tolerations': '',
+    'pod_annotations': '',
     'node': '',
     'runtime_class': '',
     'start_timeout': '120',
@@ -264,6 +271,31 @@ def tolerations(text: str) -> List[Dict[str, Any]]:
     if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
         raise ValueError(f'k8s.tolerations must be a JSON list of tolerations, not {text!r}')
     return value
+
+
+def pod_annotations(text: str) -> Dict[str, str]:
+    """
+    A task pod's annotations: ``DEFAULT_POD_ANNOTATIONS`` with the ``pod_annotations`` setting on top.
+
+    Args:
+        text: A JSON object of strings, or ''.
+
+    Returns:
+        The annotations.
+
+    Raises:
+        ValueError: If it is not a JSON object whose values are strings.
+    """
+    if not text.strip():
+        return dict(DEFAULT_POD_ANNOTATIONS)
+    try:
+        value = json.loads(text)
+    except ValueError as e:
+        raise ValueError(f'k8s.pod_annotations must be a JSON object whose values are strings: {e}') from e
+    if not isinstance(value, dict) or not all(isinstance(item, str) for item in value.values()):
+        # Without the text: each task's start raises this to the client that asked for it
+        raise ValueError('k8s.pod_annotations must be a JSON object whose values are strings')
+    return {**DEFAULT_POD_ANNOTATIONS, **value}
 
 
 def label_value(text: str) -> str:
@@ -376,6 +408,7 @@ def k8s_config(config: Mapping[str, Any], environ: Mapping[str, str]) -> Dict[st
             raise ValueError(f'k8s.mounts must hold names of variables, not {name!r}')
     node_selector(merged['node_selector'])
     tolerations(merged['tolerations'])
+    pod_annotations(merged['pod_annotations'])
     if merged['node'] == 'same':
         merged['node'] = environ.get('NODE_NAME', '').strip()
         if not merged['node']:
@@ -1729,8 +1762,9 @@ class K8sLauncher(Launcher):
         bootstrap and the engine's argv. Never a second pod (``backoffLimit``
         0), no token of the cluster's API in the task, none of the namespace's
         service addresses in its environment, and what Pod Security
-        ``restricted`` asks for. The root stays writable, as under docker:
-        ``depends()`` installs into the image's tree.
+        ``restricted`` asks for. The pod asks node autoscalers not to evict it.
+        The root stays writable, as under docker: ``depends()`` installs into
+        the image's tree.
 
         Args:
             spec: What to launch.
@@ -1798,7 +1832,10 @@ class K8sLauncher(Launcher):
             'spec': {
                 'backoffLimit': 0,
                 'ttlSecondsAfterFinished': int(cfg['ttl']),
-                'template': {'metadata': {'labels': labels}, 'spec': pod},
+                'template': {
+                    'metadata': {'labels': labels, 'annotations': pod_annotations(cfg['pod_annotations'])},
+                    'spec': pod,
+                },
             },
         }
 
