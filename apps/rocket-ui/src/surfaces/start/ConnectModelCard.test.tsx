@@ -9,6 +9,8 @@
 // provider the first turn would ask, and says what a provider it cannot connect needs.
 
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -194,4 +196,96 @@ test('a self-hosted provider is set up in Agent Connections, and no text points 
 	const html = renderToStaticMarkup(<ConnectTray setup={setupOf([TYPED])} keyFields={new Map()} model={MODEL} waiting={false} disabled={false} onConnected={() => undefined} />);
 	assert.ok(html.includes('Set up in Agent Connections'));
 	assert.ok(!html.includes('picker below'));
+});
+
+// =============================================================================
+// CONTRAST
+// =============================================================================
+
+// step: the tray is drawn inside the prompt box, which paints --rr-bg-input; a button with no fill shows
+// its label straight on that, so its text token is measured against it in every runtime theme
+
+/** The runtime themes, from the shell's public folder: every one there, so a theme added later is measured too. */
+const THEMES_DIR = path.resolve(__dirname, '../../../../../packages/shell/public/themes');
+const THEME_IDS = readdirSync(THEMES_DIR)
+	.filter((f) => f.endsWith('.json'))
+	.map((f) => f.slice(0, -'.json'.length));
+
+type Rgb = [number, number, number];
+
+/** A theme colour (#rgb, #rrggbb, rgb(), rgba()) composited over an opaque backdrop. */
+function over(value: string, backdrop: Rgb): Rgb {
+	const v = value.trim();
+	const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(v)?.[1];
+	let rgb: Rgb;
+	let alpha = 1;
+	if (hex) {
+		const full = hex.length === 3 ? hex.replace(/./g, (c) => c + c) : hex;
+		rgb = [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16)) as Rgb;
+	} else {
+		const parts = /^rgba?\(([^)]*)\)$/i.exec(v)?.[1].split(',').map(Number);
+		assert.ok(parts && parts.length >= 3, `unreadable colour ${value}`);
+		rgb = [parts[0], parts[1], parts[2]];
+		alpha = parts.length > 3 ? parts[3] : 1;
+	}
+	return rgb.map((c, i) => c * alpha + backdrop[i] * (1 - alpha)) as Rgb;
+}
+
+/** WCAG 2 contrast ratio of two opaque colours. */
+function contrast(a: Rgb, b: Rgb): number {
+	const lum = (c: Rgb): number => {
+		const [r, g, bl] = c.map((x) => {
+			const s = x / 255;
+			return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+		});
+		return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+	};
+	const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+	return (hi + 0.05) / (lo + 0.05);
+}
+
+/** The token a rendered `prop:var(--rr-…)` declaration names, or 'transparent'. */
+function tokenOf(tag: string, prop: string): string {
+	const m = new RegExp(`(?:^|[;"])${prop}:(var\\((--rr-[a-z0-9-]+)\\)|transparent)`).exec(tag);
+	assert.ok(m, `${prop} not found in ${tag}`);
+	return m[2] ?? 'transparent';
+}
+
+test('in every theme, the label of every unfilled tray button reads at 4.5:1 on the prompt box', () => {
+	assert.ok(THEME_IDS.length >= 6, 'the shell themes were found');
+	// a second one-press row (connected, then their own) and the self-hosted provider's setup button
+	const rows = renderToStaticMarkup(
+		<ConnectTray
+			setup={setupOf([ANTHROPIC, OPENAI], { reachable: [ANTHROPIC, OPENAI], ready: [ANTHROPIC], unchosen: new Map([['openai', { id: 'c1' } as never]]) })}
+			keyFields={
+				new Map([
+					['anthropic', 'k'],
+					['openai', 'k'],
+				])
+			}
+			model={MODEL}
+			waiting={false}
+			disabled={false}
+			onConnected={() => undefined}
+		/>
+	);
+	const setupHere = renderToStaticMarkup(<ConnectTray setup={setupOf([TYPED])} keyFields={new Map()} model={MODEL} waiting={false} disabled={false} onConnected={() => undefined} />);
+	const buttons = [...(rows + setupHere).matchAll(/<button[^>]*>([^<]*)/g)].filter((m) => tokenOf(m[0], 'background') === 'transparent');
+	const labels = buttons.map((m) => m[1]);
+	assert.ok(labels.includes('Use your OpenAI'), 'the second row is measured');
+	assert.ok(labels.includes('Set up in Agent Connections'), 'the setup button is measured');
+	const failures: string[] = [];
+	for (const id of THEME_IDS) {
+		const theme = JSON.parse(readFileSync(path.join(THEMES_DIR, `${id}.json`), 'utf8')) as Record<string, string>;
+		const read = (token: string): string => {
+			assert.ok(theme[token], `${id} has no ${token}`);
+			return theme[token];
+		};
+		const box = over(read('--rr-bg-input'), over(read('--rr-bg-default'), [255, 255, 255]));
+		for (const [tag, label] of buttons) {
+			const ratio = contrast(over(read(tokenOf(tag, 'color')), box), box);
+			if (ratio < 4.5) failures.push(`${id}: "${label}" ${ratio.toFixed(2)}:1`);
+		}
+	}
+	assert.deepEqual(failures, []);
 });

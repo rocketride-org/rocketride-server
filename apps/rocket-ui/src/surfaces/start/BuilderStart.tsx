@@ -534,6 +534,43 @@ export function focusBoxAfterConnect(box: HTMLElement | null, card: Element | nu
 /** What the start screen announces once a provider is connected. */
 export const connectedText = (provider: string): string => `Connected to ${provider}.`;
 
+/** What the start screen announces when its model turns ready by a read of its own and the provider cannot be named. */
+export const MODEL_READY = 'A model is connected.';
+
+/**
+ * What the start screen announces when its model turns ready by a read of its own (back from Settings,
+ * the window's focus): the provider the turn will ask, by name.
+ *
+ * @param read - What was read.
+ * @param turnModel - The model the turn would ask among a setup's providers.
+ * @returns The announcement.
+ */
+export function modelReadyText(read: 'reading' | 'failed' | SetupRead, turnModel: (setup: ModelSetup) => ModelChoice | undefined): string {
+	if (typeof read !== 'object') return MODEL_READY;
+	const asked = turnModel(read.setup);
+	const provider = asked && read.setup.ready.find((p) => p.id === asked.provider);
+	return provider ? connectedText(provider.title) : MODEL_READY;
+}
+
+/**
+ * What the start screen does once its model turns ready. The chip and the tray fold, and the focus they
+ * had goes to the box (focusBoxAfterConnect decides whether it may). A connect from the tray has already
+ * said so; a model that turned ready by a read of its own while the chip showed is said here, and its
+ * focus moves only while the box is on view (the read can come while another screen shows). A model
+ * that was ready all along (a first read, a reconnect) does nothing.
+ *
+ * @param viaTray - A connect from the tray made it ready.
+ * @param chipShown - The connect chip was on screen since the model was last ready.
+ * @param said - What to announce for a read of its own.
+ * @param boxOnView - The prompt box is laid out on the page.
+ * @returns Whether the box may take the focus, and what to announce (null: nothing new).
+ */
+export function readyHandOff(viaTray: boolean, chipShown: boolean, said: string, boxOnView: boolean): { focus: boolean; announce: string | null } {
+	if (viaTray) return { focus: true, announce: null };
+	if (!chipShown) return { focus: false, announce: null };
+	return { focus: boxOnView, announce: said };
+}
+
 /** The mascot's size: full in a pane wide enough, smaller in a narrow one; the zoom keeps the face and its reactions at both. */
 export const mascotSizeFor = (paneWidth: number): { size: number; zoom: number } => (paneWidth > 0 && paneWidth < NARROW_PANE ? { size: 60, zoom: 1.25 } : { size: 80, zoom: 1.25 });
 
@@ -641,7 +678,10 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 	const [trayOpen, setTrayOpen] = useState(() => kept.text !== null);
 
 	// step: the conversation shows that it needs the person while a prompt waits for a model
-	useEffect(() => onWaiting?.(waiting), [onWaiting, waiting]);
+	// a block, not an arrow's value: whatever the host's callback returns must not reach React as a cleanup
+	useEffect(() => {
+		onWaiting?.(waiting);
+	}, [onWaiting, waiting]);
 	useEffect(() => () => onWaiting?.(false), [onWaiting]);
 	settled.current = ready && kept.text === null;
 
@@ -711,15 +751,31 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 	// goes back to the box, unless a prompt that waited went out or the person went elsewhere meanwhile
 	const [announce, setAnnounce] = useState('');
 	const focusBox = useRef(false);
+	// step: the chip showed since the model was last ready. A model can also turn ready by a read of its own
+	// (back from Settings, the window's focus): the chip and the tray fold all the same and take the focus
+	// with them, so that is handed to the box and announced too
+	const chipShown = useRef(false);
+	if (readiness.kind === 'connect') chipShown.current = true;
+	// what was read last, for the hand-off below: only the ready transition starts it, not each new read
+	const lastRead = useRef(read);
+	lastRead.current = read;
 	const onConnected = (provider: string): void => {
 		setAnnounce(connectedText(provider));
 		focusBox.current = true;
 		reread(true);
 	};
+	// step: the chip shows again (a connection removed): the status line empties, so the next connect is read even if it says the same
 	useEffect(() => {
-		if (!focusBox.current || !ready) return;
+		if (readiness.kind === 'connect') setAnnounce('');
+	}, [readiness.kind]);
+	useEffect(() => {
+		if (!ready) return;
+		const boxOnView = !!boxRef.current && boxRef.current.getClientRects().length > 0;
+		const handOff = readyHandOff(focusBox.current, chipShown.current, modelReadyText(lastRead.current, turnModel.current), boxOnView);
 		focusBox.current = false;
-		focusBoxAfterConnect(boxRef.current, trayRef.current, sent.current);
+		chipShown.current = false;
+		if (handOff.announce) setAnnounce(handOff.announce);
+		if (handOff.focus) focusBoxAfterConnect(boxRef.current, trayRef.current, sent.current);
 	}, [ready]);
 
 	// step: the mascot is the screen's face: large, and smaller in a narrow pane

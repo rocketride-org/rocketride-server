@@ -185,7 +185,8 @@ function elementsUnder(node: FakeNode): FakeElement[] {
 /** The page: the stand-in document, the tour's key listeners, and its animation frames run by hand. */
 interface FakePage {
 	document: FakeDocument;
-	keys: ((e: unknown) => void)[];
+	/** The window's keydown listeners, with whether each listens in the capture phase. */
+	keys: { fn: (e: unknown) => void; capture: boolean }[];
 	frames: Map<number, () => void>;
 	uninstall: () => void;
 }
@@ -193,7 +194,7 @@ interface FakePage {
 /** Installs the stand-in document as `document` / `window`. */
 function installFakeDom(): FakePage {
 	const document = new FakeDocument();
-	const keys: ((e: unknown) => void)[] = [];
+	const keys: { fn: (e: unknown) => void; capture: boolean }[] = [];
 	const frames = new Map<number, () => void>();
 	let frameId = 0;
 	const globals = globalThis as unknown as Record<string, unknown>;
@@ -206,11 +207,12 @@ function installFakeDom(): FakePage {
 		self: {},
 		innerWidth: 1440,
 		innerHeight: 900,
-		addEventListener: (type: string, fn: (e: unknown) => void) => {
-			if (type === 'keydown') keys.push(fn);
+		addEventListener: (type: string, fn: (e: unknown) => void, options?: boolean | { capture?: boolean }) => {
+			if (type === 'keydown') keys.push({ fn, capture: options === true || (typeof options === 'object' && options.capture === true) });
 		},
 		removeEventListener: (type: string, fn: (e: unknown) => void) => {
-			if (type === 'keydown') keys.splice(keys.indexOf(fn), 1);
+			const at = keys.findIndex((k) => k.fn === fn);
+			if (type === 'keydown' && at >= 0) keys.splice(at, 1);
 		},
 	};
 	globals.document = document;
@@ -248,8 +250,9 @@ async function frame(page: FakePage): Promise<void> {
 /** Presses a key, as the tour hears it (on window, capture phase). */
 async function press(page: FakePage, key: string): Promise<void> {
 	const e = { key, target: page.document.body, shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, stopPropagation() {}, preventDefault() {} };
+	assert.ok(page.keys.length > 0 && page.keys.every((k) => k.capture), 'the tour hears keys on window in the capture phase');
 	await React.act(async () => {
-		for (const fn of [...page.keys]) fn(e);
+		for (const { fn } of [...page.keys]) fn(e);
 	});
 }
 

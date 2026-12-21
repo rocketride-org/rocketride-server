@@ -27,8 +27,9 @@
 // Coder mode: the way back to the desktop, then what the toolbar, the
 // sidebar, the editor area, the Documentation link, the account menu and the
 // status bar are. Builder mode: the start screen (prompt box, model
-// connection, starting points, your apps), the sessions list, the mode switch and the
-// account menu where Settings lives.
+// connection, starting points, your apps), the sessions list (or, with the
+// panel closed as the app opens, the rail tab that opens it), the mode switch
+// and the account menu where Settings lives.
 //
 // Stops point at elements marked `data-rr-tour`. The Coder list is fixed and
 // the tour passes over a stop whose element is not on the screen. The Builder
@@ -58,6 +59,13 @@ export const BUILDER_SETTLING = '[data-rr-tour="builder-prompt"][data-rr-tour-se
 export const BUILDER_IDEAS = '[data-rr-tour="builder-ideas"]';
 /** The start screen's "Your apps" list (only once the user has an app). */
 export const BUILDER_APPS = '[data-rr-tour="builder-apps"]';
+/** The sessions list in the open sidebar panel. */
+export const BUILDER_SESSIONS = '#rr-shell-sidebar [data-rr-tour="sessions"]';
+/**
+ * What opens the sessions list while the panel is closed: the rail's Agent
+ * tab, or the sidebar's expand button where there is no rail. At most one shows.
+ */
+export const BUILDER_SESSIONS_CLOSED = '#rr-shell-sidebar [role="tab"][data-rr-view="agent"], #rr-shell-sidebar [data-rr-tour="sidebar-expand"]';
 /**
  * A shell overlay (Settings, Account) or a modal dialog that is not the tour's
  * own: a tour waits until none is on view. The compact sidebar is a dialog
@@ -122,11 +130,12 @@ export const CODER_STOPS: readonly IGuidedTourStop[] = [
 ];
 
 export const CODER_WELCOME: IGuidedTourCard = {
-	title: 'Welcome to RocketRide',
-	text: 'A one-minute look around, so you know where everything is before you build.',
+	title: 'This is Coder',
+	text: 'Coder is the full workspace: your files, the pipeline canvas, the code editor and developer tools. A one-minute look at where everything is.',
 	icon: <RocketRideMark size={46} />,
 	chips: ['Your modules', 'Your files', 'Your editors'],
 	action: 'Show me around',
+	dismiss: 'Skip the tour',
 };
 
 export const CODER_FINISH: IGuidedTourCard = {
@@ -175,9 +184,18 @@ const IDEAS_AND_APPS_STOP: IGuidedTourStop = {
 
 const SESSIONS_STOP: IGuidedTourStop = {
 	id: 'sessions',
-	selector: '#rr-shell-sidebar [data-rr-tour="sessions"]',
+	selector: BUILDER_SESSIONS,
 	title: 'Your sessions',
 	text: 'Each chat is a session. Start a new one here, or go back to an earlier one.',
+	icon: <MessagesSquare size={ICON} />,
+};
+
+/** The sessions stop while the panel is closed (the app opens with it closed): it lights what opens the panel. */
+const SESSIONS_CLOSED_STOP: IGuidedTourStop = {
+	id: 'sessions',
+	selector: BUILDER_SESSIONS_CLOSED,
+	title: 'Your sessions',
+	text: 'Each chat is a session. They are in the Agent panel: open it here to start a new one or go back.',
 	icon: <MessagesSquare size={ICON} />,
 };
 
@@ -221,15 +239,17 @@ export const BUILDER_FINISH_CONNECT: IGuidedTourCard = {
 
 /**
  * The Builder tour's stops for the screen as it is: a stop whose element is
- * not on view is left out, and the starting points stop also covers "Your apps" when
- * that list shows.
+ * not on view is left out, the starting points stop also covers "Your apps"
+ * when that list shows, and the sessions stop lights the list when the panel
+ * is open, else what opens it.
  *
  * @param onScreen - Whether a selector matches an element on view.
  * @returns At most six stops, in order.
  */
 export function builderStops(onScreen: (selector: string) => boolean): IGuidedTourStop[] {
 	const ideas = onScreen(BUILDER_APPS) ? IDEAS_AND_APPS_STOP : IDEAS_STOP;
-	return [PROMPT_STOP, CONNECT_STOP, ideas, SESSIONS_STOP, MODE_STOP, SETTINGS_STOP].filter((stop) => (stop === ideas ? onScreen(BUILDER_IDEAS) : onScreen(stop.selector)));
+	const sessions = onScreen(BUILDER_SESSIONS) ? SESSIONS_STOP : SESSIONS_CLOSED_STOP;
+	return [PROMPT_STOP, CONNECT_STOP, ideas, sessions, MODE_STOP, SETTINGS_STOP].filter((stop) => (stop === ideas ? onScreen(BUILDER_IDEAS) : onScreen(stop.selector)));
 }
 
 /** One mode's tour: its stops, its two cards, and whether it can be skipped. */
@@ -270,10 +290,11 @@ export function coderStops(putAway: (selector: string) => boolean): IGuidedTourS
  * @param mode - The mode on screen.
  * @param onScreen - Whether a selector matches an element on view (Builder).
  * @param putAway - Whether a selector matches only hidden elements (Coder).
- * @returns The stops and cards. Neither mode's tour can be skipped.
+ * @returns The stops and cards. The Coder tour can be skipped; the Builder tour cannot.
  */
 export function tourFor(mode: RocketMode, onScreen: (selector: string) => boolean, putAway: (selector: string) => boolean = isPutAway): ModeTour {
-	if (mode === 'coder') return { stops: coderStops(putAway), welcome: CODER_WELCOME, finish: CODER_FINISH, skippable: false };
+	// step: a first Coder tour can come days into using the app, mid-task, so it can be skipped; the Builder tour cannot
+	if (mode === 'coder') return { stops: coderStops(putAway), welcome: CODER_WELCOME, finish: CODER_FINISH, skippable: true };
 	return { stops: builderStops(onScreen), welcome: BUILDER_WELCOME, finish: builderFinish(onScreen), skippable: false };
 }
 

@@ -23,10 +23,10 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-20T11:43:16.937Z
-// Source commit: 52a41c070a3f5f69bbf0d6b52faf15a5a01e7371
+// Generated:     2026-12-21T02:00:20.182Z
+// Source commit: b8200009ff9cce72086af3a91e30ee57077f6b70
 // Generator:     dts-bundle-generator@9.5.1
-// Produced by:   ./builder shell:freeze
+// Produced by:   ./builder shell:remint
 // =============================================================================
 
 // ===== BEGIN FROZEN BUNDLE — do not edit =====
@@ -17882,7 +17882,7 @@ export interface IChatViewProps {
     emptySlot?: React$1.ReactNode;
     /** Optional node rendered before the input field (reserved for future attachments). */
     leadingInputSlot?: React$1.ReactNode;
-    /** A row of the host's controls above the input row (see ChatInputFieldProps.controlsRow). */
+    /** The host's controls along the bottom edge of the composer's box (see ChatInputFieldProps.controlsRow). */
     controlsRow?: {
         start?: React$1.ReactNode;
         end?: React$1.ReactNode;
@@ -18003,8 +18003,8 @@ export interface TextResult {
  * @param props - {@link IChatViewProps}. The composer is disabled whenever
  *   `isConnected` is false; `emptyTitle` / `emptyDescription` configure the
  *   EmptyState for new conversations; `leadingInputSlot` is rendered before the
- *   input (reserved for future attachments); `controlsRow` puts the host's
- *   controls in a row of their own above the input; `turn` adds Stop (and Esc) while
+ *   input (reserved for future attachments); `controlsRow` makes the composer
+ *   one box with the host's controls along its bottom edge; `turn` adds Stop (and Esc) while
  *   a turn runs and Edit and Remove on queued messages; `onCardAction` handles
  *   the links and buttons of a row's card.
  * @returns The chat view element.
@@ -18039,9 +18039,10 @@ export interface ChatInputFieldProps {
     /** Optional node rendered before the input field (reserved for attachments). */
     leadingInputSlot?: React$1.ReactNode;
     /**
-     * The host's controls in a row of their own above the input row: `start` at
-     * the container's left edge, `end` at its right. With it the input row is
-     * centred and the input is at most two thirds of the container's width.
+     * The host's controls along the bottom edge of the composer, which is then
+     * one bordered box at the chat column's width with the input on top: `start`
+     * at the left, `end` at the right before Stop and Send. The bar wraps in a
+     * narrow container.
      */
     controlsRow?: {
         start?: React$1.ReactNode;

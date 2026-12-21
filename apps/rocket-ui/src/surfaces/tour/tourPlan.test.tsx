@@ -14,7 +14,7 @@ import { test } from 'node:test';
 
 import type { RocketMode } from '../mode/rocketMode';
 import { APP_ID, BUILDER_KEY, CODER_KEY, REPLAY_KEY, closedHoldsBack, isLegacy, isReplay, tourDue, tourKeysToClear, tourKeysToMark, tourKeysToReset, tourWaitsForStart, type TourSeen } from './tourPlan';
-import { BUILDER_APPS, BUILDER_CONNECT, BUILDER_FINISH, BUILDER_FINISH_CONNECT, BUILDER_IDEAS, BUILDER_PROMPT, CODER_FINISH, CODER_STOPS, CODER_WELCOME, OPEN_OVERLAY, builderFinish, builderStops, isOnScreen, tourFor } from './tourStops';
+import { BUILDER_APPS, BUILDER_CONNECT, BUILDER_FINISH, BUILDER_FINISH_CONNECT, BUILDER_IDEAS, BUILDER_PROMPT, BUILDER_SESSIONS, BUILDER_SESSIONS_CLOSED, CODER_FINISH, CODER_STOPS, CODER_WELCOME, OPEN_OVERLAY, builderFinish, builderStops, isOnScreen, tourFor } from './tourStops';
 
 // =============================================================================
 // HELPERS
@@ -56,7 +56,7 @@ function screen(...shown: string[]): (selector: string) => boolean {
 	return (selector) => shown.includes(selector);
 }
 
-const SESSIONS = '#rr-shell-sidebar [data-rr-tour="sessions"]';
+const SESSIONS = BUILDER_SESSIONS;
 const MODE = '[data-rr-tour="mode-switch"]';
 const ACCOUNT = '#rr-shell-sidebar [data-rr-tour="account"]';
 const FULL = [BUILDER_PROMPT, BUILDER_CONNECT, BUILDER_IDEAS, SESSIONS, MODE, ACCOUNT];
@@ -96,17 +96,38 @@ test('with a model ready (no connect card) the finish card leads to the prompt b
 	assert.equal(tour.finish.action, 'Start building');
 });
 
-test('Builder mode leaves out what is not on screen (no connect card, a collapsed sidebar)', () => {
+test('Builder mode leaves out what is not on screen (no connect card, the compact drawer closed)', () => {
 	const ids = builderStops(screen(BUILDER_PROMPT, BUILDER_IDEAS, MODE)).map((s) => s.id);
 	assert.deepEqual(ids, ['builder-prompt', 'builder-ideas', 'mode-switch']);
 });
 
-test("neither mode's tour can be skipped, and neither welcome card offers a way out", () => {
-	for (const tour of [tourFor('builder', screen(...FULL)), tourFor('coder', screen(), () => false)]) {
-		assert.equal(tour.skippable, false);
-		assert.equal(tour.welcome.dismiss, undefined, tour.welcome.title);
-		assert.equal(tour.finish.dismiss, undefined, tour.finish.title);
-	}
+test('a new account opens Builder with the panel closed: the sessions stop lights the Agent tab that opens it', () => {
+	const stops = builderStops(screen(BUILDER_PROMPT, BUILDER_CONNECT, BUILDER_IDEAS, BUILDER_SESSIONS_CLOSED, MODE, ACCOUNT));
+	assert.deepEqual(
+		stops.map((s) => s.id),
+		['builder-prompt', 'builder-connect', 'builder-ideas', 'sessions', 'mode-switch', 'account']
+	);
+	const sessions = stops.find((s) => s.id === 'sessions');
+	assert.equal(sessions?.selector, BUILDER_SESSIONS_CLOSED);
+	assert.match(sessions?.text ?? '', /^Each chat is a session\. They are in the Agent panel/);
+});
+
+test('with the panel open the sessions stop lights the list itself, though the Agent tab shows too', () => {
+	const sessions = builderStops(screen(...FULL, BUILDER_SESSIONS_CLOSED)).find((s) => s.id === 'sessions');
+	assert.equal(sessions?.selector, BUILDER_SESSIONS);
+});
+
+test('the Builder tour cannot be skipped and its welcome card offers no way out', () => {
+	const tour = tourFor('builder', screen(...FULL));
+	assert.equal(tour.skippable, false);
+	assert.equal(tour.welcome.dismiss, undefined);
+	assert.equal(tour.finish.dismiss, undefined);
+});
+
+test('the Coder tour can be skipped, from its welcome card too', () => {
+	const tour = tourFor('coder', screen(), () => false);
+	assert.equal(tour.skippable, true);
+	assert.equal(tour.welcome.dismiss, 'Skip the tour');
 });
 
 test('with "Your apps" on screen the ideas stop covers both, and the count stays at six', () => {
@@ -117,9 +138,11 @@ test('with "Your apps" on screen the ideas stop covers both, and the count stays
 	assert.ok(ideas.selector.includes(BUILDER_IDEAS) && ideas.selector.includes(BUILDER_APPS));
 });
 
-test('both modes welcome people to RocketRide, not to a mode', () => {
+test('Builder welcomes people to RocketRide; Coder says what Coder is', () => {
 	assert.equal(tourFor('builder', screen(...FULL)).welcome.title, 'Welcome to RocketRide');
-	assert.equal(tourFor('coder', screen(), () => false).welcome.title, 'Welcome to RocketRide');
+	const coder = tourFor('coder', screen(), () => false).welcome;
+	assert.equal(coder.title, 'This is Coder');
+	assert.match(coder.text, /files, the pipeline canvas, the code editor and developer tools/);
 });
 
 test('the starting points stop says what a starting point does, with or without "Your apps"', () => {
@@ -139,11 +162,12 @@ test('the mode stop says what Coder gives access to', () => {
 
 test('Builder copy: sentence case, no em dashes, short', () => {
 	const tour = tourFor('builder', screen(...FULL, BUILDER_APPS));
-	for (const text of [...tour.stops.flatMap((s) => [s.title, s.text]), tour.welcome.title, tour.welcome.text, tour.finish.title, tour.finish.text]) {
+	const stops = [...tour.stops, ...builderStops(screen(BUILDER_SESSIONS_CLOSED))];
+	for (const text of [...stops.flatMap((s) => [s.title, s.text]), tour.welcome.title, tour.welcome.text, tour.finish.title, tour.finish.text]) {
 		assert.ok(!text.includes('\u2014'), text);
 		assert.ok(text.length <= 100, text);
 	}
-	for (const s of tour.stops) assert.equal(s.selector.includes('aria-label'), false, s.id);
+	for (const s of stops) assert.equal(s.selector.includes('aria-label'), false, s.id);
 });
 
 // =============================================================================
@@ -321,6 +345,22 @@ test('Builder in the compact layout with the drawer closed leaves out Your sessi
 			tour.stops.map((s) => s.id),
 			['builder-prompt', 'builder-connect', 'builder-ideas', 'mode-switch']
 		);
+	});
+});
+
+/** An element in the closed workbench panel (display: none): no box at all. */
+const inClosedPanel: FakeElement = { box: { left: 0, top: 0, width: 0, height: 0 }, visibility: 'visible' };
+/** The rail's Agent tab: always on view. */
+const railTab: FakeElement = { box: { left: 0, top: 60, width: 48, height: 40 }, visibility: 'visible' };
+
+test('Builder on a wide window with the panel closed (a new account) keeps Your sessions, on the Agent tab', () => {
+	onPage({ [BUILDER_PROMPT]: [shown], [BUILDER_CONNECT]: [shown], [BUILDER_IDEAS]: [shown], [MODE]: [shown], [SESSIONS]: [inClosedPanel], [BUILDER_SESSIONS_CLOSED]: [railTab], [ACCOUNT]: [shown] }, () => {
+		const stops = tourFor('builder', isOnScreen).stops;
+		assert.deepEqual(
+			stops.map((s) => s.id),
+			['builder-prompt', 'builder-connect', 'builder-ideas', 'sessions', 'mode-switch', 'account']
+		);
+		assert.equal(stops[3].selector, BUILDER_SESSIONS_CLOSED);
 	});
 });
 
