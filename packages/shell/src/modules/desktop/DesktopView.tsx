@@ -617,6 +617,30 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		const timer = setTimeout(() => setEditIn(false), 480);
 		return () => clearTimeout(timer);
 	}, [editing]);
+	// Groups made with "+ New group" this time: one still empty when its naming is cancelled, or when edit mode ends, goes again
+	const madeGroups = useRef<Set<string>>(new Set());
+	const dropIfEmpty = (ids: readonly string[]): void => {
+		apply((d) => {
+			let next = d;
+			for (const id of ids) {
+				if (next.groups.find((group) => group.id === id)?.apps.length !== 0) continue;
+				const result = deleteGroup(next, id);
+				if ('doc' in result) next = result.doc;
+			}
+			// No "Deleted" toast: the person never kept it
+			return { doc: next };
+		});
+	};
+	// Edit mode ended (Done, Escape, a tour step): nothing is being named any more
+	useEffect(() => {
+		if (editing) return;
+		setRenaming(null);
+		if (madeGroups.current.size === 0) return;
+		const ids = Array.from(madeGroups.current);
+		madeGroups.current.clear();
+		dropIfEmpty(ids);
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- runs only when edit mode starts or ends
+	}, [editing]);
 
 	// Find: names only, over every group (a collapsed one opens for the search
 	// only; nothing is saved). On only with the header row; off, the text is
@@ -1018,6 +1042,9 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 
 	/**
 	 * Ends a rename: a new name is saved; none, or the same one, changes nothing.
+	 * A group just made with "+ New group" whose naming is cancelled (Escape, or
+	 * no name) goes again if it is still empty. The same name kept on a blur leaves
+	 * it: pressing a tile blurs the field first, and that tile may be on its way in.
 	 *
 	 * @param gid - The group.
 	 * @param name - The name typed, or null when cancelled.
@@ -1025,7 +1052,14 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	 */
 	const finishRename = (gid: string, name: string | null, current: string): void => {
 		setRenaming(null);
+		if (madeGroups.current.has(gid) && (name === null || name.trim() === '')) {
+			madeGroups.current.delete(gid);
+			dropIfEmpty([gid]);
+			return;
+		}
 		if (name === null || name.trim() === current) return;
+		// A group the person named is theirs to keep, empty or not
+		madeGroups.current.delete(gid);
 		apply((d) => renameGroup(d, gid, name));
 	};
 
@@ -1110,7 +1144,9 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const newGroup = (): void => {
 		const id = newGroupId();
 		const made = apply((d) => createGroup(d, id));
-		if (made && 'doc' in made) setRenaming(id);
+		if (!made || !('doc' in made)) return;
+		madeGroups.current.add(id);
+		setRenaming(id);
 	};
 
 	// Slim lines: the ones that appear open from nothing, 30ms apart; the ones that go fold away in place

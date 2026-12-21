@@ -31,6 +31,7 @@ import test, { afterEach, mock } from 'node:test';
 import React, { Children, createElement, Fragment, isValidElement, type CSSProperties } from 'react';
 import { Banner } from '../../components/banner/Banner';
 import { Button } from '../../components/button/Button';
+import { toastStore } from '../../components/toast/Toast';
 import type { FirstUseMode } from '../../components/workspace/firstUse';
 import { ConnectionManager } from '../../connection/connection';
 import { ShellIdentityContext } from '../../hooks/useAuthUser';
@@ -478,6 +479,30 @@ test('editing draws every group with headings and the New group well; Escape end
 	tree = view.render();
 	assert.equal(pencilOf(tree)?.['aria-pressed'], false);
 	assert.equal(buttonWith(tree, 'New group'), undefined);
+});
+
+test('a new group left unnamed goes again with no toast: at once on Escape, or when edit mode ends', () => {
+	mock.method(ConnectionManager.getInstance(), 'getClient', () => ({ account: { setDesktop: () => new Promise(() => {}) } }));
+	toastStore.clear();
+	const view = holdWithLayout(READING_LAYOUT);
+	pencilOf(view.render())?.onClick();
+	// The groups drawn for editing (a line on its way out has no edit controls)
+	const ids = () => groupsOf(view.render()).filter((group) => group.controls.editing).map((group) => group.group.id);
+	// Escape while naming it
+	buttonWith(view.render(), 'New group')?.props.onClick();
+	let made = groupsOf(view.render()).find((group) => group.controls.renaming);
+	assert.ok(made);
+	made.controls.onRename(null);
+	assert.deepEqual(ids(), ['mine', 'g_reading']);
+	// The name kept on a blur, then edit mode ends (seen again in edit mode, where empty groups show)
+	buttonWith(view.render(), 'New group')?.props.onClick();
+	made = groupsOf(view.render()).find((group) => group.controls.renaming);
+	made?.controls.onRename('New group');
+	assert.equal(ids().length, 3);
+	(view.render().props as AnyProps).onKeyDown({ key: 'Escape', target: { closest: () => null } });
+	pencilOf(view.render())?.onClick();
+	assert.deepEqual(ids(), ['mine', 'g_reading']);
+	assert.equal(toastStore.get(), null);
 });
 
 test('rule 0: Move to moves the tile with one layout write, never an add or a remove, and says so', () => {
