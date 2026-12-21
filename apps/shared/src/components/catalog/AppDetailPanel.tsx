@@ -187,6 +187,21 @@ const ApiGroup: React.FC<ApiGroupProps> = ({ s, title, hint, rows, idOf, onEndpo
  * Shows hero header with icon, app name, pricing info, stats bar, and description;
  * an agent's panel ends with its API (its address, its sources, its other nodes).
  */
+/**
+ * The element the Catalog page scrolls in: the nearest ancestor that scrolls
+ * (a host may scroll a div of its own, not the window), else the document.
+ *
+ * @param el - An element on the page.
+ * @returns The scrolling element, or null with no document.
+ */
+export function scrollerOf(el: Element | null): Element | null {
+	for (let at = el?.parentElement; at; at = at.parentElement) {
+		const y = getComputedStyle(at).overflowY;
+		if (y === 'auto' || y === 'scroll') return at;
+	}
+	return typeof document === 'undefined' ? null : document.scrollingElement;
+}
+
 export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 	app, t, open, onClose, ctaLabel, onCta, ctaQuiet = false, onCancelRequest, notice, isMobile = false, justAdded = false, variant = 'drawer', workspaceName, reportTo, viewerDeveloperId,
 }) => {
@@ -198,8 +213,9 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 	const appId = app?.id;
 	useEffect(() => {
 		if (!page || !appId) return;
-		titleRef.current?.focus();
-		window.scrollTo(0, 0);
+		titleRef.current?.focus({ preventScroll: true });
+		const scroller = scrollerOf(titleRef.current);
+		if (scroller) scroller.scrollTop = 0;
 	}, [page, appId]);
 	const [readmeContent, setReadmeContent] = useState('');
 

@@ -23,7 +23,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, EmptyState, checkoutAppOf, formatCategory, getShellApi } from 'shell';
 import type { AppManifestEntry } from 'shell';
-import { AppDetailPanel } from './AppDetailPanel';
+import { AppDetailPanel, scrollerOf } from './AppDetailPanel';
 import { AppListRowSkeleton } from './AppListRowSkeleton';
 import { CatalogBody } from './CatalogBody';
 import { CatalogParts, partsLabel } from './CatalogPartsView';
@@ -254,12 +254,14 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		[listing, shownApps, loading, loadingMore, failed, timedOut],
 	);
 	const closeListing = useCallback(() => onCloseListing?.(), [onCloseListing]);
-	// The listing page starts at the top: the Catalog's scroll is kept when a
-	// listing is opened and put back when the address leaves it
-	const listScroll = useRef<number | null>(null);
+	// The listing page starts at the top: the Catalog's scroll (in whatever
+	// element the page scrolls in) is kept when a listing is opened and put
+	// back when the address leaves it
+	const rootRef = useRef<HTMLDivElement | null>(null);
+	const listScroll = useRef<{ el: Element; top: number } | null>(null);
 	useEffect(() => {
-		if (listing || listScroll.current === null) return;
-		window.scrollTo(0, listScroll.current);
+		if (listing || !listScroll.current) return;
+		listScroll.current.el.scrollTop = listScroll.current.top;
 		listScroll.current = null;
 	}, [listing]);
 
@@ -269,7 +271,8 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		if (onOpenListing) {
 			if (listing && listingMatches(app, listing)) return;
 			onEvent?.({ type: 'view', appId: app.id });
-			if (!listing) listScroll.current = window.scrollY;
+			const scroller = listing ? null : scrollerOf(rootRef.current);
+			if (scroller) listScroll.current = { el: scroller, top: scroller.scrollTop };
 			onOpenListing(app);
 			return;
 		}
@@ -365,7 +368,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 	// the failure and Retry, or "Not in the Catalog"
 	if (listingShown) {
 		return (
-			<div style={{ fontFamily: t.font, color: t.textPri }}>
+			<div ref={rootRef} style={{ fontFamily: t.font, color: t.textPri }}>
 				<style>{KEYFRAMES}</style>
 				{listingShown.kind === 'entry' ? (
 					<AppDetailPanel
@@ -406,7 +409,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 	}
 
 	return (
-		<div style={{ fontFamily: t.font, color: t.textPri }}>
+		<div ref={rootRef} style={{ fontFamily: t.font, color: t.textPri }}>
 			<style>{KEYFRAMES}</style>
 
 			{/* Category pills */}
