@@ -93,16 +93,25 @@ test('with groups, Day 1 is sized from the tiles it draws, not a team app the pe
 	assert.equal(grid?.props.layout.cols, 1);
 });
 
-test('a move to another group while editing in Day 1 ends Day 1, so the tile never leaves the screen', () => {
+test('editing holds Day 1: a tile moved to another group stays on screen in the block, and Done ends it', () => {
 	mock.method(ConnectionManager.getInstance(), 'getClient', () => ({ account: { setDesktop: () => new Promise(() => {}) } }));
 	const apps = tiles(3);
 	withLayout({ version: 1, groups: [{ id: 'mine', name: 'My apps', collapsed: false, apps: entries(apps) }, { id: 'g_tools', name: 'Tools', collapsed: false, apps: [] }] });
 	const view = hold({ composed: true, apps });
-	const header = find(view.render(), isType(ComposedHeader));
-	find(header?.props.afterGreeting, (el) => el.type === 'button')?.props.onClick();
+	const pencil = () => find(find(view.render(), isType(ComposedHeader))?.props.afterGreeting, (el) => el.type === 'button');
+	pencil()?.props.onClick();
 	const tiled = find(view.render(), isType(ComposedGrid));
 	(tiled?.props.renderTile(apps[0], tiled.props.layout.tile) as React.ReactElement).props.moveTo.onMove('g_tools');
-	const tree = view.render();
-	assert.equal(find(tree, isType(ComposedGrid)), undefined);
-	assert.deepEqual(findAll(tree, isType(DesktopAppCard)).map((card) => card.props.app.id).sort(), apps.map((app) => app.id));
+	const grid = find(view.render(), isType(ComposedGrid));
+	assert.ok(grid);
+	assert.deepEqual(findAll(grid, isType(DesktopAppCard)).map((card) => card.props.app.id).sort(), apps.map((app) => app.id));
+	pencil()?.props.onClick();
+	assert.equal(find(view.render(), isType(ComposedGrid)), undefined);
+});
+
+test('a member with a team group the server made still gets Day 1, the team apps in the block after her own', () => {
+	const [own, ...team] = tiles(3).map((app, i) => (i ? ({ ...app, rung: 'team' } as DesktopApp) : app));
+	withLayout({ version: 1, groups: [{ id: 'mine', name: 'My apps', collapsed: false, apps: entries([own]) }, { id: 'team-t1', name: 'Team A', collapsed: false, apps: team.map((app) => ({ id: app.id, by: ['team:t1'] })) }] });
+	const grid = find(hold({ composed: true, apps: [own, ...team] }).render(), isType(ComposedGrid));
+	assert.deepEqual(grid?.props.apps.map((app: DesktopApp) => app.id), [own, ...team].map((app) => app.id));
 });

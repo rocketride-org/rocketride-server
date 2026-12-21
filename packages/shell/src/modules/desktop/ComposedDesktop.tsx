@@ -21,6 +21,9 @@ const S = {
 	end: { display: 'flex', justifyContent: 'center', marginTop: 16 } as CSSProperties,
 };
 
+/** The pencil and the gap before it, in px. */
+const PENCIL_ROOM = 40;
+
 /**
  * The Day 1 header: the greeting, the pencil after it, and the Find field under it.
  *
@@ -49,7 +52,8 @@ export function ComposedHeader({
 }): React.ReactElement {
 	return (
 		<div className={className} style={{ ...S.header, paddingTop: layout.padTop, marginBottom: layout.headGap }} {...{ [HEADER_ATTR]: '' }}>
-			<div style={S.line}>
+			{/* The words stay centred: the pencil hangs after them (its width and gap padded on the left) */}
+			<div style={afterGreeting ? { ...S.line, paddingLeft: PENCIL_ROOM } : S.line}>
 				{/* data-rr-private comes after the host's attributes, so the built-in masking marker cannot be overridden */}
 				<h1
 					{...greetingAttrs}
@@ -75,26 +79,34 @@ export function ComposedHeader({
 }
 
 /**
- * The Day 1 block of tiles: one centred grid, moved left of centre only to keep clear of the open plan box.
+ * The grid of one Day 1 block: its columns at the Day 1 tile width.
  *
- * @param props - The layout, the apps and how to draw one.
- * @returns The grid.
+ * @param layout - The layout.
+ * @returns The grid's style.
  */
-export function ComposedGrid({ layout, apps, renderTile }: { layout: Day1Layout; apps: readonly DesktopApp[]; renderTile: (app: DesktopApp, size: Day1TileSize) => ReactNode }): React.ReactElement {
+export function day1GridStyle(layout: Day1Layout): CSSProperties {
+	return { display: 'grid', gridTemplateColumns: `repeat(${layout.cols}, ${layout.tile.width}px)`, gap: `${layout.rowGap}px ${layout.colGap}px` };
+}
+
+/**
+ * The Day 1 block: one centred column, moved left of centre only to keep
+ * clear of the open plan box. It holds one grid of tiles, or, while the
+ * Desktop is frozen with tiles in more than one group, the groups as given.
+ *
+ * @param props - The layout, and the apps and how to draw one, or the groups drawn.
+ * @returns The block.
+ */
+export function ComposedGrid({ layout, apps, renderTile, children }: { layout: Day1Layout; apps: readonly DesktopApp[]; renderTile: (app: DesktopApp, size: Day1TileSize, index: number) => ReactNode; children?: ReactNode }): React.ReactElement {
+	const place: CSSProperties = { width: layout.blockW, flex: 'none', alignSelf: 'center', marginLeft: 2 * layout.shift };
+	if (children != null)
+		return (
+			<div data-rr-desktop-day1="" style={place}>
+				{children}
+			</div>
+		);
 	return (
-		<div
-			data-rr-desktop-day1=""
-			style={{
-				display: 'grid',
-				gridTemplateColumns: `repeat(${layout.cols}, ${layout.tile.width}px)`,
-				gap: `${layout.rowGap}px ${layout.colGap}px`,
-				width: layout.blockW,
-				flex: 'none',
-				alignSelf: 'center',
-				marginLeft: 2 * layout.shift,
-			}}
-		>
-			{apps.map((app) => renderTile(app, layout.tile))}
+		<div data-rr-desktop-day1="" style={{ ...day1GridStyle(layout), ...place }}>
+			{apps.map((app, i) => renderTile(app, layout.tile, i))}
 		</div>
 	);
 }

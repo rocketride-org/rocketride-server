@@ -41,7 +41,7 @@ import { findTiles, offDesktopRows, type FindGroup } from './findDesktop';
 import { FirstUseDialog } from './FirstUseDialog';
 import { ADD_ATTR, HEADER_ATTR, TILE_MENU_STOP, desktopTour, tourMenuApp } from './desktopTour';
 import { startAppName, startChanges } from './firstUseApps';
-import { COPY, canMoveGroup, createGroup, deleteGroup, drawnGroups, dropResult, moveApp, moveGroup, newGroupId, readLayout, renameGroup, setCollapsed, showGroups, type EditResult, type LayoutDoc, type ShownGroup } from './groups';
+import { COPY, canMoveGroup, createGroup, day1Groups, deleteGroup, drawnGroups, dropResult, moveApp, moveGroup, newGroupId, readLayout, renameGroup, setCollapsed, showGroups, type EditResult, type LayoutDoc, type ShownGroup } from './groups';
 import { useDesktopLayout } from './useDesktopLayout';
 import { useDeskDrag } from './useDeskDrag';
 import { EditBar } from './EditBar';
@@ -50,7 +50,7 @@ import { useWallpaper } from './useWallpaper';
 import { PLAIN } from './wallpapers';
 import { GROUP, GROUP_IS, injectEditStyles } from './editStyles';
 import { EDIT_IN } from './tileStyles';
-import { useStaggerReveal } from './useStaggerReveal';
+import { injectTileMotion, useStaggerReveal } from './useStaggerReveal';
 import { APP_TRACK_MIN, DESK_COLUMN_MAX, tileGridStyle } from './tileStyle';
 import { useTileStyle } from './useTileStyle';
 import { createShellDesktopAdapter, defaultLaunch, launchAgent } from './adapter';
@@ -58,10 +58,10 @@ import { isAgent } from './launch';
 import { dayPart } from './greeting';
 import { EDIT_BUTTON, EDIT_TIP, EDIT_TIP_SIDE, EDIT_WAITING, EDIT_WRAP, HEAD_ENTER, NAME_IN, injectHeaderStyles } from './headerStyles';
 import { installKeyboardMode } from '../../util/keyboardMode';
-import { ComposedGrid, ComposedHeader } from './ComposedDesktop';
-import { useComposed } from './useComposed';
+import { ComposedGrid, ComposedHeader, day1GridStyle } from './ComposedDesktop';
+import { markFirstDay, useComposed } from './useComposed';
 import { useFlip } from './useFlip';
-import type { Day1TileSize } from './day1Layout';
+import type { Day1Layout, Day1TileSize } from './day1Layout';
 import { PlanTokensCard } from '../billing/components/PlanTokensCard';
 import { usePlanBoxMinimised } from '../billing/usePlanBoxMinimised';
 import { isMinimised, MINIMISED_BELOW, railOn } from '../billing/planBox';
@@ -609,17 +609,22 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		) : (
 			dayPart()
 		));
-	// The header fades in as the Desktop enters (not when it changes look later)
+	// The Desktop enters when it mounts and when its first apps arrive: the header fades in and the tiles
+	// settle in one after another (not when it changes look later)
+	const populated = apps.length > 0;
 	const [entering, setEntering] = useState(true);
+	const wasPopulated = useRef(populated);
 	useEffect(() => {
+		if (populated && !wasPopulated.current) setEntering(true);
+		wasPopulated.current = populated;
+	}, [populated]);
+	useEffect(() => {
+		if (!entering) return;
 		const timer = setTimeout(() => setEntering(false), 700);
 		return () => clearTimeout(timer);
-	}, []);
-
-	// Staggered entrance cascade. Reset only on the empty→populated
-	// transition so the batch cascades in once on load; later add/remove lets
-	// individual cards animate on their own mount without re-cascading.
-	const reveal = useStaggerReveal(apps.length > 0 ? 'apps' : 'empty');
+	}, [entering]);
+	const reveal = useStaggerReveal(populated ? 'apps' : 'empty', entering);
+	injectTileMotion();
 
 	// --- First use: the question, then the tour ------------------------------------
 	// Both wait for the workspace file: until it is read the record is unknown,
@@ -633,20 +638,25 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const gridStyle = useMemo(() => tileGridStyle(tileStyle, phoneGrid), [tileStyle, phoneGrid]);
 
 	// Day 1: one group of up to six apps draws centred, the greeting sized to
-	// the window. Derived, never stored: it holds while the Desktop is searched
-	// or dragged in, and ends for the session once it no longer fits (a move to
-	// another group while editing ends it, so the moved tile stays on screen).
-	const day1Groups = useMemo(() => (ownGroups ? ownGroups.map((group) => group.apps.length) : [apps.length]), [ownGroups, apps.length]);
-	// Its tiles: the one group that has apps (the Desktop's own order without groups)
-	const day1Group = ownGroups?.find((group) => group.apps.length > 0);
+	// the window. Derived, never stored: it holds while the Desktop is edited,
+	// searched or dragged in (every group with tiles then draws inside the
+	// block, so a moved tile stays on screen), and is weighed again when that
+	// ends. A group of only team or workspace apps the server made counts with My apps.
+	const d1Shown = useMemo(() => (ownGroups ? day1Groups(ownGroups) : null), [ownGroups]);
+	const d1Counts = useMemo(() => (d1Shown ? d1Shown.map((group) => ({ id: group.id, n: group.apps.length })) : [{ id: 'all', n: apps.length }]), [d1Shown, apps.length]);
+	// Its blocks: the groups with tiles (one, unless frozen), else the Desktop's own order without groups
+	const d1Blocks = d1Shown ? d1Shown.filter((group) => group.apps.length > 0) : null;
+	const frozen = editing || query.trim() !== '' || drag !== null;
+	/** The group an app is in, for Move to and drag (Day 1 may draw it in My apps' block). */
+	const gidOf = (id: string): string | undefined => ownGroups?.find((group) => group.apps.some((app) => app.id === id))?.id;
 	const planOpen = rail && open;
 	const day1 = useComposed({
 		workspaceId: authUser?.defaultOrgId ?? '',
 		live: viewport,
-		groups: day1Groups,
+		groups: d1Counts,
 		// Sized from the tiles drawn, before Find filters them (so typing never reflows)
-		n: day1Group ? day1Group.apps.length : apps.length,
-		frozen: query.trim() !== '' || drag !== null,
+		n: d1Blocks ? Math.max(0, ...d1Blocks.map((group) => group.apps.length)) : apps.length,
+		frozen,
 		// Day 1 is sized to the window, so never inside the side column, which takes part of it
 		enabled: composed && showHeader && !sideColumn,
 		planOpen,
@@ -671,9 +681,11 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const answer = useCallback(
 		(mode: FirstUseMode) => {
 			const desktop = apps.map((a) => a.id);
+			// A first day: the starter apps may start Day 1 with as many as fit
+			markFirstDay(authUser?.defaultOrgId ?? '');
 			void startDesktop(mode, desktop, adapter, record.setMode).then(setFailedAdds);
 		},
-		[apps, adapter, record],
+		[apps, adapter, record, authUser?.defaultOrgId],
 	);
 
 	const menuAppId = tourMenuApp(record.mode, apps);
@@ -697,7 +709,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	 * @param app - The app.
 	 * @param i - Its place in the entrance cascade, counted across the whole Desktop.
 	 * @param gid - The group it is in, when the Desktop has groups (Move to and drag).
-	 * @param day1Size - Its Day 1 size, in the Day 1 look (which has no entrance cascade).
+	 * @param day1Size - Its Day 1 size, in the Day 1 look.
 	 * @returns The card.
 	 */
 	const renderCard = (app: DesktopApp, i: number, gid?: string, day1Size?: Day1TileSize): React.ReactElement => (
@@ -709,7 +721,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			status={statusOf(app.id)}
 			allowRemove={allowRemove}
 			resolveIcon={resolveIcon}
-			animStyle={day1Size ? undefined : reveal.getItemStyle(i)}
+			animStyle={reveal.getItemStyle(i)}
 			tourDots={tourStop === TILE_MENU_STOP && app.id === menuAppId}
 			menuOpen={menuFor === app.id}
 			onMenu={(on) => setMenuFor(on ? app.id : null)}
@@ -1014,6 +1026,26 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	};
 
 	/**
+	 * Day 1 while frozen with tiles in more than one group: each such group
+	 * under its heading, at the Day 1 tile size, inside the centred block.
+	 *
+	 * @param layoutDoc - The tidy layout.
+	 * @param blocks - The groups with tiles.
+	 * @param layout - The Day 1 layout.
+	 * @returns The groups.
+	 */
+	const renderDay1Groups = (layoutDoc: LayoutDoc, blocks: ShownGroup<DesktopApp>[], layout: Day1Layout): React.ReactNode => {
+		const ids = blocks.map((group) => group.id);
+		const grid = day1GridStyle(layout);
+		let index = 0;
+		return blocks.map((group) => (
+			<DesktopGroup key={group.id} group={group} heading collapsed={false} slim={false} gridStyle={grid} controls={groupControls(layoutDoc, group, false, false, ids)}>
+				{group.apps.filter(shownTile).map((app) => renderCard(app, index++, gidOf(app.id), layout.tile))}
+			</DesktopGroup>
+		));
+	};
+
+	/**
 	 * Escape on the Desktop ends editing; not while a name is being typed, and
 	 * not from a field or a menu (theirs closes them).
 	 *
@@ -1151,18 +1183,21 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			    With the person's groups, one grid per group, My apps first, drawn even on an empty Desktop;
 			    the add tile is the last cell of My apps. */}
 			{day1.layout ? (
-				// Day 1: the one group's tiles as one centred block, no add tile
+				// Day 1: the one group's tiles as one centred block, no add tile. Frozen with tiles in more
+				// than one group (a move while editing), each of those groups draws in the block under its heading.
 				<>
 					<ComposedGrid
 						layout={day1.layout}
-						apps={(day1Group ? day1Group.apps : apps).filter(shownTile)}
-						renderTile={(app, size) => renderCard(app, 0, day1Group?.id, size)}
-					/>
-					{/* While editing or dragging, the other groups as slim lines and the New group well, centred under the block */}
+						apps={(d1Blocks?.[0]?.apps ?? apps).filter(shownTile)}
+						renderTile={(app, size, i) => renderCard(app, i, gidOf(app.id), size)}
+					>
+						{doc && d1Blocks && d1Blocks.length > 1 ? renderDay1Groups(doc, d1Blocks, day1.layout) : undefined}
+					</ComposedGrid>
+					{/* While editing or dragging, the empty groups as slim lines and the New group well, centred under the block */}
 					{doc && (editing || tileDrag) && (
 						<div style={{ width: Math.max(day1.layout.blockW, 400), maxWidth: '100%' }}>
-							{(ownGroups ?? [])
-								.filter((group) => group.id !== day1Group?.id && group.apps.length === 0)
+							{(d1Shown ?? [])
+								.filter((group) => group.apps.length === 0)
 								.map((group, g, rest) => renderSlim(group, groupControls(doc, group, false, false, []), slimLine(group, rest[g + 1]?.id ?? null)))}
 							{renderWell()}
 						</div>

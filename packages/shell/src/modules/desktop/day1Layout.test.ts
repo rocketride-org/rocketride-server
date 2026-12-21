@@ -104,24 +104,42 @@ test('five apps fit a 760px window', () => {
 // THE COMPOSED LATCH
 // =============================================================================
 
-test('the Composed latch: starts at four apps or fewer, holds to six, ends for good; frozen and phone keep it', () => {
+/** Groups from app counts: the first is My apps, the rest g1, g2... */
+const gs = (...counts: number[]) => counts.map((n, at) => ({ id: at === 0 ? 'mine' : `g${at}`, n }));
+const ON: ComposedState = { on: true, endedBy: null };
+const OFF: ComposedState = { on: false, endedBy: null };
+
+test('the Composed latch: starts at four apps or fewer, holds to six, a seventh ends it for good; frozen and phone keep it', () => {
 	const cases: Array<[ComposedState, number[], { frozen?: boolean; phone?: boolean }, ComposedState]> = [
-		[null, [5], {}, false],
-		[null, [4], {}, true],
+		[null, [5], {}, OFF],
+		[null, [4], {}, ON],
 		[null, [0], {}, null],
 		[null, [], {}, null],
-		[true, [6], {}, true],
-		[true, [7], {}, false],
-		[true, [2, 1], {}, false],
-		[true, [2, 0], {}, true],
-		[false, [1], {}, false],
-		[true, [7], { frozen: true }, true],
-		[false, [3], { frozen: true }, false],
+		[ON, [6], {}, ON],
+		[ON, [7], {}, OFF],
+		[ON, [2, 0], {}, ON],
+		[OFF, [1], {}, OFF],
+		[ON, [7], { frozen: true }, ON],
+		[ON, [2, 1], { frozen: true }, ON],
 		[null, [3], { phone: true }, null],
-		[true, [9], { phone: true }, true],
-		[false, [1], { phone: true }, false],
+		[ON, [9], { phone: true }, ON],
 	];
-	for (const [state, groups, extra, want] of cases) {
-		assert.equal(composedNext(state, { groups, fit: 6, frozen: !!extra.frozen, phone: !!extra.phone }), want, `${state} ${groups} ${JSON.stringify(extra)}`);
+	for (const [state, counts, extra, want] of cases) {
+		assert.deepEqual(composedNext(state, { groups: gs(...counts), fit: 6, frozen: !!extra.frozen, phone: !!extra.phone }), want, `${JSON.stringify(state)} ${counts} ${JSON.stringify(extra)}`);
 	}
+});
+
+test('Day 1 comes back once the groups the person made that ended it are empty again', () => {
+	const at = (s: ComposedState, ...counts: number[]) => composedNext(s, { groups: gs(...counts), fit: 6, frozen: false, phone: false });
+	const ended = at(ON, 2, 1, 0);
+	assert.deepEqual(ended, { on: false, endedBy: ['g1'] });
+	assert.deepEqual(at(ended, 2, 1, 1), ended);
+	assert.deepEqual(at(ended, 3, 0, 0), ON);
+	assert.deepEqual(at(ended, 7, 0, 0), OFF);
+});
+
+test('a first day starts Day 1 with up to six apps at once; a reload only with four', () => {
+	const first = (n: number, firstDay: boolean) => composedNext(null, { groups: gs(n), fit: 6, frozen: false, phone: false, firstDay });
+	assert.deepEqual(first(6, true), ON);
+	assert.deepEqual(first(6, false), OFF);
 });

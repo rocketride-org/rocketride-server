@@ -14,9 +14,10 @@
 // needs CSS clamp() or container units.
 //
 // The look is derived, never stored: the "Composed latch" decides it once per
-// workspace and session (at four apps or fewer on a fresh load), keeps it
-// while the Desktop still fits, and ends it for the session once a seventh
-// app or a second group with apps arrives.
+// workspace and session (at four apps or fewer on a fresh load, up to six on
+// a first day), keeps it while the Desktop still fits, and ends it once a
+// seventh app or a second group with apps arrives. A seventh app ends it for
+// the session; a group the person made brings it back once it is empty again.
 //
 // This file is pure: no React, no DOM.
 
@@ -214,41 +215,61 @@ export function day1Layout(i: { w: number; h: number; n: number; planOpen: boole
 // THE COMPOSED LATCH
 // =============================================================================
 
-/** The latch: undecided (null), on, or ended for the session. */
-export type ComposedState = boolean | null;
+/**
+ * The latch: undecided (null), or decided. Once off, `endedBy` names the
+ * groups the person made whose apps ended it (null: a seventh app, or
+ * nothing to wait for), so the look can come back when they are empty again.
+ */
+export type ComposedState = null | { on: boolean; endedBy: string[] | null };
+
+/** One group as the latch weighs it: its id and how many apps it holds. The first is the built-in group. */
+export interface ComposedGroup {
+	id: string;
+	n: number;
+}
 
 /**
  * Whether a Desktop fits the Day 1 look: exactly one group with apps, and no
  * more apps than fit (and than the limit, when given).
  *
- * @param counts - How many apps each of the person's groups holds.
+ * @param groups - The person's groups, with their app counts.
  * @param fit - How many apps the window holds ({@link composedFit}).
  * @param limit - A lower cap (a fresh load's).
  * @returns True when it fits.
  */
-export function composedFits(counts: readonly number[], fit: number, limit?: number): boolean {
-	const filled = counts.filter((c) => c > 0);
+export function composedFits(groups: readonly ComposedGroup[], fit: number, limit?: number): boolean {
+	const filled = groups.filter((g) => g.n > 0);
 	if (filled.length !== 1) return false;
-	return filled[0] <= Math.min(fit, limit ?? fit) && counts.every((c) => c <= fit);
+	return filled[0].n <= Math.min(fit, limit ?? fit);
 }
 
 /**
- * The latch after one look at the Desktop. A fresh latch decides at four apps
- * or fewer; an empty Desktop leaves it undecided (its apps may not have
- * arrived yet). Once on, it ends when the Desktop stops fitting, unless the
- * Desktop is frozen (being searched or dragged in); once ended, it
- * stays ended. On a phone nothing changes.
+ * The latch after one look at the Desktop.
+ *
+ * Undecided while the Desktop is empty (its apps may not have arrived yet);
+ * the first decision allows four apps on a reload, or as many as fit on a
+ * first day (the first-use answer was given this session). Once on, it ends
+ * when the Desktop stops fitting, unless the Desktop is frozen (edited,
+ * searched or dragged in). When groups the person made ended it, it comes
+ * back once all of them are empty again and the Desktop fits; a seventh app
+ * ends it for the session. On a phone nothing changes.
  *
  * @param s - The latch now.
- * @param i - The app count per group, how many fit, whether the Desktop is frozen, and whether it is a phone.
- * @returns The latch next.
+ * @param i - The groups, how many fit, whether the Desktop is frozen, whether it is a phone, and whether it is a first day.
+ * @returns The latch next (the same object when nothing changed).
  */
-export function composedNext(s: ComposedState, i: { groups: readonly number[]; fit: number; frozen: boolean; phone: boolean }): ComposedState {
+export function composedNext(s: ComposedState, i: { groups: readonly ComposedGroup[]; fit: number; frozen: boolean; phone: boolean; firstDay?: boolean }): ComposedState {
 	if (i.phone) return s;
 	if (s === null) {
-		if (!i.groups.some((c) => c > 0)) return s;
-		return composedFits(i.groups, i.fit, FRESH_LIMIT);
+		if (!i.groups.some((g) => g.n > 0)) return s;
+		return { on: composedFits(i.groups, i.fit, i.firstDay ? i.fit : FRESH_LIMIT), endedBy: null };
 	}
-	if (s && !i.frozen && !composedFits(i.groups, i.fit)) return false;
+	if (i.frozen) return s;
+	if (s.on) {
+		if (composedFits(i.groups, i.fit)) return s;
+		const made = i.groups.filter((g, at) => at > 0 && g.n > 0).map((g) => g.id);
+		return { on: false, endedBy: made.length > 0 ? made : null };
+	}
+	if (s.endedBy && !i.groups.some((g) => g.n > 0 && s.endedBy?.includes(g.id))) return { on: composedFits(i.groups, i.fit), endedBy: null };
 	return s;
 }

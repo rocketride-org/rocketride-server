@@ -199,6 +199,21 @@ function placedByServer(app: { id: string }): boolean {
 }
 
 /**
+ * The groups as Day 1 weighs and draws them: a group the person did not make
+ * (its id is not one {@link newGroupId} gives) that holds only team or
+ * workspace apps is not a group of their own, so its apps join My apps.
+ *
+ * @param shown - The groups from {@link showGroups}.
+ * @returns The groups, My apps first, with such groups folded into it.
+ */
+export function day1Groups<A extends { id: string }>(shown: readonly ShownGroup<A>[]): ShownGroup<A>[] {
+	const carried = (group: ShownGroup<A>): boolean => !group.mine && !group.id.startsWith('g_') && group.apps.length > 0 && group.apps.every(placedByServer);
+	const extra = shown.filter(carried).flatMap((group) => group.apps);
+	if (extra.length === 0) return [...shown];
+	return shown.filter((group) => !carried(group)).map((group) => (group.mine ? { ...group, apps: [...group.apps, ...extra] } : group));
+}
+
+/**
  * The groups the Desktop draws: a group with apps; every group while
  * editing; during a drag, every group that does not hold the dragged app.
  * An empty group (My apps included) is otherwise left out. When nothing would

@@ -124,6 +124,7 @@ const CSS = [
 	`.${T.root}.${I.day1}.${I.cards}>.${T.dots}{top:50%;right:12px;margin-top:-11px}`,
 	`.${T.root}.${I.day1}.${I.icons}{padding:14px 4px 10px;border-radius:16px}`,
 	`.${T.root}.${I.day1}.${I.icons} .${T.name}{margin-top:10px}`,
+	`.${T.root}.${I.day1}.${I.icons} .${T.need}{margin-top:6px}`,
 	`.${T.root}.${I.day1}.${I.icons} .${T.dots}{right:-14px}`,
 	// A phone: no hover fill; the dots only while editing, a little bigger; one Details column
 	'@media (max-width:600px){' +
