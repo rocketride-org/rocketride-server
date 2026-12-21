@@ -90,7 +90,7 @@ class _RecordingGlobal(GraphGlobalBase):
         self._hit('schema_for', session)
         return {'nodes': {'Person': [('name', 'STRING')]}, 'relationships': []}
 
-    def _reflect_schema(self, graph: Optional[str] = None, *, session: Any) -> Dict[str, Any]:
+    def _reflect_schema(self, graph: Optional[str] = None, *, session: Any, strict: bool = False) -> Dict[str, Any]:
         self._hit('_reflect_schema', session)
         return {'nodes': {}, 'relationships': []}
 
@@ -206,6 +206,32 @@ def test_begin_global_reflects_on_the_drivers_own_session(monkeypatch):
     )
     glb.beginGlobal()
     assert glb.calls == [('_reflect_schema', driver)]
+
+
+def test_refresh_schema_reflects_and_publishes_under_the_lock_begin_global_creates(monkeypatch):
+    held = []
+
+    class _Watched(_RecordingGlobal):
+        """Notes whether the refresh lock is held at each reflection and at each publish after start."""
+
+        def _hit(self, name, session):
+            held.append(self._refresh_lock.locked())
+
+        def __setattr__(self, name, value):
+            if name == 'graph_schema' and self._refresh_lock is not None:
+                held.append(self._refresh_lock.locked())
+            super().__setattr__(name, value)
+
+    glb = _Watched(driver=object())
+    with pytest.raises(RuntimeError, match='_refresh_lock is created in beginGlobal'):
+        glb.refresh_schema({}, session=glb.driver)
+
+    monkeypatch.setattr(
+        type(glb), 'config', property(lambda self: types.SimpleNamespace(node=types.SimpleNamespace(provider='test')))
+    )
+    glb.beginGlobal()
+    glb.refresh_schema({}, session=glb.driver)
+    assert held == [True, True] and not glb._refresh_lock.locked()
 
 
 # ---------------------------------------------------------------------------
