@@ -4,13 +4,13 @@
 // =============================================================================
 
 // node:test suite for the bell's model: the dot count, the seen time after
-// opening, the words of every line and where a click goes. Run by
+// opening, and the words of every line. Run by
 // `./builder shell:test`.
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { InboxLine } from 'rocketride';
-import { bellLabel, clickAction, dayOf, isQuiet, isStanding, kindLabel, lineText, metaLine, newCount, sections, seenAfterOpening } from './inboxModel';
+import { bellLabel, lineText, metaLine, newCount, sections, seenAfterOpening } from './inboxModel';
 
 /** 2026-12-20T10:00:00Z in epoch seconds. */
 const DAY = Date.parse('2026-12-20T10:00:00Z') / 1000;
@@ -24,23 +24,6 @@ const joined: InboxLine = { key: 'team_joined:t2', kind: 'team_joined', at: DAY 
 const asked: InboxLine = { key: 'asked:r1', kind: 'asked', at: DAY - 200, who: 'Member One', app: { id: 'p3', name: 'Sample app' }, status: 'open' };
 const granted: InboxLine = { key: 'request:r2', kind: 'request', at: DAY + 200, status: 'granted', app: { id: 'p1', name: 'Sample app' } };
 const declined: InboxLine = { key: 'request:r3', kind: 'request', at: DAY + 300, status: 'declined', app: { id: 'p2', name: 'Other app' } };
-
-test('only out of tokens stands; running low is quiet', () => {
-	assert.equal(isStanding(outFree), true);
-	assert.equal(isStanding(low), false);
-	assert.equal(isStanding(added), false);
-	assert.equal(isQuiet(low), true);
-	assert.equal(isQuiet(outFree), false);
-	assert.equal(isQuiet(joined), false);
-});
-
-test('an open request to answer stands; an answered request does not', () => {
-	assert.equal(isStanding(asked), true);
-	assert.equal(isStanding(granted), false);
-	assert.equal(isStanding(declined), false);
-	assert.equal(isQuiet(asked), false);
-	assert.equal(isQuiet(granted), false);
-});
 
 test('newCount: an open request counts even when seen; an answer counts only when new', () => {
 	assert.equal(newCount([asked], DAY + 10_000), 1);
@@ -113,43 +96,20 @@ test('lineText for the three request sentences', () => {
 	assert.deepEqual(lineText(declined), { text: 'Your request for Other app was declined' });
 });
 
-test('kindLabel names where a line comes from', () => {
-	assert.equal(kindLabel(outFree), 'Billing');
-	assert.equal(kindLabel(added), 'From your team');
-	assert.equal(kindLabel(addedAll), 'From your workspace');
-	assert.equal(kindLabel(joined), 'Your teams');
-	assert.equal(kindLabel(asked), 'Request');
-	assert.equal(kindLabel(granted), 'Your request');
-	assert.equal(kindLabel(declined), 'Your request');
-});
-
 test('metaLine: the tokens line has no day; a team line has its day', () => {
-	assert.equal(dayOf('2026-12-20T10:00:00Z'), '20 Dec');
 	assert.equal(metaLine(outFree), 'Billing');
 	assert.equal(metaLine(added), 'From your team · 20 Dec');
+	assert.equal(metaLine(addedAll), 'From your workspace · 20 Dec');
 	assert.equal(metaLine(joined), 'Your teams · 20 Dec');
 	assert.equal(metaLine(asked), 'Request · 20 Dec');
 	assert.equal(metaLine(granted), 'Your request · 20 Dec');
-});
-
-test('a tokens line opens Billing; every other line just closes the panel', () => {
-	assert.equal(clickAction(outFree), 'billing');
-	assert.equal(clickAction(low), 'billing');
-	assert.equal(clickAction(added), 'close');
-	assert.equal(clickAction(joined), 'close');
-});
-
-test('a request to answer opens Settings on Requests; an answer just closes the panel', () => {
-	assert.equal(clickAction(asked), 'requests');
-	assert.equal(clickAction(granted), 'close');
-	assert.equal(clickAction(declined), 'close');
 });
 
 test('no string contains an em-dash', () => {
 	const words: string[] = [bellLabel(0), bellLabel(3)];
 	for (const l of [outFree, outPaid, low, added, addedAll, joined, asked, granted, declined]) {
 		const { text, sub } = lineText(l);
-		words.push(text, sub ?? '', kindLabel(l), metaLine(l));
+		words.push(text, sub ?? '', metaLine(l));
 	}
 	for (const w of words) assert.ok(!w.includes('\u2014'), w);
 });

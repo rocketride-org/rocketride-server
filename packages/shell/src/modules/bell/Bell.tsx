@@ -20,7 +20,7 @@ import { ConnectionManager } from '../../connection/connection';
 import { openBillingSettings } from '../billing/components/PlanTokensCard';
 import { REQUESTS_SECTION_ID } from '../requests/RequestsSettings';
 import { BellPanel } from './BellPanel';
-import { bellLabel, clickAction } from './inboxModel';
+import { bellLabel } from './inboxModel';
 import { useInbox } from './useInbox';
 
 // =============================================================================
@@ -52,7 +52,6 @@ const styles = {
 		right: 7,
 		width: 9,
 		height: 9,
-		boxSizing: 'border-box',
 		borderRadius: '50%',
 		background: 'var(--rr-accent)',
 		boxShadow: '0 0 0 2px var(--rr-bg-default)',
@@ -81,9 +80,8 @@ const styles = {
  * @param l - The clicked line.
  */
 export function openLine(l: InboxLine): void {
-	const action = clickAction(l);
-	if (action === 'billing') openBillingSettings();
-	else if (action === 'requests') ConnectionManager.getInstance().emit('shell:openOverlay', { id: 'settings', section: REQUESTS_SECTION_ID });
+	if (l.kind === 'tokens') openBillingSettings();
+	else if (l.kind === 'asked') ConnectionManager.getInstance().emit('shell:openOverlay', { id: 'settings', section: REQUESTS_SECTION_ID });
 }
 
 // =============================================================================
@@ -106,10 +104,9 @@ export function Bell(): React.ReactElement | null {
 			setOpen(false);
 			return;
 		}
-		markSeen();
 		refresh();
 		setOpen(true);
-	}, [open, markSeen, refresh]);
+	}, [open, refresh]);
 
 	const close = useCallback(() => setOpen(false), []);
 

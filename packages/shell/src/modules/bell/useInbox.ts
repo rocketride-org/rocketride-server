@@ -13,7 +13,7 @@
 // no live push of their own. A server without the inbox (or one that refuses
 // it) sets `failed`, and the bell then draws nothing.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { InboxLine } from 'rocketride';
 
 import { ConnectionManager } from '../../connection/connection';
@@ -64,13 +64,6 @@ export function useInbox(): IInbox {
 	const [orgId, setOrgId] = useState<string | null>(() => activeOrgId(cm));
 	const [lines, setLines] = useState<InboxLine[] | null>(null);
 	const [failed, setFailed] = useState(false);
-	const mounted = useRef(true);
-	useEffect(() => {
-		mounted.current = true;
-		return () => {
-			mounted.current = false;
-		};
-	}, []);
 
 	const refresh = useCallback(() => {
 		const id = activeOrgId(cm);
@@ -81,23 +74,14 @@ export function useInbox(): IInbox {
 		}
 		const client = cm.getClient();
 		if (!client) return;
-		let reply: Promise<{ lines: InboxLine[] }>;
-		try {
-			reply = client.account.getInbox(id);
-		} catch {
-			setFailed(true);
-			return;
-		}
-		reply.then(
+		client.account.getInbox(id).then(
 			(body) => {
 				// A reply for a workspace that is no longer the active one is dropped
-				if (!mounted.current || activeOrgId(cm) !== id) return;
+				if (activeOrgId(cm) !== id) return;
 				setLines(Array.isArray(body?.lines) ? body.lines : []);
 				setFailed(false);
 			},
-			() => {
-				if (mounted.current) setFailed(true);
-			}
+			() => setFailed(true)
 		);
 	}, [cm]);
 

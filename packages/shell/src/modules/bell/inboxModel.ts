@@ -4,16 +4,17 @@
 // =============================================================================
 
 // =============================================================================
-// INBOX MODEL - the bell's words, sections, dot count and clicks
+// INBOX MODEL - the bell's words, sections, dot count
 // =============================================================================
 //
-// Pure (type imports only), so node:test drives it directly. The server
+// Pure, so node:test drives it directly. The server
 // builds the lines when read and stores nothing; what the person has seen is
 // one time per workspace in the shell prefs, kept by readSeen / writeSeen
 // below and nowhere else.
 
 import type { InboxLine } from 'rocketride';
 import type { ShellPrefsMap, TypedPrefsStore } from '../../components/workspace/prefsStore';
+import { dayOf } from '../requests/requestRule';
 
 // =============================================================================
 // THE DOT
@@ -27,7 +28,7 @@ import type { ShellPrefsMap, TypedPrefsStore } from '../../components/workspace/
  * @param l - The line.
  * @returns True for a standing line.
  */
-export function isStanding(l: InboxLine): boolean {
+function isStanding(l: InboxLine): boolean {
 	return (l.kind === 'tokens' && l.state === 'out') || (l.kind === 'asked' && l.status === 'open');
 }
 
@@ -38,7 +39,7 @@ export function isStanding(l: InboxLine): boolean {
  * @param l - The line.
  * @returns True for a quiet line.
  */
-export function isQuiet(l: InboxLine): boolean {
+function isQuiet(l: InboxLine): boolean {
 	return l.kind === 'tokens' && l.state === 'low';
 }
 
@@ -162,7 +163,7 @@ export function lineText(l: InboxLine): { text: string; sub?: string } {
  * @param l - The line.
  * @returns The label.
  */
-export function kindLabel(l: InboxLine): string {
+function kindLabel(l: InboxLine): string {
 	switch (l.kind) {
 		case 'tokens':
 			return 'Billing';
@@ -177,21 +178,6 @@ export function kindLabel(l: InboxLine): string {
 	}
 }
 
-/** Month names for {@link dayOf}. */
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-/**
- * A day as "20 Dec" (not toLocaleDateString: newer ICU writes "Sept").
- * Twin of `dayOf` in modules/requests/requestRule.ts.
- *
- * @param iso - An ISO timestamp.
- * @returns The day and month.
- */
-export function dayOf(iso: string): string {
-	const d = new Date(iso);
-	return `${d.getDate()} ${MONTHS[d.getMonth()]}`;
-}
-
 /**
  * The line under a row's sentence: where it comes from and, except for the
  * tokens line (which stands now), the day.
@@ -202,24 +188,4 @@ export function dayOf(iso: string): string {
 export function metaLine(l: InboxLine): string {
 	if (l.kind === 'tokens') return kindLabel(l);
 	return `${kindLabel(l)} · ${dayOf(new Date(l.at * 1000).toISOString())}`;
-}
-
-// =============================================================================
-// THE CLICK
-// =============================================================================
-
-/** What a row click does: open Settings on Billing or on Requests, or just close the panel. */
-export type BellClick = 'billing' | 'requests' | 'close';
-
-/**
- * What clicking a line does. A request to answer opens Settings > Requests;
- * the bell itself has no Approve or Decline.
- *
- * @param l - The line.
- * @returns The action.
- */
-export function clickAction(l: InboxLine): BellClick {
-	if (l.kind === 'tokens') return 'billing';
-	if (l.kind === 'asked') return 'requests';
-	return 'close';
 }

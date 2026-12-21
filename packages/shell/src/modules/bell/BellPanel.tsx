@@ -33,7 +33,6 @@ const styles = {
 		margin: '0 8px 8px',
 		fontSize: 14,
 		fontWeight: 600,
-		color: 'var(--rr-text-primary)',
 	} as CSSProperties,
 
 	/** A section's heading. */
@@ -65,7 +64,6 @@ const styles = {
 		display: 'block',
 		fontSize: 13,
 		fontWeight: 600,
-		color: 'var(--rr-text-primary)',
 	} as CSSProperties,
 
 	/** The sentence under it. */
@@ -73,7 +71,6 @@ const styles = {
 		display: 'block',
 		marginTop: 2,
 		fontSize: 13,
-		color: 'var(--rr-text-primary)',
 	} as CSSProperties,
 
 	/** Where it comes from, and the day. */
@@ -89,7 +86,6 @@ const styles = {
 		margin: '16px 8px 4px',
 		fontSize: 13,
 		fontWeight: 600,
-		color: 'var(--rr-text-primary)',
 		textAlign: 'center',
 	} as CSSProperties,
 
