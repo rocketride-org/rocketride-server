@@ -300,23 +300,50 @@ def test_cli_headers_replace_ambient_env_headers_on_http(monkeypatch):
         assert hdrs.get('content-encoding') == 'gzip'
 
 
-def test_replace_http_headers_refuses_unrecognized_layout_when_ambient_env_set(monkeypatch):
-    """Unrecognized HTTP exporter header layout raises when ambient OTLP header env vars are set, else returns."""
+class _UnknownLayoutExporter:
+    """No ``_client`` and no ``_headers``: a header layout ``_replace_http_headers`` does not know."""
+
+
+class _ClientWithoutHeaders:
+    """Has a ``_client`` whose header dict is missing: also an unknown layout."""
+
+    def __init__(self):
+        self._client = object()
+
+
+_AMBIENT_HEADER_VARS = (
+    'OTEL_EXPORTER_OTLP_HEADERS',
+    'OTEL_EXPORTER_OTLP_TRACES_HEADERS',
+    'OTEL_EXPORTER_OTLP_METRICS_HEADERS',
+)
+
+
+@pytest.mark.parametrize('exporter_cls', [_UnknownLayoutExporter, _ClientWithoutHeaders])
+@pytest.mark.parametrize('env_var', _AMBIENT_HEADER_VARS)
+def test_replace_http_headers_refuses_unrecognized_layout_when_ambient_env_set(monkeypatch, env_var, exporter_cls):
+    """An unknown header layout with ambient OTLP header env set raises instead of exporting them."""
     from rocketride.otelbridge.setup import _replace_http_headers
 
-    class _UnknownExporter:
-        pass
+    for var in _AMBIENT_HEADER_VARS:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv(env_var, 'Authorization=Basic eA==')
 
-    monkeypatch.delenv('OTEL_EXPORTER_OTLP_HEADERS', raising=False)
-    monkeypatch.delenv('OTEL_EXPORTER_OTLP_TRACES_HEADERS', raising=False)
-    monkeypatch.delenv('OTEL_EXPORTER_OTLP_METRICS_HEADERS', raising=False)
+    with pytest.raises(RuntimeError, match='unrecognized header storage layout') as excinfo:
+        _replace_http_headers(exporter_cls(), {'x-explicit': '1'})
+    assert env_var in str(excinfo.value)
 
-    monkeypatch.setenv('OTEL_EXPORTER_OTLP_HEADERS', 'Authorization=Basic eA==')
-    with pytest.raises(RuntimeError, match='OTEL_EXPORTER_OTLP_HEADERS'):
-        _replace_http_headers(_UnknownExporter(), {'x-explicit': '1'})
 
-    monkeypatch.delenv('OTEL_EXPORTER_OTLP_HEADERS', raising=False)
-    assert _replace_http_headers(_UnknownExporter(), {'x-explicit': '1'}) is None
+@pytest.mark.parametrize('exporter_cls', [_UnknownLayoutExporter, _ClientWithoutHeaders])
+def test_replace_http_headers_unrecognized_layout_without_ambient_env_returns(monkeypatch, caplog, exporter_cls):
+    """An unknown header layout with no ambient OTLP header env only warns: nothing could leak."""
+    from rocketride.otelbridge.setup import _replace_http_headers
+
+    for var in _AMBIENT_HEADER_VARS:
+        monkeypatch.delenv(var, raising=False)
+
+    with caplog.at_level('WARNING'):
+        assert _replace_http_headers(exporter_cls(), {'x-explicit': '1'}) is None
+    assert 'unrecognized header storage layout' in caplog.text
 
 
 # =========================================================================
