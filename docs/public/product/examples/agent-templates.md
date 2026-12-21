@@ -18,7 +18,7 @@ to any model listed in the `llm_anthropic` node page.
 | `research-assistant.pipe` | A lead agent splits a question and sends a researcher agent to read pages with the HTTP request tool. |
 | `nightly-report.pipe` | One agent fetches a public JSON feed, computes with the Python tool and writes a five-line status report. |
 | `booking.pipe` | A booking agent checks a requested slot and is told to return a booking record only when the message contains `CONFIRMED: yes`. |
-| `booking-approval.pipe` | Booking with approval between runs: the agent only proposes a booking as JSON, and the `booking_approval.py` script saves it, waits for a person's approval in a later command, checks that the slot is still in the offered list and books. |
+| `booking-approval.pipe` | Booking with approval between runs: the agent only proposes a booking as JSON, and the `booking_approval.py` script saves it, waits for a person's approval in a later command, checks that the slot is offered and not already booked, and books. |
 | `lead-qualification.pipe` | One agent extracts company, role and team size from a message and scores the lead with the Python tool. |
 
 ## Run a template
@@ -60,7 +60,7 @@ rocketride validate support-triage.pipe
 ```
 
 Every template names the same connection, so one Anthropic connection serves all
-six. A run whose node names a connection it cannot use is refused
+seven. A run whose node names a connection it cannot use is refused
 (`TASK_AUTH_REQUIRED`). Then run the template with the shared runner
 script
 ([`run.py`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/agent-templates/run.py)):
@@ -92,21 +92,20 @@ python booking_approval.py reject <request-id>
   proposal, the script saves the message and the proposal to
   `pending/<request-id>.json`, prints the id and exits. Nothing keeps running.
 - `approve` resumes from that file, in the same process or another one later.
-  It runs the pipeline again to check that the slot is still in the offered list,
-  and only then appends the booking to `bookings.jsonl`. It does not check earlier
-  bookings: replace the file with your calendar, which should refuse a double
-  booking. A slot that is no longer offered is not booked.
+  It checks that the slot is in the offered list and that `bookings.jsonl` has no
+  booking for it yet, and only then appends the booking. A slot already booked is
+  refused. Replace the file with your calendar, which should refuse a double
+  booking in the same way.
 - `reject` deletes the saved request.
 
 The agent never books: the approval and the write are in the script, and only
 the script sends messages to the pipeline. Replace the file writes with your own
-queue and calendar. Choose an Anthropic connection for `llm_1` the same way as
-for the other templates before the first `request`.
+queue and calendar. Its `llm_1` node names the same `Anthropic` connection as
+the other templates, so add that connection before the first `request`.
 
 ## Agents and n8n
 
-There is no n8n template on this page, because none was run for it. The
-[`examples/n8n`](https://github.com/rocketride-org/rocketride-server/tree/develop/examples/n8n)
+The [`examples/n8n`](https://github.com/rocketride-org/rocketride-server/tree/develop/examples/n8n)
 folder has pipelines for both directions: `n8n-agent.pipe` gives an
 `agent_rocketride` agent an n8n tool (`tool_n8n`) that lists and triggers
 workflows, and the [n8n guide](/connect/n8n) shows an n8n workflow calling a
@@ -121,7 +120,7 @@ Each template is a plain `.pipe` file, so the same file works everywhere:
   own SDK code as above.
 - **MCP**: a coding agent connected to the [MCP server](/connect/mcp/http) can
   pass the file's JSON to `validate_pipeline`, then to `run_pipeline` with the
-  message as `inputs`. Choose the Anthropic connection first;
+  message as `inputs`. Add the `Anthropic` connection first;
   `list_integrations` names the steps. `save_template` keeps a copy in your
   account for later.
 - **Deploy**: `rocketride deploy add <file>.pipe` registers the pipe as the
@@ -158,22 +157,10 @@ Each template is a plain `.pipe` file, so the same file works everywhere:
 
 ## Tested runs
 
-On December 20, 2026 all seven templates were checked with `rocketride validate`
-on a local engine built from the develop branch (version `4.0.0.11247`, commit
-`4787e237d7`), with no model connection. Re-run the checks on your engine before relying on these
-results. Each one
-was refused only because `llm_1` had no Anthropic connection yet, and with
-`llm_anthropic` swapped for a keyless `llm_ollama` node all seven passed, so the
-rest of each pipeline is valid. `run.py` and `booking_approval.py request`
-reached the engine and stopped at the same refusal (`TASK_AUTH_REQUIRED`), and
-`booking_approval.py approve` with an unknown id exits with
-`No saved request <id> in pending/`. No template was run end to end on 4.0,
-because that needs a model key.
-
-Recorded on engine 3.6 with `claude-haiku-4-5`, before Agent Connections, when the
-Anthropic key came from an environment variable. These runs were not repeated on
-the current engine, and they predate the current review-loop instructions and the
-HTTP tool method settings in research assistant and nightly report:
+Recorded on engine 3.6 with `claude-haiku-4-5`, with the Anthropic key read from
+an environment variable. These runs were not repeated on the current engine, nor
+with the current review-loop instructions and the HTTP tool method settings in
+research assistant and nightly report:
 
 | Template | Message | Result |
 | --- | --- | --- |

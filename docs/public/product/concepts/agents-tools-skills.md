@@ -100,8 +100,8 @@ pattern end to end:
    `control` to all three agents, so they share the model and the memory.
 4. The manager's answer leaves through a `response_answers` node.
 
-Run `rocketride validate support-triage.pipe` to check it. The template needs an
-Anthropic connection chosen for its `llm_anthropic` node before it can run, see
+Run `rocketride validate support-triage.pipe` to check it. Its `llm_anthropic` node
+names an Anthropic connection called `Anthropic`, which you add before it can run, see
 [Agent templates](/examples/agent-templates). It does not add retries or
 approval steps. Those are not built into the node, so add them in your own
 code around the run.
