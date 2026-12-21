@@ -4328,10 +4328,8 @@ class TaskEngine(DAPBase):
                 task_message,
             )
 
-            rolled_back_attr = getattr(self, '_rolled_back_released', None)
-            released_rollbacks = list(rolled_back_attr) if rolled_back_attr else []
-            if rolled_back_attr:
-                rolled_back_attr.clear()
+            released_rollbacks = list(self._rolled_back_released)
+            self._rolled_back_released.clear()
             for key in released_rollbacks:
                 try:
                     await self._server.announce_failed_start_ended(key, self, reason=stop_reason)

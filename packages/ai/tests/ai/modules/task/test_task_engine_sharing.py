@@ -249,6 +249,7 @@ def _server() -> TaskServer:
     ts._engine_ids = itertools.count(1)
     ts._node_id = 1
     ts._engine_restarts = {}
+    ts._pending_listener_restarts = set()
     ts._restart_tasks = set()
     ts._release_tasks = set()
     ts._ttl_stops = set()

@@ -48,13 +48,14 @@ cli_tasks = importlib.import_module('rocketride.cli.commands.tasks')
 class _FakeClient:
     """A connected client whose ``send_files`` answers every file complete; records the paths sent."""
 
-    def __init__(self, *, converged: str = 'started'):
+    def __init__(self, *, converged: str = 'started', release_response: Dict[str, Any] | None = None):
         self.connected = False
         self.sent: List[str] = []
         self.used: List[Dict[str, Any]] = []
         self.terminated: List[str] = []
         self.released: List[Dict[str, Any]] = []
         self.converged = converged
+        self.release_response = release_response
 
     def is_connected(self) -> bool:
         return self.connected
@@ -78,6 +79,8 @@ class _FakeClient:
 
     async def request(self, message: Dict[str, Any]) -> Dict[str, Any]:
         self.released.append(message)
+        if self.release_response is not None:
+            return self.release_response
         return {'success': True, 'body': {'terminated': False}}
 
     async def terminate(self, token) -> None:
@@ -347,6 +350,22 @@ async def test_upload_with_pipeline_leaves_existing_control_running(monkeypatch,
     assert client.released == [
         {'command': 'rrext_release_task', 'token': '=control/test-upload', 'arguments': {'created': False}}
     ]
+
+
+async def test_upload_with_pipeline_warns_when_release_task_returns_success_false(monkeypatch, tmp_path, capsys):
+    pipe_path = tmp_path / 'rag.pipe'
+    pipe_path.write_text(json.dumps({'schema': 2, 'project_id': 'my-rag', 'components': []}))
+    doc = _write(tmp_path, 'doc.txt')
+    client = _FakeClient(
+        converged='started',
+        release_response={'success': False, 'message': 'Unknown command: rrext_release_task'},
+    )
+    code = await _upload_with_pipeline(monkeypatch, client, pipe_path, str(doc))
+    assert code == 0
+    captured = capsys.readouterr()
+    assert 'warning: failed to release upload pipeline: Unknown command: rrext_release_task' in (
+        captured.out + captured.err
+    )
 
 
 async def test_upload_with_pipeline_without_project_id_mints_upload_token(monkeypatch, tmp_path):

@@ -85,6 +85,7 @@ def _make_conn(
     conn._client_info = {}
     conn._protocol = 2
     conn._monitors = {}
+    conn._continuum_monitors = {}
     conn._server = server or MagicMock()
 
     transport = MagicMock()

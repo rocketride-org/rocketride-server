@@ -4735,8 +4735,7 @@ class TaskServer(DAPBase):
         # The server is stopping: nothing restarts behind the seal (stop_listener_restarts)
         if getattr(self, '_restarts_stopped', False):
             return
-        pending = self.__dict__.setdefault('_pending_listener_restarts', set())
-        if engine in pending:
+        if engine in self._pending_listener_restarts:
             return
         delay = self._listener_restart_delay(engine.engine_key)
         if delay is None:
@@ -4749,7 +4748,7 @@ class TaskServer(DAPBase):
             self.debug_message(message)
             return
         self.debug_message(f'Engine "{engine.engine_key}" is a listener; restarting it in {delay:g}s')
-        pending.add(engine)
+        self._pending_listener_restarts.add(engine)
         task = asyncio.ensure_future(self._restart_listener(engine, delay))
         self._restart_tasks.add(task)
         task.add_done_callback(self._restart_tasks.discard)
@@ -4773,7 +4772,7 @@ class TaskServer(DAPBase):
         try:
             await asyncio.sleep(delay)
         finally:
-            self.__dict__.setdefault('_pending_listener_restarts', set()).discard(engine)
+            self._pending_listener_restarts.discard(engine)
 
         # Step 2: the holders still dormant on this engine. A control a
         # restart moved to another engine is not one: its spec comes back on
@@ -7979,15 +7978,12 @@ class TaskServer(DAPBase):
 
     def _attach_connection(self, control: TaskControl, conn: Any) -> Optional[int]:
         """Record one live execute attachment of ``conn`` on a ``@spec`` control."""
-        if getattr(control, 'rung', None) != 'spec':
-            return None
-        attached = getattr(control, 'attached_conns', None)
-        if not isinstance(attached, dict):
+        if control.rung != 'spec':
             return None
         conn_id = self._conn_id_of(conn)
         if conn_id is None:
             return None
-        attached[conn_id] = attached.get(conn_id, 0) + 1
+        control.attached_conns[conn_id] = control.attached_conns.get(conn_id, 0) + 1
         return conn_id
 
     @staticmethod
@@ -7995,23 +7991,20 @@ class TaskServer(DAPBase):
         """Remove one live execute attachment of ``conn_id`` on ``control``."""
         if conn_id is None:
             return
-        attached = getattr(control, 'attached_conns', None)
-        if not isinstance(attached, dict):
-            return
-        remaining = attached.get(conn_id, 0) - 1
+        remaining = control.attached_conns.get(conn_id, 0) - 1
         if remaining > 0:
-            attached[conn_id] = remaining
+            control.attached_conns[conn_id] = remaining
         else:
-            attached.pop(conn_id, None)
+            control.attached_conns.pop(conn_id, None)
 
     async def _maybe_stop_released_control(self, control: TaskControl) -> bool:
         """Stop an ephemeral ``@spec`` control once its attachments, pipes, and requests have all drained."""
         if (
-            getattr(control, 'rung', None) == 'spec'
-            and getattr(control, 'release_on_empty', False)
-            and not getattr(control, 'persistent', False)
-            and not getattr(control, 'attached_conns', None)
-            and not getattr(control, 'stopping', False)
+            control.rung == 'spec'
+            and control.release_on_empty
+            and not control.persistent
+            and not control.attached_conns
+            and not control.stopping
             and not self._holds_old_global(control)
             and self._task_control.get(control.key) is control
         ):

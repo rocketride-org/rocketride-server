@@ -1689,6 +1689,11 @@ def _seed_running_task(ts):
         touch=MagicMock(),
         # Started for no app (a control names the app its spec run is for)
         app_id='',
+        rung='spec',
+        release_on_empty=False,
+        persistent=False,
+        attached_conns={},
+        stopping=False,
     )
     ts._task_control[LAUNCH_ID] = control
     return control

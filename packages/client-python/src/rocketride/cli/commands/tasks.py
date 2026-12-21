@@ -273,14 +273,18 @@ async def run_upload(args) -> int:
                 try:
                     if minted_upload_token and created_control:
                         await client.terminate(task_token)
-                    elif not minted_upload_token and hasattr(client, 'build_request') and hasattr(client, 'request'):
-                        await client.request(
+                    elif not minted_upload_token:
+                        response = await client.request(
                             client.build_request(
                                 'rrext_release_task',
                                 token=task_token,
                                 arguments={'created': created_control},
                             )
                         )
+                        if isinstance(response, dict) and response.get('success') is False:
+                            out.line(
+                                f'warning: failed to release upload pipeline: {response.get("message") or "server refused rrext_release_task"}'
+                            )
                 except Exception as error:  # noqa: BLE001
                     out.line(f'warning: failed to terminate upload pipeline: {error}')
         elapsed_seconds = time.time() - start_time
