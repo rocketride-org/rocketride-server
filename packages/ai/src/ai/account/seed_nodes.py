@@ -345,19 +345,26 @@ async def mint_seed_version(
         The new registry entry.
     """
     active_lease = lease or _active_lease_for(org_id, name)
-    if active_lease is not None:
-        await active_lease.ensure_held()
-    registered = await account.deployments_publish(
-        org_id,
-        name,
-        artifact,
-        actor,
-        comment=SEED_COMMENT,
-        # Not 'ok' until the files are stored: a process that stops before then leaves no version that
-        # the next seed would take for a complete one and bind
-        metadata={**metadata, 'build': {'status': 'seeding', 'seeded': True}},
-        state='ready',
-    )
+
+    async def publish_guard(_meta: Optional[Dict[str, Any]]) -> None:
+        """The mint's fence, inside the registry's write: the lease is still this seeder's."""
+        if active_lease is not None:
+            await active_lease.ensure_held()
+
+    # Not 'ok' until the files are stored: a process that stops before then leaves no version that
+    # the next seed would take for a complete one and bind
+    seeding = {**metadata, 'build': {'status': 'seeding', 'seeded': True}}
+    guarded_publish = getattr(account, 'deployments_publish_guarded', None)
+    if callable(guarded_publish):
+        registered = await guarded_publish(
+            org_id, name, artifact, actor, publish_guard, comment=SEED_COMMENT, metadata=seeding, state='ready'
+        )
+    else:
+        await publish_guard(None)
+        registered = await account.deployments_publish(
+            org_id, name, artifact, actor, comment=SEED_COMMENT, metadata=seeding, state='ready'
+        )
+    mine = int(registered.get('version', 0))
     try:
         await write_files(registered)
     except Exception as exc:
@@ -368,16 +375,29 @@ async def mint_seed_version(
             'endedAt': time.time(),
         }
         try:
-            await account.deployments_set_build(org_id, name, int(registered.get('version', 0)), broken)
+            await account.deployments_set_build(org_id, name, mine, broken)
         except Exception as stamp_exc:
             debug(f'[seed] {name}: failed-build stamp failed: {stamp_exc}')
         registered.setdefault('metadata', {})['build'] = broken
         raise
-    # Fence before committing 'ok': an expired lease holder must never mark a stale mint complete.
-    if active_lease is not None:
-        await active_lease.ensure_held()
     build: Dict[str, Any] = {'status': 'ok', 'seeded': True, 'endedAt': time.time(), 'bundleSha256': digest}
-    await account.deployments_set_build(org_id, name, int(registered.get('version', 0)), build)
+
+    async def ok_guard(meta: Optional[Dict[str, Any]]) -> None:
+        """The fence on 'ok', inside the registry's write: the lease is held and no newer seed was minted."""
+        if active_lease is not None:
+            await active_lease.ensure_held()
+        for row in (meta or {}).get('versions', ()):
+            row_build = (row.get('metadata') or {}).get('build') if isinstance(row.get('metadata'), dict) else None
+            if int(row.get('version', 0)) > mine and isinstance(row_build, dict) and row_build.get('seeded'):
+                raise SeedLeaseLostError(f'{name}: seed v{row.get("version")} was minted after v{mine}')
+
+    # An expired lease holder must never mark a stale mint complete
+    guarded_build = getattr(account, 'deployments_set_build_guarded', None)
+    if callable(guarded_build):
+        await guarded_build(org_id, name, mine, build, ok_guard)
+    else:
+        await ok_guard(None)
+        await account.deployments_set_build(org_id, name, mine, build)
     registered.setdefault('metadata', {})['build'] = build
     return registered
 

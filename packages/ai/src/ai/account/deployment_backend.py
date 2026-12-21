@@ -567,8 +567,15 @@ class FileDeploymentBackend:
         comment: str = '',
         metadata: Optional[Dict[str, Any]] = None,
         state: Optional[str] = None,
+        *,
+        guard: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
     ) -> Dict[str, Any]:
         """Snapshot ``pipeline`` as the next immutable registry version.
+
+        ``guard`` (the seeder's fence), when given, is awaited with the
+        catalog inside its compare-and-swap write, before the version is
+        allocated; it raises to refuse the write. A concurrent write makes the
+        swap retry, and the guard runs again on that write's catalog.
 
         DEPLOY in the settled vocabulary: copy code to the server. The
         entry's ``kind`` comes from the artifact dict (app artifacts carry
@@ -640,6 +647,8 @@ class FileDeploymentBackend:
 
         async def mutate(meta: Dict[str, Any]) -> Dict[str, Any]:
             """Fix the name's kind, allocate the next version and append the registry entry."""
+            if guard is not None:
+                await guard(meta)
             # The NAME row (plan 2.3): the meta IS the project row. Its kind
             # is fixed at the first deploy (B37) and its nextVersion hands
             # out numbers that are never reused (a legacy meta without one
@@ -1726,8 +1735,13 @@ class FileDeploymentBackend:
         project_id: str,
         version: int,
         build: Dict[str, Any],
+        *,
+        guard: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
     ) -> Dict[str, Any]:
         """Replace ONE registry version's ``metadata.build`` blob.
+
+        ``guard``, when given, is awaited with the catalog inside the
+        compare-and-swap write and raises to refuse it (as for ``publish``).
 
         The build worker's job record: the rail row IS the job, and this is
         its single mutation point (``metadata`` is explicitly mutable — the
@@ -1747,6 +1761,8 @@ class FileDeploymentBackend:
 
         async def mutate(meta: Dict[str, Any]) -> Dict[str, Any]:
             """Swap the build blob on the version's metadata."""
+            if guard is not None:
+                await guard(meta)
             entry = next((v for v in meta['versions'] if int(v.get('version', 0)) == version), None)
             if entry is None:
                 raise StorageError(f'{project_id} v{version}: not in the registry')
