@@ -57,6 +57,8 @@ export interface RelationEdge {
 	refTable: string;
 	/** The referenced columns, positionally paired with {@link columns}. */
 	refColumns: string[];
+	/** Schema of the referenced table, set only when it is not the connection's own. */
+	refSchema?: string;
 }
 
 /** The declared-foreign-key graph of one schema snapshot. */
@@ -113,6 +115,8 @@ export interface IOrientation {
  * tell the user more paths exist — the list is never silently reduced to one.
  */
 export const MAX_JOIN_PATHS = 25;
+// Exported because the drawer compares against it: at the cap the list is a
+// sample, and only the caller can say so on screen.
 
 /** Default ceiling on joins in a path (5 tables). */
 const DEFAULT_MAX_DEPTH = 4;
@@ -154,6 +158,7 @@ export function buildRelationGraph(schema: SqlSchemaResponse | null | undefined)
 				columns: [...columns],
 				refTable: fk.referred_table,
 				refColumns: [...refColumns],
+				...(fk.referred_schema ? { refSchema: fk.referred_schema } : {}),
 			});
 		}
 	}
@@ -269,7 +274,8 @@ export function rowLinks(
 ): RowLink[] {
 	const edges = toward === 'parent' ? outboundReferences(graph, table) : inboundReferences(graph, table);
 	return edges.flatMap((edge) => {
-		if (!tables[toward === 'parent' ? edge.refTable : edge.table] || isBinaryKey(edge, tables)) return [];
+		// A key into another schema would otherwise open the same-named table of this one.
+		if (edge.refSchema || !tables[toward === 'parent' ? edge.refTable : edge.table] || isBinaryKey(edge, tables)) return [];
 		const filter = keyFilter(edge, row, toward);
 		return filter ? [{ edge, filter }] : [];
 	});
@@ -359,9 +365,11 @@ function buildAdjacency(graph: RelationGraph): Map<string, IAdjacency[]> {
  * Find EVERY shortest join path between two tables over declared foreign keys,
  * treating each key as undirected.
  *
- * Two tables are often joinable in several equally short ways (parallel keys,
- * different intermediate tables); which is correct depends on intent, so all
- * are returned, capped at {@link MAX_JOIN_PATHS}.
+ * Two tables are often joinable in several equally short ways — through
+ * parallel keys, or through different intermediate tables. Which one is
+ * correct depends on what the caller means, and this module cannot know that,
+ * so it returns all of them and leaves the choice to the person. The result is
+ * capped at {@link MAX_JOIN_PATHS}; a caller seeing that many should say so.
  *
  * @param graph - The relation graph.
  * @param from - The starting table.
@@ -474,8 +482,10 @@ function aliasesFor(tables: string[]): string[] {
 /**
  * Render a join path as a runnable SELECT.
  *
- * A preview: every column of the first and last table, capped at 100 rows,
- * generated from declared keys alone, as its header comment says.
+ * The statement is a PREVIEW: it selects every column of the first and last
+ * table and caps the result at 100 rows. It is generated from declared keys
+ * alone, which is exactly what the header comment says — nothing about it is
+ * inferred, and nothing about it is verified against the data.
  *
  * @param dialect - The engine dialect (drives identifier quoting).
  * @param path - The path to render.

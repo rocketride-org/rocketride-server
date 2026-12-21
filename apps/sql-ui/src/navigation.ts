@@ -37,22 +37,18 @@ import { createActiveKeyStore } from 'shared/explorer';
 
 /**
  * The app's active-key store. SqlApp sets it whenever the active editor
- * changes; the sidebar highlights that connection, and the bridge pushes it
- * to the sidebar mount.
+ * changes; the sidebar reads it to decide whose schema tree to show, and the
+ * bridge pushes it to the sidebar mount.
  */
 export const activeConnection = createActiveKeyStore();
 
 /** Record which connection document is active (null = none). */
 export const setActiveConnection = activeConnection.set;
-/** Plain subscription to the active connection key; returns unsubscribe. */
-export const subscribeActiveConnection = activeConnection.subscribe;
-/** The current active connection key. */
-export const getActiveConnection = activeConnection.get;
 /** React hook that subscribes to the active connection key. */
 export const useActiveConnection = activeConnection.useActiveKey;
 
 // =============================================================================
-// TABLE RECORD REQUESTS (Insights click -> overview record drawer)
+// TABLE RECORD REQUESTS (sidebar tree click -> overview record drawer)
 // =============================================================================
 
 /** A request to open one table's record drawer in a connection's overview. */
@@ -70,7 +66,7 @@ let tableRequestSeq = 0;
 const tableListeners = new Set<() => void>();
 
 /**
- * Request the record drawer for one table (fired by the Insights page; the
+ * Request the record drawer for one table (fired by the sidebar tree; the
  * owning OverviewPanel consumes it).
  *
  * @param key - The connection's endpoint key.

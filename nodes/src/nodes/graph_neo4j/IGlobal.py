@@ -495,6 +495,11 @@ def _serialize_value(value: Any) -> Any:
     """Recursively convert Neo4J-specific types to JSON-serializable values."""
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
+    # neo4j.time.Duration and neo4j.spatial.Point are tuples: read them before the list branch
+    if _is_duration(value):
+        return value.iso_format()
+    if _is_point(value):
+        return {'srid': value.srid, **dict(zip('xyz', value))}
     if isinstance(value, (list, tuple)):
         return [_serialize_value(v) for v in value]
     if isinstance(value, dict):
@@ -511,15 +516,25 @@ def _serialize_value(value: Any) -> Any:
             'nodes': [_serialize_value(n) for n in value.nodes],
             'relationships': [_serialize_value(r) for r in value.relationships],
         }
-    # neo4j temporal types (DateTime, Date, Time, Duration)
+    # neo4j temporal types (DateTime, Date, Time)
     if hasattr(value, 'isoformat'):
         return value.isoformat()
     return str(value)
 
 
+def _is_duration(value: Any) -> bool:
+    """Return True for a neo4j.time.Duration: a tuple of months, days, seconds and nanoseconds."""
+    return isinstance(value, tuple) and hasattr(value, 'iso_format')
+
+
+def _is_point(value: Any) -> bool:
+    """Return True for a neo4j.spatial.Point: a tuple of coordinates with the srid that says what they mean."""
+    return isinstance(value, tuple) and hasattr(value, 'srid')
+
+
 def _graph_value(value: Any) -> Any:
     """Convert a Bolt value for read_query: entities to the graph_result types, the rest as _serialize_value does."""
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, (list, tuple)) and not _is_duration(value) and not _is_point(value):
         return [_graph_value(v) for v in value]
     if isinstance(value, dict):
         return {k: _graph_value(v) for k, v in value.items()}
