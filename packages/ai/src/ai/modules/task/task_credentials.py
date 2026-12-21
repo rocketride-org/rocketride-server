@@ -1713,15 +1713,12 @@ def overlong_node_errors(components: Any) -> List[Dict[str, Any]]:
     return problems
 
 
-def _parse_connection_owned(
-    spec: Any, prop_default: Any
-) -> Optional[Tuple[str, Tuple[str, ...], str, Tuple[str, ...]]]:
-    """Parse a property's ``connectionOwned`` declaration into ``(message, defaults, default_scheme, default_hosts)``."""
+def _parse_connection_owned(spec: Any, prop_default: Any) -> Optional[Tuple[str, Tuple[str, ...], str]]:
+    """Parse a property's ``connectionOwned`` declaration into ``(message, defaults, default_scheme)``."""
     if isinstance(spec, str):
         message = spec
         extra_defaults: List[str] = []
         default_scheme = ''
-        default_hosts: Tuple[str, ...] = ()
     elif isinstance(spec, Mapping):
         raw_message = spec.get('message')
         if not isinstance(raw_message, str):
@@ -1735,12 +1732,6 @@ def _parse_connection_owned(
         )
         raw_scheme = spec.get('defaultScheme')
         default_scheme = raw_scheme.strip().lower() if isinstance(raw_scheme, str) else ''
-        raw_hosts = spec.get('defaultHosts')
-        default_hosts = (
-            tuple(h.strip().lower() for h in raw_hosts if isinstance(h, str) and h.strip())
-            if isinstance(raw_hosts, list)
-            else ()
-        )
     else:
         return None
     if not message:
@@ -1752,7 +1743,7 @@ def _parse_connection_owned(
     for item in extra_defaults:
         if item not in defaults:
             defaults.append(item)
-    return message, tuple(defaults), default_scheme, default_hosts
+    return message, tuple(defaults), default_scheme
 
 
 def _matches_connection_owned_default(value: str, default: str, default_scheme: str) -> bool:
@@ -1762,14 +1753,6 @@ def _matches_connection_owned_default(value: str, default: str, default_scheme: 
             default, default_scheme=default_scheme
         )
     return value == default
-
-
-def _on_connection_owned_host(value: str, hosts: Tuple[str, ...], default_scheme: str) -> bool:
-    """Whether ``value`` is a URL on one of ``hosts``, whatever its scheme, port or path (a node that maps them)."""
-    if not hosts:
-        return False
-    identity = endpoint_identity(value, default_scheme=default_scheme or 'https')
-    return len(identity) > 1 and identity[1] in hosts
 
 
 def connection_owned_problems(provider: str, stored: Mapping[str, Any], node_id: str) -> List[str]:
@@ -1789,11 +1772,9 @@ def connection_owned_problems(provider: str, stored: Mapping[str, Any], node_id:
         raw = _config_value(stored, path)
         if not isinstance(raw, str) or not raw.strip():
             continue
-        message, defaults, default_scheme, default_hosts = parsed
+        message, defaults, default_scheme = parsed
         value = raw.strip()
         if any(_matches_connection_owned_default(value, default, default_scheme) for default in defaults):
-            continue
-        if _on_connection_owned_host(value, default_hosts, default_scheme):
             continue
         problem = f'Node "{node_id}": {message}'
         if problem not in problems:

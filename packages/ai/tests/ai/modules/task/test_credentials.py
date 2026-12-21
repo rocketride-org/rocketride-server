@@ -3540,32 +3540,23 @@ async def test_connection_owned_field_refused_in_connection_mode_and_allowed_for
 @pytest.mark.parametrize(
     ('base_url', 'refused'),
     [
-        # The node reads any URL on api.tenki.cloud as Luxor's (_effective_base_url), whatever its scheme, port or path
+        # tool_tenki's services.json lists http://api.tenki.cloud among its connectionOwned defaults
         ('http://api.tenki.cloud', False),
-        ('http://api.tenki.cloud:8080/v1', False),
-        ('API.TENKI.CLOUD/v1/', False),
-        ('https://api.luxor.ai/', False),
-        # Another host, a neighbour of the mapped one included, stays refused
+        ('https://api.tenki.cloud', False),
+        # Another host, a neighbour of api.tenki.cloud included, stays refused
+        ('http://app.tenki.cloud', True),
+        ('http://api.tenki.cloud.evil.example', True),
         ('https://staging.luxor.ai', True),
-        ('https://app.tenki.cloud', True),
-        ('https://api.tenki.cloud.evil.example', True),
     ],
 )
-def test_connection_owned_default_hosts_allow_any_url_on_those_hosts(monkeypatch, base_url, refused):
-    """A connectionOwned defaultHosts entry lets through every URL on that host, as a node that maps the host does."""
-    from ai.common import node_config
+def test_tool_tenki_connection_owned_accepts_http_tenki_default_only(base_url, refused):
+    """http://api.tenki.cloud is an allowed tool_tenki API URL beside a connection; other hosts are still refused."""
     from ai.modules.task.task_credentials import connection_owned_problems
 
-    owned = {
-        'message': "its API URL and sandbox gateway are the connection's",
-        'defaults': ['https://api.luxor.ai', 'https://api.tenki.cloud'],
-        'defaultScheme': 'https',
-        'defaultHosts': ['api.tenki.cloud'],
-    }
-    schema = {'properties': [{'path': 'base_url', 'default': 'https://api.luxor.ai', 'connectionOwned': owned}]}
-    monkeypatch.setattr(node_config, 'node_schema', lambda provider: schema)
     problems = connection_owned_problems('rocketride.tool_tenki', {'base_url': base_url}, 'tool_tenki_1')
-    assert problems == (['Node "tool_tenki_1": ' + owned['message']] if refused else [])
+    assert len(problems) == (1 if refused else 0), problems
+    if refused:
+        assert "its API URL and sandbox gateway are the connection's" in problems[0]
 
 
 @pytest.mark.asyncio
@@ -3620,10 +3611,8 @@ def test_connection_owned_default_hosts_allow_any_url_on_those_hosts(monkeypatch
                 {'base_url': 'https://api.tenki.cloud'},
                 {'base_url': 'api.tenki.cloud'},
                 {'base_url': 'HTTPS://API.TENKI.CLOUD:443/'},
-                # The node reads any URL on api.tenki.cloud as Luxor's, whatever its scheme, port or path
                 {'base_url': 'http://api.tenki.cloud'},
-                {'base_url': 'http://api.tenki.cloud:8080/v1'},
-                {'base_url': 'API.TENKI.CLOUD/v1/'},
+                {'base_url': 'HTTP://API.TENKI.CLOUD:80/'},
             ],
             {'apikey': 'lx_key', 'base_url': 'https://staging.luxor.ai'},
             "its API URL and sandbox gateway are the connection's",
