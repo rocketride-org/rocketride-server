@@ -205,6 +205,11 @@ const SETTINGS_CSS = [
 
 	// A row's "..." menu
 	`.rr-set-menu-wrap{position:relative;display:inline-flex;flex:none}`,
+	// A setting's gear: shown while the row is hovered or its menu holds focus
+	`.rr-set-gear{position:absolute;top:8px;right:8px;visibility:hidden}`,
+	`.rr-set-srow:hover > .rr-set-gear,.rr-set-gear:focus-within{visibility:visible}`,
+	`.rr-set-gear-btn{display:block;width:26px;height:26px;padding:0;border:0;border-radius:${C.r};background:transparent;color:${C.text2};cursor:pointer}`,
+	`.rr-set-gear-btn > svg{display:block;margin:0 auto}`,
 	`.rr-set-menu{position:absolute;right:0;top:calc(100% + 4px);z-index:5;display:block;box-sizing:border-box;min-width:220px;max-width:260px;padding:4px;border-radius:${C.r};background:${C.card};box-shadow:0 0 0 1px ${C.line},0 4px 12px ${C.shadow}}`,
 	`.rr-set-menu button{display:flex;align-items:center;box-sizing:border-box;width:100%;height:32px;margin:0;padding:0 10px;border:0;border-radius:6px;background:none;color:${C.text};font:${T.body};text-align:left;white-space:nowrap;cursor:pointer}`,
 	`.rr-set-menu button:hover,.rr-set-menu button:focus{background:${C.soft};outline:0}`,

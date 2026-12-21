@@ -84,7 +84,7 @@ import type { RegistryEntry, RegistrySection, SettingsRegistry } from '../compon
 import type { SettingsLook, SettingValue } from '../components/workspace/types';
 import { SettingsNav } from '../components/settings/SettingsNav';
 import { SettingsCloseContext } from '../components/settings/SettingsCloseContext';
-import { SettingsButton } from '../components/settings/SettingsParts';
+import { RowMenu, SettingsButton } from '../components/settings/SettingsParts';
 import { injectSettingsStyles } from '../components/settings/settingsStyles';
 import { mergeSettingsSections } from '../components/settings/settingsMerge';
 import { getSettingsDeep, onSettingsDeep, setSettingsDeep } from '../components/settings/settingsDeep';
@@ -157,20 +157,6 @@ const styles = {
 		maxWidth: 640,
 		marginTop: 6,
 	} as CSSProperties,
-	gearWrap: {
-		position: 'absolute',
-		top: 8,
-		right: 8,
-	} as CSSProperties,
-	gearButton: {
-		border: 'none',
-		background: 'transparent',
-		cursor: 'pointer',
-		width: 26,
-		height: 26,
-		borderRadius: 'var(--rr-set-r)',
-		color: 'var(--rr-text-secondary)',
-	} as CSSProperties,
 	noResults: {
 		padding: '40px 0',
 		textAlign: 'center',
@@ -200,16 +186,12 @@ const SettingRow: React.FC<{
 	entry: RegistryEntry;
 	value: SettingValue | undefined;
 	modified: boolean;
-	menuOpen: boolean;
 	services: Record<string, unknown>;
 	onChange: (key: string, value: SettingValue | undefined) => void;
-	onToggleMenu: (key: string | null) => void;
-}> = ({ category, entry, value, modified, menuOpen, services, onChange, onToggleMenu }) => {
+}> = ({ category, entry, value, modified, services, onChange }) => {
 	const { key, schema } = entry;
 	const label = labelFromKey(key);
 	const description = schema.description ?? schema.markdownDescription ?? '';
-	// Hovering reveals the gear; menuOpen pins it
-	const [hovered, setHovered] = useState(false);
 
 	// ── Default hint appended to the description ──────────────────────────
 	// Enum defaults show their friendly enumDescriptions label when declared
@@ -226,48 +208,23 @@ const SettingRow: React.FC<{
 		</div>
 	);
 
-	// ── Gear menu (shared by all control types) ───────────────────────────
+	// ── Gear menu (shared by all control types); shown on hover ──────────
 	const gear = (
-		<div style={styles.gearWrap}>
-			{(hovered || menuOpen) && (
-				<button
-					style={styles.gearButton}
-					title="More actions"
-					onClick={(e) => {
-						e.stopPropagation();
-						onToggleMenu(menuOpen ? null : key);
-					}}
-				>
-					<svg width="14" height="14" viewBox="0 0 16 16" style={{ display: 'block', margin: '0 auto' }}>
+		<div className="rr-set-gear">
+			<RowMenu
+				label="More actions"
+				title="More actions"
+				className="rr-set-gear-btn"
+				icon={
+					<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
 						<path fill="currentColor" d="M9.1 4.4l.6-2.4H6.3l.6 2.4-1.2.7-2.1-1.2-1.7 3 2.1 1.2v1.8l-2.1 1.2 1.7 3 2.1-1.2 1.2.7-.6 2.4h3.4l-.6-2.4 1.2-.7 2.1 1.2 1.7-3-2.1-1.2V7.9l2.1-1.2-1.7-3-2.1 1.2zM8 10.3a2.3 2.3 0 110-4.6 2.3 2.3 0 010 4.6z" />
 					</svg>
-				</button>
-			)}
-			{menuOpen && (
-				<div className="rr-set-menu" role="menu">
-					<button
-						type="button"
-						role="menuitem"
-						disabled={!modified}
-						onClick={() => {
-							onChange(key, undefined);
-							onToggleMenu(null);
-						}}
-					>
-						Reset to default
-					</button>
-					<button
-						type="button"
-						role="menuitem"
-						onClick={() => {
-							navigator.clipboard?.writeText(key).catch(() => {});
-							onToggleMenu(null);
-						}}
-					>
-						Copy Setting ID
-					</button>
-				</div>
-			)}
+				}
+				items={[
+					{ label: 'Reset to default', disabled: !modified, onPick: () => onChange(key, undefined) },
+					{ label: 'Copy Setting ID', onPick: () => void navigator.clipboard?.writeText(key).catch(() => {}) },
+				]}
+			/>
 		</div>
 	);
 
@@ -341,7 +298,7 @@ const SettingRow: React.FC<{
 	}
 
 	return (
-		<div className={`rr-set-srow${modified ? ' is-changed' : ''}`} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
+		<div className={`rr-set-srow${modified ? ' is-changed' : ''}`} >
 			{header}
 			{/* Boolean rows carry the description inline next to the checkbox */}
 			{schema.type !== 'boolean' && description && (
@@ -573,8 +530,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 		setSelectedNav(initialSectionId);
 		setListOpen(false);
 	}, [initialSectionId]);
-	// Key of the row whose gear menu is open (null = none)
-	const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
 
 	// ── Look: the stylesheet, keyboard focus rings, and the dialog's close ──
 	const desk = look === 'desktop';
@@ -645,14 +600,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 			setServices(s);
 		});
 	}, []);
-
-	// ── Close any open gear menu on outside click ──────────────────────────
-	useEffect(() => {
-		if (!openMenuKey) return;
-		const close = () => setOpenMenuKey(null);
-		document.addEventListener('click', close);
-		return () => document.removeEventListener('click', close);
-	}, [openMenuKey]);
 
 	// ── Renderable sections ────────────────────────────────────────────────
 	// Host-scoped entries are HIDDEN when the page has no host adapter (the
@@ -782,11 +729,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 	const rootClass = `rr-set${desk ? ' is-desk' : ''}${deepStep && !query ? ' is-deep' : ''}${narrow ? ' is-narrow' : ''}${showList ? ' is-list' : ''}${narrow && query ? ' is-finding' : ''}${closeDialog ? ' has-close' : ''}`;
 	/** Whether the dialog may close: unsaved edits are discarded only when the person says so. */
 	const mayClose = (): boolean => !dirty || window.confirm('You have unsaved settings changes. Discard them and close Settings?');
-	/** Escape: an open gear menu closes first, then the dialog (the overlay's own listener) once mayClose allows. */
+	/** Escape closes the dialog (the overlay's own listener) once mayClose allows; an open row menu stops it first. */
 	const handleKeyDown = (e: React.KeyboardEvent): void => {
-		if (e.key !== 'Escape') return;
-		if (openMenuKey) setOpenMenuKey(null);
-		else if (!closeDialog || mayClose()) return;
+		if (e.key !== 'Escape' || !closeDialog || mayClose()) return;
 		e.stopPropagation();
 	};
 	const closeButton = (className = '') =>
@@ -877,7 +822,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 						)}
 						<div className={desk ? 'rr-set-card' : undefined}>
 							{sec.entries.map((entry) => (
-								<SettingRow key={entry.key} category={sec.title} entry={entry} value={effectiveValue(entry.key)} modified={entry.key in draft} menuOpen={openMenuKey === entry.key} services={services} onChange={handleDraftChange} onToggleMenu={setOpenMenuKey} />
+								<SettingRow key={entry.key} category={sec.title} entry={entry} value={effectiveValue(entry.key)} modified={entry.key in draft} services={services} onChange={handleDraftChange} />
 							))}
 						</div>
 					</section>

@@ -104,18 +104,37 @@ export interface IRowMenuItem {
 	onPick: () => void;
 	/** Why it cannot run now: the item stays, greyed, with this under it. */
 	why?: string | undefined;
+	/** Greyed with no reason given, and skipped by the arrows. */
+	disabled?: boolean;
 	/** Draw a line above it. */
 	divider?: boolean;
 }
+
+/** Props for {@link RowMenu}. */
+export interface IRowMenuProps {
+	/** What the button reads as ("More for X"). */
+	label: string;
+	/** The items. */
+	items: IRowMenuItem[];
+	/** The button's glyph in place of the ellipsis. */
+	icon?: React.ReactNode;
+	/** The button's class in place of the quiet icon button's. */
+	className?: string;
+	/** The button's tooltip. */
+	title?: string;
+}
+
+/** The items the arrows and the first focus reach. */
+const ITEMS = '[role="menuitem"]:not([disabled])';
 
 /**
  * A row's "..." button and the menu it opens. Esc, a press outside or a
  * pick closes it; arrows move between items.
  *
- * @param props - The items and the label the button reads as ("More for X").
+ * @param props - {@link IRowMenuProps}.
  * @returns The button and menu, or nothing when there are no items.
  */
-export const RowMenu: React.FC<{ label: string; items: IRowMenuItem[] }> = ({ label, items }) => {
+export const RowMenu: React.FC<IRowMenuProps> = ({ label, items, icon = <Ellipsis size={16} aria-hidden="true" />, className, title }) => {
 	const [open, setOpen] = useState(false);
 	const wrap = useRef<HTMLSpanElement>(null);
 	const btn = useRef<HTMLButtonElement>(null);
@@ -123,7 +142,7 @@ export const RowMenu: React.FC<{ label: string; items: IRowMenuItem[] }> = ({ la
 	// Close on a press outside; focus the first item on open
 	useEffect(() => {
 		if (!open) return undefined;
-		const first = wrap.current?.querySelector<HTMLButtonElement>('[role="menuitem"]');
+		const first = wrap.current?.querySelector<HTMLButtonElement>(ITEMS);
 		first?.focus();
 		const onDown = (e: PointerEvent | MouseEvent): void => {
 			if (wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false);
@@ -136,7 +155,7 @@ export const RowMenu: React.FC<{ label: string; items: IRowMenuItem[] }> = ({ la
 
 	/** Arrows move, Esc closes and gives focus back. */
 	const onKey = (e: React.KeyboardEvent): void => {
-		const rows = Array.from(wrap.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
+		const rows = Array.from(wrap.current?.querySelectorAll<HTMLButtonElement>(ITEMS) ?? []);
 		const at = rows.indexOf(document.activeElement as HTMLButtonElement);
 		if (e.key === 'Escape') {
 			e.stopPropagation();
@@ -151,9 +170,15 @@ export const RowMenu: React.FC<{ label: string; items: IRowMenuItem[] }> = ({ la
 
 	return (
 		<span ref={wrap} className="rr-set-menu-wrap" onKeyDown={open ? onKey : undefined}>
-			<SettingsButton ref={btn} variant="ghost" iconOnly aria-haspopup="menu" aria-expanded={open} aria-label={label} onClick={() => setOpen(!open)}>
-				<Ellipsis size={16} aria-hidden="true" />
-			</SettingsButton>
+			{className ? (
+				<button ref={btn} type="button" className={className} aria-haspopup="menu" aria-expanded={open} aria-label={label} title={title} onClick={() => setOpen(!open)}>
+					{icon}
+				</button>
+			) : (
+				<SettingsButton ref={btn} variant="ghost" iconOnly aria-haspopup="menu" aria-expanded={open} aria-label={label} title={title} onClick={() => setOpen(!open)}>
+					{icon}
+				</SettingsButton>
+			)}
 			{open && (
 				<span className="rr-set-menu" role="menu" aria-label={label}>
 					{items.map((item) => (
@@ -164,6 +189,7 @@ export const RowMenu: React.FC<{ label: string; items: IRowMenuItem[] }> = ({ la
 								role="menuitem"
 								tabIndex={-1}
 								aria-disabled={item.why ? true : undefined}
+								disabled={item.disabled}
 								onClick={() => {
 									if (item.why) return;
 									setOpen(false);
