@@ -623,12 +623,14 @@ class S3Store(IStore):
         """
         Delete file from S3 with optional ETag check.
 
-        NOT atomic: the check is a ``HeadObject`` whose ETag is compared with
-        ``expected_version``, followed by an unconditional ``DeleteObject``.
-        A writer that replaces the object between the two requests has its
-        object deleted although the check passed; that window is the round
-        trip between them. A version that no longer matches at the check is
-        refused (``VersionMismatchError``) and nothing is deleted.
+        With ``expected_version`` the ``DeleteObject`` itself carries
+        ``If-Match`` (S3 conditional deletes): S3 deletes the object only while
+        its ETag still matches and answers 412 PreconditionFailed otherwise, so
+        a writer that replaced the object after the ``HeadObject`` check keeps
+        its object. A version that no longer matches, at the check or at the
+        delete, is refused (``VersionMismatchError``) and nothing is deleted.
+        An S3-compatible endpoint holds that guarantee only when it implements
+        conditional deletes.
         """
         try:
             client = self._get_client()
@@ -657,8 +659,19 @@ class S3Store(IStore):
                     raise StorageNotFoundError(f'File not found: {filename}')
                 raise
 
-            # Delete the file
-            await asyncio.to_thread(client.delete_object, Bucket=self._bucket, Key=key)
+            # Delete the file; with a version, only while the object is still at it
+            if expected_version is None:
+                await asyncio.to_thread(client.delete_object, Bucket=self._bucket, Key=key)
+                return
+            try:
+                await asyncio.to_thread(client.delete_object, Bucket=self._bucket, Key=key, IfMatch=expected_version)
+            except Exception as e:
+                status, code = self._error_status(e)
+                if status == 412 or code == 'PreconditionFailed':
+                    raise VersionMismatchError(filename=filename, expected_version=expected_version) from e
+                if status == 404 or code in ('NoSuchKey', 'NotFound'):
+                    raise StorageNotFoundError(f'File not found: {filename}') from e
+                raise
 
         except TRANSIENT_ERRORS:
             raise
