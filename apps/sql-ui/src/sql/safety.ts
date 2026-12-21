@@ -105,7 +105,7 @@ export function useSafetyLevel(prefs: IPrefsApi, key: string): { level: SafetyLe
 /**
  * The level one batch runs at. "Run and stop asking" steps it down for the
  * rest of the batch, because the loop resumes before React re-renders with
- * the stored level and the write may be dropped. The step stands until the
+ * the stored level, and a write held behind a file read lands late (never, after a user switch). The step stands until the
  * stored level changes at all, even back to what it was: the batch's own write
  * landing, or another tab setting the level, puts it back on the stored one.
  *
