@@ -848,6 +848,9 @@ class TestSelectorParams:
         for message, row in refused.items():
             with pytest.raises(ConfigError, match=message):
                 view.overlay({'rules': [row]})
+        # A null in the place of a branch the row does not select counts as no block: the row is left as it is
+        unset = [{'field': 'cpu', 'window': {'mode': 'open', 'bounded': None}}, {'field': 'io', 'host': None}]
+        assert view.overlay({'rules': unset}).rules == unset
 
     def test_leaf_path_resolves_any_branch(self, view):
         assert view.leaf_path('iqr.sensitivity') == 'iqr.sensitivity'
