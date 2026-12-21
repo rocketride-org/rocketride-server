@@ -31,6 +31,7 @@ a version to a rung is the rail's pointer move, as for any other kind.
 import asyncio
 import contextvars
 import io
+import json
 import os
 import re
 import stat
@@ -504,12 +505,13 @@ def _platform_provides(node_id: str) -> bool:
         True when an upload may not take the name.
 
     Raises:
-        NodePackageInvalid: The build's seed manifest is there but cannot be read (unreadable, not UTF-8, not
-            JSON, or not an object listing its nodes): which names it reserves is unknown, so none is taken.
+        NodePackageInvalid: The build's seed manifest is there but cannot be read (unreadable, in a folder the
+            server may not enter, a link to nothing, not UTF-8, not JSON, or not an object with a ``nodes``
+            list): which names it reserves is unknown, so none is taken.
     """
     from rocketlib import getServiceDefinition
 
-    from . import seed_nodes
+    from .seed_nodes import seed_root
 
     if getServiceDefinition(node_id) is not None or node_id.partition('.')[2] in _SHARED_FOLDERS:
         return True
@@ -517,17 +519,21 @@ def _platform_provides(node_id: str) -> bool:
         f"The server's seed manifest cannot be read, so whether the platform provides {node_id} cannot be "
         'checked: an upload under the platform namespace waits until the manifest is repaired'
     )
+    # Read here, not through the seed loader: it reports a manifest in a folder it may not enter as not found,
+    # and one without a node list as empty, where the build always writes {"nodes": [...]}
+    path = os.path.join(seed_root(), 'nodes.json')
     try:
-        entries = seed_nodes.load_manifest_entries()
+        with open(path, 'rb') as handle:
+            data = json.loads(handle.read().decode('utf-8'))
     except FileNotFoundError:
-        # The loader says "not found" also for a manifest in a folder it may not enter: only a manifest that is
-        # truly absent means the server seeds nothing (the seeded versions' own check covers the rest)
-        if not _absent(os.path.join(seed_nodes.seed_root(), 'nodes.json')):
+        # Only a manifest that is truly absent means the server seeds nothing (the seeded versions' own check
+        # covers the rest); a link to nothing, or a path that cannot be looked at, is a manifest not read
+        if not _absent(path):
             raise unreadable from None
-        entries = []
-    except (OSError, ValueError, AttributeError):
-        # Present but unreadable, as the seed step finds it too; a top level that is not an object has no .get
+        return False
+    except (OSError, ValueError):
         raise unreadable from None
+    entries = data.get('nodes') if isinstance(data, dict) else None
     if not isinstance(entries, list):
         raise unreadable
     return any(isinstance(entry, dict) and str(entry.get('id') or '').lower() == node_id for entry in entries)
@@ -536,7 +542,8 @@ def _platform_provides(node_id: str) -> bool:
 def _absent(path: str) -> bool:
     """Whether nothing is at ``path``: False when a file is there or the path cannot be looked at."""
     try:
-        os.stat(path)
+        # Not following a link: a link to nothing is there
+        os.lstat(path)
     except (FileNotFoundError, NotADirectoryError):
         return True
     except OSError:
@@ -544,8 +551,9 @@ def _absent(path: str) -> bool:
     return False
 
 
-# How tokenizing a source Python could not import ends (a bad encoding, an unclosed bracket or string, ...)
-_TOKENIZE_ERRORS = (tokenize.TokenError, SyntaxError, UnicodeDecodeError, LookupError, ValueError)
+# How tokenizing a source Python could not import ends (a bad encoding, an unclosed bracket or string, ...); the
+# engine's Python 3.12 also raises SystemError on some malformed sources (a NUL after a dedent, a broken f-string)
+_TOKENIZE_ERRORS = (tokenize.TokenError, SyntaxError, UnicodeDecodeError, LookupError, ValueError, SystemError)
 
 
 class _UnreadableSource(Exception):
@@ -610,6 +618,10 @@ class _Tokens:
             yield token
 
     def _failed(self, error: Exception) -> None:
+        if isinstance(error, SystemError):
+            # Its text is the interpreter's own (a memory address, an internal call), nothing about the source
+            self.failure = 'Python cannot tokenize it'
+            return
         self.failure = str(error.args[0] if error.args else type(error).__name__)[:80]
 
     def _read(self) -> Tuple[str, str]:

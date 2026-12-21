@@ -51,10 +51,11 @@ def test_an_upload_may_not_take_the_name_of_a_node_the_platform_provides_and_nev
         _inspect(_package(module=f'rocketride__{name}'), developer_id='rocketride')
 
 
-def test_an_upload_may_not_take_the_name_of_a_node_the_build_ships_before_it_is_seeded(monkeypatch):
+def test_an_upload_may_not_take_the_name_of_a_node_the_build_ships_before_it_is_seeded(monkeypatch, tmp_path):
     from ai.account import seed_nodes
 
-    monkeypatch.setattr(seed_nodes, 'load_manifest_entries', lambda: [{'id': 'rocketride.qa_shipped'}])
+    (tmp_path / 'nodes.json').write_text('{"nodes": [{"id": "rocketride.qa_shipped"}]}', encoding='utf-8')
+    monkeypatch.setattr(seed_nodes, 'seed_root', lambda: str(tmp_path))
 
     with pytest.raises(node_deploy.NodePackageInvalid, match='rocketride.qa_shipped is a node the platform provides'):
         _inspect(_package(module='rocketride__qa_shipped'), developer_id='rocketride')
@@ -72,8 +73,8 @@ def test_a_server_with_no_seed_manifest_still_refuses_the_engines_own_nodes_and_
 
 @pytest.mark.parametrize(
     'manifest',
-    [b'{"nodes": [', b'\xff\xfe', b'[]', b'"nodes"', b'{"nodes": {"id": "rocketride.qa_own"}}', None],
-    ids=['not-json', 'not-utf-8', 'a-list', 'a-string', 'nodes-not-a-list', 'unreadable'],
+    [b'{"nodes": [', b'\xff\xfe', b'[]', b'"nodes"', b'{"nodes": {"id": "rocketride.qa_own"}}', b'{}', None],
+    ids=['not-json', 'not-utf-8', 'a-list', 'a-string', 'nodes-not-a-list', 'no-nodes-list', 'unreadable'],
 )
 def test_a_seed_manifest_that_cannot_be_read_refuses_a_platform_name_and_no_other(monkeypatch, tmp_path, manifest):
     from ai.account import seed_nodes
@@ -120,6 +121,25 @@ def test_a_seed_manifest_in_a_folder_the_server_may_not_enter_refuses_a_platform
             _inspect(_package(module='rocketride__qa_own'), developer_id='rocketride')
     finally:
         seed.chmod(0o700)
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='a symbolic link needs a privilege on Windows')
+def test_a_seed_manifest_that_links_to_nothing_refuses_a_platform_name(monkeypatch, tmp_path):
+    from ai.account import seed_nodes
+
+    (tmp_path / 'nodes.json').symlink_to(tmp_path / 'gone.json')
+    monkeypatch.setattr(seed_nodes, 'seed_root', lambda: str(tmp_path))
+
+    with pytest.raises(node_deploy.NodePackageInvalid, match='seed manifest cannot be read'):
+        _inspect(_package(module='rocketride__qa_own'), developer_id='rocketride')
+
+
+def test_python_s_own_tokenizer_error_text_is_not_shown():
+    # The engine's Python 3.12 raises SystemError here, its text naming a memory address
+    with pytest.raises(node_deploy.NodePackageInvalid) as refused:
+        _inspect(_package(files={'helper.py': 'def f():\n    return 1\n\x00'}))
+    assert 'helper.py does not compile (Python cannot tokenize it)' in str(refused.value)
+    assert ' at 0x' not in str(refused.value)
 
 
 def test_a_readable_seed_manifest_on_disk_reserves_its_names(monkeypatch, tmp_path):
@@ -279,6 +299,8 @@ def test_a_relative_import_above_the_nodes_folder_is_refused(large):
         'if x:\n        a = 1\n    b = 2\n',
         '# -*- coding: no-such-codec -*-\nx = 1\n',
         'x = 1\x00\n',
+        'def f():\n    return 1\n\x00',
+        'f"{:\n=!r',
     ],
     ids=[
         'unclosed-bracket',
@@ -287,6 +309,8 @@ def test_a_relative_import_above_the_nodes_folder_is_refused(large):
         'bad-dedent',
         'bad-encoding',
         'null-byte',
+        'null-byte-after-a-dedent',
+        'broken-fstring',
     ],
 )
 def test_a_python_file_python_cannot_tokenize_is_refused(text):
