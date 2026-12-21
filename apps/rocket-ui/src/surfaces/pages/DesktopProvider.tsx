@@ -11,10 +11,11 @@
 // Renders shell's shared DesktopView (greeting + rotating quote + app-card
 // grid); launch, version switching, remove and subscription status are all
 // internal to the component. rocket-ui runs inside the shell runtime, so the
-// component's built-in server adapter applies — this provider supplies the
+// component's built-in server adapter applies. This provider supplies the
 // app list, a scrollable document body and the host props: the plan box hangs
 // from this pane's right edge, Day 1 and Find are on, and "Search the Catalog"
-// opens the Catalog on the engine's own origin in a new tab.
+// opens the Catalog in a new tab (the engine's own origin on the cloud, else
+// cloud.rocketride.ai).
 // =============================================================================
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -78,9 +79,10 @@ const DesktopProvider: React.FC = () => {
 	);
 
 	// Where the plan box hangs: this pane's right edge and top, measured on
-	// mount and on a window resize (no ResizeObserver: a pane resized without
-	// the window keeps its anchor until the next window resize). A hidden tab
-	// has no width, so no anchor: the box then sits in the Desktop's column.
+	// mount, on a window resize and when the pane is shown or hidden (an
+	// IntersectionObserver; no ResizeObserver, so a pane resized without the
+	// window keeps its anchor until the next window resize). A hidden tab has
+	// no width, so no anchor: the box then sits in the Desktop's column.
 	const paneRef = useRef<HTMLDivElement>(null);
 	const [planRail, setPlanRail] = useState<IRailAnchor | undefined>(undefined);
 	useEffect(() => {
@@ -91,10 +93,16 @@ const DesktopProvider: React.FC = () => {
 		};
 		measure();
 		window.addEventListener('resize', measure);
-		return () => window.removeEventListener('resize', measure);
+		const pane = paneRef.current;
+		const seen = pane && typeof IntersectionObserver === 'function' ? new IntersectionObserver(measure) : null;
+		if (seen && pane) seen.observe(pane);
+		return () => {
+			window.removeEventListener('resize', measure);
+			seen?.disconnect();
+		};
 	}, []);
 
-	// Find's "Search the Catalog": the Catalog on the engine's own origin, in a new tab
+	// Find's "Search the Catalog": the Catalog in a new tab
 	const onSearchCatalog = useCallback((text: string) => {
 		window.open(catalogSearchUrl(text, window.location.origin), '_blank', 'noopener');
 	}, []);

@@ -21,7 +21,7 @@
 // SOFTWARE.
 
 // =============================================================================
-// DESKTOP HOST — what rocket-ui hands the shared Desktop
+// DESKTOP HOST: what rocket-ui hands the shared Desktop
 // =============================================================================
 //
 // The Desktop is the shell's one shared component; a host only supplies where
@@ -59,15 +59,37 @@ export function railAnchorOf(rect: IRailRect, clientWidth: number, pad: number):
 	return { right: clientWidth - rect.right + pad, top: rect.top };
 }
 
+/** The Catalog's home: an engine served from elsewhere (a local or self-hosted one) has no Catalog of its own. */
+export const CATALOG_ORIGIN = 'https://cloud.rocketride.ai';
+
+/**
+ * The origin whose /catalog is the Catalog: the engine's own when it is
+ * served from rocketride.ai (the cloud or one of its stages), else
+ * {@link CATALOG_ORIGIN}.
+ *
+ * @param origin - The engine's origin, for example window.location.origin.
+ * @returns The origin to open the Catalog on.
+ */
+export function catalogOrigin(origin: string): string {
+	try {
+		const url = new URL(origin);
+		const host = url.hostname;
+		if (url.protocol === 'https:' && (host === 'rocketride.ai' || host.endsWith('.rocketride.ai'))) return url.origin;
+	} catch {
+		// an opaque origin (an embedded webview): the cloud
+	}
+	return CATALOG_ORIGIN;
+}
+
 /**
  * The Catalog's address with a search already typed.
  *
  * @param text - What the user typed in Find; trimmed.
- * @param origin - The engine's origin, for example https://cloud.rocketride.ai.
- * @returns The Catalog page on that origin, searching for the text.
+ * @param origin - The engine's origin, for example window.location.origin.
+ * @returns The Catalog page, searching for the text.
  */
 export function catalogSearchUrl(text: string, origin: string): string {
-	const url = new URL('/catalog', origin);
+	const url = new URL('/catalog', catalogOrigin(origin));
 	const q = text.trim();
 	if (q) url.searchParams.set('q', q);
 	return url.toString();
