@@ -42,6 +42,7 @@ import { useCatalogApps } from './useCatalogApps';
 import { useCatalogPrefs } from './useCatalogPrefs';
 import { useMyAppRequests } from './useMyAppRequests';
 import { useOpenRequests } from './useOpenRequests';
+import { FREE_ON_EVERY_PLAN } from '../../tools/core/moduleAccess';
 
 // Shell runtime access flows through the single curated contract accessor.
 // The launch rule (switchAppRequestOf) postdates the shell contract a host
@@ -286,12 +287,12 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		return catalogApps.filter((a) => !excluded.has(a.id));
 	}, [catalogApps, excludeIds]);
 
-	// The categories the entries carry, by label
+	// The categories the entries carry, by label (the plan tag is an access flag, not a category to browse)
 	const categories = useMemo(() => {
 		const seen = new Map<string, string>();
 		for (const a of shownApps) {
 			for (const c of a.categories ?? []) {
-				if (!seen.has(c)) seen.set(c, formatCategory(c));
+				if (c !== FREE_ON_EVERY_PLAN && !seen.has(c)) seen.set(c, formatCategory(c));
 			}
 		}
 		return [...seen.entries()].map(([key, label]) => ({ key, label })).sort((a, b) => a.label.localeCompare(b.label));

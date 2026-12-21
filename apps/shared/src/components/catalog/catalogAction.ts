@@ -13,7 +13,9 @@
 // read the decision without mounting the picker. A RocketRide dev tool the
 // server does not serve the org is decided by the sidebar's own rule
 // (isModuleUsableOnPlan): the catalog lists it as free whether or not the
-// org holds a plan, so its status alone cannot say.
+// org holds a plan, so its status alone cannot say. The entry's categories go
+// to that rule too: a RocketRide dev tool tagged `freeOnEveryPlan` (Playground)
+// needs no plan, and the rule alone reads the tag.
 // =============================================================================
 
 import { awaitsSubscription, checkoutAppOf } from 'shell';
@@ -103,7 +105,9 @@ export function dayOf(iso: string): string {
 /**
  * Whether an entry is a RocketRide dev tool the server does not serve the
  * viewer's org: it is sold by the platform plan, so its action is the plan's
- * checkout, never an add. Signed out, nothing is locked (the action is a sign-in).
+ * checkout, never an add. One tagged `freeOnEveryPlan` needs no plan (the
+ * sidebar's rule reads the entry's categories). Signed out, nothing is locked
+ * (the action is a sign-in).
  *
  * @param app - The catalog entry.
  * @param identity - The signed-in viewer (the sign-in reply); null or undefined while signed out.
@@ -111,7 +115,7 @@ export function dayOf(iso: string): string {
  */
 export function needsPlatformPlan(app: AppManifestEntry, identity: unknown): boolean {
 	if (!identity) return false;
-	return !isModuleUsableOnPlan({ id: app.id, devTool: isDevToolEntry(app) }, identity as ModuleAccessAccount);
+	return !isModuleUsableOnPlan({ id: app.id, devTool: isDevToolEntry(app), categories: app.categories }, identity as ModuleAccessAccount);
 }
 
 /**

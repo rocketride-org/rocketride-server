@@ -2501,7 +2501,7 @@ def test_one_rule_says_which_row_needs_a_subscription():
 
 
 def test_a_platform_dev_tool_needs_a_subscription_whatever_its_mode():
-    """One of the platform's own dev tools is served only with a subscription, except to its own publisher."""
+    """One of the platform's own dev tools is served only with a subscription, except to its own publisher, unless it carries freeOnEveryPlan (exact case)."""
     from ai.account.app_rows import needs_subscription
 
     for mode in ('free', 'paywall', None):
@@ -2510,6 +2510,10 @@ def test_a_platform_dev_tool_needs_a_subscription_whatever_its_mode():
         assert needs_subscription(row, 'org1', 'org1') is False
     plain = {'orgId': 'org1', 'snapshot': {'mode': 'free', 'categories': ['tools']}}
     assert needs_subscription(plain, 'org2', 'org1') is False
+    open_tool = {'orgId': 'org1', 'snapshot': {'mode': 'free', 'categories': ['tools', 'devTool', 'freeOnEveryPlan']}}
+    assert needs_subscription(open_tool, 'org2', 'org1') is False
+    wrong_case = {'orgId': 'org1', 'snapshot': {'mode': 'free', 'categories': ['tools', 'devTool', 'freeoneveryplan']}}
+    assert needs_subscription(wrong_case, 'org2', 'org1') is True
 
 
 def test_another_publishers_dev_tool_follows_its_own_mode():

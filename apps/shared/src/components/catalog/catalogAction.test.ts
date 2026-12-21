@@ -57,6 +57,13 @@ test('the same dev tool is added for an org that holds a plan, and for the publi
 	assert.equal(catalogActionRoute(monitor, viewer('', 'rocketride')), 'add');
 });
 
+test('a RocketRide dev tool tagged freeOnEveryPlan is added without a plan', () => {
+	const playground = entry({ id: 'rocketride.playground', categories: ['tools', 'devTool', 'freeOnEveryPlan'] });
+	assert.equal(needsPlatformPlan(playground, viewer('')), false);
+	assert.equal(catalogActionLabel(playground, viewer('')), 'Get App');
+	assert.equal(catalogActionRoute(playground, viewer('')), 'add');
+});
+
 test('on a server that sells no plans (no platformPlan) nothing is locked', () => {
 	const oss = { organization: { developerId: 'rocketride' }, apps: [] };
 	assert.equal(catalogActionLabel(monitor, oss), 'Get App');
