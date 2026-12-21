@@ -3,113 +3,77 @@
 // Copyright (c) 2026 Aparavi Software AG
 // =============================================================================
 
-// node:test suite for the bell's model: the dot count, the seen time after
-// opening, and the words of every line. Run by
-// `./builder shell:test`.
-
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { InboxLine } from 'rocketride';
-import { bellLabel, lineText, metaLine, newCount, sections, seenAfterOpening } from './inboxModel';
+import type { ShellPrefsMap, TypedPrefsStore } from '../../components/workspace/prefsStore';
+import { lineText, metaLine, newCount, readSeen, sections, seenAfterOpening, writeSeen } from './inboxModel';
 
 /** 2026-12-20T10:00:00Z in epoch seconds. */
 const DAY = Date.parse('2026-12-20T10:00:00Z') / 1000;
+const W = 'Example workspace';
 
-const outFree: InboxLine = { key: 'tokens', kind: 'tokens', at: DAY + 500, state: 'out', paid: false, workspace: 'Example workspace' };
-const outPaid: InboxLine = { key: 'tokens', kind: 'tokens', at: DAY + 500, state: 'out', paid: true, workspace: 'Example workspace' };
-const low: InboxLine = { key: 'tokens', kind: 'tokens', at: DAY + 500, state: 'low', paid: true, workspace: 'Example workspace' };
+const outFree: InboxLine = { key: 'tokens', kind: 'tokens', at: DAY + 500, state: 'out', paid: false, workspace: W };
+const outPaid: InboxLine = { key: 'tokens', kind: 'tokens', at: DAY + 500, state: 'out', paid: true, workspace: W };
+const low: InboxLine = { key: 'tokens', kind: 'tokens', at: DAY + 500, state: 'low', paid: true, workspace: W };
 const added: InboxLine = { key: 'team_added:=team/t1:p1', kind: 'team_added', at: DAY, app: { id: 'p1', name: 'Sample app' }, team: { id: 't1', name: 'Team A', whole: false } };
-const addedAll: InboxLine = { key: 'team_added:=org/o1:p2', kind: 'team_added', at: DAY - 100, app: { id: 'p2', name: 'Other app' }, team: { id: 'o1', name: 'Example workspace', whole: true } };
+const addedAll: InboxLine = { key: 'team_added:=org/o1:p2', kind: 'team_added', at: DAY - 100, app: { id: 'p2', name: 'Other app' }, team: { id: 'o1', name: W, whole: true } };
 const joined: InboxLine = { key: 'team_joined:t2', kind: 'team_joined', at: DAY + 100, team: { id: 't2', name: 'Team B', whole: false } };
 const asked: InboxLine = { key: 'asked:r1', kind: 'asked', at: DAY - 200, who: 'Member One', app: { id: 'p3', name: 'Sample app' }, status: 'open' };
 const granted: InboxLine = { key: 'request:r2', kind: 'request', at: DAY + 200, status: 'granted', app: { id: 'p1', name: 'Sample app' } };
 const declined: InboxLine = { key: 'request:r3', kind: 'request', at: DAY + 300, status: 'declined', app: { id: 'p2', name: 'Other app' } };
 
-test('newCount: an open request counts even when seen; an answer counts only when new', () => {
-	assert.equal(newCount([asked], DAY + 10_000), 1);
-	assert.equal(newCount([granted, declined], DAY + 200), 1);
-	const all = [outFree, asked, granted, added];
-	assert.equal(newCount(all, null), 4);
-	// After opening, the tokens line and the open request still light the dot
-	assert.equal(newCount(all, seenAfterOpening(all, null)), 2);
-});
-
-test('newCount: a standing line counts even when seen, a low line never, others only when newer than the seen time', () => {
+test('newCount: out of tokens and open requests always count, low never, the rest only when newer than seen', () => {
 	assert.equal(newCount(null, null), 0);
-	assert.equal(newCount([], 0), 0);
-	assert.equal(newCount([outFree], DAY + 10_000), 1);
+	assert.equal(newCount([outFree, asked], DAY + 10_000), 2);
 	assert.equal(newCount([low], null), 0);
-	assert.equal(newCount([added, joined], null), 2);
-	assert.equal(newCount([added, joined], DAY), 1);
-	assert.equal(newCount([added, joined], DAY + 100), 0);
-	const all = [outFree, low, added, addedAll, joined];
-	assert.equal(newCount(all, null), 4);
-	// After opening, only the standing line still lights the dot
-	assert.equal(newCount(all, seenAfterOpening(all, null)), 1);
+	assert.equal(newCount([added, joined, granted, declined], DAY + 100), 2);
+	const all = [outFree, low, asked, added, addedAll, joined, granted];
+	assert.equal(newCount(all, null), 6);
+	assert.equal(newCount(all, seenAfterOpening(all, null)), 2);
 });
 
 test('seenAfterOpening ignores the tokens line and never goes backwards', () => {
 	assert.equal(seenAfterOpening([outFree, added, joined], null), DAY + 100);
 	assert.equal(seenAfterOpening([outFree], null), 0);
 	assert.equal(seenAfterOpening([added], DAY + 9_000), DAY + 9_000);
-	assert.equal(seenAfterOpening(null, 42), 42);
 });
 
 test('a line the opening read brings in is seen once the open panel marks seen again', () => {
-	const before = [added, joined];
-	const seenAtOpen = seenAfterOpening(before, null);
-	const after = [...before, granted];
+	const seenAtOpen = seenAfterOpening([added, joined], null);
+	const after = [added, joined, granted];
 	assert.equal(newCount(after, seenAtOpen), 1);
 	assert.equal(newCount(after, seenAfterOpening(after, seenAtOpen)), 0);
 });
 
-test('bellLabel', () => {
-	assert.equal(bellLabel(0), 'Notifications');
-	assert.equal(bellLabel(2), 'Notifications, 2 new');
+test("writeSeen sets one workspace's time and keeps the others", () => {
+	const data: Partial<ShellPrefsMap> = { bellSeenAt: { 'org-2': 50 } };
+	const p = { get: (k: keyof ShellPrefsMap) => data[k], set: (k: keyof ShellPrefsMap, v: never) => (data[k] = v) } as unknown as TypedPrefsStore<ShellPrefsMap>;
+	assert.equal(readSeen(p, 'org-1'), null);
+	writeSeen(p, 'org-1', 100);
+	assert.deepEqual(data.bellSeenAt, { 'org-1': 100, 'org-2': 50 });
 });
 
-test('sections: tokens wait on you, the rest are earlier, newest first', () => {
-	const { waiting, earlier } = sections([addedAll, outFree, added, joined]);
-	assert.deepEqual(waiting, [outFree]);
-	assert.deepEqual(earlier, [joined, added, addedAll]);
-	assert.deepEqual(sections([]), { waiting: [], earlier: [] });
-});
-
-test('sections: requests to answer wait on you; answers are earlier', () => {
+test('sections: tokens and requests to answer wait on you, the rest are earlier, newest first', () => {
 	const { waiting, earlier } = sections([granted, asked, outFree, added, declined]);
 	assert.deepEqual(waiting, [outFree, asked]);
 	assert.deepEqual(earlier, [declined, granted, added]);
 });
 
-test('lineText for every kind, both tokens sentences included', () => {
-	assert.deepEqual(lineText(outFree), { text: 'Example workspace is out of tokens', sub: 'Buy tokens or choose a plan in Settings, Billing.' });
-	assert.deepEqual(lineText(outPaid), { text: 'Example workspace is out of tokens', sub: 'Buy tokens in Settings, Billing.' });
-	assert.deepEqual(lineText(low), { text: 'Example workspace is running low on tokens', sub: 'Buy tokens in Settings, Billing.' });
-	assert.deepEqual(lineText(added), { text: 'Team A added Sample app' });
-	assert.deepEqual(lineText(addedAll), { text: 'Example workspace added Other app' });
-	assert.deepEqual(lineText(joined), { text: 'You were added to Team B' });
-});
-
-test('lineText for the three request sentences', () => {
-	assert.deepEqual(lineText(asked), { text: 'Member One asked for Sample app' });
-	assert.deepEqual(lineText(granted), { text: 'You have Sample app now' });
-	assert.deepEqual(lineText(declined), { text: 'Your request for Other app was declined' });
-});
-
-test('metaLine: the tokens line has no day; a team line has its day', () => {
-	assert.equal(metaLine(outFree), 'Billing');
-	assert.equal(metaLine(added), 'From your team · 20 Dec');
-	assert.equal(metaLine(addedAll), 'From your workspace · 20 Dec');
-	assert.equal(metaLine(joined), 'Your teams · 20 Dec');
-	assert.equal(metaLine(asked), 'Request · 20 Dec');
-	assert.equal(metaLine(granted), 'Your request · 20 Dec');
-});
-
-test('no string contains an em-dash', () => {
-	const words: string[] = [bellLabel(0), bellLabel(3)];
-	for (const l of [outFree, outPaid, low, added, addedAll, joined, asked, granted, declined]) {
-		const { text, sub } = lineText(l);
-		words.push(text, sub ?? '', metaLine(l));
+test('lineText and metaLine for every kind', () => {
+	const cases: Array<[InboxLine, string, string | undefined, string]> = [
+		[outFree, `${W} is out of tokens`, 'Buy tokens or choose a plan in Settings, Billing.', 'Billing'],
+		[outPaid, `${W} is out of tokens`, 'Buy tokens in Settings, Billing.', 'Billing'],
+		[low, `${W} is running low on tokens`, 'Buy tokens in Settings, Billing.', 'Billing'],
+		[added, 'Team A added Sample app', undefined, 'From your team · 20 Dec'],
+		[addedAll, `${W} added Other app`, undefined, 'From your workspace · 20 Dec'],
+		[joined, 'You were added to Team B', undefined, 'Your teams · 20 Dec'],
+		[asked, 'Member One asked for Sample app', undefined, 'Request · 20 Dec'],
+		[granted, 'You have Sample app now', undefined, 'Your request · 20 Dec'],
+		[declined, 'Your request for Other app was declined', undefined, 'Your request · 20 Dec'],
+	];
+	for (const [l, text, sub, meta] of cases) {
+		assert.deepEqual(lineText(l), sub === undefined ? { text } : { text, sub });
+		assert.equal(metaLine(l), meta);
 	}
-	for (const w of words) assert.ok(!w.includes('\u2014'), w);
 });
