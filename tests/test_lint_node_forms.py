@@ -934,3 +934,59 @@ def test_no_service_file_in_the_tree_declares_a_variable():
     )
 
     assert found == []
+
+
+# =============================================================================
+# An array's item the engine never resolves
+# =============================================================================
+
+
+def _listing(item_key, item):
+    """A service file with one array field whose item is written under ``item_key``."""
+    return {
+        'title': 'A node',
+        'protocol': 'thing://',
+        'propertyDefinitions': {
+            'thing.module': {'type': 'string', 'title': 'Module'},
+            'thing.modules': {'type': 'array', 'title': 'Modules', item_key: item},
+        },
+        'properties': ['type', 'thing.modules'],
+    }
+
+
+def test_an_item_that_names_its_properties_under_items_is_reported(tmp_path):
+    """Before: tool_python's allowedModules took [5]: the names stayed names, so no element was checked."""
+    root = write_tree(
+        tmp_path, {'thing/services.json': _listing('items', {'type': 'object', 'properties': ['thing.module']})}
+    )
+
+    [found] = [finding for finding in LINT.lint(root, secrets={}) if finding.rule == 'items-unresolved']
+    assert found.file == 'thing/services.json'
+    assert found.detail.startswith('thing.modules names its item') and '"item": {"name": "entry"' in found.detail
+
+
+def test_an_item_written_item_or_an_inline_scalar_under_items_is_not_reported(tmp_path):
+    root = write_tree(
+        tmp_path,
+        {
+            'one/services.json': _listing('item', {'name': 'entry', 'properties': ['thing.module']}),
+            'two/services.json': _listing('items', {'type': 'string'}),
+            # A default is a value the node receives, not a field: a JSON Schema in it is the application's own
+            'three/services.json': {
+                'title': 'A node',
+                'protocol': 'three://',
+                'propertyDefinitions': {
+                    'three.schema': {'type': 'object', 'default': {'items': {'properties': ['a']}}},
+                },
+                'properties': ['type', 'three.schema'],
+            },
+        },
+    )
+
+    assert [finding for finding in LINT.lint(root, secrets={}) if finding.rule == 'items-unresolved'] == []
+
+
+def test_no_service_file_in_the_tree_leaves_an_item_unresolved_but_the_one_kept():
+    """Before: 11 fields in 5 files (5 arrays nodes use, 6 unused definitions in core). tool_github's map stays, see ITEMS_KEPT."""
+    assert LINT.unresolved_items(LINT.parse_all(ROOT)) == []
+    assert LINT.ITEMS_KEPT == {('tool_github/services.json', 'github.credentialMap')}
