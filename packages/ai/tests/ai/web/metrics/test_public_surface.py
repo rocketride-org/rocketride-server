@@ -429,8 +429,10 @@ class TestSecondReview:
         forged = MetricsManager()
         monkeypatch.setattr(metrics_package, 'metrics', forged)
         monkeypatch.setattr(data_conn, 'metrics', forged, raising=False)
-        # data_conn's own reference: the step's thread CPU
-        DataConn._exec_request(5, lambda: _burn(0.05))
+        # data_conn's own reference: the step's binding (each manager binds its own)
+        seen = []
+        DataConn._exec_request(5, lambda: (seen.append(m.current_trace()), _burn(0.05)))
+        assert seen == [5]
         # The meter's: work the step submits to the metered pool, on a thread of the pool's
         DataConn._exec_request(6, lambda: process.METERED_EXECUTOR.submit(_burn, 0.05).result())
         assert m._trace_timer(5, 'cpu_thread') >= 40.0
@@ -797,7 +799,7 @@ CONST_CPU_MODULE_ALLOWED = {
 #: The public names of the ``ai.web.metrics.taskhook`` module
 CONST_TASKHOOK_ALLOWED = {
     # A read-only interval
-    'CONST_BILLING_REPORT_INTERVAL',
+    'CONST_ENGINE_SNAPSHOT_INTERVAL',
     # rocketlib's entry type, which the hooks take
     'Entry',
     # The engine block's reader type (as in cpu)
@@ -904,7 +906,7 @@ CONST_CLASS_ALLOWED = {
     # The meter's interface type: its own bodies do nothing, and installing a meter is _set_meter's alone
     'ProcessMeter': (
         None,
-        {'add_time_to', 'current_request', 'detach', 'exclude', 'hold', 'release', 'restore', 'take_excluded'},
+        {'add_time_to', 'current_request', 'detach', 'hold', 'release', 'restore'},
     ),
     # subprocess.Popen's own surface, on the node's own child; poll and wait also book its CPU
     'MeteredPopen': (subprocess.Popen, set()),
