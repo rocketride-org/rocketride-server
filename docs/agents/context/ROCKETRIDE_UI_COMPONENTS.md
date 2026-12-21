@@ -786,11 +786,7 @@ plain number (`-5`, `-5.00`, `1e5`) are written unchanged.
 size, display settings) per user automatically over the grid config channel
 (see *DataGrid helpers*): web shell answers from workspace prefs, VS Code
 from project state, no bridge = declared defaults. "Reset layout" restores
-the declared column contract. A saved width below the column's `minWidth`,
-else `options.columnDefaults.minWidth`, is read back at that minimum. With
-neither declared, only a width crushed to Tabulator's 40 px minimum is raised,
-to 60 px (or the column's declared `width`, when narrower); a header dragged
-to 41 px or more comes back as saved.
+the declared column contract.
 
 | Prop | Type | Dir | Note |
 | --- | --- | --- | --- |
