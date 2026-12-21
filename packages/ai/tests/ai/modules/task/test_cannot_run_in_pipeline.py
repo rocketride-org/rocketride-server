@@ -24,10 +24,11 @@
 
 """A pipeline may name a node only if it can run in a pipeline (R09-C02-06-b1).
 
-The engine's zip target and word indexer are internal and serve no pipeline: they take and produce no lanes and
-cannot be invoked, so every start of them fails in the engine ("The url protocol was not found", "No output specified
-in index config"). Validate and publish name that in plain words. Every other internal node (``response``, ``null``,
-the test doors, the object stores) runs in a pipeline and is left as it was.
+The engine's zip target and word indexer are internal and serve no pipeline: they take and produce no lanes, and
+every start of them fails in the engine ("The url protocol was not found", "No output specified in index config").
+Validate and publish name that in plain words. Every other internal node (``response``, ``null``, the test doors, the
+object stores) runs in a pipeline and is left as it was, and so is every node the rail serves: the engine wires a
+lane-less node by its ``classType`` and never reads ``invoke``.
 """
 
 import pytest
@@ -42,8 +43,8 @@ from ai.modules.task.component_checks import component_problems, publish_problem
 
 def _message(provider):
     return (
-        f'Component x_1 names provider {provider}, which cannot run in a pipeline: it takes and produces no lanes and '
-        'cannot be invoked by another node'
+        f'Component x_1 names provider {provider}, which cannot run in a pipeline: it is an internal engine node that '
+        'takes and produces no lanes'
     )
 
 
@@ -122,24 +123,57 @@ def test_of_every_node_the_engine_serves_only_zip_and_indexer_cannot_run():
     ('definition', 'runs'),
     [
         ({'lanes': {'text': ['text']}, 'capabilities': []}, True),
-        ({'lanes': {}, 'capabilities': ['invoke']}, True),
-        ({'lanes': {}, 'capabilities': ['internal', 'invoke']}, True),  # internal is not the test: it runs
-        ({'capabilities': 'invoke'}, True),
-        ({'capabilities': ['Invoke']}, True),  # the engine reads capabilities case-blind
-        ({'lanes': {}, 'capabilities': ['INVOKE']}, True),
-        ({'capabilities': 'iNvOkE'}, True),
-        ({'capabilities': ['invoke ']}, False),  # the engine refuses this cap: no trimming
-        ({'capabilities': ['\u0130nvoke']}, False),  # only A to Z fold, as in the engine
-        ({'capabilities': ['invo\u212ae']}, False),  # the Kelvin sign is not k to the engine
-        ({'capabilities': [None, 7, ['invoke']]}, False),
         ({'lanes': {'_source': ['tags']}, 'capabilities': ['internal']}, True),
         ({'lanes': {}, 'capabilities': ['internal']}, False),
         ({'capabilities': ['internal']}, False),
-        ({'lanes': None, 'capabilities': None}, False),
-        ({}, False),
-        (None, True),  # no such node: the structural check names it
+        ({'capabilities': 'internal'}, False),
+        ({'lanes': {}, 'capabilities': ['internal', 'invoke']}, False),  # the engine never reads invoke
+        ({'lanes': {}, 'capabilities': ['Internal']}, False),  # the engine reads capabilities case-blind
+        ({'capabilities': 'iNtErNaL'}, False),
+        ({'lanes': {}, 'capabilities': ['invoke']}, True),  # not internal: the engine wires it by its classType
+        ({'lanes': {}, 'capabilities': []}, True),
+        ({'lanes': {}, 'capabilities': ['noremote']}, True),
+        ({'lanes': None, 'capabilities': None}, True),
+        ({}, True),
+        ({'capabilities': ['internal ']}, True),  # the engine refuses this cap: no trimming
+        ({'capabilities': ['\u0130nternal']}, True),  # only A to Z fold, as in the engine
+        ({'capabilities': [None, 7, ['internal']]}, True),
+        (None, True),  # not one of the engine's nodes: the engine's wiring and the structural check judge it
     ],
 )
-def test_the_rule_reads_lanes_and_the_invoke_capability(monkeypatch, definition, runs):
-    monkeypatch.setattr(component_checks, '_definition_of', lambda provider: definition)
+def test_the_rule_reads_lanes_and_the_internal_capability(monkeypatch, definition, runs):
+    monkeypatch.setattr(component_checks, '_engine_definition', lambda provider: definition)
     assert component_checks._runs_in_a_pipeline('acme.node') is runs
+
+
+def _served(definition):
+    """An uploaded node as the rail serves it to the request: its definition, the real schema of a lane-less tool."""
+    from rocketlib import getServiceSchema
+
+    schema = IJson.toDict(getServiceSchema('rocketride.tool_github'))
+    return {'acme.lookup': {'entry': 'acme/lookup.py', 'definition': definition, 'schema': schema}}
+
+
+@pytest.mark.parametrize(
+    'capabilities',
+    [[], ['internal'], ['invoke'], ['internal', 'invoke'], ['noremote']],
+    ids=['plain', 'internal', 'invoke', 'internal-invoke', 'noremote'],
+)
+@pytest.mark.parametrize('lanes', [{}, None], ids=['empty-lanes', 'no-lanes'])
+@pytest.mark.parametrize('structural', [True, False], ids=['publish', 'validate'])
+def test_an_uploaded_lane_less_node_is_left_to_the_engine(capabilities, lanes, structural):
+    """
+    The engine wires a lane-less node by control (a control entry matches the called node's classType alone) and
+    takes any lane into it; it never reads ``invoke``. So an uploaded tool with no lanes runs whatever its
+    capabilities, and it is not refused here. Read through the real path: ``_definition_of`` and ``node_store.served``.
+    """
+    from ai.modules.task import node_store
+
+    definition = {'protocol': 'acme.lookup://', 'classType': ['tool'], 'capabilities': capabilities}
+    if lanes is not None:
+        definition['lanes'] = lanes
+    with node_store.using(_served(definition)):
+        assert component_checks._definition_of('acme.lookup') == definition
+        assert component_checks._runs_in_a_pipeline('acme.lookup')
+        problems = component_problems([{'id': 'x_1', 'provider': 'acme.lookup', 'config': {}}], structural)
+    assert not [problem for problem in problems if 'cannot run in a pipeline' in problem['message']], problems
