@@ -261,3 +261,24 @@ test("a run begins at its begin marker, not at the task's begin the server recor
 	const stale = event('apaevt_task', { action: 'begin', eventTime: 20.01, logSeq: 12, beginSeq: 3 });
 	assert.notEqual(trackAt([last], [lastBegin, lastEnd, stale, request], 25)!.chapter.beginSeq, 3);
 });
+
+test("the task's begin is taken for its own marker only: the one it names by beginSeq, and only a marker", () => {
+	const lastBegin = event('apaevt_log_lifecycle', { action: 'run-begin', eventTime: 10, logSeq: 3, traceLevel: 'none' });
+	const lastEnd = event('apaevt_log_lifecycle', { action: 'run-end', eventTime: 15, logSeq: 10 });
+	const last = { beginTime: 10, beginSeq: 3, endTime: 15, outcome: 'ok', traceLevel: 'none' };
+	const older = event('apaevt_log_lifecycle', { action: 'run-begin', eventTime: 20, logSeq: 11, traceLevel: 'summary' });
+	const newer = event('apaevt_log_lifecycle', { action: 'run-begin', eventTime: 20.005, logSeq: 12, traceLevel: 'full' });
+	// Of two markers before it, the one it names, though the other is newer
+	const namesOlder = event('apaevt_task', { action: 'begin', eventTime: 20.01, logSeq: 13, beginSeq: 11 });
+	assert.deepEqual(trackAt([last], [lastBegin, lastEnd, older, newer, namesOlder], 25)!.chapter, { beginTime: 20, beginSeq: 11, endTime: null, outcome: null, traceLevel: 'summary' });
+	// A marker it does not name, held or kept by trimming, is not its run's begin: it begins the run itself, with no level
+	const after = [namesOlder, event('output', { eventTime: 21, logSeq: 14 })];
+	for (const counts of [[], [3]]) {
+		const [held, trimmed] = trim([lastBegin, lastEnd, newer, ...after], ...counts);
+		assert.deepEqual(trackAt([last], held, 25, trimmed.raises)!.chapter, { beginTime: 20.01, beginSeq: 13, endTime: null, outcome: null }, `trims ${counts}`);
+	}
+	// An event numbered as it names that is not a marker is not its run's begin either
+	const output = event('output', { eventTime: 16, logSeq: 11 });
+	const namesOutput = event('apaevt_task', { action: 'begin', eventTime: 16.5, logSeq: 12, beginSeq: 11 });
+	assert.deepEqual(trackAt([last], [lastBegin, lastEnd, output, namesOutput], 25)!.chapter, { beginTime: 16.5, beginSeq: 12, endTime: null, outcome: null });
+});
