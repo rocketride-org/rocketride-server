@@ -44,6 +44,8 @@ export type ListingEntry = AppManifestEntry & {
 	tags?: string[];
 	/** The publisher's links, by label (an agent's store block). */
 	links?: Record<string, string>;
+	/** When the version shown was published, where the read sends it (seconds, or an ISO time). */
+	publishedAt?: number | string;
 };
 
 /** The publisher as the line draws it. */

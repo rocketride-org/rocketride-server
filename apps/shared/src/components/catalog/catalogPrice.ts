@@ -50,18 +50,42 @@ export function priceWords(e: ListingEntry): string | null {
 	return prices.length === 1 ? onePrice(lowest) : `From ${onePrice(lowest)}`;
 }
 
+/** Who reads the price line, and what the button beside it already says. */
+export interface IPriceLineOptions {
+	/** A member of a workspace (not its admin): the workspace pays, and says it has the app. */
+	member?: boolean;
+	/** Signed out: the price and the trial only. */
+	signedOut?: boolean;
+	/** The button already says the price (Subscribe · $12 a month): the line leaves it out. */
+	priceOnButton?: boolean;
+}
+
 /**
- * The parts of the entry's price line, by its mode and the viewer's status:
- * `['Free']`; `['Free', 'Paid extras from $9 a month']`; `['$12 a month',
- * 'Billed to Acme Tools']`; `['Subscribed', '$12 a month']`; `['Trial, then
- * $12 a month']`; `['Plan ended', '$12 a month']`. A paid entry that sent no
- * prices reads "Paid".
+ * The free days of the entry's plan, when it has a trial.
+ *
+ * @param e - The catalog entry.
+ * @returns The days, or 0.
+ */
+export function trialDaysOf(e: ListingEntry): number {
+	const days = (e.appPrices ?? []).map((p) => (typeof p.trialDays === 'number' ? Math.floor(p.trialDays) : 0));
+	return days.length ? Math.max(...days) : 0;
+}
+
+/**
+ * The parts of the entry's price line, by its mode, the viewer's status and
+ * role: `['Free']`; `['Free', 'Paid extras from $9 a month']`; unsubscribed
+ * `['$12 a month', 'First 14 days free', 'Billed to Acme']` (a member:
+ * `'Acme pays for it'`); `['Subscribed · $12 a month']` (a member: `['Acme
+ * has this']`); `['Free trial, then $12 a month']`; `['Plan ended · $12 a
+ * month']`. A plan whose payment is being retried (past due) still reads as
+ * subscribed. A paid entry that sent no prices reads "Paid".
  *
  * @param e - The catalog entry.
  * @param workspaceName - The viewer's workspace, which pays for a subscription; absent signed out.
+ * @param opts - Who reads it, and whether the button says the price.
  * @returns The parts, in order.
  */
-export function priceLine(e: ListingEntry, workspaceName?: string): string[] {
+export function priceLine(e: ListingEntry, workspaceName?: string, opts: IPriceLineOptions = {}): string[] {
 	const mode = e.mode ?? 'free';
 	const words = priceWords(e);
 	if (mode === 'paywall') {
@@ -69,19 +93,23 @@ export function priceLine(e: ListingEntry, workspaceName?: string): string[] {
 		return ['Free', from ? `Paid extras from ${from}` : 'Paid extras'];
 	}
 	if (mode !== 'subscription') return ['Free'];
-	const price = words ? [words] : [];
+	const price = words ?? 'Paid';
+	const days = trialDaysOf(e);
+	const trial = days > 0 ? [`First ${days} days free`] : [];
+	if (opts.signedOut) return [price, ...trial];
+	const ws = workspaceName || 'Your workspace';
 	switch (e.appStatus) {
 		case 'subscribed':
-			return ['Subscribed', ...price];
-		case 'trialing':
-			return [words ? `Trial, then ${words}` : 'Trial'];
 		case 'past_due':
+			return [opts.member ? `${ws} has this` : `Subscribed · ${price}`];
+		case 'trialing':
+			return [words ? `Free trial, then ${words}` : 'Free trial'];
 		case 'canceled':
-			return ['Plan ended', ...price];
+			return [`Plan ended · ${price}`];
 		case 'unsubscribed':
-			return [words ?? 'Paid', ...(workspaceName ? [`Billed to ${workspaceName}`] : [])];
+			return [...(opts.priceOnButton ? [] : [price]), ...trial, ...(workspaceName ? [opts.member ? `${ws} pays for it` : `Billed to ${ws}`] : [])];
 		default:
-			return [words ?? 'Paid'];
+			return [price];
 	}
 }
 

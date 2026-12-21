@@ -154,6 +154,43 @@ export function resultsLine(count: number): string {
 	return count === 1 ? '1 result' : `${count} results`;
 }
 
+/** What {@link rowButtonOf} reads. */
+export interface IRowButtonContext {
+	/** The signed-in viewer. */
+	identity: unknown;
+	/** The name of the first Desktop group, where an add lands. */
+	group: string;
+	/** Whether the viewer has an open request for an entry. */
+	isRequested?: (app: AppManifestEntry) => boolean;
+	/** The picker's label for an entry's action. */
+	getCtaLabel: (app: AppManifestEntry) => string;
+	/** Opens an entry's listing. */
+	onOpen: (app: AppManifestEntry) => void;
+	/** The picker's action for an entry. */
+	onCta: (app: AppManifestEntry) => void;
+}
+
+/**
+ * The button an entry's row or tile carries: Requested (an open request),
+ * the price (a paid app to subscribe to or ask for; it opens the listing),
+ * else the picker's own action.
+ *
+ * @param app - The catalog entry.
+ * @param c - The viewer and the picker's actions.
+ * @returns The words, the kind, the accessible name and what a press does.
+ */
+export function rowButtonOf(app: AppManifestEntry, c: IRowButtonContext): { label: string; action: RowAction; name: string; act: (a: AppManifestEntry) => void } {
+	if (c.isRequested?.(app)) return { label: 'Requested', action: 'requested', name: `${app.name}, requested. See the request`, act: c.onOpen };
+	if (showsPrice(app, c.identity)) {
+		const price = priceWords(app) ?? 'Paid';
+		return { label: price, action: 'price', name: `${app.name}, ${price}. See the plan`, act: c.onOpen };
+	}
+	const label = partsLabel(c.getCtaLabel(app));
+	if (label === 'Open') return { label, action: 'open', name: `Open ${app.name}`, act: c.onCta };
+	if (label === 'Add') return { label, action: 'add', name: `Add ${app.name} to ${c.group} on your Desktop`, act: c.onCta };
+	return { label, action: 'other', name: `${app.name}: ${label}`, act: c.onCta };
+}
+
 // =============================================================================
 // COMPONENT
 // =============================================================================
@@ -198,22 +235,7 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = (props) => {
 		searchRef.current?.focus();
 	};
 
-	/**
-	 * The button an entry's row or tile carries: Requested (an open request),
-	 * the price (a paid app to subscribe to or ask for; it opens the listing),
-	 * else the picker's own action.
-	 */
-	const buttonOf = (app: AppManifestEntry): { label: string; action: RowAction; name: string; act: (a: AppManifestEntry) => void } => {
-		if (isRequested?.(app)) return { label: 'Requested', action: 'requested', name: `${app.name}, requested. See the request`, act: onOpen };
-		if (showsPrice(app, identity)) {
-			const price = priceWords(app) ?? 'Paid';
-			return { label: price, action: 'price', name: `${app.name}, ${price}. See the plan`, act: onOpen };
-		}
-		const label = partsLabel(getCtaLabel(app));
-		if (label === 'Open') return { label, action: 'open', name: `Open ${app.name}`, act: onCta };
-		if (label === 'Add') return { label, action: 'add', name: `Add ${app.name} to ${group} on your Desktop`, act: onCta };
-		return { label, action: 'other', name: `${app.name}: ${label}`, act: onCta };
-	};
+	const buttonOf = (app: AppManifestEntry) => rowButtonOf(app, { identity, group, isRequested, getCtaLabel, onOpen, onCta });
 
 	/** The row's one status: the plan words, else where a Made here entry lives. */
 	const statusOf = (app: AppManifestEntry, made: boolean): IRowStatus | null => {

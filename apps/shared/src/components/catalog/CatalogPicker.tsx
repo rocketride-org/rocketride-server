@@ -30,6 +30,9 @@ import { CatalogParts, partsLabel } from './CatalogPartsView';
 import { CategoryFilter } from './CategoryFilter';
 import { canLaunchEntry, isAgentEntry, isAnonymousEntry, launchEntry, type LaunchSurface } from './agentEntry';
 import { catalogActionLabel, catalogActionRoute } from './catalogAction';
+import { shareOf } from './listingFacts';
+import { ListingPage } from './ListingPage';
+import type { ListingEntry } from './listingPublisher';
 import { firstGroupName, type Shelf } from './catalogParts';
 import { listingMatches, listingView } from './listingAddress';
 import { ListingNotFound } from './ListingNotFound';
@@ -56,6 +59,43 @@ const AGENT_HOST_NOTICE = "This host can't open agents: its shell predates them.
 const KEYFRAMES =
 	'@keyframes rr-fade-up{from{opacity:0;transform:translateY(24px)}to{opacity:1;transform:translateY(0)}}' +
 	'@keyframes rr-placeholder-pulse{from{opacity:0.14}to{opacity:0.30}}';
+
+/** What a failed ask or cancel says. */
+const REQUEST_FAILED = "Couldn't send the request. Try again.";
+
+/**
+ * Copies words to the clipboard: the clipboard API where the page may use
+ * it, else a hidden text field and the copy command (older browsers, and
+ * pages the API refuses).
+ *
+ * @param text - The words.
+ * @returns True when they were copied.
+ */
+async function copyText(text: string): Promise<boolean> {
+	try {
+		if (typeof navigator !== 'undefined' && navigator.clipboard && window.isSecureContext) {
+			await navigator.clipboard.writeText(text);
+			return true;
+		}
+	} catch {
+		// fall through to the copy command
+	}
+	try {
+		const field = document.createElement('textarea');
+		field.value = text;
+		field.setAttribute('readonly', '');
+		field.style.position = 'fixed';
+		field.style.top = '-1000px';
+		field.style.opacity = '0';
+		document.body.appendChild(field);
+		field.select();
+		const ok = document.execCommand('copy');
+		document.body.removeChild(field);
+		return ok;
+	} catch {
+		return false;
+	}
+}
 
 // =============================================================================
 // TYPES
@@ -98,8 +138,12 @@ export interface ICatalogPickerProps {
 	 * switch, Made here, Start here, the plain list), which ignores `view`.
 	 */
 	layout?: 'store' | 'parts';
-	/** The signed-in viewer's workspace: its name, and its developer id once it has claimed one. */
-	viewerWorkspace?: { name: string; developerId?: string };
+	/**
+	 * The signed-in viewer's workspace: its name, its developer id once it has
+	 * claimed one, and whether the viewer belongs to more than one workspace
+	 * (the listing then says which one an add goes to).
+	 */
+	viewerWorkspace?: { name: string; developerId?: string; several?: boolean };
 	/** The 'parts' layout's search as it first shows (a host's `?q=`); read once on mount. */
 	initialQuery?: string;
 	/**
@@ -310,7 +354,41 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		window.setTimeout(() => cm.emit('shell:statusMessage', { message: null }), 5000);
 	}, [cm]);
 
-	const cancelOf = (app: AppManifestEntry) => (requests.has(app.id) ? () => void cancel(app.id).catch((err: unknown) => console.log('[CatalogPicker] cancel failed:', err)) : undefined);
+	const cancelOf = (app: AppManifestEntry) =>
+		requests.has(app.id)
+			? () =>
+					void cancel(app.id).catch((err: unknown) => {
+						console.log('[CatalogPicker] cancel failed:', err);
+						say(REQUEST_FAILED);
+					})
+			: undefined;
+
+	/**
+	 * Copies the listing's address and says so.
+	 *
+	 * @param app - The listing's entry.
+	 */
+	const shareListing = useCallback((app: AppManifestEntry) => {
+		const { url, said } = shareOf(app as ListingEntry, typeof window !== 'undefined' ? window.location.origin : undefined, viewerWorkspace?.name);
+		void copyText(url).then((ok) => say(ok ? said : "Couldn't copy the link."));
+	}, [say, viewerWorkspace?.name]);
+
+	/**
+	 * Takes the entry off the viewer's Desktop; the change is shown at once and
+	 * taken back when the server refuses.
+	 *
+	 * @param app - The entry.
+	 */
+	const removeListing = useCallback((app: AppManifestEntry) => {
+		const client = cm.getClient();
+		if (!client) return;
+		patchApp(app.id, { onDesktop: false });
+		client.call('rrext_app', { subcommand: 'desktop_remove', appId: app.id }).catch((err: unknown) => {
+			console.log('[CatalogPicker] desktop_remove failed:', err);
+			patchApp(app.id, { onDesktop: true });
+			say(`Couldn't remove ${app.name}. Try again.`);
+		});
+	}, [cm, patchApp, say]);
 
 	/**
 	 * Opens an entry. An agent this host cannot open is not sent: its detail
@@ -343,7 +421,13 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		if (route === 'request') {
 			// Sent at once; the requests reload and the label turns to "Requested"
 			const workspace = (identity as { organization?: { name?: string } | null } | null)?.organization?.name ?? 'your workspace';
-			void ask(app).then(() => say(`Request sent to ${workspace}.`), (err: unknown) => console.log('[CatalogPicker] request failed:', err));
+			void ask(app).then(
+				() => say(`Request sent to ${workspace}.`),
+				(err: unknown) => {
+					console.log('[CatalogPicker] request failed:', err);
+					say(REQUEST_FAILED);
+				},
+			);
 			return;
 		}
 		if (route === 'none') return;
@@ -386,22 +470,26 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 			<div ref={rootRef} style={{ fontFamily: t.font, color: t.textPri }}>
 				<style>{KEYFRAMES}</style>
 				{listingShown.kind === 'entry' ? (
-					<AppDetailPanel
-						variant="page"
+					<ListingPage
 						app={listingShown.entry}
+						entries={shownApps}
 						t={t}
-						open
-						onClose={closeListing}
-						ctaLabel={parts ? partsLabel(getCtaLabel(listingShown.entry)) : getCtaLabel(listingShown.entry)}
-						justAdded={justAddedId === listingShown.entry.id}
+						identity={identity}
+						route={catalogActionRoute(listingShown.entry, identity, requests.get(listingShown.entry.id)?.createdAt)}
+						getCtaLabel={getCtaLabel}
 						onCta={handleCta}
-						ctaQuiet={isWaiting(listingShown.entry)}
+						requestedAt={requests.get(listingShown.entry.id)?.createdAt ?? undefined}
 						onCancelRequest={cancelOf(listingShown.entry)}
+						onRemove={removeListing}
+						onShare={shareListing}
+						onOpen={handleAppClick}
+						isRequested={isRequested}
+						justAdded={justAddedId === listingShown.entry.id}
 						notice={!canLaunchEntry(shellApi, listingShown.entry) ? AGENT_HOST_NOTICE : undefined}
-						isMobile={isMobile}
 						workspaceName={viewerWorkspace?.name}
-						reportTo={reportTo}
+						severalWorkspaces={viewerWorkspace?.several}
 						viewerDeveloperId={viewerWorkspace?.developerId}
+						reportTo={reportTo}
 					/>
 				) : listingShown.kind === 'loading' ? (
 					<div style={{ paddingTop: 20 }}>

@@ -113,3 +113,23 @@ export function showsReport(e: ListingEntry, viewerDeveloperId?: string): boolea
 	const developerId = publisherOf(e)?.developerId;
 	return isPublicListing(e) && developerId !== ROCKETRIDE_DEVELOPER_ID && developerId !== viewerDeveloperId;
 }
+
+/**
+ * The links under About the publisher: "Get help" on a public listing with a
+ * support link, and "Report this listing" once the host gives a report
+ * address (not on RocketRide's own or the viewer's own listings).
+ *
+ * @param e - The catalog entry.
+ * @param opts - Where reports go, and the viewer's workspace's developer id.
+ * @returns The links; each null when it does not show.
+ */
+export function aboutPublisherFor(
+	e: ListingEntry,
+	opts: { reportTo?: string; viewerDeveloperId?: string },
+): { support: { href: string; text: string; external: boolean } | null; report: { href: string; title: string } | null } {
+	const isPublic = isPublicListing(e);
+	const link = isPublic ? supportLinkOf(e) : null;
+	const support = link ? { ...link, external: /^https:/i.test(link.href) } : null;
+	const report = isPublic && opts.reportTo && showsReport(e, opts.viewerDeveloperId) ? { href: reportHref(e, opts.reportTo), title: `Opens an email to ${opts.reportTo}` } : null;
+	return { support, report };
+}
