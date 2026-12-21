@@ -149,7 +149,7 @@ development; to keep them, see Persistence in
 | File | Built locally as | Published as | Purpose |
 | ---- | ---------------- | ------------ | ------- |
 | `Dockerfile.engine-base` | `rocketride/engine-base:<version>` (`container:build`), `rocketride/engine-base:local` (compose) | `ghcr.io/rocketride-org/rocketride-engine-base:<version>` | The engine from `dist/server`, its Python baseline installed, the libc++ load check. No entrypoint. |
-| `Dockerfile.engine` | the compose `engine` service | `ghcr.io/rocketride-org/rocketride-engine:<version>` and `latest` | The server: engine-base plus `static/`, runs `ai/eaas.py`. |
+| `Dockerfile.engine` | the compose `engine` service | `ghcr.io/rocketride-org/rocketride-engine:<version>` and `latest` | The server: engine-base plus `static/`, runs `ai/eaas.py` under tini. |
 | `Dockerfile.node` | `rocketride/node:<version>` (`container:build`) | `ghcr.io/rocketride-org/rocketride-node:<version>`, never `latest` | One pipeline task: engine-base plus a warmed uv wheel cache and tiktoken's encodings; tini, no command. |
 
 The engine and node images are built FROM the engine-base of the same version
