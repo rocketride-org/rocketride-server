@@ -189,7 +189,8 @@ class AccountInfo(BaseModel):
     # nothing is gated on a plan there, and the field is left out of the reply.
     platformPlan: Optional[dict] = None
 
-    # The person's Desktop groups for the active org: {'version': 1, 'rev': int, 'groups': [...]}.
+    # The person's Desktop groups for the active org: {'version': 1, 'rev': int, 'groups': [...]},
+    # plus 'push': True where the server places team and workspace apps itself (the client's request gate reads it).
     # Set by a server that stores groups; None elsewhere (open source), and then left out of the reply.
     desktopLayout: Optional[dict] = None
 
