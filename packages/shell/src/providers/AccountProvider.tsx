@@ -36,11 +36,13 @@
 // VS Code page webview unchanged.
 // =============================================================================
 
-import React, { useState, useEffect, useCallback, useMemo, useRef, CSSProperties } from 'react';
+import React, { useState, useEffect, useCallback, useContext, useMemo, useRef, CSSProperties } from 'react';
 import AccountView from '../modules/account/AccountView';
 import { createLoadGenerations, settleProductPrices } from '../modules/billing/components/billingLoad';
 import { PLATFORM_APP_ID } from '../modules/billing/platform';
 import { purchaseTopupPack } from '../modules/billing/topupPurchase';
+import { sectionLoads, type AccountLoad } from '../modules/account/sectionLoads';
+import { AccountPaneContext, PANE_SECTION } from '../modules/account/accountPane';
 import type { IBillingReads } from '../modules/account/components/billingReads';
 import type { ConnectResult, AccountSection, ApiKeyRecord, OrgDetail, MemberRecord, TeamRecord, TeamDetail, ProfileUpdate, BillingDetail, CreditBalance } from 'rocketride';
 import { useShellConnection } from '../connection/ConnectionContext';
@@ -99,7 +101,10 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 	// ── Navigation state ────────────────────────────────────────────────────
 	// Embedded mode pins the section (the Settings nav owns navigation), which
 	// also keys the per-section refresh map and the billing event monitor.
-	const [section, setSection] = useState<AccountSection>(embeddedSection ?? 'profile');
+	// A Workspace pane (named through AccountPaneContext) is the section it draws
+	const pane = useContext(AccountPaneContext);
+	const shown = embeddedSection === 'profile' && pane ? PANE_SECTION[pane] : embeddedSection;
+	const [section, setSection] = useState<AccountSection>(shown ?? 'profile');
 	const [activeTeamId, setActiveTeamId] = useState<string | null>(null);
 
 	// ── Data ────────────────────────────────────────────────────────────────
@@ -330,27 +335,18 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 		[client, orgId, loadBilling]
 	);
 
+	/** Makes one of the reads {@link sectionLoads} names. */
+	const load = (what: AccountLoad): void => {
+		void { profile: loadProfile, keys: loadKeys, members: loadMembers, teams: loadTeams, billing: loadBilling }[what]();
+	};
+
 	// ── Load data upfront on connect ─────────────────────────────────────────
 	// Classic view loads EVERYTHING (tab badges need the counts); an embedded
-	// pane has no badges, so it loads only what it renders.
+	// section has no badges, so it loads only what it renders.
 	useEffect(() => {
 		if (!client) return;
-		if (embeddedSection === 'profile') {
-			loadProfile();
-			loadOrg();
-			loadMembers();
-			loadTeams();
-			return;
-		}
-		if (embeddedSection === 'billing') {
-			loadProfile();
-			loadBilling();
-			return;
-		}
-		if (embeddedSection === 'api-keys') {
-			loadProfile();
-			loadKeys();
-			loadTeams();
+		if (shown) {
+			sectionLoads(shown).forEach(load);
 			return;
 		}
 		loadProfile();
@@ -359,7 +355,7 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 		loadMembers();
 		loadTeams();
 		loadBilling();
-	}, [client, orgId, embeddedSection]);
+	}, [client, orgId, shown]);
 
 	// ── Subscribe to billing events when billing tab is active ──────────────
 	useEffect(() => {
@@ -384,27 +380,7 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 	useEffect(() => {
 		if (!reloadCounter || !client) return;
 		setSectionError(null);
-		if (section === 'profile') {
-			loadProfile();
-			// The embedded Profile pane renders org, member, and team data
-			// too (see the upfront loader) — keep them fresh as well.
-			if (embeddedSection === 'profile') {
-				loadOrg();
-				loadMembers();
-				loadTeams();
-			}
-		} else if (section === 'billing') loadBilling();
-		else if (section === 'api-keys') {
-			loadProfile();
-			loadKeys();
-		} else if (section === 'organization') loadOrg();
-		else if (section === 'members') {
-			loadOrg();
-			loadMembers();
-		} else if (section === 'teams') {
-			loadOrg();
-			loadTeams();
-		}
+		sectionLoads(section).forEach(load);
 	}, [reloadCounter]);
 
 	// ── Load team detail when a team is selected or data changes ────────────

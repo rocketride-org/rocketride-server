@@ -38,7 +38,7 @@ import { TeamsPanel } from './components/TeamsPanel';
 import { MembersPanel } from './components/MembersPanel';
 import { TeamOrderCard } from './components/TeamOrderCard';
 import { injectSettingsStyles } from '../../components/settings/settingsStyles';
-import { AccountPaneContext, type AccountPane } from './accountPane';
+import { AccountPaneContext, PANE_SECTION } from './accountPane';
 
 // =============================================================================
 // LAYOUT STYLES
@@ -75,9 +75,6 @@ const styles = {
 	/** The same, in a section whose cards stack. */
 	errorStacked: { color: 'var(--rr-color-error)', fontSize: 13, margin: 0 } as CSSProperties,
 };
-
-/** The account section each Workspace pane draws. */
-const PANE_SECTION: Record<AccountPane, AccountSection> = { workspaces: 'organization', teams: 'teams', people: 'members' };
 
 /** Embedded mode: one pane inside the Settings page. */
 const embeddedStyles = {
@@ -257,7 +254,7 @@ export interface IAccountViewProps {
 	/** Persists an updated organization name. */
 	onSaveOrgName: (name: string) => Promise<void>;
 	/** Creates a new API key and returns the raw key string. */
-	onCreateKey: (params: { name: string; permissions: string[]; expiresAt?: string; teamId?: string }) => Promise<{ key: string }>;
+	onCreateKey: (params: { name: string; permissions: string[]; expiresAt?: string; teamId?: string; endpoints?: string[] }) => Promise<{ key: string }>;
 	/** Revokes an API key by its ID. */
 	onRevokeKey: (keyId: string) => Promise<void>;
 	/** Sends an invitation to a new organization member. */
