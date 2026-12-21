@@ -32,6 +32,7 @@ function keeperHost(initial: FakeRow[], focusedIndex: number) {
 			if (!state.undrawn.includes(row)) state.active = row.el;
 		},
 		focusHolder: () => state.calls.push('holder'),
+		isDrawn: (el: unknown) => !state.undrawn.some((row) => row.el === el),
 	};
 	return { state, keeper: createRowFocusKeeper(host) };
 }
@@ -86,4 +87,18 @@ test('the keeper leaves focus alone when no row had it or it moved elsewhere dur
 	left.state.active = fakeElement();
 	left.keeper.renderComplete();
 	assert.deepEqual(left.state.calls, []);
+});
+
+test('scrolling the focused row out of the drawn rows moves focus to the holder, and only then', () => {
+	const rows = fakeRows(1, 2, 3);
+	const h = keeperHost(rows, 1);
+	h.state.active = null;
+	h.keeper.scrolled();
+	h.state.undrawn = [rows[1]];
+	h.state.active = fakeElement();
+	h.keeper.scrolled();
+	assert.deepEqual(h.state.calls, []);
+	h.state.active = null;
+	h.keeper.scrolled();
+	assert.deepEqual(h.state.calls, ['holder']);
 });

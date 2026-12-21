@@ -152,6 +152,8 @@ export interface IRowFocusHost<R extends IKeyRow> {
 	/** Focus a row; the keeper passes `{ scroll: false }`. */
 	focusRow(row: R, options: IFocusRowOptions): void;
 	focusHolder(): void;
+	/** Whether a row element is still among the drawn rows. */
+	isDrawn(el: unknown): boolean;
 }
 
 /**
@@ -163,10 +165,17 @@ export interface IRowFocusHost<R extends IKeyRow> {
  * are left. It leaves focus alone when it has moved elsewhere meanwhile, and
  * it never scrolls: the viewport stays where the user left it.
  *
+ * Scrolling fires no render: the virtual renderer just drops the rows that
+ * left its window, the focused one with them. `scrolled` then gives focus to
+ * the row holder, where the keys resume from that row. The keeper cannot
+ * tell that case from a user who had already left the row for the page
+ * body, so the holder takes focus then too; it never takes it from another
+ * element.
+ *
  * @param host - The grid.
- * @returns Handlers for Tabulator's dataProcessing (capture), renderStarted and renderComplete.
+ * @returns Handlers for Tabulator's dataProcessing (capture), renderStarted, renderComplete and scrollVertical (scrolled).
  */
-export function createRowFocusKeeper<R extends IKeyRow>(host: IRowFocusHost<R>): { capture(): void; renderStarted(): void; renderComplete(): void } {
+export function createRowFocusKeeper<R extends IKeyRow>(host: IRowFocusHost<R>): { capture(): void; renderStarted(): void; renderComplete(): void; scrolled(): void } {
 	let depth = 0;
 	let pending: IRowFocus | null = null;
 	const capture = (): void => {
@@ -199,6 +208,10 @@ export function createRowFocusKeeper<R extends IKeyRow>(host: IRowFocusHost<R>):
 				host.focusRow(row, { scroll: false });
 				if (!host.hasFocus(row.getElement())) host.focusHolder();
 			} else host.focusHolder();
+		},
+		scrolled: () => {
+			const focused = host.remembered();
+			if (focused && depth === 0 && !pending && host.focusIsFree() && !host.isDrawn(focused.el)) host.focusHolder();
 		},
 	};
 }

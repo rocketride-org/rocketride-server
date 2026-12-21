@@ -116,7 +116,8 @@ export function useRowKeyboard<Row>(opts: IRowKeyboardOptions<Row>): IRowKeyboar
 	};
 
 	/**
-	 * Refocus the focused row (or its neighbour) after a redraw detaches it.
+	 * Refocus the focused row (or its neighbour) after a redraw detaches it,
+	 * and keep focus in the grid when scrolling does.
 	 *
 	 * @param table - The newly built instance.
 	 */
@@ -129,10 +130,12 @@ export function useRowKeyboard<Row>(opts: IRowKeyboardOptions<Row>): IRowKeyboar
 			rows: () => displayRows(table),
 			focusRow,
 			focusHolder: () => containerRef.current?.querySelector<HTMLElement>(':scope > .tabulator-tableholder')?.focus({ preventScroll: true }),
+			isDrawn: (el) => (el as Node).isConnected,
 		});
 		table.on('dataProcessing', focusKeeper.capture);
 		table.on('renderStarted', focusKeeper.renderStarted);
 		table.on('renderComplete', focusKeeper.renderComplete);
+		table.on('scrollVertical', focusKeeper.scrolled);
 	};
 
 	/**

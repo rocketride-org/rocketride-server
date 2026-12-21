@@ -806,6 +806,8 @@ returns to the same row if its Tabulator index value (`id` unless
 displayed row has it, else to the row
 now in its place, else to the row before, without scrolling it into view
 (a row scrolled too far off to be drawn leaves focus on the row area).
+Scrolling the focused row out of the drawn rows also moves focus to the row
+area, and the keys continue from that row.
 Grids without this prop are unchanged.
 
 | Prop | Type | Dir | Note |
