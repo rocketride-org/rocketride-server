@@ -72,6 +72,14 @@ test('seenAfterOpening ignores the tokens line and never goes backwards', () => 
 	assert.equal(seenAfterOpening(null, 42), 42);
 });
 
+test('a line the opening read brings in is seen once the open panel marks seen again', () => {
+	const before = [added, joined];
+	const seenAtOpen = seenAfterOpening(before, null);
+	const after = [...before, granted];
+	assert.equal(newCount(after, seenAtOpen), 1);
+	assert.equal(newCount(after, seenAfterOpening(after, seenAtOpen)), 0);
+});
+
 test('bellLabel', () => {
 	assert.equal(bellLabel(0), 'Notifications');
 	assert.equal(bellLabel(2), 'Notifications, 2 new');

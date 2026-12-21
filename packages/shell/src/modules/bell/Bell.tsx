@@ -123,12 +123,18 @@ export function Bell(): React.ReactElement | null {
 			(panel?.querySelector<HTMLElement>('button') ?? panel?.querySelector<HTMLElement>('[role="dialog"]'))?.focus();
 		}, 0);
 		const anchor = anchorRef.current;
+		const panel = panelRef.current;
 		return () => {
 			clearTimeout(tick);
 			const active = document.activeElement;
-			if (anchor?.isConnected && (!active || active === document.body || panelRef.current?.contains(active))) anchor.focus();
+			if (anchor?.isConnected && (!active || active === document.body || panel?.contains(active))) anchor.focus();
 		};
 	}, [open]);
+
+	// Lines the opening's own read brings in are on screen too, so they are seen as well
+	useEffect(() => {
+		if (open) markSeen();
+	}, [open, lines, markSeen]);
 
 	const onLine = useCallback((l: InboxLine) => {
 		openLine(l);
