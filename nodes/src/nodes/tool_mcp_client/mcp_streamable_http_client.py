@@ -57,16 +57,7 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Optional
 
-try:
-    from rocketlib import warning
-except ImportError:
-    import logging
-
-    _log = logging.getLogger(__name__)
-
-    def warning(message: str) -> None:  # type: ignore[misc]
-        _log.warning('%s', message)
-
+from rocketlib import warning
 
 if TYPE_CHECKING:
     import httpx
