@@ -199,16 +199,19 @@ function placedByServer(app: { id: string }): boolean {
 }
 
 /**
- * The groups the Desktop draws: My apps always; another group when it has
- * apps, while editing, or during a drag of an app it does not hold.
+ * The groups the Desktop draws: a group with apps; every group while
+ * editing; during a drag, every group that does not hold the dragged app.
+ * An empty group (My apps included) is otherwise left out. When nothing would
+ * be drawn, My apps is, so the Desktop is never blank.
  *
  * @param shown - The groups from {@link showGroups}.
- * @param state - Whether the Desktop is being edited, and the app being dragged.
+ * @param state - Whether the Desktop is being edited, the app being dragged, and whether My apps holds more than apps (an add tile) and so is always drawn.
  * @returns The groups to draw, in order.
  */
-export function drawnGroups<A extends { id: string }>(shown: readonly ShownGroup<A>[], state: { editing: boolean; dragging: string | null }): ShownGroup<A>[] {
-	const { editing, dragging } = state;
-	return shown.filter((group) => group.mine || group.apps.length > 0 || editing || (dragging !== null && !group.apps.some((app) => app.id === dragging)));
+export function drawnGroups<A extends { id: string }>(shown: readonly ShownGroup<A>[], state: { editing: boolean; dragging: string | null; keepMine?: boolean }): ShownGroup<A>[] {
+	const { editing, dragging, keepMine = false } = state;
+	const drawn = shown.filter((group) => (keepMine && group.mine) || group.apps.length > 0 || editing || (dragging !== null && !group.apps.some((app) => app.id === dragging)));
+	return drawn.length > 0 ? drawn : shown.filter((group) => group.mine);
 }
 
 /**
@@ -329,6 +332,25 @@ export function moveGroup(doc: LayoutDoc, gid: string, dir: -1 | 1, drawnIds: re
 	const groups = doc.groups.filter((group) => group.id !== gid);
 	const at = groups.findIndex((group) => group.id === past);
 	groups.splice(dir < 0 ? at : at + 1, 0, moving);
+	return { doc: { ...doc, groups } };
+}
+
+/**
+ * Puts a group before another (or last). My apps never moves and nothing goes above it.
+ *
+ * @param doc - The document.
+ * @param gid - The group to move.
+ * @param beforeGid - The group it goes before, or null for the end.
+ * @returns The new document; the same one when nothing changes.
+ */
+export function placeGroup(doc: LayoutDoc, gid: string, beforeGid: string | null): EditResult {
+	if (gid === MINE || beforeGid === MINE || beforeGid === gid) return { doc };
+	const moving = doc.groups.find((group) => group.id === gid);
+	if (!moving) return { doc };
+	const groups = doc.groups.filter((group) => group.id !== gid);
+	const at = beforeGid === null ? -1 : groups.findIndex((group) => group.id === beforeGid);
+	groups.splice(at < 0 ? groups.length : at, 0, moving);
+	if (groups.every((group, i) => group === doc.groups[i])) return { doc };
 	return { doc: { ...doc, groups } };
 }
 

@@ -211,7 +211,7 @@ test('an app in no group shows at the end of My apps, in the host order', () => 
 	);
 });
 
-test('drawn groups: My apps always, empty ones hidden at rest, shown while editing or during a drag of an app they do not hold', () => {
+test('drawn groups: empty ones (My apps too) hidden at rest, shown while editing or during a drag; My apps alone on an empty Desktop', () => {
 	const doc = read({
 		version: 1,
 		groups: [
@@ -223,7 +223,7 @@ test('drawn groups: My apps always, empty ones hidden at rest, shown while editi
 	const shown = showGroups(doc, [NOTES]);
 	assert.deepEqual(
 		drawnGroups(shown, { editing: false, dragging: null }).map((group) => group.id),
-		[MINE, 'g_reading']
+		['g_reading']
 	);
 	assert.deepEqual(
 		drawnGroups(shown, { editing: false, dragging: 'acme.notes' }).map((group) => group.id),
@@ -232,6 +232,10 @@ test('drawn groups: My apps always, empty ones hidden at rest, shown while editi
 	assert.deepEqual(
 		drawnGroups(shown, { editing: true, dragging: null }).map((group) => group.id),
 		[MINE, 'g_reading', 'g_tools']
+	);
+	assert.deepEqual(
+		drawnGroups(showGroups(doc, []), { editing: false, dragging: null }).map((group) => group.id),
+		[MINE]
 	);
 });
 

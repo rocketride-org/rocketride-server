@@ -19,6 +19,9 @@ import type { TileStyle } from './tileStyle';
 /** The timing every glide runs with: 320ms on one easing curve. */
 export const FLIP_TIMING = { duration: 320, easing: 'cubic-bezier(.4,0,.2,1)' };
 
+/** The timing of the slide when tiles or groups change places (a drag, a key move, a group folding): translate only. */
+export const MOVE_TIMING = { duration: 260, easing: 'cubic-bezier(.2,.8,.2,1)' };
+
 /** An element's box, in px. */
 export interface Box {
 	left: number;
@@ -35,11 +38,24 @@ export interface FlipState {
 	composed: boolean;
 	style: TileStyle;
 	planOpen: boolean;
+	/** Counts changes of place (absent: none); a new count slides what moved, translate only. */
+	moves?: number;
 }
 
 /** Whether anything that glides changed between two states. */
 export function lookChanged(prev: FlipState, next: FlipState): boolean {
 	return prev.composed !== next.composed || prev.style !== next.style || prev.planOpen !== next.planOpen;
+}
+
+/**
+ * Whether only places changed (a slide, not a change of look).
+ *
+ * @param prev - The state before.
+ * @param next - The state now.
+ * @returns True when the move count changed and the look did not.
+ */
+export function onlyMoved(prev: FlipState, next: FlipState): boolean {
+	return (prev.moves ?? 0) !== (next.moves ?? 0) && !lookChanged(prev, next);
 }
 
 /**

@@ -7,145 +7,21 @@
 // DESKTOP GROUP: one of the person's groups of apps on the Desktop
 // =============================================================================
 //
-// A section holding one group's tiles: its heading (the name, and how many
-// apps it holds while collapsed) when the Desktop shows headings, then the
-// grid. The tiles are drawn by DesktopView, which passes them as children so
-// every card's props stay in one place.
+// A section holding one group's tiles: its heading (the name, the collapse
+// chevron after it, "N apps" while collapsed, and the dots) when the Desktop
+// shows headings, then the grid. The tiles are drawn by DesktopView, which
+// passes them as children so every card's props stay in one place.
 //
-// The name opens and folds the group, three dots open its menu, and the name
-// turns into a field while it is being renamed. An empty group drawn while editing is one slim
-// dashed line.
+// Outside editing a press on the name opens or folds the group; while
+// editing the name has a dashed underline and a press renames it. An empty
+// group drawn while editing or during a drag is one slim dashed line.
 
 import React, { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ChevronDown, Ellipsis } from 'lucide-react';
 import { GroupMenu, type GroupAct } from './GroupMenu';
 import { COPY, NAME_MAX, appCount, type ShownGroup } from './groups';
+import { GROUP, GROUP_IS, injectEditStyles } from './editStyles';
 import type { DesktopApp } from './types';
-
-// =============================================================================
-// STYLES
-// =============================================================================
-
-const S = {
-	/** The heading row: the name, then the count while collapsed. */
-	headingRow: {
-		display: 'flex',
-		alignItems: 'center',
-		minHeight: 28,
-		margin: '0 0 8px',
-	} as CSSProperties,
-
-	name: {
-		margin: 0,
-		fontSize: 16,
-		fontWeight: 700,
-		color: 'var(--rr-text-primary)',
-	} as CSSProperties,
-
-	/** The name as the button that opens and folds the group. */
-	toggle: {
-		display: 'flex',
-		alignItems: 'center',
-		margin: 0,
-		padding: 0,
-		border: 'none',
-		background: 'none',
-		color: 'inherit',
-		font: 'inherit',
-		cursor: 'pointer',
-	} as CSSProperties,
-
-	chevron: {
-		flexShrink: 0,
-		marginRight: 6,
-		color: 'var(--rr-text-secondary)',
-		transition: 'transform 0.12s ease',
-	} as CSSProperties,
-
-	count: {
-		marginLeft: 12,
-		fontSize: 12,
-		color: 'var(--rr-text-secondary)',
-	} as CSSProperties,
-
-	/** The three dots: faint until the heading is pointed at or focused. */
-	dots: {
-		display: 'flex',
-		alignItems: 'center',
-		justifyContent: 'center',
-		width: 24,
-		height: 24,
-		marginLeft: 8,
-		padding: 0,
-		border: 'none',
-		borderRadius: 6,
-		background: 'none',
-		color: 'var(--rr-text-secondary)',
-		cursor: 'pointer',
-	} as CSSProperties,
-
-	/** The rename field, in place of the name. */
-	field: {
-		minWidth: 0,
-		width: 240,
-		maxWidth: '100%',
-		padding: '2px 8px',
-		border: '1px solid var(--rr-border)',
-		borderRadius: 6,
-		backgroundColor: 'var(--rr-bg-paper)',
-		color: 'var(--rr-text-primary)',
-		fontFamily: 'inherit',
-		fontSize: 16,
-		fontWeight: 700,
-		boxSizing: 'border-box',
-	} as CSSProperties,
-
-	/** An empty group while editing or during a drag: one slim dashed line. */
-	slim: {
-		display: 'flex',
-		alignItems: 'center',
-		minHeight: 48,
-		padding: '0 12px 0 16px',
-		border: '1.5px dashed var(--rr-border)',
-		borderRadius: 12,
-		boxSizing: 'border-box',
-	} as CSSProperties,
-
-	slimName: {
-		minWidth: 0,
-		fontSize: 13,
-		fontWeight: 600,
-		color: 'var(--rr-text-primary)',
-		whiteSpace: 'nowrap',
-		overflow: 'hidden',
-		textOverflow: 'ellipsis',
-	} as CSSProperties,
-
-	slimField: {
-		fontSize: 13,
-		fontWeight: 600,
-	} as CSSProperties,
-
-	/** "Drop here" in a slim line during a drag. */
-	dropHere: {
-		marginLeft: 12,
-		fontSize: 12,
-		color: 'var(--rr-text-secondary)',
-		whiteSpace: 'nowrap',
-	} as CSSProperties,
-
-	/** The group a dragged tile is over: a dashed outline round it. */
-	over: {
-		outline: '1.5px dashed var(--rr-border)',
-		outlineOffset: 4,
-		borderRadius: 12,
-	} as CSSProperties,
-
-	/** Pushes what follows to the right of the line. */
-	spacer: {
-		flex: '1 1 auto',
-	} as CSSProperties,
-};
 
 // =============================================================================
 // COMPONENT
@@ -153,8 +29,10 @@ const S = {
 
 /** The controls of a group whose layout can be changed. */
 export interface IDesktopGroupControls {
-	/** Whether the Desktop is being edited (the three dots always show). */
+	/** Whether the Desktop is being edited (the name renames on a press). */
 	editing: boolean;
+	/** Whether a tile is being dragged (a slim line says "Drop here"). */
+	dragging: boolean;
 	/** Whether the name is being changed. */
 	renaming: boolean;
 	/** Whether the group can move up and down among the groups on screen. */
@@ -163,28 +41,37 @@ export interface IDesktopGroupControls {
 	onToggle?: () => void;
 	/** The new name, or null when the rename was cancelled. */
 	onRename: (name: string | null) => void;
-	/** An item of the group's menu. */
+	/** An item of the group's menu (also Alt+Up and Alt+Down on its dots). */
 	onMenu: (act: GroupAct) => void;
-	/** During a tile drag: a drop anywhere on the group puts the tile at its end. */
-	drop?: {
-		onDragOver: (e: React.DragEvent) => void;
-		onDrop: (e: React.DragEvent) => void;
-		/** Whether the dragged tile is over the group now. */
-		over: boolean;
-	};
+	/** A press on the heading: where a group drag starts. Absent: the heading cannot be dragged (My apps). */
+	onPress?: (e: React.PointerEvent<HTMLElement>) => void;
+	/** A dragged tile is over the group now. */
+	over: boolean;
+	/** This group is being dragged: its own place is drawn empty. */
+	placeholder: boolean;
 }
 
 /** Props for {@link DesktopGroup}. */
 export interface IDesktopGroupProps {
 	/** The group, with the apps it shows. */
 	group: ShownGroup<DesktopApp>;
-	/** Whether the heading is drawn (more than one group on the Desktop, or editing). */
+	/** Whether the heading is drawn (more than one group on the Desktop). */
 	heading: boolean;
+	/** A lone group's heading, drawn only while editing (it opens and folds with a slide). */
+	editOnly?: boolean;
 	/** Whether the grid is folded away. A prop, not the group's own flag, so a caller can open it. */
 	collapsed: boolean;
+	/** Drawn as one slim dashed line (empty, while editing or dragging). */
+	slim: boolean;
+	/** A slim line that has just appeared: its place among the lines opening now (from 0), for the stagger. */
+	opening?: number;
+	/** A slim line on its way out: it folds to nothing and takes no presses. */
+	closing?: boolean;
+	/** The line an empty, whole group shows where its tiles would be. */
+	emptyLine?: string;
 	/** The grid's style: the Desktop's own app grid. */
 	gridStyle: CSSProperties;
-	/** Extra style for the section (its spacing from the group above). */
+	/** Extra style for the section. */
 	style?: CSSProperties;
 	/** The group's controls. */
 	controls: IDesktopGroupControls;
@@ -198,8 +85,6 @@ interface IRenameFieldProps {
 	id: string;
 	/** The name now. */
 	name: string;
-	/** Extra style. */
-	style?: CSSProperties;
 	/** The new name, or null when cancelled. */
 	onRename: (name: string | null) => void;
 }
@@ -211,7 +96,7 @@ interface IRenameFieldProps {
  * @param props - {@link IRenameFieldProps}.
  * @returns The field.
  */
-function RenameField({ id, name, style, onRename }: IRenameFieldProps): React.ReactElement {
+function RenameField({ id, name, onRename }: IRenameFieldProps): React.ReactElement {
 	const ref = useRef<HTMLInputElement>(null);
 	// Once only: Enter and blur both end the rename, and the first one wins
 	const done = useRef(false);
@@ -232,10 +117,12 @@ function RenameField({ id, name, style, onRename }: IRenameFieldProps): React.Re
 			ref={ref}
 			id={id}
 			type="text"
+			className={GROUP.field}
 			aria-label="Group name"
 			maxLength={NAME_MAX}
+			autoComplete="off"
+			spellCheck={false}
 			defaultValue={name}
-			style={style ? { ...S.field, ...style } : S.field}
 			onKeyDown={(e) => {
 				if (e.key === 'Enter') {
 					if (e.nativeEvent.isComposing) return;
@@ -257,36 +144,39 @@ function RenameField({ id, name, style, onRename }: IRenameFieldProps): React.Re
  * @param props - {@link IDesktopGroupProps}.
  * @returns The group's section.
  */
-export function DesktopGroup({ group, heading, collapsed, gridStyle, style, controls, children }: IDesktopGroupProps): React.ReactElement {
+export function DesktopGroup({ group, heading, editOnly = false, collapsed, slim, opening, closing = false, emptyLine, gridStyle, style, controls, children }: IDesktopGroupProps): React.ReactElement {
+	injectEditStyles();
 	const headingId = `rr-group-${group.id}-h`;
 	const gridId = `rr-group-${group.id}-g`;
 	// The grid's own display would win over the hidden attribute, so a folded grid sets it too
 	const grid = collapsed ? { ...gridStyle, display: 'none' } : gridStyle;
-	const label = heading ? { 'aria-labelledby': headingId } : { 'aria-label': group.name };
+	const head = heading || editOnly;
+	const label = head ? { 'aria-labelledby': headingId } : { 'aria-label': group.name };
 
-	// The three dots show while the heading is pointed at or focused, while its menu is open, and always while editing
-	const [hover, setHover] = useState(false);
-	const [focusWithin, setFocusWithin] = useState(false);
 	const [menuOpen, setMenuOpen] = useState(false);
 	const dotsRef = useRef<HTMLButtonElement>(null);
 
 	const hasApps = group.apps.length > 0;
-	const { editing, renaming, moves, onToggle, onRename, onMenu, drop } = controls;
-	const canCollapse = !!onToggle && (hasApps || collapsed);
+	const { editing, dragging, renaming, moves, onToggle, onRename, onMenu, onPress, over, placeholder } = controls;
+	const canCollapse = heading && !!onToggle && (hasApps || collapsed);
 
-	// During a drag the whole section takes the drop (heading, grid gaps, slim line): the end of this group
-	const dropProps = drop ? { onDragOver: drop.onDragOver, onDrop: drop.onDrop } : null;
-	const groupStyle = drop?.over ? { ...style, ...S.over } : style;
 	const dots = !renaming && (
 		<>
 			<button
 				ref={dotsRef}
 				type="button"
+				className={GROUP.dots}
 				aria-label={`More for ${group.name}`}
 				aria-haspopup="menu"
 				aria-expanded={menuOpen}
-				style={{ ...S.dots, opacity: editing || hover || focusWithin || menuOpen ? 1 : 0 }}
+				aria-keyshortcuts={group.mine ? undefined : 'Alt+ArrowUp Alt+ArrowDown'}
 				onClick={() => setMenuOpen((open) => !open)}
+				onKeyDown={(e) => {
+					// Alt+Up and Alt+Down move the whole group one place
+					if (!e.altKey || e.metaKey || e.ctrlKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+					e.preventDefault();
+					if (e.key === 'ArrowUp' ? moves.up : moves.down) onMenu(e.key === 'ArrowUp' ? 'up' : 'down');
+				}}
 			>
 				<Ellipsis size={16} aria-hidden="true" />
 			</button>
@@ -304,29 +194,43 @@ export function DesktopGroup({ group, heading, collapsed, gridStyle, style, cont
 			/>
 		</>
 	);
-	const rowEvents = {
-		onMouseEnter: () => setHover(true),
-		onMouseLeave: () => setHover(false),
-		onFocus: () => setFocusWithin(true),
-		onBlur: (e: React.FocusEvent<HTMLDivElement>) => {
-			if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocusWithin(false);
-		},
-	};
 
-	// An empty group (not My apps) while editing: one slim line with its name and its menu
-	if (!hasApps && !group.mine && !collapsed) {
+	// The name: while editing a press renames it; outside, a press opens or folds the group
+	const name = renaming ? (
+		<RenameField id={headingId} name={group.name} onRename={onRename} />
+	) : (
+		<h2
+			id={headingId}
+			className={editing ? `${GROUP.name} ${GROUP.nameEdit}` : GROUP.name}
+			onClick={editing ? () => onMenu('rename') : canCollapse ? onToggle : undefined}
+			style={!editing && canCollapse ? { cursor: 'pointer' } : undefined}
+		>
+			{group.name}
+		</h2>
+	);
+
+	const sectionClasses: string[] = [GROUP.root];
+	if (slim) sectionClasses.push(GROUP_IS.slim);
+	if (slim && opening !== undefined) sectionClasses.push(GROUP_IS.opening);
+	if (closing) sectionClasses.push(GROUP_IS.closing);
+	if (collapsed) sectionClasses.push(GROUP_IS.collapsed);
+	if (over) sectionClasses.push(GROUP_IS.over);
+	if (placeholder) sectionClasses.push(GROUP_IS.placeholder);
+	const headClasses: string[] = [GROUP.head];
+	if (!renaming) headClasses.push(GROUP_IS.hasMore);
+	if (menuOpen) headClasses.push('is-menu');
+	if (editOnly && !heading) headClasses.push(GROUP_IS.editOnly);
+	if (editing || heading) headClasses.push(GROUP_IS.shown);
+	const sectionStyle = slim && opening ? { ...style, animationDelay: `${opening * 30}ms`, WebkitAnimationDelay: `${opening * 30}ms` } : style;
+	const marks = { 'data-rr-group': group.id, ...(collapsed ? { 'data-rr-collapsed': '' } : null) };
+
+	// An empty group while editing or dragging: one slim line with its name, "Drop here" and its menu
+	if (slim) {
 		return (
-			<section aria-labelledby={headingId} style={groupStyle} {...dropProps}>
-				<div style={S.slim} {...rowEvents}>
-					{renaming ? (
-						<RenameField id={headingId} name={group.name} style={S.slimField} onRename={onRename} />
-					) : (
-						<h2 id={headingId} style={{ ...S.name, ...S.slimName }}>
-							{group.name}
-						</h2>
-					)}
-					{drop && <span style={S.dropHere}>{COPY.dropHere}</span>}
-					<span style={S.spacer} />
+			<section aria-labelledby={headingId} aria-hidden={closing || undefined} className={sectionClasses.join(' ')} style={sectionStyle} {...(closing ? null : marks)}>
+				<div className={headClasses.join(' ')} data-flip-key={closing ? undefined : `group:${group.id}`} data-flip-kind="mid" onPointerDown={onPress}>
+					{name}
+					{dragging && <span className={GROUP.drop}>{COPY.dropHere}</span>}
 					{dots}
 				</div>
 			</section>
@@ -334,29 +238,30 @@ export function DesktopGroup({ group, heading, collapsed, gridStyle, style, cont
 	}
 
 	return (
-		<section {...label} style={groupStyle} {...dropProps}>
-			{heading && (
-				<div style={S.headingRow} {...rowEvents}>
-					{renaming ? (
-						<RenameField id={headingId} name={group.name} onRename={onRename} />
-					) : (
-						<h2 id={headingId} style={S.name}>
-							{canCollapse ? (
-								<button type="button" style={S.toggle} aria-expanded={!collapsed} aria-controls={gridId} onClick={onToggle}>
-									<ChevronDown size={16} aria-hidden="true" style={collapsed ? { ...S.chevron, transform: 'rotate(-90deg)' } : S.chevron} />
-									{group.name}
-								</button>
-							) : (
-								group.name
-							)}
-						</h2>
+		<section {...label} className={sectionClasses.join(' ')} style={style} {...marks}>
+			{head && (
+				<div className={headClasses.join(' ')} data-flip-key={`group:${group.id}`} data-flip-kind="mid" onPointerDown={onPress}>
+					{name}
+					{canCollapse && !renaming && (
+						<button
+							type="button"
+							className={GROUP.collapse}
+							aria-expanded={!collapsed}
+							aria-controls={gridId}
+							aria-label={`${collapsed ? 'Expand' : 'Collapse'} ${group.name}`}
+							title={collapsed ? 'Expand' : 'Collapse'}
+							onClick={onToggle}
+						>
+							<ChevronDown size={14} aria-hidden="true" />
+						</button>
 					)}
-					{collapsed && <span style={S.count}>{appCount(group.apps.length)}</span>}
+					{collapsed && <span className={GROUP.count}>{appCount(group.apps.length)}</span>}
 					{dots}
 				</div>
 			)}
 			<div id={gridId} hidden={collapsed} style={grid}>
 				{children}
+				{!hasApps && emptyLine && <p className={GROUP.empty}>{emptyLine}</p>}
 			</div>
 		</section>
 	);

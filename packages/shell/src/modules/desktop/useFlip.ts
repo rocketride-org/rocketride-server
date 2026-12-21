@@ -14,7 +14,7 @@
  */
 
 import { useLayoutEffect, useRef, type RefObject } from 'react';
-import { FLIP_TIMING, flipDelta, isStill, lookChanged, relBox, type Box, type FlipKind, type FlipState } from './flip';
+import { FLIP_TIMING, MOVE_TIMING, flipDelta, isStill, lookChanged, onlyMoved, relBox, type Box, type FlipKind, type FlipState } from './flip';
 
 /** One measured element. */
 interface Measured {
@@ -75,6 +75,19 @@ export function useFlip(rootRef: RefObject<HTMLElement>, state: FlipState): void
 		last.current = { boxes, state: { ...state } };
 
 		if (!prev) return;
+		// A change of places slides what moved (translate only); new or hidden-before elements just appear
+		if (!origin.current && onlyMoved(prev.state, state)) {
+			if (typeof Element.prototype.animate !== 'function' || reducedMotion()) return;
+			boxes.forEach(({ el, box }, key) => {
+				const before = prev.boxes.get(key);
+				if (!before || !before.box.width || !box.width) return;
+				const dx = before.box.left - box.left;
+				const dy = before.box.top - box.top;
+				if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+				running.current.push(el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], MOVE_TIMING));
+			});
+			return;
+		}
 		const from = origin.current ?? (lookChanged(prev.state, state) ? prev.boxes : null);
 		if (!from) return;
 		if (!origin.current && typeof window.requestAnimationFrame === 'function') {

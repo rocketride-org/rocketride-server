@@ -33,6 +33,10 @@ export const TILE = {
 	needText: 'rr-dk-tile-need-t',
 	/** The round dots button that opens the tile menu. */
 	dots: 'rr-dk-tile-dots',
+	/** The minus at the icon's top left while editing: remove from my Desktop. */
+	minus: 'rr-dk-tile-x',
+	/** A dragged tile's copy under the pointer (drawn into the page body). */
+	ghost: 'rr-dk-ghost',
 } as const;
 
 /** State classes on a tile's root (and on its status line). */
@@ -51,13 +55,28 @@ export const TILE_IS = {
 	act: 'is-act',
 	/** On the status line: nothing to say. */
 	empty: 'is-empty',
+	/** A press is waiting to become edit mode: the icon eases down. */
+	pressing: 'is-pressing',
+	/** Held under the pointer or finger (no wobble). */
+	held: 'is-held',
+	/** The dragged tile's own place while its copy is under the pointer. */
+	placeholder: 'is-ph',
+	/** Being pulled into a point by Remove. */
+	vanishing: 'is-vanishing',
+	/** Gliding into its slot after a drop, from a lifted look. */
+	landing: 'is-landing',
+	lifted: 'is-lifted',
 } as const;
+
+/** On the Desktop's root for a moment after edit mode starts: the minus and dots pop in. */
+export const EDIT_IN = 'rr-dk-edit-in';
 
 const SOFT = 'var(--k-soft,rgba(10,10,10,.05))';
 const LINE2 = 'var(--k-line-2,rgba(10,10,10,.2))';
 const RING = 'outline:2px solid var(--rr-border-focus,#0089b8);outline-offset:2px';
 const EASE = 'cubic-bezier(.2,.8,.2,1)';
 
+const EDIT_IN_CLASS = EDIT_IN;
 const T = TILE;
 const I = TILE_IS;
 const CSS = [
@@ -117,6 +136,45 @@ const CSS = [
 			`.${T.root}.${I.editing}.${I.cards}>.${T.dots}{top:50%;right:0;margin-top:-13px}`,
 			`.${T.root}.${I.icons}{width:100%;padding:4px 0}`,
 			`.${T.root}.${I.icons} .${T.name}{margin-top:6px;font-size:12px}`,
+		].join('') +
+		'}',
+	// Edit mode: the icon's box wobbles, each tile on its own period and phase (--jd, --jp); not a held, dragged or vanishing tile
+	'@keyframes rr-dk-jiggle{0%,100%{-webkit-transform:rotate(-1.75deg);transform:rotate(-1.75deg)}50%{-webkit-transform:rotate(1.75deg);transform:rotate(1.75deg)}}',
+	`.${T.root}.${I.editing}:not(.${I.held}):not(.${I.placeholder}):not(.${I.vanishing}) .${T.box}{-webkit-animation:rr-dk-jiggle var(--jd,.32s) ease-in-out var(--jp,0s) infinite;animation:rr-dk-jiggle var(--jd,.32s) ease-in-out var(--jp,0s) infinite}`,
+	// The minus at the icon's top left, only while editing
+	`.${T.minus}{position:absolute;z-index:2;top:-7px;left:-7px;display:none;align-items:center;justify-content:center;width:22px;height:22px;margin:0;padding:0;border:0;border-radius:50%;background:var(--k-panel,#f6f5f1);color:var(--rr-text-primary);box-shadow:0 0 0 1px ${LINE2},0 1px 3px rgba(0,0,0,.18);cursor:pointer;pointer-events:auto;outline:none;line-height:0}`,
+	`.${T.minus}:hover{background:var(--k-ink,#0a0a0a);color:var(--k-on-ink,#f0efe9)}`,
+	`[data-rr-kbd] .${T.minus}:focus{${RING}}`,
+	`.${T.root}.${I.editing}:not(.${I.placeholder}) .${T.minus}{display:flex}`,
+	// On entering edit mode the minus and the dots pop in, each tile at half its wobble phase
+	'@keyframes rr-dk-badge-in{from{opacity:0;-webkit-transform:scale(.6);transform:scale(.6)}}',
+	`.${EDIT_IN_CLASS} .${T.minus},.${EDIT_IN_CLASS} .${T.root}:not(.${I.placeholder}) .${T.dots}{-webkit-animation:rr-dk-badge-in 160ms ${EASE} both;animation:rr-dk-badge-in 160ms ${EASE} both;-webkit-animation-delay:var(--jb,0s);animation-delay:var(--jb,0s)}`,
+	// The hold: while a press waits to become edit mode the icon eases down
+	`.${T.root}.${I.pressing}.${I.pressing} .${T.box}{-webkit-transform:scale(.96);transform:scale(.96);transition:transform 420ms cubic-bezier(.3,0,.2,1) 80ms}`,
+	`.${T.root}.${I.editing}:active .${T.box}{-webkit-transform:none;transform:none}`,
+	// The dragged tile's own place, and a tile on its way out
+	// !important: it wins over the entrance animation a tile drawn again in another group plays
+	`.${T.root}.${I.placeholder}{opacity:.25!important}`,
+	`.${T.root}.${I.placeholder} .${T.dots}{display:none}`,
+	`.${T.root}.${I.vanishing}{pointer-events:none;background-color:transparent}`,
+	`.${T.root}.${I.vanishing} .${T.minus},.${T.root}.${I.vanishing} .${T.dots}{visibility:hidden}`,
+	// The copy under the pointer: the icon only, a little bigger, with a soft shadow
+	`.${T.ghost}{position:fixed;z-index:950;margin:0;pointer-events:none;line-height:0;transition:opacity .15s}`,
+	`.${T.ghost} .${T.box}{-webkit-transform:scale(1.1);transform:scale(1.1);-webkit-filter:drop-shadow(0 12px 20px rgba(0,0,0,.22));filter:drop-shadow(0 12px 20px rgba(0,0,0,.22))}`,
+	`.${T.ghost}.is-gone{opacity:0;-webkit-transform:scale(.6);transform:scale(.6);transition:opacity .2s,transform .2s}`,
+	// A drop: the tile glides from under the pointer into its slot while the icon eases back to its size
+	`.${T.root}.${I.landing}{z-index:3}`,
+	`.${T.root}.${I.landing} .${T.box}{transition:transform 220ms cubic-bezier(.22,.61,.36,1),filter 220ms cubic-bezier(.22,.61,.36,1)}`,
+	`.${T.root}.${I.landing} .${T.name}{transition:opacity 220ms}`,
+	`.${T.root}.${I.lifted} .${T.box}{-webkit-transform:scale(1.1);transform:scale(1.1);-webkit-filter:drop-shadow(0 12px 20px rgba(0,0,0,.22));filter:drop-shadow(0 12px 20px rgba(0,0,0,.22));transition:none}`,
+	`.${T.root}.${I.lifted} .${T.name}{opacity:0;transition:none}`,
+	'@media (prefers-reduced-motion:reduce){' +
+		[
+			`.${T.root} .${T.box},.${T.root}.${I.editing} .${T.box}{-webkit-animation:none!important;animation:none!important}`,
+			`.${T.root}.${I.editing}:not(.${I.placeholder}) .${T.box}{outline:1.5px dashed ${LINE2};outline-offset:5px;border-radius:16px}`,
+			`.${T.root}.${I.pressing} .${T.box}{-webkit-transform:none;transform:none}`,
+			`.${T.root}.${I.pressing}{background-color:${SOFT};box-shadow:inset 0 0 0 1.5px ${LINE2};transition:background-color 420ms cubic-bezier(.3,0,.2,1) 80ms,box-shadow 420ms cubic-bezier(.3,0,.2,1) 80ms}`,
+			`.${EDIT_IN_CLASS} .${T.minus},.${EDIT_IN_CLASS} .${T.dots}{-webkit-animation:none;animation:none}`,
 		].join('') +
 		'}',
 	`@media (prefers-reduced-motion:reduce){.${T.box},.${T.root},.${T.root} .${T.dots}{transition:none}}`,

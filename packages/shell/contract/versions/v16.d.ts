@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T09:24:57.453Z
-// Source commit: 23028789b42ca76fb2536ea7dc2ec9e12ff96c22
+// Generated:     2026-12-21T09:45:40.041Z
+// Source commit: 54cc92fa4dee92ca0f95d80ea3503b53a12836a2
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -13796,6 +13796,8 @@ export interface ShellPrefsMap {
     firstUse?: FirstUseRecord;
     /** How the Desktop draws its tiles: 'cards' (Details, the default) or 'icons'. */
     desktopTiles?: "cards" | "icons";
+    /** The Desktop's wallpaper, by id (modules/desktop/wallpapers.ts); absent or unknown means Plain. */
+    desktopWallpaper?: string;
     /** True when the Desktop's plan box is minimised to its ring; absent means the default for the window size. */
     planBoxMinimised?: boolean;
     /** When the bell was last opened, per workspace: org id -> epoch seconds. */

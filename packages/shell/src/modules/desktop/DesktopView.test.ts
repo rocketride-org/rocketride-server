@@ -434,26 +434,6 @@ const buttonWith = (tree: React.ReactElement, text: string) => find(tree, (eleme
 const groupTiles = (tree: React.ReactElement): Array<[string, string[]]> =>
 	groupsOf(tree).map((group) => [group.group.id, (Children.toArray(group.children).filter(isValidElement) as React.ReactElement[]).filter((cell) => cell.type === DesktopAppCard).map((cell) => (cell.props as AnyProps).app.id)]);
 
-/** A drag event carrying data, counting preventDefault. */
-function tileDrag(data: Record<string, string> = {}) {
-	return {
-		data,
-		prevented: 0,
-		dataTransfer: {
-			get types() {
-				return Object.keys(data);
-			},
-			setData: (type: string, value: string) => (data[type] = value),
-			effectAllowed: '',
-			dropEffect: '',
-		},
-		preventDefault() {
-			this.prevented++;
-		},
-		stopPropagation() {},
-	};
-}
-
 for (const [why, layout, props] of [
 	['no layout', undefined, {}],
 	['a layout that cannot be read', { version: 2, groups: [] }, {}],
@@ -510,32 +490,4 @@ test('rule 0: Move to moves the tile with one layout write, never an add or a re
 	assert.deepEqual(sent.map(([, rev]) => rev), [1]);
 	assert.deepEqual(groupTiles(tree), [['mine', ['acme.planner', 'acme.notes']]]);
 	assert.equal((find(tree, (element) => (element.props as AnyProps).role === 'status')?.props as AnyProps).children, 'Moved Notes to My apps.');
-});
-
-test('a tile dragged onto a collapsed group lands at its end; the drag draws empty groups and the well', () => {
-	mock.method(ConnectionManager.getInstance(), 'getClient', () => ({ account: { setDesktop: () => new Promise(() => {}) } }));
-	const view = holdWithLayout(WITH_TOOLS);
-	const start = tileDrag();
-	cardsOf(view.render()).get('acme.planner')?.drag.onDragStart(start);
-	let tree = view.render();
-	assert.ok(buttonWith(tree, 'Drop here to make a new group'));
-	const over = tileDrag({ ...start.data });
-	groupsOf(tree)[2].controls.drop.onDragOver(over);
-	assert.equal(over.prevented, 1);
-	groupsOf(view.render())[2].controls.drop.onDrop(over);
-	tree = view.render();
-	assert.deepEqual(groupTiles(tree), [
-		['mine', []],
-		['g_reading', ['acme.notes']],
-		['g_tools', ['acme.planner']],
-	]);
-	assert.equal(groupsOf(tree)[2].collapsed, true);
-});
-
-test('a drag from elsewhere is ignored', () => {
-	const view = holdWithLayout(READING_LAYOUT);
-	cardsOf(view.render()).get('acme.planner')?.drag.onDragStart(tileDrag());
-	const foreign = tileDrag({ 'text/plain': 'x' });
-	cardsOf(view.render()).get('acme.notes')?.drag.onDragOver(foreign);
-	assert.equal(foreign.prevented, 0);
 });

@@ -18,7 +18,7 @@
 // controls raised above it.
 
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
-import { MoreHorizontal } from 'lucide-react';
+import { Minus, MoreHorizontal } from 'lucide-react';
 import { CommandException } from 'rocketride';
 import { showConfirmDialog } from '../../components/modal/confirmService';
 import { showToast } from '../../components/toast/Toast';
@@ -36,6 +36,7 @@ import { TileInfo, INFO_BUTTON, INFO_BUTTON_INK } from './TileInfo';
 import { TileMenu } from './TileMenu';
 import { TileStatus, planStatus } from './TileStatus';
 import { TILE, TILE_IS, injectTileStyles } from './tileStyles';
+import { pageSeconds, swingOf } from './wobble';
 import type { Day1TileSize } from './day1Layout';
 import type { TileStyle } from './tileStyle';
 import type { DesktopApp, DesktopAdapter } from './types';
@@ -75,17 +76,16 @@ export interface DesktopAppCardProps {
 		onMove: (gid: string) => void;
 		onNew: () => void;
 	};
-	/** The tile's part in a drag between groups. Absent: the tile cannot be dragged. */
-	drag?: {
-		onDragStart: (e: React.DragEvent) => void;
-		onDragEnd: () => void;
-		onDragOver: (e: React.DragEvent) => void;
-		onDrop: (e: React.DragEvent) => void;
-		/** Whether this tile is the one being dragged. */
-		dragging: boolean;
-		/** Whether a drop now would land before this tile. */
-		dropBefore: boolean;
-	};
+	/** The group the tile is in (a drag reads it). */
+	gid?: string;
+	/** A press on the tile: where a hold or a drag starts. Absent: the tile cannot be dragged. */
+	onPress?: (e: React.PointerEvent<HTMLElement>) => void;
+	/** Alt and an arrow on the focused tile: move it one place. Absent: no keyboard moves. */
+	onKeyMove?: (key: 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown') => void;
+	/** The hold: the icon eases down while a press waits ('pressing'), then stays still under the pointer ('held'). */
+	cue?: 'pressing' | 'held' | null;
+	/** This tile is being dragged: its own place is drawn faint. */
+	placeholder?: boolean;
 	/** The Desktop is being edited: a press selects the tile, Enter opens its menu, never the app. */
 	editing?: boolean;
 	/** Starts or ends editing, from the menu. Absent: no such row. */
@@ -172,7 +172,11 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 	onMenu,
 	look = 'cards',
 	moveTo,
-	drag,
+	gid,
+	onPress,
+	onKeyMove,
+	cue = null,
+	placeholder = false,
 	editing = false,
 	onEdit,
 	day1,
@@ -320,11 +324,36 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 	if (first) classes.push(TILE_IS.first);
 	if (open) classes.push(TILE_IS.menu);
 	if (tourDots) classes.push(TILE_IS.tour);
+	if (cue === 'pressing') classes.push(TILE_IS.pressing);
+	if (cue === 'held') classes.push(TILE_IS.held);
+	if (placeholder) classes.push(TILE_IS.placeholder);
+	if (vanishing) classes.push(TILE_IS.vanishing);
 	const nameStyle: CSSProperties | undefined = day1Cards
 		? day1Cards.name === 'title'
 			? { fontSize: 24, fontWeight: 800, lineHeight: 1.2, letterSpacing: -0.4 }
 			: { fontSize: 18, fontWeight: 700, lineHeight: 1.3, letterSpacing: -0.3 }
 		: undefined;
+
+	// Edit mode: the icon's own swing, its phase pinned to the page's clock when editing starts
+	const swing = useMemo(() => swingOf(app.id), [app.id]);
+	const swingDelay = useMemo(() => (editing ? swing.phase - pageSeconds() : 0), [editing, swing]);
+	const swingVars = editing ? ({ '--jd': `${swing.period.toFixed(3)}s`, '--jp': `${swingDelay.toFixed(3)}s`, '--jb': `${(-swing.phase / 2).toFixed(3)}s` } as CSSProperties) : null;
+
+	// The minus at the icon's top left while editing: Remove from my Desktop, at once
+	const minus = editing && actions.any && (
+		<button
+			type="button"
+			className={TILE.minus}
+			aria-label={`Remove ${app.name} from my Desktop`}
+			title="Remove from my Desktop"
+			onClick={(e) => {
+				e.stopPropagation();
+				remove();
+			}}
+		>
+			<Minus size={14} aria-hidden="true" />
+		</button>
+	);
 
 	const tileIcon = <TileIcon size={iconSize} src={icon} tone={tone} agent={isAgent(app)} dim={lapsed} />;
 	const dots = (
@@ -355,11 +384,8 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 			data-rr-desktop-tile={app.id}
 			data-flip-key={`tile:${app.id}`}
 			data-flip-kind="box"
-			draggable={drag ? true : undefined}
-			onDragStart={drag?.onDragStart}
-			onDragEnd={drag?.onDragEnd}
-			onDragOver={drag?.onDragOver}
-			onDrop={drag?.onDrop}
+			data-rr-gid={gid}
+			onPointerDown={onPress}
 			onContextMenu={(e) => {
 				if ((e.target as Element).closest?.('input')) return;
 				e.preventDefault();
@@ -368,10 +394,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 			style={{
 				...(day1Cards ? { padding: `${day1Cards.pad}px 48px ${day1Cards.pad}px ${day1Cards.pad}px` } : null),
 				...animStyle,
-				...(vanishing ? { pointerEvents: 'none', backgroundColor: 'transparent' } : null),
-				// In a drag: the dragged tile fades, and a line at the left of the tile it would land before
-				...(drag?.dragging ? { opacity: 0.4 } : null),
-				...(drag?.dropBefore ? { boxShadow: 'inset 3px 0 0 var(--rr-text-primary)' } : null),
+				...swingVars,
 			}}
 		>
 			<button
@@ -380,6 +403,13 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 				aria-label={statusLine ? `${app.name}, ${statusLine.words}` : app.name}
 				aria-haspopup={editing ? 'menu' : undefined}
 				aria-expanded={editing ? open && menuAt.tile : undefined}
+				aria-keyshortcuts={onKeyMove ? 'Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown' : undefined}
+				onKeyDown={(e) => {
+					if (!onKeyMove || !e.altKey || e.metaKey || e.ctrlKey) return;
+					if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+					e.preventDefault();
+					onKeyMove(e.key);
+				}}
 				onClick={(e) => {
 					if (editing) {
 						// While editing a press selects the tile; Enter or Space opens its menu, never the app
@@ -395,6 +425,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 				<>
 					<span ref={boxRef} className={TILE.box}>
 						{tileIcon}
+						{minus}
 						{dots}
 					</span>
 					<span className={TILE.name}>{app.name}</span>
@@ -404,6 +435,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 				<>
 					<span ref={boxRef} className={TILE.box}>
 						{tileIcon}
+						{minus}
 					</span>
 					<span className={TILE.words} style={day1Cards ? { marginLeft: day1Cards.pad + 4 } : undefined}>
 						<span className={TILE.name} style={nameStyle}>

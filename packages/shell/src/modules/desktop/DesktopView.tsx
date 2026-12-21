@@ -22,9 +22,9 @@
 // add is named in a dismissible banner above the grid, with the Catalog as
 // the way to add it; the question itself does not come back.
 
-import React, { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Pencil, Plus } from 'lucide-react';
+import { Check, FolderPlus, Pencil, Plus } from 'lucide-react';
 import { useSubscriptions } from '../../hooks/useSubscriptions';
 import { Banner } from '../../components/banner/Banner';
 import { Button } from '../../components/button/Button';
@@ -34,15 +34,22 @@ import { ToastHost } from '../../components/toast/Toast';
 import { useAppTour, useFirstUse, type FirstUseMode } from '../../components/workspace/firstUse';
 import { useOptionalWorkspace } from '../../components/workspace/WorkspaceContext';
 import { DesktopAppCard } from './DesktopAppCard';
-import { DesktopGroup } from './DesktopGroup';
+import { DesktopGroup, type IDesktopGroupControls } from './DesktopGroup';
 import type { GroupAct } from './GroupMenu';
 import { FindOffDesktop } from './FindOffDesktop';
 import { findTiles, offDesktopRows, type FindGroup } from './findDesktop';
 import { FirstUseDialog } from './FirstUseDialog';
 import { ADD_ATTR, HEADER_ATTR, TILE_MENU_STOP, desktopTour, tourMenuApp } from './desktopTour';
 import { startAppName, startChanges } from './firstUseApps';
-import { COPY, canMoveGroup, createGroup, deleteGroup, drawnGroups, dropResult, moveApp, moveGroup, newGroupId, readLayout, renameGroup, setCollapsed, showGroups, type DropTarget, type EditResult, type LayoutDoc } from './groups';
+import { COPY, canMoveGroup, createGroup, deleteGroup, drawnGroups, dropResult, moveApp, moveGroup, newGroupId, readLayout, renameGroup, setCollapsed, showGroups, type EditResult, type LayoutDoc, type ShownGroup } from './groups';
 import { useDesktopLayout } from './useDesktopLayout';
+import { useDeskDrag } from './useDeskDrag';
+import { EditBar } from './EditBar';
+import { DesktopWallpaper } from './DesktopWallpaper';
+import { useWallpaper } from './useWallpaper';
+import { PLAIN } from './wallpapers';
+import { GROUP, GROUP_IS, injectEditStyles } from './editStyles';
+import { EDIT_IN } from './tileStyles';
 import { useStaggerReveal } from './useStaggerReveal';
 import { APP_TRACK_MIN, DESK_COLUMN_MAX, tileGridStyle } from './tileStyle';
 import { useTileStyle } from './useTileStyle';
@@ -209,36 +216,6 @@ const S = {
 		maxWidth: DESK_COLUMN_MAX,
 	} as CSSProperties,
 
-	/** Each group after the first, spaced from the one above (margins, not flexbox gap). */
-	groupAfter: {
-		marginTop: 32,
-	} as CSSProperties,
-
-	/** The "New group" well after the last group while editing. */
-	newGroup: {
-		display: 'flex',
-		alignItems: 'center',
-		justifyContent: 'center',
-		width: '100%',
-		minHeight: 48,
-		marginTop: 32,
-		padding: '0 16px',
-		borderRadius: 12,
-		boxSizing: 'border-box',
-		border: '1.5px dashed var(--rr-border)',
-		backgroundColor: 'transparent',
-		color: 'var(--rr-text-secondary)',
-		fontFamily: 'inherit',
-		fontSize: 13,
-		fontWeight: 600,
-		cursor: 'pointer',
-	} as CSSProperties,
-
-	/** The well's icon, spaced from its words (margins, not flexbox gap). */
-	newGroupIcon: {
-		marginRight: 8,
-	} as CSSProperties,
-
 	/** The add tile's icon, spaced from its words (margins, not flexbox gap). */
 	addTileIcon: {
 		marginRight: 8,
@@ -316,32 +293,20 @@ const FIND_S = {
 	} as CSSProperties,
 };
 
-/** The drag data type of a Desktop tile (scoped, so a drag from elsewhere is ignored). */
-const TILE_DND_MIME = 'application/x-rr-desktop-app';
-
 /** Visually hidden: the line a screen reader hears after a move. */
 const SR_ONLY: CSSProperties = { position: 'absolute', width: 1, height: 1, margin: -1, padding: 0, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap', border: 0 };
 
-/**
- * Whether a drag carries a Desktop tile.
- *
- * @param e - The drag event.
- * @returns True for our own tile drags.
- */
-const isTileDrag = (e: React.DragEvent): boolean => Array.from(e.dataTransfer.types).indexOf(TILE_DND_MIME) >= 0;
-
-/**
- * Whether two drop targets are the same place.
- *
- * @param a - One.
- * @param b - The other.
- * @returns True when they match.
- */
-const sameTarget = (a: DropTarget | null, b: DropTarget): boolean =>
-	!!a && ('well' in a ? 'well' in b : !('well' in b) && a.gid === b.gid && a.before === b.before);
-
 /** A host that passes no tour stops of its own (a stable reference, so the tour is not rebuilt each render). */
 const NO_STOPS: readonly never[] = [];
+
+/** The line in an empty My apps when nothing else is on the Desktop. */
+const EMPTY_MINE = 'Add from the Catalog, or drag something here';
+
+/** A slim line on its way out: the group as it was drawn, and the group it was drawn before (null: last). */
+interface ClosingLine {
+	group: ShownGroup<DesktopApp>;
+	next: string | null;
+}
 
 // =============================================================================
 // FIRST-USE ANSWER
@@ -523,10 +488,13 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const [renaming, setRenaming] = useState<string | null>(null);
 	// The one tile whose menu is open
 	const [menuFor, setMenuFor] = useState<string | null>(null);
-	// A tile drag between groups: the app, and where a drop would land now
-	const [drag, setDrag] = useState<{ appId: string; over: DropTarget | null } | null>(null);
 	// The line a screen reader hears after a move
 	const [moved, setMoved] = useState('');
+	// For a moment after edit mode starts, the minus and the dots pop in and the New group well fades in
+	const [editIn, setEditIn] = useState(false);
+	// Counts changes of place, so the tiles and headings slide to their new places
+	const [moves, setMoves] = useState(0);
+	const bumpMoves = useCallback(() => setMoves((n) => n + 1), []);
 	// Tell the host when edit mode starts and ends, and that it ended if the Desktop goes mid-edit
 	const editingRef = useRef(false);
 	const onEditingChangeRef = useRef(onEditingChange);
@@ -539,6 +507,12 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	useEffect(() => () => {
 		if (editingRef.current) onEditingChangeRef.current?.(false);
 	}, []);
+	useEffect(() => {
+		if (!editing) return setEditIn(false);
+		setEditIn(true);
+		const timer = setTimeout(() => setEditIn(false), 480);
+		return () => clearTimeout(timer);
+	}, [editing]);
 
 	// Find: names only, over every group (a collapsed one opens for the search
 	// only; nothing is saved). On only with the header row; off, the text is
@@ -549,8 +523,50 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const findInHeader = findOn && !findElsewhere;
 	const [findText, setFindText] = useState('');
 	const query = findOn ? findText : '';
+
+	/**
+	 * Runs one move and says it for a screen reader: "Moved <app> to <group>."
+	 *
+	 * @param app - The app moved.
+	 * @param move - The edit, giving the new layout (and a new group to name, if one was made).
+	 */
+	const runMove = (app: DesktopApp, move: (d: LayoutDoc) => { doc: LayoutDoc; renaming?: string } | { error: string }): void => {
+		let to = '';
+		let renamingId: string | undefined;
+		const result = apply((d): EditResult => {
+			const next = move(d);
+			if ('doc' in next && next.doc !== d) {
+				to = next.doc.groups.find((group) => group.apps.some((entry) => entry.id === app.id))?.name ?? '';
+				renamingId = next.renaming;
+			}
+			return next;
+		});
+		if (!result || !('doc' in result) || !to) return;
+		setMoved(`Moved ${app.name} to ${to}.`);
+		if (renamingId) setRenaming(renamingId);
+	};
+
+	// Hold and drag: tiles and group headings, with the pointer or a finger
+	const { drag, cue, dragging: dragNow, pressTile, pressGroup } = useDeskDrag({
+		rootRef,
+		doc,
+		editing,
+		setEditing,
+		blocked: renaming !== null || query.trim() !== '',
+		apply,
+		toNewGroup: (appId) => {
+			const app = apps.find((a) => a.id === appId);
+			if (app) runMove(app, (d) => dropResult(d, appId, { well: true }));
+		},
+		announce: setMoved,
+		nameOf: (kind, id) => (kind === 'tile' ? (apps.find((a) => a.id === id)?.name ?? '') : (doc?.groups.find((g) => g.id === id)?.name ?? '')),
+		menu: setMenuFor,
+		onReorder: bumpMoves,
+	});
+	// The groups as drawn: the drag's preview while one is under way
+	const shownDoc = drag?.preview ?? doc;
 	// The groups as the person placed them (no edit-only groups), shared by Find, Day 1 and the drawn groups
-	const ownGroups = useMemo(() => (doc ? showGroups(doc, apps) : null), [doc, apps]);
+	const ownGroups = useMemo(() => (shownDoc ? showGroups(shownDoc, apps) : null), [shownDoc, apps]);
 	const findGroups = useMemo<FindGroup[]>(
 		() =>
 			ownGroups
@@ -565,8 +581,12 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const found = useMemo(() => findTiles(findGroups, nameOf, query), [findGroups, nameOf, query]);
 	const shownTile = (app: DesktopApp): boolean => found.visibleIds.has(app.id);
 
-	// The header's rules (the pencil's hover and tip, the fades), and focus rings for keyboard use only
+	// The header's rules (the pencil's hover and tip, the fades), the groups' and edit mode's, and focus rings for keyboard use only
 	injectHeaderStyles();
+	injectEditStyles();
+	// The wallpaper, and whether it is drawn in the Desktop's own box
+	const [wallpaper] = useWallpaper();
+	const [wallInline, setWallInline] = useState(false);
 	useEffect(() => installKeyboardMode(), []);
 
 	// The greeting: the part of the day, then the first name. While the host's name step is open the
@@ -634,7 +654,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	});
 
 	// Motion: the Day 1 look ending, a tile style swap and the plan box opening or minimising glide; reduced motion is instant
-	useFlip(rootRef, { composed: day1.composed, style: tileStyle, planOpen });
+	useFlip(rootRef, { composed: day1.composed, style: tileStyle, planOpen, moves });
 	const hostAppId = useOptionalWorkspace()?.activeAppId ?? '';
 	const asking = !!firstUse?.askMode && record.ready && !!hostAppId && !record.mode;
 	const appTour = useAppTour(firstUse ? hostAppId : '', asking);
@@ -699,6 +719,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			phone={phoneGrid}
 			editing={editing}
 			onEdit={doc ? () => setEditing((on) => !on) : undefined}
+			cue={cue?.id === app.id ? cue.cue : null}
+			placeholder={drag?.kind === 'tile' && drag.id === app.id}
 			{...(doc && gid !== undefined ? moveProps(doc, app, gid) : null)}
 		/>
 	);
@@ -728,91 +750,81 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	};
 
 	/**
-	 * Runs one move and says it for a screen reader: "Moved <app> to <group>."
-	 *
-	 * @param app - The app moved.
-	 * @param move - The edit, giving the new layout (and a new group to name, if one was made).
-	 */
-	const runMove = (app: DesktopApp, move: (d: LayoutDoc) => { doc: LayoutDoc; renaming?: string } | { error: string }): void => {
-		let to = '';
-		let renamingId: string | undefined;
-		const result = apply((d): EditResult => {
-			const next = move(d);
-			if ('doc' in next && next.doc !== d) {
-				to = next.doc.groups.find((group) => group.apps.some((entry) => entry.id === app.id))?.name ?? '';
-				renamingId = next.renaming;
-			}
-			return next;
-		});
-		if (!result || !('doc' in result) || !to) return;
-		setMoved(`Moved ${app.name} to ${to}.`);
-		if (renamingId) setRenaming(renamingId);
-	};
-
-	/**
-	 * A tile's Move to and drag, on a Desktop with groups.
+	 * A tile's Move to, drag and keyboard moves, on a Desktop with groups.
 	 *
 	 * @param layoutDoc - The layout on screen.
 	 * @param app - The tile's app.
 	 * @param gid - The group it is in.
-	 * @returns The card's moveTo, drag and editing props.
+	 * @returns The card's moveTo, press and key-move props.
 	 */
-	const moveProps = (layoutDoc: LayoutDoc, app: DesktopApp, gid: string) => {
-		const here: DropTarget = { gid, before: app.id };
-		return {
-			editing,
-			moveTo: {
-				groups: layoutDoc.groups.map((group) => ({ id: group.id, name: group.name })),
-				current: gid,
-				onMove: (to: string) => runMove(app, (d) => moveApp(d, app.id, to)),
-				onNew: () => runMove(app, (d) => dropResult(d, app.id, { well: true })),
-			},
-			drag: {
-				onDragStart: (e: React.DragEvent) => {
-					e.dataTransfer.setData(TILE_DND_MIME, app.id);
-					// Some browsers start no drag without plain text
-					e.dataTransfer.setData('text/plain', app.id);
-					e.dataTransfer.effectAllowed = 'move';
-					setDrag({ appId: app.id, over: null });
-				},
-				onDragEnd: () => setDrag(null),
-				// Over a tile: the drop lands before it (and not also at the end of its group)
-				onDragOver: (e: React.DragEvent) => dragOver(e, here),
-				onDrop: (e: React.DragEvent) => dropOn(e, here),
-				dragging: drag?.appId === app.id,
-				dropBefore: !!drag && drag.appId !== app.id && sameTarget(drag.over, here),
-			},
-		};
-	};
+	const moveProps = (layoutDoc: LayoutDoc, app: DesktopApp, gid: string) => ({
+		gid,
+		moveTo: {
+			groups: layoutDoc.groups.map((group) => ({ id: group.id, name: group.name })),
+			current: gid,
+			onMove: (to: string) => runMove(app, (d) => moveApp(d, app.id, to)),
+			onNew: () => runMove(app, (d) => dropResult(d, app.id, { well: true })),
+		},
+		onPress: (e: React.PointerEvent<HTMLElement>) => pressTile(e, app.id),
+		onKeyMove: found.active ? undefined : (key: 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown') => keyMove(app, gid, key),
+	});
 
 	/**
-	 * A tile drag over a place it can land.
+	 * Alt and an arrow on a focused tile: one place left or right (into the group before or after at its ends),
+	 * or up or down into the group above or below. Said for a screen reader.
 	 *
-	 * @param e - The drag event.
-	 * @param target - Where a drop would land.
+	 * @param app - The tile's app.
+	 * @param gid - The group it is in.
+	 * @param key - The arrow.
 	 */
-	const dragOver = (e: React.DragEvent, target: DropTarget): void => {
-		if (!drag || !isTileDrag(e)) return;
-		e.preventDefault();
-		e.stopPropagation();
-		e.dataTransfer.dropEffect = 'move';
-		if (!sameTarget(drag.over, target)) setDrag({ ...drag, over: target });
+	const keyMove = (app: DesktopApp, gid: string, key: 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown'): void => {
+		if (!doc) return;
+		const groups = drawnGroups(ownGroups ?? showGroups(doc, apps), { editing, dragging: null, keepMine: !!addTile });
+		const gi = groups.findIndex((g) => g.id === gid);
+		const src = groups[gi];
+		if (!src) return;
+		const at = src.apps.findIndex((a) => a.id === app.id);
+		const step = key === 'ArrowUp' || key === 'ArrowLeft' ? -1 : 1;
+		let dest = src;
+		let to = at;
+		if (key === 'ArrowLeft' || key === 'ArrowRight') {
+			if (at + step >= 0 && at + step < src.apps.length) to = at + step;
+			else if (groups[gi + step]) {
+				dest = groups[gi + step];
+				to = step < 0 ? dest.apps.length : 0;
+			}
+		} else if (groups[gi + step]) {
+			dest = groups[gi + step];
+			to = Math.min(at, dest.apps.length);
+		}
+		if (dest === src && to === at) {
+			setMoved(`${app.name} cannot move further that way.`);
+			return;
+		}
+		// A collapsed group takes it at its end and stays collapsed
+		const shut = dest !== src && dest.collapsed;
+		const rest = dest.apps.filter((a) => a.id !== app.id).map((a) => a.id);
+		const index = shut ? rest.length : to;
+		const result = apply((d) => moveApp(d, app.id, dest.id, rest[index] ?? null));
+		if (!result || !('doc' in result)) return;
+		bumpMoves();
+		focusAfter.current = { appId: app.id, gid: dest.id };
+		setMoved(shut ? `Moved ${app.name} to ${dest.name}. ${dest.name} is collapsed.` : `${app.name}, ${dest.name}, ${index + 1} of ${rest.length + 1}.`);
 	};
 
-	/**
-	 * A tile dropped: one move, as the drop rules say.
-	 *
-	 * @param e - The drop event.
-	 * @param target - Where it landed.
-	 */
-	const dropOn = (e: React.DragEvent, target: DropTarget): void => {
-		if (!drag || !isTileDrag(e)) return;
-		e.preventDefault();
-		e.stopPropagation();
-		const app = apps.find((a) => a.id === drag.appId);
-		setDrag(null);
-		if (app) runMove(app, (d) => dropResult(d, app.id, target));
-	};
+	// After a key move, focus follows the tile (or the collapsed group it went into)
+	const focusAfter = useRef<{ appId: string; gid: string } | null>(null);
+	useLayoutEffect(() => {
+		const want = focusAfter.current;
+		const root = rootRef.current;
+		if (!want || !root) return;
+		focusAfter.current = null;
+		const all = (attr: string): HTMLElement[] => Array.prototype.slice.call(root.querySelectorAll(`[${attr}]`));
+		const tile = all('data-rr-desktop-tile').find((el) => el.getAttribute('data-rr-desktop-tile') === want.appId);
+		const section = all('data-rr-group').find((el) => el.getAttribute('data-rr-group') === want.gid);
+		const to = tile && tile.getClientRects().length ? tile.querySelector<HTMLElement>('.rr-dk-tile-hit') : section?.querySelector<HTMLElement>(`.${GROUP.collapse}`);
+		to?.focus();
+	});
 
 	/** Makes a new group at the end and opens its name for typing. */
 	const newGroup = (): void => {
@@ -821,71 +833,182 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		if (made && 'doc' in made) setRenaming(id);
 	};
 
+	// Slim lines: the ones that appear open from nothing, 30ms apart; the ones that go fold away in place
+	const tileDrag = drag?.kind === 'tile' ? drag.id : null;
+	const slimSeen = useRef<Map<string, number>>(new Map());
+	const slimNow = useRef<ClosingLine[]>([]);
+	const slimDrawn = useRef<ClosingLine[]>([]);
+	const [closing, setClosing] = useState<ClosingLine[]>([]);
+	slimNow.current = [];
+	let slimOpening = 0;
 	/**
-	 * The person's groups, one grid each, in their order: My apps first,
-	 * headings once more than one group is drawn, or while editing. A lone
-	 * group is never folded away, as it has no heading to open it from.
+	 * Notes a slim line drawn now, and gives its place among the lines opening now.
+	 *
+	 * @param group - The group.
+	 * @param next - The group drawn after it (null: last).
+	 * @returns Its place in the stagger, or undefined when it was already there.
+	 */
+	const slimLine = (group: ShownGroup<DesktopApp>, next: string | null): number | undefined => {
+		slimNow.current.push({ group, next });
+		if (!slimSeen.current.has(group.id)) slimSeen.current.set(group.id, slimOpening++);
+		const at = slimSeen.current.get(group.id) as number;
+		return at >= 0 ? at : undefined;
+	};
+	const closingTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	useEffect(() => () => clearTimeout(closingTimer.current), []);
+	useEffect(() => {
+		const now = slimNow.current;
+		const ids = new Set(now.map((line) => line.group.id));
+		// Lines that were drawn last time and are gone now fold away (none under reduced motion),
+		// but not one that now holds a tile: it is drawn whole
+		const gone = slimDrawn.current.filter((line) => !ids.has(line.group.id) && !(ownGroups ?? []).some((g) => g.id === line.group.id && g.apps.length > 0));
+		slimDrawn.current = now;
+		// A line stops counting as new once its opening has played
+		slimSeen.current.forEach((at, id) => {
+			if (!ids.has(id)) slimSeen.current.delete(id);
+			else if (at >= 0) setTimeout(() => slimSeen.current.has(id) && slimSeen.current.set(id, -1), 180 + at * 30);
+		});
+		const still = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+		if (gone.length === 0 || still) return;
+		setClosing(gone);
+		clearTimeout(closingTimer.current);
+		closingTimer.current = setTimeout(() => setClosing([]), 180);
+	}, [editing, tileDrag, ownGroups]);
+
+	/**
+	 * One empty group as a slim line, or one on its way out.
+	 *
+	 * @param group - The group.
+	 * @param controls - Its controls.
+	 * @param opening - Its place among the lines opening now.
+	 * @param out - It is folding away.
+	 * @returns The line.
+	 */
+	const renderSlim = (group: ShownGroup<DesktopApp>, controls: IDesktopGroupControls, opening?: number, out = false): React.ReactElement => (
+		<DesktopGroup key={out ? `out:${group.id}` : group.id} group={group} heading collapsed={false} slim opening={opening} closing={out} gridStyle={gridStyle} controls={controls}>
+			{null}
+		</DesktopGroup>
+	);
+
+	/** The controls of a line on its way out: it takes no presses. */
+	const GONE: IDesktopGroupControls = { editing: false, dragging: false, renaming: false, moves: { up: false, down: false }, onRename: () => {}, onMenu: () => {}, over: false, placeholder: false };
+
+	/**
+	 * The New group well under the last group: "+ New group" while editing, the drop target during a drag.
+	 *
+	 * @param style - Its width (on Day 1).
+	 * @returns The well, or nothing.
+	 */
+	const renderWell = (style?: CSSProperties): React.ReactNode => {
+		if (!editing && !tileDrag) return null;
+		const classes: string[] = [GROUP.well];
+		if (tileDrag) classes.push(GROUP_IS.dragging);
+		if (drag?.overWell) classes.push(GROUP_IS.over);
+		return (
+			<button type="button" className={classes.join(' ')} style={style} data-rr-well="" onClick={tileDrag ? undefined : newGroup}>
+				{tileDrag ? <FolderPlus size={14} aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}
+				{tileDrag ? COPY.dropNew : COPY.newGroup}
+			</button>
+		);
+	};
+
+	/**
+	 * The controls of one drawn group.
+	 *
+	 * @param layoutDoc - The layout.
+	 * @param group - The group.
+	 * @param collapsed - Whether it is drawn folded.
+	 * @param heldOpen - A search holds it open (no fold meanwhile).
+	 * @param drawnIds - The groups on screen, for moving up and down.
+	 * @returns Its controls.
+	 */
+	const groupControls = (layoutDoc: LayoutDoc, group: ShownGroup<DesktopApp>, collapsed: boolean, heldOpen: boolean, drawnIds: string[]): IDesktopGroupControls => {
+		const toggle = (): void => {
+			const done = apply((d) => setCollapsed(d, group.id, !collapsed));
+			if (done && 'doc' in done) bumpMoves();
+		};
+		return {
+			editing,
+			dragging: !!tileDrag,
+			renaming: renaming === group.id,
+			moves: canMoveGroup(layoutDoc, group.id, drawnIds),
+			onToggle: heldOpen ? undefined : toggle,
+			onRename: (name: string | null) => finishRename(group.id, name, group.name),
+			onMenu: (act: GroupAct): void => {
+				if (act === 'rename') setRenaming(group.id);
+				else if (act === 'collapse') toggle();
+				else if (act === 'up' || act === 'down') {
+					const done = apply((d) => moveGroup(d, group.id, act === 'up' ? -1 : 1, drawnIds));
+					if (done && 'doc' in done && done.doc !== layoutDoc) {
+						bumpMoves();
+						setMoved(`Moved ${group.name} ${act}.`);
+					}
+				} else apply((d) => deleteGroup(d, group.id));
+			},
+			onPress: group.mine ? undefined : (e) => pressGroup(e, group.id),
+			over: drag?.overFold === group.id,
+			placeholder: drag?.kind === 'group' && drag.id === group.id,
+		};
+	};
+
+	/**
+	 * The person's groups, one grid each, in their order: My apps first when
+	 * drawn, headings once more than one group is drawn (a lone group's
+	 * heading only while editing), the slim lines and the New group well while
+	 * editing or dragging. A lone group is never folded away.
 	 *
 	 * @param layoutDoc - The tidy layout.
 	 * @returns The groups' column.
 	 */
 	const renderGroups = (layoutDoc: LayoutDoc): React.ReactElement => {
-		const dragging = drag?.appId ?? null;
-		const drawn = drawnGroups(ownGroups ?? showGroups(layoutDoc, apps), { editing, dragging });
-		const well: DropTarget = { well: true };
-		const heading = drawn.length > 1 || editing;
+		const drawn = drawnGroups(ownGroups ?? showGroups(layoutDoc, apps), { editing, dragging: tileDrag, keepMine: !!addTile });
+		const heading = drawn.length > 1;
 		// Move up and down step over the groups on screen, so not over one a search hides
 		const shown = drawn.filter((group) => !found.hiddenGroupIds.has(group.id));
 		const drawnIds = shown.map((group) => group.id);
 		let index = 0;
+		/** Lines folding away that were drawn before this group. */
+		const outBefore = (next: string | null): React.ReactNode =>
+			closing.filter((line) => line.next === next || (next === null && !drawnIds.includes(line.next ?? ''))).map((line) => renderSlim(line.group, GONE, undefined, true));
 		return (
 			<div key={reveal.revealKey} style={S.groups}>
 				{shown.map((group, g) => {
+					const next = shown[g + 1]?.id ?? null;
+					const before = closing.length > 0 ? outBefore(group.id) : null;
 					// A search opens a folded group with a match for the search only; it offers no fold meanwhile
 					const heldOpen = heading && group.collapsed && found.openGroupIds.has(group.id);
 					const collapsed = heading && group.collapsed && !heldOpen;
-					const end: DropTarget = { gid: group.id, before: null };
-					/** One item of the group's menu. */
-					const onMenu = (act: GroupAct): void => {
-						if (act === 'rename') setRenaming(group.id);
-						else if (act === 'collapse') apply((d) => setCollapsed(d, group.id, !collapsed));
-						else if (act === 'up' || act === 'down') apply((d) => moveGroup(d, group.id, act === 'up' ? -1 : 1, drawnIds));
-						else apply((d) => deleteGroup(d, group.id));
-					};
-					const controls = {
-						editing,
-						renaming: renaming === group.id,
-						moves: canMoveGroup(layoutDoc, group.id, drawnIds),
-						onToggle: heldOpen ? undefined : () => apply((d) => setCollapsed(d, group.id, !collapsed)),
-						onRename: (name: string | null) => finishRename(group.id, name, group.name),
-						onMenu,
-						drop: dragging
-							? {
-									onDragOver: (e: React.DragEvent) => dragOver(e, end),
-									onDrop: (e: React.DragEvent) => dropOn(e, end),
-									over: sameTarget(drag?.over ?? null, end),
-								}
-							: undefined,
-					};
+					const controls = groupControls(layoutDoc, group, collapsed, heldOpen, drawnIds);
+					const mineExtra = group.mine && !!addTile;
+					if (group.apps.length === 0 && (editing || tileDrag) && !mineExtra) {
+						return (
+							<React.Fragment key={group.id}>
+								{before}
+								{renderSlim(group, controls, slimLine(group, next))}
+							</React.Fragment>
+						);
+					}
 					return (
-						<DesktopGroup key={group.id} group={group} heading={heading} collapsed={collapsed} gridStyle={gridStyle} style={g > 0 ? S.groupAfter : undefined} controls={controls}>
-							{group.apps.filter(shownTile).map((app) => renderCard(app, index++, group.id))}
-							{group.mine && addTile}
-						</DesktopGroup>
+						<React.Fragment key={group.id}>
+							{before}
+							<DesktopGroup
+								group={group}
+								heading={heading}
+								editOnly={!heading}
+								collapsed={collapsed}
+								slim={false}
+								emptyLine={group.mine && !mineExtra ? EMPTY_MINE : undefined}
+								gridStyle={gridStyle}
+								controls={controls}
+							>
+								{group.apps.filter(shownTile).map((app) => renderCard(app, index++, group.id))}
+								{group.mine && addTile}
+							</DesktopGroup>
+						</React.Fragment>
 					);
 				})}
-				{(editing || dragging) && (
-					<button
-						type="button"
-						style={sameTarget(drag?.over ?? null, well) ? { ...S.newGroup, borderColor: 'var(--rr-text-primary)' } : S.newGroup}
-						onClick={newGroup}
-						onDragOver={(e) => dragOver(e, well)}
-						onDrop={(e) => dropOn(e, well)}
-					>
-						<Plus size={16} style={S.newGroupIcon} aria-hidden="true" />
-						{dragging ? COPY.dropNew : COPY.newGroup}
-					</button>
-				)}
+				{closing.length > 0 && outBefore(null)}
+				{renderWell()}
 			</div>
 		);
 	};
@@ -897,7 +1020,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	 * @param e - The key event.
 	 */
 	const onRootKey = (e: React.KeyboardEvent<HTMLDivElement>): void => {
-		if (e.key !== 'Escape' || !editing || renaming !== null) return;
+		if (e.key !== 'Escape' || !editing || renaming !== null || dragNow()) return;
 		const target = e.target as Element | null;
 		if (target?.closest?.('input, textarea, [role="menu"], [role="dialog"]')) return;
 		setEditing(false);
@@ -911,7 +1034,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const onRootClick = (e: React.MouseEvent<HTMLDivElement>): void => {
 		if (!editing || renaming !== null) return;
 		const target = e.target as Element | null;
-		if (target?.closest?.('button, input, textarea, a, label, h2, [role="menu"], [role="dialog"], [data-rr-desktop-tile]')) return;
+		if (target?.closest?.(`button, input, textarea, a, label, h2, [role="menu"], [role="dialog"], [data-rr-desktop-tile], [data-rr-edit-bar], .${GROUP.head}`)) return;
 		setEditing(false);
 	};
 
@@ -1029,11 +1152,22 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			    the add tile is the last cell of My apps. */}
 			{day1.layout ? (
 				// Day 1: the one group's tiles as one centred block, no add tile
-				<ComposedGrid
-					layout={day1.layout}
-					apps={(day1Group ? day1Group.apps : apps).filter(shownTile)}
-					renderTile={(app, size) => renderCard(app, 0, day1Group?.id, size)}
-				/>
+				<>
+					<ComposedGrid
+						layout={day1.layout}
+						apps={(day1Group ? day1Group.apps : apps).filter(shownTile)}
+						renderTile={(app, size) => renderCard(app, 0, day1Group?.id, size)}
+					/>
+					{/* While editing or dragging, the other groups as slim lines and the New group well, centred under the block */}
+					{doc && (editing || tileDrag) && (
+						<div style={{ width: Math.max(day1.layout.blockW, 400), maxWidth: '100%' }}>
+							{(ownGroups ?? [])
+								.filter((group) => group.id !== day1Group?.id && group.apps.length === 0)
+								.map((group, g, rest) => renderSlim(group, groupControls(doc, group, false, false, []), slimLine(group, rest[g + 1]?.id ?? null)))}
+							{renderWell()}
+						</div>
+					)}
+				</>
 			) : (apps.length > 0 || onAddApps || doc) && (
 				doc ? (
 					renderGroups(doc)
@@ -1079,8 +1213,15 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		</>
 	);
 
+	const rootStyle: CSSProperties = rail && !day1.composed ? { ...S.root, ...style, paddingRight: reserve } : { ...S.root, ...style };
+	// A wallpaper drawn in the Desktop's own box (no page scroll area around it): the root holds it, behind the content
+	if (wallInline && showHeader && wallpaper !== PLAIN) Object.assign(rootStyle, { position: 'relative', isolation: 'isolate' });
+
 	return (
-		<div ref={rootRef} onKeyDown={onRootKey} onClick={onRootClick} style={rail && !day1.composed ? { ...S.root, ...style, paddingRight: reserve } : { ...S.root, ...style }}>
+		<div ref={rootRef} className={editIn ? EDIT_IN : undefined} onKeyDown={onRootKey} onClick={onRootClick} style={rootStyle}>
+			{/* The wallpaper: behind everything, under a see-through top bar */}
+			{showHeader && wallpaper !== PLAIN && <DesktopWallpaper id={wallpaper} rootRef={rootRef} onInline={setWallInline} />}
+
 			{/* The org's plan and tokens (subscribe, manage, top up), the same on every host's desktop. Only where
 			    the server sells plans (the sign-in reply carries one) and the greeting row is shown. Hung at the
 			    window's right edge when the host says where its account button is; else a column of its own at
@@ -1105,6 +1246,9 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			) : (
 				content
 			)}
+
+			{/* Edit mode's bar: wallpaper, Details or Icons, Light or Dark, Done; it steps aside during a drag */}
+			{editing && doc && <EditBar onDone={() => setEditing(false)} away={!!drag} phone={isPhone} />}
 
 			{/* First use — the question first; the tour once it is answered */}
 			{asking && <FirstUseDialog onAnswer={answer} />}
