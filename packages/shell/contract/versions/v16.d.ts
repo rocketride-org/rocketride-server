@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T20:09:11.254Z
-// Source commit: 09c0e6e94b449e5d3dfb87b6ec252062f1d74753
+// Generated:     2026-12-21T20:21:57.722Z
+// Source commit: 33809e28ff91bf14ecef4cfcbaaa7aaf3879e8d7
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -10186,6 +10186,10 @@ interface AppManifestEntry$1 {
     /** Async loader — dynamically imports and returns the full AppDescriptor. */
     load: () => Promise<AppDescriptor>;
 }
+/** How Settings is drawn: 'vscode', a settings editor with a side menu and
+ *  flat sections, or 'desktop', the Desktop's floating window with its own
+ *  nav, a head band and cards. */
+export type SettingsLook = "vscode" | "desktop";
 /**
  * Full descriptor contributed by each app plugin bundle.
  *
@@ -10235,6 +10239,11 @@ export interface AppDescriptor {
      * "collapsed" has no meaning.
      */
     sidebar?: "expanded" | "collapsed";
+    /**
+     * How the shell draws Settings while this app is active (default
+     * 'vscode'). The Desktop asks for 'desktop'.
+     */
+    settingsLook?: SettingsLook;
     /**
      * Optional cross-app component catalog. Never mounted by the shell —
      * entries are loadable by other apps via `useAppComponent()`.
@@ -13869,8 +13878,6 @@ export interface ShellPrefsMap {
     desktopTiles?: "cards" | "icons";
     /** The Desktop's wallpaper, by id (modules/desktop/wallpapers.ts); absent or unknown means Plain. */
     desktopWallpaper?: string;
-    /** True when the Desktop's plan box is minimised to its ring; absent means the default for the window size. */
-    planBoxMinimised?: boolean;
     /** When the bell was last opened, per workspace: org id -> epoch seconds. */
     bellSeenAt?: Record<string, number>;
     /** True once the line under the Catalog's title was closed. */
@@ -16167,6 +16174,8 @@ export interface SettingsPageProps {
     /** Host notice rendered under the page heading (the cloud passes its
      *  signed-out warning here; absent = no banner row). */
     banner?: React$1.ReactNode;
+    /** How the page is drawn (default 'vscode'). */
+    look?: SettingsLook;
 }
 /**
  * The one settings surface, VSCode-style, rendered from the registry — the
@@ -16178,6 +16187,8 @@ export declare const SettingsPage: React$1.FC<SettingsPageProps>;
 export interface ISettingsProviderProps {
     /** The nav section to open at (from shell:openOverlay's `section`). */
     initialSectionId?: string;
+    /** How the page is drawn (default 'vscode'). */
+    look?: SettingsLook;
 }
 export declare const SettingsProvider: React$1.FC<ISettingsProviderProps>;
 interface CheckoutFlowProps {
