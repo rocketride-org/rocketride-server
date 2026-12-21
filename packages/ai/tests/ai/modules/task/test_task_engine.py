@@ -56,10 +56,12 @@ from ai.modules.task.task_engine import (
     SHARED_EXIT_START_FAILED,
     SHARED_EXIT_STOPPED,
     TaskEngine,
+    abnormal_end_reason,
     cap_trace_payload,
     engine_env_violation,
     filter_subprocess_env,
     merge_status_notes,
+    named_by_node,
     presenting_credential,
     saas_pipeline_violation,
 )
@@ -4483,6 +4485,130 @@ async def test_a_crash_after_running_leaves_the_holders_dormant():
     assert t.state is EngineState.STOPPED
     assert t.dormant_reason == 'crash'
     t._server.engine_crashed.assert_called_once_with(t)
+
+
+_RESOLVER = 'Error*Failed to compile constraints: × No solution found when resolving dependencies*depends.py:1'
+_REFUSAL = 'Warning*Refusing to run: rocketride__qa cannot be installed with the engine: × No solution*node.py:2'
+
+
+@pytest.mark.parametrize(
+    'errors, warnings, said',
+    [
+        # A refused start: the resolver's error comes first, the refusal naming the node after it
+        ([_RESOLVER], [_REFUSAL], _REFUSAL),
+        ([_RESOLVER, 'Error*later*x:1'], ['Warning*other*x:1', _REFUSAL, 'Warning*after*x:1'], _REFUSAL),
+        # Two refusals: the last one is what the run last said
+        (
+            [],
+            [_REFUSAL, 'Warning*Refusing to run: node b could not be fetched (gone)*node.py:3'],
+            'Warning*Refusing to run: node b could not be fetched (gone)*node.py:3',
+        ),
+        # No refusal: the last error, else the last warning, as before
+        (['Error*first*x:1', 'Error*last*x:1'], ['Warning*w*x:1'], 'Error*last*x:1'),
+        ([], ['Warning*one*x:1', 'Warning*two*x:1'], 'Warning*two*x:1'),
+        ([], [], None),
+        (None, None, None),
+    ],
+)
+def test_the_abnormal_end_reason_prefers_the_runs_refusal(errors, warnings, said):
+    assert abnormal_end_reason(errors, warnings) == said
+
+
+@pytest.mark.asyncio
+async def test_an_abnormal_end_is_logged_at_the_default_level_naming_the_refusal(monkeypatch):
+    """A refused start is a warning on the server log, whose reason is the refusal naming the node."""
+    import ai.modules.task.task_engine as engine
+
+    warned = []
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    t = _ending_task(1, was_running=False)
+    t.debug_task_message = MagicMock()
+    t._status.errors = [_RESOLVER]
+    t._status.warnings = [_REFUSAL]
+    await TaskEngine._terminated(t)
+    assert t._status.status == 'Stopped'
+    assert warned == [f'Task {t.id} terminated abnormally with exit code 1: {_REFUSAL}']
+    t.debug_task_message.assert_any_call(f'terminated abnormally with exit code 1: {_REFUSAL}')
+
+
+@pytest.mark.parametrize(
+    'text, providers, named',
+    [
+        # The run's node, by the folder it unpacks it into, is named by its id
+        (_REFUSAL, ['rocketride.qa'], _REFUSAL.replace('rocketride__qa', 'rocketride.qa')),
+        # Only whole names: a longer folder of another node keeps its own id, a node the run lacks is untouched
+        (
+            'a rocketride__qa_x and rocketride__qa then acme__b',
+            ['rocketride.qa', 'rocketride.qa_x'],
+            'a rocketride.qa_x and rocketride.qa then acme__b',
+        ),
+        ('xrocketride__qa', ['rocketride.qa'], 'xrocketride__qa'),
+        # An id with no dot is its own folder; no node, no change
+        ('llm_x cannot be installed', ['llm_x'], 'llm_x cannot be installed'),
+        (_REFUSAL, [], _REFUSAL),
+    ],
+)
+def test_a_runs_node_folder_is_logged_as_the_nodes_id(text, providers, named):
+    assert named_by_node(text, providers) == named
+
+
+@pytest.mark.asyncio
+async def test_the_abnormal_end_warning_names_the_node_by_its_id(monkeypatch):
+    import ai.modules.task.task_engine as engine
+
+    warned = []
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    t = _ending_task(1, was_running=False)
+    t.nodes, t.platform_nodes = {'rocketride.qa': {}}, {'rocketride.other': {}}
+    t._status.warnings = [_REFUSAL]
+    await TaskEngine._terminated(t)
+    assert warned == [
+        f'Task {t.id} terminated abnormally with exit code 1: '
+        'Warning*Refusing to run: rocketride.qa cannot be installed with the engine: × No solution*node.py:2'
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_abnormal_end_that_said_nothing_is_logged_with_its_exit_code(monkeypatch):
+    import ai.modules.task.task_engine as engine
+
+    warned = []
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    t = _ending_task(3, was_running=False)
+    await TaskEngine._terminated(t)
+    assert warned == [f'Task {t.id} terminated abnormally with exit code 3']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['completed', 'stopped', 'crashed'])
+async def test_other_ends_add_no_abnormal_end_warning(monkeypatch, kind):
+    import ai.modules.task.task_engine as engine
+
+    warned = []
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    t = _ending_task(0 if kind == 'completed' else 1)
+    t._status.warnings = [_REFUSAL]
+    if kind == 'stopped':
+        t._stop_reason = 'user'
+    if kind == 'crashed':
+        await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
+    await TaskEngine._terminated(t)
+    assert not [w for w in warned if 'terminated abnormally' in w]
+
+
+@pytest.mark.asyncio
+async def test_the_abnormal_end_warning_is_masked(monkeypatch):
+    import ai.modules.task.task_engine as engine
+
+    warned = []
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    t = _ending_task(1, was_running=False)
+    t._status.warnings = ['Warning*Refusing to run: key sk-secret-value leaked*node.py:2']
+    t.masked_log_line = lambda text: text.replace('sk-secret-value', '***')
+    await TaskEngine._terminated(t)
+    assert warned == [
+        f'Task {t.id} terminated abnormally with exit code 1: Warning*Refusing to run: key *** leaked*node.py:2'
+    ]
 
 
 @pytest.mark.asyncio
