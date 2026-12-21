@@ -22,6 +22,7 @@ import { costStatOf } from './costPer1k';
 import { priceLine, soldByLine } from './catalogPrice';
 import type { ListingEntry } from './listingPublisher';
 import { PublisherByline } from './PublisherByline';
+import { AboutPublisher } from './AboutPublisherSection';
 import EndpointInfoModal from '../../tools/pipelines/components/pipeline-actions/EndpointInfoModal';
 import { mintEndpointKey } from '../../tools/pipelines/components/pipeline-actions/endpointKey';
 import { openToolLabel } from '../../tools/pipelines/components/pipeline-actions/openTool';
@@ -76,6 +77,10 @@ interface AppDetailPanelProps {
 	variant?: 'drawer' | 'page';
 	/** The viewer's workspace, which a subscription is billed to (the price line's "Billed to"). */
 	workspaceName?: string;
+	/** Where reports of a listing go (the listing page's "Report this listing"); absent = no report link. */
+	reportTo?: string;
+	/** The viewer's workspace's developer id: its own listings offer no report. */
+	viewerDeveloperId?: string;
 }
 
 // =============================================================================
@@ -181,7 +186,7 @@ const ApiGroup: React.FC<ApiGroupProps> = ({ s, title, hint, rows, idOf, onEndpo
  * an agent's panel ends with its API (its address, its sources, its other nodes).
  */
 export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
-	app, t, open, onClose, ctaLabel, onCta, onCancelRequest, notice, isMobile = false, justAdded = false, variant = 'drawer', workspaceName,
+	app, t, open, onClose, ctaLabel, onCta, onCancelRequest, notice, isMobile = false, justAdded = false, variant = 'drawer', workspaceName, reportTo, viewerDeveloperId,
 }) => {
 	const apiS = useMemo(() => apiStyles(t), [t]);
 	const page = variant === 'page';
@@ -598,6 +603,9 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 						)}
 					</div>
 				)}
+
+				{/* About the publisher: the listing page only, last */}
+				{page && <AboutPublisher t={t} entry={app as ListingEntry} reportTo={reportTo} viewerDeveloperId={viewerDeveloperId} isMobile={isMobile} />}
 			</div>
 		</>
 	);

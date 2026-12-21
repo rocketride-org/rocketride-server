@@ -110,6 +110,8 @@ export interface ICatalogPickerProps {
 	onOpenListing?: (app: AppManifestEntry) => void;
 	/** The listing page's Back and "Go to the Catalog" (the host clears the address). */
 	onCloseListing?: () => void;
+	/** Where reports of a listing go; absent = the listing page offers no "Report this listing". */
+	reportTo?: string;
 }
 
 // =============================================================================
@@ -122,7 +124,7 @@ export interface ICatalogPickerProps {
  *
  * @param props - {@link ICatalogPickerProps}.
  */
-export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, view = 'grid', palette, excludeIds, onSignIn, onEvent, onReadyChange, footer, layout = 'store', viewerWorkspace, initialQuery, listing, onOpenListing, onCloseListing }) => {
+export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, view = 'grid', palette, excludeIds, onSignIn, onEvent, onReadyChange, footer, layout = 'store', viewerWorkspace, initialQuery, listing, onOpenListing, onCloseListing, reportTo }) => {
 	// The host's colours, and the catalog read: every page of it, under the
 	// host's shell filter (the one filter the server applies)
 	const t = palette ?? SHELL_PALETTE;
@@ -385,6 +387,8 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 						notice={!canLaunchEntry(shellApi, listingShown.entry) ? AGENT_HOST_NOTICE : undefined}
 						isMobile={isMobile}
 						workspaceName={viewerWorkspace?.name}
+						reportTo={reportTo}
+						viewerDeveloperId={viewerWorkspace?.developerId}
 					/>
 				) : listingShown.kind === 'loading' ? (
 					<div style={{ paddingTop: 20 }}>

@@ -29,6 +29,12 @@ export type ListingEntry = AppManifestEntry & {
 	publisherName?: string;
 	/** The entry's active prices, sent for a subscription or paywall entry. */
 	appPrices?: { amountCents: number; currency: string; interval: string; nickname?: string }[];
+	/** False on an entry that is not in the public store. */
+	public?: boolean;
+	/** The rung of the walk that reached the viewer (`personal`, `team`, `org`, `public`). */
+	rung?: string;
+	/** The publisher's links, by label (an agent's store block). */
+	links?: Record<string, string>;
 };
 
 /** The publisher as the line draws it. */

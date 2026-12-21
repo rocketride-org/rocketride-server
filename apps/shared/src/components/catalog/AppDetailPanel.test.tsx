@@ -146,3 +146,20 @@ test('the price line draws each part unbroken, with a dot between parts', () => 
 	assert.match(free, /<span style="white-space:nowrap;[^"]*">Free<\/span>/);
 	assert.doesNotMatch(free, /Sold by/);
 });
+
+test('the listing page ends with About the publisher; the drawer has none of it', () => {
+	const fields = { publisherName: 'Acme Tools', links: { Support: 'https://acme.example/help' } } as Partial<AppManifestEntry>;
+	const page = variantHtml('page', fields, { reportTo: 'reports@example.com', viewerDeveloperId: 'zeta' });
+	assert.match(page, />About the publisher</);
+	assert.match(page, />Developer id acme</);
+	assert.match(page, /<a href="https:\/\/acme\.example\/help"[^>]*target="_blank" rel="noopener noreferrer"[^>]*>Get help<\/a>/);
+	assert.match(page, /<a href="mailto:reports@example\.com\?subject=[^"]*" title="Opens an email to reports@example\.com"[^>]*>Report this listing<\/a>/);
+	// No report address from the host: no report link
+	assert.doesNotMatch(variantHtml('page', fields), /Report this listing/);
+	// The viewer's own workspace's listing: no report link
+	assert.doesNotMatch(variantHtml('page', fields, { reportTo: 'reports@example.com', viewerDeveloperId: 'acme' }), /Report this listing/);
+	// No support link: no Get help
+	assert.doesNotMatch(variantHtml('page', { publisherName: 'Acme Tools' } as Partial<AppManifestEntry>), /Get help/);
+	const drawer = variantHtml('drawer', fields, { reportTo: 'reports@example.com', viewerDeveloperId: 'zeta' });
+	assert.doesNotMatch(drawer, /About the publisher|Developer id|Get help|Report this listing/);
+});
