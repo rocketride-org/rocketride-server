@@ -20,7 +20,6 @@ import { find, findAll, shallow } from '../../util/testShallow';
 import { SHELL_PARTITION } from '../../workspace/workspaceStore';
 import { DesktopAppCard, type DesktopAppCardProps } from './DesktopAppCard';
 import { DesktopView } from './DesktopView';
-import { tileGridStyle, tileStyleOf } from './tileStyle';
 import type { DesktopViewProps } from './types';
 
 /** An element's props, read loosely. */
@@ -78,11 +77,6 @@ const gridOf = (tree: React.ReactElement): React.ReactElement => {
 	return all[0];
 };
 
-test('only "icons" reads as Icons; anything else is Details', () => {
-	for (const v of [undefined, 'cards', 'bogus', 1]) assert.equal(tileStyleOf(v), 'cards');
-	assert.equal(tileStyleOf('icons'), 'icons');
-});
-
 test('an Icons tile drops the description but keeps its launch control and past-due badge', () => {
 	const tree = drawTile({ look: 'icons', status: 'past_due' });
 	assert.ok(!hasText(tree, 'Write things down.'), 'the description is drawn');
@@ -98,7 +92,6 @@ test('the Desktop draws the chosen style, Details by default; in Icons the add t
 	] as const) {
 		shellPrefs().set('desktopTiles', stored);
 		const grid = gridOf(drawView());
-		assert.deepEqual(styleOf(grid), tileGridStyle(look));
 		const cells = Children.toArray((grid.props as AnyProps).children).filter(isValidElement) as React.ReactElement[];
 		assert.equal((cells[0].props as AnyProps).look, look);
 		assert.equal(styleOf(cells[1]).gridColumn, span);

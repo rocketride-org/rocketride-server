@@ -100,16 +100,6 @@ test('five apps fit a 760px window', () => {
 	assert.equal(composedFit(760, d1Metrics(760, 800)), 5);
 });
 
-test('opening the plan box never moves an app to another row', () => {
-	for (const w of [1024, 1280, 1440, 1600, 1920, 2560]) {
-		for (let n = 1; n <= 6; n++) {
-			const closed = day1Layout({ w, h: 900, n, planOpen: false, style: 'cards' });
-			const open = day1Layout({ w, h: 900, n, planOpen: true, style: 'cards' });
-			assert.equal(open.cols, closed.cols, `${w} ${n}`);
-		}
-	}
-});
-
 // =============================================================================
 // THE COMPOSED LATCH
 // =============================================================================

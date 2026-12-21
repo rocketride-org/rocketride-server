@@ -108,8 +108,6 @@ const styles = {
 	large: {
 		height: 48,
 		padding: '0 20px',
-		fontSize: 13,
-		fontWeight: 600,
 		borderRadius: 14,
 	} as CSSProperties,
 
