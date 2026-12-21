@@ -20,7 +20,7 @@ import { DeveloperIdGateLoading, DeveloperIdGatePage } from './DeveloperIdGate';
 
 test('an org admin is offered the claim form: the id field and Register', () => {
 	const html = renderToStaticMarkup(<DeveloperIdGatePage gate={{ state: 'blocked', canRegister: true, organizationId: 'org-1', organizationName: 'Acme Labs' }} />);
-	assert.match(html, /Register your organization(&#x27;|')s developer id/);
+	assert.match(html, /Register your workspace(&#x27;|')s developer id/);
 	assert.match(html, /Acme Labs has no developer id yet/);
 	assert.match(html, /nothing runs, deploys or publishes until it is set/);
 	assert.match(html, /cannot be changed afterwards/);
@@ -28,7 +28,7 @@ test('an org admin is offered the claim form: the id field and Register', () => 
 	assert.match(html, />Register</);
 	// the public name, required, above the id
 	assert.match(html, /Public name/);
-	assert.match(html, /People see this on everything you publish\. You can change it later\./);
+	assert.match(html, /People see this on everything you publish\. You can change your public name later\./);
 	assert.equal((html.match(/<input/g) ?? []).length, 2);
 	assert.ok(html.indexOf('Public name') < html.indexOf('Developer id'));
 });
@@ -42,9 +42,12 @@ test('a member is told only an admin can set it, names no one, and is offered no
 	const html = renderToStaticMarkup(<DeveloperIdGatePage gate={{ state: 'blocked', canRegister: false, organizationId: 'org-1' }} />);
 	assert.match(html, /Only an admin of your workspace can set it\./);
 	assert.doesNotMatch(html, /Your admin/);
-	assert.match(html, /Your organization has no developer id yet/);
+	assert.match(html, /Your workspace has no developer id yet/);
 	assert.doesNotMatch(html, /<input/);
 	assert.doesNotMatch(html, />Register</);
+	// with its name, the workspace is named
+	const named = renderToStaticMarkup(<DeveloperIdGatePage gate={{ state: 'blocked', canRegister: false, organizationId: 'org-1', organizationName: 'Acme Labs' }} />);
+	assert.match(named, /Only an admin of Acme Labs can set it\./);
 });
 
 test('the loading state draws a neutral message, and neither the form nor the product', () => {

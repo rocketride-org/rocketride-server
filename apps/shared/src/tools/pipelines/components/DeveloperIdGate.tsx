@@ -203,13 +203,13 @@ export const DeveloperIdGatePage: React.FC<IDeveloperIdGatePageProps> = ({ gate,
 
 	// ── Render ────────────────────────────────────────────────────────────
 
-	const who = organizationName ? `${organizationName} has no developer id yet.` : 'Your organization has no developer id yet.';
+	const who = organizationName ? `${organizationName} has no developer id yet.` : 'Your workspace has no developer id yet.';
 	return (
 		<div style={styles.page}>
 			<div style={styles.card}>
-				<Card header="Register your organization's developer id">
+				<Card header="Register your workspace's developer id">
 					<p style={styles.text}>{who} Every run and every app is named &lt;developerId&gt;.&lt;pipeline&gt;.&lt;source&gt;, so nothing runs, deploys or publishes until it is set.</p>
-					<p style={styles.note}>It is set once for the whole organization and cannot be changed afterwards.</p>
+					<p style={styles.note}>It is set once for the whole workspace and cannot be changed afterwards.</p>
 					{canRegister !== false ? (
 						<>
 							<label htmlFor={`${nameId}-name`} style={styles.label}>
@@ -225,7 +225,7 @@ export const DeveloperIdGatePage: React.FC<IDeveloperIdGatePageProps> = ({ gate,
 								autoFocus
 							/>
 							<p id={`${nameId}-note`} style={styles.note}>
-								People see this on everything you publish. You can change it later.
+								People see this on everything you publish. You can change your public name later.
 							</p>
 							{edited && nameProblem ? (
 								<div role="alert" style={styles.fieldError}>
@@ -258,7 +258,7 @@ export const DeveloperIdGatePage: React.FC<IDeveloperIdGatePageProps> = ({ gate,
 							{registration.error ? <div style={styles.error}>{registration.error}</div> : null}
 						</>
 					) : (
-						<p style={styles.text}>Only an admin of your workspace can set it.</p>
+						<p style={styles.text}>{`Only an admin of ${organizationName || 'your workspace'} can set it.`}</p>
 					)}
 				</Card>
 			</div>
