@@ -39,8 +39,7 @@
 //     Then a few collision-only ticks push apart circles still overlapping
 //     (a large graph gets few main ticks). There is no clock and no deadline.
 //   - Collision cannot move a pinned node, so when some nodes are pinned a new
-//     node still on top of another steps out along a spiral to the nearest
-//     free spot.
+//     node still on top of another steps out along a spiral to a free spot.
 //   - Pinned nodes are held with fx/fy and keep their exact coordinates. A start
 //     position that is not finite, or lies past MAX_COORDINATE, is ignored:
 //     d3's quadtree cannot cover a span that wide.
@@ -103,9 +102,6 @@ const SPIRAL_ANGLE = Math.PI * (3 - Math.sqrt(5));
 const SEPARATE_TICKS = 10;
 const SEPARATE_ITERATIONS = 4;
 
-/** Most spiral steps tried to find a free spot for one new node. */
-const FREE_SPOT_STEPS = 2000;
-
 // =============================================================================
 // RANDOM SOURCE
 // =============================================================================
@@ -165,6 +161,7 @@ export const byCodePoint = (a: string, b: string): number => (a < b ? -1 : a > b
 /**
  * Move each unpinned node whose circle is over another out along a spiral from
  * where it is, to the first spot clear of every other node. Pinned nodes stay.
+ * The spiral ends just past the farthest node, where every spot is clear.
  *
  * @param nodes - The simulation's nodes, in id order (moved in place).
  * @param radius - The node radius.
@@ -174,8 +171,8 @@ function moveToFreeSpots(nodes: ISimNode[], radius: number): void {
 	for (const node of nodes) {
 		const [x, y] = [node.x as number, node.y as number];
 		if (node.fx != null || clear(node, x, y, 2 * radius)) continue;
-		for (let step = 1; step <= FREE_SPOT_STEPS; step++) {
-			const r = radius * Math.sqrt(step);
+		const reach = Math.max(...nodes.map((other) => Math.hypot(x - (other.x as number), y - (other.y as number)))) + 2 * (radius + 6);
+		for (let step = 1, r = radius; r <= reach + radius; r = radius * Math.sqrt(++step)) {
 			const [sx, sy] = [x + r * Math.cos(step * SPIRAL_ANGLE), y + r * Math.sin(step * SPIRAL_ANGLE)];
 			// The same spacing the collide force keeps.
 			if (!clear(node, sx, sy, 2 * (radius + 6))) continue;
