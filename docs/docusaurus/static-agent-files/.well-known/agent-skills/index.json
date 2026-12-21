@@ -6,7 +6,7 @@
       "type": "skill-md",
       "description": "Use when a coding agent needs to start using RocketRide, the open source AI meta-harness. Connects to the hosted MCP server with an rr_ API key, signs in with the rocketride CLI, or runs a local engine, and checks each path works.",
       "url": "/agent-onboarding/SKILL.md",
-      "digest": "sha256:a3aff4ff2351560568d5ce08d0ec46942a1ee7f18bb07ab170bed9afa421dd4e"
+      "digest": "sha256:dd2916357ca4eb1166549e4e2e375ea186c0df94f200089dc6f4caabcd470b4b"
     }
   ]
 }

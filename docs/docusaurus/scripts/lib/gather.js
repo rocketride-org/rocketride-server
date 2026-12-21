@@ -839,6 +839,12 @@ async function gather({ projectRoot, contentStaticDir, contentDir, staticDir, mo
 	// 4. Placeholders for spine slots still lacking content (keeps the build green).
 	await ensurePlaceholders({ contentDir, staticDir, routes, manifest });
 
+	// The MCP server card is the root server.json, copied (not hand-kept) to its served path.
+	const serverJson = path.join(projectRoot, 'server.json');
+	if (await exists(serverJson)) {
+		await writeFileEnsure(path.join(staticDir, '.well-known', 'mcp', 'server-card.json'), await readFile(serverJson, 'utf8'));
+	}
+
 	// 5. Persist the manifest for docs:index (Phase 3).
 	await writeFileEnsure(path.join(contentDir, '.manifest.json'), JSON.stringify(manifest, null, 2));
 
