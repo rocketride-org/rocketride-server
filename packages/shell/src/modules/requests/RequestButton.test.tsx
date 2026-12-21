@@ -152,3 +152,22 @@ test('pressing Request permission asks once and says the request went to the wor
 		off();
 	}
 });
+
+test('the store: a slow answer never lands over a newer one, and another workspace starts empty', async () => {
+	const answers: Array<(list: AppRequestRecord[]) => void> = [];
+	const account = signIn([]);
+	account.listMyAppRequests.mock.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+	const first = myRequests.load();
+	const second = myRequests.load();
+	answers[1]([open]);
+	answers[0]([]);
+	await Promise.all([first, second]);
+	assert.equal(myRequests.get('pub.paid'), open);
+
+	// Another workspace whose read fails: workspace One's request is not shown there
+	mock.method(ConnectionManager.getInstance(), 'getAccountInfo', () => ({ ...member, organization: { ...member.organization, id: 'o2' } }));
+	mock.method(console, 'log', () => undefined);
+	account.listMyAppRequests.mock.mockImplementation(async () => Promise.reject(new Error('down')));
+	await myRequests.load();
+	assert.equal(myRequests.get('pub.paid'), undefined);
+});

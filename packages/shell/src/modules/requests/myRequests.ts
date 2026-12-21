@@ -55,6 +55,9 @@ let detach: (() => void) | null = null;
 /** Bumped by every load and clear, so a slow answer never lands over a newer one. */
 let generation = 0;
 
+/** The workspace the requests are for: another one starts empty, never with these. */
+let loadedOrg: string | null = null;
+
 // =============================================================================
 // HELPERS
 // =============================================================================
@@ -92,9 +95,10 @@ function seam(): { account: NonNullable<ReturnType<ConnectionManager['getClient'
 export async function load(): Promise<void> {
 	const mine = ++generation;
 	const s = seam();
-	if (!s) {
+	if (!s || s.orgId !== loadedOrg) {
+		loadedOrg = s?.orgId ?? null;
 		if (byApp.size > 0) set(new Map());
-		return;
+		if (!s) return;
 	}
 	try {
 		const requests = await s.account.listMyAppRequests(s.orgId);
@@ -108,6 +112,7 @@ export async function load(): Promise<void> {
 /** Drops every request (a sign-out). */
 export function clear(): void {
 	generation++;
+	loadedOrg = null;
 	set(new Map());
 }
 

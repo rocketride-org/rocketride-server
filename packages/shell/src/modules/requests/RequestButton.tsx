@@ -36,6 +36,7 @@ import { ConnectionManager } from '../../connection/connection';
 import { useAuthUser } from '../../hooks/useAuthUser';
 import { commonStyles } from '../../themes/styles';
 import * as myRequests from './myRequests';
+import { CommandException } from 'rocketride';
 import { needsAppRequest, requestedLabel } from './requestRule';
 import type { RequestEntry } from './requestRule';
 
@@ -106,7 +107,8 @@ export function RequestButton({ entry }: IRequestButtonProps): ReactElement | nu
 			() => say(`Request sent to ${workspace}.`),
 			(err) => {
 				console.log('[requests] request failed:', err);
-				say("Couldn't send the request. Try again.");
+				// The server's refusal says what to do ("Join a team to request apps"); trying again would not help
+				say(err instanceof CommandException ? err.message : "Couldn't send the request. Try again.");
 			},
 		).finally(() => setBusy(false));
 	}, [entry.id, identity]);

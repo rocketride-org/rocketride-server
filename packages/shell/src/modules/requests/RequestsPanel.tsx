@@ -107,6 +107,20 @@ async function shareWithTeam(client: RocketRideClient, r: AppRequestRecord): Pro
 	}
 }
 
+/**
+ * After a share that went through: the request is closed once the app
+ * reaches one of the asker's teams now, so one still open means they have
+ * left the team they asked from.
+ *
+ * @param r - The request shared for.
+ * @param list - The list read after the share, or null when it could not be read.
+ * @returns The line to show, or null.
+ */
+function stillOpen(r: AppRequestRecord, list: AppRequestRecord[] | null): string | null {
+	if (!list?.some((x) => x.id === r.id)) return null;
+	return `Shared ${r.appName} with ${r.teamName ?? 'their team'}, but ${r.displayName} is no longer on it. Decline the request, or ask them to request it again.`;
+}
+
 // =============================================================================
 // COMPONENT
 // =============================================================================
@@ -122,27 +136,30 @@ export function RequestsPanel(): ReactElement {
 	const [busyId, setBusyId] = useState<string | null>(null);
 
 	// Loads the list; then carries on an Approve that was waiting on the checkout
-	const reload = useCallback(async (): Promise<void> => {
+	const reload = useCallback(async (): Promise<AppRequestRecord[] | null> => {
 		const s = seam();
-		if (!s) return;
+		if (!s) return null;
 		let list: AppRequestRecord[];
 		try {
 			list = await s.client.account.listAppRequests(s.orgId);
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Couldn't load the requests. Try again.");
-			return;
+			return null;
 		}
 		setRequests(list);
 
 		const waiting = pendingApprove && list.find((r) => r.id === pendingApprove?.id);
 		if (pendingApprove && !waiting) pendingApprove = null;
-		if (!waiting || !waiting.subscribed) return;
+		if (!waiting || !waiting.subscribed) return list;
 		pendingApprove = null;
 		setBusyId(waiting.id);
 		const failed = await shareWithTeam(s.client, waiting);
 		setBusyId(null);
 		setError(failed);
-		if (!failed) await reload();
+		if (failed) return list;
+		const after = await reload();
+		setError(stillOpen(waiting, after));
+		return after;
 	}, []);
 
 	// Load on mount and after every account update (a subscription lands as one)
@@ -176,7 +193,7 @@ export function RequestsPanel(): ReactElement {
 			const failed = await shareWithTeam(s.client, r);
 			setBusyId(null);
 			setError(failed);
-			if (!failed) await reload();
+			if (!failed) setError(stillOpen(r, await reload()));
 		},
 		[reload],
 	);

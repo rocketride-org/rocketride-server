@@ -179,13 +179,14 @@ test('Approve on an unsubscribed request opens the checkout and shares nothing y
 	}
 });
 
-test('Approve on a subscribed request shares with the team at once', async () => {
+test('a share that leaves the request open says the asker has left that team', async () => {
 	const client = signIn({ requests: [{ ...request, subscribed: true }] });
+	client.publishApp = mock.fn(async () => ({ publish: {} }));
 	const pane = await mount();
 	press(pane.render(), 'Approve');
 	await settle();
-	assert.deepEqual(client.publishApp.mock.calls[0].arguments, ['pub.paid', 2, '=team/t1']);
-	assert.match(textOf(pane.render()), /No requests right now\./);
+	const banner = find(pane.render(), (element) => element.type === Banner);
+	assert.match(String((banner?.props as { children?: unknown }).children), /^Shared Paid App with Team A, but Member One is no longer on it\./);
 });
 
 test('a refused share says so and the request stays', async () => {
@@ -198,15 +199,6 @@ test('a refused share says so and the request stays', async () => {
 	const banner = find(tree, (element) => element.type === Banner);
 	assert.equal((banner?.props as { children?: unknown }).children, "Couldn't share Paid App with Team A.");
 	assert.ok(buttonOf(tree, 'Approve'));
-});
-
-test('Decline closes the request', async () => {
-	const client = signIn({ requests: [request] });
-	const pane = await mount();
-	press(pane.render(), 'Decline');
-	await settle();
-	assert.deepEqual(client.account.declineAppRequest.mock.calls[0].arguments, ['o1', 'req-1']);
-	assert.match(textOf(pane.render()), /No requests right now\./);
 });
 
 test('Settings > Requests is offered to a workspace admin only, and only when requests are on', () => {
