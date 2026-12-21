@@ -701,6 +701,8 @@ def _closing_is_a_later_one(text: str, at: int, end: int) -> bool:
     after_text = text[at : end - 1].rstrip()[-1:] in ('"', "'")
     # Where the line of the latest opening starts, the answer's own included; looked at once
     line = looked_to = at
+    # The first word at or after `line`, found again only when the line moves past it: each character is read once
+    first_word = -1
     for opening in _OBJECT_OPENING.finditer(text, at + 1, end):
         start = opening.start()
         line = max(line, text.rfind('\n', looked_to, start) + 1, text.rfind('\r', looked_to, start) + 1)
@@ -712,7 +714,10 @@ def _closing_is_a_later_one(text: str, at: int, end: int) -> bool:
             stop, stray = _loose_end(text, start)
         if (stop is None or stop >= end) if members else _unread_tool_call(text, start):
             return True
-        if not after_text and members.get('type') in _TOOL_CALL_KINDS and not _WORD.search(text, line, start):
+        if first_word < line:
+            word = _WORD.search(text, line)
+            first_word = word.start() if word else len(text)
+        if not after_text and members.get('type') in _TOOL_CALL_KINDS and first_word >= start:
             # A call with no word before it on its line: the answer may have ended before it
             return True
         strays += stray
@@ -926,7 +931,9 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
                 named_type, _names_args = _named(mentions, len(text) if line_end < 0 else line_end, len(text))
                 kind = named_type if named_type in _TOOL_CALL_KINDS else None
             else:
-                named_type, names_args = _named(mentions, at, end if read else len(text), examples_after=True)
+                named_type, names_args = _named(
+                    mentions, at, end if read else len(text), examples_after=bool(final_end)
+                )
                 has_a_name = may_lack_type and not read and isinstance(members.get('name'), str)
                 names_a_call = named_type in _TOOL_CALL_KINDS
                 kind = 'tool_call' if names_args and has_a_name and not names_a_call else named_type

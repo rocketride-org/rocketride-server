@@ -155,9 +155,12 @@ is this node's own. The parallel `tool_calls` form is not taken:
   line of a cut-off answer's text is read on its own: a call on it counts
   only when the quotes before it on that line are closed, and a call at the
   start of a later line counts. A stray closing brace after such a call does
-  not end the cut-off answer. A call in a closed code block after it is still
-  an example, however many broken answers come before, unless a quote left
-  open before the block, or a damaged object, may hold the block's opening.
+  not end the cut-off answer, except one written as a Python dict (in single
+  quotes): there it does, and the call is lost. After a finished answer, a call
+  in a closed code block is still an example, however many broken answers come
+  before, unless a quote left open before the block, or a damaged object, may
+  hold the block's opening. With no finished answer before it, a closed code
+  block does not mark examples: a call in it counts, as before.
 - A `FINAL>>>` line after a `final` envelope that parses is read. With
   nothing after the marker, the envelope's content is the answer. After the
   opening of a broken one that is not quoted, inside its content or after it,

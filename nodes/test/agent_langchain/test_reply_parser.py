@@ -2613,3 +2613,56 @@ def test_escaped_json_after_an_answer_that_never_closes_is_read_in_linear_time(e
             pass
 
     assert_linear_time(read, 1000, 4000)
+
+
+#: A tool call in a closed markdown block, as a model shows or sends one
+FENCED_CALL = '\n```json\n' + TOOL_CALL + '\n```'
+
+
+@pytest.mark.parametrize(
+    'before',
+    ['Here is data: {"rows": [1, 2', '{"note":"x "y" z","name":"a"}'],
+    ids=['data_cut_off', 'data_with_a_name'],
+)
+def test_a_closed_block_does_not_hide_a_call_when_no_answer_came_before(before):
+    """With no finished answer, a closed block is not a place for examples: the reply is asked for a tool call again."""
+    ask, feedback = scripted(before + FENCED_CALL)
+    with pytest.raises(ValueError):
+        reply._run_model_turn(ask)
+    assert len(feedback) == 3
+    assert all('Generate the required tool call' in hint for hint in feedback[1:])
+
+
+@pytest.mark.parametrize('end', ['', '\nUse set() not {}.}', '\nUse "x"}'], ids=['nothing', 'closing', 'quote_closing'])
+def test_a_long_line_with_no_word_before_many_calls_is_read_in_linear_time(end):
+    def read(count):
+        raw = FINISHED_ANSWER + "\n{'type':'final','content':'cut\n" + '-' * (60 * count) + ' x ' + TOOL_CALL * count
+        ask, _feedback = scripted(raw + '}' + end)
+        try:
+            reply._run_model_turn(ask)
+        except ValueError:
+            pass
+
+    assert_linear_time(read, 800, 3200)
+
+
+def test_known_limit_a_python_answer_cut_off_before_a_call_and_a_stray_closing_is_delivered():
+    """
+    Known limit: after a cut-off answer written as a Python dict, a call on its own line and a later stray
+    closing end the answer, so the finished answer is delivered and the call is lost. The double-quoted and
+    JavaScript forms are asked again.
+    """
+    raw = FINISHED_ANSWER + "\n{'type':'final','content':'cut\nNext: " + TOOL_CALL + '\nUse set() not {}.}'
+    assert_answer_delivered(raw)
+    for cut in ['{"type":"final","content":"cut', '{type:"final",content:"cut']:
+        assert_asked_again(FINISHED_ANSWER + '\n' + cut + '\nNext: ' + TOOL_CALL + '\nUse set() not {}.}')
+
+
+def test_known_limit_a_call_in_a_sentence_after_an_object_answer_that_broke_off_is_asked_again():
+    """
+    Known limit: after an answer whose content object broke off, a whole call in the middle of a sentence is
+    still taken for pending work. After a string answer that broke off it is only shown.
+    """
+    sentence = '\nI would send ' + TOOL_CALL + ' next.'
+    assert_asked_again(FINISHED_ANSWER + '\n{"type":"final","content":{"a":1,' + sentence)
+    assert_answer_delivered(FINISHED_ANSWER + '\n{"type":"final","content":"done"' + sentence)
