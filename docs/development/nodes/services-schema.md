@@ -185,7 +185,12 @@ Each entry is one of:
   related fields together.
 - **Array** — `{"name": "...", "type": "array", "item": <property specifier>}`,
   a repeatable list of a single field (the item can itself be a reference or
-  an inline definition). `"type": "array"` is required.
+  an inline definition). `"type": "array"` is required. Write `item`, not
+  JSON Schema's `items`: the engine resolves the property names of an item
+  only under `item`, so under `items` they stay names and no element is
+  checked. The forms lint (`items-unresolved`) refuses such an item; an
+  inline single field (`"items": {"type": "string"}`) names nothing and is
+  read the same either way.
 - **`type: "constant"`** — a fixed, non-editable value baked into the schema
   (e.g. a discriminator field).
 - **`type: "oauth2"`** — an OAuth login action; the UI drives the flow and
