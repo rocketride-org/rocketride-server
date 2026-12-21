@@ -73,8 +73,6 @@ BACKOFF = 1.0
 #: How long after start the function rows are first brought up to date, in seconds.
 START_DELAY = 2.0
 
-#: The index pipeline's vector node (SaaS ``apps/mcp-search/src/index.pipe``).
-_VECTOR_NODE = 'rocketride_vector_1'
 
 #: Deploy actions that change nothing served: no update. A schedule, a source's configuration
 #: and a run are a pipeline's and move no publication.
@@ -117,6 +115,7 @@ class _Index:
     def __init__(self, client: Any, address: str) -> None:
         self._client = client
         self._address = address
+        self._store = ''
 
     async def put(self, rows: Iterable[Row]) -> None:
         """Add or replace each row (the pipeline embeds its text)."""
@@ -147,8 +146,23 @@ class _Index:
             if not docs or not page.get('has_more'):
                 return found
 
+    async def _store_node(self) -> str:
+        """The id of the pipeline's one store node, read from its interfaces: the node its row tools run on."""
+        if not self._store:
+            found = await self._client.interfaces(self._address)
+            stores = [
+                entry.get('nodeId')
+                for by_class in ((found or {}).get('interfaces') or {}).values()
+                for entry in (by_class or {}).get('store') or []
+            ]
+            if len(stores) != 1 or not stores[0]:
+                raise RuntimeError(f'the index pipeline {self._address} has {len(stores)} store nodes, not one')
+            self._store = stores[0]
+        return self._store
+
     async def _tool(self, tool: str, args: Dict[str, Any]) -> Dict[str, Any]:
-        result = await self._client.tool(tool=tool, address=self._address, node_id=_VECTOR_NODE, input=args)
+        node = await self._store_node()
+        result = await self._client.tool(tool=tool, address=self._address, node_id=node, input=args)
         if not isinstance(result, dict) or result.get('success') is False:
             raise RuntimeError(f'{tool}: {result.get("error") if isinstance(result, dict) else result!r}')
         return result
@@ -254,7 +268,7 @@ def function_rows() -> Dict[str, Row]:
     """One row per function a hosted engine offers, from the function table (:func:`function_text`)."""
     import yaml
 
-    from ai.modules.mcp.functions import LOCAL_ENGINE_ONLY, table_path
+    from ai.common.function_table import LOCAL_ENGINE_ONLY, table_path
 
     entries = yaml.safe_load(table_path().read_text(encoding='utf-8')) or {}
     rows = {}

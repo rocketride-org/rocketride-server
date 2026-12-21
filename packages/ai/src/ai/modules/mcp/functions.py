@@ -52,6 +52,8 @@ from typing import Annotated, Any, Awaitable, Callable, Dict, List, Literal, Opt
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
+from ai.common.function_table import LOCAL_ENGINE_ONLY, table_path
+
 from .redact import clean_strings
 from .scaffold import scaffold_node
 
@@ -69,8 +71,6 @@ GROUPS: Dict[str, str] = {
     'account': 'Account and billing: profile, org, teams, keys, usage, credits and promo codes.',
 }
 
-# Functions offered only on a self-hosted engine. None today: send_files takes store paths, as on any engine.
-LOCAL_ENGINE_ONLY: frozenset = frozenset()
 
 # Parameters that mean something only on the machine running the SDK (a local file, a callback).
 _LOCAL_PARAMS = frozenset({'filepath', 'on_sse', 'on_progress', 'on_status', 'on_event'})
@@ -129,12 +129,6 @@ class Function:
     starts_pipe: Optional[str]
     check: Callable[[Dict[str, Any]], Dict[str, Any]]
     run: Callable[[Any, Any, Dict[str, Any]], Awaitable[Any]]
-
-
-def table_path() -> Path:
-    """The ``operations.yaml`` this module reads: beside it in a built engine, else in the source tree."""
-    beside = Path(__file__).with_name('operations.yaml')
-    return beside if beside.exists() else Path(__file__).resolve().parents[5] / 'client-common' / 'operations.yaml'
 
 
 def load_functions(path: Optional[Path] = None) -> Dict[str, Function]:

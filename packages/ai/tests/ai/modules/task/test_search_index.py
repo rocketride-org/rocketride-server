@@ -85,6 +85,7 @@ class _Pipeline:
         self.down = 0
         self.refused = 0
         self.connections = 0
+        self.looked_up = 0
 
     def client(self, **_: Any) -> '_Client':
         return _Client(self)
@@ -113,8 +114,23 @@ class _Client:
             self.pipeline.rows[objinfo['objectId']] = (objinfo['name'], text.strip())
         return {}
 
+    async def interfaces(self, address):
+        # As the engine answers for the index pipeline: its one store node, beside its source and embedder
+        assert address == INDEX
+        self.pipeline.looked_up += 1
+        return {
+            'interfaces': {
+                INDEX: {
+                    'store': [{'nodeId': 'vectors', 'name': 'vectors'}],
+                    'tool': [{'nodeId': 'vectors', 'name': 'vectors'}],
+                    'embedding': [{'nodeId': 'embed', 'name': 'embed'}],
+                },
+                f'{INDEX}.webhook_1': {'source': [{'nodeId': 'webhook_1', 'name': 'webhook_1'}]},
+            }
+        }
+
     async def tool(self, *, tool, address, node_id, input):
-        assert (address, node_id) == (INDEX, 'rocketride_vector_1')
+        assert (address, node_id) == (INDEX, 'vectors')
         if tool == 'delete':
             for object_id in input['object_ids']:
                 self.pipeline.rows.pop(object_id, None)
@@ -254,12 +270,12 @@ async def test_a_failed_update_is_tried_again_and_one_that_keeps_failing_is_logg
 @pytest.mark.asyncio
 async def test_the_function_rows_are_replaced_only_when_the_function_table_changed(world, monkeypatch, tmp_path):
     _, pipeline, _ = world
-    from ai.modules.mcp import functions
+    from ai.common import function_table
 
     table = tmp_path / 'operations.yaml'
-    monkeypatch.setattr(functions, 'table_path', lambda: table)
+    monkeypatch.setattr(function_table, 'table_path', lambda: table)
     # A self-hosted-only function gets no row (none is self-hosted-only today)
-    monkeypatch.setattr(functions, 'LOCAL_ENGINE_ONLY', frozenset({'engine_disk'}))
+    monkeypatch.setattr(function_table, 'LOCAL_ENGINE_ONLY', frozenset({'engine_disk'}))
     table.write_text(
         'fs_read:\n  description: Read a file.\n'
         'fs_list_dir:\n  description: List a folder.\n'
@@ -293,10 +309,10 @@ async def test_a_function_row_holds_its_phrasings_and_a_changed_phrasing_rewrite
     world, monkeypatch, tmp_path
 ):
     _, pipeline, _ = world
-    from ai.modules.mcp import functions
+    from ai.common import function_table
 
     table = tmp_path / 'operations.yaml'
-    monkeypatch.setattr(functions, 'table_path', lambda: table)
+    monkeypatch.setattr(function_table, 'table_path', lambda: table)
     table.write_text(
         'fs_read:\n  description: Read a file.\n  phrasings: [view a file, " cat a file ", ""]\n'
         'fs_list_dir:\n  description: List a folder.\n'
@@ -322,7 +338,7 @@ def test_every_function_in_the_table_has_phrasings_its_row_holds():
     """All functions are covered, not only those a question missed; each row holds its description and phrasings."""
     import yaml
 
-    from ai.modules.mcp.functions import table_path
+    from ai.common.function_table import table_path
 
     table = yaml.safe_load(table_path().read_text(encoding='utf-8'))
     rows = search_index.function_rows()
@@ -338,11 +354,11 @@ def test_every_function_in_the_table_has_phrasings_its_row_holds():
 @pytest.mark.asyncio
 async def test_reindex_rebuilds_every_pipe_and_drops_rows_nothing_serves(world, monkeypatch, tmp_path):
     registry, pipeline, _ = world
-    from ai.modules.mcp import functions
+    from ai.common import function_table
 
     table = tmp_path / 'operations.yaml'
     table.write_text('fs_read:\n  description: Read a file.\n')
-    monkeypatch.setattr(functions, 'table_path', lambda: table)
+    monkeypatch.setattr(function_table, 'table_path', lambda: table)
     registry.readmes[PIPE] = {1: b'# Ledger sorter\n\nSorts ledgers.'}
     registry.publishes[PIPE] = [_row(1, TEAM)]
     # Rows whose updates never landed: a pipe removed since, and one whose publisher no longer exists
