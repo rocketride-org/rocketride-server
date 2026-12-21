@@ -258,6 +258,21 @@ export const CATALOG_CSS = [
 	`.rr-dk-ct .rr-dk-pp-second .rr-dk-ct-btn:hover{background:${SOFT}}`,
 	`.rr-dk-ct .rr-dk-ct-btn>svg{margin-right:6px}`,
 
+	// An open request, for an admin: who asked, their team and the day, Approve and Decline
+	`.rr-dk-ct .rr-dk-pp-req{display:flex;align-items:flex-start;margin-top:32px;padding:12px 16px;border-radius:12px;background:${SOFT}}`,
+	`.rr-dk-ct .rr-dk-pp-req>*+*{margin-left:12px}`,
+	`.rr-dk-ct .rr-dk-pp-req-av{display:inline-flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;border-radius:50%;background:var(--rr-bg-surface-alt,#e7e5dc);color:${INK};font:600 11px/1 var(--rr-font-family)}`,
+	`.rr-dk-ct .rr-dk-pp-req-main{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;margin-bottom:-2px}`,
+	`.rr-dk-ct .rr-dk-pp-req-main>*{margin:0 8px 2px 0}`,
+	`.rr-dk-ct .rr-dk-pp-req-main>b{font-weight:600;color:${INK}}`,
+	`.rr-dk-ct .rr-dk-pp-req-main>span{color:${SEC}}`,
+	`.rr-dk-ct .rr-dk-pp-req .rr-dk-ct-btn{flex:none;height:32px}`,
+	`.rr-dk-ct .rr-dk-pp-req .rr-dk-ct-btn+.rr-dk-ct-btn{margin-left:8px}`,
+	`.rr-dk-ct .rr-dk-ct-btn.is-ink{background:var(--k-ink,#0a0a0a);border-color:var(--k-ink,#0a0a0a);color:var(--k-on-ink,#f0efe9)}`,
+	`.rr-dk-ct .rr-dk-ct-btn.is-ink:hover{background:var(--k-ink,#0a0a0a);opacity:.88}`,
+	`.rr-dk-ct .rr-dk-ct-btn[disabled]{opacity:.5;cursor:default;transform:none}`,
+	`.rr-dk-ct .rr-dk-pp-hint{margin:-4px 0 12px;color:${SEC}}`,
+
 	// The parts of the page
 	`.rr-dk-ct .rr-dk-pp-sec{margin-top:40px}`,
 	`.rr-dk-ct .rr-dk-pp-main>.rr-dk-pp-sec:first-child{margin-top:32px}`,
@@ -329,6 +344,20 @@ export const CATALOG_CSS = [
 		`.rr-dk-ct .rr-dk-pp-fact{grid-template-columns:minmax(0,1fr)}` +
 		`.rr-dk-ct .rr-dk-pp-public{padding-bottom:16px}` +
 		'}',
+
+	// Share with...: the lists an app can go to, under the button that opened it
+	`.rr-dk-ct-pop{box-sizing:border-box;min-width:200px;max-width:300px;padding:4px;border-radius:12px;background:var(--k-panel,#f6f5f1);box-shadow:0 0 0 1px ${LINE},var(--k-lift-lg,0 2px 6px rgba(10,10,10,.08),0 24px 60px rgba(10,10,10,.18));font:400 13px/1.5 var(--rr-font-family);color:${INK};outline:none;animation:rr-dk-ct-pop-in .14s ${EASE} both}`,
+	`@keyframes rr-dk-ct-pop-in{from{opacity:0;transform:scale(.96)}}`,
+	`.rr-dk-ct-pop-head{padding:8px 12px 4px;font:600 12px/1.45 var(--rr-font-family);color:${SEC};white-space:nowrap;overflow:hidden;text-overflow:ellipsis}`,
+	`.rr-dk-ct-pop-row{display:flex;align-items:center;width:100%;height:34px;margin:0;padding:0 12px;border:0;border-radius:8px;background:transparent;color:inherit;font:400 13px/1.5 var(--rr-font-family);text-align:left;white-space:nowrap;cursor:pointer;outline:none}`,
+	`.rr-dk-ct-pop-row>svg{flex:none;margin-right:10px}`,
+	`.rr-dk-ct-pop-row>span{min-width:0;overflow:hidden;text-overflow:ellipsis}`,
+	`.rr-dk-ct-pop-row:hover,[data-rr-kbd] .rr-dk-ct-pop-row:focus{background:${SOFT}}`,
+	`.rr-dk-ct-pop-row[disabled]{color:${SEC};cursor:default}`,
+	`.rr-dk-ct-pop-row[disabled]:hover{background:transparent}`,
+	`.rr-dk-ct-sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}`,
+	`@media (max-width:600px){.rr-dk-ct-pop{min-width:232px}.rr-dk-ct-pop-row{height:44px;font-size:16px}}`,
+	`@media (prefers-reduced-motion:reduce){.rr-dk-ct-pop{animation:none}}`,
 
 	// Reduced motion: nothing moves
 	`@media (prefers-reduced-motion:reduce){.rr-dk-ct *,.rr-dk-ct-sheet *{animation:none;transition:none}}`,

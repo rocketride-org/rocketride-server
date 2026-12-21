@@ -73,3 +73,14 @@ test("a paid row's button is its price, never Subscribe or Request permission", 
 	assert.doesNotMatch(asMember, /\$12 a month<\/button>|Subscribe|Request permission/);
 	assert.match(render([entry('zeta.pro', { mode: 'subscription', appStatus: 'unsubscribed' })]), />Paid<\/button>/);
 });
+
+test('a Made here row offers Share with... only while the workspace holds its plan', () => {
+	const sharer = { organization: { id: 'o1', name: 'Acme Tools', developerId: 'acme', permissions: ['org.admin'], teams: [{ id: 't1', name: 'Team A' }] }, apps: [] };
+	const free = entry('acme.notes', { registryVersion: 2 });
+	const unpaid = entry('acme.pro', { registryVersion: 1, mode: 'subscription', appStatus: 'unsubscribed', appPrices: [{ amountCents: 1200, currency: 'usd', interval: 'month' }] });
+	const html = render([free, unpaid, entry('zeta.alpha', { registryVersion: 1 })], { identity: sharer, getCtaLabel: (a) => catalogActionLabel(a, sharer) });
+	assert.match(html, /aria-label="Share notes with" aria-haspopup="menu"[^>]*>Share with\.\.\.<\/button>/);
+	assert.match(html, />\$12 a month<\/button>/);
+	assert.equal(html.match(/Share with\.\.\./g)?.length, 1);
+	assert.match(html, /Apps and agents you can add to your Desktop, or share with your teams\./);
+});

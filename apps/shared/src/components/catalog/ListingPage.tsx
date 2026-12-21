@@ -18,9 +18,10 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
-import { Check, Flag, Mail, Plus, Share2 } from 'lucide-react';
+import { Check, Flag, Mail, Plus, Share2, Users } from 'lucide-react';
 import { Banner, RocketRideMark, checkoutAppOf, getShellApi, readmeImageAllowed } from 'shell';
 import type { AppManifestEntry } from 'shell';
+import type { AppRequestRecord } from 'rocketride';
 import { aboutPublisherFor } from './aboutPublisher';
 import { isAgentEntry } from './agentEntry';
 import { dayOf, isOrgAdminOf, type CatalogRoute } from './catalogAction';
@@ -32,6 +33,7 @@ import { addedByMe, factParts, fromWords, moreFrom } from './listingFacts';
 import { ListingDevSection } from './ListingDevSection';
 import { publisherOf, ROCKETRIDE_DEVELOPER_ID, type ListingEntry } from './listingPublisher';
 import { PartsRow } from './PartsRow';
+import { canShareEntry, ShareWithMenu } from './ShareWithMenu';
 import { iconOf, type ICatalogPalette } from './palette';
 import { useCatalogStyles } from './catalogStyles';
 
@@ -79,6 +81,38 @@ export interface IListingPageProps {
 	viewerDeveloperId?: string;
 	/** Where reports go; absent = no "Report this listing". */
 	reportTo?: string;
+	/** For an admin: the open requests for this entry, oldest first. */
+	openRequests?: readonly AppRequestRecord[];
+	/** The request being answered, if any (its buttons wait). */
+	busyRequestId?: string | null;
+	/** Approves a request. */
+	onApprove?: (r: AppRequestRecord) => void;
+	/** Declines a request. */
+	onDecline?: (r: AppRequestRecord) => void;
+}
+
+/** The line under an admin's open requests. */
+const REQUEST_HINT = 'Subscribing puts it on your Desktop. Share it with a team to put it on theirs.';
+
+/**
+ * The asker's initials: the first letters of the first two words of their name.
+ *
+ * @param r - The request.
+ * @returns One or two letters.
+ */
+function initialsOf(r: AppRequestRecord): string {
+	const words = r.displayName.trim().split(/\s+/).filter(Boolean);
+	return (words.slice(0, 2).map((w) => w[0]).join('') || firstNameOf(r).slice(0, 1)).toUpperCase();
+}
+
+/**
+ * The asker's first name: the account's own, else the first word of the name shown.
+ *
+ * @param r - The request.
+ * @returns The first name.
+ */
+function firstNameOf(r: AppRequestRecord): string {
+	return r.givenName?.trim() || r.displayName.trim().split(/\s+/)[0] || 'Someone';
 }
 
 const { ConnectionManager } = getShellApi();
@@ -144,6 +178,7 @@ const ReadmeText: React.FC<{ text: string; base: string }> = ({ text, base }) =>
 export const ListingPage: React.FC<IListingPageProps> = (props) => {
 	const { app, entries, t, identity, route, getCtaLabel, onCta, requestedAt, onCancelRequest, onRemove, onShare, onOpen, isRequested } = props;
 	const { justAdded = false, notice, workspaceName, severalWorkspaces = false, viewerDeveloperId, reportTo } = props;
+	const { openRequests = [], busyRequestId = null, onApprove, onDecline } = props;
 	useCatalogStyles();
 	const e = app as ListingEntry;
 	const signedOut = !identity;
@@ -255,6 +290,32 @@ export const ListingPage: React.FC<IListingPageProps> = (props) => {
 	const note = signedOut ? 'You make a free account first, then it is added and you come back here.' : null;
 	const removable = on && !!onRemove && addedByMe(app.id, identity);
 	const editAgent = mine && isAgentEntry(app);
+	// Add for a team: an admin, or a team member who may share, while the workspace holds the plan
+	const forTeam = !signedOut && !mine && canShareEntry(app, identity);
+	const [sharing, setSharing] = useState<{ el: HTMLElement; byKey: boolean } | null>(null);
+	useEffect(() => setSharing(null), [app.id]);
+
+	// An admin's open requests for it: who asked, for which team, and the answers
+	const asked = !signedOut && !member && onApprove && onDecline && openRequests.length > 0 ? (
+		<>
+			{openRequests.map((r) => {
+				const first = firstNameOf(r);
+				const busy = busyRequestId === r.id;
+				return (
+					<div key={r.id} className="rr-dk-pp-req">
+						<span className="rr-dk-pp-req-av" aria-hidden="true">{initialsOf(r)}</span>
+						<div className="rr-dk-pp-req-main">
+							<b>{first} asked for this</b>
+							<span>{r.teamName ? `${r.teamName} · ${dayOf(r.createdAt)}` : dayOf(r.createdAt)}</span>
+						</div>
+						<button type="button" className="rr-dk-ct-btn is-ink" disabled={busy} onClick={() => onApprove(r)}>Approve</button>
+						<button type="button" className="rr-dk-ct-btn" disabled={busy} onClick={() => onDecline(r)}>Decline</button>
+					</div>
+				);
+			})}
+			<p className="rr-dk-pp-hint">{REQUEST_HINT}</p>
+		</>
+	) : null;
 
 	const card = (
 		<aside className="rr-dk-pp-card rr-dk-ct-rise" aria-label={app.name}>
@@ -282,6 +343,21 @@ export const ListingPage: React.FC<IListingPageProps> = (props) => {
 						<Share2 size={14} aria-hidden="true" />
 						Share
 					</button>
+					{forTeam && (
+						<button
+							type="button"
+							className="rr-dk-ct-btn"
+							aria-haspopup="menu"
+							onClick={(ev) => {
+								const el = ev.currentTarget;
+								const byKey = ev.detail === 0;
+								setSharing((now) => (now ? null : { el, byKey }));
+							}}
+						>
+							<Users size={14} aria-hidden="true" />
+							Add for a team
+						</button>
+					)}
 					{editAgent && (
 						<button type="button" className="rr-dk-ct-btn" onClick={() => ConnectionManager.getInstance().emit('shell:switchApp', { appId: BUILDER_APP_ID })}>
 							<RocketRideMark size={14} />
@@ -324,6 +400,7 @@ export const ListingPage: React.FC<IListingPageProps> = (props) => {
 				</header>
 				{card}
 				<div className="rr-dk-pp-main">
+					{asked}
 					{readme && (
 						<section className="rr-dk-pp-sec">
 							<h2>About</h2>
@@ -369,6 +446,17 @@ export const ListingPage: React.FC<IListingPageProps> = (props) => {
 					{!signedOut && <ListingDevSection app={app} />}
 				</div>
 			</article>
+			{sharing && (
+				<ShareWithMenu
+					app={app}
+					anchor={sharing.el}
+					byKey={sharing.byKey}
+					identity={identity}
+					icon={iconOf(t, app)}
+					tone={mine ? 'ink' : 'paper'}
+					onClose={() => setSharing(null)}
+				/>
+			)}
 			{more.length > 0 && (
 				<section className="rr-dk-pp-more">
 					<h2>{mine ? 'More from you' : `More from ${publisher?.name ?? ''}`}</h2>

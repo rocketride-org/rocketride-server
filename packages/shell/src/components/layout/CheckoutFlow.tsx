@@ -29,7 +29,10 @@ import { CheckoutModal } from '../../modules/checkout';
 import type { CheckoutPlan, PromoValidation } from '../../modules/checkout';
 import { ConnectionManager } from '../../connection/connection';
 import type { AppManifestEntry } from '../workspace/types';
-import { PLATFORM_APP_ID } from '../../modules/billing/platform';
+import { PLATFORM_APP_ID, isPlatformAppId } from '../../modules/billing/platform';
+import { CheckoutSummarySheet } from '../../modules/checkout/CheckoutSummarySheet';
+import { checkoutSummary, type CheckoutSummary } from '../../modules/checkout/summary';
+import { showToast } from '../toast/Toast';
 
 // =============================================================================
 // COMPONENT
@@ -43,6 +46,33 @@ export interface CheckoutFlowProps {
 	stripeKey: string;
 	/** Organization ID from the authenticated identity. */
 	orgId: string;
+}
+
+/**
+ * The summary sheet's plan and words for a Catalog app: only when it has one
+ * plan to buy (a choice of plans keeps the plan picker).
+ *
+ * @param app - The app.
+ * @param team - The team it goes to once paid, if any.
+ * @returns The plan and the words, or null.
+ */
+async function summaryFor(app: AppManifestEntry, team?: string): Promise<{ plan: CheckoutPlan; words: CheckoutSummary } | null> {
+	const cm = ConnectionManager.getInstance();
+	const client = cm.getClient();
+	if (!client) return null;
+	let plans: CheckoutPlan[];
+	try {
+		plans = ((await client.billing.getProductPrices(app.id)) as CheckoutPlan[]).filter((p) => p.metadata?.kind !== 'topup' && p.metadata?.kind !== 'promo_base' && p.isActive !== false);
+	} catch (err) {
+		console.log('[checkout] could not read the plans:', err);
+		return null;
+	}
+	if (plans.length !== 1 || plans[0].metadata?.action) return null;
+	const named = app as AppManifestEntry & { publisherName?: string };
+	const publisher = named.publisherName?.trim() || app.publisher?.trim() || app.id.split('.')[0];
+	const workspace = cm.getAccountInfo()?.organization?.name || 'Your workspace';
+	const renew = app.appStatus === 'canceled' || app.appStatus === 'past_due';
+	return { plan: plans[0], words: checkoutSummary({ appName: app.name, publisher, plan: plans[0], workspace, renew, team, now: new Date() }) };
 }
 
 /**
@@ -64,6 +94,8 @@ export const CheckoutFlow: React.FC<CheckoutFlowProps> = ({ stripeKey, orgId }) 
 	const [presetPromo, setPresetPromo] = useState<PromoValidation | null>(null);
 	/** The team the app goes to once paid (an admin approving a request); null = none named. */
 	const [team, setTeam] = useState<string | null>(null);
+	/** A Catalog app with one plan: its summary sheet, shown before the card step. */
+	const [summary, setSummary] = useState<{ appId: string; plan: CheckoutPlan; words: CheckoutSummary; open: boolean } | null>(null);
 	/** Pending timer that clears the post-purchase welcome status message. */
 	const statusClearTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -78,10 +110,20 @@ export const CheckoutFlow: React.FC<CheckoutFlowProps> = ({ stripeKey, orgId }) 
 		return ConnectionManager.getInstance().on(
 			'shell:subscribe',
 			({ app, plan, promo, team: forTeam }: { app: unknown; plan?: CheckoutPlan; promo?: PromoValidation | null; team?: string }) => {
-				setCheckoutApp(app as AppManifestEntry);
+				const entry = app as AppManifestEntry;
+				setSummary(null);
 				setPresetPlan(plan ?? null);
 				setPresetPromo(promo ?? null);
 				setTeam(forTeam ?? null);
+				// A Catalog app with one plan opens its summary first; anything else goes straight to the checkout
+				if (plan || isPlatformAppId(entry.id)) {
+					setCheckoutApp(entry);
+					return;
+				}
+				void summaryFor(entry, forTeam).then((found) => {
+					setSummary(found ? { appId: entry.id, ...found, open: true } : null);
+					setCheckoutApp(entry);
+				});
 			},
 		);
 	}, []);
@@ -106,6 +148,27 @@ export const CheckoutFlow: React.FC<CheckoutFlowProps> = ({ stripeKey, orgId }) 
 	// realm (the real client at the cloud root; the realm client — requests
 	// over the bridge — in a page webview).
 	const cm = ConnectionManager.getInstance();
+	const sheet = summary && summary.appId === checkoutApp.id ? summary : null;
+	if (sheet?.open) {
+		return (
+			<CheckoutSummarySheet
+				summary={sheet.words}
+				icon={checkoutApp.icon}
+				onConfirm={() => {
+					setPresetPlan(sheet.plan);
+					setSummary({ ...sheet, open: false });
+				}}
+				onClose={() => {
+					const dismissedId = checkoutApp.id;
+					setCheckoutApp(null);
+					setSummary(null);
+					setPresetPlan(null);
+					setPresetPromo(null);
+					cm.emit('shell:checkoutDismissed', { appId: dismissedId });
+				}}
+			/>
+		);
+	}
 	const needClient = () => {
 		const client = cm.getClient();
 		if (!client || !cm.isConnected()) throw new Error('Not connected to a server.');
@@ -148,6 +211,12 @@ export const CheckoutFlow: React.FC<CheckoutFlowProps> = ({ stripeKey, orgId }) 
 				setCheckoutApp(null);
 				setPresetPlan(null);
 				setPresetPromo(null);
+				setSummary(null);
+				// From the summary: the app is on the buyer's Desktop (or renewed), and they stay where they are
+				if (sheet) {
+					showToast(sheet.words.done);
+					return;
+				}
 				// The platform app is open to billing staff only: its buyer has no app to switch to and stays where they are.
 				if (appId !== PLATFORM_APP_ID) cm.emit('shell:switchApp', { appId });
 				cm.emit('shell:statusMessage', { message: appId === PLATFORM_APP_ID ? 'Your plan is now active.' : `Welcome to ${appName}. Your plan is now active.` });
@@ -161,6 +230,7 @@ export const CheckoutFlow: React.FC<CheckoutFlowProps> = ({ stripeKey, orgId }) 
 				setCheckoutApp(null);
 				setPresetPlan(null);
 				setPresetPromo(null);
+				setSummary(null);
 				// Say which app's checkout was dismissed without a purchase.
 				// This flow renders outside the workspace and cannot know the
 				// active app: the layout, which can, leaves an app that has

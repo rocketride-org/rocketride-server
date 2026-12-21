@@ -16,7 +16,7 @@
 
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Search, X } from 'lucide-react';
-import { checkoutAppOf } from 'shell';
+import { checkoutAppOf, shareTargets } from 'shell';
 import type { AppManifestEntry } from 'shell';
 import { isAgentEntry } from './agentEntry';
 import { catalogActionRoute } from './catalogAction';
@@ -26,6 +26,7 @@ import { catalogParts, firstGroupName, livesWords, makerWords, planWords, search
 import { useCatalogStyles } from './catalogStyles';
 import { iconOf, type ICatalogPalette } from './palette';
 import { PartsRow, type IRowStatus, type RowAction } from './PartsRow';
+import { canShareEntry, ShareWithMenu } from './ShareWithMenu';
 import { StartTile } from './StartTile';
 
 // =============================================================================
@@ -168,18 +169,22 @@ export interface IRowButtonContext {
 	onOpen: (app: AppManifestEntry) => void;
 	/** The picker's action for an entry. */
 	onCta: (app: AppManifestEntry) => void;
+	/** Opens the share list for an entry, under its button; set on Made here rows only. */
+	onShareWith?: (app: AppManifestEntry, el: HTMLElement, byKey: boolean) => void;
 }
 
 /**
- * The button an entry's row or tile carries: Requested (an open request),
- * the price (a paid app to subscribe to or ask for; it opens the listing),
- * else the picker's own action.
+ * The button an entry's row or tile carries: Share with... (a Made here row
+ * the person can share), Requested (an open request), the price (a paid app
+ * to subscribe to or ask for; it opens the listing), else the picker's own
+ * action.
  *
  * @param app - The catalog entry.
  * @param c - The viewer and the picker's actions.
  * @returns The words, the kind, the accessible name and what a press does.
  */
-export function rowButtonOf(app: AppManifestEntry, c: IRowButtonContext): { label: string; action: RowAction; name: string; act: (a: AppManifestEntry) => void } {
+export function rowButtonOf(app: AppManifestEntry, c: IRowButtonContext): { label: string; action: RowAction; name: string; act: (a: AppManifestEntry, el: HTMLElement, byKey: boolean) => void } {
+	if (c.onShareWith && canShareEntry(app, c.identity)) return { label: 'Share with...', action: 'share', name: `Share ${app.name} with`, act: c.onShareWith };
 	if (c.isRequested?.(app)) return { label: 'Requested', action: 'requested', name: `${app.name}, requested. See the request`, act: c.onOpen };
 	if (showsPrice(app, c.identity)) {
 		const price = priceWords(app) ?? 'Paid';
@@ -211,6 +216,10 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = (props) => {
 	// The field's own outline is off, so its box shows focus instead
 	const [searchFocused, setSearchFocused] = useState(false);
 	const [ownedOpen, setOwnedOpen] = useState(false);
+	// The share list a Made here row's "Share with..." opened, under its button
+	const [sharing, setSharing] = useState<{ app: AppManifestEntry; el: HTMLElement; byKey: boolean } | null>(null);
+	const onShareWith = (app: AppManifestEntry, el: HTMLElement, byKey: boolean): void =>
+		setSharing((now) => (now && now.el === el ? null : { app, el, byKey }));
 	// The opening rise plays once, when the page opens; a later change repaints in place
 	const [entering, setEntering] = useState(true);
 	useEffect(() => {
@@ -228,6 +237,8 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = (props) => {
 	const resultCount = results ? results.desk.length + results.cat.length : 0;
 	const group = firstGroupName(identity);
 	const madeIds = useMemo(() => new Set(parts.made.map((e) => e.id)), [parts.made]);
+	// Someone who can share with a team reads that in the line under the title
+	const canShareAny = useMemo(() => shareTargets(identity as Parameters<typeof shareTargets>[0]).length > 0, [identity]);
 
 	// Clear search keeps the focus in the field
 	const clearSearch = () => {
@@ -235,7 +246,7 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = (props) => {
 		searchRef.current?.focus();
 	};
 
-	const buttonOf = (app: AppManifestEntry) => rowButtonOf(app, { identity, group, isRequested, getCtaLabel, onOpen, onCta });
+	const buttonOf = (app: AppManifestEntry, made = false) => rowButtonOf(app, { identity, group, isRequested, getCtaLabel, onOpen, onCta, onShareWith: made ? onShareWith : undefined });
 
 	/** The row's one status: the plan words, else where a Made here entry lives. */
 	const statusOf = (app: AppManifestEntry, made: boolean): IRowStatus | null => {
@@ -253,7 +264,7 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = (props) => {
 	const rowsOf = (list: readonly AppManifestEntry[], from: number, id?: string, made = false) => (
 		<div className="rr-dk-ct-rows" id={id}>
 			{list.map((app, i) => {
-				const b = buttonOf(app);
+				const b = buttonOf(app, made);
 				return (
 					<PartsRow
 						key={app.id}
@@ -408,6 +419,7 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = (props) => {
 		<section className={`rr-dk-ct${entering ? ' is-enter' : ''}`} style={{ fontFamily: t.font }}>
 			<CatalogIntro
 				closed={introClosed}
+				canShare={canShareAny}
 				onClosedChange={(closed) => onIntroClosedChange?.(closed)}
 				onHidden={() => {
 					searchRef.current?.focus({ preventScroll: true });
@@ -469,6 +481,18 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = (props) => {
 			<div role="tabpanel" id={panelId} {...(searching ? { 'aria-label': 'Search results' } : { 'aria-labelledby': tabId(shelf) })}>
 				{body}
 			</div>
+
+			{sharing && (
+				<ShareWithMenu
+					app={sharing.app}
+					anchor={sharing.el}
+					byKey={sharing.byKey}
+					identity={identity}
+					icon={iconOf(t, sharing.app)}
+					tone={toneOf(sharing.app)}
+					onClose={() => setSharing(null)}
+				/>
+			)}
 		</section>
 	);
 };

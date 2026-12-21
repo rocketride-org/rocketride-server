@@ -23,6 +23,7 @@ import { X } from 'lucide-react';
 /** The words of the line and its sheet. */
 export const INTRO = {
 	line: 'Apps and agents you can add to your Desktop.',
+	lineShare: 'Apps and agents you can add to your Desktop, or share with your teams.',
 	link: 'How the Catalog works',
 	hidden: 'Line hidden. How the Catalog works is by the title.',
 	points: [
@@ -129,6 +130,8 @@ export interface ICatalogIntroProps {
 	onClosedChange: (closed: boolean) => void;
 	/** Called after the line is closed (the page says so and moves focus on). */
 	onHidden?: () => void;
+	/** The viewer can share with a team or the workspace (the line says so). */
+	canShare?: boolean;
 }
 
 /**
@@ -137,7 +140,7 @@ export interface ICatalogIntroProps {
  *
  * @param props - {@link ICatalogIntroProps}.
  */
-export const CatalogIntro: React.FC<ICatalogIntroProps> = ({ closed, onClosedChange, onHidden }) => {
+export const CatalogIntro: React.FC<ICatalogIntroProps> = ({ closed, onClosedChange, onHidden, canShare = false }) => {
 	const titleRef = useRef<HTMLHeadingElement | null>(null);
 	const [sheet, setSheet] = useState(false);
 
@@ -159,7 +162,7 @@ export const CatalogIntro: React.FC<ICatalogIntroProps> = ({ closed, onClosedCha
 			</div>
 			{!closed && (
 				<p className="rr-dk-ct-line">
-					<span className="rr-dk-ct-line-t">{INTRO.line}</span>
+					<span className="rr-dk-ct-line-t">{canShare ? INTRO.lineShare : INTRO.line}</span>
 					{how('rr-dk-ct-how')}
 					<button
 						type="button"

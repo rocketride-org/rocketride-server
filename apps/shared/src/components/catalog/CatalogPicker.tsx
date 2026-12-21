@@ -21,7 +21,7 @@
 // it records of the viewer's actions (`onEvent`).
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, EmptyState, checkoutAppOf, formatCategory, getShellApi } from 'shell';
+import { Button, EmptyState, checkoutAppOf, formatCategory, getShellApi, showToast } from 'shell';
 import type { AppManifestEntry } from 'shell';
 import { CommandException } from 'rocketride';
 import { AppDetailPanel, scrollerOf } from './AppDetailPanel';
@@ -41,6 +41,7 @@ import { SHELL_PALETTE, type CatalogView, type ICatalogPalette } from './palette
 import { useCatalogApps } from './useCatalogApps';
 import { useCatalogPrefs } from './useCatalogPrefs';
 import { useMyAppRequests } from './useMyAppRequests';
+import { useOpenRequests } from './useOpenRequests';
 
 // Shell runtime access flows through the single curated contract accessor.
 // The launch rule (switchAppRequestOf) postdates the shell contract a host
@@ -198,6 +199,8 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 	const cm = ConnectionManager.getInstance();
 	// The member's open requests to the workspace (Request permission)
 	const { byApp: requests, ask, cancel } = useMyAppRequests(identity);
+	// For an admin: what members asked the workspace for, answered on the listing
+	const openRequests = useOpenRequests(identity, say);
 
 	const [activeCategory, setActiveCategory] = useState('all');
 	// The 'parts' layout's switch, and the entries added on this visit (they
@@ -462,8 +465,8 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		setDetailApp((prev) => (prev && prev.id === app.id ? { ...prev, onDesktop: true } : prev));
 		setJustAddedId(app.id);
 		window.setTimeout(() => setJustAddedId((id) => (id === app.id ? null : id)), 1800);
-		// The page says where it went; an agent opens at once instead (below)
-		if (parts && !isAgentEntry(app)) say(`Added to ${firstGroupName(identity)}.`);
+		// The page says where it went, with a way to open it; an agent opens at once instead (below)
+		if (parts && !isAgentEntry(app)) showToast(`Added to ${firstGroupName(identity)}.`, { label: 'Open', onAction: () => openEntry(app) });
 		client.call('rrext_app', { subcommand: 'desktop_add', appId: app.id }).catch((err: unknown) => {
 			console.log('[CatalogPicker] desktop_add failed:', err);
 			patchApp(app.id, { onDesktop: false });
@@ -503,6 +506,10 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 						severalWorkspaces={viewerWorkspace?.several}
 						viewerDeveloperId={viewerWorkspace?.developerId}
 						reportTo={reportTo}
+						openRequests={openRequests.byApp.get(listingShown.entry.id)}
+						busyRequestId={openRequests.busyId}
+						onApprove={openRequests.approve}
+						onDecline={openRequests.decline}
 					/>
 				) : listingShown.kind === 'loading' ? (
 					<div style={{ paddingTop: 20 }}>

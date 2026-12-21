@@ -36,7 +36,7 @@ export interface IStartTileProps {
 	/** Opens the listing. */
 	onOpen: (app: AppManifestEntry) => void;
 	/** The button's action. */
-	onAct: (app: AppManifestEntry) => void;
+	onAct: (app: AppManifestEntry, el: HTMLElement, byKey: boolean) => void;
 }
 
 /**
@@ -53,7 +53,7 @@ export const StartTile: React.FC<IStartTileProps> = ({ app, icon, tone, agent, l
 				<CatalogTileIcon src={icon} size={64} tone={tone} agent={agent} />
 				<span className="rr-dk-ct-tname">{app.name}</span>
 			</button>
-			<button type="button" className={actCls} aria-label={actionName} onClick={() => onAct(app)}>
+			<button type="button" className={actCls} aria-label={actionName} onClick={(e) => onAct(app, e.currentTarget, e.detail === 0)}>
 				{label === 'Add' && <Plus size={14} aria-hidden="true" />}
 				{label}
 			</button>

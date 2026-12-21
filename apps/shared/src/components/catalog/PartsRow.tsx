@@ -18,7 +18,7 @@ import type { AppManifestEntry } from 'shell';
 import { CatalogTileIcon } from './CatalogTileIcon';
 
 /** What a row's button is. */
-export type RowAction = 'add' | 'open' | 'price' | 'requested' | 'other';
+export type RowAction = 'add' | 'open' | 'price' | 'requested' | 'share' | 'other';
 
 /** A row's status line: plain words, or words with a dot that open the listing to act on them. */
 export interface IRowStatus {
@@ -54,8 +54,8 @@ export interface IPartsRowProps {
 	index: number;
 	/** Opens the listing. */
 	onOpen: (app: AppManifestEntry) => void;
-	/** The button's action. */
-	onAct: (app: AppManifestEntry) => void;
+	/** The button's action: given the button, and whether the keyboard pressed it. */
+	onAct: (app: AppManifestEntry, el: HTMLElement, byKey: boolean) => void;
 }
 
 /** The most rows the entrance staggers; later ones rise with the last. */
@@ -112,7 +112,7 @@ export const PartsRow: React.FC<IPartsRowProps> = ({ app, icon, tone, agent, mak
 				</div>
 			</div>
 			<div className="rr-dk-ct-ra">
-				<button type="button" className={actCls} aria-label={actionName} onClick={(e) => { e.stopPropagation(); onAct(app); }}>
+				<button type="button" className={actCls} aria-label={actionName} aria-haspopup={action === 'share' ? 'menu' : undefined} onClick={(e) => { e.stopPropagation(); onAct(app, e.currentTarget, e.detail === 0); }}>
 					{action === 'requested' && <Check size={14} aria-hidden="true" />}
 					{label}
 				</button>

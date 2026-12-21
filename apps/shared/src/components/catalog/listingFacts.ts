@@ -36,7 +36,7 @@ interface IIdentityLike {
  * @param identity - The signed-in viewer.
  * @returns Every mark on every tile of the entry, in layout order.
  */
-function marksOf(id: string, identity: unknown): string[] {
+export function marksOf(id: string, identity: unknown): string[] {
 	const groups = (identity as IIdentityLike | null)?.desktopLayout?.groups ?? [];
 	const marks: string[] = [];
 	for (const g of groups) for (const a of g.apps ?? []) if (a.id === id) marks.push(...(a.by ?? []));
