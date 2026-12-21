@@ -338,13 +338,21 @@ Deletes the connection and every choice of it. Same roles as `update`.
   identity must be verified. Plain `prefer` (the default, without `sslcert`),
   `allow`, and `disable` do not build that TLS context or load `sslrootcert`.
   Clear the CA field if the server uses a public certificate.
+- **Hosted server, public databases:** on the hosted RocketRide server, a
+  MySQL, MariaDB, or PostgreSQL connection whose host is on a public address,
+  or cannot be resolved, runs with TLS mode `verify-full` whatever mode it
+  stores; one on a private address keeps its own mode. For those connections
+  the `prefer`, `allow`, and `disable` exceptions above do not apply: the node
+  verifies the server's certificate and name and loads `sslrootcert`, so a
+  stored CA that is not valid PEM or is over 64 KB stops the node at start.
 - **CA field validation and limit:** connection CA fields (`caCertificate`,
   `sslrootcert`) must contain valid PEM certificate text and are capped at
   64 KB. This is enforced on save and at node start whenever the node loads the
   CA (every node except S3 and Azure Blob Storage, whose engine still loads an
   existing stored CA over 64 KB until the connection is saved again, and
   MySQL/MariaDB in `prefer` without `sslcert`, `allow`, or `disable` mode where
-  `sslrootcert` is not loaded). Put larger provider bundles in the server's
+  `sslrootcert` is not loaded, except on the hosted server as described
+  above). Put larger provider bundles in the server's
   `RR_OUTBOUND_CA_FILE` (capped at 256 KiB at server start; keep only the
   required CAs if a bundle exceeds that limit; for S3 on Windows, install them
   in the Windows certificate store instead, as S3 on Windows does not apply CA
