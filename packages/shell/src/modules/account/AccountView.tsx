@@ -37,8 +37,8 @@ import { ApiKeysPane } from './components/ApiKeysPane';
 import { OrganizationPanel } from './components/OrganizationPanel';
 import { TeamsPanel } from './components/TeamsPanel';
 import { MembersPanel } from './components/MembersPanel';
-import { TeamOrderCard } from './components/ProfilePanel';
-import { ProfilePane, TeamsHow, WorkspacesPane } from './components/SettingsPanes';
+import { ProfilePane, WorkspacesPane } from './components/SettingsPanes';
+import { PeoplePane, TeamsPane } from './components/TeamsPanes';
 import { AccountPaneContext } from './accountPane';
 
 // =============================================================================
@@ -468,11 +468,6 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 	// =========================================================================
 
 	if (embeddedSection) {
-		// The team order of the workspace showing (Teams pane)
-		const activeOrg = profile?.organization ?? authUser?.organization ?? null;
-		const activeTeams = activeOrg?.teams ?? [];
-		const teamOrder = profile?.teamOrder ?? authUser?.teamOrder ?? [];
-
 		/** The workspace showing, for the plan's line on Billing. */
 		const workspaceName = profile?.organization?.name ?? authUser?.organization?.name ?? '';
 
@@ -502,15 +497,13 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 				{embeddedSection === 'profile' && pane === 'teams' && (
 					<div className="rr-set-stack">
 						{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, margin: 0 }}>{sectionError}</p>}
-						{activeTeams.length > 0 && <TeamOrderCard teams={activeTeams} order={teamOrder} onSetTeamOrder={onSetTeamOrder} />}
-						<TeamsPanel teams={teams} teamDetail={teamDetail} activeTeamId={activeTeamId} onActiveTeamIdChange={onActiveTeamIdChange} onLoadTeamDetail={onLoadTeamDetail} members={members} profile={profile} onCreateTeam={onCreateTeam} onDeleteTeam={onDeleteTeam} onAddTeamMember={onAddTeamMember} onEditTeamMemberPerms={onEditTeamMemberPerms} onRemoveTeamMember={onRemoveTeamMember} isOrgAdmin={isOrgAdmin} isActiveTeamAdmin={isActiveTeamAdmin} />
-						<TeamsHow admin={isOrgAdmin} />
+						<TeamsPane teams={teams} members={members} teamDetail={teamDetail} authUser={authUser ?? profile} isOrgAdmin={isOrgAdmin} onLoadTeamDetail={onLoadTeamDetail} onCreateTeam={onCreateTeam} onDeleteTeam={onDeleteTeam} onAddTeamMember={onAddTeamMember} onRemoveTeamMember={onRemoveTeamMember} onNavigateSection={onNavigateSection} />
 					</div>
 				)}
 				{embeddedSection === 'profile' && pane === 'people' && (
-					<div>
-						{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 }}>{sectionError}</p>}
-						<MembersPanel members={members} teams={teams} profile={profile} isOrgAdmin={isOrgAdmin} onInviteMember={onInviteMember} onUpdateMemberRole={onUpdateMemberRole} onRemoveMember={onRemoveMember} onResendInvite={onResendInvite} />
+					<div className="rr-set-stack">
+						{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, margin: 0 }}>{sectionError}</p>}
+						<PeoplePane members={members} teams={teams} authUser={authUser ?? profile} isOrgAdmin={isOrgAdmin} onInviteMember={onInviteMember} onRemoveMember={onRemoveMember} onResendInvite={onResendInvite} onNavigateSection={onNavigateSection} />
 					</div>
 				)}
 				{embeddedSection === 'billing' && (

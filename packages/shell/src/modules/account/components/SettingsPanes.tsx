@@ -8,10 +8,9 @@
 // =============================================================================
 //
 // The account panes Settings shows: Profile (your name and email, the
-// workspace showing, sign out) and the Workspace group's Workspaces, Teams
-// and People. Teams and People hold the existing team and member panels;
-// Workspaces lists every workspace you belong to, with switching, renaming,
-// leaving, deleting and adding one. Drawn with the Settings classes
+// workspace showing, sign out) and Workspaces, every workspace you belong
+// to, with switching, renaming, leaving, deleting and adding one (Teams and
+// People are in TeamsPanes). Drawn with the Settings classes
 // (components/settings/settingsStyles), so each host's theme shows through.
 // =============================================================================
 
@@ -389,38 +388,3 @@ export const WorkspacesPane: React.FC<IWorkspacesPaneProps> = ({ profile, authUs
 		</div>
 	);
 };
-
-// =============================================================================
-// TEAMS
-// =============================================================================
-
-/** The "How teams work" lines: what admins keep, and what a team means to a member. */
-const HOW_ADMIN = [
-	'Each team has a list of apps. Everyone on the team gets them on their Desktop.',
-	'People with permission change a team’s list. Workspace admins change Everyone, the list for the whole workspace.',
-	'Everyone is on a team. New people join the default team, unless you pick another.',
-	'Take someone off their last team and they join the default team.',
-	'Workspace admins change any team. Team admins add and remove people on their own.',
-];
-const HOW_MEMBER = [
-	'Each team has a list of apps, and they are on your Desktop. Remove one and it stays off until the team adds it again.',
-	'Workspace admins and team admins add and remove people.',
-	'You can’t leave a team yourself. You can leave the workspace from Workspaces.',
-];
-
-/**
- * "How teams work": a quiet list under the teams.
- *
- * @param props - Whether the reader is a workspace admin.
- * @returns The list.
- */
-export const TeamsHow: React.FC<{ admin: boolean }> = ({ admin }) => (
-	<section aria-label="How teams work" style={{ color: 'var(--rr-text-secondary)', fontSize: 12, lineHeight: 1.45 }}>
-		<p style={{ margin: '0 0 4px', fontWeight: 600 }}>How teams work</p>
-		<ul style={{ margin: 0, paddingLeft: 18 }}>
-			{(admin ? HOW_ADMIN : HOW_MEMBER).map((line) => (
-				<li key={line}>{line}</li>
-			))}
-		</ul>
-	</section>
-);
