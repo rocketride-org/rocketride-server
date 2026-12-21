@@ -8,8 +8,8 @@
  * the database explorers share. See docs/development/apps/explorer-library.md.
  */
 
-export type { ExplorerEndpoint, ExplorerClient } from './types';
-export { endpointKey, endpointFromChoice } from './discovery';
+export type { ExplorerEndpoint } from './types';
+export { endpointFromChoice } from './discovery';
 export { createExplorerSession } from './session';
 export type { ExplorerSession } from './session';
 export { createSavedConnectionsStore, newConnectionId } from './savedConnections';
@@ -25,15 +25,8 @@ export type { HistoryEntryBase, HistoryOutcome } from './history/types';
 export { DEFAULT_HISTORY_LIMITS, MAX_HISTORY_BAG_CHARS } from './history/trim';
 export { createRunEvents } from './history/runEvents';
 export { createHistoryStore } from './history/historyStore';
-export type { IHistoryStore } from './history/historyStore';
 export { announce } from './a11y/announce';
 export { LiveRegion } from './a11y/LiveRegion';
 export { StatementStrip } from './StatementStrip';
 export { createExplorerBridge } from './bridge';
-export type {
-	ExplorerEventMap,
-	ExplorerOpenFailure,
-	ExplorerSidebarBridge,
-	ExplorerStateMap,
-	ExplorerToolMountContext,
-} from './bridge';
+export type { ExplorerEventMap, ExplorerOpenFailure, ExplorerSidebarBridge, ExplorerStateMap, ExplorerToolMountContext } from './bridge';
