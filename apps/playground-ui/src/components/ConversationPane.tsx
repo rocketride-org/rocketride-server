@@ -19,6 +19,7 @@ import { BottomBar } from './BottomBar';
 import { playgroundBodies } from './Bodies';
 import { OnItsOwnPage } from './OnItsOwnPage';
 import { loadAgent } from '../core/agentInfo';
+import { planHeld } from '../core/friendly';
 import type { FailureViewer } from '../core/friendly';
 import type { AgentSessionMeta } from '../core/history';
 import type { AgentInfo, AgentSource } from '../core/model';
@@ -149,7 +150,7 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ connectionI
 	const who = useMemo<FailureViewer>(
 		() => ({
 			admin: authUser?.organization?.permissions?.includes('org.admin') ?? false,
-			held: !authUser?.platformPlan || !holdsPlan || holdsPlan(authUser.platformPlan),
+			held: planHeld(authUser?.platformPlan, holdsPlan),
 		}),
 		[authUser]
 	);

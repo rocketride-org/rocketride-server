@@ -345,6 +345,10 @@ export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName
 	}
 
 	// ── Settled ───────────────────────────────────────────────────────────
+	// A refusal of the whole request (tokens, subscription) reads as its sentence even when files were sent:
+	// every file failed with the server's line, which stays in Raw
+	const refusedWhole = data.state === 'failed' && (data.code === 'OUT_OF_CREDITS' || data.code === 'SUBSCRIPTION_REQUIRED') && files.every((f) => f.state === 'failed');
+	const failedWhole = data.state === 'failed' && (files.length === 0 || refusedWhole);
 	const seconds = data.endedAt ? Math.max(1, Math.round((data.endedAt - data.startedAt) / 1000)) : null;
 	const rawBody = files.length > 0 ? files.map((f) => ({ file: f.name, ...(f.result ? { result: f.result } : { error: f.error }) })) : (data.result ?? { error: data.error });
 	const text =
@@ -373,13 +377,13 @@ export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName
 			)}
 
 			{data.state === 'interrupted' && <div style={styles.sentence}>This request was interrupted before it finished.</div>}
-			{data.state === 'failed' && files.length === 0 && (
+			{failedWhole && (
 				<div>
 					<div style={styles.sentence}>{failureSentence(data.code, agentName, data.error, who)}</div>
-					{!simple && data.code && <div style={styles.code}>{data.code}</div>}
+					{!simple && data.code && data.code !== 'OUT_OF_CREDITS' && <div style={styles.code}>{data.code}</div>}
 				</div>
 			)}
-			{data.state !== 'interrupted' && !(data.state === 'failed' && files.length === 0) && <ResultView result={data.result} files={files.length > 0 ? files : undefined} simple={simple} agentName={agentName} />}
+			{data.state !== 'interrupted' && !failedWhole && <ResultView result={data.result} files={files.length > 0 ? files : undefined} simple={simple} agentName={agentName} />}
 
 			{data.state !== 'interrupted' && (
 				<div style={styles.actions}>
@@ -388,9 +392,11 @@ export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName
 							Copy
 						</Button>
 					)}
-					<Button variant="ghost" mini onClick={() => download(`${agentName.replace(/\W+/g, '-').toLowerCase() || 'answer'}.json`, JSON.stringify(rawBody, null, 2))}>
-						Download
-					</Button>
+					{!failedWhole && (
+						<Button variant="ghost" mini onClick={() => download(`${agentName.replace(/\W+/g, '-').toLowerCase() || 'answer'}.json`, JSON.stringify(rawBody, null, 2))}>
+							Download
+						</Button>
+					)}
 					{!simple && (
 						<Button variant="ghost" mini pressed={showRaw} onClick={() => setShowRaw((s) => !s)}>
 							Raw

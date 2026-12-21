@@ -165,6 +165,23 @@ export interface FailureViewer {
 	held: boolean;
 }
 
+/** The plan statuses under which a workspace holds its plan (as the shell's holdsPlatformPlan). */
+const HELD_STATUSES = ['active', 'trialing', 'past_due'];
+
+/**
+ * Whether the workspace holds a plan, for the out-of-tokens sentence. No
+ * plan at all is a server that sells none: never offer one there. A plan
+ * that is present but not held (the Free plan) is not held.
+ *
+ * @param plan - The sign-in reply's platformPlan, if any.
+ * @param holds - The host's own plan test, when it has one.
+ * @returns True when no plan should be offered.
+ */
+export function planHeld(plan: { status?: string } | null | undefined, holds?: (plan: unknown) => boolean): boolean {
+	if (!plan) return true;
+	return holds ? holds(plan) : HELD_STATUSES.includes(plan.status ?? '');
+}
+
 /**
  * The plain-words sentence for a failed request (Simple shows only this).
  * Out of tokens, only an admin is told where to buy; anyone else gets the
