@@ -847,7 +847,7 @@ if (org) {
 
 - `client.log.streams({ projectId, source }): Promise<LogStreamsResult>` — the continua of that source in each scope you may read (own dev, own `@me` deploy, each team deploy you can monitor, the org's for an org admin), each tagged with `teamId`, `teamName`, `runKind`, `ownerKind` and `owner` and carrying the chapters body. In each scope the published version's continuum comes first, then each pinned version's, ascending, with its `version` (pass it back on the stream reference to open that one).
 - `client.log.chapters(stream): Promise<LogChaptersResult>` — the whole timeline in one small read: per-run chapters (`beginTime`, `beginSeq`, `endTime`, `outcome`), segment activity spans, the retained window, the retention horizon (`horizonSeq`), and `completed` (false while a run is writing)
-- `client.log.read(stream, params?): Promise<LogReadResult>` — read a seq/time range of events, paged. Range forms: `fromSeq`/`toSeq`, `fromTime`/`toTime` (omit the upper bound for "to now"), or `fromTime` → `toSegment`. Optional `types` filters server-side (e.g. `['output']`); `maxEvents`/`maxBytes` bound the page. When the response carries `nextSeq`, pass it back as `cursor` to continue; `truncatedAtSeq` means the request reached below the retention horizon
+- `client.log.read(stream, params?): Promise<LogReadResult>` — read a seq/time range of events, paged. Range forms: `fromSeq`/`toSeq`, `fromTime`/`toTime` (omit the upper bound for "to now"), or `fromTime` → `toSegment`. Optional `types` filters server-side (e.g. `['output']`); `maxEvents`/`maxBytes` bound the page. When the response carries `nextSeq`, pass it back as `cursor` to continue; `truncatedAtSeq` means the request reached below the retention horizon, and `corruptLines` counts lines of the segment that could not be decoded and were skipped
 - `client.log.segment(stream, segment, params?): Promise<LogSegmentResult>` — one segment's raw JSONL bytes, chunked by byte offset (the bulk replay path). Every chunk ends on a line boundary, so each parses standalone; repeat with the returned `nextOffset` until `final`. The segment table (ids + time extents) comes from `chapters()`
 - `client.log.delete(stream, options): Promise<LogDeleteResult>` — destructive: `{ beforeTime }` drops segments wholly older than the cutoff; `{ all: true }` removes the entire stream
 - `client.log.openEventStream(stream): LogEventStream` — open a DVR session (below); dispose with `closeEventStream()`
@@ -930,7 +930,7 @@ type MonitorKey =
 
 ##### `addMonitor(key: MonitorKey, types: string[]): Promise<void>`
 
-Add a subscription. If the key already exists, the new types are merged via reference counting and the merged set is sent to the server. On server failure the local counts roll back and the error propagates.
+Add a subscription. If the key already exists, the new types are merged via reference counting and the merged set is sent to the server. On server failure the local counts roll back and the error propagates. Passing a bare string instead of an array throws `TypeError`, and unknown event names are refused by the server with `TASK_INVALID_ARGUMENT`.
 
 ```typescript
 await client.addMonitor({ token }, ['summary', 'flow']);

@@ -579,6 +579,7 @@ class EventMixin(DAPClient):
             event_types: List of event type names to subscribe to
 
         Raises:
+            TypeError: If ``event_types`` is a bare string or not a list/sequence of strings
             RuntimeError: If event subscription fails
 
         Available Event Types (EVENT_TYPE names, case-insensitive):
@@ -635,6 +636,9 @@ class EventMixin(DAPClient):
                  ``"version"``, the pinned version of a pinned run, which
                  publishes under its own key).
             types: Event types to subscribe to (e.g. ``['summary', 'flow']``).
+
+        Raises:
+            TypeError: If ``types`` is a bare string or not a list/sequence of strings.
         """
         validated = self._validate_monitor_types(types, 'types')
         key_str = self._monitor_key_to_string(key)
@@ -705,6 +709,9 @@ class EventMixin(DAPClient):
         Args:
             key: Monitor key (must match the key used in add_monitor).
             types: Event types to unsubscribe from.
+
+        Raises:
+            TypeError: If ``types`` is a bare string or not a list/sequence of strings.
         """
         validated = self._validate_monitor_types(types, 'types')
         key_str = self._monitor_key_to_string(key)

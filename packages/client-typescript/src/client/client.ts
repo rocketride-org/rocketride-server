@@ -3350,6 +3350,7 @@ export class RocketRideClient extends DAPClient {
 
 	/**
 	 * Subscribe to specific types of events from the server.
+	 * @throws TypeError if `eventTypes` is not an array of strings (for example, a bare string).
 	 * @deprecated Use {@link addMonitor} / {@link removeMonitor} instead.
 	 */
 	async setEvents(token: string, eventTypes: string[], pipeId?: number): Promise<void> {
@@ -3375,6 +3376,7 @@ export class RocketRideClient extends DAPClient {
 	 *
 	 * @param key - Monitor key: `{ token }` (the control id) for one control, or `{ projectId, source }` for a project.
 	 * @param types - Event types to subscribe to (e.g. `['summary', 'flow']`).
+	 * @throws TypeError if `types` is not an array of strings (for example, a bare string).
 	 */
 	async addMonitor(key: MonitorKey, types: string[]): Promise<void> {
 		const validated = this._validateMonitorTypes(types, 'types');
@@ -3436,6 +3438,7 @@ export class RocketRideClient extends DAPClient {
 	 *
 	 * @param key - Monitor key (must match the key used in addMonitor).
 	 * @param types - Event types to unsubscribe from.
+	 * @throws TypeError if `types` is not an array of strings (for example, a bare string).
 	 */
 	async removeMonitor(key: MonitorKey, types: string[]): Promise<void> {
 		const validated = this._validateMonitorTypes(types, 'types');
