@@ -25,30 +25,20 @@
 // =============================================================================
 //
 // Each mode has its own tour, shown on that mode's first visit (tourPlan.ts
-// holds the rules, tourStops.tsx the content). The tour itself is the shell's
-// GuidedTour. That a tour has been seen is the shell's first-use record, and
-// the account menu's "Tour" entry shows the tour for the mode on screen again.
-//
-// A first Builder tour waits until a start screen is on view and settled
-// (connected, its models read): it never opens over a startup still in
-// progress or a session already under way. No tour opens while a shell
-// overlay or another modal dialog is up. Its list of stops is taken from the
-// screen once, when it opens; whether its finish leads to the connect card or
-// the prompt box is read again as it goes, since a model can be connected
-// while it runs.
-//
-// For trying it out, the browser console has `__rrTour` (see tourCommand.ts).
+// holds the rules, tourStops.tsx the content); the account menu's "Tour"
+// shows it again. A first Builder tour waits for a settled start screen, and
+// no tour opens over a shell overlay or another modal dialog. The stops are
+// taken from the screen when the tour opens; the finish card is read again as
+// it goes, since a model can be connected while it runs.
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { GuidedTour, useAppTour, useFirstUse } from 'shell';
 import { useRocketMode, type RocketMode } from '../mode/rocketMode';
-import { installTourCommand, tourCommandHandlers, type TourCommandState } from './tourCommand';
-import { APP_ID, BUILDER_KEY, CODER_KEY, REPLAY_KEY, closedHoldsBack, isLegacy, tourDue, tourKeysToClear, tourKeysToMark, tourWaitsForStart, type TourSeen } from './tourPlan';
+import { APP_ID, BUILDER_KEY, CODER_KEY, REPLAY_KEY, isLegacy, keysOnClose, tourDue, tourWaitsForStart, type TourSeen } from './tourPlan';
 import { BUILDER_CONNECT, BUILDER_PROMPT, BUILDER_SETTLING, OPEN_OVERLAY, builderFinish, isOnScreen, tourFor, type ModeTour } from './tourStops';
-import { waitUntil } from './waitUntil';
 import { openConnect } from '../start/ConnectModelCard';
 
-/** The least time between two looks at a page that keeps changing while a tour waits. */
+/** How often a tour that is due looks again at the page. */
 const WAIT_MS = 400;
 
 /** The tour on screen, fixed when it opened. */
@@ -66,10 +56,7 @@ function firstOnScreen<T extends HTMLElement>(selector: string): T | undefined {
 	return Array.prototype.find.call(document.querySelectorAll<T>(selector), (el: T) => el.getBoundingClientRect().width > 0) as T | undefined;
 }
 
-/**
- * Where the Builder finish card's button leads: with no model connected, the connect tray (the chip opens
- * it, and it focuses its first control; an open one is focused, not closed); else the prompt box.
- */
+/** Where the Builder finish card's button leads: the connect tray while no model is connected, else the prompt box. */
 function focusStart(): void {
 	const chip = firstOnScreen<HTMLElement>(BUILDER_CONNECT);
 	if (chip) {
@@ -93,7 +80,7 @@ function BuilderTourOn(): React.ReactElement | null {
 	// always: whether it opens is decided below, per mode.
 	useAppTour(APP_ID, true);
 	const { ready, isFirstUse, markUsed, resetUsed } = useFirstUse();
-	const { mode, ready: modeReady, setMode } = useRocketMode();
+	const { mode, ready: modeReady } = useRocketMode();
 
 	const seen = useMemo<TourSeen>(() => ({ app: !isFirstUse(APP_ID), builder: !isFirstUse(BUILDER_KEY), coder: !isFirstUse(CODER_KEY), replay: !isFirstUse(REPLAY_KEY) }), [isFirstUse]);
 	const due = ready && modeReady && tourDue(mode, seen);
@@ -106,38 +93,30 @@ function BuilderTourOn(): React.ReactElement | null {
 	}, [legacy, markUsed]);
 
 	const [tour, setTour] = useState<OpenTour | null>(null);
-	// The mode of the tour last closed, until the record says the tour for the
-	// mode on screen is no longer due, so a write still landing cannot open it
-	// a second time. It holds back only that mode's tour.
+	// The mode of the tour last closed, until the record says it is no longer
+	// due, so a write still landing cannot open it a second time. Cleared then,
+	// or it would hold back the menu's next "Tour".
 	const [closed, setClosed] = useState<RocketMode | null>(null);
-	// step: also once a tour started from the console closes while not due, or it would hold back the menu's next "Tour"
 	useEffect(() => {
 		if (!due && closed) setClosed(null);
 	}, [due, closed]);
-	const heldBack = closedHoldsBack(closed, mode);
-
-	// A tour asked for from the browser console (tourCommand.ts): its mode,
-	// until it opens. Dropped when the mode on screen moves off it, so it can
-	// never open much later.
-	const [asked, setAsked] = useState<RocketMode | null>(null);
-	useEffect(() => {
-		setAsked((want) => (want && want !== mode ? null : want));
-	}, [mode]);
 
 	useEffect(() => {
-		// step: a tour asked for from the console opens once its mode is on screen, with no wait for the start screen
-		const wanted = asked === mode;
-		if (tour || !(wanted || (due && !heldBack))) return undefined;
-		return waitUntil(() => {
+		if (tour || !due || closed === mode) return undefined;
+		const check = (): boolean => {
 			// step: never over Settings or another dialog, whose own Escape would close with the tour's
 			if (isOnScreen(OPEN_OVERLAY)) return false;
 			// step: a first Builder tour waits for a start screen on view that has settled, so the connect card is counted right
-			if (!wanted && waits && (!isOnScreen(BUILDER_PROMPT) || isOnScreen(BUILDER_SETTLING))) return false;
-			setAsked(null);
+			if (waits && (!isOnScreen(BUILDER_PROMPT) || isOnScreen(BUILDER_SETTLING))) return false;
 			setTour({ mode, ...tourFor(mode, isOnScreen) });
 			return true;
+		};
+		if (check()) return undefined;
+		const id = window.setInterval(() => {
+			if (check()) window.clearInterval(id);
 		}, WAIT_MS);
-	}, [due, heldBack, tour, waits, mode, asked]);
+		return () => window.clearInterval(id);
+	}, [due, closed, tour, waits, mode]);
 
 	// step: the finish card follows the screen: a model connected mid-tour (in another tab, or by an admin) takes away the connect card
 	const onStop = useCallback(() => {
@@ -151,31 +130,13 @@ function BuilderTourOn(): React.ReactElement | null {
 	const onClose = useCallback(
 		(completed: boolean) => {
 			if (!tour) return;
-			for (const key of tourKeysToMark(tour.mode, seen)) markUsed(key);
-			for (const key of tourKeysToClear(seen)) resetUsed(key);
+			for (const [key, set] of Object.entries(keysOnClose(tour.mode, seen))) (set ? markUsed : resetUsed)(key);
 			setTour(null);
 			setClosed(tour.mode);
 			// step: the Builder finish card's button leads straight to the connect card's key field, or the prompt box
 			if (completed && tour.mode === 'builder') window.setTimeout(focusStart, 0);
 		},
 		[tour, seen, markUsed, resetUsed]
-	);
-
-	// The console command reads the latest render, so it is installed once per mount
-	const latest = useRef<{ state: TourCommandState; setMode: (mode: RocketMode) => void; resetUsed: (key: string) => void }>();
-	latest.current = { state: { ready: ready && modeReady, mode, open: tour?.mode ?? null, asked, due, seen }, setMode, resetUsed };
-	useEffect(
-		() =>
-			installTourCommand(
-				window,
-				tourCommandHandlers(() => latest.current!.state, {
-					setMode: (next) => latest.current!.setMode(next),
-					ask: setAsked,
-					resetUsed: (key) => latest.current!.resetUsed(key),
-					release: () => setClosed(null),
-				})
-			),
-		[]
 	);
 
 	if (!tour) return null;

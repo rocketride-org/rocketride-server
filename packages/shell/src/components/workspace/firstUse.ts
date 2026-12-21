@@ -139,14 +139,11 @@ function subscribeTours(cb: () => void): () => void {
 // WRITES — one per tick
 // =============================================================================
 //
-// A caller often changes several flags at once (a tour that closes sets its
-// own flag and clears the menu's replay key). Each prefs write comes back from
-// the workspace manager as its own snapshot, and every snapshot replaces the
-// realm's copy, so separate writes would show each in-between record again: a
-// tour already closed would read as due. The writes of one tick, from any
-// component, are therefore merged and sent as ONE write at the end of the
-// tick. They reach the realm's copy before anything renders, and before any
-// timer or snapshot from the manager can run.
+// Each prefs write comes back as its own snapshot, which replaces the realm's
+// copy, so separate writes would show in-between records (a closed tour would
+// read as due). The writes of one tick, from any component, are merged and
+// sent as ONE write at its end, before anything renders or any manager
+// snapshot or timer runs.
 
 /** Per store: the changes asked for in this tick and not yet written. */
 const pendingWrites = new WeakMap<TypedPrefsStore<ShellPrefsMap>, FirstUseRecord>();
@@ -190,8 +187,6 @@ export function useFirstUse(): IFirstUse {
 	const record = usePref(prefs, 'firstUse');
 	const ready = !!workspace?.loaded;
 
-	// Every write goes through writeFirstUse: the changes of one tick, from
-	// this component or any other, reach the workspace as one record.
 	const write = useCallback((patch: FirstUseRecord) => writeFirstUse(prefs, patch), [prefs]);
 	const setMode = useCallback((mode: FirstUseMode) => write({ mode }), [write]);
 	const markUsed = useCallback((appId: string) => write({ [appId]: true }), [write]);

@@ -85,9 +85,7 @@ registerRocketHostOps();
 registerRocketFsOps();
 registerRocketAppDevOps();
 
-/** The status bar's centred Coder / Builder switch: one stable element, so the
- *  host-chrome slot (which dedupes by identity) registers it once and a mode
- *  change re-renders only the switch. */
+/** The status bar's centred Coder / Builder switch: one stable element, so the host-chrome slot registers it once. */
 const MODE_SWITCH = <ModeSlider />;
 
 // =============================================================================
@@ -117,9 +115,7 @@ const styles = {
 		minWidth: 0,
 		overflow: 'hidden',
 	} as CSSProperties,
-	// fills the status bar's app slot: the buttons keep their width at any window width; the notice and the
-	// error take only what is left (a 0 width that grows), so they never widen the bar's left column or
-	// move the centre switch; each one's title carries its whole text
+	// the status bar's app slot: the buttons keep their width; the notice and the error give way (statusPendingText)
 	statusPending: {
 		display: 'flex',
 		alignItems: 'center',
@@ -129,6 +125,7 @@ const styles = {
 		color: 'var(--rr-text-secondary)',
 		fontFamily: 'var(--rr-font-family)',
 	} as CSSProperties,
+	// a 0 width that grows: it takes only what is left, so it never widens the bar's left column or moves the switch
 	statusPendingText: {
 		width: 0,
 		flexGrow: 1,
@@ -145,17 +142,7 @@ const styles = {
 		flexShrink: 0,
 		marginLeft: 10,
 	} as CSSProperties,
-	// the conflict error in the status bar: one line that gives way like the notice (full text in its title)
-	statusPendingError: {
-		color: 'var(--rr-color-error)',
-		width: 0,
-		flexGrow: 1,
-		minWidth: 0,
-		marginLeft: 10,
-		overflow: 'hidden',
-		textOverflow: 'ellipsis',
-		whiteSpace: 'nowrap',
-	} as CSSProperties,
+	statusPendingError: { color: 'var(--rr-color-error)', marginLeft: 10 } as CSSProperties,
 	statusError: {
 		color: 'var(--rr-error-color, #d9534f)',
 	} as CSSProperties,
@@ -312,12 +299,8 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		}
 	}, []);
 
-	// The status-bar app slot: once something is pending, what that state
-	// means and the two ways out. The Coder / Builder switch is NOT here: it
-	// sits in the bar's centre column (MODE_SWITCH below). The buttons keep
-	// their width at any window width; the notice and the error take only the
-	// room left beside them (so the switch stays centred while the identity and
-	// the buttons fit in half the bar), each with its whole text in its title.
+	// The status-bar app slot: once something is pending, what that state means and the two ways out (the
+	// mode switch is the bar's centre, MODE_SWITCH). The notice and the error carry their whole text in a title.
 	const pendingNotice = `${pendingCount} uncommitted change${pendingCount === 1 ? '' : 's'} — saved to your workspace, not yet committed to the server.`;
 	const statusNode = useMemo(() => (
 		<div style={styles.statusPending}>
@@ -330,7 +313,7 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 						<Button variant="ghost" small onClick={() => { void commitAllPending(); }}>Commit all</Button>
 						<Button variant="ghost" small onClick={() => setDiscardConfirm(true)}>Discard all</Button>
 					</span>
-					{pendingError && <span style={styles.statusPendingError} title={pendingError}>{pendingError}</span>}
+					{pendingError && <span style={{ ...styles.statusPendingText, ...styles.statusPendingError }} title={pendingError}>{pendingError}</span>}
 				</>
 			)}
 		</div>

@@ -1,42 +1,13 @@
+// =============================================================================
 // MIT License
-//
 // Copyright (c) 2026 Aparavi Software AG
-//
-// Permission is hereby granted, free of charge, to any person obtaining a copy
-// of this software and associated documentation files (the "Software"), to deal
-// in the Software without restriction, including without limitation the rights
-// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-// copies of the Software, and to permit persons to whom the Software is
-// furnished to do so, subject to the following conditions:
-//
-// The above copyright notice and this permission notice shall be included in all
-// copies or substantial portions of the Software.
-//
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-// SOFTWARE.
+// =============================================================================
 
-// =============================================================================
-// TOUR STOPS — what each mode's tour shows
-// =============================================================================
-//
-// Coder mode: the way back to the desktop, then what the toolbar, the
-// sidebar, the editor area, the Documentation link, the account menu and the
-// status bar are. Builder mode: the start screen (prompt box, model
-// connection, starting points, your apps), the sessions list (or, with the
-// panel closed as the app opens, the rail tab that opens it), the mode switch
-// and the account menu where Settings lives.
-//
-// Stops point at elements marked `data-rr-tour`. The Coder list is fixed and
-// the tour passes over a stop whose element is not on the screen. The Builder
-// list is cut to what is on the screen when the tour opens, so its step count
-// is true for the screen it covers. On a narrow window the sidebar is a drawer
-// that, closed, keeps its size off to the side but is hidden: both lists leave
-// out the stops inside it then.
+// What each mode's tour shows. Stops point at elements marked `data-rr-tour`.
+// The Coder list is fixed, and the tour passes over a stop whose element is
+// not on the screen. The Builder list is cut to what is on the screen when the
+// tour opens, so its step count is true. Both leave out the stops inside the
+// closed compact sidebar drawer, which keeps its size but is hidden.
 
 import { AppWindow, ArrowLeftRight, BookOpen, Check, CircleUser, FolderTree, Home, Lightbulb, MessagesSquare, PanelsTopLeft, PenLine, Plug, Settings, SquareStack, Wifi } from 'lucide-react';
 import { RocketRideMark } from 'shell';
@@ -237,15 +208,7 @@ export const BUILDER_FINISH_CONNECT: IGuidedTourCard = {
 	action: 'Connect a model',
 };
 
-/**
- * The Builder tour's stops for the screen as it is: a stop whose element is
- * not on view is left out, the starting points stop also covers "Your apps"
- * when that list shows, and the sessions stop lights the list when the panel
- * is open, else what opens it.
- *
- * @param onScreen - Whether a selector matches an element on view.
- * @returns At most six stops, in order.
- */
+/** The Builder tour's stops for the screen as it is: those on view, with the ideas and sessions variants it shows. */
 export function builderStops(onScreen: (selector: string) => boolean): IGuidedTourStop[] {
 	const ideas = onScreen(BUILDER_APPS) ? IDEAS_AND_APPS_STOP : IDEAS_STOP;
 	const sessions = onScreen(BUILDER_SESSIONS) ? SESSIONS_STOP : SESSIONS_CLOSED_STOP;
@@ -260,65 +223,27 @@ export interface ModeTour {
 	skippable: boolean;
 }
 
-/**
- * The Builder finish card for the screen as it is: while the connect card is
- * on view its button leads there, else to the prompt box. Read again when the
- * finish card comes up, since a model can be connected while the tour runs.
- *
- * @param onScreen - Whether a selector matches an element on view.
- * @returns The finish card.
- */
+/** The Builder finish card: it leads to the connect chip while that is on view, else to the prompt box. */
 export function builderFinish(onScreen: (selector: string) => boolean): IGuidedTourCard {
 	return onScreen(BUILDER_CONNECT) ? BUILDER_FINISH_CONNECT : BUILDER_FINISH;
 }
 
 /**
- * The Coder tour's stops for the screen as it is: a stop whose elements are
- * all hidden (the closed compact sidebar) is left out. One with no element yet
- * is kept: the tour waits for it and passes it over itself. The home stop is
- * the exception: its button is drawn only while the sidebar panel is open, so
- * with the panel closed it never comes, and the tour would open on step 2.
- *
- * @param putAway - Whether a selector matches only hidden elements.
- * @returns The stops, in order.
+ * The tour for a mode. Coder leaves out a stop whose elements are all hidden,
+ * but keeps one with no element yet (the tour waits for it). A first Coder
+ * tour can come mid-task, so it can be skipped; the Builder tour cannot.
  */
-export function coderStops(putAway: (selector: string) => boolean): IGuidedTourStop[] {
-	return CODER_STOPS.filter((stop) => !putAway(stop.selector) && !(stop.id === 'home' && isAbsent(stop.selector)));
-}
-
-/**
- * The tour for a mode.
- *
- * @param mode - The mode on screen.
- * @param onScreen - Whether a selector matches an element on view (Builder).
- * @param putAway - Whether a selector matches only hidden elements (Coder).
- * @returns The stops and cards. The Coder tour can be skipped; the Builder tour cannot.
- */
-export function tourFor(mode: RocketMode, onScreen: (selector: string) => boolean, putAway: (selector: string) => boolean = isPutAway): ModeTour {
-	// step: a first Coder tour can come days into using the app, mid-task, so it can be skipped; the Builder tour cannot
-	if (mode === 'coder') return { stops: coderStops(putAway), welcome: CODER_WELCOME, finish: CODER_FINISH, skippable: true };
+export function tourFor(mode: RocketMode, onScreen: (selector: string) => boolean): ModeTour {
+	if (mode === 'coder') return { stops: CODER_STOPS.filter((stop) => !isPutAway(stop.selector)), welcome: CODER_WELCOME, finish: CODER_FINISH, skippable: true };
 	return { stops: builderStops(onScreen), welcome: BUILDER_WELCOME, finish: builderFinish(onScreen), skippable: false };
 }
 
-/**
- * Whether an element is hidden though it may keep its box, as everything in
- * the closed compact sidebar is (`visibility` is inherited).
- *
- * @param el - An element.
- * @returns True when hidden.
- */
+/** Hidden though it may keep its box, as everything in the closed compact sidebar is. */
 function isHidden(el: Element): boolean {
 	return getComputedStyle(el).visibility === 'hidden';
 }
 
-/**
- * Whether a selector matches an element that takes space on the page (a tab
- * kept mounted behind another takes none), is not hidden, and is not wholly
- * off to the left (the compact drawer still sliding shut).
- *
- * @param selector - A CSS selector.
- * @returns True when some match is on view.
- */
+/** Some match takes space (a tab kept mounted behind another takes none), is not hidden and not wholly off to the left (the drawer sliding shut). */
 export function isOnScreen(selector: string): boolean {
 	if (typeof document === 'undefined') return false;
 	return Array.prototype.some.call(document.querySelectorAll(selector), (el: Element) => {
@@ -327,24 +252,7 @@ export function isOnScreen(selector: string): boolean {
 	});
 }
 
-/**
- * Whether a selector matches no element at all. False without a page.
- *
- * @param selector - A CSS selector.
- * @returns True when nothing matches.
- */
-function isAbsent(selector: string): boolean {
-	if (typeof document === 'undefined') return false;
-	return document.querySelectorAll(selector).length === 0;
-}
-
-/**
- * Whether a selector matches elements and every one is hidden: a stop for it
- * would light nothing. False when nothing matches yet.
- *
- * @param selector - A CSS selector.
- * @returns True when every match is hidden.
- */
+/** Something matches and all of it is hidden; false while nothing matches yet. */
 export function isPutAway(selector: string): boolean {
 	if (typeof document === 'undefined') return false;
 	const matches = document.querySelectorAll(selector);
