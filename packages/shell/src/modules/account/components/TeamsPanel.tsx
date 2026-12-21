@@ -9,8 +9,9 @@
  * The workspace's card with each team (its name, "(default)", who is on it)
  * opening the team's own page, "+ New team" for workspace admins, and "How
  * teams work" under it. A team's page: its people (Add people, Permissions,
- * Remove, which asks first) and its apps (Add app from your Desktop,
- * Remove). The whole workspace has a page too, "Everyone", for its admins.
+ * Remove, which asks first) and, when the server takes app requests, its
+ * apps (Add app from your Desktop, Remove) and the whole workspace's page,
+ * "Everyone", for its admins.
  *
  * Drawn with the Settings classes. The changes go through the account
  * provider's calls; a team's apps change through the app's publish targets,
@@ -25,6 +26,7 @@ import { showToast } from '../../../components/toast/Toast';
 import { ConnectionManager } from '../../../connection/connection';
 import { shareTargets } from '../../desktop/teamShare';
 import { TileIcon } from '../../desktop/TileIcon';
+import { requestsOn } from '../../requests/requestRule';
 import type { ConnectResult, MemberRecord, TeamDetail, TeamRecord } from '../types';
 import { DEFAULT_TEAM_PERMS, PermGrid, PersonRow, attempt } from './shared';
 
@@ -67,6 +69,19 @@ function shortNames(names: readonly string[]): string {
  */
 function peopleOn(members: readonly MemberRecord[], teamId: string): MemberRecord[] {
 	return members.filter((m) => m.status !== 'pending' && (m.teams ?? []).some((t) => t.id === teamId)).sort((a, b) => a.displayName.localeCompare(b.displayName));
+}
+
+/**
+ * Whether a team is someone's only team: they join the default team when
+ * they leave it (or it is deleted).
+ *
+ * @param member - The person.
+ * @param teamId - The team.
+ * @returns True when it is their one team.
+ */
+function onlyOn(member: MemberRecord, teamId: string): boolean {
+	const teams = member.teams ?? [];
+	return teams.length === 1 && teams[0]?.id === teamId;
 }
 
 /**
@@ -142,7 +157,9 @@ export const TeamsPanel: React.FC<TeamsPanelProps> = (props) => {
 	const org = profile?.organization ?? null;
 	const defaultId = org?.defaultDevTeamId ?? null;
 	const joined = members.filter((m) => m.status !== 'pending');
-	const showEveryone = isOrgAdmin && joined.length > 1;
+	// Team and Everyone app lists read the tiles' team and workspace marks, which exist only when the layout pushes
+	const pushes = requestsOn(profile);
+	const showEveryone = isOrgAdmin && pushes && joined.length > 1;
 
 	// A team's page is one level down: the head band's arrow comes back to the list
 	useEffect(() => {
@@ -257,7 +274,7 @@ export const TeamsPanel: React.FC<TeamsPanelProps> = (props) => {
 					{!teams.length && <p className="rr-set-empty">This workspace has no teams.</p>}
 				</div>
 			</SettingsCard>
-			<TeamsHowList admin={isOrgAdmin} defaultName={defaultName} onWorkspaces={onNavigateSection ? () => onNavigateSection('workspace:workspaces') : undefined} />
+			<TeamsHowList admin={isOrgAdmin} pushes={pushes} defaultName={defaultName} onWorkspaces={onNavigateSection ? () => onNavigateSection('workspace:workspaces') : undefined} />
 		</div>
 	);
 };
@@ -266,24 +283,24 @@ export const TeamsPanel: React.FC<TeamsPanelProps> = (props) => {
  * "How teams work": quiet lines under the list. Admins read the rules they
  * keep; members read what a team means for them.
  *
- * @param props - Whether the reader is an admin, the default team's name, and the way to Workspaces.
+ * @param props - Whether the reader is an admin, whether the layout pushes team apps, the default team's name, and the way to Workspaces.
  * @returns The lines.
  */
-const TeamsHowList: React.FC<{ admin: boolean; defaultName: string; onWorkspaces?: (() => void) | undefined }> = ({ admin, defaultName, onWorkspaces }) => (
+const TeamsHowList: React.FC<{ admin: boolean; pushes: boolean; defaultName: string; onWorkspaces?: (() => void) | undefined }> = ({ admin, pushes, defaultName, onWorkspaces }) => (
 	<section className="rr-set-how" aria-label="How teams work">
 		<h5>How teams work</h5>
 		<ul>
 			{admin ? (
 				<>
 					<li>Each team has a list of apps. Everyone on the team gets them on their Desktop.</li>
-					<li>People with permission change a team’s list. Workspace admins change Everyone, the list for the whole workspace.</li>
+					<li>People with permission change a team’s list.{pushes && ' Workspace admins change Everyone, the list for the whole workspace.'}</li>
 					<li>Everyone is on a team. New people join {defaultName}, the default team, unless you pick another.</li>
 					<li>Take someone off their last team and they join {defaultName}.</li>
 					<li>Workspace admins change any team. Team admins add and remove people on their own.</li>
 				</>
 			) : (
 				<>
-					<li>Each team has a list of apps, and they are on your Desktop. Remove one and it stays off until the team adds it again.</li>
+					<li>Each team has a list of apps, and they are on your Desktop.{pushes && ' Remove one and it stays off until the team adds it again.'}</li>
 					<li>Workspace admins and team admins add and remove people.</li>
 					<li>
 						You can’t leave a team yourself. You can leave the workspace from{' '}
@@ -369,6 +386,8 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 	};
 
 	const defaultName = teams.find((t) => t.id === defaultId)?.name ?? 'the default team';
+	// Who the server moves to the default team when this one goes (invited people too)
+	const moving = isDefault || !defaultId ? [] : members.filter((m) => onlyOn(m, team.id));
 	return (
 		<div className="rr-set-stack">
 			<SettingsCard>
@@ -390,7 +409,14 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 				</div>
 				{deleting && (
 					<Ask yes="Delete team" busy={busy} onYes={() => void del()} onNo={() => setDeleting(false)}>
-						Delete <b>{team.name}</b>? Its people stay in the workspace; anyone with no other team joins {defaultName}. Apps shared only with {team.name} leave their Desktops.
+						Delete <b>{team.name}</b>? Its people stay in the workspace.
+						{moving.length > 0 && (
+							<>
+								{' '}
+								{nameList(moving.map((m) => m.displayName || m.email))} {moving.length === 1 ? 'is' : 'are'} on no other team, so {moving.length === 1 ? 'joins' : 'join'} <b>{defaultName}</b> and can run and watch its apps.
+							</>
+						)}{' '}
+						Apps shared only with {team.name} leave their Desktops.
 					</Ask>
 				)}
 				{adding !== null && (
@@ -421,6 +447,7 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 					const isMe = p.userId === me;
 					const perms = detail?.members.find((d) => d.userId === p.userId)?.permissions;
 					const admin = perms?.includes('team.admin') ?? false;
+					const last = onlyOn(p, team.id);
 					return (
 						<React.Fragment key={p.userId}>
 							<PersonRow name={p.displayName} email={isOrgAdmin || isMe ? p.email : ''} you={isMe} role={isOrgAdmin && admin ? 'Team admin' : ''}>
@@ -456,7 +483,7 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 							{editing?.userId === p.userId && (
 								<div className="rr-set-person-ask">
 									<div className="rr-set-form" role="group" aria-label={`${p.displayName}'s permissions on ${team.name}`}>
-										<PermGrid value={editing.perms} onChange={(next) => setEditing({ userId: p.userId, perms: next })} />
+										<PermGrid autoFocus value={editing.perms} onChange={(next) => setEditing({ userId: p.userId, perms: next })} />
 										<div className="rr-set-actions">
 											<SettingsButton onClick={() => setEditing(null)} disabled={busy}>
 												Cancel
@@ -470,14 +497,14 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 							)}
 							{removing === p.userId && (
 								<div className="rr-set-person-ask">
-									{(p.teams ?? []).length < 2 && isDefault ? (
+									{last && isDefault ? (
 										<Ask onNo={() => setRemoving(null)}>
 											{p.displayName} is only on {team.name}, the default team. Everyone needs a team: add them to another team first.
 										</Ask>
 									) : (
 										<Ask yes="Remove" busy={busy} onYes={() => void remove(p)} onNo={() => setRemoving(null)}>
 											Remove <b>{p.displayName}</b> from {team.name}? Apps they have only from {team.name} leave their Desktop.
-											{(p.teams ?? []).length < 2 ? ` It is their only team, so they join ${defaultName}, the default team.` : ''}
+											{last && defaultId ? ` It is their only team, so they join ${defaultName}, the default team.` : ''}
 										</Ask>
 									)}
 								</div>
@@ -486,7 +513,8 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 					);
 				})}
 			</SettingsCard>
-			<AppsCard profile={profile} listId={team.id} listName={team.name} people={on.length} />
+			{/* Same gate as Everyone: no push, no team marks to list */}
+			{requestsOn(profile) && on.some((p) => p.userId === me) && <AppsCard profile={profile} listId={team.id} listName={team.name} people={on.length} />}
 			{!canAdd && <p className="rr-set-help">Workspace admins and team admins add and remove people.</p>}
 		</div>
 	);

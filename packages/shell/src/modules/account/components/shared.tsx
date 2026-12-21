@@ -183,12 +183,13 @@ export const Avatar: React.FC<{ name: string; email?: string; size?: number; squ
  *
  * @param value    - The currently selected permission keys.
  * @param onChange - Called with the updated array after each toggle.
+ * @param autoFocus - Focus the first box when the grid opens.
  */
-export const PermGrid: React.FC<{ value: string[]; onChange: (v: string[]) => void }> = ({ value, onChange }) => (
+export const PermGrid: React.FC<{ value: string[]; onChange: (v: string[]) => void; autoFocus?: boolean }> = ({ value, onChange, autoFocus }) => (
 	<div className="rr-set-pick">
-		{PERMS.map(({ key, desc }) => (
+		{PERMS.map(({ key, desc }, i) => (
 			<label key={key} title={PERM_DISPLAY[key] ?? key}>
-				<input type="checkbox" checked={value.includes(key)} onChange={(e) => onChange(e.target.checked ? [...value, key] : value.filter((p) => p !== key))} />
+				<input type="checkbox" autoFocus={autoFocus && i === 0} checked={value.includes(key)} onChange={(e) => onChange(e.target.checked ? [...value, key] : value.filter((p) => p !== key))} />
 				<span>{desc}</span>
 			</label>
 		))}
