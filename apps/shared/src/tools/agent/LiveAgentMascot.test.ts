@@ -14,14 +14,14 @@ import { openAgentSession, reportAgentSession, type AgentMascotState } from '../
 const load = createRequire(__filename);
 (load('shell') as Record<string, unknown>).useShellConnection = () => ({ client: undefined, isConnected: true });
 
-test('the rail glyph given announce keeps a polite region that says needs-you and stuck', async () => {
+test('a glyph keeps a polite region that says needs-you and stuck', async () => {
 	const { document: doc, uninstall } = installFakeDom();
 	const { createRoot } = load('react-dom/client') as typeof import('react-dom/client');
 	const { LiveAgentMascot } = load('./LiveAgentMascot') as typeof import('./LiveAgentMascot');
 	const container = doc.body.appendChild(doc.createElement('div'));
 	const root = createRoot(container as unknown as HTMLElement);
 	const release = openAgentSession('s');
-	await React.act(async () => root.render(React.createElement(LiveAgentMascot, { announce: true })));
+	await React.act(async () => root.render(React.createElement(LiveAgentMascot)));
 	const region = doc.querySelector('[role="status"]')!;
 	assert.equal(region.getAttribute('aria-live'), 'polite');
 	for (const [state, said] of Object.entries({ listening: '', 'needs-you': 'The agent needs your input.', thinking: '', stuck: 'The agent is stuck.' })) {
@@ -30,5 +30,21 @@ test('the rail glyph given announce keeps a polite region that says needs-you an
 	}
 	await React.act(async () => root.unmount());
 	release();
+	uninstall();
+});
+
+test('two glyphs on the page keep one region between them, and it outlives the first one closing', async () => {
+	const { document: doc, uninstall } = installFakeDom();
+	const { createRoot } = load('react-dom/client') as typeof import('react-dom/client');
+	const { LiveAgentMascot } = load('./LiveAgentMascot') as typeof import('./LiveAgentMascot');
+	const first = createRoot(doc.body.appendChild(doc.createElement('div')) as unknown as HTMLElement);
+	const second = createRoot(doc.body.appendChild(doc.createElement('div')) as unknown as HTMLElement);
+	await React.act(async () => first.render(React.createElement(LiveAgentMascot)));
+	await React.act(async () => second.render(React.createElement(LiveAgentMascot)));
+	assert.equal(doc.querySelectorAll('[role="status"]').length, 1);
+	await React.act(async () => first.unmount());
+	assert.equal(doc.querySelectorAll('[role="status"]').length, 1);
+	await React.act(async () => second.unmount());
+	assert.equal(doc.querySelectorAll('[role="status"]').length, 0);
 	uninstall();
 });

@@ -48,17 +48,50 @@ export function agentStateAnnouncement(state: AgentMascotState): string {
 	return '';
 }
 
+// One live region per page however many glyphs are mounted (a rail and an overflow menu can both draw
+// one): the first glyph mounted keeps it. On globalThis, as the status store is, so a module loaded once
+// per remote still agrees.
+type Speakers = { order: object[]; listeners: Set<() => void> };
+const SPEAKERS_KEY = Symbol.for('rocketride.agent.speakers');
+const realm = globalThis as unknown as { [SPEAKERS_KEY]?: Speakers };
+const speakers = (realm[SPEAKERS_KEY] ??= { order: [], listeners: new Set() });
+const changed = (): void => speakers.listeners.forEach((listener) => listener());
+
+/** Whether this glyph (`token`) is the one that keeps the page's live region. */
+function useIsSpeaker(token: object, wanted: boolean): boolean {
+	React.useEffect(() => {
+		if (!wanted) return undefined;
+		speakers.order.push(token);
+		changed();
+		return () => {
+			speakers.order = speakers.order.filter((t) => t !== token);
+			changed();
+		};
+	}, [token, wanted]);
+	return React.useSyncExternalStore(
+		(listener) => {
+			speakers.listeners.add(listener);
+			return () => void speakers.listeners.delete(listener);
+		},
+		() => speakers.order[0] === token,
+		() => false
+	);
+}
+
 /**
  * The agent mascot driven by the live aggregate agent status.
  *
  * @param props.size - Rendered size in px.
  * @param props.zoom - Draws the glyph larger inside the same box (see AgentMascot).
- * @param props.announce - Also keeps the polite live region. It is drawn in the document's body, not
- *   inside the glyph: a rail tab's children are presentational, and a compact rail may be hidden.
+ * @param props.announce - False to never keep the polite live region. By default the first glyph on the
+ *   page keeps it, drawn in the document's body, not inside the glyph: a rail tab's children are
+ *   presentational, and a compact rail may be hidden.
  */
-export const LiveAgentMascot: React.FC<{ size?: number; zoom?: number; announce?: boolean }> = ({ size, zoom, announce }) => {
+export const LiveAgentMascot: React.FC<{ size?: number; zoom?: number; announce?: boolean }> = ({ size, zoom, announce = true }) => {
 	const state = useAgentStatus();
-	const region = announce && typeof document !== 'undefined' && (
+	const [token] = React.useState(() => ({}));
+	const speaker = useIsSpeaker(token, announce);
+	const region = speaker && typeof document !== 'undefined' && (
 		<span role="status" aria-live="polite" aria-atomic="true" style={commonStyles.srOnly}>
 			{agentStateAnnouncement(state)}
 		</span>
