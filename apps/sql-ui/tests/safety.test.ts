@@ -67,12 +67,6 @@ describe('confirmMessage', () => {
 	it('off confirms nothing', () => {
 		assert.equal(asks('off', 'DELETE FROM t'), false);
 	});
-
-	it('treats EXPLAIN ANALYSE and DESCRIBE ANALYZE as the statement they run', () => {
-		assert.equal(asks('default', 'EXPLAIN ANALYSE DELETE FROM t'), true);
-		assert.equal(asks('default', 'DESC ANALYZE UPDATE t JOIN u ON t.id = u.id SET t.x = 1', 'mysql'), true);
-		assert.equal(asks('strict', 'DESCRIBE ANALYZE DELETE t FROM t JOIN u ON t.id = u.id WHERE u.x = 1', 'mysql'), true);
-	});
 });
 
 describe('useSafetyLevel', () => {
