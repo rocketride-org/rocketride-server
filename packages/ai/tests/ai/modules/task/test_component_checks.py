@@ -24,6 +24,7 @@
 
 import sys
 import types
+from typing import List
 
 import pytest
 from rocketlib import IJson, validatePipeline
@@ -1081,11 +1082,24 @@ def test_lifecycle_regions_multi_source_does_not_false_reject_disjoint_starts():
     assert 't3' in problems[0]['message'] and 'bad' in problems[0]['message']
 
 
-def test_lifecycle_regions_linear_time_on_adversarial_many_sources_and_roots():
-    """Many sources and many control roots complete in linear O(V + E) time, never O(|S|*|R|*(V+E))."""
-    import time
+def test_lifecycle_regions_linear_work_on_adversarial_many_sources_and_roots(monkeypatch):
+    """
+    Many sources and many control roots cost a bounded number of region checks, never O(|S|*|R|*(V+E)).
 
+    Counts the work instead of timing it: each region check starts with one reachability pass
+    (``_region_scope``), so the number of passes and the nodes they reach measure the whole cost.
+    """
     from ai.modules.task.component_checks import MAX_CHECKED_INPUTS, lifecycle_region_problems
+
+    passes: List[int] = []
+    real_scope = component_checks._region_scope
+
+    def counted_scope(graph, seeds, single_source):
+        scope = real_scope(graph, seeds, single_source)
+        passes.append(len(scope.reachable))
+        return scope
+
+    monkeypatch.setattr(component_checks, '_region_scope', counted_scope)
 
     # 1) Single source with 400 control roots feeding distinct nodes + a 400-node chain
     components = [{'id': 's0', 'provider': 'rocketride.chat'}]
@@ -1101,10 +1115,9 @@ def test_lifecycle_regions_linear_time_on_adversarial_many_sources_and_roots():
         )
         components.append({'id': f'sub{i}', 'provider': 'rocketride.prompt', 'input': [{'lane': 'text', 'from': rid}]})
 
-    t0 = time.perf_counter()
     assert lifecycle_region_problems({'components': components}, ['s0']) == []
-    elapsed_roots = time.perf_counter() - t0
-    assert elapsed_roots < 0.5, elapsed_roots
+    # One source: one pass over the 1,201 nodes, whatever the number of control roots
+    assert passes == [len(components)]
 
     # 2) 500 sources feeding one hub with 100 control roots
     multi = [{'id': f's{i}', 'provider': 'rocketride.chat'} for i in range(500)]
@@ -1121,10 +1134,10 @@ def test_lifecycle_regions_linear_time_on_adversarial_many_sources_and_roots():
         )
         multi.append({'id': f'sub{i}', 'provider': 'rocketride.prompt', 'input': [{'lane': 'text', 'from': f'r{i}'}]})
 
-    t0 = time.perf_counter()
+    passes.clear()
     assert lifecycle_region_problems({'components': multi}, [f's{i}' for i in range(500)]) == []
-    elapsed_multi = time.perf_counter() - t0
-    assert elapsed_multi < 0.5, elapsed_multi
+    # The 500 sources with the same edges are checked once
+    assert len(passes) == 1 and passes[0] <= len(multi)
 
     # 3) Control edge count over MAX_CHECKED_INPUTS is refused without walking
     too_many = {
@@ -1155,14 +1168,16 @@ def test_lifecycle_regions_linear_time_on_adversarial_many_sources_and_roots():
             inputs.append({'lane': 'text', 'from': f't{i - 1}'})
         chain_comps.append({'id': f'c{i}', 'provider': 'rocketride.prompt', 'input': inputs})
     chain_sources = [f's{i}' for i in range(n_chain)]
-    t0 = time.perf_counter()
+    passes.clear()
     assert lifecycle_region_problems({'schema': 2, 'components': chain_comps}, chain_sources) == []
-    elapsed_chain = time.perf_counter() - t0
-    assert elapsed_chain < 0.5, elapsed_chain
+    # Peeling one source per check would take n_chain passes of ~len(chain_comps) nodes each (O(N^2));
+    # the balanced split separates the chain in a constant number of passes
+    assert len(passes) <= 4, passes
+    assert sum(passes) <= 3 * len(chain_comps), sum(passes)
 
     # Also verify shuffled source order (worst-case for alternating neutral split) stays sub-quadratic
     shuffled_sources = [chain_sources[(i * 97) % n_chain] for i in range(n_chain)]
-    t0 = time.perf_counter()
+    passes.clear()
     assert lifecycle_region_problems({'schema': 2, 'components': chain_comps}, shuffled_sources) == []
-    elapsed_shuffled = time.perf_counter() - t0
-    assert elapsed_shuffled < 0.5, elapsed_shuffled
+    assert len(passes) < n_chain // 4, len(passes)
+    assert sum(passes) <= 8 * len(chain_comps), sum(passes)
