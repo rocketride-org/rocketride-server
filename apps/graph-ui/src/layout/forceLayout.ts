@@ -167,7 +167,8 @@ export const byCodePoint = (a: string, b: string): number => (a < b ? -1 : a > b
  * @param radius - The node radius.
  */
 function moveToFreeSpots(nodes: ISimNode[], radius: number): void {
-	const clear = (node: ISimNode, x: number, y: number, gap: number): boolean => nodes.every((other) => other === node || Math.hypot(x - (other.x as number), y - (other.y as number)) >= gap);
+	// Squared distances: this runs for every spiral step against every node.
+	const clear = (node: ISimNode, x: number, y: number, gap: number): boolean => nodes.every((other) => other === node || (x - (other.x as number)) ** 2 + (y - (other.y as number)) ** 2 >= gap * gap);
 	for (const node of nodes) {
 		const [x, y] = [node.x as number, node.y as number];
 		if (node.fx != null || clear(node, x, y, 2 * radius)) continue;
