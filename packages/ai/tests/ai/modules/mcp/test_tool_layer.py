@@ -430,6 +430,43 @@ async def test_a_destructive_pipe_asks_first(action, ran):
         assert _payload(result)['error_type'] == 'Declined'
 
 
+class UndeclaredSDK(PipeSDK):
+    """A caller whose ``dev.echo`` answers ``interfaces()`` with no ``permission`` at all."""
+
+    async def interfaces(self, address):
+        found = await super().interfaces(address)
+        found.pop('permission')
+        return found
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('sdk', [PipeSDK(None), PipeSDK('admin'), UndeclaredSDK()], ids=['none', 'unknown', 'missing'])
+async def test_a_pipe_whose_permission_is_none_missing_or_unknown_runs_only_through_execute_destructive(sdk):
+    async with Client(_server(sdk), mode='legacy') as client:
+        answers = {tool: await client.call_tool(tool, _pipe({'text': 'hi'})) for tool in sorted(set(TOOL_FOR.values()))}
+
+    for tool, result in answers.items():
+        payload = _payload(result)
+        if tool == 'execute_destructive':
+            assert not result.is_error and payload['result']['outputs'] == [
+                {'input': 'text', 'result': {'answers': ['HI']}}
+            ]
+        else:
+            assert payload['error_type'] == 'WrongTool' and payload['tool'] == 'execute_destructive'
+    assert sdk.submitted == ['@me/dev.echo:3']
+
+
+@pytest.mark.asyncio
+async def test_a_pipe_with_no_permission_asks_first_as_a_destructive_one_does():
+    sdk = PipeSDK(None)
+    answer = _Answer('decline')
+    async with Client(_server(sdk), mode=MODERN, elicitation_callback=answer) as client:
+        result = await client.call_tool('execute_destructive', _pipe({'text': 'hi'}))
+
+    assert len(answer.asked) == 1 and '@me/dev.echo:3' in answer.asked[0]
+    assert sdk.submitted == [] and _payload(result)['error_type'] == 'Declined'
+
+
 class InlineSDK(PipeSDK):
     """A caller whose engine lists one node of each permission, and one published under another namespace."""
 
@@ -705,6 +742,21 @@ async def test_a_deployed_pipe_runs_now_only_through_the_tool_for_its_permission
             assert payload['error_type'] == 'WrongTool' and payload['tool'] == right
             assert '@Alpha/dev.echo:3' in payload['message']
     assert sdk.read == ['@Alpha/dev.echo:3'] * 3 and sdk.ran == [('deploy.run', '@Alpha')]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('permission', [None, 'admin'])
+async def test_a_deployed_pipe_with_no_known_permission_runs_now_only_through_execute_destructive(permission):
+    sdk = DeployedSDK(permission)
+    async with Client(_server(sdk), mode='legacy') as client:
+        answers = {tool: _payload(await client.call_tool(tool, _run_now())) for tool in sorted(set(TOOL_FOR.values()))}
+
+    for tool, payload in answers.items():
+        if tool == 'execute_destructive':
+            assert payload['result']['token'] == RUN
+        else:
+            assert payload['error_type'] == 'WrongTool' and payload['tool'] == 'execute_destructive'
+    assert sdk.ran == [('deploy.run', '@Alpha')]
 
 
 @pytest.mark.asyncio

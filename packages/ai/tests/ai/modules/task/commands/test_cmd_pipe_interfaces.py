@@ -30,7 +30,8 @@ the spec the control held when the answer began.
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -127,3 +128,102 @@ async def test_a_run_of_an_apps_own_pipe_names_the_app_version_it_was_loaded_fro
     assert 'app' not in own
     assert apps['rung'] == 'spec'
     assert apps['app'] == {'appId': 'store.viewer', 'pipe': 'viewer-ui/pipelines/summarize.pipe', 'version': 3}
+
+
+# ---- a published pipe's answer: its permission is the most its nodes can do ------------------------
+
+#: What the catalog declares for each shipped node the published specs below name
+CATALOG = {
+    'rocketride.reader': {'permission': 'read'},
+    'rocketride.writer': {'permission': 'write'},
+    'rocketride.wiper': {'permission': 'destructive'},
+    # A shipped node whose service declares nothing, or a value the engine would refuse
+    'rocketride.silent': {},
+    'rocketride.odd': {'permission': 'admin'},
+    # A user-published node that marks itself read: its author's word, never trusted
+    'acme.reader': {'permission': 'read'},
+    'reader': {'permission': 'read'},
+}
+
+
+def _published(monkeypatch, *providers: str):
+    """A caller and a ``cmd_pipe`` stand-in whose ``@me`` publication of ``acme.docBrain`` pins a spec of ``providers``.
+
+    The resolution, the rail's node resolution and the catalog lookup are the stand-ins; the
+    permission (``pipe_permission``, ``node_permission``) is the real rule.
+    """
+    import ai.modules.task.node_store as node_store
+    import ai.modules.task.services_catalog as services_catalog
+
+    artifact = {
+        'schema': 2,
+        'components': [{'id': f'node_{i}', 'provider': provider, 'config': {}} for i, provider in enumerate(providers)],
+    }
+
+    async def resolve(account_info, pipeline, *, strict=True):
+        return {}
+
+    def lookup_in(nodes):
+        async def lookup(provider):
+            return CATALOG.get(provider)
+
+        return lookup
+
+    monkeypatch.setattr(node_store, 'resolve', resolve)
+    monkeypatch.setattr(services_catalog, 'lookup_in', lookup_in)
+
+    resolution = SimpleNamespace(
+        pin=SimpleNamespace(rung='me', version=4, deployment=SimpleNamespace(team=None)),
+        target=SimpleNamespace(address=SimpleNamespace(developer_id='acme', pipe_id='docBrain')),
+        artifact=artifact,
+        control=None,
+    )
+    commands = MagicMock()
+    commands._account_info = SimpleNamespace(userId='user-1', organization={'id': 'org-1', 'teams': []})
+    commands._server.resolve_target = AsyncMock(return_value=resolution)
+    commands.build_response = lambda request, body: body
+    return commands
+
+
+async def _published_permission(monkeypatch, *providers: str) -> str:
+    commands = _published(monkeypatch, *providers)
+    body = await DeployPipeCommands._deploy_interfaces(commands, {}, {'address': 'acme.docBrain'})
+    assert (body['address'], body['rung'], body['version']) == ('acme.docBrain', 'me', 4)
+    return body['permission']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('providers', 'permission'),
+    [
+        (('rocketride.reader',), 'read'),
+        (('rocketride.reader', 'rocketride.writer'), 'write'),
+        (('rocketride.reader', 'rocketride.writer', 'rocketride.wiper'), 'destructive'),
+        (('rocketride.wiper', 'rocketride.reader'), 'destructive'),
+    ],
+)
+async def test_a_published_pipes_answer_reports_the_most_permissive_of_its_nodes(monkeypatch, providers, permission):
+    """A published pipe's ``permission`` is the most any of its nodes can do, read through the catalog."""
+    assert await _published_permission(monkeypatch, *providers) == permission
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'outsider',
+    [
+        'acme.reader',  # a user-published node: its own ``read`` mark is not trusted
+        'reader',  # a bare-named node, outside every namespace
+        'rocketride.unknown',  # a shipped name the catalog does not know (or does not serve the caller)
+        'rocketride.silent',  # a shipped node whose service declares no permission
+        'rocketride.odd',  # a declared value the engine would refuse
+    ],
+)
+async def test_a_published_pipe_with_a_node_outside_rocketride_or_unknown_is_destructive(monkeypatch, outsider):
+    """One node the platform cannot vouch for makes the whole pipe destructive, however read-only the rest is."""
+    assert await _published_permission(monkeypatch, 'rocketride.reader', outsider) == 'destructive'
+
+
+@pytest.mark.asyncio
+async def test_a_published_pipe_with_no_nodes_is_destructive(monkeypatch):
+    """An empty spec declares nothing, so it is counted as the most it could be."""
+    assert await _published_permission(monkeypatch) == 'destructive'

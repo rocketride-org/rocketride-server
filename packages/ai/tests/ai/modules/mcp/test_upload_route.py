@@ -225,3 +225,21 @@ async def test_saving_into_org_asks_first_and_declining_stops_it(monkeypatch):
     assert asked['resultType'] == 'input_required' and '@org/up/a.bin' in json.dumps(asked['inputRequests'])
     assert no['structuredContent']['error_type'] == 'Declined'
     assert files == {}
+
+
+def test_a_callers_33rd_live_link_drops_their_oldest_and_no_one_elses(monkeypatch):
+    clock = [1_000_000.0]
+    monkeypatch.setattr(registry_mod, '_now', lambda: clock[0])
+    tasks = registry_mod.TaskRegistry()
+    cap = registry_mod.MAX_UPLOAD_LINKS_PER_CALLER
+    assert cap == 32
+    bobs = tasks.issue_upload_link('up/bob.bin', 'rr_bob')
+    alices = [tasks.issue_upload_link(f'up/{i}.bin', 'rr_alice') for i in range(cap)]
+    assert all(tasks.upload_link(link.nonce) == link for link in alices)
+
+    newest = tasks.issue_upload_link('up/newest.bin', 'rr_alice')
+
+    assert tasks.upload_link(alices[0].nonce) is None and tasks.redeem_upload_link(alices[0].nonce) is None
+    assert [tasks.upload_link(link.nonce) for link in alices[1:]] == alices[1:]
+    assert tasks.upload_link(newest.nonce) == newest
+    assert tasks.upload_link(bobs.nonce) == bobs
