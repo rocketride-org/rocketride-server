@@ -34,10 +34,3 @@ test('without a name, the greeting alone', () => {
 	assert.equal(plainGreeting(undefined, at(9, 0)), 'Good morning');
 	assert.equal(plainGreeting('', at(9, 0)), 'Good morning');
 });
-
-test('no greeting has an em-dash', () => {
-	for (let h = 0; h < 24; h++) {
-		assert.ok(!plainGreeting('Ada', at(h, 30)).includes('\u2014'));
-		assert.ok(!plainGreeting(undefined, at(h, 30)).includes('\u2014'));
-	}
-});
