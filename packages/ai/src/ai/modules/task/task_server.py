@@ -86,7 +86,7 @@ import threading
 import uuid
 from collections import OrderedDict, deque
 from collections.abc import Mapping, MutableMapping
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Deque, List
 from fastapi import WebSocket
 from dataclasses import dataclass, field, replace
@@ -2524,10 +2524,13 @@ class TaskServer(DAPBase):
 
         The withdrawal tells each run it ends as it reaches it (``remove_task``);
         one a call drops before that has left the registry by then, and its
-        listeners would never hear its end.
+        listeners would never hear its end. The end goes out whole even when
+        the call is cancelled meanwhile: it counts as told
+        (``TaskControl.run_ended``) as soon as it starts going out, and the
+        withdrawal sends no second one.
         """
         if self._is_withdrawn(control):
-            await self._announce_ended(control, 'unpublished')
+            await asyncio.shield(self._announce_ended(control, 'unpublished'))
         return self._check_engine_available(control)
 
     def copy_withdrawn(
@@ -3371,12 +3374,13 @@ class TaskServer(DAPBase):
         engine_key_value, reason = told
 
         # The control goes now; its holds by the one hold rule, which may
-        # stop an engine and so cannot run on this synchronous path. One
+        # stop an engine and so cannot run on this synchronous path, and then
+        # the dashboard hears it removed, as from ``remove_task``. One
         # already gone is left alone: a subscription made since waits for the
-        # address's next run (``remove_task``)
+        # address's next run (``remove_task``), and its removal was told
         if self._task_control.get(control.key) is control:
             self._forget_control(control, keep_hold=True)
-            self._release_holds_soon(control, reason)
+            self._in_background(self._removed(control, reason), f'Removing task "{control.id}"')
         raise TaskError(
             TaskError.ENGINE_UNAVAILABLE,
             f'The engine serving {control.address!r} was stopped ({reason}); call again to re-resolve',
@@ -3648,7 +3652,8 @@ class TaskServer(DAPBase):
         # _repoint_superseded), and its requests still open finish on what they
         # opened on. A source that drives itself (a listener, a poller, a scan)
         # is not repointed: a call to it is refused until it is stopped
-        async with self._engines.control_start_lock(key, pin.version) as (gate, failed_meanwhile):
+        async with AsyncExitStack() as held:
+            gate, failed_meanwhile = await held.enter_async_context(self._engines.control_start_lock(key, pin.version))
             running = [c for c in self._task_control.lookup(key) if c.live]
             existing = next((c for c in running if c.version == pin.version), None)
             if existing is not None:
@@ -3689,7 +3694,9 @@ class TaskServer(DAPBase):
                 )
                 # The rung may have stopped serving the source since the call read it, before the withdrawal is
                 # stamped: the call may then look for another copy. Or it published another version while the run was
-                # being moved (``left``): the call then looks at the same rung again, if it named it
+                # being moved (``left``): the call then looks at the same rung again, if it named it. Read once the
+                # start gate is left, so the calls queued behind it wait for no store read
+                await held.aclose()
                 why = await self._no_longer_serves(pin, parsed, source, account_info) or left
                 if why:
                     refused.left_copy = (
@@ -4801,6 +4808,29 @@ class TaskServer(DAPBase):
         # Step 1: the one hold rule, in the background
         self._in_background(self.release_holds(control, reason), f'Releasing the holds of task "{control.id}"')
 
+    async def _removed(self, control: TaskControl, reason: str) -> None:
+        """
+        The end of ``remove_task`` for a control a synchronous path dropped (``_check_engine_available``).
+
+        Args:
+            control: The control, out of the registry, its holds still on its engines.
+            reason: Why an engine stops, when this was its last hold.
+        """
+        # Step 1: every hold by the one hold rule; then the dashboard hears the removal
+        await self.release_holds(control, reason)
+        await self._tell_removed(control)
+
+    async def _tell_removed(self, control: TaskControl) -> None:
+        """Tell the dashboard subscribers of ``control``'s user that it was removed."""
+        await self.broadcast_server_event(
+            EVENT_TYPE.DASHBOARD,
+            {
+                'event': 'apaevt_dashboard',
+                'body': {'action': 'task_removed', 'timestamp': time.time(), 'taskId': control.id},
+            },
+            user_id=control.userId,
+        )
+
     async def settle_drains(self, control: TaskControl) -> None:
         """
         Let go of every engine ``control`` drains once its requests there have ended.
@@ -4977,14 +5007,7 @@ class TaskServer(DAPBase):
         await self.release_holds(control, reason)
 
         # Notify dashboard subscribers
-        await self.broadcast_server_event(
-            EVENT_TYPE.DASHBOARD,
-            {
-                'event': 'apaevt_dashboard',
-                'body': {'action': 'task_removed', 'timestamp': time.time(), 'taskId': control.id},
-            },
-            user_id=control.userId,
-        )
+        await self._tell_removed(control)
 
         # Log task removal for audit trail and debugging
         self.debug_message(f'Task status for "{control.id}" removed')
