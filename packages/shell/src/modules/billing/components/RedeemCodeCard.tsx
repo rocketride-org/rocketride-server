@@ -95,11 +95,10 @@ export const RedeemCodeCard: React.FC = () => {
 	const isError = result?.kind === 'error';
 	return (
 		<SettingsCard header="Redeem a code">
-			<form onSubmit={handleSubmit} noValidate>
+			<form className="rr-set-redeem" onSubmit={handleSubmit} noValidate>
 				<div className="rr-set-inline">
 					<input
 						className={`rr-set-input${isError ? ' is-error' : ''}`}
-						style={{ maxWidth: 320 }}
 						value={code}
 						onChange={(e) => {
 							setCode(e.target.value);
@@ -117,7 +116,7 @@ export const RedeemCodeCard: React.FC = () => {
 					</SettingsButton>
 				</div>
 				{result && (
-					<p id="rr-redeem-msg" role={isError ? 'alert' : 'status'} className={isError ? 'rr-set-error' : 'rr-set-note'} style={{ margin: '-6px 0 14px' }}>
+					<p id="rr-redeem-msg" role={isError ? 'alert' : 'status'} className={isError ? 'rr-set-error' : 'rr-set-note'}>
 						{result.text}
 					</p>
 				)}

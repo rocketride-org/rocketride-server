@@ -114,7 +114,7 @@ export function ServicePageView({ type, ctx, connections, onAdd, onEdit }: IServ
 										</span>
 									</OpenableRow>
 									{connection.problem && (
-										<div style={{ padding: '0 0 10px' }}>
+										<div className="rr-set-acproblem">
 											<Banner variant="warning">{connection.problem}</Banner>
 										</div>
 									)}

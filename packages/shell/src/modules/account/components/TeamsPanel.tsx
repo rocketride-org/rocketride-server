@@ -225,7 +225,7 @@ export const TeamsPanel: React.FC<TeamsPanelProps> = (props) => {
 					</form>
 				)}
 				{error && naming !== null && (
-					<p className="rr-set-error" role="alert" style={{ margin: '0 0 14px' }}>
+					<p className="rr-set-error" role="alert">
 						{error}
 					</p>
 				)}
@@ -408,7 +408,7 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 						) : (
 							<p className="rr-set-empty">Everyone in the workspace is on {team.name}.</p>
 						)}
-						<div className="rr-set-actions" style={{ paddingBottom: 0 }}>
+						<div className="rr-set-actions">
 							<SettingsButton onClick={() => setAdding(null)}>Cancel</SettingsButton>
 							<SettingsButton variant="primary" disabled={busy || !adding.length} onClick={() => void add()}>
 								Add to {team.name}
@@ -457,7 +457,7 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 								<div className="rr-set-person-ask">
 									<div className="rr-set-form" role="group" aria-label={`${p.displayName}'s permissions on ${team.name}`}>
 										<PermGrid value={editing.perms} onChange={(next) => setEditing({ userId: p.userId, perms: next })} />
-										<div className="rr-set-actions" style={{ paddingBottom: 0 }}>
+										<div className="rr-set-actions">
 											<SettingsButton onClick={() => setEditing(null)} disabled={busy}>
 												Cancel
 											</SettingsButton>
@@ -614,7 +614,7 @@ const AppsCard: React.FC<IAppsCardProps> = ({ profile, listId, listName, people 
 		>
 			<p className="rr-set-note">{note}</p>
 			{picking && (
-				<div role="group" aria-label={`Add an app to ${listName}`} style={{ paddingBottom: 14 }}>
+				<div className="rr-set-picker" role="group" aria-label={`Add an app to ${listName}`}>
 					<p className="rr-set-note">From your Desktop</p>
 					{choices.length ? (
 						choices.map((a) => (
@@ -634,7 +634,7 @@ const AppsCard: React.FC<IAppsCardProps> = ({ profile, listId, listName, people 
 					) : (
 						<p className="rr-set-empty">Everything on your Desktop is already here.</p>
 					)}
-					<div className="rr-set-actions" style={{ paddingBottom: 0 }}>
+					<div className="rr-set-actions">
 						<SettingsButton onClick={() => setPicking(false)}>Done</SettingsButton>
 					</div>
 				</div>

@@ -340,7 +340,7 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({ keys, teams, homeTea
 					</div>
 				)}
 				{error && (
-					<p className="rr-set-error" role="alert" style={{ margin: '0 0 14px' }}>
+					<p className="rr-set-error" role="alert">
 						{error}
 					</p>
 				)}

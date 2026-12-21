@@ -31,15 +31,15 @@ export function workspacesOf(profile: ConnectResult | null, authUser: ConnectRes
 
 /** A workspace's mark: its first letter on a small ink square. */
 const WorkspaceMark: React.FC<{ name: string }> = ({ name }) => (
-	<span aria-hidden="true" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flex: 'none', width: 20, height: 20, marginRight: 8, borderRadius: 5, background: 'var(--rr-text-primary)', color: 'var(--rr-bg-default)', fontSize: 11, fontWeight: 700 }}>
+	<span className="rr-set-wsmark" aria-hidden="true">
 		{(name.trim()[0] ?? '?').toUpperCase()}
 	</span>
 );
 
 /** "Current" with a tick, where a button would be. */
 const CurrentMark: React.FC = () => (
-	<span className="rr-set-note" style={{ display: 'inline-flex', alignItems: 'center', margin: 0 }}>
-		<Check size={12} style={{ marginRight: 4 }} />
+	<span className="rr-set-note is-tick">
+		<Check size={12} />
 		Current
 	</span>
 );
@@ -115,7 +115,7 @@ export const OrganizationPanel: React.FC<OrganizationPanelProps> = ({ profile, a
 		<div className="rr-set-stack">
 			<p className="rr-set-lead">Each workspace has its own Desktop, teams and bell. Switch to work in another one.</p>
 			{error && (
-				<p className="rr-set-error" role="alert" style={{ margin: '12px 0 0' }}>
+				<p className="rr-set-error" role="alert">
 					{error}
 				</p>
 			)}
@@ -129,7 +129,6 @@ export const OrganizationPanel: React.FC<OrganizationPanelProps> = ({ profile, a
 							<form
 								key={w.id}
 								className="rr-set-inline"
-								style={{ borderTop: list[0] === w ? 0 : undefined }}
 								onSubmit={(e) => {
 									e.preventDefault();
 									const next = renaming.name.trim();
@@ -158,9 +157,9 @@ export const OrganizationPanel: React.FC<OrganizationPanelProps> = ({ profile, a
 						<React.Fragment key={w.id}>
 							<div className="rr-set-row">
 								<div className="rr-set-row-main">
-									<b style={{ display: 'flex', alignItems: 'center', minWidth: 0 }}>
+									<b className="rr-set-wsname">
 										<WorkspaceMark name={w.name} />
-										<span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{w.name}</span>
+										<span>{w.name}</span>
 									</b>
 									<span>{isCurrent ? 'Showing now. Your Desktop opens here.' : admin ? 'Admin.' : 'Member.'}</span>
 								</div>
@@ -197,7 +196,7 @@ export const OrganizationPanel: React.FC<OrganizationPanelProps> = ({ profile, a
 			{/* Add workspace: unfolds a name field under the list */}
 			{onCreate &&
 				(adding === null ? (
-					<div className="rr-set-actions" style={{ paddingBottom: 0 }}>
+					<div className="rr-set-actions">
 						<SettingsButton variant="primary" onClick={() => setAdding('')}>
 							<Plus size={14} />
 							Add workspace
@@ -222,7 +221,7 @@ export const OrganizationPanel: React.FC<OrganizationPanelProps> = ({ profile, a
 								<span>Workspace name</span>
 								<input className="rr-set-input" value={adding} onChange={(e) => setAdding(e.target.value)} autoFocus />
 							</label>
-							<div className="rr-set-actions" style={{ paddingBottom: 0 }}>
+							<div className="rr-set-actions">
 								<SettingsButton onClick={() => setAdding(null)} disabled={busy}>
 									Cancel
 								</SettingsButton>

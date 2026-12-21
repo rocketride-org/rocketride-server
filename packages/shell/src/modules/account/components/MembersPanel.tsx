@@ -147,7 +147,7 @@ export const MembersPanel: React.FC<MembersPanelProps> = ({ members, teams, prof
 							Invite people
 						</SettingsButton>
 					) : (
-						<span className="rr-set-note" style={{ margin: 0 }}>
+						<span className="rr-set-note">
 							Only workspace admins can invite.
 						</span>
 					)
@@ -173,7 +173,7 @@ export const MembersPanel: React.FC<MembersPanelProps> = ({ members, teams, prof
 					);
 				})}
 				{isOrgAdmin && joined.length === 1 && joined[0]?.userId === me && !invited.length && (
-					<p className="rr-set-note" style={{ margin: '0 0 14px', paddingLeft: 44 }}>
+					<p className="rr-set-note is-indent">
 						Invite people to share apps with them.
 					</p>
 				)}
@@ -194,7 +194,7 @@ export const MembersPanel: React.FC<MembersPanelProps> = ({ members, teams, prof
 								{isOrgAdmin && (
 									<span className="rr-set-pacts">
 										{sent === m.userId ? (
-											<span className="rr-set-note" style={{ margin: 0, lineHeight: '28px' }}>
+											<span className="rr-set-note">
 												Sent
 											</span>
 										) : (
@@ -271,8 +271,8 @@ const InviteForm: React.FC<IInviteFormProps> = ({ ws, teams, defaultId, members,
 	};
 
 	return (
-		<form className="rr-set-form" style={{ borderTop: '1px solid var(--rr-border)' }} onSubmit={(e) => void submit(e)} noValidate aria-label={`Invite people to ${ws}`}>
-			<p className="rr-set-note" style={{ margin: 0 }}>
+		<form className="rr-set-form rr-set-invite" onSubmit={(e) => void submit(e)} noValidate aria-label={`Invite people to ${ws}`}>
+			<p className="rr-set-note">
 				Someone who already has a RocketRide account joins straight away. Anyone else gets an email.
 			</p>
 			<label className="rr-set-field">
@@ -284,7 +284,7 @@ const InviteForm: React.FC<IInviteFormProps> = ({ ws, teams, defaultId, members,
 				<input className="rr-set-input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Their name" autoComplete="off" maxLength={60} />
 			</label>
 			{teams.length > 0 && (
-				<fieldset className="rr-set-field is-group">
+				<fieldset className="rr-set-field">
 					<legend>Teams</legend>
 					<div className="rr-set-pick">
 						{teams.map((t) => (
@@ -296,7 +296,7 @@ const InviteForm: React.FC<IInviteFormProps> = ({ ws, teams, defaultId, members,
 					</div>
 				</fieldset>
 			)}
-			<fieldset className="rr-set-field is-group">
+			<fieldset className="rr-set-field">
 				<legend>Role</legend>
 				<div className="rr-set-pick">
 					<label>
@@ -310,11 +310,11 @@ const InviteForm: React.FC<IInviteFormProps> = ({ ws, teams, defaultId, members,
 				</div>
 			</fieldset>
 			{error && (
-				<p className="rr-set-error" role="alert" style={{ margin: 0 }}>
+				<p className="rr-set-error" role="alert">
 					{error}
 				</p>
 			)}
-			<div className="rr-set-actions" style={{ paddingBottom: 0 }}>
+			<div className="rr-set-actions">
 				<SettingsButton onClick={onClose} disabled={busy}>
 					Cancel
 				</SettingsButton>

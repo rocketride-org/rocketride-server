@@ -75,13 +75,13 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({ profile, authUser, o
 	return (
 		<div className="rr-set-stack">
 			{/* The face: initials, name, email */}
-			<div style={{ display: 'flex', alignItems: 'center' }}>
-				<span aria-hidden="true" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flex: 'none', width: 56, height: 56, marginRight: 16, borderRadius: '50%', background: 'var(--rr-bg-surface-alt)', color: 'var(--rr-text-primary)', fontSize: 18, fontWeight: 700 }}>
+			<div className="rr-set-me">
+				<span className="rr-set-me-av" aria-hidden="true">
 					{initials(savedName, email)}
 				</span>
-				<div style={{ minWidth: 0 }}>
-					<b style={{ display: 'block', fontSize: 18, fontWeight: 700, lineHeight: 1.3, letterSpacing: '-0.3px' }}>{savedName || email}</b>
-					<span style={{ color: 'var(--rr-text-secondary)' }}>{email}</span>
+				<div className="rr-set-me-main">
+					<b>{savedName || email}</b>
+					<span>{email}</span>
 				</div>
 			</div>
 
@@ -104,16 +104,16 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({ profile, authUser, o
 					</label>
 					<label className="rr-set-field">
 						<span>Email</span>
-						<input className="rr-set-input" value={email} readOnly aria-readonly="true" style={who?.emailVerified ? { paddingRight: 90 } : undefined} />
+						<input className={who?.emailVerified ? 'rr-set-input has-tick' : 'rr-set-input'} value={email} readOnly aria-readonly="true" />
 						{who?.emailVerified && (
-							<em className="rr-set-note" style={{ position: 'absolute', right: 10, bottom: 9, margin: 0, display: 'inline-flex', alignItems: 'center', fontStyle: 'normal' }}>
-								<Check size={12} style={{ marginRight: 4 }} />
+							<em className="rr-set-note is-tick">
+								<Check size={12} />
 								Verified
 							</em>
 						)}
 					</label>
 					{edited && (
-						<div className="rr-set-actions" style={{ paddingBottom: 0 }}>
+						<div className="rr-set-actions">
 							<SettingsButton onClick={() => setName(null)} disabled={saving}>
 								Cancel
 							</SettingsButton>

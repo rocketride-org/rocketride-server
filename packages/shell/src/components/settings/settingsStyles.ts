@@ -138,6 +138,12 @@ const SETTINGS_CSS = [
 	`.rr-set-card > .rr-set-note:last-child{margin:4px 0 14px}`,
 	`.rr-set-p{margin:12px 0}`,
 	`.rr-set-error{margin:6px 0 0;font:${T.small};color:${C.error}}`,
+	`.rr-set-card > .rr-set-error{margin:0 0 14px}`,
+	`.rr-set .rr-set-stack > .rr-set-error{margin-top:12px}`,
+	`.rr-set .rr-set-card-head > .rr-set-note{margin:0}`,
+	// A tick and a word ("Current", "Verified") where a button would be
+	`.rr-set-note.is-tick{display:inline-flex;align-items:center;margin:0}`,
+	`.rr-set-note.is-tick > svg{margin-right:4px}`,
 	`.rr-set-row{display:flex;align-items:center;padding:14px 0;border-top:1px solid ${C.line}}`,
 	`.rr-set .rr-set-row > * + *{margin-left:16px}`,
 	`.rr-set-card h4 + .rr-set-row,.rr-set-card > .rr-set-row:first-child,.rr-set-note + .rr-set-row,.rr-set-inline:first-child{border-top:0}`,
@@ -147,6 +153,7 @@ const SETTINGS_CSS = [
 	`.rr-set-btns{display:flex;align-items:center;flex:none}`,
 	`.rr-set .rr-set-btns > * + *{margin-left:8px}`,
 	`.rr-set-actions{display:flex;justify-content:flex-end;padding-bottom:14px}`,
+	`.rr-set-stack > .rr-set-actions,.rr-set-form .rr-set-actions,.rr-set-ask .rr-set-actions,.rr-set-picker .rr-set-actions{padding-bottom:0}`,
 	`.rr-set .rr-set-actions > * + *{margin-left:8px}`,
 
 	// An app's settings: the section's name and apps, then one row per setting with its mark when changed.
@@ -180,8 +187,10 @@ const SETTINGS_CSS = [
 	`.rr-set-input[readonly]{background:${C.soft};color:${C.text2}}`,
 	`select.rr-set-input{cursor:pointer}`,
 	`.rr-set-field{display:block;position:relative}`,
-	`.rr-set-field.is-group{margin:0;padding:0;border:0;min-width:0}`,
+	`.rr-set fieldset.rr-set-field{margin:0;padding:0;border:0;min-width:0}`,
 	`.rr-set-field > span,.rr-set-field > legend{display:block;margin-bottom:6px;padding:0;font:${T.small};font-weight:600;color:${C.text2}}`,
+	`.rr-set-field > .rr-set-note.is-tick{position:absolute;right:10px;bottom:9px;font-style:normal}`,
+	`.rr-set-input.has-tick{padding-right:90px}`,
 	`.rr-set-form{padding:16px 0}`,
 	`.rr-set .rr-set-form > * + *{margin-top:14px}`,
 	`.rr-set-inline{display:flex;align-items:center;padding:14px 0;border-top:1px solid ${C.line}}`,
@@ -199,9 +208,8 @@ const SETTINGS_CSS = [
 	`.rr-set-link{display:inline;height:auto;margin:0;padding:0;border:0;background:none;font:inherit;font-weight:600;color:${C.text};text-decoration:underline;cursor:pointer}`,
 	`.rr-set-link:hover{opacity:.75}`,
 	`.rr-set-btn.is-danger{color:${C.error};border-color:currentColor;background:transparent}`,
-	`.rr-set-ask{padding:0 0 14px}`,
+	`.rr-set-ask,.rr-set-picker{padding:0 0 14px}`,
 	`.rr-set-ask .rr-set-p{margin:0 0 10px}`,
-	`.rr-set-ask .rr-set-actions{padding-bottom:0}`,
 
 	// A row's "..." menu
 	`.rr-set-menu-wrap{position:relative;display:inline-flex;flex:none}`,
@@ -255,6 +263,25 @@ const SETTINGS_CSS = [
 	`.rr-set .rr-set-pacts > * + *{margin-left:4px}`,
 	`.rr-set-pacts .rr-set-btn{height:28px;padding:0 8px}`,
 	`.rr-set-person-ask{padding-left:44px}`,
+	`.rr-set .rr-set-card > .rr-set-note.is-indent{margin:0 0 14px;padding-left:44px}`,
+	`.rr-set-pacts > .rr-set-note{margin:0;line-height:28px}`,
+	// The invite form unfolds under the card's head; its rows sit flush
+	`.rr-set-invite{border-top:1px solid ${C.line}}`,
+	`.rr-set .rr-set-invite > .rr-set-note,.rr-set .rr-set-invite > .rr-set-error{margin:0}`,
+	// You, at the top of Profile
+	`.rr-set-me{display:flex;align-items:center}`,
+	`.rr-set-me-av{display:inline-flex;align-items:center;justify-content:center;flex:none;width:56px;height:56px;margin-right:16px;border-radius:50%;background:var(--rr-bg-surface-alt);color:${C.text};font-size:18px;font-weight:700}`,
+	`.rr-set-me-main{min-width:0}`,
+	`.rr-set-me-main > b{display:block;font-size:18px;font-weight:700;line-height:1.3;letter-spacing:-.3px}`,
+	`.rr-set-me-main > span{color:${C.text2}}`,
+	// A workspace: its first letter on a small ink square, then its name
+	`.rr-set-row-main b.rr-set-wsname{display:flex;align-items:center;min-width:0}`,
+	`.rr-set-wsname > span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}`,
+	`.rr-set-wsmark{display:inline-flex;align-items:center;justify-content:center;flex:none;width:20px;height:20px;margin-right:8px;border-radius:5px;background:${C.text};color:${C.panel};font-size:11px;font-weight:700}`,
+	// Redeem a code: a short field, its answer right under it
+	`.rr-set-redeem .rr-set-input{max-width:320px}`,
+	`.rr-set-redeem .rr-set-inline + p{margin:-6px 0 14px}`,
+	`.rr-set-card.is-top{margin-bottom:16px}`,
 	`.rr-set-teamlink{display:flex;align-items:center;box-sizing:border-box;width:calc(100% + 24px);margin:0 -12px;padding:14px 12px;border:0;border-top:1px solid ${C.line};border-radius:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}`,
 	`.rr-set-teamlink:first-child{border-top:0}`,
 	`.rr-set-teamlink:hover{background:${C.soft}}`,
@@ -296,6 +323,7 @@ const SETTINGS_CSS = [
 	`.rr-set-acfrom{color:${C.text2};overflow:hidden;text-overflow:ellipsis}`,
 	`.rr-set-acnone{margin:10px 0;color:${C.text2}}`,
 	`.rr-set-acadd{padding:6px 0 8px}`,
+	`.rr-set-acproblem{padding:0 0 10px}`,
 	`.rr-set-acbad{font:${T.small};font-weight:600;color:${C.error}}`,
 	`.rr-set-acwarn{font:${T.small};font-weight:600;color:var(--rr-color-warning)}`,
 	`.rr-set-acbadge{display:inline-flex;align-items:center;flex:none;height:24px;padding:0 10px;border-radius:12px;font:${T.label};white-space:nowrap;background:${C.soft};box-shadow:0 0 0 1px ${C.line}}`,

@@ -84,7 +84,7 @@ import type { RegistryEntry, RegistrySection, SettingsRegistry } from '../compon
 import type { SettingsLook, SettingValue } from '../components/workspace/types';
 import { SettingsNav } from '../components/settings/SettingsNav';
 import { SettingsCloseContext } from '../components/settings/SettingsCloseContext';
-import { RowMenu, SettingsButton } from '../components/settings/SettingsParts';
+import { RowMenu, SettingsButton, SettingsCard } from '../components/settings/SettingsParts';
 import { injectSettingsStyles } from '../components/settings/settingsStyles';
 import { mergeSettingsSections } from '../components/settings/settingsMerge';
 import { getSettingsDeep, onSettingsDeep, setSettingsDeep } from '../components/settings/settingsDeep';
@@ -776,14 +776,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 
 				{/* Subscribe prompt: data-driven off the section's app rows */}
 				{bannerApp && (
-					<div className="rr-set-card" style={{ marginBottom: 16 }}>
+					<SettingsCard className="is-top">
 						<div className="rr-set-row">
 							<div className="rr-set-row-main">{bannerApp.name ?? bannerApp.id} requires a subscription. These settings apply once it is active.</div>
 							<SettingsButton variant="primary" onClick={() => handleSubscribe(bannerApp)}>
 								Subscribe to {bannerApp.name ?? 'RocketRide'}
 							</SettingsButton>
 						</div>
-					</div>
+					</SettingsCard>
 				)}
 
 				{!hasAny && <div style={styles.noResults}>{query ? 'No settings matched your search.' : 'No settings defined.'}</div>}
@@ -799,7 +799,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 
 				{/* Rich sections matching a search: one row each, to open it. */}
 				{richMatches.length > 0 && (
-					<div className="rr-set-card" style={{ marginBottom: 16 }}>
+					<SettingsCard className="is-top">
 						{richMatches.map((rich) => (
 							<div key={rich.id} className="rr-set-row">
 								<div className="rr-set-row-main">
@@ -808,7 +808,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 								<SettingsButton onClick={() => handleNavSelect(rich.id)}>Open</SettingsButton>
 							</div>
 						))}
-					</div>
+					</SettingsCard>
 				)}
 
 				{visibleSections.map((sec) => (
