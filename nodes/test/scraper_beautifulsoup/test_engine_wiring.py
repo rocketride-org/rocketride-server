@@ -41,6 +41,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from rocketlib import IJson
 from rocketlib.config import ConfigError
 
 NODES_SRC = Path(__file__).resolve().parents[2] / 'src' / 'nodes'
@@ -237,6 +238,66 @@ def test_validate_config_rejects_an_unpinned_allow_list():
     )
     with pytest.raises(ValueError):
         endpoint.validateConfig(False)
+
+
+def engine_endpoint(sources, **params):
+    """An IEndpoint whose parameters come as the engine hands them: an IJson, arrays included."""
+    endpoint = IEndpoint.__new__(IEndpoint)
+    endpoint.endpoint = MagicMock(name='endpoint')
+    endpoint.endpoint.serviceConfig = {'parameters': IJson({'sources': sources, **params})}
+    return endpoint
+
+
+@pytest.mark.parametrize(
+    'allow, patterns',
+    [
+        ([], []),
+        ([{'allowPattern': '^https://news\\.example/'}], ['^https://news\\.example/']),
+        (
+            [{'allowPattern': '^https://news\\.example/'}, {'allowPattern': '^https://other\\.example/'}],
+            ['^https://news\\.example/', '^https://other\\.example/'],
+        ),
+    ],
+)
+def test_the_engines_allow_list_rows_reach_the_fetcher(allow, patterns):
+    sources = json.dumps([{'name': 'a', 'kind': 'feed', 'url': 'https://news.example/feed'}])
+    endpoint = engine_endpoint(sources, urlAllowList=allow)
+    # The engine's array, not a Python list: what the source used to refuse
+    assert not isinstance(endpoint.endpoint.serviceConfig['parameters']['urlAllowList'], list)
+
+    endpoint.validateConfig(False)
+    assert scan(endpoint) == ['a']
+    assert [p.pattern for p in endpoint._fetcher.allow_patterns] == patterns
+
+
+def test_the_engines_allow_list_is_enforced_on_a_url_it_does_not_match():
+    sources = json.dumps([{'name': 'a', 'kind': 'feed', 'url': 'https://elsewhere.example/feed'}])
+    endpoint = engine_endpoint(sources, urlAllowList=[{'allowPattern': '^https://news\\.example/'}])
+    scan(endpoint)
+    with pytest.raises(FetchError, match='not in the allow-list'):
+        endpoint._fetcher.check_url('https://elsewhere.example/feed')
+
+
+def test_the_engines_unpinned_allow_list_row_still_fails_the_source():
+    sources = json.dumps([{'name': 'a', 'kind': 'feed', 'url': 'https://news.example/feed'}])
+    endpoint = engine_endpoint(sources, urlAllowList=[{'allowPattern': 'news\\.example'}])
+    with pytest.raises(ValueError, match='must start with a literal'):
+        endpoint.validateConfig(False)
+    with pytest.raises(ValueError, match='must start with a literal'):
+        scan(endpoint)
+
+
+def test_a_parameter_conversion_error_is_raised_not_read_as_no_parameters(monkeypatch):
+    # An empty dict here would read as a source with no settings and hide the real error
+    class Broken:
+        @staticmethod
+        def toDict(value):
+            raise TypeError('cannot convert')
+
+    monkeypatch.setattr(sys.modules[IEndpoint.__module__], 'IJson', Broken)
+    endpoint = engine_endpoint(json.dumps([]), urlAllowList=[])
+    with pytest.raises(TypeError, match='cannot convert'):
+        endpoint._params()
 
 
 # -- tools through IInstance ----------------------------------------------

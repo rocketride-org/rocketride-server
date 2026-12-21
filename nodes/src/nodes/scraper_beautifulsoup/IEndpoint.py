@@ -49,7 +49,7 @@ from typing import Any, Callable, Dict, List
 
 from ai.common.schema import Answer
 from ai.common.utils import config_int
-from rocketlib import IEndpointBase, warning
+from rocketlib import IEndpointBase, IJson, warning
 
 from .IGlobal import DEFAULT_MAX_BODY_CHARS, build_fetcher
 from .scrape_fetch import Fetcher
@@ -73,10 +73,13 @@ class IEndpoint(IEndpointBase):
     _fetcher: Fetcher
 
     def _params(self) -> Dict[str, Any]:
+        # The engine hands the parameters as IJson, arrays such as urlAllowList included. Plain
+        # dicts and lists let the allow-list and sources parsers recognise a list.
         try:
-            return self.endpoint.serviceConfig['parameters'] or {}
+            params = self.endpoint.serviceConfig['parameters']
         except Exception:
             return {}
+        return IJson.toDict(params) or {}
 
     def _load_specs(self) -> List[SourceSpec]:
         params = self._params()
