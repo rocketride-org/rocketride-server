@@ -48,7 +48,8 @@
 			"type": "array",
 			"optional": true,
 			"minItems": 0,
-			"items": {
+			"item": {
+				"name": "entry",
 				"type": "object",
 				"properties": ["tool_python.moduleName"]
 			}
