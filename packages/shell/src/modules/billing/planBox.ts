@@ -22,8 +22,9 @@
 
 /**
  * The Desktop's plan box, as rules: which alert the box shows, which actions
- * it offers and to whom, and the sizes other Desktop parts lay out around.
- * Pure functions and constants only, so they are tested without a DOM.
+ * it offers and to whom, and its words. Where the Desktop puts it is the
+ * Desktop's (desktop/planLayout.ts). Pure functions and constants only, so
+ * they are tested without a DOM.
  */
 
 import { formatCount } from '../account/components/billingReads';
@@ -80,91 +81,6 @@ export function planActions(held: boolean, alert: PlanAlert, isAdmin: boolean): 
 	if (alert === 'due') return { big: 'manage', links: ['tokens'] };
 	if (alert === 'out' || alert === 'low') return { big: 'tokens', links: ['manage'] };
 	return { big: null, links: ['manage', 'tokens'] };
-}
-
-// =============================================================================
-// SIZES
-// =============================================================================
-
-/** The open plan box's width, in px. */
-export const PLAN_CARD_WIDTH = 288;
-
-/** The ring's size in the open box, in px. */
-export const PLAN_RING_OPEN = 80;
-
-/** The ring's size when the box is minimised to it, in px. */
-export const PLAN_RING_MINIMISED = 44;
-
-/** The space between the apps and the open plan box, in px. */
-export const PLAN_GAP = 24;
-
-/** Below this window width (px) the plan box starts minimised when no choice is saved. */
-export const MINIMISED_BELOW = 1280;
-
-/** From this window width (px) the plan box hangs at the window's right edge, under the host's account button. */
-export const RAIL_MIN_WIDTH = 761;
-
-/** The least space the Desktop's content keeps from the window's left edge when it moves aside for the open card, in px. */
-export const RAIL_LEFT_EDGE = 32;
-
-/** The space the Desktop's header keeps from the minimised ring, in px. */
-const RING_GAP = 12;
-
-/** The space between the host's header and the plan box hung under it, in px. */
-export const PLAN_RAIL_TOP_GAP = 12;
-
-/**
- * Whether the plan box hangs at the window's right edge: the host says where, and the window is wide enough.
- *
- * @param anchor - Where the host's account button is, when the host passes it.
- * @param windowWidth - The window's width in px.
- * @returns True to hang the box at the right edge.
- */
-export function railOn(anchor: { right: number; top: number } | undefined, windowWidth: number): boolean {
-	return !!anchor && windowWidth >= RAIL_MIN_WIDTH;
-}
-
-/**
- * How the Desktop's content keeps clear of the hung, open card: it first
- * moves left, as far as the window's left edge allows, and only then gives
- * up width at its right. Minimised, the ring needs no room.
- *
- * @param view - The content's left and right edges, in px from the window's left, where they would be without this room.
- * @param windowWidth - The window's width without its scrollbar, in px.
- * @param rightInset - The card's distance from the window's right edge, in px.
- * @param open - Whether the box is open.
- * @returns How far the content moves left (`shift`) and the padding it takes on its right (`pad`), in px.
- */
-export function railRoom(view: { left: number; right: number }, windowWidth: number, rightInset: number, open: boolean): { shift: number; pad: number } {
-	if (!open) return { shift: 0, pad: 0 };
-	const need = Math.max(0, Math.round(view.right - (windowWidth - (PLAN_CARD_WIDTH + rightInset + PLAN_GAP))));
-	const shift = Math.min(need, Math.max(0, Math.round(view.left - RAIL_LEFT_EDGE)));
-	return { shift, pad: need - shift };
-}
-
-/**
- * How far the header keeps clear of the minimised ring under the host's
- * account button, where the window leaves less than the ring and a gap at
- * the content's right.
- *
- * @param viewRight - The content's right edge, in px from the window's left.
- * @param windowWidth - The window's width without its scrollbar, in px.
- * @param rightInset - The ring's distance from the window's right edge, in px.
- * @returns The padding the header takes on its right, in px.
- */
-export function ringRoom(viewRight: number, windowWidth: number, rightInset: number): number {
-	return Math.max(0, Math.round(viewRight - (windowWidth - (PLAN_RING_MINIMISED + rightInset + RING_GAP))));
-}
-
-/**
- * Whether the plan box is minimised: the saved choice, else the window's default.
- *
- * @param pref - The saved choice, or undefined when none is saved.
- * @param windowWidth - The window's width in px.
- * @returns True when the box shows only its ring; with no saved choice, true under {@link MINIMISED_BELOW}.
- */
-export function isMinimised(pref: boolean | undefined, windowWidth: number): boolean {
-	return pref ?? windowWidth < MINIMISED_BELOW;
 }
 
 // =============================================================================

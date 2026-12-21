@@ -4,12 +4,15 @@
 // =============================================================================
 
 // =============================================================================
-// DESKTOP HEADER STYLES — the greeting's fade, the pencil and its tip
+// DESKTOP HEADER STYLES — the greeting's fade, the pencil and its tip, and
+// where the plan box sits in the header
 // =============================================================================
 //
 // Inline styles cannot do :hover, media queries or keyframes, so the header's
 // few rules live in one stylesheet injected once per document. Colours come
 // from the --k-* set (themes/deskTokens.ts) with the light value as fallback.
+
+import { PB } from '../billing/components/planBoxStyles';
 
 /** Id of the injected stylesheet. */
 const STYLE_ID = 'rr-dk-head';
@@ -28,6 +31,14 @@ export const EDIT_TIP = 'rr-dk-edit-tip';
 export const EDIT_TIP_SIDE = 'is-side';
 /** On the pencil: kept in place but not shown (the name is not given yet). */
 export const EDIT_WAITING = 'is-waiting';
+/** The plan box's own line under the greeting, and the ring's place in the greeting row. */
+export const PLAN_LINE = 'rr-dk-pb-line';
+/** On the plan box's line: the centred Day 1 look. */
+export const PLAN_LINE_CENTRE = 'is-centre';
+/** On the plan box's line: a phone. */
+export const PLAN_LINE_PHONE = 'is-phone';
+
+const PLAN_BOX = `.${PLAN_LINE}>.${PB.box}`;
 
 const CSS = [
 	'@keyframes rr-dk-fade{from{opacity:0}}',
@@ -42,6 +53,12 @@ const CSS = [
 	`.${EDIT_TIP}.${EDIT_TIP_SIDE}{top:50%;left:calc(100% + 8px);transform:translateY(-50%)}`,
 	`.${EDIT_WRAP}:hover .${EDIT_BUTTON}:not(.${EDIT_WAITING})+.${EDIT_TIP}{visibility:visible;opacity:1;transition:opacity .12s .3s,visibility 0s .3s}`,
 	`[data-rr-kbd] .${EDIT_BUTTON}:focus+.${EDIT_TIP}{visibility:visible;opacity:1;transition:opacity .12s,visibility 0s}`,
+	// The plan box on its own line under the greeting (a narrow window, a phone): it opens and folds at once
+	`${PLAN_BOX},${PLAN_BOX} *{transition:none!important}`,
+	`${PLAN_BOX}{max-width:360px}`,
+	`.${PLAN_LINE}.${PLAN_LINE_CENTRE}>.${PB.box}{margin-right:auto}`,
+	`.${PLAN_LINE}.${PLAN_LINE_PHONE}>.${PB.box}{max-width:none}`,
+	`.${PLAN_LINE}.${PLAN_LINE_PHONE}>.${PB.box}:not(.${PB.folded}){padding:16px}`,
 	// A phone: no tip, and a 44px tap around the 32px circle
 	`@media (max-width:600px){.${EDIT_TIP}{display:none}.${EDIT_BUTTON}::after{content:'';position:absolute;top:-6px;right:-6px;bottom:-6px;left:-6px}}`,
 	`@media (prefers-reduced-motion:reduce){.${HEAD_ENTER}{-webkit-animation-duration:.15s;animation-duration:.15s}.${NAME_IN}{-webkit-animation:none;animation:none}}`,

@@ -59,7 +59,7 @@ import { useTileStyle } from './useTileStyle';
 import { createShellDesktopAdapter, defaultLaunch, launchAgent, settleWrite } from './adapter';
 import { isAgent } from './launch';
 import { dayPart } from './greeting';
-import { EDIT_BUTTON, EDIT_TIP, EDIT_TIP_SIDE, EDIT_WAITING, EDIT_WRAP, HEAD_ENTER, NAME_IN, injectHeaderStyles } from './headerStyles';
+import { EDIT_BUTTON, EDIT_TIP, EDIT_TIP_SIDE, EDIT_WAITING, EDIT_WRAP, HEAD_ENTER, NAME_IN, PLAN_LINE, PLAN_LINE_CENTRE, PLAN_LINE_PHONE, injectHeaderStyles } from './headerStyles';
 import { installKeyboardMode } from '../../util/keyboardMode';
 import { ComposedGrid, ComposedHeader, day1GridStyle } from './ComposedDesktop';
 import { endsDay1, markFirstDay, useArrivals, useComposed } from './useComposed';
@@ -67,10 +67,9 @@ import { useFlip } from './useFlip';
 import type { Day1Layout, Day1TileSize } from './day1Layout';
 import { PlanTokensCard } from '../billing/components/PlanTokensCard';
 import { usePlanBoxMinimised } from '../billing/usePlanBoxMinimised';
-import { isMinimised, MINIMISED_BELOW, railOn } from '../billing/planBox';
+import { isMinimised, MINIMISED_BELOW, PLAN_COLUMN_WIDTH, railOn } from './planLayout';
 import { shownPlan } from '../billing/platform';
 import { PlanRail, useRailRoom } from './PlanRail';
-import { PB } from '../billing/components/planBoxStyles';
 import { useViewportSize } from '../../hooks/useViewportSize';
 import { useAuthUser } from '../../hooks/useAuthUser';
 import type { DesktopAdapter, DesktopApp, DesktopViewProps } from './types';
@@ -78,9 +77,6 @@ import type { DesktopAdapter, DesktopApp, DesktopViewProps } from './types';
 // =============================================================================
 // STYLES
 // =============================================================================
-
-/** The plan box's column width beside the desktop. */
-const PLAN_COLUMN_WIDTH = 260;
 
 /** The gap between the desktop and the plan box (and between them when stacked). */
 const DESKTOP_GAP = 32;
@@ -1423,7 +1419,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const isPhone = windowWidth <= 600;
 	// Without room for the plan box's rail, its minimised ring sits at the right of the greeting row
 	const ringInHead = inFlow && !open;
-	const planLineClass = isPhone ? `${PB.line} ${PB.phone}` : day1.layout ? `${PB.line} ${PB.centre}` : PB.line;
+	const planLineClass = isPhone ? `${PLAN_LINE} ${PLAN_LINE_PHONE}` : day1.layout ? `${PLAN_LINE} ${PLAN_LINE_CENTRE}` : PLAN_LINE;
 	const editIconPx = isPhone ? 18 : 16;
 	const editWords = editing ? COPY.doneEditing : COPY.editDesktop;
 	const pencil = doc && (
@@ -1480,7 +1476,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 						</div>
 					)}
 					{ringInHead && (
-						<div className={PB.line} style={S.ring} data-flip-key="plan" data-flip-kind="lt">
+						<div className={PLAN_LINE} style={S.ring} data-flip-key="plan" data-flip-kind="lt">
 							<PlanTokensCard minimisable windowWidth={windowWidth} />
 						</div>
 					)}

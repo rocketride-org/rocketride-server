@@ -29,8 +29,6 @@
  * keyboard ring reads `data-rr-kbd` on the document element.
  */
 
-import { PLAN_CARD_WIDTH } from '../planBox';
-
 /** Id of the injected stylesheet. */
 const STYLE_ID = 'rr-dk-plan-box';
 
@@ -69,10 +67,6 @@ export const PB = {
 	cta: 'rr-dk-pb-cta',
 	link: 'rr-dk-pb-link',
 	instant: 'is-instant',
-	rail: 'rr-dk-pb-rail',
-	line: 'rr-dk-pb-line',
-	centre: 'is-centre',
-	phone: 'is-phone',
 } as const;
 
 /** The open card's padding, in px. */
@@ -88,8 +82,6 @@ const T = '.46s cubic-bezier(0.22,1,0.36,1)';
 const B = `.${PB.box}`;
 const F = `${B}.${PB.folded}`;
 const DARK = ":root[data-rr-mode='dark']";
-/** In the rail the open card is the rail's width: its words keep their open width while the box folds and opens, so they never rewrap. */
-const RAIL_IN = PLAN_CARD_WIDTH - 2 * PAD;
 
 const CSS = [
 	`${B}{position:relative;pointer-events:auto;display:flex;flex-direction:column;box-sizing:border-box;width:100%;margin-left:auto;padding:${PAD}px;border-radius:22px;background:var(--k-tile,#fff);color:var(--rr-text-primary);font-family:var(--rr-font-family);text-align:left;box-shadow:0 1px 2px rgba(10,10,10,.03),0 10px 32px -12px rgba(10,10,10,.14);transition:width ${T},padding ${T},border-radius ${T},box-shadow .24s}`,
@@ -127,8 +119,10 @@ const CSS = [
 	`.${PB.clip}{min-height:0;overflow:hidden;margin:0 -${RING_ROOM}px;padding:0 ${RING_ROOM}px}`,
 	`.${PB.full} .${PB.in}{display:flex;flex-direction:column;align-items:flex-start}`,
 	`.${PB.full} .${PB.in}>*+*{margin-top:2px}`,
-	`.${PB.rail} .${PB.more} .${PB.in}{width:${RAIL_IN}px}`,
-	`.${PB.rail} .${PB.full} .${PB.in}{width:${RAIL_IN - TOP_RIGHT - SLOT}px}`,
+	// Where the host sets --rr-pb-open (the Desktop's rail), the words keep the open card's width while the box folds
+	// and opens, so they never rewrap; elsewhere the variable is unset, the width is invalid and falls back to auto
+	`.${PB.more} .${PB.in}{width:calc(var(--rr-pb-open) - ${2 * PAD}px)}`,
+	`.${PB.full} .${PB.in}{width:calc(var(--rr-pb-open) - ${2 * PAD + TOP_RIGHT + SLOT}px)}`,
 	`.${PB.name}{font-size:18px;font-weight:700;line-height:1.3;letter-spacing:-.3px;white-space:nowrap;color:var(--rr-text-primary)}`,
 	`.${PB.cap}{font-size:12px;font-weight:400;line-height:1.45;color:var(--rr-text-secondary);text-wrap:balance}`,
 	`.${PB.in}>.${PB.badge}{display:inline-flex;align-items:center;height:20px;margin:6px 0 2px;padding:0 8px;border-radius:999px;font-size:11px;font-weight:600;line-height:1.3;white-space:nowrap}`,
@@ -180,14 +174,8 @@ const CSS = [
 	`${F} .${PB.fold}{top:0;right:0;width:44px;height:44px;opacity:1}`,
 	`${F} .${PB.fold}:hover{background:transparent}`,
 	`${F} .${PB.fold} svg{opacity:0}`,
-	// The open card on its own line under the greeting (a narrow window, a phone): opens and folds at once
-	`.${PB.line}>${B},.${PB.line}>${B} *{transition:none!important}`,
 	// A fold or open the window's width made: at once
 	`${B}.${PB.instant},${B}.${PB.instant} *{transition:none!important}`,
-	`.${PB.line}>${B}{max-width:360px}`,
-	`.${PB.line}.${PB.centre}>${B}{margin-right:auto}`,
-	`.${PB.line}.${PB.phone}>${B}{max-width:none}`,
-	`.${PB.line}.${PB.phone}>${B}:not(.${PB.folded}){padding:16px}`,
 	`@media (max-width:600px){.${PB.fold}::after{content:'';position:absolute;top:-8px;right:-8px;bottom:-8px;left:-8px}}`,
 	`@media (prefers-reduced-motion:reduce){${B},${B} *{transition:none!important}.${PB.alert}.${PB.pop}{-webkit-animation:none;animation:none}}`,
 ].join('');

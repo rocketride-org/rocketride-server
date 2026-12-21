@@ -22,13 +22,12 @@
 
 /**
  * node:test suite for the plan box's rules: which alert shows, which actions
- * an admin is offered (a member none), when the box starts minimised, the
- * ring's share, and the room kept clear for the box at the right edge.
+ * an admin is offered (a member none), the ring's share, and its words.
  */
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { allowanceCaption, isMinimised, planActions, planAlert, planName, railRoom, ringPercent } from './planBox';
+import { allowanceCaption, planActions, planAlert, planName, ringPercent } from './planBox';
 import { PLATFORM_APP_ID, PLATFORM_APP_NAME } from './platform';
 
 test('a member is offered nothing, on any plan and in any state', () => {
@@ -60,13 +59,6 @@ test('past due wins over being out; 0 or less is out; otherwise no alert', () =>
 	assert.equal(planAlert(true, 'active', 50, 1000), null);
 });
 
-test('the box starts minimised under 1280px wide, and a saved choice wins', () => {
-	assert.equal(isMinimised(undefined, 390), true);
-	assert.equal(isMinimised(undefined, 1920), false);
-	assert.equal(isMinimised(false, 390), false);
-	assert.equal(isMinimised(true, 1920), true);
-});
-
 test('the ring is the share of the allowance left, full with no allowance, empty at 0 or less', () => {
 	assert.equal(ringPercent(880, 1000), 88);
 	assert.equal(ringPercent(1500, 1000), 100);
@@ -82,15 +74,6 @@ test("the plan's name: a held plan's own, else Free plan", () => {
 	assert.equal(planName({ appId: PLATFORM_APP_ID, status: 'active', plan: 'Pro' }), 'Pro plan');
 	assert.equal(planName({ appId: PLATFORM_APP_ID, status: 'active', plan: 'Team Plan' }), 'Team Plan');
 	assert.equal(planName({ appId: PLATFORM_APP_ID, status: 'active', plan: null }), `${PLATFORM_APP_NAME} plan`);
-});
-
-test('beside the open card the apps move left as far as the window allows, then narrow; minimised they stay', () => {
-	// 1440 wide, the 880 column centred: it moves 48px left and keeps its width
-	assert.deepEqual(railRoom({ left: 280, right: 1160 }, 1440, 16, true), { shift: 48, pad: 0 });
-	// 1100 wide: it moves to the left edge, then gives up the rest at its right
-	assert.deepEqual(railRoom({ left: 110, right: 990 }, 1100, 16, true), { shift: 78, pad: 140 });
-	assert.deepEqual(railRoom({ left: 32, right: 600 }, 1100, 16, true), { shift: 0, pad: 0 });
-	assert.deepEqual(railRoom({ left: 280, right: 1160 }, 1440, 16, false), { shift: 0, pad: 0 });
 });
 
 test('the caption says how often the tokens come: a month or a year for a held plan, every so many days for Free', () => {

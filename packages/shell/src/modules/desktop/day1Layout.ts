@@ -23,7 +23,7 @@
 //
 // This file is pure: no React, no DOM.
 
-import { PLAN_CARD_WIDTH, PLAN_GAP } from '../billing/planBox';
+import { PLAN_CARD_WIDTH, PLAN_GAP } from './planLayout';
 import { DESK_COLUMN_MAX, type TileStyle } from './tileStyle';
 
 // =============================================================================

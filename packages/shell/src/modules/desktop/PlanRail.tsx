@@ -28,9 +28,8 @@
 
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { PLAN_CARD_WIDTH, PLAN_RAIL_TOP_GAP, railRoom, ringRoom } from '../billing/planBox';
-import { PB } from '../billing/components/planBoxStyles';
-import { DESK_CONTENT_MAX } from './tileStyle';
+import { columnRoom, NO_ROOM, PLAN_CARD_WIDTH, PLAN_RAIL_TOP_GAP } from './planLayout';
+import type { RailRoom } from './planLayout';
 
 /** Where the host's account button is: its distance from the window's right edge, and the header's bottom, both in px. */
 export interface PlanRailAnchor {
@@ -41,26 +40,9 @@ export interface PlanRailAnchor {
 }
 
 /**
- * How the content keeps clear of the hung box, in px: the root's left margin
- * (0 or less) and its padding at each side, which together put the centred
- * column where it clears the open card; and the header's padding beside the ring.
- */
-export interface RailRoom {
-	margin: number;
-	left: number;
-	right: number;
-	ring: number;
-}
-
-const NO_ROOM: RailRoom = { margin: 0, left: 0, right: 0, ring: 0 };
-
-/**
  * How the Desktop's content keeps clear of the hung box, measured from the
- * Desktop's root. The content is a column of at most {@link DESK_CONTENT_MAX}
- * px centred in the root: beside the open card it moves left only as far as
- * it must to clear it, as far as the window's left edge allows, and only
- * then narrows. Measured again whenever the window's width, the anchor or
- * the box's state change.
+ * Desktop's root ({@link columnRoom}). Measured again whenever the window's
+ * width, the anchor or the box's state change.
  *
  * @param rootRef - The Desktop's root element.
  * @param anchor - Where the box hangs, or undefined when it does not.
@@ -87,35 +69,14 @@ export function useRailRoom(rootRef: React.RefObject<HTMLElement>, anchor: PlanR
 	return room;
 }
 
-/**
- * The room for a root at its own place: where its centred column sits, then
- * where it must sit beside the card, as the root's margin and padding.
- *
- * @param root - The root's left and right edges without any room, in px from the window's left.
- * @param width - The page's width without its scrollbar, in px.
- * @param rightInset - The box's distance from the window's right edge, in px.
- * @param open - Whether the box is open.
- * @returns The room.
- */
-export function columnRoom(root: { left: number; right: number }, width: number, rightInset: number, open: boolean): RailRoom {
-	const w = Math.min(DESK_CONTENT_MAX, root.right - root.left);
-	const left = Math.round(root.left + (root.right - root.left - w) / 2);
-	const column = { left, right: left + w };
-	if (!open) return { ...NO_ROOM, ring: ringRoom(column.right, width, rightInset) };
-	const { shift, pad } = railRoom(column, width, rightInset, true);
-	if (!shift && !pad) return NO_ROOM;
-	// The root's padding hems the column in where it goes; past the root's own left edge, the root moves too
-	const to = { left: column.left - shift, right: column.right - shift - pad };
-	const margin = Math.min(0, to.left - root.left);
-	return { margin, left: to.left - root.left - margin, right: root.right + margin - to.right, ring: 0 };
-}
-
 /** The fixed column: the card's width; only the box itself takes the pointer. */
 const railStyle = (anchor: PlanRailAnchor): CSSProperties => ({
 	position: 'fixed',
 	top: anchor.top + PLAN_RAIL_TOP_GAP,
 	right: anchor.right,
 	width: PLAN_CARD_WIDTH,
+	// The open card's width, which its words keep while the box folds and opens (planBoxStyles)
+	['--rr-pb-open' as string]: `${PLAN_CARD_WIDTH}px`,
 	// Under the host's sticky header (50) and its menus (60), so the account menu opens over the box
 	zIndex: 40,
 	pointerEvents: 'none',
@@ -132,7 +93,7 @@ const railStyle = (anchor: PlanRailAnchor): CSSProperties => ({
  */
 export function PlanRail({ anchor, children }: { anchor: PlanRailAnchor; children: React.ReactNode }): React.ReactElement {
 	return (
-		<div className={PB.rail} style={railStyle(anchor)} data-rr-plan-rail="">
+		<div style={railStyle(anchor)} data-rr-plan-rail="">
 			{children}
 		</div>
 	);
