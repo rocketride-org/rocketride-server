@@ -136,10 +136,11 @@ describe('document side', () => {
 		const fake = fakeChannel();
 		const first = bridge.attachDocumentHost({ channel: fake.channel });
 		const second = bridge.attachDocumentHost({ channel: fake.channel });
-		fake.deliver('state:connections', [A]);
+		// [B], not [A]: the store is shared with the tests above, which leave [A] in it
+		fake.deliver('state:connections', [B]);
 		active.set('acme.p1:db_1');
 		document.dispatchEvent(new Event('visibilitychange'));
-		assert.deepEqual(store.list(), [A]);
+		assert.deepEqual(store.list(), [B]);
 		assert.deepEqual(fake.sent, [['active', null], ['active', 'acme.p1:db_1'], ['active', 'acme.p1:db_1']]);
 		// A panel being hidden must not claim the active key
 		Object.assign(document, { visibilityState: 'hidden' });
