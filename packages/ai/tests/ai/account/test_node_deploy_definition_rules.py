@@ -217,6 +217,86 @@ async def test_a_type_the_rail_holds_since_the_servers_last_read_is_no_new_type(
     assert stale == [1]
 
 
+@pytest.fixture
+def platform_rail(monkeypatch):
+    """
+    The upload on the platform's org of a server with no review step, the node store reading the declarations
+    from the rail's own rows (no stand-in): it has read them once, and found none.
+    """
+    monkeypatch.setattr(account, 'platform_org_id', lambda: 'org-1')
+    monkeypatch.setattr(account, 'review_ladder', False)
+    for name, value in (
+        ('_declarations', []),
+        ('_declarations_unreadable', False),
+        ('_refreshes_begun', 0),
+        ('_refresh_kept', 0),
+        ('_unknown_type_read', None),
+        ('_unknown_type_read_at', None),
+    ):
+        monkeypatch.setattr(node_store, name, value)
+    forget_credential_types()
+    yield
+    forget_credential_types()
+
+
+ACTOR = {'userId': 'u1', 'displayName': 'u1'}
+
+
+def _served_types():
+    from ai.credentials.credential_types import credential_types
+
+    return {kind.name for kind in credential_types()}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'binding, stored',
+    [
+        (None, True),
+        ('enabled', True),
+        ('errored', True),
+        ('removed', True),
+        ('disabled', False),
+    ],
+    ids=['missing', 'enabled-on-another-version', 'errored', 'removed', 'disabled'],
+)
+async def test_a_new_type_comes_in_public_only_where_the_publish_serves_it(platform_rail, binding, stored):
+    """
+    A publish moves the ``@public`` binding and enables it, except one its owner disabled: only enable lifts that.
+    A version published there would then serve no type, so the upload is refused before anything is stored.
+    """
+    await _add(_conn(), _package(), **({'deployTo': '@public'} if binding else {}))
+    if binding not in (None, 'enabled'):
+        await account.deployments_set_state('org-1', '@public', 'acme.echo', binding, ACTOR)
+
+    data = _with_credentials(OWN_TYPE)
+    if stored:
+        await _add(_conn(), data, deployTo='@public')
+        assert [entry['version'] for entry in await _versions()] == [2, 1]
+        assert (await account.deployments_get('org-1', '@public', 'acme.echo'))['state'] == 'enabled'
+        assert 'qa_acme_own' in _served_types()
+    else:
+        with pytest.raises(node_deploy.NodePackageInvalid) as refused:
+            await _add(_conn(), data, deployTo='@public')
+        assert "'qa_acme_own', which is no credential type the server knows" in str(refused.value)
+        assert "The node's `@public` deployment is disabled" in str(refused.value)
+        assert [entry['version'] for entry in await _versions()] == [1]
+        binding_now = await account.deployments_get('org-1', '@public', 'acme.echo')
+        assert (binding_now['state'], binding_now['version']) == ('disabled', 1)
+        assert 'qa_acme_own' not in _served_types()
+
+
+@pytest.mark.asyncio
+async def test_a_publish_to_a_disabled_public_binding_that_brings_no_type_is_stored_as_on_develop(platform_rail):
+    """The binding moves and stays disabled: the owner's kill switch, which only enable lifts."""
+    await _add(_conn(), _package(), deployTo='@public')
+    await account.deployments_set_state('org-1', '@public', 'acme.echo', 'disabled', ACTOR)
+
+    await _add(_conn(), _package(), deployTo='@public')
+    binding_now = await account.deployments_get('org-1', '@public', 'acme.echo')
+    assert (binding_now['state'], binding_now['version']) == ('disabled', 2)
+
+
 @pytest.mark.asyncio
 async def test_a_type_that_comes_in_public_still_keeps_the_loader_rules(served, platform):
     platform(True, False)

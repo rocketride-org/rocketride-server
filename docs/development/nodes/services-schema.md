@@ -319,7 +319,9 @@ connections API serve the types the platform's public nodes declare, for every
 caller, so the upload refuses a type no node the server serves declares, unless
 the same upload publishes the version to `@public` on the platform's
 organization (`deployTo: '@public'`) on a server with no review step: that
-binding makes the server read the platform's declarations again. A node's own
+binding makes the server read the platform's declarations again. A publish
+leaves a disabled `@public` deployment disabled, and a disabled one serves no
+type, so there the upload is refused until it is enabled or removed. A node's own
 version on `@public` is the form every validate reads, so a new version that
 changes it is refused unless it is published there in the same way. A
 field's short name is what the node reads from the fields it is handed. The

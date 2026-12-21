@@ -266,7 +266,9 @@ def own_definition(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
-def summary_record(node: Dict[str, Any], upload: bool = False, brings_type: bool = False) -> Dict[str, Any]:
+def summary_record(
+    node: Dict[str, Any], upload: bool = False, brings_type: bool = False, public_disabled: bool = False
+) -> Dict[str, Any]:
     """
     The summary and the credential declaration of an uploaded node, for its rail row.
 
@@ -281,6 +283,8 @@ def summary_record(node: Dict[str, Any], upload: bool = False, brings_type: bool
             and start.
         brings_type: With ``upload``: the same upload publishes the version to ``@public`` on the platform's org,
             on a server with no review step (``_check_credentials``).
+        public_disabled: With ``upload``: it would, but the node's ``@public`` deployment is disabled, which a
+            publish leaves so: the refusal of a new type says so.
 
     Returns:
         ``{summary}``, with ``declaration`` when the definition's credentials block declares a form.
@@ -303,7 +307,7 @@ def summary_record(node: Dict[str, Any], upload: bool = False, brings_type: bool
     except Exception as e:  # noqa: BLE001 - the engine's sentence is the refusal
         raise NodePackageInvalid(f'The engine refuses the definition of {node.get("nodeId")}: {e}') from None
     if upload:
-        _check_upload_rules(node, definition, entry, brings_type)
+        _check_upload_rules(node, definition, entry, brings_type, public_disabled)
     record: Dict[str, Any] = {'summary': summary}
     declaration = declaration_of(definition)
     if declaration is not None:
@@ -315,7 +319,9 @@ class CredentialFormDiffers(NodePackageInvalid):
     """The engine refuses a declared credential form: a node the server serves declares its type otherwise."""
 
 
-async def upload_record(node: Dict[str, Any], brings_type: bool = False) -> Dict[str, Any]:
+async def upload_record(
+    node: Dict[str, Any], brings_type: bool = False, public_disabled: bool = False
+) -> Dict[str, Any]:
     """
     :func:`summary_record` for an upload, with the platform's declarations read as a validate reads them.
 
@@ -327,7 +333,7 @@ async def upload_record(node: Dict[str, Any], brings_type: bool = False) -> Dict
 
     Args:
         node: The version's ``metadata.node`` (``inspect_package``'s result).
-        brings_type: As :func:`summary_record` takes it.
+        brings_type, public_disabled: As :func:`summary_record` takes them.
 
     Returns:
         As :func:`summary_record`.
@@ -339,11 +345,11 @@ async def upload_record(node: Dict[str, Any], brings_type: bool = False) -> Dict
 
     await read_credential_types(node)
     try:
-        return await asyncio.to_thread(summary_record, node, True, brings_type)
+        return await asyncio.to_thread(summary_record, node, True, brings_type, public_disabled)
     except CredentialFormDiffers:
         if not await node_store.read_again(f'an uploaded credential form of {node.get("nodeId")} differs'):
             raise
-    return await asyncio.to_thread(summary_record, node, True, brings_type)
+    return await asyncio.to_thread(summary_record, node, True, brings_type, public_disabled)
 
 
 async def read_credential_types(node: Dict[str, Any]) -> None:
@@ -387,7 +393,11 @@ PATTERN_READABLE_LENGTH = 80
 
 
 def _check_upload_rules(
-    node: Dict[str, Any], definition: Dict[str, Any], entry: Dict[str, Any], brings_type: bool = False
+    node: Dict[str, Any],
+    definition: Dict[str, Any],
+    entry: Dict[str, Any],
+    brings_type: bool = False,
+    public_disabled: bool = False,
 ) -> None:
     """
     Refuse an uploaded node whose own definition the server would refuse at every validate and start.
@@ -405,6 +415,7 @@ def _check_upload_rules(
         entry: That definition as the engine expanded it, for the rules read against the node's schema.
         brings_type: The same upload publishes the version to ``@public`` on the platform's org, on a server with
             no review step.
+        public_disabled: It would, but the node's ``@public`` deployment is disabled.
 
     Raises:
         NodePackageInvalid: The definition breaks one of these rules; the message names it.
@@ -413,7 +424,7 @@ def _check_upload_rules(
     _check_field_rules(name, definition, entry)
     if 'credentials' in definition:
         schema = {key: entry[key] for key in ('properties', 'params', 'capabilities') if key in entry}
-        _check_credentials(str(node.get('nodeId') or ''), definition, schema, brings_type)
+        _check_credentials(str(node.get('nodeId') or ''), definition, schema, brings_type, public_disabled)
 
 
 def _check_field_rules(name: str, definition: Dict[str, Any], entry: Dict[str, Any]) -> None:
@@ -501,14 +512,17 @@ def _field_descriptors(entry: Dict[str, Any]) -> List[Tuple[str, Dict[str, Any]]
     return found
 
 
-def _check_credentials(node_id: str, definition: Dict[str, Any], schema: Dict[str, Any], brings_type: bool) -> None:
+def _check_credentials(
+    node_id: str, definition: Dict[str, Any], schema: Dict[str, Any], brings_type: bool, public_disabled: bool = False
+) -> None:
     """
     Refuse a credentials block the server's loader rules or the platform's form of its type refuse.
 
     Validate, start and the connections API serve the types the platform's public nodes declare, for every caller
     (``credential_types``). A type only this node declares is taken only with ``brings_type``: the version is then
     bound to ``@public`` on the platform's org, and that binding reads the declarations again. Anywhere else they
-    would refuse it, and the node's own public version, if any, is still the form they read.
+    would refuse it, and the node's own public version, if any, is still the form they read. A publish leaves a
+    disabled ``@public`` deployment disabled, and its declarations are not read: ``public_disabled`` says so.
     """
     from rocketlib import IJson, getCredentialTypes
 
@@ -565,12 +579,18 @@ def _check_credentials(node_id: str, definition: Dict[str, Any], schema: Dict[st
         served_types = credential_types()
         # A type no node the server serves declares (not one the engine left out of the table for a reason)
         if types is None and declaration is not None and kind not in served_types and not served_types.refusal(kind):
-            message += (
-                '. A server that reviews `@public` versions takes no new credential type from an upload'
-                if account.review_ladder
-                else '. A new credential type comes in only with a version the same upload publishes to `@public` '
-                "on the platform's organization (deployTo '@public')"
-            )
+            if account.review_ladder:
+                message += '. A server that reviews `@public` versions takes no new credential type from an upload'
+            elif public_disabled:
+                message += (
+                    ". The node's `@public` deployment is disabled, and a publish leaves it so, which serves no "
+                    'version and no type: enable or remove that deployment first'
+                )
+            else:
+                message += (
+                    '. A new credential type comes in only with a version the same upload publishes to `@public` '
+                    "on the platform's organization (deployTo '@public')"
+                )
         raise NodePackageInvalid(message) from None
 
 

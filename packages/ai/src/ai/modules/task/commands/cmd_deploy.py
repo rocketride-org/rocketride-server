@@ -923,7 +923,15 @@ class DeployCommands(_DeployBase):
         # from its own definition as the engine expands it: one the engine refuses refuses the upload. So does
         # one that breaks a rule the server holds it to at every validate and start, which no build or node test
         # has checked for an uploaded node. Its credential type is read against the rail as a validate reads it
-        node.update(await upload_record(node, self._brings_credential_type(args)))
+        brings_type = self._brings_credential_type(args)
+        # A publish leaves a disabled @public deployment disabled (only enable lifts the owner's kill switch), and
+        # the declarations are not read from a binding that does not serve: such a version brings no type, and an
+        # upload that needs it to is refused before anything is stored
+        public_disabled = False
+        if brings_type:
+            current = await account.deployments_get(self._org_id(), PUBLIC_AUDIENCE, self._registry_id(node['nodeId']))
+            public_disabled = bool(current) and current.get('state') == 'disabled'
+        node.update(await upload_record(node, brings_type and not public_disabled, public_disabled))
         artifact = {'kind': 'node', 'nodeId': node['nodeId'], 'module': node['module'], 'sha256': node['sha256']}
 
         # A node the platform seeds keeps its name: an upload under it would stand beside the seeded
