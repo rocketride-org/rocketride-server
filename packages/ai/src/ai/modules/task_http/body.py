@@ -269,8 +269,34 @@ def body_of(request: Request) -> AsyncIterator[bytes]:
     Raises:
         TaskError: The body is packed in a way this server cannot unpack (``is_gzip``).
     """
-    stream = request.stream()
+    stream = _to_its_end(request)
     return _unpacked(stream) if is_gzip(request.headers) else stream
+
+
+async def _to_its_end(request: Request) -> AsyncIterator[bytes]:
+    """The request's body as it arrives; once all of it has been read, ``body_ended`` says so."""
+    async for chunk in request.stream():
+        yield chunk
+    request.state.body_ended = True
+
+
+def body_ended(request: Request) -> bool:
+    """
+    Whether the request's body was read to its end, or it has none.
+
+    An answer sent before then closes the connection (``Connection: close``):
+    otherwise the server reads the rest of the body to keep the connection
+    for the next request, and a body sent in chunks may never end.
+
+    Args:
+        request: The request.
+
+    Returns:
+        True when nothing of its body is left unread.
+    """
+    if getattr(request.state, 'body_ended', False):
+        return True
+    return 'Transfer-Encoding' not in request.headers and request.headers.get('Content-Length', '').strip() in ('', '0')
 
 
 async def pieces_of(file: UploadFile, size: int = CONST_HTTP_CHUNK_SIZE) -> AsyncIterator[bytes]:
@@ -396,9 +422,9 @@ async def read_form(request: Request) -> FormData:
     try:
         # Its fields are held in memory, so a packed form may unpack past the ratio by 1 MiB only
         stream = (
-            _unpacked(request.stream(), CONST_HTTP_UNPACK_FORM_MAX_BYTES)
+            _unpacked(_to_its_end(request), CONST_HTTP_UNPACK_FORM_MAX_BYTES)
             if is_gzip(request.headers)
-            else request.stream()
+            else _to_its_end(request)
         )
         return await _FormParser(request.headers, stream).parse()
     except MultiPartException as e:

@@ -160,6 +160,8 @@ class _Request:
         self._fields = list(fields)
         self._disconnect_mid_body = disconnect_mid_body
         self._leaves = leaves
+        # Where the door notes that the body was read to its end, as on a real request
+        self.state = SimpleNamespace()
 
     async def stream(self):
         """Yield the body as Starlette does: a disconnect mid-body raises ClientDisconnect."""

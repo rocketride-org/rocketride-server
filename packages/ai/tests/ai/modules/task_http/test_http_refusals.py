@@ -213,6 +213,7 @@ def send(monkeypatch):
                 return await http.post(path, headers=list(headers), content=body)
 
         answer = asyncio.run(asyncio.wait_for(go(), 60))
+        post.headers = answer.headers
         return answer.status_code, answer.json()
 
     return post
@@ -937,6 +938,94 @@ def test_a_body_without_a_length_past_the_limit_is_refused_and_not_kept(send, wa
     assert len(files) == 1 and files[0].closed
     # An endless body is stopped once it passed the bound, not read to its end
     assert sum(sent) <= limit + 2 * 8192 or way != 'endless-chunks'
+
+
+def _chunked_bomb(size=200 * 1024 * 1024):
+    """A gzip body that unpacks to ``size`` zeros, sent in chunks."""
+    return _in_chunks(gzip.compress(bytes(size), 9), 4096)
+
+
+@pytest.mark.parametrize(
+    'way',
+    ['too-large', 'endless-too-large', 'gzip-stopped', 'gzip-damaged', 'refused-before-reading', 'refused-packing'],
+)
+def test_an_answer_sent_before_the_body_ends_closes_the_connection(send, way):
+    """Otherwise the server reads the rest of the body to keep the connection, and a body in chunks may never end."""
+
+    async def endless():
+        """A sender that never ends its body."""
+        while True:
+            yield b'x' * 8192
+
+    headers, fails, limit = [('Content-Type', 'application/pdf')], [], 64 * 1024
+    body = {
+        'too-large': lambda: _in_chunks(b'x' * (limit + 1), 7000),
+        'endless-too-large': endless,
+        'gzip-stopped': _chunked_bomb,
+        'gzip-damaged': lambda: _in_chunks(gzip.compress(b'x')[:10] + b'\xff' * 50_000, 512),
+        'refused-before-reading': lambda: b'x' * 100,
+        'refused-packing': lambda: b'x' * 100,
+    }[way]()
+    if 'gzip' in way:
+        headers.append(GZIP)
+    if way == 'refused-before-reading':
+        fails = [('open', _refused('TASK_NOT_REGISTERED', 'no such pipeline'))]
+    if way == 'refused-packing':
+        headers.append(('Content-Encoding', 'br'))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(body_mod, 'CONST_HTTP_KEPT_MAX_BYTES', limit, raising=False)
+        status, answer = send(_Pipeline('tags', fails=fails), headers, body)
+    assert status in (200, 400, 413)
+    assert send.headers.get('connection') == 'close'
+
+
+@pytest.mark.parametrize(
+    'way',
+    ['length', 'chunks', 'gzip', 'gzip-cut-at-its-end', 'refused-after-reading', 'refused-without-a-body', 'form'],
+)
+def test_an_answer_sent_once_the_body_has_ended_keeps_the_connection(send, way):
+    """The connection is closed only when something of the body is left unread."""
+    headers, fails = [('Content-Type', 'application/pdf')], []
+    body = {
+        'length': PDF,
+        'chunks': _in_chunks(PDF, 7),
+        'gzip': gzip.compress(PDF),
+        'gzip-cut-at-its-end': _in_chunks(gzip.compress(PDF)[:-30], 7000),
+        'refused-after-reading': _in_chunks(PDF, 7),
+        'refused-without-a-body': b'',
+        'form': None,
+    }[way]
+    if way.startswith('gzip'):
+        headers.append(GZIP)
+    if way.startswith('refused'):
+        fails = [('open', _refused('TASK_NOT_REGISTERED', 'no such pipeline'))]
+    if way == 'form':
+        headers, body = _form(('p', 'application/pdf', 'f.pdf', PDF))
+    status, _ = send(_Pipeline('tags', fails=fails), headers, body)
+    assert status == (400 if way.startswith('refused') else 200)
+    assert 'connection' not in send.headers or send.headers['connection'] != 'close'
+
+
+def test_a_body_without_a_length_is_read_whole_before_a_refused_open_answers(send):
+    """The order this PR keeps: the open, where a missing pipeline or a refused key is found, needs the size, so it comes after the body."""
+    read = []
+
+    async def counted():
+        """The body, noting how much of it was read."""
+        for at in range(0, 300_000, 10_000):
+            read.append(10_000)
+            yield b'x' * 10_000
+
+    pipeline = _Pipeline('tags', fails=[('open', _refused('TASK_NOT_REGISTERED', 'no such pipeline'))])
+    status, answer = send(pipeline, [('Content-Type', 'application/pdf')], counted())
+    assert (status, answer['error']['code']) == (400, 'TASK_NOT_REGISTERED')
+    assert sum(read) == 300_000 and pipeline.objects == []
+    # Past the bound, the bound answers first: the open never comes
+    read.clear()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(body_mod, 'CONST_HTTP_KEPT_MAX_BYTES', 100_000, raising=False)
+        status, answer = send(pipeline, [('Content-Type', 'application/pdf')], counted())
+    assert status == 413 and sum(read) <= 110_000
 
 
 def test_a_body_kept_for_its_size_may_reach_the_limit_exactly():

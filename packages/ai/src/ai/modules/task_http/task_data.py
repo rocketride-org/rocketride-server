@@ -17,7 +17,18 @@ from fastapi.responses import JSONResponse, Response
 from starlette.datastructures import UploadFile
 from starlette.requests import ClientDisconnect
 from rocketride import RocketRideClient
-from .body import BodyTooLarge, FormField, body_of, is_gzip, pieces_of, read_form, spooled, typed_field, write_body
+from .body import (
+    BodyTooLarge,
+    FormField,
+    body_ended,
+    body_of,
+    is_gzip,
+    pieces_of,
+    read_form,
+    spooled,
+    typed_field,
+    write_body,
+)
 
 # The codes the server refuses an object's open with: the target, the caller's
 # rights, the plan and credits, the engine. Raised at the open, no node has
@@ -1019,13 +1030,19 @@ async def task_Data(
 
         # Process it
         result = await process.process(request)
-        return result
 
     except Exception as e:
         # Handle any unexpected errors during processing
-        return _refusal(e)
+        result = _refusal(e)
 
     finally:
         # Always disconnect the client to clean up resources
         if client:
             await client.disconnect()
+
+    # An answer sent before the body has all been read (a refusal, a body too
+    # large or broken) closes the connection: the server would otherwise read
+    # the rest to keep it, and a body sent in chunks may never end
+    if not body_ended(request):
+        result.headers['Connection'] = 'close'
+    return result

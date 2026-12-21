@@ -195,6 +195,8 @@ A call the server refuses answers `400` (other fields left out here):
   `400`.
 - A raw body sent without a length (in chunks or with gzip) that grows past
   250 MiB answers `413`; nothing ran.
+- An answer sent before the body has all been read carries `Connection: close`,
+  and the rest of the body is not read.
 - The refused objects are also listed under `data.objects`.
 
 ### Large, typed and compressed bodies
@@ -215,10 +217,13 @@ stopped once more than 100 MiB (a form, whose fields are held in memory: 1 MiB),
 and more than 100 times the bytes received so far, has come out. A raw body sent
 with gzip or without a length (in chunks) reaches the pipeline once all of it has
 arrived, with its real size. Such a body may be at most 250 MiB: a larger one
-answers `413` and nothing runs. Send a larger body unpacked, with its
-`Content-Length`: it goes on as it arrives. A gzip body that is damaged, cut short or stopped is
-never taken for a whole one, and nothing runs on it: a raw body answers `200`
-with the `error` on the object; a form answers `400`.
+answers `413` and nothing runs. It is also read whole before a missing pipeline,
+a refused key or a lack of credits is found, since the open that checks them
+needs its size. Send a large body unpacked, with its `Content-Length`: it goes on
+as it arrives, and a refusal comes before any of it is read. A gzip body that is
+damaged, cut short or stopped is never taken for a whole one, and nothing runs
+on it: a raw body answers `200` with the `error` on the object; a form answers
+`400`.
 
 Another known packing (`br`, `zstd`, `deflate`, `zip` and the like) is refused
 with `400`, also when the header is there by mistake and the body is plain. To
