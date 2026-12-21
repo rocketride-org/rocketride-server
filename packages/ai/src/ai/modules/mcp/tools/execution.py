@@ -172,12 +172,14 @@ async def _start_task(client, args: Dict[str, Any], tool_name: str):
     # the caller's pipeline would not run as passed. Refused; the attach took
     # no hold, so nothing is left to end
     if 'pipeline' in (started.get('ignored') or ()):
-        return None, _bad(
+        error = _bad(
             f'the run already live at {started.get("address")} (address {started.get("token")}) has a different '
             'configuration (pipeline, threads or roots); use_existing attached to it, so the pipeline you passed '
             'did not run',
             f'call {tool_name} without use_existing to start your pipeline beside it, or terminate that run first',
         )
+        error['ignored'] = started['ignored']
+        return None, error
     return started, None
 
 
@@ -266,6 +268,8 @@ async def _run_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
     result_payload: Dict[str, Any] = {'ok': True, 'address': token, 'reused': bool(started.get('reused'))}
     result_payload['projectId'] = started.get('projectId')
     result_payload['source'] = started.get('source')
+    if 'ignored' in started:
+        result_payload['ignored'] = started['ignored']
 
     inputs = args.get('inputs')
     if inputs is not None:
@@ -496,6 +500,7 @@ def register(registry: ToolRegistry) -> None:
         'Start a RocketRide pipeline from an inline definition, returning the task address. '
         'Pass inputs to also send data immediately and get a result back in the same call; '
         'that one-shot run is terminated once the result is back (unless reused: true, a run already running). '
+        'The engine lists any settings it did not apply in ignored. '
         'Result includes projectId and source for use with log_traces/log_trace.',
         _RUN_PIPELINE_SCHEMA,
         hints=ToolHints(

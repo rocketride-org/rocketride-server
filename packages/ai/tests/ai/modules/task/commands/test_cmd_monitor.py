@@ -952,18 +952,21 @@ async def test_on_rrext_monitor_with_int_types():
 
 
 @pytest.mark.asyncio
-async def test_on_rrext_monitor_with_unknown_string_in_list_is_ignored():
-    """An unknown name in the string list is silently skipped (warning printed)."""
+async def test_on_rrext_monitor_rejects_unknown_name_before_changing_subscription():
     server = MagicMock()
     server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control()))
     server.broadcast_server_event = AsyncMock()
-    conn = _make_conn(account_info=_account_info(), server=server)
+    previous = {'p.dev.user-1.proj-1.src-1': EVENT_TYPE.TASK}
+    conn = _make_conn(account_info=_account_info(), server=server, monitors=previous.copy())
     conn.get_token_slot = MagicMock(return_value=ADDRESS)
 
     request = {'arguments': {'types': ['SUMMARY', 'NOPE_NOT_AN_EVENT']}}
-    await MonitorCommands.on_rrext_monitor(conn, request)
-    monitor_value = conn._monitors.get('p.dev.user-1.proj-1.src-1')
-    assert monitor_value & EVENT_TYPE.SUMMARY
+    with pytest.raises(ValueError, match='NOPE_NOT_AN_EVENT') as err:
+        await MonitorCommands.on_rrext_monitor(conn, request)
+    for name in EVENT_TYPE.__members__:
+        assert name in str(err.value)
+    assert conn._monitors == previous
+    server.broadcast_server_event.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -15,7 +15,7 @@ import { JsonTree } from 'shared/components/json-tree';
 import { renderTraceInput, renderTraceOutput, summaryTraceInput } from './renderers';
 import { traceDataEqual } from './renderers/utils';
 import { renderFinalSections, resultFieldCount } from './renderers/render_final';
-import type { TraceRow } from './types';
+import { hasTraceError, type TraceRow } from './types';
 import { parseTraceEvent } from './parseTraceEvent';
 import { useTraceState } from './useTraceState';
 import { commonStyles } from 'shell';
@@ -347,7 +347,7 @@ function buildObjectGroups(rows: TraceRow[]): TraceObjectGroup[] {
 		let resultData: Record<string, unknown> | undefined;
 
 		for (const row of docRows) {
-			if (row.error) hasError = true;
+			if (hasTraceError(row)) hasError = true;
 
 			// Extract result sentinel row — render separately, not in tree
 			if (row.lane === '__result__') {
@@ -563,11 +563,11 @@ interface TraceCallNodeProps {
 	onRevealMore: (key: string) => void;
 }
 
-const TraceCallNode: React.FC<TraceCallNodeProps> = ({ node, componentNames, expandedNodes, moreRevealed, onToggleExpand, onExpandAll, onCollapseAll, onRevealMore }) => {
+export const TraceCallNode: React.FC<TraceCallNodeProps> = ({ node, componentNames, expandedNodes, moreRevealed, onToggleExpand, onExpandAll, onCollapseAll, onRevealMore }) => {
 	const { row } = node;
 	const isExpanded = expandedNodes.has(row.id);
-	const isError = !!row.error;
-	const isEmpty = node.children.length === 0 && !row.entryData && !row.exitData && !row.error;
+	const isError = hasTraceError(row);
+	const isEmpty = node.children.length === 0 && !row.entryData && !row.exitData && !isError;
 	const elapsed = getRowElapsed(row);
 	const summary = summaryTraceInput(row.entryData, row.lane) || summaryTraceInput(row.exitData, row.lane) || dataSummary(row.entryData) || dataSummary(row.exitData) || '';
 	const name = resolveDisplayName(row.filterName, componentNames);
@@ -852,7 +852,7 @@ const ResultFooter: React.FC<{ result?: string; error?: string }> = ({ result, e
 		gap: 6,
 	};
 
-	if (error || result === 'error') {
+	if (hasTraceError({ error, result })) {
 		return (
 			<div style={{ ...footerStyle, color: 'var(--rr-color-error)' }}>
 				<span style={{ fontWeight: 600 }}>Error</span>

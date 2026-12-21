@@ -63,3 +63,7 @@ export interface TraceRow {
 	pipelineResult?: Record<string, unknown>;
 }
 
+/** A LEAVE can report a failed tool result without a separate error message. */
+export function hasTraceError({ error, result }: Pick<TraceRow, 'error' | 'result'>): boolean {
+	return !!error || result === 'error';
+}

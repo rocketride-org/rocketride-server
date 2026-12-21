@@ -19,11 +19,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import asyncio
 import json
+import sys
 import threading
 
 import pytest
 from rocketlib import APERR, Ec
 
+from ai.common.sandbox import execute_sandboxed
+from ai.common.tool_result import reports_failure
 from ai.modules.data import data_conn
 from ai.modules.data.data_conn import DataConn, DataConnPipe
 from tests.thread_cpu import another_thread_reads_cpu, assert_booked_once, run_long_step
@@ -62,6 +65,13 @@ def _make_pipe_with_listeners(listeners):
     pipe.getListeners = MagicMock(return_value=set(listeners))
     pipe.hasListener = MagicMock(side_effect=lambda lane: lane in set(listeners))
     return pipe
+
+
+def test_deep_runner_output_reports_the_innermost_failure():
+    result = {'ok': False}
+    for _ in range(sys.getrecursionlimit() + 1):
+        result = {'stdout': '', 'exit_code': 0, 'result': result}
+    assert reports_failure(result)
 
 
 # ---------------------------------------------------------------------------
@@ -2924,6 +2934,62 @@ def _tool_payloads(sent):
         data = trace.get('data') or {}
         found.extend(data[key] for key in ('input', 'output') if key in data)
     return found
+
+
+@pytest.mark.parametrize(
+    ('output', 'expected'),
+    [
+        ({'exit_code': 1, 'stderr': 'ValueError'}, 'error'),
+        ({'timed_out': True, 'stdout': ''}, 'error'),
+        ({'status_code': 503, 'status_text': 'unavailable', 'headers': {}}, 'error'),
+        ({'exit_code': 0, 'stdout': 'done'}, 'continue'),
+        ({'status_code': 200, 'status_text': 'OK', 'headers': {}}, 'continue'),
+        ({'exit_code': 1, 'job_id': 13}, 'continue'),
+    ],
+)
+def test_tool_trace_records_the_returned_outcome(output, expected):
+    def invoke(param):
+        param.output = output
+
+    sent = _traced_tool_call('summary', invoke)
+
+    assert [op for op, _c, _t in sent] == ['BEGIN', 'ENTER', 'LEAVE', 'END']
+    assert sent[2][2]['result'] == expected
+    assert _tool_payloads(sent) == []
+
+
+@pytest.mark.asyncio
+async def test_raising_python_script_emits_failed_tool_leave():
+    def invoke(param):
+        param.output = execute_sandboxed(param.input['code'])
+
+    conn = _make_conn()
+    pipe = MagicMock(pipeId=2, traceId=21, traceLevel='full')
+    pipe.pipeType.id = 'tool_1'
+    pipe.next = None
+    pipe.pyInstance.invoke = invoke
+    conn._pipe_map = {2: DataConnPipe(pipe_id=2, pipe=pipe, is_open=True)}
+    conn.build_response = lambda request, body: body
+    response = await conn._tool(
+        {},
+        {
+            'tool': 'execute',
+            'nodeId': 'tool_1',
+            'pipeId': 2,
+            'input': {'code': "raise ValueError('tool failed')"},
+            '_caller': {'userId': 'u1'},
+        },
+    )
+
+    output = response['result']
+    assert response['traceId'] == 21
+    assert output['exit_code'] == 1
+    assert 'ValueError: tool failed' in output['stderr']
+    messages = pipe.emitTrace.call_args_list
+    assert [call.args[0] for call in messages] == ['BEGIN', 'ENTER', 'LEAVE', 'END']
+    leave = messages[2].args[2]
+    assert leave['data']['output'] == output
+    assert leave['result'] == 'error'
 
 
 @pytest.mark.parametrize('trace_level', ['metadata', 'summary'])
