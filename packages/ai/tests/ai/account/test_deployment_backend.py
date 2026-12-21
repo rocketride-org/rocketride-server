@@ -29,6 +29,7 @@ real filesystem store. The SaaS DB implementation must satisfy the same
 assertions (its suite reuses these semantics against the DB).
 """
 
+import asyncio
 import json
 import os
 import shutil
@@ -2074,6 +2075,78 @@ class TestFailIncompleteDeploys:
             await store.read_file(crashed_file)
         with pytest.raises(StorageNotFoundError):
             await store.read_file(expired_lease_path)
+
+    async def _crashed_upload(self, backend, store, name, lease_expires_at):
+        """A 'private' app row whose upload died, holding a lease file that expires at ``lease_expires_at``."""
+        from ai.account.deployment_backend import _upload_lease_path
+
+        lease_id = f'lease{name.replace(".", "")}'
+        await store.write_file(_upload_lease_path('local', lease_id), json.dumps({'expiresAt': lease_expires_at}))
+        entry = await backend.publish(
+            'local',
+            name,
+            {'kind': 'app', 'id': name.rsplit('.', 1)[-1]},
+            ACTOR,
+            metadata={'build': {'status': 'queued', 'queuedAt': 1.0, 'attempt': 0}},
+        )
+        meta_path = backend._meta_path('local', name)
+        meta = json.loads(await store.read_file(meta_path))
+        meta['versions'][0]['uploadLeaseId'] = lease_id
+        await store.write_file(meta_path, json.dumps(meta))
+        content = f'{artifact_content_dir(entry["artifactPath"])}/source/index.ts'
+        await store.write_file(content, 'partial')
+        return content
+
+    @pytest.mark.asyncio
+    async def test_a_failed_content_cleanup_is_retried_by_the_next_pass(self, backend, store, monkeypatch):
+        """The version fails at once; its partial content, which could not be removed, is removed by a later pass."""
+        content = await self._crashed_upload(backend, store, 'rocketride.dirty', 1.0)
+        real_delete_tree = store.delete_tree
+
+        async def failing_delete_tree(path):
+            raise StorageError('store is down')
+
+        monkeypatch.setattr(store, 'delete_tree', failing_delete_tree)
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 1
+        row = (await backend.versions('local', 'rocketride.dirty'))[0]
+        assert row['state'] == 'failed' and row.get('cleanupPending') is True
+        assert await store.read_file(content) == 'partial'
+        assert backend.recovery_recheck_at is not None
+
+        monkeypatch.setattr(store, 'delete_tree', real_delete_tree)
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 0
+        with pytest.raises(StorageNotFoundError):
+            await store.read_file(content)
+        row = (await backend.versions('local', 'rocketride.dirty'))[0]
+        assert row['state'] == 'failed' and 'cleanupPending' not in row
+        assert backend.recovery_recheck_at is None
+
+    @pytest.mark.asyncio
+    async def test_a_skipped_live_lease_gets_a_later_pass_that_fails_it_once_it_lapses(
+        self, backend, store, monkeypatch
+    ):
+        """An upload whose process died inside its lease is skipped at start and failed by the later pass."""
+        import time
+
+        import ai.account.deployment_backend as db_mod
+        import ai.account.oss as oss_mod
+        from ai.account.oss import Account
+
+        monkeypatch.setattr(db_mod, '_UPLOAD_LEASE_TTL', 0.3)
+        monkeypatch.setattr(oss_mod, '_RECOVERY_RECHECK_MARGIN', 0.05)
+        content = await self._crashed_upload(backend, store, 'rocketride.killed', time.time() + 0.3)
+        account = Account.__new__(Account)
+        account._deployments_backend = backend
+
+        await account._recover_incomplete_deploys()
+        assert (await backend.versions('local', 'rocketride.killed'))[0]['state'] == 'private'
+        assert account._recovery_recheck_task is not None
+
+        await asyncio.wait_for(account._recovery_recheck_task, 5)
+        assert (await backend.versions('local', 'rocketride.killed'))[0]['state'] == 'failed'
+        with pytest.raises(StorageNotFoundError):
+            await store.read_file(content)
+        assert account._recovery_recheck_task is None
 
     @pytest.mark.asyncio
     async def test_fail_incomplete_deploys_skips_recent_leaseless_row_and_recovers_old(self, backend, store):

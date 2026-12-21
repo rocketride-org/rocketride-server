@@ -551,6 +551,8 @@ class FileDeploymentBackend:
     def __init__(self, store: IStore) -> None:
         """Bind the backend to a raw IStore (the account-module trust level)."""
         self._store = store
+        #: When the last ``fail_incomplete_deploys`` pass left a row for a later one, or None
+        self.recovery_recheck_at: Optional[float] = None
 
     # =========================================================================
     # PUBLISH — immutable artifact into the org registry
@@ -1843,6 +1845,29 @@ class FileDeploymentBackend:
             return False
         return time.time() < expires_at
 
+    async def _clean_failed_content(self, org_id: str, project_id: str, entry: Dict[str, Any]) -> bool:
+        """Remove a failed version's partial content, then clear its ``cleanupPending`` mark; False when it stays."""
+        version = int(entry.get('version', 0))
+        artifact_file = str(entry.get('artifactPath') or '')
+        if artifact_file:
+            try:
+                await self._store.delete_tree(artifact_content_dir(artifact_file))
+            except StorageError as exc:
+                error(f'deployments: could not remove partial content for {project_id} v{version}: {exc}')
+                return False
+
+        async def _clear(meta: Dict[str, Any]) -> None:
+            for row in meta['versions']:
+                if int(row.get('version', 0)) == version and row.get('state') == 'failed':
+                    row.pop('cleanupPending', None)
+
+        try:
+            await self._mutate_meta(org_id, project_id, _clear)
+        except Exception as exc:
+            error(f'deployments: could not clear the cleanup mark of {project_id} v{version}: {exc}')
+            return False
+        return True
+
     async def fail_incomplete_deploys(self, org_id: str, actor: Dict[str, Any]) -> int:
         """Mark pipe/node/app versions left explicitly ``'private'`` as ``'failed'`` and drop their partial content.
 
@@ -1854,9 +1879,17 @@ class FileDeploymentBackend:
         left untouched, and both the review state and any in-flight app build
         status are transitioned in one CAS write so recovery can never corrupt
         a concurrently promoted version's build record.
+
+        Afterwards ``recovery_recheck_at`` is the time a later pass is next
+        worth running (a skipped live lease may have lapsed, a recent leaseless
+        row aged out, a failed cleanup be retried), or None when nothing was
+        left for later.
         """
         who = _actor_record(actor)
         recovered = 0
+        # When a skipped row is next worth a look: a live lease may have lapsed, a recent leaseless row aged
+        # out, or a failed cleanup be retried
+        recheck: List[float] = []
         for project_id in await self._project_ids(org_id):
             try:
                 meta = await self._read_meta(org_id, project_id)
@@ -1872,6 +1905,11 @@ class FileDeploymentBackend:
                 kind = str(entry.get('kind') or 'pipe')
                 if kind not in ('pipe', 'node', 'app'):
                     continue
+                if entry.get('state') == 'failed' and entry.get('cleanupPending'):
+                    # A failed version whose partial content an earlier pass could not remove: removed now
+                    if not await self._clean_failed_content(org_id, project_id, entry):
+                        recheck.append(time.time() + _UPLOAD_LEASE_TTL)
+                    continue
                 if entry.get('state') != 'private':
                     continue
                 version = int(entry.get('version', 0))
@@ -1880,9 +1918,11 @@ class FileDeploymentBackend:
                 candidate_lease = entry.get('uploadLeaseId')
                 if isinstance(candidate_lease, str) and candidate_lease:
                     if await self._is_upload_lease_active(org_id, candidate_lease):
+                        recheck.append(time.time() + _UPLOAD_LEASE_TTL)
                         continue
                 elif _is_leaseless_row_recent(entry):
                     # Published by a replica without upload leases: recovered only once clearly abandoned
+                    recheck.append(float(entry['publishedAt']) + _LEASELESS_RECOVERY_AGE)
                     continue
 
                 async def _fail_entry(
@@ -1906,9 +1946,11 @@ class FileDeploymentBackend:
                     lease_to_clean: Optional[str] = None
                     if isinstance(fresh_lease, str) and fresh_lease:
                         if await self._is_upload_lease_active(org_id, fresh_lease):
+                            recheck.append(time.time() + _UPLOAD_LEASE_TTL)
                             raise _SkipRecovery()
                         lease_to_clean = fresh_lease
                     elif _is_leaseless_row_recent(fresh_entry):
+                        recheck.append(float(fresh_entry['publishedAt']) + _LEASELESS_RECOVERY_AGE)
                         raise _SkipRecovery()
                     now = time.time()
                     if str(fresh_entry.get('kind') or 'pipe') == 'app':
@@ -1919,6 +1961,8 @@ class FileDeploymentBackend:
                             fresh_entry['metadata'] = metadata
                     fresh_entry['state'] = 'failed'
                     fresh_entry.pop('uploadLeaseId', None)
+                    # Cleared once the partial content is removed; a pass that cannot remove it leaves it for the next
+                    fresh_entry['cleanupPending'] = True
                     fresh_meta['history'].append(
                         {
                             'at': now,
@@ -1938,17 +1982,17 @@ class FileDeploymentBackend:
                 except Exception as exc:
                     error(f'deployments: could not fail interrupted {project_id} v{version}: {exc}')
                     continue
-                if artifact_file:
-                    try:
-                        await self._store.delete_tree(artifact_content_dir(artifact_file))
-                    except StorageError as exc:
-                        error(f'deployments: could not remove partial content for {project_id} v{version}: {exc}')
+                if not await self._clean_failed_content(
+                    org_id, project_id, {'version': version, 'artifactPath': artifact_file}
+                ):
+                    recheck.append(time.time() + _UPLOAD_LEASE_TTL)
                 if stale_lease:
                     try:
                         await self._store.delete_file(_upload_lease_path(org_id, stale_lease))
                     except Exception:
                         pass
                 recovered += 1
+        self.recovery_recheck_at = min(recheck) if recheck else None
         return recovered
 
     async def history_append(
