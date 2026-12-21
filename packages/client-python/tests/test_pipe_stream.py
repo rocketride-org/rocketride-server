@@ -207,16 +207,34 @@ def test_a_refused_part_raises_the_refusal(said, told):
 
 def test_a_part_takes_its_turn_among_the_pipes_writes():
     """A close called while a part is out is sent once that part is answered, as for any other write."""
-    pipe, client, transport = _make_pipe(
-        lambda message: None if message['arguments']['subcommand'] == 'write' else ('ok', {})
-    )
+    written, closing = asyncio.Event(), asyncio.Event()
+
+    def answer(message):
+        """The part is left unanswered; the close is answered."""
+        if message['arguments']['subcommand'] == 'write':
+            written.set()
+            return None
+        closing.set()
+        return 'ok', {}
+
+    pipe, client, transport = _make_pipe(answer)
+
+    class _Lock(asyncio.Lock):
+        """The pipe's write lock, saying when someone asks for it while it is held."""
+
+        async def acquire(self):
+            if self.locked():
+                closing.set()
+            return await super().acquire()
 
     async def run():
         await pipe.open()
+        pipe._write_lock = _Lock()
         part = asyncio.ensure_future(pipe._write_part(b'x', True))
-        await asyncio.sleep(0.01)
+        await asyncio.wait_for(written.wait(), 5)
         close = asyncio.ensure_future(pipe.close())
-        await asyncio.sleep(0.01)
+        # The close either waits for the pipe's write lock, or (wrongly) goes out at once
+        await asyncio.wait_for(closing.wait(), 5)
         assert _requests(transport) == ['open', 'write']
         await client.on_receive(
             {'type': 'response', 'request_seq': transport.sent[-1]['seq'], 'success': True, 'body': {}}
