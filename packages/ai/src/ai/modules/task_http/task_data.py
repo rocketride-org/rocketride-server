@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.datastructures import UploadFile
 from starlette.requests import ClientDisconnect
 from rocketride import RocketRideClient
-from .body import FormField, body_of, is_gzip, pieces_of, read_form, spooled, typed_field, write_body
+from .body import BodyTooLarge, FormField, body_of, is_gzip, pieces_of, read_form, spooled, typed_field, write_body
 
 # The codes the server refuses an object's open with: the target, the caller's
 # rights, the plan and credits, the engine. Raised at the open, no node has
@@ -63,7 +63,7 @@ def _error_envelope(e: Exception) -> Dict[str, Any]:
 
 def _refusal(e: Exception) -> Response:
     """
-    The ``400`` a request that cannot be served answers with.
+    The ``400`` a request that cannot be served answers with; ``413`` for a body too large to keep (``BodyTooLarge``).
 
     Args:
         e: Why it cannot.
@@ -72,7 +72,9 @@ def _refusal(e: Exception) -> Response:
         The error envelope (``_error_envelope``) as the response.
     """
     content = Result(**_error_envelope(e))
-    return JSONResponse(content=content.model_dump(exclude_none=True), status_code=400)
+    return JSONResponse(
+        content=content.model_dump(exclude_none=True), status_code=413 if isinstance(e, BodyTooLarge) else 400
+    )
 
 
 class DataResult(BaseModel):
@@ -339,6 +341,10 @@ class RequestProcessing:
                 )
 
                 return (unique_key, results, obj)
+
+        except BodyTooLarge:
+            # Too large to keep: nothing opened, and the request is refused as a whole (413)
+            raise
 
         except Exception as e:
             # A body that broke off while it was kept (BrokenBody, ClientDisconnect) opened nothing
@@ -664,6 +670,8 @@ class RequestProcessing:
         try:
             unique_key, result, obj = await self._send_stream(request, 'body')
             self._processSingleResult(result, obj, dataResults, unique_key)
+        except BodyTooLarge:
+            raise
         except Exception as e:
             obj = getObject(filename=f'error-{str(uuid.uuid4())}')
             self._processSingleResult(e, obj, dataResults, 'error')
@@ -684,7 +692,7 @@ class RequestProcessing:
         Returns:
             Union[response, Dict]: The response containing processing results with unique key mapping;
             ``400`` when the server refused every object at its open (``OPEN_REFUSED_CODES``), or
-            when the request cannot be read
+            when the request cannot be read; ``413`` for a body without a length too large to keep
         """
         try:
             # Get the MIME type from the request to determine processing method

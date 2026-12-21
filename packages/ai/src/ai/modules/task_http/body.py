@@ -33,6 +33,7 @@ from rocketlib import IJson
 
 from ai.constants import (
     CONST_HTTP_CHUNK_SIZE,
+    CONST_HTTP_KEPT_MAX_BYTES,
     CONST_HTTP_UNPACK_FORM_MAX_BYTES,
     CONST_HTTP_UNPACK_MAX_BYTES,
     CONST_HTTP_UNPACK_MAX_RATIO,
@@ -60,6 +61,16 @@ _GZIP_MAGIC = b'\x1f\x8b'
 
 class BrokenBody(ValueError):
     """A packed body that cannot be unpacked to its end: cut short, damaged, or far larger than what was sent."""
+
+
+def _amount(size: int) -> str:
+    """``size`` as a caller reads it: in MiB when it is whole MiB (``250 MiB``), else in bytes."""
+    mib = 1024 * 1024
+    return f'{size // mib} MiB' if size and not size % mib else f'{size} bytes'
+
+
+class BodyTooLarge(ValueError):
+    """A body without a usable length that grew past what the server keeps (``CONST_HTTP_KEPT_MAX_BYTES``): ``413``."""
 
 
 def _packing(name: str) -> str:
@@ -277,7 +288,7 @@ async def pieces_of(file: UploadFile, size: int = CONST_HTTP_CHUNK_SIZE) -> Asyn
         yield piece
 
 
-async def spooled(pieces: AsyncIterator[bytes]) -> UploadFile:
+async def spooled(pieces: AsyncIterator[bytes], limit: Optional[int] = None) -> UploadFile:
     """
     A body kept whole until it ends, as Starlette keeps a form part's file: in memory up to 1 MiB, on disk past it.
 
@@ -288,16 +299,24 @@ async def spooled(pieces: AsyncIterator[bytes]) -> UploadFile:
 
     Args:
         pieces: The body, as it arrives.
+        limit: The most it may hold; ``CONST_HTTP_KEPT_MAX_BYTES`` when not given.
 
     Returns:
         The body, read from its start; ``size`` is its length. The caller closes it.
 
     Raises:
+        BodyTooLarge: The body grew past ``limit``; the rest of it is not read.
         Whatever reading the body raises (``ClientDisconnect``, ``BrokenBody``); nothing is kept then.
     """
+    limit = CONST_HTTP_KEPT_MAX_BYTES if limit is None else limit
     file = UploadFile(tempfile.SpooledTemporaryFile(max_size=MultiPartParser.spool_max_size), size=0)
     try:
         async for piece in pieces:
+            if file.size + len(piece) > limit:
+                raise BodyTooLarge(
+                    f'A body sent without a length (in chunks or with gzip) may be at most {_amount(limit)}: '
+                    'send a larger one unpacked, with its Content-Length'
+                )
             await file.write(piece)
         await file.seek(0)
     except BaseException:

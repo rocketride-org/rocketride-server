@@ -289,6 +289,9 @@ CONST_HTTP_UNPACK_FORM_MAX_BYTES = 1024 * 1024  # bytes a gzip form may always u
 # One write of unpacked data, the size an inline submit may have: the small pieces one
 # chunk of a gzip body unpacks to are put together up to it, to save a round trip for each
 CONST_HTTP_UNPACK_WRITE_BYTES = 1024 * 1024  # bytes of a gzip body put together into one write (1MB)
+# A raw body without a usable length (gzip, chunks) is kept until it ends, so its object opens with its size:
+# it may be as large as one message an SDK sends, and is refused (413) past that, its temporary file let go
+CONST_HTTP_KEPT_MAX_BYTES = CONST_WEB_WS_MAX_SIZE  # bytes of a body without a length the server keeps (250MB)
 
 # =============================================================================
 # Chat/LLM Retry Configuration

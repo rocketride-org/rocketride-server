@@ -903,6 +903,83 @@ def test_a_file_opens_with_its_size_however_it_is_sent(send, way):
     assert len(kept) == (way != 'length') and all(file.file.closed for file in kept)
 
 
+@pytest.mark.parametrize('way', ['chunks', 'gzip', 'gzip-in-chunks', 'endless-chunks'])
+def test_a_body_without_a_length_past_the_limit_is_refused_and_not_kept(send, way):
+    """A body kept for its size has a bound: past it the request answers 413, nothing opens, and the kept bytes are let go."""
+    limit, sent = 64 * 1024, []
+    content = random.Random(7).randbytes(limit + 1)
+
+    async def endless():
+        """A sender that never ends its body."""
+        while True:
+            sent.append(8192)
+            yield b'x' * 8192
+
+    packed = gzip.compress(content) if 'gzip' in way else content
+    body = endless() if way == 'endless-chunks' else packed if way == 'gzip' else _in_chunks(packed, 7000)
+    headers = [('Content-Type', 'application/pdf'), *([GZIP] if 'gzip' in way else [])]
+    pipeline = _Pipeline('tags')
+    files = []
+    real_file = body_mod.tempfile.SpooledTemporaryFile
+
+    def tracked(*args, **kwargs):
+        """The kept body's file, noted so the test sees it let go."""
+        files.append(real_file(*args, **kwargs))
+        return files[-1]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(body_mod, 'CONST_HTTP_KEPT_MAX_BYTES', limit, raising=False)
+        patch.setattr(body_mod.tempfile, 'SpooledTemporaryFile', tracked)
+        status, answer = send(pipeline, headers, body)
+    assert status == 413 and answer['status'] == 'Error'
+    assert 'at most 65536 bytes' in answer['error']['message'] and 'Content-Length' in answer['error']['message']
+    assert pipeline.objects == []
+    assert len(files) == 1 and files[0].closed
+    # An endless body is stopped once it passed the bound, not read to its end
+    assert sum(sent) <= limit + 2 * 8192 or way != 'endless-chunks'
+
+
+def test_a_body_kept_for_its_size_may_reach_the_limit_exactly():
+    """The bound is the most a kept body holds: as many bytes pass, one more is refused, and the file is let go."""
+
+    async def pieces(n):
+        """``n`` bytes in pieces of 1000."""
+        for at in range(0, n, 1000):
+            yield b'y' * min(1000, n - at)
+
+    async def keep(n):
+        file = await body_mod.spooled(pieces(n), 5000)
+        try:
+            return file.size, await file.read()
+        finally:
+            await file.close()
+
+    assert asyncio.run(keep(5000)) == (5000, b'y' * 5000)
+    with pytest.raises(body_mod.BodyTooLarge, match='at most 5000 bytes'):
+        asyncio.run(keep(5001))
+
+
+def test_the_limit_of_a_kept_body_is_the_largest_message_an_sdk_sends():
+    """250 MiB: the most one SDK message (and one JSON value) carries; a body with a length streams and has no such bound."""
+    from ai.constants import CONST_WEB_WS_MAX_SIZE
+
+    assert body_mod.CONST_HTTP_KEPT_MAX_BYTES == CONST_WEB_WS_MAX_SIZE == 250 * 1024 * 1024
+    # The refusal names it as a caller reads it
+    assert body_mod._amount(body_mod.CONST_HTTP_KEPT_MAX_BYTES) == '250 MiB'
+
+
+def test_a_body_with_a_length_past_the_kept_limit_still_streams(send):
+    """Only a body that must be kept has the bound: one that says its length goes on as it arrives, whatever its size."""
+    content = PDF * 3000
+    pipeline = _Pipeline('tags')
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(body_mod, 'CONST_HTTP_KEPT_MAX_BYTES', 1000, raising=False)
+        status, answer = send(pipeline, [('Content-Type', 'application/pdf')], content)
+    assert (status, answer['data']['objectsCompleted']) == (200, 1)
+    (one,) = pipeline.objects
+    assert (one.data, one.meta['size']) == (content, len(content))
+
+
 def test_another_lane_gets_each_piece_as_it_arrives():
     """A file is not kept for its end, and no piece waits for the next one."""
     pipe = _Pipe(_Pipeline('tags'), {}, 'application/octet-stream', None)

@@ -193,6 +193,8 @@ A call the server refuses answers `400` (other fields left out here):
   pipeline does not accept (`TASK_PARAM_REJECTED`), and one without a `code`.
 - A form that is broken or over a limit, and an unsupported packing, also answer
   `400`.
+- A raw body sent without a length (in chunks or with gzip) that grows past
+  250 MiB answers `413`; nothing ran.
 - The refused objects are also listed under `data.objects`.
 
 ### Large, typed and compressed bodies
@@ -212,7 +214,9 @@ A body sent with `Content-Encoding: gzip` is unpacked as it arrives. It is
 stopped once more than 100 MiB (a form, whose fields are held in memory: 1 MiB),
 and more than 100 times the bytes received so far, has come out. A raw body sent
 with gzip or without a length (in chunks) reaches the pipeline once all of it has
-arrived, with its real size. A gzip body that is damaged, cut short or stopped is
+arrived, with its real size. Such a body may be at most 250 MiB: a larger one
+answers `413` and nothing runs. Send a larger body unpacked, with its
+`Content-Length`: it goes on as it arrives. A gzip body that is damaged, cut short or stopped is
 never taken for a whole one, and nothing runs on it: a raw body answers `200`
 with the `error` on the object; a form answers `400`.
 
