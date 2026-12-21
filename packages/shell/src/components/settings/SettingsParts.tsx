@@ -21,11 +21,11 @@ import type { ButtonVariant } from '../button/Button';
 // BUTTON, CARD, LEAD
 // =============================================================================
 //
-// Rod's Button and Card style themselves inline, and an inline style wins over
-// the sheet's hover, narrow and per-look rules. So these take his prop names
-// and draw the sheet's classes instead.
+// The shell's Button and Card style themselves inline, and an inline style wins
+// over the sheet's hover, narrow and per-look rules. So these take their prop
+// names and draw the sheet's classes instead.
 
-/** Props for {@link SettingsButton}: Rod's variant names plus the native button's own. */
+/** Props for {@link SettingsButton}: Button's variant names plus the native button's own. */
 export interface ISettingsButtonProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'className'> {
 	/** Defaults to `'secondary'`, the plain bordered button. */
 	variant?: ButtonVariant;
@@ -42,7 +42,7 @@ export interface ISettingsButtonProps extends Omit<React.ButtonHTMLAttributes<HT
 export const SettingsButton = React.forwardRef<HTMLButtonElement, ISettingsButtonProps>(({ variant = 'secondary', iconOnly, type = 'button', ...rest }, ref) => <button ref={ref} type={type} className={`rr-set-btn${variant === 'secondary' ? '' : ` is-${variant}`}${iconOnly ? ' is-icon' : ''}`} {...rest} />);
 SettingsButton.displayName = 'SettingsButton';
 
-/** Props for {@link SettingsCard}: Rod's Card names. */
+/** Props for {@link SettingsCard}: Card's prop names. */
 export interface ISettingsCardProps {
 	/** The title, drawn as the card's heading. */
 	header?: React.ReactNode;
