@@ -48,8 +48,12 @@ export interface GatedControl {
 	disabledReason: string | undefined;
 }
 
-/** The node's refusal to execute (db_instance_base.py, graph_instance_base.py, db_hotdata). */
-const EXECUTE_REFUSAL = /execute tool is disabled|raw SQL execution is disabled/i;
+/**
+ * The node's refusal to execute (db_instance_base.py, graph_instance_base.py,
+ * db_hotdata), at the start only: the node raises it bare, so the same words
+ * further in are the database quoting a name, not a refusal.
+ */
+const EXECUTE_REFUSAL = /^\s*(?:execute tool is disabled|db_hotdata: raw SQL execution is disabled)/i;
 
 const OPEN: ExecuteGate = { off: false, reason: undefined };
 

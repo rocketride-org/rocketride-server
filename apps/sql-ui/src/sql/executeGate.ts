@@ -26,10 +26,13 @@
 //
 // The store lives in shared/explorer. SQL learns with ALLOW_EXECUTE_OFF_TEXT
 // as the reason, so Run, Run all, Explain and Apply say it while the
-// connection's node refuses `execute`.
+// connection's node refuses `execute`, until the state is cleared (Try again
+// on the warning, or Refresh Schema).
 // =============================================================================
 
-import { learnExecuteOff as learn } from 'shared/explorer';
+import { clearExecuteOff, learnExecuteOff as learn } from 'shared/explorer';
+import type { SqlSession } from '../connect';
+import { refreshSchema } from '../schema/schemaStore';
 import { ALLOW_EXECUTE_OFF_TEXT } from './failure';
 
 export { clearExecuteOff, executeGate, gatedControl, subscribeExecuteGate, useExecuteGate } from 'shared/explorer';
@@ -44,4 +47,16 @@ export type { ExecuteGate, GatedControl } from 'shared/explorer';
  */
 export function learnExecuteOff(key: string, message: string): boolean {
 	return learn(key, message, ALLOW_EXECUTE_OFF_TEXT);
+}
+
+/**
+ * The Refresh Schema action: re-read the schema and forget a learned refusal,
+ * since the user may have turned `allow_execute` on in the meantime.
+ *
+ * @param session - The connection's session.
+ * @returns A promise that settles once the fresh read has landed.
+ */
+export function refreshSchemaAndRecheck(session: SqlSession): Promise<void> {
+	clearExecuteOff(session.endpoint.key);
+	return refreshSchema(session, { fresh: true });
 }

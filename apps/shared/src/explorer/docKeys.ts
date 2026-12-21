@@ -4,19 +4,11 @@
 // =============================================================================
 
 /**
- * Explorer document keys — the editor docKey family, docKey routing and the
- * endpoint-key URI rule.
+ * Explorer document keys — the editor docKey family and docKey routing.
  *
  * Hosts that mount each tool document as its own panel open them by docKey:
  * a saved connection's id, or `edit:<id>` (`edit:*new*` for the add form)
  * for the connection editor.
- *
- * An app's in-document URIs are `<scheme>:<endpointKey>` or
- * `<scheme>:<endpointKey>:<segment>`. The endpoint key itself contains a
- * colon (`address:nodeId`), so a suffixed scheme strips exactly ONE trailing
- * `:segment` instead of splitting on ':'. That is only sound while every
- * suffix is colon-free: counters are, and names must be percent-encoded
- * (encodeURIComponent escapes ':' as '%3A').
  */
 
 // =============================================================================
@@ -89,35 +81,4 @@ export function routeDocKey(docKey: string | undefined, parsers: ExplorerDocKeyP
 	const node = parsers.parseNode(docKey);
 	if (node?.nodeId) return { kind: 'node', docKey, address: node.address, nodeId: node.nodeId };
 	return { kind: 'connection', docKey, connId: docKey };
-}
-
-// =============================================================================
-// ENDPOINT KEY FROM A DOCUMENT URI
-// =============================================================================
-
-/** An app's endpoint-scoped URI schemes. */
-export interface EndpointUriSchemes {
-	/** Schemes that carry the endpoint key verbatim (`connection:<key>`). */
-	verbatim: readonly string[];
-	/** Schemes that append one `:segment` to the key (`query:<key>:<n>`). */
-	suffixed: readonly string[];
-}
-
-/**
- * Builds the reader that extracts the endpoint key from any of an app's
- * endpoint-scoped document URIs.
- *
- * @param schemes - The app's schemes (plain words).
- * @returns The reader: the endpoint key, or null for any other document.
- */
-export function createEndpointUriReader(schemes: EndpointUriSchemes): (uri: string) => string | null {
-	const verbatim = new Set(schemes.verbatim);
-	const pattern = new RegExp(`^(${[...schemes.verbatim, ...schemes.suffixed].join('|')}):(.+)$`);
-	return (uri) => {
-		const m = pattern.exec(uri);
-		if (!m || !m[1] || !m[2]) return null;
-		if (verbatim.has(m[1])) return m[2];
-		const cut = m[2].lastIndexOf(':');
-		return cut > 0 ? m[2].slice(0, cut) : null;
-	};
 }

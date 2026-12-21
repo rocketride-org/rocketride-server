@@ -28,7 +28,7 @@ import assert from 'node:assert/strict';
 import { MAX_NODES } from '../src/graph/budgets';
 import { expandNode, modelFromResult } from '../src/graph/model';
 import { runLayout } from '../src/layout/forceLayout';
-import type { ILayoutRequest } from '../src/layout/forceLayout';
+import type { ILayoutNode, ILayoutRequest } from '../src/layout/forceLayout';
 import { layoutModel, layoutTicks, startPositions, TICK_BUDGET } from '../src/layout/graphLayout';
 import { GRID_SPACING } from '../src/layout/gridFallback';
 import type { Point } from '../src/layout/gridFallback';
@@ -113,6 +113,37 @@ describe('force layout', () => {
 			assert.ok(Math.hypot(p.x - center.x, p.y - center.y) < 200, `${id} landed near n4`);
 			assert.ok(Math.abs(Math.hypot(s.x - center.x, s.y - center.y) - 110) < 1e-9, `${id} starts on the ring around n4`);
 		}
+	});
+
+	it('leaves no new node circle over another when a node of a 100-node graph is expanded', () => {
+		let overlapping = 0;
+		for (let seed = 1; seed <= 10; seed++) {
+			const { nodes, relationships } = generateGraph({ nodes: 100, relationships: 150, seed });
+			const first = modelFromResult(entitiesOf(nodes, relationships));
+			const before = layoutModel(first, { seed });
+			const hub = nodes[seed].id;
+			const leaves = Array.from({ length: 6 }, (_, i) => node(`leaf${i}`));
+			const spokes = leaves.map((leaf, i) => rel(`x${i}`, 'T', hub, leaf.id));
+			const { model } = expandNode(first, hub, entitiesOf([nodes[seed], ...leaves], spokes));
+			const after = layoutModel(model, { seed, previous: before, expanded: hub });
+			for (const [id, p] of before) assert.deepEqual(after.get(id), p, `${id} did not move`);
+			// Two circles of the default radius (28) overlap when their centres are closer than 56.
+			const over = leaves.filter(({ id }) => {
+				const p = after.get(id) as Point;
+				return [...after].some(([other, q]) => other !== id && Math.hypot(p.x - q.x, p.y - q.y) < 56);
+			});
+			if (over.length > 0) overlapping++;
+		}
+		assert.equal(overlapping, 0, `${overlapping} of 10 expansions left a new node over another`);
+	});
+
+	it('moves a new node out of a patch of placed nodes too wide for any fixed number of spiral steps', () => {
+		// Placed nodes 70 apart leave no free spot between them; the patch is 1,400 across each way.
+		const placed: ILayoutNode[] = [];
+		for (let x = -1400; x <= 1400; x += 70) for (let y = -1400; y <= 1400; y += 70) if (Math.hypot(x, y) <= 1400) placed.push({ id: `p${x},${y}`, x, y, pinned: true });
+		const out = runLayout({ nodes: [...placed, { id: 'new', x: 0, y: 0 }], links: [], seed: 1, ticks: 1 });
+		const p = out.get('new') as Point;
+		assert.ok(placed.every((q) => Math.hypot(p.x - (q.x as number), p.y - (q.y as number)) >= 56));
 	});
 
 	it('bounds the work at the canvas budget, and small graphs keep the full tick counts', () => {

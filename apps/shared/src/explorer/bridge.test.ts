@@ -4,8 +4,8 @@
 // =============================================================================
 
 /**
- * Explorer bridge — the controller publishes and commits, the document side
- * applies a replica, and dispose() leaves nothing wired.
+ * Explorer bridge — the controller publishes and commits, and the document
+ * side applies a replica.
  */
 
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -95,7 +95,7 @@ afterEach(() => {
 describe('controller side', () => {
 	it('publishes the list once ready, and commits a save op sent before the owner load', async () => {
 		const fake = fakeChannel();
-		const controller = bridge.createSidebarBridge({ channel: fake.channel });
+		bridge.createSidebarBridge({ channel: fake.channel });
 		const saved = bridge.sendConnectionSave({ channel: fake.channel }, B);
 		assert.deepEqual(fake.published, []);
 		const writes: unknown[] = [];
@@ -103,12 +103,11 @@ describe('controller side', () => {
 		await saved;
 		assert.deepEqual(writes, [[A, B]]);
 		assert.deepEqual(fake.published.at(-1), ['connections', [A, B]]);
-		controller.dispose();
 	});
 
 	it('answers a save only once its write settles, and hands a failed write back to the sender', async () => {
 		const fake = fakeChannel();
-		const controller = bridge.createSidebarBridge({ channel: fake.channel });
+		bridge.createSidebarBridge({ channel: fake.channel });
 		let fail!: (err: Error) => void;
 		await store.load(ownerClient(() => new Promise((_resolve, reject) => { fail = reject; })));
 		let settled = false;
@@ -117,30 +116,18 @@ describe('controller side', () => {
 		assert.equal(settled, false);
 		fail(new Error('disk full'));
 		await assert.rejects(saved, /disk full/);
-		controller.dispose();
 	});
 
 	it('carries a refusal\'s code across the channel, so the sidebar offers "Choose connections"', async () => {
 		const fake = fakeChannel();
-		const controller = bridge.createSidebarBridge({ channel: fake.channel });
+		bridge.createSidebarBridge({ channel: fake.channel });
 		store.apply([A]);
 		const ops = createEndpointOpsClient<never, Conn>(fake.channel, OPS);
 		const local = bridge.createLocalSidebarBridge({ open: (conn) => ops.resolveEndpoint(conn.id), openEditor: () => undefined });
 		const failure = new Promise((resolve) => local.subscribeError(resolve));
 		local.openConnection(A);
 		const got = await failure;
-		controller.dispose();
 		assert.deepEqual(got, { message: 'no connection', connId: 'a', chooseConnections: true });
-	});
-
-	it('removes every listener on dispose()', () => {
-		const fake = fakeChannel();
-		const controller = bridge.createSidebarBridge({ channel: fake.channel });
-		assert.ok(fake.live() > 0);
-		controller.dispose();
-		assert.equal(fake.live(), 0);
-		store.apply([A]);
-		assert.deepEqual(fake.published, []);
 	});
 });
 
@@ -149,10 +136,11 @@ describe('document side', () => {
 		const fake = fakeChannel();
 		const first = bridge.attachDocumentHost({ channel: fake.channel });
 		const second = bridge.attachDocumentHost({ channel: fake.channel });
-		fake.deliver('state:connections', [A]);
+		// [B], not [A]: the store is shared with the tests above, which leave [A] in it
+		fake.deliver('state:connections', [B]);
 		active.set('acme.p1:db_1');
 		document.dispatchEvent(new Event('visibilitychange'));
-		assert.deepEqual(store.list(), [A]);
+		assert.deepEqual(store.list(), [B]);
 		assert.deepEqual(fake.sent, [['active', null], ['active', 'acme.p1:db_1'], ['active', 'acme.p1:db_1']]);
 		// A panel being hidden must not claim the active key
 		Object.assign(document, { visibilityState: 'hidden' });

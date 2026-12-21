@@ -1179,6 +1179,8 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
                     'columns': fk['constrained_columns'],
                     'referred_table': fk['referred_table'],
                     'referred_columns': fk['referred_columns'],
+                    # Named only for a key into another schema, so callers can tell it from a same-named local table.
+                    **({'referred_schema': fk['referred_schema']} if fk.get('referred_schema') else {}),
                 }
                 for fk in fks
             ]
