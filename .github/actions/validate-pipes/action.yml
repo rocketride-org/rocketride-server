@@ -59,9 +59,11 @@ inputs:
     description: >-
       Pass --structure-only to rocketride validate so fresh CI engines with
       empty keyrings validate pipeline structure, wiring, and config without
-      failing on missing connections.
+      failing on missing connections. Requires a rocketride CLI release that
+      supports --structure-only (defaults to 'false' for compatibility with
+      1.x releases).
     required: false
-    default: 'true'
+    default: 'false'
 
 runs:
   using: 'composite'
@@ -75,6 +77,7 @@ runs:
       shell: bash
       env:
         CLI_VERSION: ${{ inputs.cli-version }}
+        STRUCTURE_ONLY: ${{ inputs.structure-only }}
       run: |
         set -euo pipefail
         python -m pip install --quiet --upgrade pip
@@ -83,9 +86,14 @@ runs:
         # Fail fast when the installed release predates the validate command;
         # otherwise the failure would surface later as a confusing argparse
         # "invalid choice: 'validate'" usage error (exit code 2).
-        if ! rocketride validate --help > /dev/null 2>&1; then
+        if ! validate_help="$(rocketride validate --help 2>&1)"; then
           installed="$(python -m pip show rocketride | sed -n 's/^Version: //p')"
           echo "::error::rocketride ${installed:-unknown} does not support the 'validate' subcommand. Set the cli-version input to a release that includes it."
+          exit 2
+        fi
+        if [[ "${STRUCTURE_ONLY}" == 'true' ]] && ! grep -q -- '--structure-only' <<< "${validate_help}"; then
+          installed="$(python -m pip show rocketride | sed -n 's/^Version: //p')"
+          echo "::error::rocketride ${installed:-unknown} does not support '--structure-only'. Upgrade cli-version to a release that includes it, or set structure-only to 'false'."
           exit 2
         fi
 

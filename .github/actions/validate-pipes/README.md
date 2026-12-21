@@ -36,7 +36,7 @@ engine cannot be started or reached (exit code `2`).
 | `python-version` | `3.12` | Python version used to run the CLI. |
 | `cli-version` | _(empty)_ | pip version specifier for the `rocketride` CLI (e.g. `==1.2.3` or `>=1.2.3`). Must resolve to a release that includes the `validate` subcommand. Installs the latest release when empty. |
 | `fail-on-warnings` | `false` | Fail the job when a pipeline validates with warnings (the CLI itself exits `0` on warnings). |
-| `structure-only` | `true` | Pass `--structure-only` to `rocketride validate` so a fresh CI engine with an empty keyring checks structure, wiring, and config without failing on missing connections. |
+| `structure-only` | `false` | Pass `--structure-only` to `rocketride validate` so a fresh CI engine with an empty keyring checks structure, wiring, and config without failing on missing connections. Requires a CLI release that supports `--structure-only`; the install step fails fast when enabled with an older `cli-version`. |
 
 ## Usage
 

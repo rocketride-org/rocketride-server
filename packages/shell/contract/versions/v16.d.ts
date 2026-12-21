@@ -7795,6 +7795,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.pipeline - Pipeline configuration to validate (XOR with app)
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
      * @param options.source - Optional override for the source component ID
+     * @param options.structureOnly - When true, validate structure, wiring, config, and static
+     *        credential declarations without failing on missing keyring connections
      * @returns Promise resolving to validation result with errors, warnings,
      *          and resolved component; `credentials` (when any node needs one) says, per node,
      *          whether a credential is bound for the caller, and if not why (`CredentialBinding`)
@@ -7822,6 +7824,7 @@ export declare class RocketRideClient extends DAPClient {
         pipeline?: PipelineConfig | Record<string, unknown>;
         app?: AppPipeRef;
         source?: string;
+        structureOnly?: boolean;
     }): Promise<ValidationResult>;
     /**
      * Start an RocketRide pipeline for processing data.

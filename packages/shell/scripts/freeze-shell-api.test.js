@@ -211,7 +211,9 @@ test('v16 exports unshadowed SDK billing types and ClientAppManifestEntry alongs
 
 	// Type-check an external consumer against both live src/index.ts and frozen v16.d.ts
 	const consumerSrc = [
-		"import type { AppManifestEntry, ClientAppManifestEntry, ConnectResult, PlanAction, PromoRedemption, PromoValidation, ServerInfoResult, useSubscriptions } from 'shell';",
+		'import type { AppManifestEntry, ClientAppManifestEntry, ConnectResult, PlanAction, ' +
+			'PromoRedemption, PromoValidation, ServerInfoResult, useSubscriptions } from ' +
+			"'shell';",
 		'export function verify(',
 		'  cr: ConnectResult,',
 		'  info: ServerInfoResult,',
