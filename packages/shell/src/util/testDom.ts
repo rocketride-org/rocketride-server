@@ -94,6 +94,8 @@ export class FakeElement extends FakeNode {
 	readonly style: Record<string, unknown> & { setProperty(name: string, value: string): void; removeProperty(name: string): void };
 	readonly tagName: string;
 	innerHTML = '';
+	/** A form control's value, set by React (inputs, textareas). */
+	value?: string;
 	offsetWidth = 368;
 	offsetHeight = 160;
 	/** Its box (getBoundingClientRect); width or height 0 means it takes no space. */

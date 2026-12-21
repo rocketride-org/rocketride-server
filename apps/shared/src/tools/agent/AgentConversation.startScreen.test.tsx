@@ -27,7 +27,6 @@ type Row = { id: number; text: string; sender: 'user' | 'bot'; isError?: boolean
 type Phase = 'idle' | 'running' | 'stopping';
 
 const sent: string[] = [];
-let composerHidden: boolean | undefined;
 let chatDraws = 0;
 let shellConnected = true;
 /** The mounted chat's controls. */
@@ -53,13 +52,12 @@ const useStubChatMessages = ({ initialMessages }: { initialMessages?: Row[] }) =
 	return { messages, isTyping, sendMessage, addSystemMessage: () => undefined, turn: { draft, phase, returned: null } };
 };
 shell.useChatMessages = useStubChatMessages;
-shell.ChatView = (props: { messages: Row[]; emptySlot?: React.ReactNode; composerHidden?: boolean }) => {
-	composerHidden = props.composerHidden;
+shell.ChatView = (props: { messages: Row[]; emptySlot?: React.ReactNode }) => {
 	chatDraws++;
 	return (
 		<div>
 			{props.messages.length === 0 ? props.emptySlot : props.messages.map((m) => <p key={m.id}>{m.text}</p>)}
-			<textarea data-composer={props.composerHidden ? 'hidden' : 'shown'} />
+			<textarea data-composer="" />
 		</div>
 	);
 };
@@ -118,20 +116,20 @@ async function withTab(screen: AgentHost['startScreen'] | undefined, body: (tab:
 	}
 }
 
-test('the start screen fills an empty conversation and hides the composer; shown() is read live; no start screen, no hiding', async () => {
+test('the start screen is drawn in place of an empty chat; shown() is read live; no start screen, the chat', async () => {
 	const { screen, set } = startScreen(true);
 	await withTab(screen, async (tab) => {
 		assert.equal(tab.find('data-start-screen')?.getAttribute('data-start-screen'), tab.id);
-		assert.equal(composerHidden, true);
+		assert.equal(tab.find('data-composer'), undefined);
 		await act(() => set(false));
 		assert.equal(tab.find('data-start-screen'), undefined);
-		assert.equal(composerHidden, false);
+		assert.ok(tab.find('data-composer'));
 		await act(() => set(true));
-		assert.equal(composerHidden, true);
+		assert.equal(tab.find('data-composer'), undefined);
 	});
 	await withTab(undefined, async (tab) => {
 		assert.equal(tab.find('data-start-screen'), undefined);
-		assert.equal(composerHidden, false);
+		assert.ok(tab.find('data-composer'));
 	});
 });
 
@@ -140,7 +138,6 @@ test("the start screen's first message is sent on the conversation; the thread a
 		await act(() => start.onSend('Build me a todo app'));
 		assert.deepEqual(sent, ['Build me a todo app']);
 		assert.equal(tab.find('data-start-screen'), undefined);
-		assert.equal(composerHidden, false);
 		assert.equal(doc.activeElement, tab.find('data-composer'), 'the composer takes the focus');
 		doc.focused = null;
 		await act(() => start.onSend('again'));
@@ -151,11 +148,12 @@ test("the start screen's first message is sent on the conversation; the thread a
 test('a turn running before the first row shows only the composer, never both prompt boxes', async () => {
 	await withTab(startScreen(true).screen, async (tab) => {
 		await act(() => chat.setTyping(true));
-		assert.equal(composerHidden, false);
+		assert.ok(tab.find('data-composer'));
 		assert.equal(tab.find('data-start-screen'), undefined);
 		assert.equal(doc.activeElement, doc.body, 'a turn the start screen did not send leaves focus alone');
 		await act(() => chat.setTyping(false));
-		assert.equal(composerHidden, true, 'no rows came: the start screen is back');
+		assert.ok(tab.find('data-start-screen'), 'no rows came: the start screen is back');
+		assert.equal(tab.find('data-composer'), undefined);
 	});
 });
 
@@ -189,17 +187,8 @@ test("typing, or the start screen writing its draft, reports 'listening' without
 	});
 });
 
-test("'needs-you' while the start screen keeps a prompt waiting, or a finished turn leaves a request open", () =>
+test("'needs-you' while a finished turn leaves a request open", () =>
 	withTab(startScreen(true).screen, async (tab) => {
-		await act(() => start.draft!.set('Build a habit tracker'));
-		await act(() => start.onWaiting!(true));
-		assert.equal(getAgentSessionState(tab.id), 'needs-you');
-		await act(() => start.onWaiting!(false));
-		assert.equal(getAgentSessionState(tab.id), 'listening');
-		await act(() => start.onWaiting!(true));
-		await act(() => chat.setTyping(true));
-		await act(() => chat.setTyping(false));
-		assert.equal(getAgentSessionState(tab.id), 'listening', 'a start screen that went away waits on nothing');
 		Object.defineProperty(AgentSession.loaded(tab.id)!, 'hasOpenRequest', { value: true });
 		await act(() => chat.setTyping(true));
 		await act(() => chat.setTyping(false));
