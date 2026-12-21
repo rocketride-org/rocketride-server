@@ -43,6 +43,26 @@ export interface IPlayRefused {
 	refusal: IPlayRefusal;
 }
 
+/**
+ * How long the pipeline editor's webview waits for a run's answer: the host
+ * saves first, and an untitled pipeline waits on the OS Save dialog, so the
+ * answer can follow a person, not a round trip. A slower answer reads as not
+ * started there.
+ */
+export const RUN_ANSWER_TIMEOUT_MS = 10 * 60_000;
+
+/**
+ * Whether a run's answer comes after the editor stopped waiting for it: a
+ * refusal then reaches no dialog, so the host says it.
+ *
+ * @param askedAt - When the host took the request, in milliseconds.
+ * @param now - Now, in milliseconds.
+ * @returns True once the editor's wait is over.
+ */
+export function answerOutlivesWait(askedAt: number, now: number): boolean {
+	return now - askedAt >= RUN_ANSWER_TIMEOUT_MS;
+}
+
 /** The native toast of a refused run with no editor open. */
 export interface IFileRunToast {
 	/** The sentence. */

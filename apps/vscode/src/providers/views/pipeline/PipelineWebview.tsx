@@ -39,21 +39,11 @@ import { AuthRequiredDialog } from 'shared/tools/pipelines/components/AuthRequir
 import { refusedPlayStep } from 'shared/tools/pipelines/playRefused';
 import { PaneOverDialog } from 'shared/components/pane-over-dialog/PaneOverDialog';
 import type { IRefusedPlay, RefusedPlayEvent } from 'shared/tools/pipelines/playRefused';
+import { RUN_ANSWER_TIMEOUT_MS } from '../../../shared/util/runRefusal';
 import type { IPlayRefused } from '../../../shared/util/runRefusal';
 import { base64ToBytes, bytesToBase64 } from 'shared/components/assets/assetsModel';
 import { useMessaging } from '../hooks/useMessaging';
 import type { PipelineHostToWebview, PipelineWebviewToHost } from '../../types/pipelineTypes';
-
-// =============================================================================
-// CONSTANTS
-// =============================================================================
-
-/**
- * How long a run's answer may take: the host saves first, and an untitled
- * pipeline waits on the OS Save dialog, so the answer can follow a person,
- * not a round trip. A slower answer reads as not started.
- */
-const RUN_ANSWER_TIMEOUT_MS = 10 * 60_000;
 
 // =============================================================================
 // COMPONENT

@@ -17,7 +17,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { fileRunToastOf, playRefusalOf } from '../shared/util/runRefusal';
+import { RUN_ANSWER_TIMEOUT_MS, answerOutlivesWait, fileRunToastOf, playRefusalOf } from '../shared/util/runRefusal';
 
 const NOT_FOUND = { node: 'read_orders', type: 'mysql', label: 'MySQL', name: 'Sales DB', reason: 'name_not_found', text: 'no MySQL connection called "Sales DB" is available to you' };
 const NO_NAME = { node: 'summarize', type: 'openai', label: 'OpenAI', reason: 'no_connection_name', text: 'has no connection yet: pick one in its settings, or add one' };
@@ -66,4 +66,10 @@ test('a run with no editor open shows the toast: the sentence and "Open pipeline
 		action: 'Open pipeline',
 	});
 	assert.equal(fileRunToastOf(new Error('boom'), 'Order summary'), null);
+});
+
+test('an answer the editor stopped waiting for is said by the host; one it still waits for is not', () => {
+	assert.equal(answerOutlivesWait(1_000, 1_000 + RUN_ANSWER_TIMEOUT_MS - 1), false);
+	assert.equal(answerOutlivesWait(1_000, 1_000 + RUN_ANSWER_TIMEOUT_MS), true);
+	assert.equal(answerOutlivesWait(1_000, 1_000 + 2 * RUN_ANSWER_TIMEOUT_MS), true);
 });
