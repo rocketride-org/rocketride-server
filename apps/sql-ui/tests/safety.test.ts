@@ -26,7 +26,8 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { confirmMessage, readSafetyLevel } from '../src/sql/safety';
+import React from 'react';
+import { confirmMessage, readSafetyLevel, useSafetyLevel } from '../src/sql/safety';
 import type { SafetyLevel } from '../src/sql/safety';
 
 /** Whether the level asks before running `sql`. */
@@ -71,5 +72,45 @@ describe('confirmMessage', () => {
 		assert.equal(asks('default', 'EXPLAIN ANALYSE DELETE FROM t'), true);
 		assert.equal(asks('default', 'DESC ANALYZE UPDATE t JOIN u ON t.id = u.id SET t.x = 1', 'mysql'), true);
 		assert.equal(asks('strict', 'DESCRIBE ANALYZE DELETE t FROM t JOIN u ON t.id = u.id WHERE u.x = 1', 'mysql'), true);
+	});
+});
+
+describe('useSafetyLevel', () => {
+	it('two tabs on one connection share the level', async () => {
+		// The least of a document react-dom needs to render a tree that draws nothing.
+		const listen = { addEventListener() {}, removeEventListener() {} };
+		const doc: Record<string, unknown> = { nodeType: 9, activeElement: null, ...listen };
+		doc.defaultView = { HTMLIFrameElement: class {}, document: doc };
+		const container = { nodeType: 1, tagName: 'DIV', namespaceURI: 'http://www.w3.org/1999/xhtml', ownerDocument: doc, ...listen };
+		Object.assign(globalThis, { window: doc.defaultView, document: doc, IS_REACT_ACT_ENVIRONMENT: true });
+		const { createRoot } = await import('react-dom/client');
+
+		const tabs: Record<string, ReturnType<typeof useSafetyLevel>> = {};
+		let bag: Record<string, unknown> = {};
+		const root = createRoot(container as unknown as Element);
+		/** One query tab: holds the level of its connection and draws nothing. */
+		const Tab = ({ id, conn, prefs }: { id: string; conn: string; prefs: Parameters<typeof useSafetyLevel>[0] }): null => {
+			tabs[id] = useSafetyLevel(prefs, conn);
+			return null;
+		};
+		/** Render the three tabs with a new accessor, as the hosts do on every prefs change. */
+		const render = (): void => {
+			const prefs = {
+				getPref: (key: string): unknown => bag[key],
+				setPref: (key: string, value: unknown): void => {
+					bag = { ...bag, [key]: value };
+					render();
+				},
+			};
+			const tab = (id: string, conn: string): React.ReactElement => React.createElement(Tab, { key: id, id, conn, prefs });
+			root.render(React.createElement(React.Fragment, null, tab('a', 'c1'), tab('b', 'c1'), tab('other', 'c2')));
+		};
+		await React.act(async () => render());
+		await React.act(async () => tabs.a.setLevel('strict'));
+
+		assert.equal(tabs.b.level, 'strict');
+		assert.notEqual(confirmMessage(tabs.b.levelRef.current, 'INSERT INTO t VALUES (1)', 'postgres'), null);
+		assert.equal(tabs.other.level, 'default');
+		await React.act(async () => root.unmount());
 	});
 });

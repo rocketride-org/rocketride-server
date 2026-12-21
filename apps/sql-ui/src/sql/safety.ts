@@ -37,12 +37,18 @@
 // execute gate.
 // =============================================================================
 
+import { useCallback, useEffect, useRef } from 'react';
+import type { MutableRefObject } from 'react';
+import type { IPrefsApi } from 'shell';
 import type { SqlDialect } from '../connect';
 import { classifyStatement, patternCheck } from './classify';
 import { stripSqlComments } from './split';
 
 /** How much the editor confirms before a statement runs. */
 export type SafetyLevel = 'strict' | 'default' | 'off';
+
+/** Prefs key holding the per-connection safety level (once a boolean). */
+const PATTERN_CHECK_PREF = 'sql.patternChecks';
 
 /** Session statements strict lets through although they classify as `other`. */
 const SESSION_LEADERS = /^(?:set|use|reset)\b/i;
@@ -61,6 +67,36 @@ export function readSafetyLevel(stored: unknown): SafetyLevel {
 	if (stored === false || stored === 'off') return 'off';
 	if (stored === 'strict') return 'strict';
 	return 'default';
+}
+
+/**
+ * A connection's safety level, read from the prefs on every render: every
+ * query tab on the connection follows a change made in any of them.
+ *
+ * @param prefs - The workspace prefs accessor.
+ * @param key - The endpoint key.
+ * @returns The level, a ref to it for code that outlives a render, and its setter.
+ */
+export function useSafetyLevel(prefs: IPrefsApi, key: string): { level: SafetyLevel; levelRef: MutableRefObject<SafetyLevel>; setLevel: (level: SafetyLevel) => void } {
+	const level = readSafetyLevel((prefs.getPref(PATTERN_CHECK_PREF) as Record<string, unknown> | undefined)?.[key]);
+	const levelRef = useRef(level);
+	useEffect(() => {
+		levelRef.current = level;
+	}, [level]);
+	const setLevel = useCallback(
+		(next: SafetyLevel): void => {
+			const bag = (prefs.getPref(PATTERN_CHECK_PREF) as Record<string, unknown> | undefined) ?? {};
+			prefs.setPref(PATTERN_CHECK_PREF, { ...bag, [key]: next });
+			// Written HERE, not only by the effect above: the run loop resumes
+			// from `await askPatternConfirm(...)` in a microtask and reads this
+			// ref for the NEXT statement, which happens before React runs that
+			// passive effect. Leaving it to the effect made "Run and stop
+			// asking" ask again for every further match in the batch.
+			levelRef.current = next;
+		},
+		[prefs, key]
+	);
+	return { level, levelRef, setLevel };
 }
 
 /**

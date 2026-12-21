@@ -63,7 +63,7 @@ import ExplainPanel from '../components/ExplainPanel';
 import { announce } from '../a11y/announce';
 import { splitStatements, splitStatementsIn, statementAtOffset } from '../sql/split';
 import { classifyStatement } from '../sql/classify';
-import { confirmMessage, readSafetyLevel } from '../sql/safety';
+import { confirmMessage, useSafetyLevel } from '../sql/safety';
 import type { SafetyLevel } from '../sql/safety';
 import { applyRowLimit, formatBatchOutcome, formatElapsed, formatPriorStatements, formatRunLabel, hasStatementInFlight, leadingVerb } from '../sql/batch';
 import type { StatementRun, RunOutcome } from '../sql/batch';
@@ -143,9 +143,6 @@ interface FailureState {
 
 /** Row-limit options offered by the header toggle. */
 const LIMIT_OPTIONS = ['200', '1000', 'All'] as const;
-
-/** Prefs key holding the per-connection safety level (once a boolean). */
-const PATTERN_CHECK_PREF = 'sql.patternChecks';
 
 /** Safety levels offered by the editor-line toggle. */
 const SAFETY_OPTIONS: { id: SafetyLevel; label: string }[] = [
@@ -384,10 +381,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 	const [pendingLoad, setPendingLoad] = useState<string | null>(null);
 	const [inspected, setInspected] = useState<{ row: Record<string, unknown>; number: number } | null>(null);
 	const [patternPrompt, setPatternPrompt] = useState<PatternPrompt | null>(null);
-	const [safetyLevel, setSafetyLevelState] = useState<SafetyLevel>(() => {
-		const bag = prefs.getPref(PATTERN_CHECK_PREF) as Record<string, unknown> | undefined;
-		return readSafetyLevel(bag?.[endpoint.key]);
-	});
+	const { level: safetyLevel, levelRef: safetyLevelRef, setLevel } = useSafetyLevel(prefs, endpoint.key);
 
 	// ── Refs ─────────────────────────────────────────────────────────────────
 	const editorRef = useRef<SqlEditorHandle>(null);
@@ -400,7 +394,6 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 	const activeIndexRef = useRef(0);
 	const mountedRef = useRef(true);
 	const patternResolverRef = useRef<((answer: 'run' | 'always' | 'cancel') => void) | null>(null);
-	const safetyLevelRef = useRef(safetyLevel);
 	// The buffer text as of the last run or the last load: anything else in the
 	// editor is unsaved work that must not be replaced without asking.
 	const committedTextRef = useRef(initialSql ?? '');
@@ -419,7 +412,6 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 			patternResolverRef.current = null;
 		};
 	}, []);
-	useEffect(() => { safetyLevelRef.current = safetyLevel; }, [safetyLevel]);
 
 	const dialect = snapshot.dialect;
 	const statements = useMemo(() => splitStatements(sql, dialect), [sql, dialect]);
@@ -434,22 +426,14 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 
 	/**
 	 * Set the safety level for THIS connection, in the workspace prefs
-	 * (server-side, per user) and in local state.
+	 * (server-side, per user), and say so.
 	 *
 	 * @param level - The new level.
 	 */
 	const setSafetyLevel = useCallback((level: SafetyLevel): void => {
-		const bag = (prefs.getPref(PATTERN_CHECK_PREF) as Record<string, unknown> | undefined) ?? {};
-		prefs.setPref(PATTERN_CHECK_PREF, { ...bag, [endpoint.key]: level });
-		// Written HERE, not only by the effect that mirrors the state below:
-		// the run loop resumes from `await askPatternConfirm(...)` in a
-		// microtask and reads this ref for the NEXT statement, which happens
-		// before React runs that passive effect. Leaving it to the effect made
-		// "Run and stop asking" ask again for every further match in the batch.
-		safetyLevelRef.current = level;
-		setSafetyLevelState(level);
+		setLevel(level);
 		announce(SAFETY_ANNOUNCEMENTS[level]);
-	}, [prefs, endpoint.key]);
+	}, [setLevel]);
 
 	// ── Editor wiring ────────────────────────────────────────────────────────
 
