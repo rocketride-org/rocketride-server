@@ -137,6 +137,7 @@ test("A's writes never reach B; B's own edits during B's read land after it, ove
 	store.setPref(TOOL, 'stale', 'A-stale');
 	await becomeUser('B');
 	const bView = store.getSnapshot().writers;
+	assert.equal(bView.updatePrefs({ activeView: 'early' }), false, "refused until B's workspace has loaded, and says so");
 	t.mock.timers.tick(1000);
 	// The chrome and view still showing A write straight to the store; Documents.destroy flushes.
 	for (const p of [SHELL, HOME]) store.setPref(p, 'x', 'A-stale');
@@ -153,8 +154,8 @@ test("A's writes never reach B; B's own edits during B's read land after it, ove
 	await release('B');
 	await realm;
 	aView.updateAppState((prev) => ({ ...prev, documents: 'A-docs' }));
-	aView.updatePrefs({ owner: 'A-prefs' } as never);
-	bView.updatePrefs({ activeView: 'B' });
+	assert.equal(aView.updatePrefs({ owner: 'A-prefs' } as never), false);
+	assert.equal(bView.updatePrefs({ activeView: 'B' }), true);
 	t.mock.timers.tick(1000);
 	await settle();
 	assert.deepEqual(shown(store), [{ owner: 'B', realm: 'B' }, { 'B.key': 'B' }, { documents: 'B' }, 'B', { owner: 'B', realm: 'B', activeView: 'B' }]);

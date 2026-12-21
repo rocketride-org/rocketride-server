@@ -38,7 +38,7 @@ import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { ShellIdentityContext } from '../../hooks/useAuthUser';
 import { useWorkspace } from '../workspace/WorkspaceContext';
-import { PrefsProvider } from '../contexts/PrefsContext';
+import { PrefsProvider, snapshotPrefsApi } from '../contexts/PrefsContext';
 import { ConnectionManager } from '../../connection/connection';
 import { isDevPreviewPending, isDevPreviewPage, previewLockedAppId, devPreviewHoldRemainingMs, isDevRemote, DEV_REMOTE_TIMEOUT_MS, loadedRegistryVersion } from '../../util/appLoader';
 import { ShellApiConfigProvider } from '../../connection/ShellApiConfigContext';
@@ -372,14 +372,10 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 
 	// The ONE workspace-prefs accessor (getPref/setPref) handed to every app and
 	// overlay the shell renders — the same API the canvas uses via ProjectView.
-	// Reads/writes the active app's prefs bag; updatePrefs persists it.
-	const prefsApi = useMemo(
-		() => ({
-			getPref: (key: string): unknown => prefs[key],
-			setPref: (key: string, value: unknown): void => updatePrefs({ [key]: value }),
-		}),
-		[prefs, updatePrefs],
-	);
+	// Reads/writes the active app's prefs bag; updatePrefs persists it, and
+	// answers false for a write the store refused (ViewWriters), which the
+	// accessor then does not read back.
+	const prefsApi = useMemo(() => snapshotPrefsApi(prefs, updatePrefs), [prefs, updatePrefs]);
 
 	// Technical-details panel on the app-load error view; collapses whenever
 	// the active app changes so a stale trace never shows for a new app.

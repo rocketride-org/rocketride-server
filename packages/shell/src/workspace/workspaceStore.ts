@@ -174,9 +174,11 @@ export interface WorkspaceSnapshot {
  * workspace has loaded: until then the view shows the defaults (or the
  * previous user's last app), so what it writes is built from those (a grid
  * spreading the default layouts) and would replace the new user's saved values.
+ * `updatePrefs` answers false for a write it refused, so a caller that reads
+ * its write back (a saved-query save) is not told a dropped one was kept.
  */
 export interface ViewWriters {
-	updatePrefs: (patch: Partial<WorkspacePrefs>) => void;
+	updatePrefs: (patch: Partial<WorkspacePrefs>) => boolean;
 	updateAppState: (updater: (prev: Record<string, unknown>) => Record<string, unknown>) => void;
 }
 
@@ -444,12 +446,11 @@ export class WorkspaceStore {
 	private bindViewWriters(): ViewWriters {
 		const epoch = this.userEpoch;
 		// The write itself refuses until the new user's workspace has loaded.
-		const run = (write: () => void): void => {
-			if (epoch === this.userEpoch) write();
-		};
+		// The write itself refuses until the new user's workspace has loaded.
+		const current = (): boolean => epoch === this.userEpoch;
 		return {
-			updatePrefs: (patch) => run(() => this.updatePrefs(patch)),
-			updateAppState: (updater) => run(() => this.updateAppState(updater)),
+			updatePrefs: (patch) => current() && this.updatePrefs(patch),
+			updateAppState: (updater) => void (current() && this.updateAppState(updater)),
 		};
 	}
 
@@ -721,9 +722,10 @@ export class WorkspaceStore {
 	 * Merges a preferences patch into the active partition.
 	 *
 	 * @param patch - Partial prefs to merge.
+	 * @returns False when the write was refused (the new user's workspace has not loaded).
 	 */
-	public updatePrefs = (patch: Partial<WorkspacePrefs>): void => {
-		if (!this.updateActive((s) => ({ ...s, prefs: { ...s.prefs, ...patch } }))) return;
+	public updatePrefs = (patch: Partial<WorkspacePrefs>): boolean => {
+		if (!this.updateActive((s) => ({ ...s, prefs: { ...s.prefs, ...patch } }))) return false;
 		// theme and sidePanelOpen ALSO live in the shell partition so they
 		// survive app switches — mirror them there.
 		const shellPatch: Record<string, unknown> = {};
@@ -734,6 +736,7 @@ export class WorkspaceStore {
 			this.scheduleGlobalWrite();
 			this.notifyPrefs(SHELL_PARTITION);
 		}
+		return true;
 	};
 
 	/**
