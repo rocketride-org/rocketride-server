@@ -184,6 +184,10 @@ class EventMixin(DAPClient):
         # The add_monitor calls (in _monitor_adds) whose request was answered
         # with success (F77)
         self._monitor_adds_landed: set = set()
+        # One set_events replacement at a time per key: a replacement starts
+        # from what the one before it left, so a refused one puts back the
+        # subscription that was accepted before it
+        self._set_events_locks: Dict[str, asyncio.Lock] = {}
         # The resync tasks _monitor_drained started, held until they finish
         self._monitor_resyncs: set = set()
         # The last add_monitor call id (F77)
@@ -618,28 +622,85 @@ class EventMixin(DAPClient):
         key: Dict[str, Any] = {'token': token}
         key_str = self._monitor_key_to_string(key)
         types = list(dict.fromkeys(t.lower() if isinstance(t, str) else t for t in event_types))
+        lock = self._set_events_locks.setdefault(key_str, asyncio.Lock())
+        async with lock:
+            # The key's entry as this replacement found it, put back if the server refuses the replacement
+            prev_keys = self._monitor_keys.get(key_str)
+            prev_adds = self._monitor_adds.get(key_str)
+            prev_landed = {c for held in (prev_adds or {}).values() for c in held} & self._monitor_adds_landed
+            self._drop_monitor_adds(key_str)
+            call: Optional[int] = None
+            ours_keys: Optional[Dict[str, int]] = None
+            ours_adds: Optional[Dict[str, List[int]]] = None
+            if types:
+                self._monitor_add_id += 1
+                call = self._monitor_add_id
+                ours_keys = self._monitor_keys[key_str] = {t: 1 for t in types}
+                ours_adds = self._monitor_adds[key_str] = {t: [call] for t in types}
+            else:
+                self._monitor_keys.pop(key_str, None)
+            session = self._monitor_session
+            try:
+                landed = await self._send_monitor(key_str, key, types)
+                if call is not None:
+                    self._mark_monitor_add_landed(key_str, call)
+                if landed or not types:
+                    self._cancel_monitor_retry(key_str)
+            except Exception:
+                if self._set_events_entry_untouched(key_str, types, call, ours_keys, ours_adds):
+                    # Nothing changed the key since: the subscription accepted before this one stands again
+                    self._restore_set_events_entry(key_str, prev_keys, prev_adds, prev_landed)
+                elif call is not None:
+                    # An add, a remove or a clear changed the key since: only this call's references go
+                    self._take_back_monitor_add(key_str, types, call)
+                raise
+            finally:
+                self._monitor_drained(key_str, key, session)
+
+    def _set_events_entry_untouched(
+        self,
+        key_str: str,
+        types: List[str],
+        call: Optional[int],
+        ours_keys: Optional[Dict[str, int]],
+        ours_adds: Optional[Dict[str, List[int]]],
+    ) -> bool:
+        """
+        Whether nothing changed a key since a set_events replacement wrote its entry.
+
+        Every add_monitor, remove_monitor and clear of a key sends a request
+        for it, so one made while the replacement's own was in flight marks
+        the key overlapped (``_monitor_overlapped``); the key keeps that mark
+        until the replacement's answer drains it. A clear also removes the
+        entry, and an add or remove changes it in place.
+        """
+        if key_str in self._monitor_overlapped:
+            return False
+        if ours_keys is None:
+            return key_str not in self._monitor_keys and key_str not in self._monitor_adds
+        return (
+            self._monitor_keys.get(key_str) is ours_keys
+            and self._monitor_adds.get(key_str) is ours_adds
+            and ours_keys == {t: 1 for t in types}
+            and ours_adds == {t: [call] for t in types}
+        )
+
+    def _restore_set_events_entry(
+        self,
+        key_str: str,
+        prev_keys: Optional[Dict[str, int]],
+        prev_adds: Optional[Dict[str, List[int]]],
+        prev_landed: set,
+    ) -> None:
+        """Put back the entry a refused set_events replacement found, with the landed marks of its adds."""
         self._drop_monitor_adds(key_str)
-        call: Optional[int] = None
-        if types:
-            self._monitor_add_id += 1
-            call = self._monitor_add_id
-            self._monitor_keys[key_str] = {t: 1 for t in types}
-            self._monitor_adds[key_str] = {t: [call] for t in types}
+        if prev_keys:
+            self._monitor_keys[key_str] = prev_keys
+            if prev_adds:
+                self._monitor_adds[key_str] = prev_adds
+                self._monitor_adds_landed |= prev_landed
         else:
             self._monitor_keys.pop(key_str, None)
-        session = self._monitor_session
-        try:
-            landed = await self._send_monitor(key_str, key, types)
-            if call is not None:
-                self._mark_monitor_add_landed(key_str, call)
-            if landed or not types:
-                self._cancel_monitor_retry(key_str)
-        except Exception:
-            if call is not None:
-                self._take_back_monitor_add(key_str, types, call)
-            raise
-        finally:
-            self._monitor_drained(key_str, key, session)
 
     # =========================================================================
     # MONITOR SUBSCRIPTION MANAGEMENT

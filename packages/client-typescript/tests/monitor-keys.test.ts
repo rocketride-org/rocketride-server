@@ -58,6 +58,7 @@ function makeClientShell(): { client: RocketRideClient; calls: Array<{ args?: un
 	(client as unknown as { _monitorAdds: Map<string, unknown>; _monitorAddId: number })._monitorAdds = new Map();
 	(client as unknown as { _monitorAddId: number })._monitorAddId = 0;
 	(client as unknown as { _monitorAddsLanded: Set<number> })._monitorAddsLanded = new Set();
+	(client as unknown as { _setEventsTails: Map<string, Promise<void>> })._setEventsTails = new Map();
 	(client as unknown as { _monitorReplaceEpoch: Map<string, number> })._monitorReplaceEpoch = new Map();
 	(client as unknown as { _monitorClearEpoch: number })._monitorClearEpoch = 0;
 	(client as unknown as { _monitorReplaceSnapshots: Set<unknown> })._monitorReplaceSnapshots = new Set();
@@ -336,7 +337,7 @@ describe('monitor key scope', () => {
 		expect(calls).toEqual([]);
 	});
 
-	it('setEvents normalizes event types case-insensitively and drops key on refusal', async () => {
+	it('setEvents normalizes event types case-insensitively and restores the accepted set on refusal', async () => {
 		const { client, calls } = makeClientShell();
 		const tok = '=control/0123456789abcdef0123456789abcdef';
 		const internals = client as unknown as {
@@ -353,7 +354,7 @@ describe('monitor key scope', () => {
 		expect(internals._monitorKeys.has(`t:${tok}`)).toBe(false);
 		expect(calls[calls.length - 1]).toEqual({ args: { types: [] }, opts: { token: tok } });
 
-		// Refused setEvents drops the key and _monitorDrained reconciles the server to []
+		// Refused setEvents puts back the accepted ['summary']: the server still holds it, so nothing more goes
 		await client.addMonitor({ token: tok }, ['summary']);
 		calls.length = 0;
 		const origCallMonitor = internals._callMonitor;
@@ -365,11 +366,13 @@ describe('monitor key scope', () => {
 		};
 		await expect(client.setEvents(tok, ['OPS'])).rejects.toThrow('ops not allowed');
 		await new Promise((r) => setTimeout(r, 0));
+		expect(Array.from(internals._monitorKeys.get(`t:${tok}`)?.entries() ?? [])).toEqual([['summary', 1]]);
+		expect(calls).toEqual([{ args: { types: ['ops'] }, opts: { token: tok } }]);
+
+		// The put-back reference is the landed add's own: a remove gives it up and unsubscribes
+		await client.removeMonitor({ token: tok }, ['summary']);
 		expect(internals._monitorKeys.has(`t:${tok}`)).toBe(false);
-		expect(calls).toEqual([
-			{ args: { types: ['ops'] }, opts: { token: tok } },
-			{ args: { types: [] }, opts: { token: tok } },
-		]);
+		expect(calls[calls.length - 1]).toEqual({ args: { types: [] }, opts: { token: tok } });
 
 		// Refused setEvents with concurrent addMonitor drops only setEvents's types and keeps ['flow']
 		const resolvers: Array<() => void> = [];
@@ -409,6 +412,74 @@ describe('monitor key scope', () => {
 		await expect(pBad2).rejects.toThrow('ops refused');
 		await pClear;
 		expect(internals._monitorKeys.has(`t:${tok}`)).toBe(false);
+	});
+
+	it('two overlapping refused setEvents keep the subscription accepted before them', async () => {
+		const { client, calls } = makeClientShell();
+		const tok = '=control/0123456789abcdef0123456789abcdef';
+		const internals = client as unknown as {
+			_monitorKeys: Map<string, Map<string, number>>;
+			_callMonitor: (args: unknown, token?: string) => Promise<void>;
+		};
+		await client.addMonitor({ token: tok }, ['summary']);
+		const settle: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
+		internals._callMonitor = (args, token) =>
+			new Promise<void>((resolve, reject) => {
+				calls.push({ args, opts: token === undefined ? undefined : { token } });
+				settle.push({ resolve, reject });
+			});
+		calls.length = 0;
+
+		const r1 = client.setEvents(tok, ['ops']);
+		const r2 = client.setEvents(tok, ['ops']);
+		// One replacement at a time: the second waits for the first
+		expect(settle.length).toBe(1);
+		settle[0].reject(new Error('ops refused'));
+		await expect(r1).rejects.toThrow('ops refused');
+		await new Promise((r) => setTimeout(r, 0));
+		expect(settle.length).toBe(2);
+		settle[1].reject(new Error('ops refused'));
+		await expect(r2).rejects.toThrow('ops refused');
+		for (let i = 0; i < 20; i++) {
+			for (const s of settle.splice(0)) s.resolve();
+			await new Promise((r) => setTimeout(r, 0));
+		}
+
+		expect(Array.from(internals._monitorKeys.get(`t:${tok}`)?.entries() ?? [])).toEqual([['summary', 1]]);
+		expect(calls).not.toContainEqual({ args: { types: [] }, opts: { token: tok } });
+	});
+
+	it('a remove that consumed a refused add is not undone by a refused setEvents', async () => {
+		const { client, calls } = makeClientShell();
+		const tok = '=control/0123456789abcdef0123456789abcdef';
+		const internals = client as unknown as {
+			_monitorKeys: Map<string, Map<string, number>>;
+			_callMonitor: (args: unknown, token?: string) => Promise<void>;
+		};
+		await client.addMonitor({ token: tok }, ['summary']); // A, accepted
+		const settle: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
+		internals._callMonitor = (args, token) =>
+			new Promise<void>((resolve, reject) => {
+				calls.push({ args, opts: token === undefined ? undefined : { token } });
+				settle.push({ resolve, reject });
+			});
+
+		const r = client.setEvents(tok, ['flow']); // R, pending
+		const c = client.addMonitor({ token: tok }, ['summary']); // C, pending
+		const rm = client.removeMonitor({ token: tok }, ['summary']); // consumes C
+		settle[2].resolve();
+		await rm;
+		settle[1].reject(new Error('summary refused'));
+		await expect(c).rejects.toThrow('summary refused');
+		settle[0].reject(new Error('flow refused'));
+		await expect(r).rejects.toThrow('flow refused');
+		for (let i = 0; i < 20; i++) {
+			for (const s of settle.splice(0)) s.resolve();
+			await new Promise((r) => setTimeout(r, 0));
+		}
+
+		expect(internals._monitorKeys.get(`t:${tok}`)?.has('summary') ?? false).toBe(false);
+		expect((calls[calls.length - 1].args as { types: string[] }).types).not.toContain('summary');
 	});
 
 	it('setEvents leaves registry for replay when monitor requests cannot go out yet', async () => {

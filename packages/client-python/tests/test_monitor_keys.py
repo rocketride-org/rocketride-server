@@ -55,6 +55,7 @@ class _ClientShell(EventMixin):
         self._monitor_adds = {}
         self._monitor_add_id = 0
         self._monitor_adds_landed = set()
+        self._set_events_locks = {}
         self._monitor_replace_epoch = {}
         self._monitor_clear_epoch = 0
         self._monitor_replace_snapshots = set()
@@ -1708,8 +1709,8 @@ async def test_set_events_concurrent_with_add_monitor_clear_and_cancel():
 
 
 @pytest.mark.asyncio
-async def test_set_events_normalizes_case_and_drops_key_on_refusal():
-    """set_events lowercases before dedup, drops the key on refusal and reconciles the server via _monitor_drained."""
+async def test_set_events_normalizes_case_and_restores_the_accepted_set_on_refusal():
+    """set_events lowercases before dedup; a refused one puts back the set accepted before it, and the server keeps it."""
     tok = '=control/0123456789abcdef0123456789abcdef'
     key_str = f't:{tok}'
     shell = _ClientShell()
@@ -1724,7 +1725,7 @@ async def test_set_events_normalizes_case_and_drops_key_on_refusal():
     assert key_str not in shell._monitor_keys
     assert shell.calls[-1] == {'token': tok, 'types': []}
 
-    # Refused set_events drops the key and _monitor_drained reconciles the server to []
+    # Refused set_events puts back the accepted ['summary']: the server still holds it, so nothing more goes
     await shell.add_monitor({'token': tok}, ['summary'])
     shell.calls.clear()
 
@@ -1739,11 +1740,13 @@ async def test_set_events_normalizes_case_and_drops_key_on_refusal():
             await shell.set_events(tok, ['OPS'])
     if shell._monitor_resyncs:
         await asyncio.gather(*list(shell._monitor_resyncs))
+    assert shell._monitor_keys == {key_str: {'summary': 1}}
+    assert shell.calls == [{'token': tok, 'types': ['ops']}]
+
+    # The put-back reference is the landed add's own: a remove gives it up and unsubscribes
+    await shell.remove_monitor({'token': tok}, ['summary'])
     assert key_str not in shell._monitor_keys
-    assert shell.calls == [
-        {'token': tok, 'types': ['ops']},
-        {'token': tok, 'types': []},
-    ]
+    assert shell.calls[-1] == {'token': tok, 'types': []}
 
     # Refused set_events overlapping add_monitor(['flow']) drops only set_events's types and keeps ['flow']
     gates: list[asyncio.Future] = []
@@ -1791,6 +1794,94 @@ async def test_set_events_normalizes_case_and_drops_key_on_refusal():
             await t_bad2
         await t_clear
     assert key_str not in shell._monitor_keys
+
+
+def _gated(shell):
+    """Make every monitor request wait on a future the test settles; return the list of those futures."""
+    gates: list[asyncio.Future] = []
+
+    async def gated_call(command, **kwargs):
+        shell.calls.append(kwargs)
+        fut = asyncio.get_running_loop().create_future()
+        gates.append(fut)
+        await fut
+
+    shell.call = gated_call
+    return gates
+
+
+async def _settle_gated(shell, gates):
+    """Answer every request still waiting with success, resyncs included, until none is left."""
+    for _ in range(20):
+        await asyncio.sleep(0)
+        waiting = [fut for fut in gates if not fut.done()]
+        if not waiting and not shell._monitor_resyncs:
+            return
+        for fut in waiting:
+            fut.set_result(None)
+    raise AssertionError('monitor requests did not settle')
+
+
+@pytest.mark.asyncio
+async def test_two_overlapping_refused_set_events_keep_the_accepted_subscription():
+    """Two set_events replacements both refused: the one accepted before them stays, in the registry and on the server."""
+    tok = '=control/0123456789abcdef0123456789abcdef'
+    key_str = f't:{tok}'
+    shell = _ClientShell()
+    await shell.add_monitor({'token': tok}, ['summary'])
+    gates = _gated(shell)
+    shell.calls.clear()
+
+    with pytest.warns(DeprecationWarning):
+        r1 = asyncio.create_task(shell.set_events(tok, ['ops']))
+        r2 = asyncio.create_task(shell.set_events(tok, ['ops']))
+        await asyncio.sleep(0)
+        # One replacement at a time: the second waits for the first
+        assert len(gates) == 1
+        gates[0].set_exception(RuntimeError('ops refused'))
+        with pytest.raises(RuntimeError, match='ops refused'):
+            await r1
+        await asyncio.sleep(0)
+        assert len(gates) == 2
+        gates[1].set_exception(RuntimeError('ops refused'))
+        with pytest.raises(RuntimeError, match='ops refused'):
+            await r2
+    await _settle_gated(shell, gates)
+
+    assert shell._monitor_keys == {key_str: {'summary': 1}}
+    # The server is last asked for ['summary'] (never left with [])
+    assert shell.calls[-1]['types'] in (['ops'], ['summary'])
+    assert {'token': tok, 'types': []} not in shell.calls
+
+
+@pytest.mark.asyncio
+async def test_a_remove_that_consumed_a_refused_add_is_not_undone_by_a_refused_set_events():
+    """Accept A, replace with R, add C, remove C's type, then C and R are refused: no 'summary' comes back."""
+    tok = '=control/0123456789abcdef0123456789abcdef'
+    key_str = f't:{tok}'
+    shell = _ClientShell()
+    await shell.add_monitor({'token': tok}, ['summary'])  # A, accepted
+    gates = _gated(shell)
+
+    with pytest.warns(DeprecationWarning):
+        r = asyncio.create_task(shell.set_events(tok, ['flow']))  # R, pending
+        await asyncio.sleep(0)
+        c = asyncio.create_task(shell.add_monitor({'token': tok}, ['summary']))  # C, pending
+        await asyncio.sleep(0)
+        rm = asyncio.create_task(shell.remove_monitor({'token': tok}, ['summary']))  # consumes C
+        await asyncio.sleep(0)
+        gates[2].set_result(None)
+        await rm
+        gates[1].set_exception(RuntimeError('summary refused'))
+        with pytest.raises(RuntimeError, match='summary refused'):
+            await c
+        gates[0].set_exception(RuntimeError('flow refused'))
+        with pytest.raises(RuntimeError, match='flow refused'):
+            await r
+    await _settle_gated(shell, gates)
+
+    assert 'summary' not in (shell._monitor_keys.get(key_str) or {})
+    assert 'summary' not in shell.calls[-1]['types']
 
 
 @pytest.mark.asyncio

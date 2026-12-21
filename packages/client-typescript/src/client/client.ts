@@ -917,6 +917,12 @@ export class RocketRideClient extends DAPClient {
 	private _monitorAddId = 0;
 
 	/**
+	 * The tail of each key's setEvents replacements: one runs at a time per key, starting from what the one
+	 * before it left, so a refused one puts back the subscription accepted before it.
+	 */
+	private _setEventsTails = new Map<string, Promise<void>>();
+
+	/**
 	 * The monitor keys whose restore the server refused after a login, each
 	 * waiting to be asked for again (R403): keyString → its retry. One entry
 	 * per key, so a key never has two retries; a retry whose entry is gone or
@@ -3357,12 +3363,41 @@ export class RocketRideClient extends DAPClient {
 		const key: MonitorKey = { token };
 		const keyStr = this._monitorKeyToString(key);
 		const types = Array.from(new Set(eventTypes.map((t) => (typeof t === 'string' ? t.toLowerCase() : t))));
+		// One replacement at a time per key: this one starts once the one before it has settled
+		const before = this._setEventsTails.get(keyStr);
+		const replace = () => this._replaceEvents(key, keyStr, types);
+		const run = before ? before.then(replace) : replace();
+		const tail = run.then(
+			() => undefined,
+			() => undefined
+		);
+		this._setEventsTails.set(keyStr, tail);
+		void tail.then(() => {
+			if (this._setEventsTails.get(keyStr) === tail) this._setEventsTails.delete(keyStr);
+		});
+		return run;
+	}
+
+	/** One setEvents replacement of a key's whole set, run in its turn (`_setEventsTails`). */
+	private async _replaceEvents(key: MonitorKey, keyStr: string, types: string[]): Promise<void> {
+		// The key's entry as this replacement found it, put back if the server refuses the replacement
+		const prevKeys = this._monitorKeys.get(keyStr);
+		const prevAdds = this._monitorAdds.get(keyStr);
+		const prevLanded = new Set<number>();
+		for (const held of prevAdds?.values() ?? []) {
+			for (const c of held) if (this._monitorAddsLanded.has(c)) prevLanded.add(c);
+		}
 		this._dropMonitorAdds(keyStr);
 		let id: number | undefined;
+		let oursKeys: Map<string, number> | undefined;
+		let oursAdds: Map<string, number[]> | undefined;
 		if (types.length > 0) {
 			id = ++this._monitorAddId;
-			this._monitorKeys.set(keyStr, new Map(types.map((t) => [t, 1])));
-			this._monitorAdds.set(keyStr, new Map(types.map((t) => [t, [id!]])));
+			const call = id;
+			oursKeys = new Map(types.map((t) => [t, 1]));
+			oursAdds = new Map(types.map((t) => [t, [call]]));
+			this._monitorKeys.set(keyStr, oursKeys);
+			this._monitorAdds.set(keyStr, oursAdds);
 		} else {
 			this._monitorKeys.delete(keyStr);
 		}
@@ -3372,11 +3407,54 @@ export class RocketRideClient extends DAPClient {
 			if (id !== undefined) this._markMonitorAddLanded(keyStr, id);
 			if (landed || types.length === 0) this._cancelMonitorRetry(keyStr);
 		} catch (err) {
-			if (id !== undefined) this._takeBackMonitorAdd(keyStr, types, id);
+			if (this._setEventsEntryUntouched(keyStr, types, id, oursKeys, oursAdds)) {
+				// Nothing changed the key since: the subscription accepted before this one stands again
+				this._dropMonitorAdds(keyStr);
+				if (prevKeys && prevKeys.size > 0) {
+					this._monitorKeys.set(keyStr, prevKeys);
+					if (prevAdds) {
+						this._monitorAdds.set(keyStr, prevAdds);
+						for (const c of prevLanded) this._monitorAddsLanded.add(c);
+					}
+				} else {
+					this._monitorKeys.delete(keyStr);
+				}
+			} else if (id !== undefined) {
+				// An add, a remove or a clear changed the key since: only this call's references go
+				this._takeBackMonitorAdd(keyStr, types, id);
+			}
 			throw new Error(`Event subscription failed: ${err instanceof Error ? err.message : err}`);
 		} finally {
 			this._monitorDrained(keyStr, key, session);
 		}
+	}
+
+	/**
+	 * Whether nothing changed a key since a setEvents replacement wrote its entry. Every addMonitor,
+	 * removeMonitor and clear of a key sends a request for it, so one made while the replacement's own was
+	 * in flight marks the key overlapped (`_monitorOverlapped`) until the replacement's answer drains it. A
+	 * clear also removes the entry, and an add or remove changes it in place.
+	 */
+	private _setEventsEntryUntouched(
+		keyStr: string,
+		types: string[],
+		id: number | undefined,
+		oursKeys: Map<string, number> | undefined,
+		oursAdds: Map<string, number[]> | undefined
+	): boolean {
+		if (this._monitorOverlapped.has(keyStr)) return false;
+		if (!oursKeys || !oursAdds) return !this._monitorKeys.has(keyStr) && !this._monitorAdds.has(keyStr);
+		return (
+			this._monitorKeys.get(keyStr) === oursKeys &&
+			this._monitorAdds.get(keyStr) === oursAdds &&
+			oursKeys.size === types.length &&
+			types.every((t) => oursKeys.get(t) === 1) &&
+			oursAdds.size === types.length &&
+			types.every((t) => {
+				const held = oursAdds.get(t);
+				return held !== undefined && held.length === 1 && held[0] === id;
+			})
+		);
 	}
 
 	// ============================================================================
