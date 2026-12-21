@@ -30,6 +30,7 @@ the spec the control held when the answer began.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -82,6 +83,17 @@ def _catalog_reads(monkeypatch, control: _Control) -> list:
     return seen
 
 
+def _renames(monkeypatch, team: dict, name: str) -> None:
+    """The first catalog read also lands a new name for ``team`` in the reader's session."""
+    read = interfaces_module.pipe_interfaces
+
+    async def interfaces(*args):
+        team['name'] = name
+        return await read(*args)
+
+    monkeypatch.setattr(interfaces_module, 'pipe_interfaces', interfaces)
+
+
 @pytest.mark.asyncio
 async def test_a_live_interfaces_answer_describes_one_spec_though_a_restart_lands_mid_answer(monkeypatch):
     """Interfaces, sources, name and parameters all come from the spec the control held when the answer began."""
@@ -102,6 +114,11 @@ async def test_a_live_team_runs_answer_names_the_team_it_began_with(monkeypatch)
     control = _Control(rung='team')
     _catalog_reads(monkeypatch, control)
 
-    body = await DeployPipeCommands._interfaces_of_control(MagicMock(), control)
+    # The reader's own names for teams are read with them: a refresh of the session renames the team meanwhile
+    conn = DeployPipeCommands.__new__(DeployPipeCommands)
+    team = {'id': 'team-1', 'name': 'Development'}
+    conn._account_info = SimpleNamespace(userId='user-1', organization={'id': 'org-1', 'teams': [team]})
+    _renames(monkeypatch, team, 'Renamed')
+    body = await conn._interfaces_of_control(control)
 
-    assert (body['rung'], body['teamId']) == ('team', 'team-1')
+    assert (body['rung'], body['teamId'], body['handle']) == ('team', '=team/team-1', '@Development')

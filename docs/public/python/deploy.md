@@ -101,7 +101,8 @@ dropper, tools) takes no schedule and no run-now: its callers start it, so
 a stored schedule is always allowed). A **listener** (Telegram, Discord) never
 ends by itself, so its schedule needs a run window (`ttl`); its run-now runs
 until stopped. A **scan** source (file system, object store, …) takes both, and
-so does a provider that declares no kind. A scan that finishes cleanly before
+so does a source that declares no kind. A component that is not a source (a
+parser, a response node) takes neither. A scan that finishes cleanly before
 it is seen running (a small folder) counts as a run that started, scheduled or
 run-now, not as a failure; a run that fails is reported as one.
 

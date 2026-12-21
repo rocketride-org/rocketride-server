@@ -330,7 +330,7 @@ class Kokoro:
         """
         inputs = [{'text': text, 'voice': voice, 'speed': speed}]
         if self._proxy_mode:
-            body = self._client.send_command('inference', {'inputs': inputs, 'output_fields': ['wav_base64']})
+            body = self._client.send_command('rrext_ms_inference', {'inputs': inputs, 'output_fields': ['wav_base64']})
             rows = body.get('result') or []
         else:
             preprocessed = KokoroLoader.preprocess(self._bundle, inputs, self._metadata)
