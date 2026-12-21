@@ -35,16 +35,17 @@ export const COPY = {
 	cantDeleteMine: "My apps can't be deleted.",
 	nameEmpty: 'Give the group a name.',
 	nameLong: 'Use 40 characters or fewer.',
+	tooMany: 'A Desktop holds at most 50 groups.',
 	editDesktop: 'Edit Desktop',
 	doneEditing: 'Done editing',
 	saveFailed: "Couldn't save that change. Try again.",
 } as const;
 
-/** The longest a group's name may be. */
+/** The longest a group's name may be, in characters (as the server counts them). */
 export const NAME_MAX = 40;
 
-/** One group as stored. The order of `apps` is the tile order. */
-export type { LayoutGroup };
+/** The most groups a Desktop holds; the server refuses more. */
+export const GROUPS_MAX = 50;
 
 /**
  * The stored layout. The order of `groups` is the order on screen. Top-level
@@ -91,7 +92,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
  * @returns The name to use.
  */
 function tidyName(name: string, mine: boolean): string {
-	const trimmed = name.trim().slice(0, NAME_MAX).trim();
+	const trimmed = Array.from(name.trim()).slice(0, NAME_MAX).join('').trim();
 	return trimmed || (mine ? COPY.myApps : COPY.newGroup);
 }
 
@@ -249,10 +250,11 @@ export function newGroupId(): string {
  * @param doc - The document.
  * @param id - The new group's id (from {@link newGroupId}).
  * @param appId - An app to move into it, if any.
- * @returns The new document; the same one when the id is taken.
+ * @returns The new document; the same one when the id is taken; an error at {@link GROUPS_MAX}.
  */
 export function createGroup(doc: LayoutDoc, id: string, appId?: string): EditResult {
 	if (doc.groups.some((group) => group.id === id)) return { doc };
+	if (doc.groups.length >= GROUPS_MAX) return { error: COPY.tooMany };
 	const made: LayoutDoc = { ...doc, groups: [...doc.groups, { id, name: COPY.newGroup, collapsed: false, apps: [] }] };
 	return appId ? moveApp(made, appId, id) : { doc: made };
 }
@@ -268,7 +270,7 @@ export function createGroup(doc: LayoutDoc, id: string, appId?: string): EditRes
 export function renameGroup(doc: LayoutDoc, gid: string, name: string): EditResult {
 	const trimmed = name.trim();
 	if (!trimmed) return { error: COPY.nameEmpty };
-	if (trimmed.length > NAME_MAX) return { error: COPY.nameLong };
+	if (Array.from(trimmed).length > NAME_MAX) return { error: COPY.nameLong };
 	const at = doc.groups.findIndex((group) => group.id === gid);
 	if (at < 0 || doc.groups[at].name === trimmed) return { doc };
 	const groups = [...doc.groups];

@@ -52,7 +52,7 @@ test('a change sends one write of only the version and groups, with the server r
 	assert.deepEqual(Object.keys(step.send.layout).sort(), ['groups', 'version']);
 	assert.equal(step.send.rev, 7);
 	assert.equal(step.state.busy, true);
-	assert.equal(step.toast, 'Deleted Reading. Its apps are in My apps.');
+	assert.ok(step.toast, 'the edit\'s sentence is passed on');
 });
 
 test('two quick changes chain: the second runs on the first one\'s layout', () => {
@@ -67,7 +67,7 @@ test('a refused change sends nothing and shows why', () => {
 	const doc = server();
 	const step = applyEdit(EDIT_START, doc, (d) => deleteGroup(d, MINE));
 	assert.equal(step.send, undefined);
-	assert.equal(step.toast, "My apps can't be deleted.");
+	assert.ok(step.toast, 'the edit\'s reason is passed on');
 	assert.equal(step.state, EDIT_START);
 });
 

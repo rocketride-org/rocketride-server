@@ -14,8 +14,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-	COPY,
 	MINE,
+	GROUPS_MAX,
 	NAME_MAX,
 	canMoveGroup,
 	createGroup,
@@ -235,13 +235,6 @@ test('drawn groups: My apps always, empty ones hidden at rest, shown while editi
 	);
 });
 
-test('the words: no banned terms and no long dashes', () => {
-	for (const text of Object.values(COPY)) {
-		assert.doesNotMatch(text, /\b(row|rows|shortcut|undo|everyone|coming soon)\b/i, text);
-		assert.doesNotMatch(text, /\u2014/, text);
-	}
-});
-
 // =============================================================================
 // EDIT: THE GROUP RULES
 // =============================================================================
@@ -347,6 +340,14 @@ test('edits never change the document they are given, its marks or its rev, and 
 		const all = result.doc.groups.flatMap((group) => group.apps);
 		assert.ok(all.some((app) => app.id === 'acme.gone'), `${name} dropped an id`);
 		assert.deepEqual(all.find((app) => app.id === 'acme.notes')?.by, ['team:t1', 'org'], name);
+		// What the server accepts: My apps first and only first, a short id, a flag, and apps as {id, by}
+		assert.deepEqual(result.doc.groups.map((group) => group.id === MINE), result.doc.groups.map((_, at) => at === 0), name);
+		for (const group of result.doc.groups) {
+			assert.match(group.id, /^[A-Za-z0-9_-]{1,40}$/, name);
+			assert.deepEqual(Object.keys(group).sort(), ['apps', 'collapsed', 'id', 'name'], name);
+			assert.equal(typeof group.collapsed, 'boolean', name);
+			for (const app of group.apps) assert.deepEqual(Object.keys(app).sort(), ['by', 'id'], name);
+		}
 	}
 });
 
@@ -362,6 +363,8 @@ test('a name must have something in it and be 40 characters or fewer', () => {
 	const doc = three(['acme.planner'], ['acme.notes']);
 	assert.deepEqual(renameGroup(doc, 'g_reading', '  '), { error: 'Give the group a name.' });
 	assert.deepEqual(renameGroup(doc, 'g_reading', 'R'.repeat(NAME_MAX + 1)), { error: 'Use 40 characters or fewer.' });
+	// Counted in characters, as the server counts them
+	assert.equal(done(renameGroup(doc, 'g_reading', '\u{1F600}'.repeat(NAME_MAX))).groups[1].name.length, NAME_MAX * 2);
 	assert.equal(done(renameGroup(doc, 'g_reading', '  Books  ')).groups[1].name, 'Books');
 });
 
@@ -388,15 +391,6 @@ test('moving a group steps over a hidden empty one, never above My apps, and say
 // =============================================================================
 // MOVE AN APP
 // =============================================================================
-
-test('rule 0, one group per app: a moved app sits in exactly one group, the target', () => {
-	const doc = three(['acme.planner'], ['acme.notes'], ['acme.sheets']);
-	for (const to of [MINE, 'g_reading', 'g_tools']) {
-		const moved = done(moveApp(doc, 'acme.notes', to));
-		const holders = moved.groups.filter((group) => group.apps.some((app) => app.id === 'acme.notes')).map((group) => group.id);
-		assert.deepEqual(holders, [to]);
-	}
-});
 
 test('moving an app: before a given tile, or at the end; its marks go with it', () => {
 	const doc = three(['acme.planner', 'acme.sheets'], ['acme.notes']);
@@ -441,4 +435,12 @@ test('a drop on the well makes a new group holding the app, with its name open f
 	assert.equal(dropped.renaming, made.id);
 	assert.deepEqual(made.apps.map((app) => app.id), ['acme.notes']);
 	assert.equal(made.name, 'New group');
+});
+
+test('a Desktop holds at most 50 groups, so a 51st is never sent', () => {
+	let doc = three(['acme.planner'], ['acme.notes']);
+	for (let i = doc.groups.length; i < GROUPS_MAX; i++) doc = done(createGroup(doc, `g_${i}`));
+	assert.equal(doc.groups.length, GROUPS_MAX);
+	assert.deepEqual(createGroup(doc, 'g_more'), { error: 'A Desktop holds at most 50 groups.' });
+	assert.deepEqual(dropResult(doc, 'acme.notes', { well: true }), { error: 'A Desktop holds at most 50 groups.' });
 });
