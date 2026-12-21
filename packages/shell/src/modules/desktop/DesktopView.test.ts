@@ -31,12 +31,15 @@ import test, { afterEach, mock } from 'node:test';
 import React, { Children, createElement, Fragment, isValidElement, type CSSProperties } from 'react';
 import { Banner } from '../../components/banner/Banner';
 import { Button } from '../../components/button/Button';
+import { toastStore } from '../../components/toast/Toast';
 import type { FirstUseMode } from '../../components/workspace/firstUse';
 import { ConnectionManager } from '../../connection/connection';
 import { ShellIdentityContext } from '../../hooks/useAuthUser';
-import { find, shallow } from '../../util/testShallow';
-import { PlanTokensCard } from '../billing/components/PlanTokensCard';
+import { find, findAll, shallow } from '../../util/testShallow';
+import { PlanBox } from '../billing/components/PlanTokensCard';
 import { createShellDesktopAdapter } from './adapter';
+import { DesktopAppCard } from './DesktopAppCard';
+import { DesktopGroup } from './DesktopGroup';
 import { DesktopView, StarterAddsNotice, startDesktop, starterAddsMessage } from './DesktopView';
 import { SIGNUP_DESKTOP, START_APP_NAMES, START_APPS } from './firstUseApps';
 import type { DesktopAdapter, DesktopViewProps } from './types';
@@ -211,7 +214,7 @@ test('with no connection, the shell adapter fails every starter add and the bann
 
 	const tree = StarterAddsNotice({ failed, onDismiss: () => {} });
 	assert.ok(tree, 'no notice for adds that were never sent');
-	assert.equal(noticeText(tree), 'Rocket Builder and Server Monitor could not be added to your desktop. You can add them from the Catalog.');
+	assert.equal(noticeText(tree), 'RocketRide and Playground could not be added to your desktop. You can add them from the Catalog.');
 });
 
 test('every start app has a name for the banner', () => {
@@ -300,7 +303,7 @@ function planRow(): IPlanRow {
 	Reflect.set(globalThis, 'document', { getElementById: () => ({}) });
 	try {
 		const tree = shallow(DesktopView as (p: DesktopViewProps) => React.ReactElement, { apps: [{ id: 'acme.one', moduleId: 'acme_one', name: 'One' }], showQuote: false, onAddApps: () => {} }).render();
-		const holdsCard = (node: React.ReactElement): boolean => !!find(node, (element) => element.type === PlanTokensCard);
+		const holdsCard = (node: React.ReactElement): boolean => !!find(node, (element) => element.type === PlanBox);
 		// The row: two columns, the box's being the one that holds the card
 		const row = find(tree, (element) => {
 			const columns = Children.toArray((element.props as AnyProps).children).filter(isValidElement);
@@ -331,7 +334,8 @@ function basis(column: CSSProperties): number {
 
 /**
  * Whether the row puts the box on a line of its own at a content width: a
- * wrapping flex row breaks when its items' bases and the gap overflow it.
+ * wrapping flex row breaks when its items' bases and margins overflow it (the
+ * row's own negative margin widens it by as much).
  *
  * @param layout - The row's parts.
  * @param width - The view's content width.
@@ -339,7 +343,8 @@ function basis(column: CSSProperties): number {
  */
 function stacksAt(layout: IPlanRow, width: number): boolean {
 	const wraps = layout.row.flexWrap === 'wrap' || layout.row.flexWrap === 'wrap-reverse';
-	return wraps && basis(layout.main) + Number(layout.row.gap ?? 0) + basis(layout.side) > width;
+	const outer = (column: CSSProperties): number => basis(column) + 2 * Number(column.margin ?? 0);
+	return wraps && outer(layout.main) + outer(layout.side) > width - 2 * Number(layout.row.margin ?? 0);
 }
 
 /**
@@ -360,7 +365,7 @@ test('beside a narrow desktop the plan box stacks, so the app tiles never run in
 	// Before the fix the row never wrapped: at 500px the box kept 260px and the gap 32, leaving the
 	// grid 208px for a 300px track, and the tiles spilled under the box
 	assert.equal(stacksAt(layout, 500), true, 'the box stays beside the desktop at 500px');
-	assert.equal(stacksAt(layout, 591), true, 'the box stays beside the desktop at 591px');
+	assert.equal(stacksAt(layout, 611), true, 'the box stays beside the desktop at 611px');
 	// Side by side, the desktop's column is never narrower than one track of the grid
 	assert.ok(basis(layout.main) >= trackMin(layout.grid), `the desktop column's basis ${basis(layout.main)} is under the grid's track ${trackMin(layout.grid)}`);
 });
@@ -368,9 +373,9 @@ test('beside a narrow desktop the plan box stacks, so the app tiles never run in
 test('at a wide desktop the box keeps its column, 260px, level with the greeting', () => {
 	const layout = planRow();
 
-	for (const width of [592, 900, 1372]) assert.equal(stacksAt(layout, width), false, `the box stacks at ${width}px`);
+	for (const width of [612, 900, 1372]) assert.equal(stacksAt(layout, width), false, `the box stacks at ${width}px`);
 	assert.equal(basis(layout.side), 260);
-	assert.equal(layout.row.gap, 32);
+	assert.equal(Number(layout.main.margin) + Number(layout.side.margin), 32);
 	// The columns' tops line up: the cross axis's start is the top for 'wrap', its end for 'wrap-reverse'
 	assert.equal(layout.row.alignItems, layout.row.flexWrap === 'wrap-reverse' ? 'flex-end' : 'flex-start');
 });
@@ -384,4 +389,130 @@ test('stacked, the plan box is drawn above the desktop, at its own width', () =>
 	assert.equal(layout.row.flexWrap, 'wrap-reverse');
 	// The box does not grow to the row's width: it keeps the width it is drawn for
 	assert.equal(String(layout.side.flex).split(/\s+/)[0], '0');
+});
+
+// =============================================================================
+// THE PERSON'S GROUPS
+// =============================================================================
+
+/** Two apps, in the host's order. */
+const GROUP_APPS = [
+	{ id: 'acme.notes', moduleId: 'acme_notes', name: 'Notes' },
+	{ id: 'acme.planner', moduleId: 'acme_planner', name: 'Planner' },
+];
+
+/** A stored layout of My apps [Planner] and Reading [Notes]. */
+const READING_LAYOUT = {
+	version: 1,
+	rev: 1,
+	groups: [
+		{ id: 'mine', name: 'My apps', collapsed: false, apps: [{ id: 'acme.planner', by: ['me'] }] },
+		{ id: 'g_reading', name: 'Reading', collapsed: false, apps: [{ id: 'acme.notes', by: ['me'] }] },
+	],
+};
+
+/** READING_LAYOUT plus an empty Tools group. */
+const WITH_TOOLS = { ...READING_LAYOUT, groups: [...READING_LAYOUT.groups, { id: 'g_tools', name: 'Tools', collapsed: true, apps: [] }] };
+
+// The held views draw with a stand-in document; take it away after each
+afterEach(() => {
+	Reflect.deleteProperty(globalThis, 'document');
+});
+
+/** Holds the desktop for a signed-in person whose sign-in reply carries the given layout (undefined for none). */
+function holdWithLayout(desktopLayout: unknown, props: Partial<DesktopViewProps> = {}) {
+	identity._currentValue = { userId: 'u1', ...(desktopLayout === undefined ? {} : { desktopLayout }) };
+	Reflect.set(globalThis, 'document', { getElementById: () => ({}) });
+	return shallow(DesktopView as (p: DesktopViewProps) => React.ReactElement, { apps: GROUP_APPS, showQuote: false, onAddApps: () => {}, ...props });
+}
+
+const groupsOf = (tree: React.ReactElement) => findAll(tree, (element) => element.type === DesktopGroup).map((group) => group.props as AnyProps);
+const cardsOf = (tree: React.ReactElement): Map<string, AnyProps> => new Map(findAll(tree, (element) => element.type === DesktopAppCard).map((card) => [(card.props as AnyProps).app.id, card.props as AnyProps]));
+const pencilOf = (tree: React.ReactElement) => find(tree, (element) => element.type === 'button' && (element.props as AnyProps)['aria-pressed'] !== undefined)?.props as AnyProps | undefined;
+const buttonWith = (tree: React.ReactElement, text: string) => find(tree, (element) => element.type === 'button' && Children.toArray((element.props as AnyProps).children).includes(text));
+
+/** Each drawn group's id and its tiles' ids. */
+const groupTiles = (tree: React.ReactElement): Array<[string, string[]]> =>
+	groupsOf(tree).map((group) => [group.group.id, (Children.toArray(group.children).filter(isValidElement) as React.ReactElement[]).filter((cell) => cell.type === DesktopAppCard).map((cell) => (cell.props as AnyProps).app.id)]);
+
+for (const [why, layout, props] of [
+	['no layout', undefined, {}],
+	['a layout that cannot be read', { version: 2, groups: [] }, {}],
+	['no header', READING_LAYOUT, { showHeader: false }],
+] as Array<[string, unknown, Partial<DesktopViewProps>]>) {
+	test(`with ${why}, the desktop is the one grid it always was: no groups, no pencil, no Move to, no drag`, () => {
+		const tree = holdWithLayout(layout, props).render();
+		assert.equal(groupsOf(tree).length, 0);
+		assert.equal(findAll(tree, (element) => !!((element.props as AnyProps).style as CSSProperties | undefined)?.gridTemplateColumns).length, 1);
+		assert.equal(pencilOf(tree), undefined);
+		for (const card of cardsOf(tree).values()) assert.equal(card.moveTo ?? card.drag, undefined);
+	});
+}
+
+test('with a layout, the groups are drawn in its order, My apps first, the add tile at the end of My apps only', () => {
+	assert.deepEqual(groupTiles(holdWithLayout(READING_LAYOUT).render()), [
+		['mine', ['acme.planner']],
+		['g_reading', ['acme.notes']],
+	]);
+	const cells = Children.toArray(groupsOf(holdWithLayout(READING_LAYOUT).render())[0].children).filter(isValidElement) as React.ReactElement[];
+	assert.equal(cells[cells.length - 1].type, 'button');
+});
+
+test('a layout with one drawn group has no heading, and that group is never folded away', () => {
+	const layout = { version: 1, groups: [{ id: 'mine', name: 'My apps', collapsed: true, apps: [] }, { id: 'g_tools', name: 'Tools', collapsed: false, apps: [] }] };
+	const groups = groupsOf(holdWithLayout(layout).render());
+	assert.equal(groups.length, 1);
+	assert.equal(groups[0].heading, false);
+	assert.equal(groups[0].collapsed, false);
+});
+
+test('editing draws every group with headings and the New group well; Escape ends it', () => {
+	const view = holdWithLayout(WITH_TOOLS);
+	let tree = view.render();
+	assert.deepEqual(groupsOf(tree).map((group) => group.group.id), ['mine', 'g_reading']);
+	pencilOf(tree)?.onClick();
+	tree = view.render();
+	assert.deepEqual(groupsOf(tree).map((group) => group.group.id), ['mine', 'g_reading', 'g_tools']);
+	assert.ok(groupsOf(tree).every((group) => group.heading === true && group.controls.editing === true));
+	assert.ok(buttonWith(tree, 'New group'));
+	(tree.props as AnyProps).onKeyDown({ key: 'Escape', target: { closest: () => null } });
+	tree = view.render();
+	assert.equal(pencilOf(tree)?.['aria-pressed'], false);
+	assert.equal(buttonWith(tree, 'New group'), undefined);
+});
+
+test('a new group left unnamed goes again with no toast: at once on Escape, or when edit mode ends', () => {
+	mock.method(ConnectionManager.getInstance(), 'getClient', () => ({ account: { setDesktop: () => new Promise(() => {}) } }));
+	toastStore.clear();
+	const view = holdWithLayout(READING_LAYOUT);
+	pencilOf(view.render())?.onClick();
+	// The groups drawn for editing (a line on its way out has no edit controls)
+	const ids = () => groupsOf(view.render()).filter((group) => group.controls.editing).map((group) => group.group.id);
+	// Escape while naming it
+	buttonWith(view.render(), 'New group')?.props.onClick();
+	let made = groupsOf(view.render()).find((group) => group.controls.renaming);
+	assert.ok(made);
+	made.controls.onRename(null);
+	assert.deepEqual(ids(), ['mine', 'g_reading']);
+	// The name kept on a blur, then edit mode ends (seen again in edit mode, where empty groups show)
+	buttonWith(view.render(), 'New group')?.props.onClick();
+	made = groupsOf(view.render()).find((group) => group.controls.renaming);
+	made?.controls.onRename('New group');
+	assert.equal(ids().length, 3);
+	(view.render().props as AnyProps).onKeyDown({ key: 'Escape', target: { closest: () => null } });
+	pencilOf(view.render())?.onClick();
+	assert.deepEqual(ids(), ['mine', 'g_reading']);
+	assert.equal(toastStore.get(), null);
+});
+
+test('rule 0: Move to moves the tile with one layout write, never an add or a remove, and says so', () => {
+	const sent: Array<[unknown, number]> = [];
+	mock.method(ConnectionManager.getInstance(), 'getClient', () => ({ account: { setDesktop: (layout: unknown, rev: number) => (sent.push([layout, rev]), new Promise(() => {})) } }));
+	const adapter: DesktopAdapter = { addApp: () => assert.fail('added'), removeApp: () => assert.fail('removed') };
+	const view = holdWithLayout(READING_LAYOUT, { adapter });
+	cardsOf(view.render()).get('acme.notes')?.moveTo.onMove('mine');
+	const tree = view.render();
+	assert.deepEqual(sent.map(([, rev]) => rev), [1]);
+	assert.deepEqual(groupTiles(tree), [['mine', ['acme.planner', 'acme.notes']]]);
+	assert.equal((find(tree, (element) => (element.props as AnyProps).role === 'status')?.props as AnyProps).children, 'Moved Notes to My apps.');
 });

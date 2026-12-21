@@ -5,9 +5,8 @@
 
 /**
  * node:test suite for the Billing page's token purchase entry points: only
- * an org admin is offered "Add more capacity" (on the balance card, the
- * owed-token banner and the admin dashboard), as the checkout it may open is
- * an admin's; a price read that failed is said so with a retry, instead of
+ * an org admin is offered "Add more capacity" (on the balance card and the
+ * owed-token banner), as the checkout it may open is an admin's; a price read that failed is said so with a retry, instead of
  * hiding the entry points as if no packs were sold; and a read that answered
  * with no pack on sale still hides them. Run via `./builder shell:test`.
  *
@@ -32,15 +31,13 @@ import type { BillingPanelProps } from './BillingPanel';
 // A stylesheet a component imports is the bundler's to load: under node it is nothing
 (Module as unknown as { _extensions: Record<string, (module: unknown) => void> })._extensions['.css'] = () => undefined;
 
-/** The panel's module, and the two cards it offers the purchase through. */
+/** The panel's module, and the balance card it offers the purchase through. */
 let panel: typeof import('./BillingPanel');
 let CreditsPanel: unknown;
-let BillingDashboard: unknown;
 
 before(async () => {
 	panel = await import('./BillingPanel');
 	CreditsPanel = (await import('../../billing/components/CreditsPanel')).CreditsPanel;
-	BillingDashboard = (await import('../../billing/components/BillingDashboard')).BillingDashboard;
 });
 
 /** An element's props, read loosely. */
@@ -94,7 +91,7 @@ function texts(node: React.ReactNode): string[] {
 
 /**
  * Where the tree offers "Add more capacity": the balance card, the owed-token
- * banner and the admin dashboard, each named when it does.
+ * banner, each named when it does.
  *
  * @param tree - The panel's tree.
  * @returns The places that offer it.
@@ -105,8 +102,6 @@ function capacityOffers(tree: React.ReactElement): string[] {
 	if ((credits?.props as AnyProps | undefined)?.onAddCapacity) offers.push('balance');
 	const owedButton = findAll(tree, (element) => element.type === Button && texts((element.props as AnyProps).children).join('') === 'Add more capacity...');
 	if (owedButton.length > 0) offers.push('owed');
-	const dashboard = findAll(tree, (element) => element.type === BillingDashboard)[0];
-	if ((dashboard?.props as AnyProps | undefined)?.onAddCapacity) offers.push('dashboard');
 	return offers;
 }
 
@@ -121,7 +116,7 @@ function retries(tree: React.ReactElement): AnyProps[] {
 }
 
 test('an org admin is offered Add more capacity at every entry point', () => {
-	assert.deepEqual(capacityOffers(draw({})), ['balance', 'owed', 'dashboard']);
+	assert.deepEqual(capacityOffers(draw({})), ['balance', 'owed']);
 });
 
 test('a member is offered no token purchase anywhere', () => {

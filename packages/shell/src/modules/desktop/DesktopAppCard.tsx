@@ -7,76 +7,44 @@
 // DESKTOP APP CARD — one launchable app tile on the shared desktop
 // =============================================================================
 //
-// The tile says what the app is and nothing else: a 52px icon chip beside the
-// name, then one line of description. Everything a user does TO a tile
-// (switch its version, remove it, cancel its subscription) lives in a small
-// card that opens under the tile on hover or keyboard focus, so the grid
-// stays quiet until a tile is pointed at. Past_due badge, dev-served accent
-// tint and staggered-entrance support are unchanged.
+// Two looks. Details: the icon, then the name, two lines of description and
+// the status line. Icons: the icon with the name and the status line under
+// it. No fill at rest, a soft fill under the pointer. Everything a person does
+// TO a tile is in its menu (the round dots, a right-click, or Enter while the
+// Desktop is being edited); the menu's Info opens a sheet with the version.
 //
-// Accessibility: the CARD is not the control — a role="button" card would
-// make the version chip an interactive descendant of a button, which
-// assistive technologies expose incorrectly. A transparent launch-overlay
-// BUTTON covers the card instead (hello-ui's proven pattern); the hover
-// card's controls stay SIBLING controls raised above it.
+// Accessibility: the tile itself is not the control. A transparent button
+// covers it and opens the app; the dots and an acting status line are sibling
+// controls raised above it.
 
-import React, { useState, useRef, useEffect, type CSSProperties } from 'react';
-import { Button } from '../../components/button/Button';
-import { AGENT_LABEL, isAgent } from './launch';
-import { formatCategory } from './formatCategory';
-import { tileActions } from './tileActions';
-import type { DesktopApp, DesktopAdapter, DesktopVersionRow, DesktopVersionOverride } from './types';
-
-// =============================================================================
-// CONSTANTS
-// =============================================================================
-
-/** Honor the OS "reduce motion" setting. */
-const REDUCE_MOTION =
-	typeof window !== 'undefined' &&
-	window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-/** Tallest the version drop list gets before it scrolls (about ten rows). */
-const VERSION_LIST_MAX_HEIGHT = 360;
-/** Shortest cap worth showing; below this the list scrolls in a tiny box. */
-const VERSION_LIST_MIN_HEIGHT = 140;
-/** Breathing room kept between the list's edge and the sticky nav or viewport. */
-const VERSION_LIST_GAP = 12;
-
-/** Where the version drop list opens and how tall it may get. */
-interface VersionListPlacement {
-	/** 'above' grows upward from the chip (the default); 'below' hangs under it. */
-	side: 'above' | 'below';
-	/** Pixel height the list may use before it scrolls. */
-	maxHeight: number;
-}
-
-/**
- * Placement for the version drop list. The list grows UPWARD from the chip,
- * and with no cap a long rail climbs under the host's sticky header (higher
- * z-index, clicks never reach it) and past the top of the page's scroll area,
- * where no scrolling can bring it back: the newest rows become unclickable.
- * Cap the list to the room between the header's bottom edge and the chip so
- * it scrolls inside its box instead. When the card sits right under the
- * header and that room is too small to be usable, open downward.
- *
- * @param chip - The version chip the list anchors to (null before mount).
- * @param boundarySelector - CSS selector of the host's sticky header; absent
- *   → the viewport top is the boundary.
- * @returns Side to open on and the height cap.
- */
-function measureVersionList(chip: HTMLElement | null, boundarySelector?: string): VersionListPlacement {
-	if (!chip) return { side: 'above', maxHeight: VERSION_LIST_MAX_HEIGHT };
-	const rect = chip.getBoundingClientRect();
-	const nav = boundarySelector ? document.querySelector(boundarySelector) : null;
-	const navBottom = nav ? nav.getBoundingClientRect().bottom : 0;
-	const roomAbove = rect.top - navBottom - VERSION_LIST_GAP;
-	if (roomAbove >= VERSION_LIST_MIN_HEIGHT) {
-		return { side: 'above', maxHeight: Math.min(VERSION_LIST_MAX_HEIGHT, roomAbove) };
-	}
-	const roomBelow = window.innerHeight - rect.bottom - VERSION_LIST_GAP;
-	return { side: 'below', maxHeight: Math.max(VERSION_LIST_MIN_HEIGHT, Math.min(VERSION_LIST_MAX_HEIGHT, roomBelow)) };
-}
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { Minus, MoreHorizontal } from 'lucide-react';
+import { CommandException } from 'rocketride';
+import { showConfirmDialog } from '../../components/modal/confirmService';
+import { showToast } from '../../components/toast/Toast';
+import { ConnectionManager } from '../../connection/connection';
+import { useAuthUser } from '../../hooks/useAuthUser';
+import { awaitsSubscription, checkoutAppOf } from '../../util/appServing';
+import * as myRequests from '../requests/myRequests';
+import { dayOf, isOrgAdminOf, needsAppRequest, requestedLabel } from '../requests/requestRule';
+import { isAgent } from './launch';
+import { readLayout } from './groups';
+import { removeNeedsConfirm, tileActions } from './tileActions';
+import { fromNames, listNames, removedLine, removeSticks } from './tileFrom';
+import { TileIcon, tileToneOf } from './TileIcon';
+import { TileInfo, INFO_BUTTON, INFO_BUTTON_INK } from './TileInfo';
+import { ShareConfirm, publisherOf, readShareState, type ShareState } from './ShareConfirm';
+import { shareKind } from './shareBox';
+import { canShare, shareTargets, type ShareTarget } from './teamShare';
+import { TileMenu } from './TileMenu';
+import { TileStatus, planStatus, updateStatus } from './TileStatus';
+import { TILE, TILE_IS, injectTileStyles } from './tileStyles';
+import { settleWrite } from './adapter';
+import { pageSeconds, swingOf } from './wobble';
+import type { Day1TileSize } from './day1Layout';
+import type { TileStyle } from './tileStyle';
+import type { DesktopApp, DesktopAdapter } from './types';
+import type { TileUpdateReady } from '../../components/workspace/types';
 
 // =============================================================================
 // TYPES
@@ -84,201 +52,209 @@ function measureVersionList(chip: HTMLElement | null, boundarySelector?: string)
 
 /** Props for one desktop app card. */
 export interface DesktopAppCardProps {
-	/** App facts to render; `public` is the manifest entry's audience flag (false on a tile listed by pin). */
-	app: DesktopApp & { public?: boolean };
+	/** App facts to render; `public` is the manifest entry's audience flag (false on a tile listed by pin); `mode` its monetization model. */
+	app: DesktopApp & { public?: boolean; mode?: string; appStatus?: string; updateReady?: TileUpdateReady };
 	/** Called when the user activates the card. */
 	onLaunch: (appId: string) => void;
 	/** Server adapter (the view always supplies one). */
 	adapter: DesktopAdapter;
 	/** Subscription status (e.g. "subscribed", "free", "past_due"). */
 	status?: string;
-	/** Allow the hover X + remove/unsubscribe popover. */
+	/** Allow Remove in the tile menu. */
 	allowRemove: boolean;
 	/** Theme-adaptive icon override; default is the manifest icon. */
 	resolveIcon?: (app: DesktopApp) => string | undefined;
-	/** CSS selector of the host's sticky header for drop-list placement. */
-	popoverBoundarySelector?: string;
-	/** Staggered entrance style from useStaggerReveal — spread onto the root. */
+	/** Entrance or landing style from useStaggerReveal: spread onto the root. */
 	animStyle?: CSSProperties;
-	/** Hold the hover card open (the guided tour points at it). */
+	/** The tile is arriving (it lands with its own drop, so a change of places does not pop it in). */
+	arriving?: boolean;
+	/** Show the dots without a pointer over the tile (the guided tour points at them). */
+	tourDots?: boolean;
+	/** Whether the tile's menu is open (the view keeps one open at a time). Absent with `onMenu`: the card keeps its own. */
 	menuOpen?: boolean;
+	/** Told when the tile's menu opens or closes. */
+	onMenu?: (open: boolean) => void;
+	/** The tile's look: 'cards' (Details; the default) or 'icons'. */
+	look?: TileStyle;
+	/** Move to group in the menu: the person's groups, the one the tile is in, and what a pick does. Absent: no Move to. */
+	moveTo?: {
+		groups: { id: string; name: string }[];
+		current: string;
+		onMove: (gid: string) => void;
+		onNew: () => void;
+	};
+	/** The group the tile is in (a drag reads it). */
+	gid?: string;
+	/** A press on the tile: where a hold or a drag starts. Absent: the tile cannot be dragged. */
+	onPress?: (e: React.PointerEvent<HTMLElement>) => void;
+	/** Alt and an arrow on the focused tile: move it one place. Absent: no keyboard moves. */
+	onKeyMove?: (key: 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown') => void;
+	/** The hold: the icon eases down while a press waits ('pressing'), then stays still under the pointer ('held'). */
+	cue?: 'pressing' | 'held' | null;
+	/** This tile is being dragged: its own place is drawn faint. */
+	placeholder?: boolean;
+	/** The Desktop is being edited: a press selects the tile, Enter opens its menu, never the app. */
+	editing?: boolean;
+	/** Starts or ends editing, from the menu. Absent: no such row. */
+	onEdit?: () => void;
+	/** The Day 1 size: a big card or a big icon, sized to the window. Absent: the tile's own size. */
+	day1?: Day1TileSize;
+	/** Find's first match (Enter in the field opens it). */
+	first?: boolean;
+	/** A phone-sized window. */
+	phone?: boolean;
+	/** Once the tile has vanished on Remove: the removal sent to the server, so the view can close the gap at once and restore a refused tile. */
+	onRemoved: (removal: Promise<void>) => void;
 }
 
 // =============================================================================
-// STYLES
+// MOTION
 // =============================================================================
 
-const S = {
-	/** One line, however long the description: the full text is the element's title. */
-	description: {
-		fontSize: 14,
-		lineHeight: 1.45,
-		color: 'var(--rr-text-secondary)',
-		whiteSpace: 'nowrap',
-		overflow: 'hidden',
-		textOverflow: 'ellipsis',
-	} as CSSProperties,
-	/**
-	 * The hover card's slot: under the tile, a step to the right of its left
-	 * edge. Its top padding is the gap the pointer crosses on the way down,
-	 * so the card does not close under it.
-	 */
-	menuSlot: { position: 'absolute', top: '100%', left: 25, width: '100%', paddingTop: 8, zIndex: 2, boxSizing: 'border-box' } as CSSProperties,
-	menu: {
-		position: 'relative',
-		padding: '8px 10px 8px 14px',
-		borderRadius: 10,
-		backgroundColor: 'var(--rr-bg-paper)',
-		border: '1px solid var(--rr-border)',
-		boxShadow: '0 10px 28px rgba(0,0,0,0.16)',
-	} as CSSProperties,
-	menuRow: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 26 } as CSSProperties,
-	menuLabel: { fontSize: 11, fontWeight: 500, color: 'var(--rr-text-secondary)', whiteSpace: 'nowrap' } as CSSProperties,
-	menuRemove: { marginLeft: 'auto' } as CSSProperties,
-};
+/**
+ * Whether the person asked for less motion, read at each motion.
+ *
+ * @returns True under reduced motion.
+ */
+function reducedMotion(): boolean {
+	return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+/**
+ * Pulls a removed tile's icon into a point (a slight twist as it shrinks and
+ * fades) while its words fade, then calls `done` once. Reduced motion: a
+ * plain fade. Without Web Animations: at once.
+ *
+ * @param root - The tile.
+ * @param box - The icon's box.
+ * @param done - Runs when it ends.
+ */
+function vanish(root: HTMLElement | null, box: HTMLElement | null, done: () => void): void {
+	let fired = false;
+	const timers: ReturnType<typeof setTimeout>[] = [];
+	const end = (): void => {
+		if (fired) return;
+		fired = true;
+		timers.forEach(clearTimeout);
+		done();
+	};
+	if (!root || !box || typeof box.animate !== 'function') return end();
+	const still = reducedMotion();
+	const anim = still
+		? box.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, easing: 'ease-out', fill: 'forwards' })
+		: box.animate(
+				[
+					{ transform: 'scale(1) rotate(0deg)', opacity: 1, filter: 'blur(0px)' },
+					{ transform: 'scale(1.06) rotate(-4deg)', opacity: 1, filter: 'blur(0px)', offset: 0.22 },
+					{ transform: 'scale(0.04) rotate(38deg)', opacity: 0, filter: 'blur(1.5px)' },
+				],
+				{ duration: 400, easing: 'cubic-bezier(.55,0,.85,.35)', fill: 'forwards' },
+			);
+	root.querySelectorAll<HTMLElement>(`.${TILE.name}, .${TILE.desc}, .${TILE.need}, .${TILE.dots}`).forEach((el) => {
+		if (typeof el.animate === 'function') el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: still ? 200 : 180, easing: 'ease-out', fill: 'forwards' });
+	});
+	anim.onfinish = end;
+	anim.oncancel = end;
+	timers.push(setTimeout(end, 600));
+}
+
+/** Nothing to listen to: a tile whose plan is fine reads no requests. */
+const NO_SUBSCRIBE = (): (() => void) => () => {};
 
 // =============================================================================
 // COMPONENT
 // =============================================================================
 
 /**
- * One desktop app card: click to launch; hover (or focus) for the card that
- * holds its version chip (BUTTON-shaped for the app's developer org — the
- * chip is their rail door) and Remove, which opens the remove/unsubscribe
- * confirmation.
+ * One desktop app card: press to open; its dots (or a right-click) for its menu.
  */
 export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
-	app, onLaunch, adapter, status, allowRemove, resolveIcon, popoverBoundarySelector, animStyle, menuOpen,
+	app,
+	onLaunch,
+	adapter,
+	status,
+	allowRemove,
+	resolveIcon,
+	animStyle,
+	arriving = false,
+	tourDots = false,
+	menuOpen,
+	onMenu,
+	look = 'cards',
+	moveTo,
+	gid,
+	onPress,
+	onKeyMove,
+	cue = null,
+	placeholder = false,
+	editing = false,
+	onEdit,
+	day1,
+	first = false,
+	phone = false,
+	onRemoved,
 }) => {
+	injectTileStyles();
+	const rootRef = useRef<HTMLDivElement>(null);
+	const boxRef = useRef<HTMLSpanElement>(null);
+	const dotsRef = useRef<HTMLButtonElement>(null);
 	const icon = resolveIcon ? resolveIcon(app) : app.icon;
-	const [hover, setHover] = useState(false);
-	// Keyboard users reach the hover card too: it opens while focus is inside the tile.
-	const [focusWithin, setFocusWithin] = useState(false);
-	const [confirmOpen, setConfirmOpen] = useState(false);
-	const [iconLoaded, setIconLoaded] = useState(false);
-	// Version drop list — rows load lazily on first open
-	const [versionsOpen, setVersionsOpen] = useState(false);
-	const [versionRows, setVersionRows] = useState<DesktopVersionRow[] | null>(null);
-	// A failed version pick renders inline in the popover — a silent close
-	// reads as "the click did nothing".
-	const [versionError, setVersionError] = useState<string | null>(null);
-	// Measured on each open: the room around the chip changes with scrolling
-	const [versionList, setVersionList] = useState<VersionListPlacement>({ side: 'above', maxHeight: VERSION_LIST_MAX_HEIGHT });
-	// Bumped after select/reset so the chip re-reads the session override
-	const [overrideSeq, setOverrideSeq] = useState(0);
-	const popoverRef = useRef<HTMLDivElement>(null);
-	const versionPopoverRef = useRef<HTMLDivElement>(null);
-	const versionTriggerRef = useRef<HTMLButtonElement>(null);
-	const iconRef = useRef<HTMLImageElement | null>(null);
 
-	// Both or neither: reading an override we could never clear would strand
-	// the user — without the pair the version is a plain label. An agent's
-	// version is always a plain label: the switcher repoints an app's bundle,
-	// and an agent has none of its own (it opens its host).
-	const versionOverridesSupported =
-		!isAgent(app) && typeof adapter.getVersionOverride === 'function' && typeof adapter.applyVersionOverride === 'function';
+	// The menu: one open at a time when the view keeps it; opened at the dots, or at the tile on a right-click
+	const [ownOpen, setOwnOpen] = useState(false);
+	const open = onMenu ? !!menuOpen : ownOpen;
+	const setOpen = (next: boolean): void => (onMenu ? onMenu(next) : setOwnOpen(next));
+	const [menuAt, setMenuAt] = useState<{ tile: boolean; byKey: boolean }>({ tile: false, byKey: false });
+	const [infoOpen, setInfoOpen] = useState(false);
+	const [vanishing, setVanishing] = useState(false);
 
-	// Browser-cached images may not fire onLoad; mark loaded if already complete.
-	useEffect(() => {
-		const el = iconRef.current;
-		if (el && el.complete && el.naturalWidth > 0) setIconLoaded(true);
-	}, []);
+	/**
+	 * Opens the menu.
+	 *
+	 * @param tile - At the tile (a right-click or a key) rather than the dots.
+	 * @param byKey - From the keyboard: focus moves to the first row.
+	 */
+	const openMenu = (tile: boolean, byKey: boolean): void => {
+		setMenuAt({ tile, byKey });
+		setOpen(true);
+	};
 
-	// Close the confirm popover on outside click
-	useEffect(() => {
-		if (!confirmOpen) return;
-		const handler = (e: MouseEvent) => {
-			if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
-				setConfirmOpen(false);
-			}
-		};
-		document.addEventListener('mousedown', handler);
-		return () => document.removeEventListener('mousedown', handler);
-	}, [confirmOpen]);
+	// Who put the tile here (its marks in the stored layout) and whether a Remove sticks. The marks
+	// travel with the app when it moves, so the server's layout from the sign-in reply has them.
+	const identity = useAuthUser();
+	const rawLayout = identity?.desktopLayout;
+	const layout = useMemo(() => readLayout(rawLayout), [rawLayout]);
+	const by = useMemo(() => layout?.groups.flatMap((group) => group.apps).find((entry) => entry.id === app.id)?.by ?? [], [layout, app.id]);
+	const org = identity?.organization;
+	const names = fromNames(by, (id) => org?.teams?.find((team) => team.id === id)?.name, org?.name ?? '');
+	const from = names.length > 0 ? `From ${listNames(names)}` : null;
 
-	// Close the version drop list on outside click
-	useEffect(() => {
-		if (!versionsOpen) return;
-		const handler = (e: MouseEvent) => {
-			const target = e.target as Node;
-			// The chip is part of the widget: closing on its mousedown would
-			// fight the click toggle and immediately re-open the list —
-			// making the chip unable to close it.
-			if (versionTriggerRef.current && versionTriggerRef.current.contains(target)) return;
-			if (versionPopoverRef.current && !versionPopoverRef.current.contains(target)) {
-				setVersionsOpen(false);
-			}
-		};
-		document.addEventListener('mousedown', handler);
-		return () => document.removeEventListener('mousedown', handler);
-	}, [versionsOpen]);
-
-	// Keep the placement honest while the list is open: a page scroll or a
-	// window resize moves the chip relative to the header and the viewport.
-	useEffect(() => {
-		if (!versionsOpen) return;
-		const remeasure = (e?: Event) => {
-			// The list scrolling inside its own box does not move the chip.
-			const target = e?.target;
-			if (target instanceof Node && versionPopoverRef.current && versionPopoverRef.current.contains(target)) return;
-			const next = measureVersionList(versionTriggerRef.current, popoverBoundarySelector);
-			// Same placement as before: keep the old object so React skips the render.
-			setVersionList((prev) => (prev.side === next.side && prev.maxHeight === next.maxHeight ? prev : next));
-		};
-		window.addEventListener('resize', remeasure);
-		// Scroll events do not bubble; capture catches the page container's.
-		document.addEventListener('scroll', remeasure, true);
-		return () => {
-			window.removeEventListener('resize', remeasure);
-			document.removeEventListener('scroll', remeasure, true);
-		};
-	}, [versionsOpen, popoverBoundarySelector]);
-
-	// Subscription state
-	const blocked = status === 'past_due';
-	const isPastDue = status === 'past_due';
-	// What the ✕ offers: Remove only where the desktop row governs the tile (not a tile listed by pin, an
-	// @me/@team deploy or a local dev registration), Cancel on a held subscription; the ✕ shows while one remains
+	// What Remove does: take the tile off, or (where it cannot) cancel a held subscription
 	const actions = tileActions(
 		app,
 		status,
 		{ remove: typeof adapter.removeApp === 'function', unsubscribe: typeof adapter.unsubscribeApp === 'function' },
 		allowRemove,
+		removeSticks(layout, by),
 	);
-	const canRemove = actions.any;
 
-	// An agent (a published pipeline) reads as one, whatever its categories
-	// say: the external naming rule (plan 9.1).
-	const category = isAgent(app) ? AGENT_LABEL : app.categories?.[0] ? formatCategory(app.categories[0]) : null;
+	// A paid app whose plan ended: dimmed, "Plan ended" under its name, and the way to renew it or ask for it
+	const entry = { id: app.id, mode: app.mode, categories: app.categories, appStatus: status ?? app.appStatus, onDesktop: true };
+	const lapsed = status === 'past_due' || awaitsSubscription(entry);
+	const admin = isOrgAdminOf(identity);
+	const asked = useSyncExternalStore(lapsed ? myRequests.subscribe : NO_SUBSCRIBE, () => (lapsed ? myRequests.get(app.id) : undefined));
+	const canAsk = lapsed && needsAppRequest(entry, identity);
+	const planLine = planStatus(lapsed, admin, canAsk, !!asked, status === 'past_due');
 
-	// Effective source — an explicit session override outranks the dev
-	// overlay (matching resolveServerEntry's precedence): the user picked a
-	// SERVER version, so the tile presents as a normal published tile even
-	// while an editor keeps a live dev registration. Only an un-overridden
-	// dev registration renders the dev treatment (chip + tinted card).
-	// An override shows the OVERRIDDEN version's semver plus its registry
-	// number ("0.1.0 v6"); the published default shows bare semver.
-	// eslint-disable-next-line react-hooks/exhaustive-deps -- overrideSeq forces the re-read after select/reset
-	const override = React.useMemo<DesktopVersionOverride | null>(
-		() => (versionOverridesSupported ? adapter.getVersionOverride!(app.id) : null),
-		[app.id, overrideSeq],
-	);
-	const devServed = !!app.dev && !override;
-	const versionLabel = devServed
-		? 'dev'
-		: override
-			? `${override.appVersion ? `${override.appVersion} ` : ''}v${override.version}`
-			: (app.version ?? '');
-
-	// Developer affordance: when the app id lives inside the caller org's
-	// developer namespace, the chip renders as a button and the drop list is
-	// the org's rail door (the server answers the rail verb by role).
+	// The icon's tone: ink for an app made inside the workspace (not public, or under its developer id)
 	const [developerId, setDeveloperId] = useState('');
 	useEffect(() => {
 		if (typeof adapter.getDeveloperId !== 'function') return;
 		let alive = true;
 		const resolve = () => {
-			void adapter.getDeveloperId!().then((id) => { if (alive) setDeveloperId(id); });
+			void adapter.getDeveloperId!().then((id) => {
+				if (alive) setDeveloperId(id);
+			});
 		};
 		resolve();
 		const off = adapter.onDeveloperIdChanged?.(resolve);
@@ -288,372 +264,337 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 		};
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- the adapter is stable for the view's lifetime
 	}, []);
-	const isDeveloper = !!developerId && app.id.startsWith(`${developerId}.`);
+	const tone = tileToneOf(app, developerId);
 
-	/** Toggle the drop list; fetch the servable versions on first open. The
-	 * rail verb answers by role — the developer org sees its FULL rail
-	 * (published or not), everyone else their caller-visible versions. */
-	const toggleVersions = async (e: React.SyntheticEvent) => {
-		e.stopPropagation();
-		if (!versionsOpen) setVersionList(measureVersionList(versionTriggerRef.current, popoverBoundarySelector));
-		setVersionsOpen((v) => !v);
-		setVersionError(null);
-		if (versionRows !== null) return;
-		try {
-			const rows = adapter.listVersions ? await adapter.listVersions(app.id) : [];
-			setVersionRows(rows);
-		} catch {
-			// No registry data (e.g. built-in app) — chip still shows the current version
-			setVersionRows([]);
+	// Share with...: the workspace (admins) and the teams the person may share it with. Which of them have it,
+	// and on which version, is read when the menu opens; until then the layout's marks say which have it.
+	const targets = useMemo<ShareTarget[]>(() => (canShare(app, identity) ? shareTargets(identity) : []), [app, identity]);
+	const [shared, setShared] = useState<ShareState | null>(null);
+	const sharable = targets.length > 0;
+	useEffect(() => {
+		if (!open || !sharable) return;
+		let alive = true;
+		const own = shareKind({ name: app.name, publisher: publisherOf(app), mode: app.mode }, org?.developerId || developerId) === 'own';
+		void readShareState(app.id, own).then((state) => {
+			if (alive && state) setShared(state);
+		});
+		return () => {
+			alive = false;
+		};
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- read each time the menu opens
+	}, [open, sharable, app.id]);
+	const [box, setBox] = useState<{ target: ShareTarget; update?: { was: number; to: number } } | null>(null);
+	// A list the person may update on an older version (the sign-in reply says which): "Update ready", after a plan that ended
+	const upReady = app.updateReady;
+	const upTarget = upReady ? targets.find((target) => target.audience === upReady.audience) : undefined;
+	const statusLine = planLine ?? (upReady && upTarget ? updateStatus(upReady.to) : null);
+	const pinOf = (target: ShareTarget): number | undefined => shared?.versions[target.audience];
+	const hasIt = (target: ShareTarget): boolean => (shared ? pinOf(target) !== undefined : by.includes(target.everyone ? 'org' : `team:${target.id}`));
+	// The first list on an older version than the newest
+	const behind = shared?.newest ? targets.find((target) => (pinOf(target) ?? Infinity) < (shared.newest as number)) : undefined;
+	const updateRow =
+		behind && shared?.newest && statusLine?.kind !== 'update'
+			? {
+					label: `Update ${behind.name} to version ${shared.newest}`,
+					run: () => setBox({ target: behind, update: { was: pinOf(behind) as number, to: shared.newest as number } }),
+				}
+			: null;
+
+	/** Asks the workspace for the app; the toast says how it went. */
+	const ask = (): void => {
+		const workspace = org?.name ?? 'your workspace';
+		myRequests.ask(app.id).then(
+			() => showToast(`Request sent to ${workspace}.`),
+			(err) => {
+				console.log('[desktop] request failed:', err);
+				showToast(err instanceof CommandException ? err.message : "Couldn't send the request. Try again.");
+			},
+		);
+	};
+
+	/** The fix for the tile's status: renew (an admin), ask (a member), or say when they asked. */
+	const fix = (): void => {
+		if (!statusLine) return;
+		if (statusLine.kind === 'update') {
+			if (upReady && upTarget) setBox({ target: upTarget, update: { was: upReady.from, to: upReady.to } });
+		} else if (admin) {
+			ConnectionManager.getInstance().emit('shell:subscribe', { app: checkoutAppOf({ ...entry, name: app.name }) } as never);
+		} else if (asked) {
+			showToast(`You requested this on ${dayOf(asked.createdAt)}.`);
+		} else if (canAsk) {
+			ask();
 		}
 	};
 
-	/** Launch a specific version: apply the session override (numbers only —
-	 * the load URL is constructed client-side; entitlement is enforced by
-	 * the serve route at fetch time, so there is nothing to mint or await). */
-	const selectVersion = (e: React.SyntheticEvent, row: DesktopVersionRow) => {
-		e.stopPropagation();
-		if (!adapter.applyVersionOverride) return;
-		let result: string | void;
-		try {
-			result = adapter.applyVersionOverride(app.id, app.moduleId, {
-				version: row.registryVersion,
-				appVersion: row.appVersion,
+	/** Opens the app; a lapsed one offers its fix instead. */
+	const launchOrFix = (): void => {
+		if (lapsed) fix();
+		else onLaunch(app.id);
+	};
+
+	/**
+	 * Takes the tile off the Desktop at once: the icon is pulled into a point, then a toast says so. Focus,
+	 * if it was on the tile or its menu, moves to the next tile (or the one before), else to the pencil.
+	 * Where Remove would cancel a paid subscription, it asks first.
+	 */
+	const remove = (): void => {
+		if (removeNeedsConfirm(actions)) {
+			void showConfirmDialog(`Remove ${app.name}?`, `This also cancels the subscription to ${app.name}.`, 'Remove').then((ok) => {
+				if (ok) adapter.unsubscribeApp!(app.id);
 			});
-		} catch (err) {
-			setVersionError(err instanceof Error ? err.message : 'Could not switch version');
 			return;
 		}
-		setVersionsOpen(false);
-		setOverrideSeq((n) => n + 1);
-		// A loaded container cannot be repointed — reboot registers the
-		// override before anything loads; otherwise launch right away.
-		if (result === 'reload-required') { window.location.reload(); return; }
-		if (!blocked) onLaunch(app.id);
+		if (!actions.remove || vanishing) return;
+		const root = rootRef.current;
+		const active = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+		const hadFocus = !active || active === document.body || !!root?.contains(active) || !!active.closest?.('[role="menu"]');
+		const tiles = root ? Array.from(document.querySelectorAll<HTMLElement>('[data-rr-desktop-tile]')) : [];
+		const at = root ? tiles.indexOf(root) : -1;
+		const near = at < 0 ? null : (tiles[at + 1] ?? tiles[at - 1] ?? null);
+		setVanishing(true);
+		vanish(root, boxRef.current, () => {
+			const removal = settleWrite(adapter.removeApp?.bind(adapter), app.id);
+			onRemoved(removal);
+			showToast(removedLine(app.name, names));
+			// The single toast swaps to the failure when the removal is refused
+			removal.catch((err) => {
+				console.log(`[desktop] desktop_remove ${app.id} failed:`, err);
+				showToast(`Couldn't remove ${app.name}. Try again.`);
+			});
+			if (!hadFocus) return;
+			const to = near?.querySelector<HTMLElement>(`.${TILE.hit}`) ?? document.querySelector<HTMLElement>('.rr-dk-edit');
+			to?.focus();
+		});
 	};
 
-	/** Drop the session override — back to the server's default resolution. */
-	const resetVersion = (e: React.SyntheticEvent) => {
-		e.stopPropagation();
-		if (!adapter.applyVersionOverride) return;
-		const result = adapter.applyVersionOverride(app.id, app.moduleId, null);
-		setVersionError(null);
-		setVersionsOpen(false);
-		setOverrideSeq((n) => n + 1);
-		if (result === 'reload-required') window.location.reload();
-	};
+	// The look: Details or Icons, at the Day 1 size when given
+	const icons = day1 ? day1.look === 'icons' : look === 'icons';
+	const day1Cards = day1?.look === 'cards' ? day1 : null;
+	const iconSize = day1 ? day1.icon : phone ? 60 : 64;
+	const classes: string[] = [TILE.root, icons ? TILE_IS.icons : TILE_IS.cards];
+	if (day1) classes.push(TILE_IS.day1);
+	if (editing) classes.push(TILE_IS.editing);
+	if (first) classes.push(TILE_IS.first);
+	if (open) classes.push(TILE_IS.menu);
+	if (tourDots) classes.push(TILE_IS.tour);
+	if (cue === 'pressing') classes.push(TILE_IS.pressing);
+	if (cue === 'held') classes.push(TILE_IS.held);
+	if (placeholder) classes.push(TILE_IS.placeholder);
+	if (vanishing) classes.push(TILE_IS.vanishing);
+	const nameStyle: CSSProperties | undefined = day1Cards
+		? day1Cards.name === 'title'
+			? { fontSize: 24, fontWeight: 800, lineHeight: 1.2, letterSpacing: -0.4 }
+			: { fontSize: 18, fontWeight: 700, lineHeight: 1.3, letterSpacing: -0.3 }
+		: undefined;
 
-	// Surface colors — dev-SERVED tiles (live editor registration, no
-	// override) wear an accent tint so local-dev cards are unmistakable at a
-	// glance; overridden/published tiles keep the plain surface.
-	const restSurface = 'var(--rr-bg-paper)';
-	const hoverSurface = 'var(--rr-bg-list-hover, var(--rr-bg-surface-alt))';
-	const surface = devServed
-		? `color-mix(in srgb, var(--rr-brand) ${hover ? 12 : 8}%, ${hover ? hoverSurface : restSurface})`
-		: (hover ? hoverSurface : restSurface);
+	// Edit mode: the icon's own swing, its phase pinned to the page's clock when editing starts
+	const swing = useMemo(() => swingOf(app.id), [app.id]);
+	const swingDelay = useMemo(() => (editing ? swing.phase - pageSeconds() : 0), [editing, swing]);
+	const swingVars = editing ? ({ '--jd': `${swing.period.toFixed(3)}s`, '--jp': `${swingDelay.toFixed(3)}s`, '--jb': `${(-swing.phase / 2).toFixed(3)}s` } as CSSProperties) : null;
 
-	// The hover card: open while the tile is pointed at or focused, kept open
-	// by its own popups and by the tour. A tile with nothing to put in it has none.
-	const hasMenu = !!category || !!versionLabel || canRemove;
-	const showMenu = hasMenu && (hover || focusWithin || versionsOpen || confirmOpen || !!menuOpen);
+	// The minus at the icon's top left while editing: Remove from my Desktop, at once
+	const minus = editing && actions.any && (
+		<button
+			type="button"
+			className={TILE.minus}
+			aria-label={`Remove ${app.name} from my Desktop`}
+			title="Remove from my Desktop"
+			onClick={(e) => {
+				e.stopPropagation();
+				remove();
+			}}
+		>
+			<Minus size={14} aria-hidden="true" />
+		</button>
+	);
+
+	const tileIcon = <TileIcon size={iconSize} src={icon} tone={tone} agent={isAgent(app)} dim={lapsed} />;
+	const dots = (
+		<button
+			ref={dotsRef}
+			type="button"
+			className={TILE.dots}
+			aria-haspopup="menu"
+			aria-expanded={open && !menuAt.tile}
+			aria-label={`More for ${app.name}`}
+			data-rr-tile-dots=""
+			onClick={(e) => {
+				e.stopPropagation();
+				if (open) setOpen(false);
+				else openMenu(false, e.detail === 0);
+			}}
+		>
+			<MoreHorizontal size={14} aria-hidden="true" />
+		</button>
+	);
+	const statusEl = <TileStatus appName={app.name} status={statusLine} onAct={fix} flipKey={`status:${app.id}`} />;
+	const description = app.description?.trim() ?? '';
 
 	return (
 		<div
+			ref={rootRef}
+			className={classes.join(' ')}
 			data-rr-desktop-tile={app.id}
-			onMouseEnter={() => setHover(true)}
-			onMouseLeave={() => setHover(false)}
-			onFocus={() => setFocusWithin(true)}
-			onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocusWithin(false); }}
+			data-flip-key={`tile:${app.id}`}
+			data-flip-kind="lt"
+			data-rr-arriving={arriving ? '' : undefined}
+			data-rr-gid={gid}
+			onPointerDown={onPress}
+			onContextMenu={(e) => {
+				if ((e.target as Element).closest?.('input')) return;
+				e.preventDefault();
+				if (!open) openMenu(true, e.button !== 2);
+			}}
 			style={{
-				position: 'relative',
-				display: 'flex', flexDirection: 'column', gap: 14,
-				padding: 20, borderRadius: 12, boxSizing: 'border-box',
-				backgroundColor: surface,
-				fontFamily: 'var(--rr-font-family)',
-				transform: hover && !blocked && !REDUCE_MOTION ? 'translateY(-2px)' : 'none',
-				transition: REDUCE_MOTION
-					? 'none'
-					: 'transform 0.12s ease, background-color 0.12s ease',
+				...(day1Cards ? { padding: `${day1Cards.pad}px 48px ${day1Cards.pad}px ${day1Cards.pad}px` } : null),
 				...animStyle,
-				// The hover transform makes the card a stacking context, so the
-				// hover card's own zIndex cannot clear the cards in the next
-				// grid row. Lift the card itself while it is open.
-				zIndex: showMenu ? 20 : undefined,
+				...swingVars,
 			}}
 		>
-			{/* Launch control — a sibling of the chip/X, not their ancestor: the
-			    card itself is inert, this overlay carries the activation over
-			    the card's whole area. */}
 			<button
 				type="button"
-				aria-label={`Open ${app.name}`}
-				disabled={blocked}
-				onClick={() => { if (!blocked && !confirmOpen) onLaunch(app.id); }}
-				style={{
-					position: 'absolute', inset: 0, zIndex: 0,
-					margin: 0, padding: 0, border: 'none', borderRadius: 12,
-					backgroundColor: 'transparent',
-					cursor: blocked ? 'default' : 'pointer',
+				className={TILE.hit}
+				aria-label={statusLine ? `${app.name}, ${statusLine.words}` : app.name}
+				aria-haspopup={editing ? 'menu' : undefined}
+				aria-expanded={editing ? open && menuAt.tile : undefined}
+				aria-keyshortcuts={onKeyMove ? 'Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown' : undefined}
+				onKeyDown={(e) => {
+					if (!onKeyMove || !e.altKey || e.metaKey || e.ctrlKey) return;
+					if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+					e.preventDefault();
+					onKeyMove(e.key);
+				}}
+				onClick={(e) => {
+					if (editing) {
+						// While editing a press selects the tile; Enter or Space opens its menu, never the app
+						if (e.detail === 0) openMenu(true, true);
+						else e.currentTarget.focus();
+						return;
+					}
+					launchOrFix();
 				}}
 			/>
 
-			{/* Top row — icon chip + name. Borderless icon chip — the
-			    surface tint alone frames the icon. */}
-			<div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 14 }}>
-				<div style={{
-					width: 52, height: 52, flexShrink: 0, borderRadius: 12, overflow: 'hidden',
-					backgroundColor: 'var(--rr-bg-surface-alt)',
-					display: 'flex', alignItems: 'center', justifyContent: 'center',
-					color: 'var(--rr-brand)', fontSize: 22, fontWeight: 800,
-				}}>
-					{icon
-						? <img
-							ref={iconRef}
-							src={icon}
-							alt=""
-							loading="lazy"
-							decoding="async"
-							onLoad={() => setIconLoaded(true)}
-							onError={() => setIconLoaded(true)}
-							style={{
-								width: '100%', height: '100%', objectFit: 'cover',
-								opacity: iconLoaded ? 1 : 0,
-								transition: REDUCE_MOTION ? 'none' : 'opacity 0.3s ease',
-							}}
-						/>
-						: app.name[0]}
-				</div>
-
-				{/* Name */}
-				<div style={{ flex: 1, minWidth: 0 }}>
-					<div style={{
-						fontSize: 16, fontWeight: 700, color: 'var(--rr-text-primary)',
-						whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-					}}>
-						{app.name}
-					</div>
-				</div>
-
-				{/* Payment blocked badge */}
-				{isPastDue && (
-					<span style={{
-						flexShrink: 0,
-						padding: '4px 10px', borderRadius: 4,
-						fontSize: 12, fontWeight: 600,
-						backgroundColor: 'rgba(234,179,8,0.15)', color: '#eab308',
-					}}>
-						Payment Required
+			{icons ? (
+				<>
+					<span ref={boxRef} className={TILE.box} data-flip-key={`icon:${app.id}`} data-flip-kind="box">
+						{tileIcon}
+						{minus}
+						{dots}
 					</span>
-				)}
-			</div>
-
-			{/* Description — one full-width line; a blank one shows nothing */}
-			{app.description?.trim() && (
-				<div style={S.description} title={app.description}>
-					{app.description}
-				</div>
+					<span className={TILE.name} data-flip-key={`name:${app.id}`} data-flip-kind="mid">
+						{app.name}
+					</span>
+					{statusEl}
+				</>
+			) : (
+				<>
+					<span ref={boxRef} className={TILE.box} data-flip-key={`icon:${app.id}`} data-flip-kind="box">
+						{tileIcon}
+						{minus}
+					</span>
+					<span className={TILE.words} style={day1Cards ? { marginLeft: day1Cards.pad + 4 } : undefined}>
+						<span className={TILE.name} style={nameStyle} data-flip-key={`name:${app.id}`} data-flip-kind="mid">
+							{app.name}
+						</span>
+						<span className={TILE.desc} title={description || undefined} aria-hidden={description ? undefined : true} data-flip-key={`desc:${app.id}`} data-flip-kind="mid">
+							{description}
+						</span>
+						{statusEl}
+					</span>
+					{dots}
+				</>
 			)}
 
-			{/* Hover card — what a user does TO the tile. Raised above the launch
-			    overlay so its controls take their own clicks. */}
-			{showMenu && (
-				<div style={S.menuSlot}>
-					<div data-rr-desktop-tile-menu="" style={S.menu}>
-						<div style={S.menuRow}>
-							{category && <span style={S.menuLabel}>{category}</span>}
-							{category && versionLabel && <span style={S.menuLabel} aria-hidden="true">&middot;</span>}
-							{versionLabel && (
-								<>
-									{!versionOverridesSupported ? (
-										// No override API: the version is a plain label, and the
-										// drop list it would open cannot do anything.
-										<span style={{
-											fontSize: 11, fontWeight: 500,
-											color: 'var(--rr-text-secondary)', opacity: 0.65,
-										}}>
-											{versionLabel}
-										</span>
-									) : (
-										<button
-											type="button"
-											ref={versionTriggerRef}
-											title="Switch version"
-											aria-haspopup="listbox"
-											aria-expanded={versionsOpen}
-											style={{
-												display: 'inline-flex', alignItems: 'center', gap: 4,
-												fontSize: 11, fontWeight: 500, fontFamily: 'inherit', cursor: 'pointer',
-												// Developers get a BUTTON-shaped chip: the version line is
-												// their rail door, not just a label.
-												...(isDeveloper
-													? {
-														padding: '3px 9px', borderRadius: 6,
-														border: '1px solid var(--rr-border)',
-														backgroundColor: 'transparent', color: 'var(--rr-text-secondary)', opacity: 1,
-													}
-													: {
-														padding: 0, border: 'none',
-														backgroundColor: 'transparent', color: 'var(--rr-text-secondary)', opacity: 0.65,
-													}),
-											}}
-											onClick={toggleVersions}
-											onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}
-										>
-											{versionLabel}
-										</button>
-									)}
-								</>
-							)}
-							{canRemove && (
-								<span style={S.menuRemove}>
-									<Button variant="ghost" small onClick={() => setConfirmOpen(true)} title="Remove from desktop">
-										Remove
-									</Button>
-								</span>
-							)}
-						</div>
+			<TileMenu
+				anchorRef={menuAt.tile ? rootRef : dotsRef}
+				open={open}
+				byKey={menuAt.byKey}
+				onClose={() => setOpen(false)}
+				appName={app.name}
+				from={from}
+				fix={statusLine?.menu ? { label: statusLine.menu, run: fix } : null}
+				onOpen={launchOrFix}
+				onInfo={() => setInfoOpen(true)}
+				move={moveTo}
+				share={
+					sharable
+						? {
+								targets: targets.map((target) => ({ id: target.id, name: target.name, everyone: target.everyone, isDefault: target.isDefault, has: hasIt(target) })),
+								onPick: (id) => {
+									const target = targets.find((t) => t.id === id);
+									if (target) setBox({ target });
+								},
+							}
+						: undefined
+				}
+				update={updateRow}
+				editing={editing}
+				onEdit={onEdit}
+				onRemove={actions.any ? remove : undefined}
+			/>
 
-						{/* Version drop list */}
-						{versionsOpen && (
-							<div
-								ref={versionPopoverRef}
-								role="listbox"
-								style={{
-									position: 'absolute', left: 0, zIndex: 10,
-									// Over the hover card by default; under it when the card sits
-									// right below the host's header.
-									...(versionList.side === 'above' ? { bottom: 'calc(100% + 4px)' } : { top: 'calc(100% + 4px)' }),
-									minWidth: 230, padding: '6px 0', borderRadius: 10,
-									// Long rails scroll inside the box instead of climbing
-									// under the header; see measureVersionList. Reaching the end
-									// of the list must not scroll the page out from under it.
-									maxHeight: versionList.maxHeight, overflowY: 'auto', overscrollBehavior: 'contain',
-									backgroundColor: 'var(--rr-bg-paper)',
-									border: '1px solid var(--rr-border)',
-									boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
+			{infoOpen && (
+				<TileInfo
+					app={app}
+					icon={icon}
+					tone={tone}
+					dim={lapsed}
+					from={names}
+					fromWorkspace={names.length === 1 && by.includes('org') && !by.some((mark) => mark.startsWith('team:'))}
+					primary={
+						lapsed && admin ? (
+							<button type="button" className={INFO_BUTTON_INK} onClick={fix}>
+								{planLine?.menu}
+							</button>
+						) : canAsk && asked ? (
+							<>
+								<span style={{ textAlign: 'center', color: 'var(--rr-text-secondary)' }}>{requestedLabel(asked.createdAt)}</span>
+								<button type="button" className={INFO_BUTTON} onClick={() => void myRequests.cancel(app.id)}>
+									Cancel request
+								</button>
+							</>
+						) : canAsk ? (
+							<button type="button" className={INFO_BUTTON_INK} onClick={ask}>
+								Request permission
+							</button>
+						) : (
+							<button
+								type="button"
+								className={INFO_BUTTON_INK}
+								disabled={lapsed}
+								onClick={() => {
+									setInfoOpen(false);
+									onLaunch(app.id);
 								}}
-								onClick={(e) => e.stopPropagation()}
 							>
-								{versionError && (
-									<div style={{ padding: '7px 14px 4px', fontSize: 11, color: 'var(--rr-color-error)' }}>{versionError}</div>
-								)}
-								{versionRows === null && (
-									<div style={{ padding: '7px 14px 4px', fontSize: 11, color: 'var(--rr-text-secondary)' }}>Loading versions…</div>
-								)}
-								{versionRows !== null && versionRows.length === 0 && (
-									<div style={{ padding: '7px 14px 4px', fontSize: 11, color: 'var(--rr-text-secondary)' }}>No other versions available</div>
-								)}
-								{versionRows !== null && versionRows.map((row) => {
-									// Match on the registry version (the wire identity), never
-									// the display semver — two registry records can share one
-									// appVersion, which would light both rows as current. The
-									// manifest carries the resolved default's registry number,
-									// so the current row is knowable with or without an override.
-									const isCurrent = row.registryVersion === (override?.version ?? app.registryVersion);
-									return (
-										<button
-											key={row.registryVersion}
-											type="button"
-											role="option"
-											aria-selected={isCurrent}
-											style={{
-												display: 'flex', alignItems: 'baseline', gap: 8, width: '100%',
-												padding: '7px 14px', border: 'none', backgroundColor: 'transparent',
-												color: 'var(--rr-text-primary)', fontSize: 12.5, fontWeight: 600, fontFamily: 'inherit',
-												textAlign: 'left', cursor: 'pointer', boxSizing: 'border-box',
-											}}
-											onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--rr-bg-list-hover, var(--rr-bg-surface-alt))'; }}
-											onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
-											onClick={(e) => selectVersion(e, row)}
-										>
-											{row.appVersion ? `${row.appVersion} ` : ''}v{row.registryVersion}
-											<span style={{ fontSize: 11, fontWeight: 400, color: 'var(--rr-text-secondary)' }}>{row.handles.join(' · ')}</span>
-											{isCurrent && (
-												<span style={{ marginLeft: 'auto', fontSize: 10, fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5, color: 'var(--rr-brand)' }}>
-													current
-												</span>
-											)}
-										</button>
-									);
-								})}
-								{override && (
-									<button
-										type="button"
-										style={{
-											display: 'flex', width: '100%', padding: '7px 14px', border: 'none',
-											backgroundColor: 'transparent', color: 'var(--rr-text-primary)', fontSize: 12.5,
-											fontWeight: 600, fontFamily: 'inherit', textAlign: 'left', cursor: 'pointer',
-											boxSizing: 'border-box',
-										}}
-										onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--rr-bg-list-hover, var(--rr-bg-surface-alt))'; }}
-										onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
-										onClick={resetVersion}
-									>
-										Reset to default
-									</button>
-								)}
-								{versionRows !== null && versionRows.length > 0 && (
-									<div style={{ padding: '7px 14px 4px', fontSize: 11, color: 'var(--rr-text-secondary)' }}>
-										Session only — clears when this tab closes
-									</div>
-								)}
-							</div>
-						)}
+								Open
+							</button>
+						)
+					}
+					onRemove={
+						actions.any
+							? () => {
+									setInfoOpen(false);
+									remove();
+								}
+							: undefined
+					}
+					adapter={adapter}
+					onLaunch={lapsed ? undefined : () => onLaunch(app.id)}
+					onClose={() => setInfoOpen(false)}
+				/>
+			)}
 
-						{/* Confirmation popover */}
-						{confirmOpen && (
-							<div
-								ref={popoverRef}
-								style={{
-									position: 'absolute', top: 'calc(100% + 4px)', right: 0,
-									zIndex: 10,
-									backgroundColor: 'var(--rr-bg-paper)',
-									border: '1px solid var(--rr-border)',
-									borderRadius: 8,
-									boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
-									padding: '10px 4px',
-									display: 'flex', flexDirection: 'column', gap: 2,
-									minWidth: 170,
-								}}
-								onClick={(e) => e.stopPropagation()}
-							>
-								{/* Remove from desktop — hidden for past_due (must cancel instead) */}
-								{actions.remove && (
-									<button
-										style={{
-											display: 'block', width: '100%', textAlign: 'left',
-											padding: '7px 14px', border: 'none', borderRadius: 4,
-											backgroundColor: 'transparent', color: 'var(--rr-text-primary)',
-											fontSize: 13, fontWeight: 500, cursor: 'pointer', fontFamily: 'inherit',
-										}}
-										onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--rr-bg-list-hover, var(--rr-bg-surface-alt))'; }}
-										onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
-										onClick={() => { setConfirmOpen(false); adapter.removeApp!(app.id); }}
-									>
-										Remove from Desktop
-									</button>
-								)}
-
-								{/* Cancel subscription — for subscribed, trialing, or past_due */}
-								{actions.unsubscribe && (
-									<button
-										style={{
-											display: 'block', width: '100%', textAlign: 'left',
-											padding: '7px 14px', border: 'none', borderRadius: 4,
-											backgroundColor: 'transparent', color: '#ef4444',
-											fontSize: 13, fontWeight: 500, cursor: 'pointer', fontFamily: 'inherit',
-										}}
-										onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'rgba(239,68,68,0.08)'; }}
-										onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
-										onClick={() => { setConfirmOpen(false); adapter.unsubscribeApp!(app.id); }}
-									>
-										Cancel Subscription
-									</button>
-								)}
-							</div>
-						)}
-					</div>
-				</div>
+			{box && (
+				<ShareConfirm
+					app={{ id: app.id, name: app.name, icon, publisher: (app as { publisher?: string }).publisher, mode: app.mode, registryVersion: app.registryVersion }}
+					tone={tone}
+					target={box.target}
+					update={box.update}
+					onDesktop
+					onClose={() => setBox(null)}
+				/>
 			)}
 		</div>
 	);
