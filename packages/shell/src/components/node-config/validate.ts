@@ -36,7 +36,7 @@
 import type { ServiceProperty } from 'rocketride';
 
 import { credentialFieldPaths, credentialsDeclOf, withoutCredentialFields } from './credentialFields';
-import { EDITOR_OWNED_KEYS, IConfigTree, ILeafEntry, INodeSchema, RETIRED_ROOT_KEYS, UNCHECKED_TYPES, arrayItem, deleteAtPath, dottedNames, effectiveValue, enumValues, flattenLeaves, isFlagged, isGroup, isReachable, isSelector, splitPath } from './model';
+import { EDITOR_OWNED_KEYS, IConfigTree, ILeafEntry, INodeSchema, RETIRED_ROOT_KEYS, UNCHECKED_TYPES, arrayItem, deleteAtPath, dottedNames, effectiveValue, enumValues, flattenLeaves, isFlagged, isGroup, isReachable, isSelector, selectorBranches, splitPath } from './model';
 
 // =============================================================================
 // Types
@@ -73,14 +73,16 @@ const PATTERN_SEARCH_LIMIT = 1024;
  *
  * @param descriptor - The leaf (or param) descriptor.
  * @param value - The effective value (stored ?? default).
+ * @param setting - True for a setting of the node itself, whose empty text its own rule may refuse; inside
+ *                  a list that rule is not asked (some nodes skip a half-filled row).
  * @returns The problem message, or null when the value fits.
  */
-export function validateLeafValue(descriptor: Record<string, unknown>, value: unknown): string | null {
+export function validateLeafValue(descriptor: Record<string, unknown>, value: unknown, setting = false): string | null {
 	const kind = typeof descriptor.type === 'string' ? descriptor.type : '';
 
 	if (value === undefined || value === null || value === '') {
 		if (isFlagged(descriptor, 'required') && !UNCHECKED_TYPES.has(kind)) return 'is required';
-		return null;
+		if (value !== '' || !setting || !blankIsRefused(descriptor)) return null;
 	}
 	if (UNCHECKED_TYPES.has(kind)) return null;
 
@@ -143,6 +145,8 @@ export function validateLeafValue(descriptor: Record<string, unknown>, value: un
 		if (typeof descriptor.minItems === 'number' && list.length < descriptor.minItems) return `must have at least ${descriptor.minItems} items`;
 		if (typeof descriptor.maxItems === 'number' && list.length > descriptor.maxItems) return `must have at most ${descriptor.maxItems} items`;
 		const item = arrayItem(descriptor as ServiceProperty);
+		const missing = item && nullItem(item, list);
+		if (missing) return `${missing} needs a value`;
 		if (item && typeof item.type === 'string' && item.type !== 'array' && item.type !== 'object') {
 			for (let index = 0; index < list.length; index++) {
 				const problem = validateLeafValue(item, list[index]);
@@ -151,6 +155,72 @@ export function validateLeafValue(descriptor: Record<string, unknown>, value: un
 		}
 	}
 	return null;
+}
+
+/**
+ * The first null in a list, in its inner lists and in the lists its rows hold, at any depth. A null is no element of any
+ * declared kind, objects included; a null field of a row is a field left out.
+ *
+ * @param item - The list's item.
+ * @param list - The elements.
+ * @returns Where it is (`item 2`, `item 1, topics: item 3`), or null when there is none.
+ */
+function nullItem(item: ServiceProperty, list: unknown[]): string | null {
+	const declared = (isGroup(item) && (item.properties as ServiceProperty[]).length > 0) || (typeof item.type === 'string' && !UNCHECKED_TYPES.has(item.type));
+	for (let index = 0; declared && index < list.length; index++) {
+		const element = list[index];
+		const at = `item ${index + 1}`;
+		if (element === null || element === undefined) return at;
+		const inner = arrayItem(item);
+		const missing = item.type === 'array' && inner && Array.isArray(element) ? nullItem(inner, element) : isGroup(item) ? nullInRow(item.properties as ServiceProperty[], element) : null;
+		if (missing) return `${at}, ${missing}`;
+	}
+	return null;
+}
+
+/**
+ * The first null in the lists a row holds: in its own fields, in a group of fields, and in the block of the branch a
+ * selector selects, which sits beside the selector under the branch's name.
+ *
+ * @param fields - The fields the row declares.
+ * @param row - The row.
+ * @returns Where it is (`topics: item 3`, `options, topics: item 3`), or null when there is none.
+ */
+function nullInRow(fields: ServiceProperty[], row: unknown): string | null {
+	if (row === null || typeof row !== 'object') return null;
+	const values = row as Record<string, unknown>;
+	for (const field of fields) {
+		const name = String(field.name);
+		const item = arrayItem(field);
+		if (field.type === 'array' && item && Array.isArray(values[name])) {
+			const missing = nullItem(item, values[name]);
+			if (missing) return `${name}: ${missing}`;
+		}
+		const chosen = values[name] === undefined ? field.default : values[name];
+		const branch = selectorBranches(field).find(([value]) => value === chosen);
+		const [block, inside] = isGroup(field) ? [name, field.properties as ServiceProperty[]] : [branch?.[0] ?? '', branch?.[1]?.properties];
+		const missing = inside ? nullInRow(inside, values[block]) : null;
+		if (missing) return `${block}, ${missing}`;
+	}
+	return null;
+}
+
+/**
+ * Whether empty text in this setting is refused by the setting's own `minLength` or `pattern`: a text setting whose
+ * default is not empty, and which is no choice (`enum`). The engine's rule (`_blank_is_refused`).
+ *
+ * @param descriptor - The leaf descriptor.
+ * @returns True when empty text is refused.
+ */
+function blankIsRefused(descriptor: Record<string, unknown>): boolean {
+	if (descriptor.type !== 'string' || !descriptor.default || (descriptor.enum !== undefined && descriptor.enum !== null)) return false;
+	if (typeof descriptor.minLength === 'number' && descriptor.minLength > 0) return true;
+	if (typeof descriptor.pattern !== 'string' || !descriptor.pattern) return false;
+	try {
+		return !new RegExp(descriptor.pattern, 'u').test('');
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -228,7 +298,7 @@ export function validateConfig(schema: Partial<INodeSchema> | undefined, config:
 	// Step 3: reachable leaves (a stale selector is already reported)
 	for (const entry of leaves) {
 		if (stale.has(entry.path) || !isReachable(config, entry, byPath, dotted)) continue;
-		const message = validateLeafValue(entry.property, effectiveValue(config, entry.property, dotted));
+		const message = validateLeafValue(entry.property, effectiveValue(config, entry.property, dotted), true);
 		if (message) problems.push({ path: entry.path, message });
 	}
 
