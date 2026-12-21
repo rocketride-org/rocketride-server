@@ -101,7 +101,7 @@ export function EditBar({ onDone, away, phone }: EditBarProps): React.ReactEleme
 					/>
 				))}
 			</div>
-			<span className={`${BAR.sep} is-first`} aria-hidden="true" />
+			<span className={BAR.sep} aria-hidden="true" />
 			{!phone && (
 				<>
 					<div className={`${BAR.seg} ${BAR.tiles}`} role="group" aria-label="Tiles">

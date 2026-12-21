@@ -135,6 +135,9 @@ const CSS = [
 			`.${T.root}.${I.cards}{padding:8px 36px 12px 0}`,
 			`.${T.root}.${I.cards} .${T.words}{margin-left:14px}`,
 			`.${T.root}.${I.editing}.${I.cards}>.${T.dots}{top:50%;right:0;margin-top:-13px}`,
+			`.${T.minus}.${T.minus}{width:26px;height:26px;top:-8px;left:-8px}`,
+			// Each keeps its small look with a 44px tap area
+			`.${T.root}.${I.editing} .${T.minus}::after,.${T.root}.${I.editing} .${T.dots}::after{content:'';position:absolute;top:-9px;right:-9px;bottom:-9px;left:-9px}`,
 			`.${T.root}.${I.icons}{width:100%;padding:4px 0}`,
 			`.${T.root}.${I.icons} .${T.name}{margin-top:6px;font-size:12px}`,
 		].join('') +

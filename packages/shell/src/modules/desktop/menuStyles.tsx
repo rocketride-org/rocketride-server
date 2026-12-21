@@ -59,6 +59,8 @@ const CSS = [
 	`.${MENU.back}:hover,[data-rr-kbd] .${MENU.back}:focus{background:${SOFT};color:var(--rr-text-primary)}`,
 	`.${MENU.sep}{height:1px;margin:4px 8px;background:var(--k-line,rgba(10,10,10,.1))}`,
 	`.${MENU.srOnly}{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}`,
+	// A phone: rows big enough for a finger
+	`@media (max-width:600px){.${MENU.box}{min-width:232px}.${MENU.row}{height:44px;font-size:16px}}`,
 	`@media (prefers-reduced-motion:reduce){.${MENU.box}{-webkit-animation:none;animation:none}}`,
 ].join('');
 

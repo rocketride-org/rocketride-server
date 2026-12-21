@@ -167,7 +167,7 @@ const CSS = [
 	`[data-rr-kbd] .${B.root} button:focus{${RING}}`,
 	`.${B.label}{flex:none;font-size:13px;line-height:1.5;color:${SECOND};white-space:nowrap}`,
 	`.${B.walls}{display:flex;align-items:center;flex:none}`,
-	`.${B.walls}>*+*{margin-left:6px}`,
+	`.${B.walls}.${B.walls}>*+*{margin-left:6px}`,
 	// More than 8 swatches: the strip shows 8 and scrolls sideways, snapping to each; no scrollbar
 	`.${B.walls}.is-many{max-width:338px;overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain;-ms-scroll-snap-type:x mandatory;scroll-snap-type:x mandatory;scroll-padding-left:4px;scroll-padding-right:4px;padding:4px;margin-top:-4px;margin-bottom:-4px;scrollbar-width:none;-ms-overflow-style:none}`,
 	`.${B.walls}.is-many::-webkit-scrollbar{display:none}`,
@@ -199,8 +199,7 @@ const CSS = [
 	'@media (max-width:600px){' +
 		[
 			`.${B.root}{bottom:16px;bottom:max(16px, env(safe-area-inset-bottom));max-width:calc(100% - 24px);padding:6px 8px 6px 12px}`,
-			`.${B.root}>.${B.sep}.is-first{display:none}`,
-			`.${B.root}>.${B.sep}.is-first+*{margin-left:8px}`,
+			`.${B.root}>.${B.tiles},.${B.root}>.${B.tiles}+.${B.sep}{display:none}`,
 			`.${B.walls}.is-many{max-width:128px}`,
 			`.${B.done}{min-width:0;height:40px;padding:0 14px}`,
 			`.${G.head}{flex-wrap:wrap;margin:0 0 12px}`,
