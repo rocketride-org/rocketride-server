@@ -188,6 +188,36 @@ async def test_a_credential_type_published_to_public_on_the_platforms_org_in_the
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'credentials, definitions, difference',
+    [
+        (_form(label='Not QA shared'), {}, 'its label differs'),
+        (_form(properties=['echo.apikey', 'echo.org']), {'echo.org': {**KEY, 'title': 'Org'}}, 'the field "org"'),
+    ],
+    ids=['another-label', 'an-extra-field'],
+)
+async def test_a_public_upload_on_the_platforms_org_is_still_held_to_the_platforms_form_of_its_type(
+    served, platform, credentials, definitions, difference
+):
+    """Only the node's own public form gives way to a version published there: another node's form still binds it."""
+    moved = platform(True, False)
+    with pytest.raises(
+        node_deploy.NodePackageInvalid,
+        match=f'The engine refuses the credential form of acme.echo: .*declared one way.*{difference}',
+    ):
+        await _add(_conn(), _with_credentials(credentials, definitions), deployTo='@public')
+    assert await _versions() == []
+    assert moved == []
+
+
+@pytest.mark.asyncio
+async def test_a_type_the_rail_holds_since_the_servers_last_read_is_no_new_type(stale):
+    """The table is read again first, as a validate reads it: a platform node's form, declared again, is stored."""
+    await _stored(_with_credentials(_form()))
+    assert stale == [1]
+
+
+@pytest.mark.asyncio
 async def test_a_type_that_comes_in_public_still_keeps_the_loader_rules(served, platform):
     platform(True, False)
     with pytest.raises(
