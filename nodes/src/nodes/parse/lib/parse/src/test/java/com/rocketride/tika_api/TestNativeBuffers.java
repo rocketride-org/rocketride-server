@@ -50,8 +50,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 /**
- * Verifies Java parse buffer sizing, lockstep rewind limit, SoftReference
- * ThreadLocal reuse/reclamation, and >256 KiB spooling on non-seekable streams (R14-C07-09-b1).
+ * Verifies Java parse buffer sizing, lockstep rewind limit, the chunked
+ * rewind window, SoftReference ThreadLocal reuse/reclamation, and >8 MiB
+ * spooling on non-seekable streams (R14-C07-09-b1).
  */
 class TestNativeBuffers {
 
@@ -78,15 +79,80 @@ class TestNativeBuffers {
 
     @Test
     void bufferSizesStayBelowG1HumongousAndLockstepWithRewindLimit() {
-        assertEquals(256 * 1024, NativeInputStream.BUFFER_SIZE);
-        assertEquals(NativeInputStream.BUFFER_SIZE, TikaApi.NATIVE_STREAM_REWIND_LIMIT);
+        assertEquals(256 * 1024, NativeInputStream.CHUNK_SIZE);
+        assertEquals(8 * 1024 * 1024, NativeInputStream.REWIND_LIMIT);
+        assertEquals(NativeInputStream.REWIND_LIMIT, TikaApi.NATIVE_STREAM_REWIND_LIMIT);
         assertEquals(64 * 1024, NativeWriter.BUFFER_SIZE);
+    }
+
+    // A native stream over bytes that, like MemoryBuffer::readData, only reads
+    // forward, and gives at most maxRead bytes per call
+    private static NativeInputStream.Reader forwardOnly(byte[] data, int maxRead, long[] reads) {
+        final long[] next = {0};
+        return (handle, offset, buffer, length) -> {
+            if (offset < next[0])
+                throw new IOException("read backwards to " + offset + " from " + next[0]);
+            reads[0]++;
+            int n = (int) Math.max(0, Math.min(Math.min(length, maxRead), data.length - offset));
+            System.arraycopy(data, (int) offset, buffer, 0, n);
+            next[0] = offset + n;
+            return n;
+        };
+    }
+
+    private static byte[] pattern(int size) {
+        byte[] data = new byte[size];
+        for (int i = 0; i < size; i++)
+            data[i] = (byte) (i * 31 + (i >>> 8));
+        return data;
+    }
+
+    @Test
+    void nativeInputStreamRewindsAcrossChunksUpToTheLimit() throws Exception {
+        // A whole 8 MiB input, read to its end, rewinds to its start
+        byte[] data = pattern(NativeInputStream.REWIND_LIMIT);
+        for (int maxRead : new int[] {NativeInputStream.CHUNK_SIZE, 100_000}) {
+            long[] reads = {0};
+            try (NativeInputStream in = new NativeInputStream(1L, forwardOnly(data, maxRead, reads))) {
+                in.mark(0);
+                byte[] all = in.readAllBytes();
+                assertTrue(java.util.Arrays.equals(data, all));
+                in.reset();
+                assertEquals(data[0] & 0xff, in.read());
+                assertEquals(1000, in.skip(1000));
+                byte[] some = new byte[NativeInputStream.CHUNK_SIZE + 10];
+                assertEquals(NativeInputStream.CHUNK_SIZE - 1001, in.read(some, 0, some.length));
+                assertEquals(data[1001] & 0xff, some[0] & 0xff);
+                // The rewound reads came from the window, not the native side
+                long before = reads[0];
+                in.reset();
+                assertEquals(data.length, in.readAllBytes().length);
+                assertEquals(before, reads[0]);
+            }
+        }
+    }
+
+    @Test
+    void nativeInputStreamKeepsTheLastRewindLimitBytesOfALargerInput() throws Exception {
+        int size = NativeInputStream.REWIND_LIMIT + 3 * NativeInputStream.CHUNK_SIZE + 17;
+        byte[] data = pattern(size);
+        long[] reads = {0};
+        try (NativeInputStream in = new NativeInputStream(1L, forwardOnly(data, Integer.MAX_VALUE, reads))) {
+            assertEquals(size, in.readAllBytes().length);
+            // Back to the oldest byte still held: the window slid by whole
+            // chunks, and holds the last 31 full ones and the 17-byte tail
+            long oldest = size - (NativeInputStream.REWIND_LIMIT - NativeInputStream.CHUNK_SIZE + 17);
+            long before = reads[0];
+            assertEquals(oldest - size, in.skip(oldest - size));
+            assertEquals(data[(int) oldest] & 0xff, in.read());
+            assertEquals(before, reads[0]);
+        }
     }
 
     @Test
     @SuppressWarnings("unchecked")
     void nativeInputStreamReusesSpareAndHandlesClearedSoftRef() throws Exception {
-        Field bufField = NativeInputStream.class.getDeclaredField("buffer");
+        Field bufField = NativeInputStream.class.getDeclaredField("free");
         bufField.setAccessible(true);
         Field spareField = NativeInputStream.class.getDeclaredField("SPARE");
         spareField.setAccessible(true);
@@ -94,7 +160,7 @@ class TestNativeBuffers {
 
         NativeInputStream first = new NativeInputStream(0L);
         byte[] firstBuf = (byte[]) bufField.get(first);
-        assertEquals(NativeInputStream.BUFFER_SIZE, firstBuf.length);
+        assertEquals(NativeInputStream.CHUNK_SIZE, firstBuf.length);
 
         // Concurrent stream on same thread gets a distinct buffer
         NativeInputStream second = new NativeInputStream(0L);
@@ -115,7 +181,7 @@ class TestNativeBuffers {
         try {
             byte[] fourthBuf = (byte[]) bufField.get(fourth);
             assertNotNull(fourthBuf);
-            assertEquals(NativeInputStream.BUFFER_SIZE, fourthBuf.length);
+            assertEquals(NativeInputStream.CHUNK_SIZE, fourthBuf.length);
             assertNotSame(secondBuf, fourthBuf);
         } finally {
             fourth.close();
@@ -161,16 +227,16 @@ class TestNativeBuffers {
 
     @Test
     void documentLargerThanRewindLimitSpoolsToTempFileAndParsesArchive() throws Exception {
-        // Build an uncompressed >256 KiB ZIP (central directory is at EOF, so
-        // seeking past the 256 KiB native buffer requires temp-file spooling).
-        ByteArrayOutputStream baos = new ByteArrayOutputStream(320 * 1024);
+        // Build an uncompressed >8 MiB ZIP (central directory is at EOF, so
+        // seeking past the 8 MiB native rewind window requires temp-file spooling).
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(9 * 1024 * 1024);
         try (ZipOutputStream zos = new ZipOutputStream(baos)) {
-            zos.setLevel(0); // STORED-equivalent uncompressed size > 256 KiB
+            zos.setLevel(0); // STORED-equivalent uncompressed size > 8 MiB
             zos.putNextEntry(new ZipEntry("payload.txt"));
-            StringBuilder sb = new StringBuilder(300 * 1024);
+            StringBuilder sb = new StringBuilder(9 * 1024 * 1024);
             sb.append("ZIP-START-MARKER\n");
             String line = "The quick brown fox jumps over the lazy dog 0123456789.\n";
-            while (sb.length() < 280 * 1024) {
+            while (sb.length() < 8 * 1024 * 1024 + 64 * 1024) {
                 sb.append(line);
             }
             sb.append("ZIP-END-MARKER\n");
