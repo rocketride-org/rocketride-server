@@ -14,7 +14,7 @@ says which, and what the smallest setup costs.
 
 A pipeline is one JSON file. The smallest one has two nodes and calls no model:
 
-- Start an engine with one `docker run` command ([Cloud or self-hosted](/quickstart/cloud-or-self-hosted) compares that with Cloud).
+- Start an engine with one `docker run` command ([Choose How to Run](/operate) compares that with Cloud).
 - Save the two-node pipeline in [Hello Engine](/examples/hello-engine) and send it text.
 - Add a model node when that works. [Build your first agent](/quickstart/first-agent) does it step by step.
 
@@ -38,11 +38,15 @@ TypeScript SDKs and the MCP server run pipelines without it.
 
 RocketRide has its own agent node, `agent_rocketride`, which plans waves of tool
 calls and keeps results in keyed memory. It is marked experimental. The same
-engine also has `agent_langchain` and `agent_crewai` nodes, for teams that
-already have agents in those frameworks. You choose per pipeline: the native
-node needs no framework code, and a framework node keeps the code you have.
-[Maturity and alternatives](/nodes/agent_rocketride#maturity-and-alternatives) compares the three side by
-side, and [Framework agent nodes](/guides/framework-agents) covers the other two.
+engine also has four framework agent nodes, `agent_crewai`, `agent_langchain`,
+`agent_llamaindex` and `agent_deepagent` (Deep Agents), for teams that want
+those frameworks' agent styles. You choose per pipeline. Neither kind runs
+your existing framework code: a framework node is configured in node fields and
+uses the model and tool nodes wired to it, so an existing CrewAI or LangChain
+agent is rebuilt, not imported.
+[Maturity and alternatives](/nodes/agent_rocketride#maturity-and-alternatives) compares the native agent
+with the framework nodes, and [Framework agent nodes](/guides/framework-agents)
+covers the framework nodes.
 
 ## Related
 
