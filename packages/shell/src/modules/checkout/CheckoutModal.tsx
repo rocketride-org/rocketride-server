@@ -381,14 +381,20 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 		}
 	}, [preselectedPlan, clientSecret, loadingSecret, handleContinue]);
 
-	// Stripe Elements appearance
+
+
+	// ── Render ───────────────────────────────────────────────────────────
+	// The active app picks the look, as it does for Settings
+	const desk = useShellLook() === 'desktop';
+
+	// Stripe Elements appearance: the card form takes the look's primary colour
 	const appearance = useMemo(() => {
 		const root = getComputedStyle(document.documentElement);
 		const resolve = (v: string, fb: string) => root.getPropertyValue(v).trim() || fb;
 		return {
 			theme: 'stripe' as const,
 			variables: {
-				colorPrimary: '#f7901f',
+				colorPrimary: desk ? resolve('--rr-text-primary', '#0a0a0a') : resolve('--rr-brand', '#f7901f'),
 				colorBackground: resolve('--rr-bg-paper', '#ffffff'),
 				colorText: resolve('--rr-text-primary', '#111'),
 				colorDanger: '#dc2626',
@@ -396,11 +402,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 				borderRadius: '8px',
 			},
 		};
-	}, []);
-
-	// ── Render ───────────────────────────────────────────────────────────
-	// The active app picks the look, as it does for Settings
-	const desk = useShellLook() === 'desktop';
+	}, [desk]);
 	injectCheckoutStyles();
 	return (
 		/* Backdrop is inert: dismissal is deliberate-only (close button) per the
