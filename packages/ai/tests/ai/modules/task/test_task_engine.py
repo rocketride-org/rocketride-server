@@ -141,6 +141,7 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     t._run_kind = 'dev'
     t._owner_kind = 'user'
     t._status = status if status is not None else SimpleNamespace(name='', state=0, exitMessage='')
+    t._control_notes = {}
     t._last_activity = 0.0
     t._last_pipeline_event = 0.0
     t._status_updated = False

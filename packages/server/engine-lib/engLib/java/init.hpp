@@ -192,6 +192,20 @@ inline JvmGcSelection detectJvmGcSelection(
     return result;
 }
 
+inline void appendJvmGcDefaults(std::vector<Text> &optionStrings,
+                                const JvmGcSelection &gcSelection) {
+    optionStrings.emplace_back("-Xmx5000m");
+    if (!gcSelection.explicitGc) optionStrings.emplace_back("-XX:+UseG1GC");
+    if (!gcSelection.explicitHeapFreeRatio) {
+        optionStrings.emplace_back("-XX:MinHeapFreeRatio=10");
+        optionStrings.emplace_back("-XX:MaxHeapFreeRatio=30");
+    }
+    if (!gcSelection.explicitNonG1Gc) {
+        optionStrings.emplace_back("-XX:G1PeriodicGCInterval=5000");
+        optionStrings.emplace_back("-XX:G1PeriodicGCSystemLoadThreshold=0");
+    }
+}
+
 //-------------------------------------------------------------------------
 // Declare our externals define in the cpp
 //------------------------------------------------------------------------

@@ -246,16 +246,7 @@ void initJvm() noexcept(false) {
     // does not abort with "Multiple garbage collectors selected".
     const auto gcSelection = detectJvmGcSelection(
         g_javaArgs, plat::env("JAVA_TOOL_OPTIONS"), plat::env("_JAVA_OPTIONS"));
-    optionStrings.emplace_back("-Xmx5000m");
-    if (!gcSelection.explicitGc) optionStrings.emplace_back("-XX:+UseG1GC");
-    if (!gcSelection.explicitHeapFreeRatio) {
-        optionStrings.emplace_back("-XX:MinHeapFreeRatio=10");
-        optionStrings.emplace_back("-XX:MaxHeapFreeRatio=30");
-    }
-    if (!gcSelection.explicitNonG1Gc) {
-        optionStrings.emplace_back("-XX:G1PeriodicGCInterval=5000");
-        optionStrings.emplace_back("-XX:G1PeriodicGCSystemLoadThreshold=0");
-    }
+    appendJvmGcDefaults(optionStrings, gcSelection);
 
     // Reduces the use of operating system signals by the JVM
     optionStrings.emplace_back("-Xrs");

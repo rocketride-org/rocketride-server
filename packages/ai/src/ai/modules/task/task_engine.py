@@ -4511,8 +4511,7 @@ class TaskEngine(DAPBase):
 
     def notes_for_control(self, control_key: str, base_notes: List[Any]) -> List[Any]:
         """Merge engine-level notes with per-control notes emitted inside ``control_key``'s requests."""
-        control_notes = getattr(self, '_control_notes', None)
-        own = control_notes.get(control_key) if isinstance(control_notes, dict) else None
+        own = self._control_notes.get(control_key)
         if not own:
             return base_notes
         # Keyed per-control notes override matching nodeIds in base_notes; unkeyed
@@ -5669,15 +5668,11 @@ class TaskEngine(DAPBase):
                     if len(running) == 1:
                         target_key = running[0]
                 if target_key is not None:
-                    control_notes = getattr(self, '_control_notes', None)
-                    if control_notes is None:
-                        control_notes = {}
-                        self._control_notes = control_notes
-                    merged = merge_status_notes(control_notes.get(target_key, []), incoming)
+                    merged = merge_status_notes(self._control_notes.get(target_key, []), incoming)
                     if merged:
-                        control_notes[target_key] = merged
+                        self._control_notes[target_key] = merged
                     else:
-                        control_notes.pop(target_key, None)
+                        self._control_notes.pop(target_key, None)
             else:
                 # Engine-level notes (e.g. webhook/discord/telegram source startup/shutdown).
                 # Stored AS EMITTED, placeholders intact; TaskControl.project_status expands
@@ -6264,9 +6259,7 @@ class TaskEngine(DAPBase):
         # Step 1: the hold, if the control had one here, and every binding of the control
         held = control_key in self._holds
         self._holds.pop(control_key, None)
-        control_notes = getattr(self, '_control_notes', None)
-        if isinstance(control_notes, dict):
-            control_notes.pop(control_key, None)
+        self._control_notes.pop(control_key, None)
         for correlation_id in [cid for cid, binding in self._bindings.items() if binding.control_key == control_key]:
             self.end_binding(correlation_id)
 
@@ -6419,9 +6412,7 @@ class TaskEngine(DAPBase):
         self._status.errors = []
         self._status.warnings = []
         self._status.notes = []
-        control_notes = getattr(self, '_control_notes', None)
-        if isinstance(control_notes, dict):
-            control_notes.clear()
+        self._control_notes.clear()
         self._status.currentObject = ''
         self._status.currentSize = 0
         self._status.totalSize = 0

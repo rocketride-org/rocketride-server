@@ -204,10 +204,6 @@ bool EndingScope::endingHere(const IServiceFilterInstancePipe *pipe,
     return false;
 }
 
-const IServiceFilterInstancePipe *EndingScope::innermost() noexcept {
-    return t_innermostEnding ? t_innermostEnding->m_pipe : nullptr;
-}
-
 const IServiceFilterInstancePipe *innermostPipeScope() noexcept {
     if (!t_innermostChain)
         return t_innermostEnding ? t_innermostEnding->m_pipe : nullptr;
