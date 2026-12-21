@@ -152,11 +152,31 @@ struct JvmGcSelection {
     bool explicitHeapFreeRatio = false;
 };
 
-inline bool isJvmCollectorOption(const Text &arg) noexcept {
-    return arg == "-XX:+UseG1GC" || arg == "-XX:+UseSerialGC" ||
-           arg == "-XX:+UseParallelGC" || arg == "-XX:+UseParallelOldGC" ||
-           arg == "-XX:+UseConcMarkSweepGC" || arg == "-XX:+UseZGC" ||
-           arg == "-XX:+UseShenandoahGC" || arg == "-XX:+UseEpsilonGC";
+// The HotSpot flags that select a collector. AggressiveHeap is not named
+// as one, but HotSpot turns on UseParallelGC for it
+// (Arguments::set_aggressive_heap_flags), so it clashes with G1 the same way
+inline constexpr std::string_view JvmCollectorFlags[] = {
+    "UseG1GC",          "UseSerialGC",        "UseParallelGC",
+    "UseParallelOldGC", "UseConcMarkSweepGC", "UseZGC",
+    "UseShenandoahGC",  "UseEpsilonGC",       "AggressiveHeap",
+};
+
+//-------------------------------------------------------------------------
+/// @details
+///		Returns the index in JvmCollectorFlags of the collector a
+///		`-XX:+Flag` / `-XX:-Flag` option turns on or off, or -1 when the
+///		option is not one of them. Sets `enabled` to the option's sign.
+///------------------------------------------------------------------------
+inline int jvmCollectorOption(const Text &arg, bool &enabled) noexcept {
+    if (!arg.startsWith("-XX:+") && !arg.startsWith("-XX:-")) return -1;
+    const std::string_view name = std::string_view{arg}.substr(5);
+    for (size_t i = 0; i < std::size(JvmCollectorFlags); ++i) {
+        if (name == JvmCollectorFlags[i]) {
+            enabled = arg[4] == '+';
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
 }
 
 //-------------------------------------------------------------------------
@@ -165,23 +185,38 @@ inline bool isJvmCollectorOption(const Text &arg) noexcept {
 ///		(which JNI_CreateJavaVM reads directly) in HotSpot application
 ///		order to decide whether the caller or environment already selected
 ///		a collector or heap free-ratio bounds.
+///
+///		Each collector's on/off state is tracked to the last option that
+///		sets it, so `-XX:+UseSerialGC -XX:-UseSerialGC` selects nothing,
+///		and an explicit `-XX:-UseG1GC` counts as a non-G1 choice.
+///
+///		An options file (`-XX:Flags=` in any source, `-XX:VMOptionsFile=`)
+///		can set any flag and is not read here, so naming one counts as
+///		choosing everything: no defaults are added. `-Xminf` / `-Xmaxf`
+///		set the heap free ratios like the `-XX:` forms.
+///
+///		JDK_JAVA_OPTIONS is not inspected: only the `java` launcher reads
+///		it, never JNI_CreateJavaVM, so it cannot reach this JVM.
 ///------------------------------------------------------------------------
 inline JvmGcSelection detectJvmGcSelection(
     const std::vector<Text> &explicitArgs, TextView javaToolOptions,
     TextView underscoreJavaOptions) {
-    JvmGcSelection result;
+    // Last on/off state per collector flag: 0 = unset, 1 = on, -1 = off
+    int state[std::size(JvmCollectorFlags)] = {};
+    bool optionsFile = false;
+    bool heapFreeRatio = false;
+
     const auto inspect = [&](const Text &arg) {
-        if (isJvmCollectorOption(arg)) {
-            result.explicitGc = true;
-            result.explicitNonG1Gc = (arg != "-XX:+UseG1GC");
-        } else if (arg == "-XX:-UseG1GC") {
-            result.explicitGc = true;
-            result.explicitNonG1Gc = true;
-        }
+        bool enabled = false;
+        if (const int idx = jvmCollectorOption(arg, enabled); idx >= 0)
+            state[idx] = enabled ? 1 : -1;
+        if (arg.startsWith("-XX:Flags=") ||
+            arg.startsWith("-XX:VMOptionsFile="))
+            optionsFile = true;
         if (arg.startsWith("-XX:MinHeapFreeRatio=") ||
-            arg.startsWith("-XX:MaxHeapFreeRatio=")) {
-            result.explicitHeapFreeRatio = true;
-        }
+            arg.startsWith("-XX:MaxHeapFreeRatio=") ||
+            arg.startsWith("-Xminf") || arg.startsWith("-Xmaxf"))
+            heapFreeRatio = true;
     };
     // HotSpot applies JAVA_TOOL_OPTIONS first, then explicit JVM args, then
     // _JAVA_OPTIONS last; track the effective collector state in that order.
@@ -189,6 +224,18 @@ inline JvmGcSelection detectJvmGcSelection(
     for (const auto &arg : explicitArgs) inspect(arg);
     for (const auto &arg : parseJvmEnvOptions(underscoreJavaOptions))
         inspect(arg);
+
+    // JvmCollectorFlags[0] is G1
+    bool nonG1On = false;
+    for (size_t i = 1; i < std::size(JvmCollectorFlags); ++i)
+        if (state[i] > 0) nonG1On = true;
+    const bool g1On = state[0] > 0;
+    const bool g1Off = state[0] < 0;
+
+    JvmGcSelection result;
+    result.explicitGc = optionsFile || g1On || g1Off || nonG1On;
+    result.explicitNonG1Gc = optionsFile || g1Off || nonG1On;
+    result.explicitHeapFreeRatio = optionsFile || heapFreeRatio;
     return result;
 }
 

@@ -131,4 +131,77 @@ TEST_CASE("java::detectJvmGcSelection") {
             {}, ""_tv, "-XX:MaxHeapFreeRatio=5"_tv);
         REQUIRE(maxRatio.explicitHeapFreeRatio);
     }
+
+    SECTION("treats -Xminf / -Xmaxf as heap free-ratio overrides") {
+        const auto minf =
+            java::detectJvmGcSelection({"-Xminf0.4"}, ""_tv, ""_tv);
+        REQUIRE(minf.explicitHeapFreeRatio);
+        REQUIRE_FALSE(minf.explicitGc);
+
+        const auto maxf = java::detectJvmGcSelection({}, ""_tv, "-Xmaxf0.9"_tv);
+        REQUIRE(maxf.explicitHeapFreeRatio);
+
+        const auto toolMinf =
+            java::detectJvmGcSelection({}, "-Xminf0.4"_tv, ""_tv);
+        REQUIRE(toolMinf.explicitHeapFreeRatio);
+    }
+
+    SECTION("treats -XX:+AggressiveHeap as a non-G1 collector") {
+        const auto args =
+            java::detectJvmGcSelection({"-XX:+AggressiveHeap"}, ""_tv, ""_tv);
+        REQUIRE(args.explicitGc);
+        REQUIRE(args.explicitNonG1Gc);
+
+        const auto env =
+            java::detectJvmGcSelection({}, "-XX:+AggressiveHeap"_tv, ""_tv);
+        REQUIRE(env.explicitGc);
+        REQUIRE(env.explicitNonG1Gc);
+
+        const auto cancelled = java::detectJvmGcSelection(
+            {}, "-XX:+AggressiveHeap"_tv, "-XX:-AggressiveHeap"_tv);
+        REQUIRE_FALSE(cancelled.explicitGc);
+        REQUIRE_FALSE(cancelled.explicitNonG1Gc);
+    }
+
+    SECTION("adds no defaults when an options file is named") {
+        const auto checkAll = [](const java::JvmGcSelection &sel) {
+            REQUIRE(sel.explicitGc);
+            REQUIRE(sel.explicitNonG1Gc);
+            REQUIRE(sel.explicitHeapFreeRatio);
+        };
+        checkAll(java::detectJvmGcSelection({}, "-XX:Flags=/etc/jvm.flags"_tv,
+                                            ""_tv));
+        checkAll(java::detectJvmGcSelection({}, ""_tv,
+                                            "-XX:Flags=/etc/jvm.flags"_tv));
+        checkAll(
+            java::detectJvmGcSelection({"-XX:Flags=jvm.flags"}, ""_tv, ""_tv));
+        checkAll(java::detectJvmGcSelection({"-XX:VMOptionsFile=jvm.opts"},
+                                            ""_tv, ""_tv));
+
+        std::vector<Text> options;
+        java::appendJvmGcDefaults(
+            options, java::detectJvmGcSelection(
+                         {}, "-XX:Flags=/etc/jvm.flags"_tv, ""_tv));
+        REQUIRE(options == std::vector<Text>{"-Xmx5000m"});
+    }
+
+    SECTION("tracks each collector's on/off state, not the last option") {
+        // A non-G1 collector turned on and off again selects nothing
+        const auto cancelled = java::detectJvmGcSelection(
+            {}, ""_tv, "-XX:+UseSerialGC -XX:-UseSerialGC"_tv);
+        REQUIRE_FALSE(cancelled.explicitGc);
+        REQUIRE_FALSE(cancelled.explicitNonG1Gc);
+
+        // G1 chosen, a cancelled non-G1 choice keeps the G1 periodic defaults
+        const auto g1Kept = java::detectJvmGcSelection(
+            {}, "-XX:+UseG1GC"_tv, "-XX:+UseSerialGC -XX:-UseSerialGC"_tv);
+        REQUIRE(g1Kept.explicitGc);
+        REQUIRE_FALSE(g1Kept.explicitNonG1Gc);
+
+        // Explicitly disabling G1 still counts as a non-G1 choice
+        const auto g1Off = java::detectJvmGcSelection(
+            {"-XX:+UseSerialGC", "-XX:-UseSerialGC"}, "-XX:-UseG1GC"_tv, ""_tv);
+        REQUIRE(g1Off.explicitGc);
+        REQUIRE(g1Off.explicitNonG1Gc);
+    }
 }
