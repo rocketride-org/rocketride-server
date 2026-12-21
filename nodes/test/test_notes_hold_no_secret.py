@@ -22,14 +22,14 @@ SECRET_WORDS = ('token', 'secret', 'password', 'passwd', 'apikey', 'api_key', 'c
 
 
 def _emitters():
-    """Every Python file under the roots that calls ``monitorUser``."""
+    """Every Python file under the roots that calls ``monitorUser``, or the helper that calls it for the bases."""
     found = []
     for root in ROOTS:
         for path in sorted(root.rglob('*.py')):
             if '__pycache__' in path.parts:
                 continue
             text = path.read_text(encoding='utf-8')
-            if 'monitorUser(' in text:
+            if 'monitorUser(' in text or 'announce_open_tool(' in text:
                 found.append(path)
     return found
 

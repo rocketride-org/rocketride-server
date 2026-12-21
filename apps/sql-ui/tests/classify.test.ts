@@ -141,9 +141,9 @@ describe('classifyStatement', () => {
 	});
 
 	it('agrees with the pattern check about read-only WITH chains', () => {
-		// The two judgements must not disagree, with one saying write while
-		// the other says there is nothing to confirm. On a read-only chain
-		// both must be quiet.
+		// The two judgements disagreeing is what this whole review round is
+		// about: one said write while the other said there was nothing to
+		// confirm. On a read-only chain both must be quiet.
 		const chains: [string, SqlDialect][] = [
 			["WITH d AS (SELECT 'delete me' AS t) SELECT * FROM d", 'unknown'],
 			['WITH d AS (SELECT 1) SELECT * FROM "delete"', 'unknown'],
@@ -286,6 +286,18 @@ describe('patternCheck', () => {
 		assert.deepEqual(patternCheck('DELETE FROM t whereX'), { kind: 'DELETE without WHERE' });
 		assert.equal(patternCheck('DELETE FROM t WHERE id = 1'), null);
 	});
+
+	it('asks when either reading of a /*! */ or /*M! */ comment, code or comment, needs it', () => {
+		// MySQL skips /*M! */, and either server skips a newer version's /*! */
+		assert.deepEqual(patternCheck('DELETE FROM w /*M!100100 WHERE n = 1 */', 'mysql'), { kind: 'DELETE without WHERE' });
+		assert.deepEqual(patternCheck('UPDATE w SET n = 0 /*!99999 WHERE n = 1 */', 'unknown'), { kind: 'UPDATE without WHERE' });
+		assert.deepEqual(patternCheck('/*!50000 DROP TABLE w */', 'mysql'), { kind: 'DROP' });
+		assert.equal(patternCheck('DELETE FROM w /*M!100100 IGNORE */ WHERE n = 1', 'mysql'), null);
+		// one comment runs and the other is skipped
+		assert.deepEqual(patternCheck('/*!50000 DELETE FROM w */ /*!99999 WHERE n = 1 */', 'mysql'), { kind: 'DELETE without WHERE' });
+		// too many comments to mix: the all-comment reading is still judged
+		assert.deepEqual(patternCheck(`DELETE FROM w /*M!100100 WHERE n = 1 */${' /*!40000 */'.repeat(8)}`, 'mysql'), { kind: 'DELETE without WHERE' });
+	});
 });
 
 // =============================================================================
@@ -342,6 +354,14 @@ describe('patternCheck — EXPLAIN', () => {
 		// nothing.
 		assert.equal(classifyStatement('EXPLAIN ANALYZE DELETE FROM orders'), 'write');
 		assert.notEqual(patternCheck('EXPLAIN ANALYZE DELETE FROM orders'), null);
+	});
+
+	it('ANALYSE, DESCRIBE ANALYZE and DESC ANALYZE: each is the statement it runs', () => {
+		assert.equal(classifyStatement('EXPLAIN ANALYSE DELETE FROM orders', 'postgres'), 'write');
+		assert.deepEqual(patternCheck('EXPLAIN ANALYSE DELETE FROM orders', 'postgres'), { kind: 'DELETE without WHERE' });
+		assert.equal(classifyStatement('DESCRIBE ANALYZE DELETE FROM orders', 'mysql'), 'write');
+		assert.deepEqual(patternCheck('DESC ANALYZE UPDATE orders SET x = 1', 'mysql'), { kind: 'UPDATE without WHERE' });
+		assert.equal(classifyStatement('DESCRIBE orders', 'mysql'), 'read');
 	});
 });
 

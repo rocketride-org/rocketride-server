@@ -49,7 +49,7 @@ const APP_ID = 'rocketride.pipeBuilder';
 
 const ICON = 22;
 
-const STOPS: readonly IGuidedTourStop[] = [
+export const BUILDER_TOUR_STOPS: readonly IGuidedTourStop[] = [
 	{
 		id: 'home',
 		selector: '#rr-shell-sidebar [aria-label="Go to home"]',
@@ -59,7 +59,7 @@ const STOPS: readonly IGuidedTourStop[] = [
 	},
 	{
 		id: 'toolbar',
-		selector: '#rr-shell-sidebar [role="tablist"]',
+		selector: '#rr-shell-sidebar [data-rr-tab-strip], #rr-shell-sidebar [role="tablist"]',
 		title: 'Your modules',
 		text: 'Each icon opens a different module in the sidebar. Point at one to see its name.',
 		icon: <SquareStack size={ICON} />,
@@ -134,7 +134,7 @@ const HAS_TOUR = typeof GuidedTour === 'function' && typeof useAppTour === 'func
 function BuilderTourOn(): React.ReactElement | null {
 	const tour = useAppTour(APP_ID);
 	if (!tour.open) return null;
-	return <GuidedTour stops={STOPS} welcome={WELCOME} finish={FINISH} onClose={tour.close} />;
+	return <GuidedTour stops={BUILDER_TOUR_STOPS} welcome={WELCOME} finish={FINISH} onClose={tour.close} />;
 }
 
 /** The tour on a host that has it; nothing on one that does not. */

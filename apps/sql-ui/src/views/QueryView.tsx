@@ -64,7 +64,7 @@ import ExplainPanel from '../components/ExplainPanel';
 import { announce } from '../a11y/announce';
 import { splitStatements, splitStatementsIn, statementAtOffset } from '../sql/split';
 import { classifyStatement } from '../sql/classify';
-import { confirmMessage, readSafetyLevel } from '../sql/safety';
+import { batchSafety, confirmMessage, useSafetyLevel } from '../sql/safety';
 import type { SafetyLevel } from '../sql/safety';
 import { applyRowLimit, formatBatchOutcome, formatElapsed, formatPriorStatements, formatRunLabel, hasStatementInFlight, leadingVerb } from '../sql/batch';
 import type { StatementRun, RunOutcome } from '../sql/batch';
@@ -103,7 +103,13 @@ export interface QueryViewProps {
 	origin?: 'generated';
 }
 
-/** One statement to send; the position fields are absent for a history rerun. */
+/**
+ * One statement to send.
+ *
+ * The position fields are OPTIONAL because not every run comes from the
+ * editor: a rerun from the history drawer has no place in the buffer, and
+ * inventing line 1 for it would decorate and name unrelated text.
+ */
 interface RunTarget {
 	/** The statement text. */
 	sql: string;
@@ -139,9 +145,6 @@ interface FailureState {
 
 /** Row-limit options offered by the header toggle. */
 const LIMIT_OPTIONS = ['200', '1000', 'All'] as const;
-
-/** Prefs key holding the per-connection safety level (once a boolean). */
-const PATTERN_CHECK_PREF = 'sql.patternChecks';
 
 /** Safety levels offered by the editor-line toggle. */
 const SAFETY_OPTIONS: { id: SafetyLevel; label: string }[] = [
@@ -381,10 +384,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 	const [pendingLoad, setPendingLoad] = useState<string | null>(null);
 	const [inspected, setInspected] = useState<{ row: Record<string, unknown>; number: number } | null>(null);
 	const [patternPrompt, setPatternPrompt] = useState<PatternPrompt | null>(null);
-	const [safetyLevel, setSafetyLevelState] = useState<SafetyLevel>(() => {
-		const bag = prefs.getPref(PATTERN_CHECK_PREF) as Record<string, unknown> | undefined;
-		return readSafetyLevel(bag?.[endpoint.key]);
-	});
+	const { level: safetyLevel, levelRef: safetyLevelRef, changesRef: safetyChangesRef, setLevel } = useSafetyLevel(prefs, endpoint.key);
 
 	// ── Refs ─────────────────────────────────────────────────────────────────
 	const editorRef = useRef<SqlEditorHandle>(null);
@@ -397,7 +397,6 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 	const activeIndexRef = useRef(0);
 	const mountedRef = useRef(true);
 	const patternResolverRef = useRef<((answer: 'run' | 'always' | 'cancel') => void) | null>(null);
-	const safetyLevelRef = useRef(safetyLevel);
 	// The buffer text as of the last run or the last load: anything else in the
 	// editor is unsaved work that must not be replaced without asking.
 	const committedTextRef = useRef(initialSql ?? '');
@@ -416,7 +415,6 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 			patternResolverRef.current = null;
 		};
 	}, []);
-	useEffect(() => { safetyLevelRef.current = safetyLevel; }, [safetyLevel]);
 
 	const dialect = snapshot.dialect;
 	const statements = useMemo(() => splitStatements(sql, dialect), [sql, dialect]);
@@ -431,19 +429,14 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 
 	/**
 	 * Set the safety level for THIS connection, in the workspace prefs
-	 * (server-side, per user) and in local state.
+	 * (server-side, per user), and say so.
 	 *
 	 * @param level - The new level.
 	 */
 	const setSafetyLevel = useCallback((level: SafetyLevel): void => {
-		const bag = (prefs.getPref(PATTERN_CHECK_PREF) as Record<string, unknown> | undefined) ?? {};
-		prefs.setPref(PATTERN_CHECK_PREF, { ...bag, [endpoint.key]: level });
-		// Written here as well as by the mirroring effect: the run loop reads
-		// this ref for the next statement before React runs that effect.
-		safetyLevelRef.current = level;
-		setSafetyLevelState(level);
+		setLevel(level);
 		announce(SAFETY_ANNOUNCEMENTS[level]);
-	}, [prefs, endpoint.key]);
+	}, [setLevel]);
 
 	// ── Editor wiring ────────────────────────────────────────────────────────
 
@@ -474,8 +467,12 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 	const currentTarget = useCallback((): RunTarget[] => {
 		const selection = editorRef.current?.getSelection();
 		if (selection && selection.text.trim()) {
-			// A selection may hold several statements; split it like the buffer
-			// so each one is classified and checked (see splitStatementsIn).
+			// A selection is NOT necessarily one statement — `SELECT …; DELETE …`
+			// can be dragged in one gesture. Sending it whole would classify it
+			// by its first keyword alone, so the pattern check would never see
+			// the DELETE, a trailing ROLLBACK would never be refused, and the
+			// whole thing would be marked read-only and become eligible for the
+			// session's retry. Split it exactly like the buffer.
 			return splitStatementsIn(sql, selection.start, selection.end, dialect);
 		}
 		const offset = editorRef.current?.getCursorOffset() ?? cursor.offset;
@@ -524,14 +521,25 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 		editorRef.current?.setDecorations(preview.decorations);
 	}, [preview]);
 
-	// Whether a statement is at the database: `running` is already true while
-	// a pattern-check dialog waits and nothing has been sent.
+	// Whether a statement is at the database, which is NOT the same as the
+	// batch running: `running` is already true while a pattern-check dialog
+	// waits for an answer and nothing has been sent.
 	const inFlight = useMemo(() => hasStatementInFlight(runs), [runs]);
 
-	// "Stop waiting" appears once a statement in flight has been slow. The
-	// timer spans an uninterrupted stretch of statements (React batches the
-	// resolve of i and the dispatch of i + 1 into one render); a confirmation
-	// dialog resets it, since nothing is at the database while one is open.
+	// "Stop waiting" only appears once a statement IN FLIGHT has been slow.
+	// Keying this on `running` offered it while a confirmation was open, and
+	// clicking it then announced that the database might still be running a
+	// statement that had never been sent.
+	//
+	// The timer measures an uninterrupted STRETCH of statements, not each one:
+	// the publish that resolves statement i and the publish that dispatches
+	// i + 1 happen in the same microtask continuation, and React 18 batches
+	// them into one render (the app mounts with `createRoot`,
+	// packages/shell/src/bootstrap.tsx:94), so `inFlight` never observes false
+	// in between and the effect does not re-run. What does reset it is a
+	// confirmation dialog: nothing is at the database while one is open, so
+	// the next statement starts the second again. Both are correct for what
+	// the button says.
 	useEffect(() => {
 		if (!inFlight) {
 			setCanStop(false);
@@ -609,7 +617,8 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 		// Transaction control cannot work through per-call autocommit, so it is
 		// refused before anything is sent rather than run and misunderstood.
 		if (targets.some((target) => classifyStatement(target.sql, dialect) === 'tx')) {
-			// No announce(): the Banner below is already a polite live region.
+			// No announce(): the Banner below is already a polite live region
+			// (Banner.tsx:75-76), and mirroring it would read the refusal twice.
 			setTxRefused(true);
 			return;
 		}
@@ -643,11 +652,14 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 		const results = [...list];
 		let failedAt = -1;
 
+		// The level of THIS batch: the stored one, or what "Run and stop asking" chose.
+		const safety = batchSafety({ levelRef: safetyLevelRef, changesRef: safetyChangesRef });
+
 		for (let i = 0; i < results.length; i++) {
 			if (runSeqRef.current !== seq) return;
 
 			// One confirmation per statement the level asks about, before it is sent.
-			const message = confirmMessage(safetyLevelRef.current, results[i].sql, dialect);
+			const message = confirmMessage(safety.level(), results[i].sql, dialect);
 			if (message) {
 				const answer = await askPatternConfirm(results[i], message);
 				if (runSeqRef.current !== seq) return;
@@ -656,8 +668,8 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 					publishRuns([...results]);
 					break;
 				}
-				// From strict, stop asking about plain writes but keep the pattern checks.
-				if (answer === 'always') setSafetyLevel(safetyLevelRef.current === 'strict' ? 'default' : 'off');
+				// Step down from the level in force NOW: another tab may have set it while the dialog was open.
+				if (answer === 'always') setSafetyLevel(safety.stopAsking());
 			}
 
 			const prepared = applyRowLimit(results[i].sql, limit, dialect);
@@ -695,7 +707,9 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 					notice,
 					index: i,
 					lines: lineRange(results[i].startLine, results[i].endLine),
-					// "ran" or "committed", per the kinds before the failure.
+					// Says "ran" or "committed" per the kinds that preceded the
+					// failure — the sentence that stops a reader assuming the
+					// batch rolled back.
 					prior: formatPriorStatements(results, i),
 				});
 				learnExecuteOff(endpoint.key, message);
@@ -723,8 +737,11 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 		// gate is open again, so a successful run retires the warning.
 		if (resolved) clearExecuteOff(endpoint.key);
 
-		// Only outcomes with no live region of their own are announced: the
-		// error Banner is already an assertive alert.
+		// Only outcomes that have NO live region of their own are announced. A
+		// failure is not one: the error Banner is an assertive alert already
+		// (Banner.tsx:75-76), so announcing it here would read it twice. The
+		// batch summary and the row counts live in the strip and the meta line,
+		// which are ordinary text.
 		if (results.length > 1) announce(`${results.length} statements: ${formatBatchOutcome(results)}`);
 		else if (failedAt < 0 && shown?.outcome === 'rows') announce(`Statement returned ${(shown.rows?.length ?? 0).toLocaleString()} rows`);
 		else if (failedAt < 0 && shown?.outcome === 'affected') announce(`Statement affected ${(shown.affected ?? 0).toLocaleString()} rows`);
@@ -779,10 +796,18 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 		return applyRowLimit(target.sql, limit, dialect).sql;
 	}, [currentTarget, limit, dialect]);
 
-	/** Open the plan drawer for the statement exactly as Run would send it. */
+	/**
+	 * Open the plan drawer for whatever Run would send.
+	 *
+	 * The panel is handed the statement EXACTLY as it would run, applied LIMIT
+	 * included, so the plan describes the real statement and not a different,
+	 * unlimited one.
+	 */
 	const openExplain = useCallback((): void => {
-		// The live handle decides what is explained; when nothing can be, say
-		// why, since the keybinding has no tooltip.
+		// The LIVE handle decides what is explained, so a caret move that has
+		// not settled yet cannot send the previous statement. When it turns out
+		// nothing can be explained, say why: Ctrl/Cmd+Shift+E has no tooltip,
+		// and a keybinding that does nothing at all reads as a broken app.
 		const sent = targetSqlAsSent();
 		const refusal = explainRefusal(dialect, sent, env.ready, executeGate(endpoint.key).off);
 		if (refusal) {
@@ -1009,6 +1034,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 				{/* SQL the app wrote, shown before it runs. */}
 				{untouchedGenerated && <Banner variant="info">Generated preview: review, then Run</Banner>}
 
+				{/* Editor. */}
 				<div style={styles.editorRegion}>
 					<SqlEditor
 						ref={editorRef}
@@ -1041,6 +1067,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 				{/* The user stopped waiting; the statement may still be running. */}
 				{abandonNotice && <Banner variant="warning">{abandonNotice}</Banner>}
 
+				{/* Execution failure. */}
 				{failure && (
 					<Banner variant="error">
 						<div>{failure.notice.generic ? GENERIC_ERROR_TEXT : failure.notice.headline}</div>
@@ -1073,6 +1100,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 					</div>
 				)}
 
+				{/* Results. */}
 				<div style={styles.resultsRegion}>
 					{displayed && rows.length > 0 ? (
 						<Card noBodyPadding fill>
