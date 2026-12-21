@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { RocketRideClient } from 'rocketride';
 import { WorkspaceStore, SHELL_PARTITION as SHELL, appPartition } from './workspaceStore';
+import { prefsWriteOps } from '../ops/prefsHost';
 
 const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 const [GLOBAL, TOOL_FILE] = ['.workspace/global.json', '.workspace/acme.tool.workspace.json'];
@@ -187,4 +188,74 @@ test('a read still in flight when the server or user changes is dropped, and its
 	assert.deepEqual([store.prefsFor(SHELL), store.prefsFor(TOOL)], [{ user: 'bob' }, { user: 'bob', x: 1 }]);
 	t.mock.timers.tick(1000);
 	assert.deepEqual(writes, { [TOOL_FILE]: { prefs: { user: 'bob', x: 1 }, appState: {} } });
+});
+
+// A browser shell whose tool file answers at once for alice and is held for `heldFor`.
+function shellWithHeldToolFile(heldFor: string) {
+	const at = { userId: 'alice' };
+	const held = { release: (): void => {} };
+	const writes: Record<string, unknown> = {};
+	const client = {
+		getAccountInfo: () => ({ userId: at.userId }),
+		fsReadJson: (path: string) =>
+			new Promise((resolve, reject) => {
+				const user = at.userId;
+				const answer = (): void => (path === TOOL_FILE ? resolve({ prefs: { user }, appState: {} }) : reject(new Error('ENOENT')));
+				if (user === heldFor && path === TOOL_FILE) held.release = answer;
+				else answer();
+			}),
+		fsWriteJson: async (path: string, body: unknown) => void (writes[path] = body),
+		clearAllMonitors: async () => {},
+		identify: async () => {},
+	} as unknown as RocketRideClient;
+	const connectAs = (store: WorkspaceStore, userId: string): void => {
+		at.userId = userId;
+		store.setConnection(client, true);
+	};
+	return { held, writes, connectAs };
+}
+
+test("a write to the startup app while its file is read for another user waits for the read", async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const { held, writes, connectAs } = shellWithHeldToolFile('bob');
+	const store = new WorkspaceStore({ defaultAppId: 'acme.tool' });
+	connectAs(store, 'alice');
+	await settle();
+	connectAs(store, 'bob');
+	await settle();
+	store.updatePrefs({ activeView: 'grid' });
+	t.mock.timers.tick(1000);
+	assert.deepEqual(writes, {}, "nothing is saved over bob's file while it is read");
+	held.release();
+	await settle();
+	t.mock.timers.tick(1000);
+	assert.deepEqual(writes[TOOL_FILE], { prefs: { user: 'bob', activeView: 'grid' }, appState: {} });
+});
+
+test("a switch still reading the previous user's file is given up, so the next user reads their own", async () => {
+	const { held, connectAs } = shellWithHeldToolFile('alice');
+	const store = new WorkspaceStore({ defaultAppId: 'home' });
+	connectAs(store, 'alice');
+	await settle();
+	const switching = store.switchApp('acme.tool');
+	await settle();
+	connectAs(store, 'bob');
+	held.release();
+	await switching;
+	await settle();
+	await store.switchApp('acme.tool');
+	assert.deepEqual(store.prefsFor(TOOL), { user: 'bob' });
+});
+
+test("a realm's write for the previous user, still waiting for its file, is not saved for the next", async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const { held, writes, connectAs } = shellWithHeldToolFile('alice');
+	const store = new WorkspaceStore({ defaultAppId: 'home' });
+	connectAs(store, 'alice');
+	void prefsWriteOps(store)['shell.setPref']({ partition: TOOL, key: 'k', value: 'alice' });
+	connectAs(store, 'bob');
+	held.release();
+	await settle();
+	t.mock.timers.tick(1000);
+	assert.deepEqual(writes, {});
 });
