@@ -89,6 +89,19 @@ _CAS_ATTEMPTS = 5
 # a starting peer skips any 'private' row whose lease file is still unexpired.
 _UPLOAD_LEASE_TTL = 60.0
 
+# Age threshold before a 'private' row without an uploadLeaseId (written by a peer
+# replica from an earlier release during a rolling upgrade) is treated as abandoned.
+_LEASELESS_RECOVERY_AGE = 3600.0
+
+
+def _is_leaseless_row_recent(entry: Dict[str, Any]) -> bool:
+    """Whether a 'private' row lacking uploadLeaseId is still younger than _LEASELESS_RECOVERY_AGE."""
+    published_at = entry.get('publishedAt')
+    if not isinstance(published_at, (int, float)):
+        return False
+    return time.time() - float(published_at) < _LEASELESS_RECOVERY_AGE
+
+
 # Current async task's active (org_id, lease_id) pair, stamped onto newly
 # published 'private' entries by FileDeploymentBackend.publish.
 _ACTIVE_UPLOAD_LEASE: ContextVar[Optional[Tuple[str, str]]] = ContextVar('_ACTIVE_UPLOAD_LEASE', default=None)
@@ -1840,6 +1853,9 @@ class FileDeploymentBackend:
                 if isinstance(candidate_lease, str) and candidate_lease:
                     if await self._is_upload_lease_active(org_id, candidate_lease):
                         continue
+                elif _is_leaseless_row_recent(entry):
+                    # Published by a replica without upload leases: recovered only once clearly abandoned
+                    continue
 
                 async def _fail_entry(
                     fresh_meta: Dict[str, Any],
@@ -1864,6 +1880,8 @@ class FileDeploymentBackend:
                         if await self._is_upload_lease_active(org_id, fresh_lease):
                             raise _SkipRecovery()
                         lease_to_clean = fresh_lease
+                    elif _is_leaseless_row_recent(fresh_entry):
+                        raise _SkipRecovery()
                     now = time.time()
                     if str(fresh_entry.get('kind') or 'pipe') == 'app':
                         metadata = fresh_entry.get('metadata') if isinstance(fresh_entry.get('metadata'), dict) else {}

@@ -1900,7 +1900,10 @@ class TestFailIncompleteDeploys:
     """Startup recovery of pipe/node/app versions stranded ``'private'`` by a killed OSS deploy."""
 
     @pytest.mark.asyncio
-    async def test_fails_private_deploys_and_deletes_partial_content(self, backend, store):
+    async def test_fails_private_deploys_and_deletes_partial_content(self, backend, store, monkeypatch):
+        import ai.account.deployment_backend as db_mod
+
+        monkeypatch.setattr(db_mod, '_LEASELESS_RECOVERY_AGE', 0.0)
         pipe_v1 = await backend.publish('local', 'rocketride.proj-1', PIPE, ACTOR)
         pipe_v2 = await backend.publish('local', 'rocketride.proj-1', PIPE, ACTOR)
         await backend.set_artifact_state('local', 'rocketride.proj-1', pipe_v2['version'], 'ready', ACTOR)
@@ -1945,7 +1948,10 @@ class TestFailIncompleteDeploys:
                 await store.read_file(path)
 
     @pytest.mark.asyncio
-    async def test_preserves_withdrawn_private_version(self, backend, store):
+    async def test_preserves_withdrawn_private_version(self, backend, store, monkeypatch):
+        import ai.account.deployment_backend as db_mod
+
+        monkeypatch.setattr(db_mod, '_LEASELESS_RECOVERY_AGE', 0.0)
         pipe_v1 = await backend.publish('local', 'rocketride.proj-1', PIPE, ACTOR)
         pipe_v2 = await backend.publish('local', 'rocketride.proj-1', PIPE, ACTOR)
         meta_path = backend._meta_path('local', 'rocketride.proj-1')
@@ -1977,6 +1983,9 @@ class TestFailIncompleteDeploys:
 
     @pytest.mark.asyncio
     async def test_fail_incomplete_deploys_keeps_private_when_atomic_write_fails(self, backend, monkeypatch):
+        import ai.account.deployment_backend as db_mod
+
+        monkeypatch.setattr(db_mod, '_LEASELESS_RECOVERY_AGE', 0.0)
         await backend.publish(
             'local',
             'rocketride.retry',
@@ -2067,10 +2076,44 @@ class TestFailIncompleteDeploys:
             await store.read_file(expired_lease_path)
 
     @pytest.mark.asyncio
+    async def test_fail_incomplete_deploys_skips_recent_leaseless_row_and_recovers_old(self, backend, store):
+        """A leaseless private row from an older replica stays private while recent and fails once clearly old."""
+        import time
+
+        entry = await backend.publish('local', 'rocketride.proj-1', PIPE, ACTOR)
+        content_file = f'{artifact_content_dir(entry["artifactPath"])}/store/README.md'
+        await store.write_file(content_file, '# uploading from pre-lease replica')
+
+        meta_path = backend._meta_path('local', 'rocketride.proj-1')
+        meta = json.loads(await store.read_file(meta_path))
+        meta['versions'][0].pop('uploadLeaseId', None)
+        meta['versions'][0]['publishedAt'] = time.time() - 5.0
+        await store.write_file(meta_path, json.dumps(meta))
+
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 0
+        current = (await backend.versions('local', 'rocketride.proj-1'))[0]
+        assert current['state'] == 'private'
+        assert await store.read_file(content_file) == '# uploading from pre-lease replica'
+
+        # Once publishedAt is older than _LEASELESS_RECOVERY_AGE (two hours ago), recovery fails it and cleans content.
+        meta = json.loads(await store.read_file(meta_path))
+        meta['versions'][0]['publishedAt'] = time.time() - 7200.0
+        await store.write_file(meta_path, json.dumps(meta))
+
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 1
+        recovered = (await backend.versions('local', 'rocketride.proj-1'))[0]
+        assert recovered['state'] == 'failed'
+        with pytest.raises(StorageNotFoundError):
+            await store.read_file(content_file)
+
+    @pytest.mark.asyncio
     async def test_fail_incomplete_deploys_does_not_overwrite_concurrently_promoted_ok_build(
         self, backend, store, monkeypatch
     ):
         """If a peer promotes and builds an app after recovery's scan read, recovery must not clobber build.status."""
+        import ai.account.deployment_backend as db_mod
+
+        monkeypatch.setattr(db_mod, '_LEASELESS_RECOVERY_AGE', 0.0)
         app = await backend.publish(
             'local',
             'rocketride.raced',
