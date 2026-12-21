@@ -133,17 +133,17 @@ twice.
 
 The total under the grid comes from a `COUNT(*)` over the same `WHERE`. It
 is counted when the table opens, then cached per connection, table, filters
-and search, so turning pages, changing the page size or sorting does not
-count again. The app drops a connection's cached counts after every Run from
-a query editor (a SELECT can write through a function), after any other
-statement it sends that is not a read (the table designer's Apply), whether
-or not the statement succeeded, and when a direct connection is closed.
-Each page reads one row past its end, so the app can tell when a page
-disagrees with the cached total: a page with rows past the total, or one
-that ends before it, counts again. Writes made outside this app while the
-table is open are not seen until then, so the total shown can be out of
-date, but paging to the end and exporting all matching rows still reach
-every row. Close and reopen the table for a fresh count.
+and search for 30 seconds, so turning pages, changing the page size or
+sorting within that time does not count again. The app drops a connection's
+cached counts after every Run from a query editor (a SELECT can write
+through a function), after any other statement it sends that is not a read
+(the table designer's Apply), whether or not the statement succeeded, and
+when a direct connection is closed. Rows written outside this app are not in
+the total until it is next counted: at the first page read 30 seconds or
+more after the last count, or sooner when a page disagrees with the cached
+total (a page with rows past it, or a short page that ends before it). Until
+then paging and export stop at the old total. Close and reopen the table for
+a fresh count.
 
 ## Writing and running queries
 

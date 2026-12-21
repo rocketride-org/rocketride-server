@@ -97,21 +97,33 @@ describe('data browser page fetch', () => {
 		}
 	});
 
-	it('counts again when a page reaches the cached total, so rows added or removed elsewhere stay reachable', async () => {
+	it('keeps a count for 30 seconds, so rows added elsewhere show in the total', async (t) => {
+		t.mock.timers.enable({ apis: ['Date'] });
 		const size = { rows: 1000 };
-		const { session } = tableSession(size);
+		const { session, sent } = tableSession(size);
 		assert.equal((await fetch(session, req())).total, 1000);
 		size.rows = 1200;
-		// The export walk: pages of 100 until the total is covered or a page is short.
-		const rows: unknown[] = [];
-		let total = Infinity;
-		for (let page = 1; rows.length < total; page++) {
-			const result = await fetch(session, req({ page, size: 100 }));
-			total = result.total;
-			rows.push(...result.rows);
-			if (result.rows.length < 100) break;
-		}
-		assert.deepEqual([rows.length, total], [1200, 1200]);
+		t.mock.timers.tick(29_999);
+		assert.equal((await fetch(session, req({ page: 2 }))).total, 1000);
+		assert.equal(countsSent(sent), 1);
+		t.mock.timers.tick(1);
+		assert.equal((await fetch(session, req({ page: 2 }))).total, 1200);
+		// A clock set back does not keep a count alive.
+		t.mock.timers.setTime(10_000);
+		await fetch(session, req({ page: 2 }));
+		assert.equal(countsSent(sent), 3);
+	});
+
+	it('reads no row past the page, so a node whose row cap is the page size serves it', async () => {
+		const { session, sent } = tableSession({ rows: 120 });
+		assert.equal((await fetch(session, req({ size: 50 }))).rows.length, 50);
+		assert.match(sent[0]!.sql, /LIMIT 50 OFFSET 0$/);
+	});
+
+	it('counts again when a short page does not end at the cached total, and when the table opens', async () => {
+		const size = { rows: 1200 };
+		const { session } = tableSession(size);
+		assert.equal((await fetch(session, req({ size: 100 }))).total, 1200);
 		size.rows = 1150;
 		assert.equal((await fetch(session, req({ page: 12, size: 100 }))).total, 1150);
 		await fetch(session, req({ filters: { code: 'a' } }));
