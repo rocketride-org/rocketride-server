@@ -1123,6 +1123,69 @@ def test_keep_failure_preserves_resolved_protocol_version_and_incomplete_claim_i
         g.endGlobal()
 
 
+def _claimant(state):
+    """An instance whose ``_claim`` runs on ``state`` alone, with no global begun: the claim reads only its keys."""
+    inst = type('IInstanceUnderTest', (IInstance,), {'settings': None, 'state': None})()
+    inst.IGlobal = types.SimpleNamespace(session_area='area-1', session_keep_minutes=1)
+    inst.state = state
+    return inst
+
+
+class _IdWriteFails(_FakeState):
+    """A state whose write of the session id fails, and whose reads can be made to fail once that write has."""
+
+    def __init__(self, id_key, *, reads_fail=False, landed=False):
+        """Fail ``id_key`` writes; ``landed`` stores the id before failing, ``reads_fail`` fails every later read."""
+        super().__init__()
+        self.id_key, self.reads_fail, self.landed, self.failed = id_key, reads_fail, landed, False
+
+    def put(self, key, value, ttl=None):
+        """Store, but fail the id write (after storing it when ``landed``)."""
+        if key == self.id_key:
+            if self.landed:
+                super().put(key, value, ttl)
+            self.failed = True
+            raise RuntimeError('id write failed')
+        super().put(key, value, ttl)
+
+    def get(self, key, default=None):
+        """Read, but fail once the id write has when ``reads_fail``."""
+        if self.failed and self.reads_fail:
+            raise RuntimeError('state unreadable')
+        return super().get(key, default)
+
+
+_ID_KEY = 'mcp_client.session.area-1'
+_PROTOCOL_KEY = f'{_ID_KEY}.protocol'
+
+
+def test_a_failed_id_write_with_no_id_saved_drops_this_requests_protocol_binding():
+    """Nothing names the session: the binding this request wrote goes, so no version outlives its id."""
+    state = _IdWriteFails(_ID_KEY)
+    with pytest.raises(RuntimeError, match='id write failed'):
+        _claimant(state)._claim('s-new', None, '2025-06-18')
+    assert state.get(_PROTOCOL_KEY) is None
+
+
+def test_a_failed_id_write_that_landed_keeps_the_new_protocol_binding():
+    """The write went through and only its answer was lost: the binding matches the saved id and stays."""
+    state = _IdWriteFails(_ID_KEY, landed=True)
+    with pytest.raises(RuntimeError, match='id write failed'):
+        _claimant(state)._claim('s-new', None, '2025-06-18')
+    assert state.get(_ID_KEY) == 's-new'
+    assert state.get(_PROTOCOL_KEY) == {'session_id': 's-new', 'protocol_version': '2025-06-18'}
+
+
+def test_a_failed_undo_of_the_protocol_binding_is_logged_and_the_id_write_error_raised(monkeypatch):
+    """The undo's own failure no longer vanishes: it is logged, and the caller still gets the id write's error."""
+    warned = []
+    monkeypatch.setattr(sys.modules[IInstance.__module__], 'warning', warned.append)
+    state = _IdWriteFails(_ID_KEY, reads_fail=True)
+    with pytest.raises(RuntimeError, match='id write failed'):
+        _claimant(state)._claim('s-new', None, '2025-06-18')
+    assert warned == ['mcp_client: could not undo the protocol binding: state unreadable']
+
+
 def test_the_node_passes_its_lints():
     """The node lint finds nothing: state keys carry the provider, and nothing is released in flush or close."""
     spec = importlib.util.spec_from_file_location('_lint_node_code_for_mcp', _LINT_SCRIPT)

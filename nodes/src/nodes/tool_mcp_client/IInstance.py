@@ -271,20 +271,36 @@ class IInstance(IInstanceBase):
                 self.state.put(key, session_id, ttl=ttl)
             except Exception:
                 if wrote_protocol:
-                    try:
-                        current = self.state.get(key)
-                        if current == session_id:
-                            pass
-                        elif current and isinstance(prev_protocol, dict) and prev_protocol.get('session_id') == current:
-                            self.state.put(self._protocol_key(), prev_protocol, ttl=ttl)
-                        elif not current and hasattr(self.state, 'delete'):
-                            stored_protocol = self.state.get(self._protocol_key())
-                            if isinstance(stored_protocol, dict) and stored_protocol.get('session_id') == session_id:
-                                self.state.delete(self._protocol_key())
-                    except Exception:
-                        pass
+                    self._undo_protocol_bind(key, session_id, prev_protocol, ttl)
                 raise
         return None
+
+    def _undo_protocol_bind(self, key: str, session_id: str, prev_protocol: Any, ttl: float) -> None:  # noqa: ANN401
+        """After the id write failed, leave the protocol binding that matches the id the state still names.
+
+        Runs under the key's lock, from ``_claim``. A failure here is logged and
+        not raised: the id write's own error is the one the caller gets.
+        """
+        try:
+            # Step 1: the id write landed after all: the new binding is right
+            current = self.state.get(key)
+            if current == session_id:
+                return
+
+            # Step 2: another id is saved: put back its binding, if this request replaced it
+            if current:
+                if isinstance(prev_protocol, dict) and prev_protocol.get('session_id') == current:
+                    self.state.put(self._protocol_key(), prev_protocol, ttl=ttl)
+                return
+
+            # Step 3: no id is saved: drop this request's binding, unless a newer claimant replaced it
+            if not hasattr(self.state, 'delete'):
+                return
+            stored = self.state.get(self._protocol_key())
+            if isinstance(stored, dict) and stored.get('session_id') == session_id:
+                self.state.delete(self._protocol_key())
+        except Exception as e:
+            warning(f'mcp_client: could not undo the protocol binding: {sanitize_provider_message(str(e))}')
 
     def _stop_unclaimed(self, client: Any, session_id: str) -> None:  # noqa: ANN401
         """End a session whose claim failed, unless its id was saved after all.
