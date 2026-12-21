@@ -79,7 +79,7 @@ test('failureSentence: no out-of-tokens sentence says credits, admin or organiza
 });
 
 test('failureSentence: the other failures read as before', () => {
-	assert.equal(failureSentence('SUBSCRIPTION_REQUIRED', 'Sample agent', undefined), 'Sample agent needs a subscription. Subscribe in the store, then send again.');
+	assert.equal(failureSentence('SUBSCRIPTION_REQUIRED', 'Sample agent', undefined), 'Sample agent needs a subscription. Subscribe in the Catalog, then send again.');
 	const unavailable = "This agent isn't available to you. It may have been removed, or it isn't shared with you.";
 	assert.equal(failureSentence('TASK_NOT_REGISTERED', 'Sample agent', undefined), unavailable);
 	assert.equal(failureSentence('permission_denied', 'Sample agent', undefined), unavailable);

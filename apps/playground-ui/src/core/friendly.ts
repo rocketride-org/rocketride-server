@@ -177,7 +177,7 @@ export interface FailureViewer {
  * @returns The sentence.
  */
 export function failureSentence(code: string | undefined, agentName: string, error: string | undefined, who: FailureViewer = { admin: false, held: false }): string {
-	if (code === 'SUBSCRIPTION_REQUIRED') return `${agentName} needs a subscription. Subscribe in the store, then send again.`;
+	if (code === 'SUBSCRIPTION_REQUIRED') return `${agentName} needs a subscription. Subscribe in the Catalog, then send again.`;
 	if (code === 'OUT_OF_CREDITS') {
 		const fact = `Your workspace is out of tokens, so ${agentName} couldn't run.`;
 		if (!who.admin) return fact;
