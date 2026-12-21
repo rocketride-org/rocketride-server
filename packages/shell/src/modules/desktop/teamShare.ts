@@ -13,6 +13,8 @@
 // on, and a team she is not on is refused. This file only decides what the
 // tile offers, from the sign-in reply. Pure: no React, no fetch.
 
+import { NOT_SERVED_STATUSES } from '../../util/appServing';
+import { isOrgAdminOf } from '../requests/requestRule';
 import { isAgent } from './launch';
 import type { DesktopApp } from './types';
 
@@ -47,9 +49,6 @@ export const SHARE_COPY = {
 	already: (app: string, team: string): string => `${app} is already shared with ${team}.`,
 } as const;
 
-/** Statuses of a paid app the workspace does not hold: nothing to share. */
-const NOT_HELD = new Set(['unsubscribed', 'canceled', 'past_due']);
-
 // =============================================================================
 // THE RULES
 // =============================================================================
@@ -65,7 +64,7 @@ const NOT_HELD = new Set(['unsubscribed', 'canceled', 'past_due']);
 export function shareTeams(identity: ShareIdentity | null | undefined): ShareTeam[] {
 	const org = identity?.organization;
 	if (!org) return [];
-	const admin = org.permissions?.includes('org.admin') ?? false;
+	const admin = isOrgAdminOf(identity);
 	return (org.teams ?? [])
 		.filter((team) => admin || (team.permissions?.includes('app.publish') ?? false))
 		.map((team) => ({ id: team.id, name: team.name, audience: team.audience || `=team/${team.id}` }))
@@ -84,6 +83,7 @@ export function shareTeams(identity: ShareIdentity | null | undefined): ShareTea
  */
 export function canShare(app: DesktopApp, status: string | undefined, identity: ShareIdentity | null | undefined): boolean {
 	if (typeof app.registryVersion !== 'number' || app.dev || isAgent(app)) return false;
-	if (status && NOT_HELD.has(status)) return false;
+	// A paid app the workspace does not hold has nothing to share
+	if (status && NOT_SERVED_STATUSES.includes(status)) return false;
 	return shareTeams(identity).length > 0;
 }

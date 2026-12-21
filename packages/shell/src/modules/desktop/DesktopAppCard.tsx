@@ -543,9 +543,11 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 				type="button"
 				aria-label={moving ? `Move ${app.name}` : `Open ${app.name}`}
 				aria-haspopup={moving ? 'menu' : undefined}
+				aria-expanded={moving ? moveOpen : undefined}
 				disabled={blocked && !moving}
 				onClick={() => {
-					if (moving) setMoveOpen((v) => !v);
+					// Opens only: a press while the menu is open closes it first (outside the menu), so a toggle would reopen it
+					if (moving) setMoveOpen(true);
 					else if (!blocked && !confirmOpen) onLaunch(app.id);
 				}}
 				style={{

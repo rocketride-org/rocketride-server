@@ -11,7 +11,7 @@
  */
 
 import assert from 'node:assert/strict';
-import test, { afterEach } from 'node:test';
+import test, { afterEach, mock } from 'node:test';
 import React, { Children, isValidElement, type CSSProperties } from 'react';
 import { realmPrefsHub, type PrefsStore } from '../../components/workspace/prefsStore';
 import { ConnectionManager } from '../../connection/connection';
@@ -83,6 +83,18 @@ test('an Icons tile drops the description but keeps its launch control and past-
 	const launch = find(tree, (element) => element.type === 'button' && (element.props as AnyProps)['aria-label'] === 'Open Notes');
 	assert.equal((launch?.props as AnyProps).disabled, true);
 	assert.ok(hasText(tree, 'Payment Required'), 'no past-due badge');
+});
+
+test('while editing, pressing a tile (even a past-due one) opens Move to and never the app', () => {
+	const onLaunch = mock.fn();
+	const moveTo = { groups: [{ id: 'mine', name: 'My apps' }], current: 'mine', onMove: () => {}, onNew: () => {} };
+	const view = shallow(DesktopAppCard as (p: DesktopAppCardProps) => React.ReactElement, { app: APP, onLaunch, adapter: {}, allowRemove: false, status: 'past_due', editing: true, moveTo });
+	const launch = (tree: React.ReactElement) => find(tree, (element) => element.type === 'button' && (element.props as AnyProps)['aria-label'] === 'Move Notes')?.props as AnyProps;
+	const before = launch(view.render());
+	assert.equal(before.disabled, false);
+	before.onClick();
+	assert.equal(launch(view.render())['aria-expanded'], true);
+	assert.equal(onLaunch.mock.callCount(), 0);
 });
 
 test('the Desktop draws the chosen style, Details by default; in Icons the add tile spans two cells', () => {
