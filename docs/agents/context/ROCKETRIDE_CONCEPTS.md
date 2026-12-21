@@ -57,10 +57,15 @@ file-download URLs handed out by the platform are plain HTTP redirects.)
   cloud login (OAuth/PKCE) for people. Both end in the same authenticated
   session.
 - **Secrets are connections, held server-side**: API keys for LLM
-  providers, database credentials and other secrets are connections
-  (Settings > Agent Connections); each node that uses one gets the person's
-  own choice for it, else their default for its type, else their home
-  team's, else the workspace's. Every
+  providers, database logins and every other secret live in connections,
+  kept in the server's keyring (Settings > Agent Connections). A connection
+  has a type (`openai`, `postgres`), a name, an owner (a person, a team or
+  the workspace), its fields, and what it allows. A node never holds a
+  secret in its settings. A node that takes a connection names it in the
+  pipeline file, `"config": { "connection": "OpenAI", ... }`, and a run
+  looks that name up as the person's own connection of the node's type,
+  else their home team's, else the workspace's. See
+  ROCKETRIDE_PIPELINES.md "Connections" for the whole rule. Every
   other value is written in the node's settings, or passed per call as a
   pipeline parameter where the node marks the field as one. Nothing fills
   a `${ROCKETRIDE_...}` placeholder: it is text like any other in its
@@ -109,8 +114,9 @@ The rules:
 Mixed topology (local dev, cloud deploy) changes semantics, not just
 addresses: a deployed artifact is self-contained payload and may not assume
 local resources exist on the deploy server; schedules run on the **deploy
-server's** clock and take secrets from the connections chosen for their
-nodes on **that** server (never your local `.env`); and task tokens returned
+server's** clock and find the connections their nodes name on **that**
+server, starting at the level the pipeline was published on (never your
+local `.env`); and task tokens returned
 by lifecycle verbs belong to the deploy server — monitor those runs with a client on the deploy pair.
 
 ## Artifact lifecycle — deploy, publish, version
@@ -139,9 +145,17 @@ future). Learn it once:
   unset. A short id is one thing per
   developer id across apps, pipes and nodes: the first deploy fixes the
   kind, and version numbers are never reused.
+  The server records what each version uses: for every node that takes a
+  connection, the connection's type and name, the node's scoped settings,
+  and whether it is a platform node. It is kept in the version's metadata
+  under `uses`; the author cannot set it. A pipeline (or any pipeline in an
+  app's bundle) with a node that takes a connection and names none is
+  refused at deploy, naming the node.
 - **Publish** — bind one deployed version to one **audience rung**. The same
   verb covers first release, update, promotion, and rollback: publishing is
-  *repointing*, never rebuilding.
+  *repointing*, never rebuilding. The publish reply lists, under
+  `unavailable`, each connection the version uses that no active connection
+  provides at that rung or above it. It warns; it does not block.
 - **Rungs** — `@me` (only you), `@<team>` (a team in your org, by name in
   any case; `=team/<tid>` by id), `@org` (your active org; `=org/<oid>` by
   id; org admins publish there), `@public` (the store). Internal rungs
@@ -192,6 +206,7 @@ an app package can never be scheduled) can run on a schedule:
 | `.pipe` | the pipeline file format (JSON) | `client.use()` — the verb that runs one |
 | task / token | one running pipeline instance and its handle | the pipeline definition |
 | lane | a typed connection port on a pipeline component | React props |
+| connection (of a node) | a keyring entry of one type, owner and name that a node names in its config (`"connection": "<name>"`) | the client's websocket connection to the server; a lane |
 
 Two more rules of the road: app ids are `<developerId>.<name>` and an org can
 only deploy into its own claimed developer namespace; and version URLs are
@@ -235,6 +250,15 @@ or requesting signed entry URLs, it predates the current platform.
   credit. An organization's plan sets how many runs it may have active at
   once (idle runs count until their ttl ends); a start past it is refused.
   Open source sets no limit.
+- **Consent.** Before the first run of an agent or app published by another
+  organization, and of any run in which a node that is not a platform node
+  takes a connection, the owner of each connection it would use is asked.
+  Until they allow it, the start is refused with `TASK_AUTH_REQUIRED`
+  (reasons `consent_needed`, `admin_consent_needed`). A pipeline you build
+  and run yourself, one published in your organization, and one published by
+  RocketRide ask nothing while every node that takes a connection is a
+  platform node. A run with no person behind it and the open-source server
+  never ask. See ROCKETRIDE_PIPELINES.md "Connections".
 - **Apps run in the browser** (or a VS Code webview) against the shell.
   During development the App Builder serves your app live with hot reload;
   deployed versions are served from the store's immutable version

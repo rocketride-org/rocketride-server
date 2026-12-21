@@ -559,7 +559,8 @@ settings and no token; an `.npmrc` with an `_authToken`, `_auth` or
 `_password` line on any registry is refused the same way, unless its value
 is only an environment reference (`_authToken=${NPM_TOKEN}`). The server build runs rsbuild
 with `.env` loading off, so a `PUBLIC_*` value in a `.env` file never reaches
-the bundle. Credentials live in Agent Connections; public build-time
+the bundle. Keys live in connections, which the app's `.pipe` files name
+(`"connection": "<name>"`); public build-time
 settings (a feature flag, a public endpoint) go in the app's own source — a
 config module such as `src/config.ts` — never in `.env` files.
 
@@ -1111,10 +1112,12 @@ connection manager).
 Apps ship pipelines as `.pipe` files (JSON) in their source and run them
 through the shared client by reference: `use({ app: { pipe } })` names the
 file by its path from the app's folder, and the server loads it from the
-app's deployed version. The run is verifiably the app's, so it uses the
-connections chosen for the app in Agent Connections (agent key
-`app:<appId>/<project_id>`); see "Running an app's own pipe by reference" in
-`ROCKETRIDE_typescript_API.md`:
+app's deployed version. Each node that takes a connection names it in the
+pipe (`"connection": "OpenAI"`), and the run finds that name for the person
+running the app: their own, else their home team's, else their workspace's.
+An app published by another organization asks the person (or their admin)
+for consent before its first run. See "Running an app's own pipe by
+reference" in `ROCKETRIDE_typescript_API.md`:
 
 ```typescript
 import { useEffect, useState } from 'react';
@@ -1212,8 +1215,9 @@ wins.
 Instead of sending the imported pipeline, your app can name one of its
 deployed `.pipe` files: `use({ app: { pipe: 'pipelines/summarize.pipe' } })`
 (also `submit` and `validate`). The server loads the pipe from a deployed
-version of your app that it serves the user, so the run uses the connections
-the user's organization chose for your app. In an app loaded from a deployed
+version of your app that it serves the user, so each node finds the
+connection its pipe names among the user's own, their home team's and their
+workspace's. In an app loaded from a deployed
 version, your app's client fills `appId` and the version the shell loaded.
 The full rules are in `ROCKETRIDE_typescript_API.md` ("Running an app's own
 pipe by reference").
@@ -1269,10 +1273,15 @@ scaffold a custom node for a store app.
 
 ### Secrets and configuration
 
-No key ever ships inside your app bundle or `.pipe` file. A node with a
-`credentials` block takes its key from its connection in
-Agent Connections; your app's pipe, run by reference, resolves each node's
-connection for the person running it. Every other setting (model, URL, collection, prompt) is
+No key ever ships inside your app bundle or `.pipe` file. A node that needs
+a key names its connection in the `.pipe` (`"connection": "<name>"`, by
+convention the type's standard name); your app's pipe, run by reference,
+finds that name for the person running it. Deploying the app refuses a pipe
+in which a node that takes a connection names none, naming the file and the
+node. The server records what the app uses (each connection's type and name,
+per pipe) in the version's `uses`; the app's store page ends with "What this
+agent uses", and publishing answers `unavailable` for the connections the
+audience does not have. Every other setting (model, URL, collection, prompt) is
 written in the node's settings; a value that should vary per request is a
 pipeline parameter, passed per call with `submit`/`pipe`/`send` params, and
 only for a field the node marks as a parameter, never a secret. Nothing fills

@@ -42,12 +42,12 @@ and `token`, which overrides the pipeline-id segment
 of the address (the pipeline's `project_id`). Pass the pipeline config **as-is** —
 the client sends it to the server with no environment values. Nothing fills a
 `${...}` placeholder: it is text like any other in its setting (a setting that
-takes a number refuses it). A secret is the node's
-connection (Settings > Agent Connections), any other value is written in the node's
-setting, and a per-request value is a pipeline parameter (`params` on `submit()`
-and `send()`). A node that still declares its own key field (`llm_bedrock`'s
-`accessKey` and `secretKey`) takes the key in that setting, so the `.pipe` file
-holds it. The client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` (and
+takes a number refuses it). A secret is a field of the
+connection the node names in its config (`"connection": "<name>"`; see
+[Connections](/clients/python/credentials)), any other value is written in the
+node's setting, and a per-request value is a pipeline parameter (`params` on
+`submit()` and `send()`). No node holds a key in its settings, so the `.pipe` file
+holds none. The client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` (and
 `.env`) only for its own connection. The config's `project_id` is **required**: a
 spec without one is refused with `invalid_argument` naming the field.
 
@@ -294,7 +294,10 @@ when its count reaches zero).
 ## Validate before you run
 
 `validate(pipeline, source=None)` checks a pipeline config server-side without
-starting it and returns errors and warnings — cheap insurance before `use()`.
+starting it and returns errors and warnings — cheap insurance before `use()`. Its
+`credentials` lists each node that takes a connection and whether the name it gives
+finds one you may use; see
+[Connections](/clients/python/credentials#before-a-run-validation).
 
 ## Stop with `terminate()`
 
@@ -305,9 +308,10 @@ without a `ttl` run until terminated.
 
 `get_services()` returns lightweight **summaries** of every service the server
 supports (plus a deduplicated icon table and the server version). A summary says
-what its node needs to run: `credentials` (the credential type of the connection
-it runs on) or, for a node without one, `secrets` (the settings of its own config
-that hold a secret), so the list alone tells which nodes need a credential. For a
+what its node needs to run: `credentials` (the type of the connection it runs on,
+which its config names, and the `when` under which it takes one) or, for a node
+without one, `secrets` (the settings of its own config that hold a secret), so the
+list alone tells which nodes need a connection. For a
 full definition — config schema included — fetch one by name with
 `get_service(name)`. Note `get_service` **raises** on failure (`ValueError` for an
 empty name, `RuntimeError` for an unknown service); it never returns `None`.
