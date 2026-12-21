@@ -65,7 +65,8 @@ def component_problems(components: Any, structural: bool) -> List[Dict[str, Any]
 
     Returns:
         The entries: an id that is not one dot-free segment (the start's words), the structural problems when
-        asked, and a config its node's schema refuses (the resolver's words, after the provider).
+        asked, a node that cannot run in a pipeline (no lanes and no invoke role, ``_runs_in_a_pipeline``), and a
+        config its node's schema refuses (the resolver's words, after the provider).
     """
     problems: List[Dict[str, Any]] = []
     for component in components if isinstance(components, list) else []:
@@ -98,6 +99,13 @@ def component_problems(components: Any, structural: bool) -> List[Dict[str, Any]
                         ),
                     }
                 )
+            continue
+        # A node with no lane and no invoke role cannot take part in any pipeline (zip, indexer): every start of it
+        # fails in the engine, so it is named here, in plain words, before one is tried or published
+        if not _runs_in_a_pipeline(provider):
+            problems.append(
+                {'id': component_id or provider, 'message': _CANNOT_RUN.format(id=component_id, provider=provider)}
+            )
             continue
         # No config is an empty one, as a start reads it (the task file writes every component one)
         config = component.get('config')
@@ -422,27 +430,65 @@ NO_SOURCE_REFUSED = (
 _SOURCE_CLASS_TYPE = 'source'
 
 
-def _is_source_node(provider: Any) -> bool:
+def _definition_of(provider: Any) -> Optional[Dict[str, Any]]:
     """
-    Whether a provider's node is a source by its definition's ``classType``.
-
-    The engine's own definition first, else the one of a node the request being served resolved from the rail, as
-    ``node_config.node_schema`` reads a schema.
-
-    Args:
-        provider: The component's provider.
-
-    Returns:
-        True when its definition carries the ``source`` classType.
+    A provider's node definition: the engine's own first, else the one of a node the request being served resolved
+    from the rail, as ``node_config.node_schema`` reads a schema. None for no provider or no such node.
     """
     from rocketlib import IJson, getServiceDefinition
 
     from . import node_store
 
     if not isinstance(provider, str) or not provider:
-        return False
+        return None
     definition = getServiceDefinition(provider)
     definition = IJson.toDict(definition) if definition is not None else node_store.served(provider)
+    return definition if isinstance(definition, dict) else None
+
+
+#: Why a component whose node has no lane and no invoke role is refused
+_CANNOT_RUN = (
+    'Component {id} names provider {provider}, which cannot run in a pipeline: it takes and produces no lanes and '
+    'cannot be invoked by another node'
+)
+
+
+def _runs_in_a_pipeline(provider: Any) -> bool:
+    """
+    Whether a provider's node can take part in a pipeline by its definition.
+
+    A node takes part over lanes (``lanes``: what it takes and produces) or by being invoked over a control
+    connection (the ``invoke`` capability; a tool's ``lanes`` is empty). A node with neither, such as the engine's
+    zip target and word indexer, can be wired to nothing and fails every start. A provider with no definition is
+    not judged here: the structural check names it.
+
+    Args:
+        provider: The component's provider.
+
+    Returns:
+        False only when its definition has no lanes and no ``invoke`` capability.
+    """
+    definition = _definition_of(provider)
+    if definition is None:
+        return True
+    capabilities = definition.get('capabilities')
+    if isinstance(capabilities, str):
+        capabilities = [capabilities]
+    invoked = isinstance(capabilities, list) and 'invoke' in capabilities
+    return bool(definition.get('lanes')) or invoked
+
+
+def _is_source_node(provider: Any) -> bool:
+    """
+    Whether a provider's node is a source by its definition's ``classType``.
+
+    Args:
+        provider: The component's provider.
+
+    Returns:
+        True when its definition (``_definition_of``) carries the ``source`` classType.
+    """
+    definition = _definition_of(provider)
     class_types = definition.get('classType') if isinstance(definition, dict) else None
     if isinstance(class_types, str):
         class_types = [class_types]
