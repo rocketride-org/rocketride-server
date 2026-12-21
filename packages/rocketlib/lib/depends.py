@@ -1147,7 +1147,7 @@ def _redact_line(line: str) -> str:
     return _URL_SECRET_PARAM.sub(r'\1***', _URL_USERINFO.sub(r'\1***@', line))
 
 
-def _file_lines(path: str, seen: Optional[set] = None) -> list[str]:
+def _file_lines(path: str, seen: Optional[set] = None, constraint: bool = False) -> list[str]:
     """
     The normalized lines ``path`` asks for, every ``-r``/``-c`` include expanded in its place.
 
@@ -1157,16 +1157,23 @@ def _file_lines(path: str, seen: Optional[set] = None) -> list[str]:
     its directive is kept as a line of its own, so the line itself is part of
     what the file asks for.
 
+    A line reached through a ``-c``/``--constraint`` include is marked ``-c ``:
+    a constraint only limits versions and installs nothing, so ``-c pins.txt``
+    and ``-r pins.txt`` must not read as the same request. The mark names the
+    include's role, never its path, so a copy elsewhere still reads the same.
+
     Args:
         path: A requirements or overrides file.
         seen: Files already read (internal).
+        constraint: Whether ``path`` was reached through a constraint include (internal).
 
     Returns:
         Its lines, normalized, in order, includes expanded.
     """
     seen = set() if seen is None else seen
     path = os.path.abspath(path)
-    key = os.path.normcase(path)
+    # Keyed on the role too: a file included both ways asks for its lines once as each
+    key = (os.path.normcase(path), constraint)
     if key in seen:
         return []
     seen.add(key)
@@ -1182,22 +1189,23 @@ def _file_lines(path: str, seen: Optional[set] = None) -> list[str]:
             target = _expand_env(include.group(1) or include.group(2) or include.group(3))
             local = os.path.join(os.path.dirname(path), target)
             if '://' not in target and os.path.isfile(local):
-                lines.extend(_file_lines(local, seen))
+                as_constraint = constraint or line.lstrip().startswith(('-c', '--constraint'))
+                lines.extend(_file_lines(local, seen, as_constraint))
             elif '://' not in target:
                 # A local include that is not there: kept as its own line, so the resolve meets the missing
                 # include itself and says so
                 normalized = _normalize_line(line)
                 if normalized is not None:
-                    lines.append(normalized)
+                    lines.append(f'-c {normalized}' if constraint else normalized)
             else:
                 # A remote include cannot be read without fetching it: kept as its own line, read by the resolve
                 normalized = _normalize_line(line)
                 if normalized is not None:
-                    lines.append(normalized)
+                    lines.append(f'-c {normalized}' if constraint else normalized)
             continue
         normalized = _normalize_line(line)
         if normalized is not None:
-            lines.append(normalized)
+            lines.append(f'-c {normalized}' if constraint else normalized)
     return lines
 
 

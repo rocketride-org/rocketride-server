@@ -178,6 +178,22 @@ class TestComputeHash:
 
         assert depends._compute_hash([str(a)], []) != depends._compute_hash([], [str(a)])
 
+    def test_a_constraint_include_is_not_a_requirement_include(self, tmp_path):
+        """``-c pins.txt`` limits versions and installs nothing; ``-r pins.txt`` installs: the keys must differ."""
+        _write(tmp_path / 'one' / 'pins.txt', 'demo==1.0\n')
+        node = _write(tmp_path / 'one' / 'requirements.txt', 'alpha\n-c pins.txt\n')
+        constrained = depends._compute_hash([str(node)], [])
+
+        node.write_text('alpha\n-r pins.txt\n', encoding='utf-8')
+
+        assert depends._compute_hash([str(node)], []) != constrained
+
+        # Still keyed on what is asked, never where: the same files elsewhere keep the key
+        _write(tmp_path / 'two' / 'pins.txt', 'demo==1.0\n')
+        copy = _write(tmp_path / 'two' / 'requirements.txt', '--constraint=pins.txt\nalpha\n')
+        node.write_text('alpha\n-c pins.txt\n', encoding='utf-8')
+        assert depends._compute_hash([str(copy)], []) == constrained
+
 
 class TestCombineRequirements:
     def test_concatenates_in_order_with_source_markers(self, tmp_path):
@@ -3544,6 +3560,24 @@ class TestRunEnvironment:
 
         assert [install.lines for install in run.installs] == [['faster-whisper==1.1.0']]
         assert str(extra_req) in depends._processed
+
+    def test_file_closure_does_not_skip_compile_when_a_constraint_include_becomes_a_requirement(self, run, exe_dir):
+        """A node file whose ``-c pins.txt`` becomes ``-r pins.txt`` now asks for demo: its old scope is not current."""
+        depends.use_environment(str(run.env))
+        node_a = self._node(run, 'node_a', 'alpha>=1.0\n-c pins.txt\n')
+        _write(node_a.parent / 'pins.txt', 'demo==1.0\n')
+        run.nodes_pins = 'alpha==1.0\n'
+        self._installed(run.site, 'alpha', '1.0')
+
+        depends.install_nodes()
+        assert (run.env / 'cache' / 'nodes.hash').exists()
+
+        node_a.write_text('alpha>=1.0\n-r pins.txt\n', encoding='utf-8')
+        assert not depends._node_scope_current(str(node_a))
+
+        run.file_pins = 'demo==1.0\n'
+        depends._install_file_closure(str(node_a), str(depends._get_constraints_path()), depends.target_dir())
+        assert [install.lines for install in run.installs] == [['demo==1.0']]
 
     def test_file_closure_does_not_skip_compile_when_nodes_hash_is_missing_or_stale(self, run, exe_dir):
         """_install_file_closure requires a matching nodes.hash before skipping the file compile."""
