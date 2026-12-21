@@ -95,7 +95,7 @@ class _Client:
         _Client.loaded.append((model_name, model_type, loader_options))
 
     def send_command(self, command, arguments):
-        _Client.commands.append(command)
+        _Client.commands.append((command, arguments))
         return {'result': [{'wav_base64': base64.b64encode(_Client.wav).decode('ascii')}]}
 
     def disconnect(self):
@@ -128,7 +128,12 @@ def test_remote_synthesis_sends_the_command_the_model_server_serves(monkeypatch)
     remote = Kokoro('a')
     remote.synthesize('hello', 'af_heart')
     remote.disconnect()
-    assert _Client.commands == ['rrext_ms_inference']
+    assert _Client.commands == [
+        (
+            'rrext_ms_inference',
+            {'inputs': [{'text': 'hello', 'voice': 'af_heart', 'speed': 1.0}], 'output_fields': ['wav_base64']},
+        )
+    ]
 
 
 def test_a_refused_remote_load_closes_its_connection(monkeypatch):
