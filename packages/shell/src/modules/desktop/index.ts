@@ -14,4 +14,4 @@ export { ShareConfirm } from './ShareConfirm';
 export type { ShareConfirmProps } from './ShareConfirm';
 export { shareTargets } from './teamShare';
 export type { ShareTarget, ShareIdentity } from './teamShare';
-export type { DesktopApp, DesktopViewProps, DesktopAdapter, DesktopFirstUse, DesktopQuote, DesktopVersionRow, DesktopVersionOverride } from './types';
+export type { DesktopApp, DesktopViewProps, DesktopAdapter, DesktopFirstUse, DesktopTourWho, DesktopQuote, DesktopVersionRow, DesktopVersionOverride } from './types';

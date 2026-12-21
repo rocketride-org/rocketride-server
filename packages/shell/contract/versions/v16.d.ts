@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T15:13:30.193Z
-// Source commit: 77356fee83dc65a766e0f84f7331ff9f70d5a757
+// Generated:     2026-12-21T13:51:57.626Z
+// Source commit: 108841f06b9292dfbb753fbeee0c6ef766e9931d
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -13891,6 +13891,8 @@ export interface ShellPrefsMap {
 export interface FirstUseRecord {
     /** The answer to the desktop's first-use question; absent until it is answered. */
     mode?: "builder" | "user";
+    /** True once the person has given their name on the desktop's first-use name step. */
+    named?: boolean;
     /** True once the named app's first-run introduction has been finished or skipped. */
     [appId: string]: boolean | "builder" | "user" | undefined;
 }
@@ -19904,6 +19906,51 @@ interface IAccountViewProps {
  */
 export declare const AccountView: React$1.FC<IAccountViewProps>;
 /**
+ * The app that sells RocketRide's own plans and token packs. Only billing staff
+ * (sys.billing) can open it; customers buy its plans by id.
+ */
+export declare const PLATFORM_APP_ID = "rocketride.platform";
+/** The name a checkout of the platform's plans shows. */
+export declare const PLATFORM_APP_NAME = "RocketRide";
+/**
+ * Whether an app is one RocketRide publishes itself. An app's id is
+ * `<developer id>.<name>`, and the server gives an org its developer id, so
+ * the id's first part says who published it.
+ *
+ * @param appId - The app's id.
+ * @returns True when the id is under RocketRide's developer id.
+ */
+export declare function isPlatformAppId(appId: string | undefined | null): boolean;
+/** What the ring measures against; absent where the server does not send it. */
+export interface PlanAllowance {
+    /** The tokens the plan gives each period. */
+    tokens: number;
+    /** When the current period started (ISO), or null when no grant is on record. */
+    periodStart: string | null;
+    /** The period's length in days. */
+    periodDays: number;
+    /** How often a held plan's tokens come: 'month' or 'year'; absent for the Free plan, whose period is {@link periodDays}. */
+    interval?: "month" | "year" | null;
+}
+/** The org's platform plan as the sign-in reply carries it; undefined on a server that sells no plans. */
+export interface PlatformPlan {
+    /** The app that sells the plans. */
+    appId: string;
+    /** The subscription's status, or '' when the org has no plan. */
+    status: string;
+    /** The plan's name, or null. */
+    plan: string | null;
+    /** What the plan gives each period, where the server sends it. */
+    allowance?: PlanAllowance | null;
+}
+/**
+ * Whether an org holds a platform plan.
+ *
+ * @param plan - The sign-in reply's platformPlan.
+ * @returns True when the plan's subscription is active, trialing or past due.
+ */
+export declare function holdsPlatformPlan(plan: PlatformPlan | undefined | null): boolean;
+/**
  * The app facts the desktop renders — a structural subset of BOTH manifest
  * entry shapes in play (the workspace's `AppManifestEntry` and the SDK's
  * ConnectResult entry), so `useWorkspace().appManifest` and
@@ -20015,13 +20062,46 @@ export interface DesktopAdapter {
  */
 export interface DesktopFirstUse {
     /**
-     * Ask "How will you use RocketRide?" before the tour and start the
+     * Ask "Where do you want to start?" before the tour and start the
      * desktop from the answer (firstUseApps.ts). A host whose server already
      * fills a new desktop with everything it has leaves this off.
      */
     askMode?: boolean;
-    /** Tour stops for the HOST's own chrome (its nav, its account menu), shown after the desktop's own. */
+    /**
+     * Open the first visit with "What should we call you?", prefilled with
+     * the name the sign-in has; Continue saves it to the person's profile.
+     * Then a person in their own workspace gets the question (with
+     * `askMode`), and a person invited into someone else's workspace hears
+     * what was set up for them, with a choice of the tour or the Desktop.
+     */
+    welcome?: boolean;
+    /**
+     * Told true when the name step opens, and false (with the name) once the
+     * person confirms one or the step goes. A host draws its avatar without
+     * initials while it is true.
+     */
+    onNameWaiting?: (waiting: boolean, name?: string) => void;
+    /**
+     * Tour stops for the HOST's own chrome (its nav, its account menu). A
+     * stop with the id 'account', and any after it, come last; the others
+     * come before the Desktop's "Make it yours" stop.
+     */
     tourStops?: readonly IGuidedTourStop[];
+    /** The same stops, worded for who the tour is for; when given, used in place of `tourStops`. */
+    tourStopsFor?: (who: DesktopTourWho) => readonly IGuidedTourStop[];
+}
+/** Who a first-visit tour is for (the host's tour stops can fit their words to it). */
+export interface DesktopTourWho {
+    /** 'invite' for a person invited into someone else's workspace, else their first-use answer. */
+    kind: "invite" | "builder" | "user" | undefined;
+    /** True for an admin of the workspace. */
+    admin: boolean;
+    /** True on a phone-sized window. */
+    phone: boolean;
+    /** True on the first tour, false when it is shown again from the account menu. */
+    first: boolean;
+    /** The workspace's name. */
+    workspace: string;
 }
 /** Props for the shared DesktopView component. */
 export interface DesktopViewProps {
@@ -20134,7 +20214,7 @@ export interface TileIconProps {
  */
 export declare function TileIcon({ size, src, tone, agent, dim, style }: TileIconProps): React$1.ReactElement;
 /**
- * The Desktop's Appearance cards: Theme, then Desktop tiles.
+ * The Desktop's Appearance cards: Theme, Desktop wallpaper, then Desktop tiles.
  *
  * @returns The cards.
  */
@@ -20385,51 +20465,6 @@ interface UpgradeModalProps {
  * Stripe subscription modification with proration.
  */
 export declare const UpgradeModal: React$1.FC<UpgradeModalProps>;
-/**
- * The app that sells RocketRide's own plans and token packs. Only billing staff
- * (sys.billing) can open it; customers buy its plans by id.
- */
-export declare const PLATFORM_APP_ID = "rocketride.platform";
-/** The name a checkout of the platform's plans shows. */
-export declare const PLATFORM_APP_NAME = "RocketRide";
-/**
- * Whether an app is one RocketRide publishes itself. An app's id is
- * `<developer id>.<name>`, and the server gives an org its developer id, so
- * the id's first part says who published it.
- *
- * @param appId - The app's id.
- * @returns True when the id is under RocketRide's developer id.
- */
-export declare function isPlatformAppId(appId: string | undefined | null): boolean;
-/** What the ring measures against; absent where the server does not send it. */
-export interface PlanAllowance {
-    /** The tokens the plan gives each period. */
-    tokens: number;
-    /** When the current period started (ISO), or null when no grant is on record. */
-    periodStart: string | null;
-    /** The period's length in days. */
-    periodDays: number;
-    /** How often a held plan's tokens come: 'month' or 'year'; absent for the Free plan, whose period is {@link periodDays}. */
-    interval?: "month" | "year" | null;
-}
-/** The org's platform plan as the sign-in reply carries it; undefined on a server that sells no plans. */
-export interface PlatformPlan {
-    /** The app that sells the plans. */
-    appId: string;
-    /** The subscription's status, or '' when the org has no plan. */
-    status: string;
-    /** The plan's name, or null. */
-    plan: string | null;
-    /** What the plan gives each period, where the server sends it. */
-    allowance?: PlanAllowance | null;
-}
-/**
- * Whether an org holds a platform plan.
- *
- * @param plan - The sign-in reply's platformPlan.
- * @returns True when the plan's subscription is active, trialing or past due.
- */
-export declare function holdsPlatformPlan(plan: PlatformPlan | undefined | null): boolean;
 /** Props for {@link PlanTokensCard}. */
 export interface PlanTokensCardProps {
     /** True to let the person minimise the box to its ring (default false: always open). */

@@ -631,7 +631,7 @@ export type { PlanAllowance, PlanTokensCardProps, PlatformPlan } from './modules
 
 // The shared desktop page's type surface (the component itself is exported
 // above and on shellApi; its default server adapter stays internal).
-export type { DesktopApp, DesktopViewProps, DesktopAdapter, DesktopFirstUse, DesktopQuote, DesktopVersionRow, DesktopVersionOverride, TileIconProps, TileIconTone, ShareConfirmProps, ShareTarget, ShareIdentity } from './modules/desktop';
+export type { DesktopApp, DesktopViewProps, DesktopAdapter, DesktopFirstUse, DesktopTourWho, DesktopQuote, DesktopVersionRow, DesktopVersionOverride, TileIconProps, TileIconTone, ShareConfirmProps, ShareTarget, ShareIdentity } from './modules/desktop';
 
 export type { CheckoutPlan, PlanAction, PromoRedemption, PromoValidation } from './modules/checkout/types';
 export type { EnvironmentSlotConfig, EnvironmentScope } from './modules/environment';

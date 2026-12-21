@@ -24,7 +24,7 @@
 // FIRST-USE APPS — what a desktop starts with, by the first-use answer
 // =============================================================================
 //
-// The answer to "How will you use RocketRide?" decides only what a desktop
+// The answer to "Where do you want to start?" decides only what a desktop
 // STARTS with; after that the two kinds of desktop are the same page.
 //
 // The server fills a new account's desktop before the question is ever asked

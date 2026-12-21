@@ -106,6 +106,8 @@ export interface ShellPrefsMap {
 export interface FirstUseRecord {
 	/** The answer to the desktop's first-use question; absent until it is answered. */
 	mode?: 'builder' | 'user';
+	/** True once the person has given their name on the desktop's first-use name step. */
+	named?: boolean;
 	/** True once the named app's first-run introduction has been finished or skipped. */
 	[appId: string]: boolean | 'builder' | 'user' | undefined;
 }

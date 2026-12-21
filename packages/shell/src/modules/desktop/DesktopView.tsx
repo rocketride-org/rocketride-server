@@ -16,7 +16,7 @@
 // status are handled internally (see adapter.ts) unless overridden.
 //
 // A host that passes `firstUse` also gets the first-run experience: the
-// "How will you use RocketRide?" question (when it asks for it), then a
+// "Where do you want to start?" question (when it asks for it), then a
 // guided tour of the page. Both are remembered in the workspace's first-use
 // record, so each shows once per account. A starter app the answer could not
 // add is named in a dismissible banner above the grid, with the Catalog as
@@ -38,8 +38,11 @@ import type { GroupAct } from './GroupMenu';
 import { FIND_LINK, FindField } from './FindField';
 import { FindOffDesktop } from './FindOffDesktop';
 import { findTiles, offDesktopRows, type FindGroup } from './findDesktop';
-import { FirstUseDialog } from './FirstUseDialog';
-import { ADD_ATTR, HEADER_ATTR, TILE_MENU_STOP, desktopTour, tourMenuApp } from './desktopTour';
+import { FirstUseDialog, type FirstUseStep, type IFirstUseSetup } from './FirstUseDialog';
+import { ADD_ATTR, EDIT_STOP, HEADER_ATTR, TILE_MENU_STOP, desktopTour, tourMenuApp } from './desktopTour';
+import { confetti } from './confetti';
+import { isOrgAdminOf } from '../requests/requestRule';
+import { ConnectionManager } from '../../connection/connection';
 import { startAppName, startChanges } from './firstUseApps';
 import { COPY, canMoveGroup, createGroup, day1Groups, deleteGroup, drawnGroups, dropResult, moveApp, moveGroup, newGroupId, readLayout, renameGroup, setCollapsed, showGroups, type EditResult, type LayoutDoc, type ShownGroup } from './groups';
 import { useDesktopLayout } from './useDesktopLayout';
@@ -423,6 +426,63 @@ export function StarterAddsNotice({ failed, onDismiss }: IStarterAddsNoticeProps
 }
 
 // =============================================================================
+// FIRST-USE NAME
+// =============================================================================
+
+/** The first-use record's key for "the name step is done". */
+const NAMED_KEY = 'named';
+
+/** The identity fields the name step reads and writes. */
+interface NameIdentity {
+	displayName?: string;
+	preferredUsername?: string;
+	givenName?: string;
+	familyName?: string;
+	email?: string;
+	phoneNumber?: string;
+	locale?: string;
+}
+
+/**
+ * The name the sign-in already has, to start the name step with. An invite
+ * that carried no name holds the email in its place, which is not a name.
+ *
+ * @param who - The signed-in identity.
+ * @returns The name, or '' when there is none.
+ */
+function givenNameOf(who: NameIdentity | null | undefined): string {
+	const name = (who?.displayName ?? '').trim();
+	return name.includes('@') ? '' : name;
+}
+
+/**
+ * Saves the name from the name step to the person's profile: the full name,
+ * its first word as the given name and the rest as the family name. A failed
+ * save is logged; the name step does not come back for it.
+ *
+ * @param name - The confirmed name.
+ * @param who - The signed-in identity (its other fields are sent as they are).
+ */
+async function saveName(name: string, who: NameIdentity): Promise<void> {
+	const words = name.split(' ').filter(Boolean);
+	try {
+		await ConnectionManager.getInstance()
+			.getClient()
+			?.account.updateProfile({
+				displayName: name,
+				givenName: words[0] ?? name,
+				familyName: words.slice(1).join(' '),
+				preferredUsername: who.preferredUsername ?? '',
+				email: who.email ?? '',
+				phoneNumber: who.phoneNumber ?? '',
+				locale: who.locale ?? '',
+			});
+	} catch (err) {
+		console.log('[desktop] saving the name failed:', err);
+	}
+}
+
+// =============================================================================
 // COMPONENT
 // =============================================================================
 
@@ -643,16 +703,62 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const [wallInline, setWallInline] = useState(false);
 	useEffect(() => installKeyboardMode(), []);
 
-	// The greeting: the part of the day, then the first name. While the host's name step is open the
+	// --- First use: the window (the name, then the question or what was set up), then the tour ----
+	// Both wait for the workspace file: until it is read the record is unknown,
+	// and a returning user must not see either flash. The tour is remembered
+	// under the id of the app hosting this desktop, as any app's would be, and
+	// that app's account menu offers it again ("Tour").
+	const record = useFirstUse();
+	const hostAppId = useOptionalWorkspace()?.activeAppId ?? '';
+	const welcome = !!firstUse?.welcome;
+	// A person invited into someone else's workspace hears what was set up for them instead of the question
+	const invited = welcome && !isOrgAdminOf(authUser);
+	// A first visit: nothing answered, the tour never seen, and not asked for again from the account menu
+	const fresh = record.ready && !!hostAppId && !record.mode && record.isFirstUse(hostAppId) && record.isFirstUse(`${hostAppId}:replay`);
+	const askMode = !!firstUse?.askMode;
+	const wanted = useMemo<FirstUseStep[]>(() => {
+		const out: FirstUseStep[] = [];
+		if (welcome && fresh && record.isFirstUse(NAMED_KEY)) out.push('name');
+		if (invited) {
+			if (fresh) out.push('setup');
+		} else if (askMode && record.ready && hostAppId && !record.mode) out.push('role');
+		return out;
+	}, [welcome, fresh, invited, askMode, record, hostAppId]);
+	// The steps are fixed when the window opens, so giving one answer never takes a step out from under the person
+	const [flow, setFlow] = useState<readonly FirstUseStep[] | 'done' | null>(null);
+	const steps = flow === 'done' ? null : (flow ?? (wanted.length > 0 ? wanted : null));
+	useEffect(() => {
+		if (flow === null && wanted.length > 0) setFlow(wanted);
+	}, [flow, wanted]);
+	const [stepNow, setStepNow] = useState<FirstUseStep | null>(null);
+	const nameOpen = !!steps && (stepNow ?? steps[0]) === 'name';
+	// The name the person confirmed, shown until the host's own catches up with it
+	const [confirmed, setConfirmed] = useState<string | null>(null);
+	const hostName = useRef(greetingName);
+	useEffect(() => {
+		if (hostName.current !== greetingName) setConfirmed(null);
+		hostName.current = greetingName;
+	}, [greetingName]);
+	// The host draws its avatar without initials while the name step is up
+	const onNameWaitingRef = useRef(firstUse?.onNameWaiting);
+	onNameWaitingRef.current = firstUse?.onNameWaiting;
+	const toldOpen = useRef(false);
+	useEffect(() => {
+		if (toldOpen.current === nameOpen) return;
+		toldOpen.current = nameOpen;
+		onNameWaitingRef.current?.(nameOpen, nameOpen ? undefined : (confirmed ?? undefined));
+	}, [nameOpen, confirmed]);
+
+	// The greeting: the part of the day, then the first name. While the name step is open the
 	// name is left out and the pencil hidden; when the person gives it, both fade in.
-	const waiting = nameWaiting && greetingOverride === undefined;
-	const firstName = waiting ? undefined : greetingName || undefined;
-	const wasWaiting = useRef(nameWaiting);
+	const waiting = (nameWaiting || nameOpen) && greetingOverride === undefined;
+	const firstName = waiting ? undefined : (confirmed ? confirmed.split(' ')[0] : greetingName) || undefined;
+	const wasWaiting = useRef(waiting);
 	const [nameIn, setNameIn] = useState(false);
 	useEffect(() => {
-		if (wasWaiting.current && !nameWaiting) setNameIn(true);
-		wasWaiting.current = nameWaiting;
-	}, [nameWaiting]);
+		if (wasWaiting.current && !waiting) setNameIn(true);
+		wasWaiting.current = waiting;
+	}, [waiting]);
 	const greeting: React.ReactNode =
 		greetingOverride ??
 		(firstName ? (
@@ -680,12 +786,6 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const reveal = useStaggerReveal(populated ? 'apps' : 'empty', entering);
 	injectTileMotion();
 
-	// --- First use: the question, then the tour ------------------------------------
-	// Both wait for the workspace file: until it is read the record is unknown,
-	// and a returning user must not see either flash. The tour is remembered
-	// under the id of the app hosting this desktop, as any app's would be, and
-	// that app's account menu offers it again ("Tour").
-	const record = useFirstUse();
 	// Tile style: Details (cards) or Icons, the person's choice in Settings > Appearance
 	const [tileStyle] = useTileStyle();
 	const phoneGrid = windowWidth <= 600;
@@ -727,9 +827,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// a remove, a move or a group folding slides what moved; reduced motion is instant
 	const order = useMemo(() => (ownGroups ? ownGroups.map((group) => `${group.id}:${group.apps.map((app) => app.id).join(',')}`).join('|') : apps.map((app) => app.id).join(',')), [ownGroups, apps]);
 	useFlip(rootRef, { composed: day1.composed, style: tileStyle, planOpen, moves, order });
-	const hostAppId = useOptionalWorkspace()?.activeAppId ?? '';
-	const asking = !!firstUse?.askMode && record.ready && !!hostAppId && !record.mode;
-	const appTour = useAppTour(firstUse ? hostAppId : '', asking);
+	const appTour = useAppTour(firstUse ? hostAppId : '', !!steps);
 	const touring = appTour.open;
 	// The stop the tour is on: the tile-menu stop shows one tile's dots.
 	const [tourStop, setTourStop] = useState<string | null>(null);
@@ -745,25 +843,102 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			const desktop = apps.map((a) => a.id);
 			// A first day: the starter apps may start Day 1 with as many as fit
 			markFirstDay(authUser?.defaultOrgId ?? '');
+			setFlow('done');
 			void startDesktop(mode, desktop, adapter, record.setMode).then(setFailedAdds);
 		},
 		[apps, adapter, record, authUser?.defaultOrgId],
 	);
 
+	/** Continue on the name step: remembered, shown at once, and saved to the profile when it changed. */
+	const giveName = useCallback(
+		(name: string) => {
+			record.markUsed(NAMED_KEY);
+			setConfirmed(name);
+			if (steps && steps[steps.length - 1] === 'name') setFlow('done');
+			if (authUser && name !== (authUser.displayName ?? '').trim()) void saveName(name, authUser);
+		},
+		[record, steps, authUser],
+	);
+
+	// What an invited person's workspace put on their Desktop: the tiles a team or the workspace gave
+	const teamTiles = useMemo(() => {
+		const ids: string[] = [];
+		for (const group of doc?.groups ?? []) for (const entry of group.apps) if (entry.by.some((mark) => mark === 'org' || mark.startsWith('team:')) && apps.some((a) => a.id === entry.id)) ids.push(entry.id);
+		return ids;
+	}, [doc, apps]);
+	const setupInfo = useMemo<IFirstUseSetup>(() => {
+		const workspace = authUser?.organization?.name ?? '';
+		const teams = authUser?.organization?.teams ?? [];
+		let from = '';
+		for (const group of doc?.groups ?? []) {
+			for (const entry of group.apps) {
+				if (from || !teamTiles.includes(entry.id)) continue;
+				const team = entry.by.find((mark) => mark.startsWith('team:'));
+				from = team ? (teams.find((t) => t.id === team.slice('team:'.length))?.name ?? '') : workspace;
+			}
+		}
+		// Without groups the server says nothing of where tiles came from: everything on the Desktop was set up
+		return doc ? { workspace, count: teamTiles.length, from: from || workspace } : { workspace, count: apps.length, from: workspace };
+	}, [authUser, doc, teamTiles, apps.length]);
+
+	/** The invited person's window closes: on to the tour, or straight to the Desktop (the tour is then done). */
+	const closeTourNow = appTour.close;
+	const setupDone = useCallback(
+		(tour: boolean) => {
+			setFlow('done');
+			if (!tour) closeTourNow();
+		},
+		[closeTourNow],
+	);
+
 	const menuAppId = tourMenuApp(record.mode, apps);
 	const hostStops = firstUse?.tourStops ?? NO_STOPS;
+	const stopsFor = firstUse?.tourStopsFor;
 	// Day 1 has no add tile, so its tour has no stop for one
 	const canAdd = !!onAddApps && !day1.composed;
-	const tour = useMemo(
-		() => (touring ? desktopTour({ mode: record.mode, apps, menuAppId, canAdd, name: greetingName, hostStops }) : null),
+	const tourPhone = windowWidth <= 600;
+	const tourFirst = record.isFirstUse(`${hostAppId}:replay`);
+	const tourAdmin = isOrgAdminOf(authUser);
+	const workspaceName = authUser?.organization?.name ?? '';
+	const tour = useMemo(() => {
+		if (!touring) return null;
+		const stops = stopsFor ? stopsFor({ kind: invited ? 'invite' : record.mode, admin: tourAdmin, phone: tourPhone, first: tourFirst, workspace: workspaceName }) : hostStops;
+		return desktopTour({ mode: record.mode, invite: invited, first: tourFirst, admin: tourAdmin, phone: tourPhone, workspace: workspaceName, teamTiles, apps, menuAppId, canAdd, name: greetingName, hostStops: stops });
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- the tiles' NAMES are read once, when the tour starts: rebuilding it as tiles arrive would restart the stop it is on
-		[touring, record.mode, menuAppId, canAdd, greetingName, hostStops],
+	}, [touring, record.mode, menuAppId, canAdd, greetingName, hostStops, stopsFor, invited]);
+	// The tour's "Make it yours" stop puts the Desktop into edit mode while it shows (an invited person's only points at the pencil)
+	const tourEdit = useRef(false);
+	const onTourStop = useCallback(
+		(id: string | null) => {
+			setTourStop(id);
+			const want = id === EDIT_STOP && !invited;
+			if (want && !editingRef.current) {
+				tourEdit.current = true;
+				setEditing(true);
+			} else if (!want && tourEdit.current) {
+				tourEdit.current = false;
+				setEditing(false);
+			}
+		},
+		[invited],
 	);
 	const closeTour = appTour.close;
-	const endTour = useCallback(() => {
-		setTourStop(null);
-		closeTour();
-	}, [closeTour]);
+	const endTour = useCallback(
+		(completed: boolean) => {
+			setTourStop(null);
+			if (tourEdit.current) {
+				tourEdit.current = false;
+				setEditing(false);
+			}
+			// Confetti only the first time a person finishes it
+			if (completed && record.isFirstUse(`${hostAppId}:finished`)) {
+				record.markUsed(`${hostAppId}:finished`);
+				confetti();
+			}
+			closeTour();
+		},
+		[closeTour, record, hostAppId],
+	);
 
 	/**
 	 * One app's tile.
@@ -1414,9 +1589,19 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			{/* Edit mode's bar: wallpaper, Details or Icons, Light or Dark, Done; it steps aside during a drag */}
 			{editing && doc && <EditBar onDone={() => setEditing(false)} away={!!drag} phone={isPhone} />}
 
-			{/* First use — the question first; the tour once it is answered */}
-			{asking && <FirstUseDialog onAnswer={answer} />}
-			{tour && <GuidedTour stops={tour.stops} welcome={tour.welcome} finish={tour.finish} onStop={setTourStop} onClose={endTour} />}
+			{/* First use: the window first; the tour once it closes */}
+			{steps && (
+				<FirstUseDialog
+					steps={steps}
+					givenName={givenNameOf(authUser)}
+					setup={setupInfo}
+					onStep={setStepNow}
+					onName={giveName}
+					onAnswer={answer}
+					onSetupDone={setupDone}
+				/>
+			)}
+			{tour && <GuidedTour stops={tour.stops} welcome={tour.welcome} finish={tour.finish} onStop={onTourStop} onClose={endTour} />}
 		</div>
 	);
 };

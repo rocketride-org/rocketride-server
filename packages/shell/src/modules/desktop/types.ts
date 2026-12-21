@@ -154,13 +154,47 @@ export interface DesktopAdapter {
  */
 export interface DesktopFirstUse {
 	/**
-	 * Ask "How will you use RocketRide?" before the tour and start the
+	 * Ask "Where do you want to start?" before the tour and start the
 	 * desktop from the answer (firstUseApps.ts). A host whose server already
 	 * fills a new desktop with everything it has leaves this off.
 	 */
 	askMode?: boolean;
-	/** Tour stops for the HOST's own chrome (its nav, its account menu), shown after the desktop's own. */
+	/**
+	 * Open the first visit with "What should we call you?", prefilled with
+	 * the name the sign-in has; Continue saves it to the person's profile.
+	 * Then a person in their own workspace gets the question (with
+	 * `askMode`), and a person invited into someone else's workspace hears
+	 * what was set up for them, with a choice of the tour or the Desktop.
+	 */
+	welcome?: boolean;
+	/**
+	 * Told true when the name step opens, and false (with the name) once the
+	 * person confirms one or the step goes. A host draws its avatar without
+	 * initials while it is true.
+	 */
+	onNameWaiting?: (waiting: boolean, name?: string) => void;
+	/**
+	 * Tour stops for the HOST's own chrome (its nav, its account menu). A
+	 * stop with the id 'account', and any after it, come last; the others
+	 * come before the Desktop's "Make it yours" stop.
+	 */
 	tourStops?: readonly IGuidedTourStop[];
+	/** The same stops, worded for who the tour is for; when given, used in place of `tourStops`. */
+	tourStopsFor?: (who: DesktopTourWho) => readonly IGuidedTourStop[];
+}
+
+/** Who a first-visit tour is for (the host's tour stops can fit their words to it). */
+export interface DesktopTourWho {
+	/** 'invite' for a person invited into someone else's workspace, else their first-use answer. */
+	kind: 'invite' | 'builder' | 'user' | undefined;
+	/** True for an admin of the workspace. */
+	admin: boolean;
+	/** True on a phone-sized window. */
+	phone: boolean;
+	/** True on the first tour, false when it is shown again from the account menu. */
+	first: boolean;
+	/** The workspace's name. */
+	workspace: string;
 }
 
 // =============================================================================
