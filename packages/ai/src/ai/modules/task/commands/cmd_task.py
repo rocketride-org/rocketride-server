@@ -68,7 +68,7 @@ from .cmd_monitor import MonitorCommands
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe, with_loaded_pipeline
 from ..engine_key import key_owner
 from ..task_control import RESOLVE_ATTACH, is_control_id
-from ..types import TaskError, TaskPermissionDenied, require_session
+from ..types import NotAControlId, TaskError, require_session
 
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
@@ -411,12 +411,8 @@ class TaskCommands(DAPConn):
             # task.control holder restart other teams' tasks.
             try:
                 control = self.get_control(request, 'task.control')
-            except PermissionError as exc:
-                if (
-                    not isinstance(exc, TaskPermissionDenied)
-                    and 'control id' in str(exc)
-                    and not is_control_id(self.get_token_slot(request))
-                ):
+            except NotAControlId as exc:
+                if not is_control_id(self.get_token_slot(request)):
                     raise TaskError(
                         TaskError.INVALID_ARGUMENT,
                         'restart() requires the control id (=control/<32 hex>) in token: '

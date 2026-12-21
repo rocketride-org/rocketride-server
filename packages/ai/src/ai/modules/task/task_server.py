@@ -193,7 +193,7 @@ from .task_engine import (
     pipeline_args_macro_refusal,
 )
 from .launcher import Launcher, create_launcher
-from .types import LAUNCH_TYPE, EngineState, TaskError, TaskPermissionDenied
+from .types import LAUNCH_TYPE, EngineState, NotAControlId, TaskError, TaskPermissionDenied
 from .task_credentials import resolve_credentials
 from .pipeline import MultipleSourcesError, is_implicit_source_node, resolve_implied_source
 from .commands.cmd_monitor import owner_key
@@ -1801,7 +1801,8 @@ class TaskServer(DAPBase):
             The control.
 
         Raises:
-            PermissionError: Unauthenticated; not a control id.
+            PermissionError: Unauthenticated.
+            NotAControlId: Not a control id (a ``PermissionError``).
             TaskPermissionDenied: Not the caller's control (or no such
                 control), the required permission is missing, or outside a
                 scoped key's endpoints (``TASK_PERMISSION_DENIED``, a
@@ -1813,7 +1814,7 @@ class TaskServer(DAPBase):
         if is_retired_task_token(control_id):
             raise TaskError(TaskError.INVALID_ARGUMENT, RETIRED_TASK_TOKEN_MESSAGE, field='token')
         if not is_control_id(control_id):
-            raise PermissionError(
+            raise NotAControlId(
                 'The token slot carries a control id: =control/ and 32 hex characters, as use() and submit() return it'
             )
 

@@ -517,6 +517,34 @@ async def test_on_restart_without_control_id_returns_coded_migration_hint(extra)
     server.restart_task.assert_not_called()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('message', ['Not authenticated', 'a refusal that mentions a control id'])
+async def test_on_restart_keeps_other_permission_errors_whatever_their_wording(message):
+    """Only the typed NotAControlId becomes the migration hint: a plain PermissionError is re-raised as it came."""
+    from ai.modules.task.types import TaskError
+
+    server = MagicMock()
+    server.restart_task = AsyncMock()
+    conn = _make_conn(account_info=_account_info(), server=server)
+    conn.get_control = MagicMock(side_effect=PermissionError(message))
+    conn.get_token_slot = MagicMock(return_value='acme.pipe.x')
+
+    with pytest.raises(PermissionError, match=message) as excinfo:
+        await TaskCommands.on_restart(conn, {'arguments': {'token': 'acme.pipe.x'}})
+    assert not isinstance(excinfo.value, TaskError)
+    server.restart_task.assert_not_called()
+
+
+def test_control_by_id_refuses_a_token_that_is_not_a_control_id_with_its_own_type():
+    """The shape refusal is NotAControlId (still a PermissionError), so on_restart tells it apart by type."""
+    from ai.modules.task.task_server import TaskServer
+    from ai.modules.task.types import NotAControlId
+
+    with pytest.raises(NotAControlId) as excinfo:
+        TaskServer.control_by_id(MagicMock(), 'acme.pipe.x', _account_info(), 'task.control')
+    assert isinstance(excinfo.value, PermissionError)
+
+
 # ---------------------------------------------------------------------------
 # on_rrext_get_task_status
 # ---------------------------------------------------------------------------
