@@ -63,7 +63,7 @@ What is NOT masked, by design:
   list.
 - **A short line of a multi-line secret, written on a line of its own.** The secret is held whole (with its real line
   breaks, with them escaped, and as the engine flattens them into one line of a warning's or an error's text), and
-  line by line only for up to :data:`MAX_LINES` distinct lines of :data:`MIN_LINE_LENGTH` characters or more.
+  line by line for every distinct line of :data:`MIN_LINE_LENGTH` characters or more.
 - **Fewer than** :data:`MIN_TAIL` **characters of a value a cut split.** Where a text is cut inside a value (a capped
   trace's preview; a lane's text the engine cut at :data:`ENGINE_TRACE_TEXT_BYTES`; a node's output line the engine's
   output sink ended at its longest line or after its partial wait), the value's start left at the text's end is
@@ -112,10 +112,6 @@ MIN_LENGTH = 8
 #: The shortest line of a multi-line secret held on its own (a PEM body line is 64 characters): engine output
 #: arrives a line per event, so such a value is never whole in one string
 MIN_LINE_LENGTH = 16
-
-#: The most lines :func:`lines_of` and :func:`handed_forms` hold from a multi-line secret (an RSA-4096 PEM private
-#: key has ~50 body lines)
-MAX_LINES = 52
 
 #: The longest plain field paired with a secret as an HTTP Basic user
 MAX_BASIC_USER = 256
@@ -502,7 +498,8 @@ def lines_of(value: str) -> List[str]:
 
     Lines are split at real line breaks and at JSON-escaped ones (``\\n``, a key quoted inside JSON). A line
     shorter than :data:`MIN_LINE_LENGTH` is left out, and so is a PEM armour line (``-----BEGIN ...``), which is
-    the same in every key. At most :data:`MAX_LINES` distinct lines are returned.
+    the same in every key. Every distinct qualifying line is returned so large PEM bundles and RSA-8192 keys keep
+    every body line masked.
 
     Args:
         value: A secret value.
@@ -521,8 +518,6 @@ def lines_of(value: str) -> List[str]:
         if len(line) >= MIN_LINE_LENGTH and not line.startswith('-----') and line not in seen:
             seen.add(line)
             result.append(line)
-            if len(result) >= MAX_LINES:
-                return result
     line = value[pos:].strip()
     if len(line) >= MIN_LINE_LENGTH and not line.startswith('-----') and line not in seen:
         result.append(line)
@@ -664,8 +659,8 @@ def handed_forms(secrets: Iterable[Any], users: Iterable[Any]) -> List[str]:
     }
     values: List[str] = list(dict.fromkeys(given + members))
     seen_lines: Set[str] = set()
-    # Extract up to MAX_LINES distinct lines per individual secret (members and non-JSON secrets first) so one
-    # multi-line secret or JSON metadata block never crowds out standalone line masking for another secret.
+    # Extract every distinct qualifying line per individual secret (members and non-JSON secrets first) so
+    # multi-cert PEM bundles, RSA-8192 keys, and multi-member JSON secrets keep every secret body line masked.
     for secret in list(dict.fromkeys(members + non_json_given + json_given)):
         for line in lines_of(secret):
             if line not in seen_lines:

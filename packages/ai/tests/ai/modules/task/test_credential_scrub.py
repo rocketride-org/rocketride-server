@@ -1168,52 +1168,59 @@ def test_an_answer_is_masked_with_the_forms_read_when_it_was_checked(control):
     assert credential_scrub.mask_answer({'x': 'sk-held-key-0123456789'}, forms) == {'x': '***'}
 
 
-def test_lines_of_and_handed_forms_cap_derived_lines(control):
-    """Multi-line secrets (and multi-member JSON secrets) derive at most MAX_LINES distinct lines."""
-    secret = '\n'.join(f'line-secret-{i:04d}-abcdef' for i in range(500))
-    lines = credential_scrub.lines_of(secret)
-    assert len(lines) == credential_scrub.MAX_LINES
-    assert lines[0] == 'line-secret-0000-abcdef'
+def test_lines_of_and_handed_forms_mask_full_pem_bundles_and_rsa_8192_keys(control):
+    """Multi-cert PEM bundles and RSA-8192 keys keep every key body line masked past 52 lines."""
+    # 1. Cert + cert + private key PEM bundle where certificates alone exceed 52 lines
+    cert1 = [
+        '-----BEGIN CERTIFICATE-----',
+        *[f'CERT1BODY{i:04d}' + ('A' * 51) for i in range(30)],
+        '-----END CERTIFICATE-----',
+    ]
+    cert2 = [
+        '-----BEGIN CERTIFICATE-----',
+        *[f'CERT2BODY{i:04d}' + ('B' * 51) for i in range(30)],
+        '-----END CERTIFICATE-----',
+    ]
+    key_body = [f'PRIVKEYLN{i:04d}' + ('K' * 51) for i in range(50)]
+    priv_begin = '-----BEGIN ' + 'PRIVATE KEY-----'
+    priv_end = '-----END ' + 'PRIVATE KEY-----'
+    rsa_begin = '-----BEGIN ' + 'RSA PRIVATE KEY-----'
+    rsa_end = '-----END ' + 'RSA PRIVATE KEY-----'
+    priv_key = [priv_begin, *key_body, priv_end]
+    pem_bundle = '\n'.join(cert1 + cert2 + priv_key)
 
-    # Duplicate lines do not consume the cap
-    padded = '\n'.join(['duplicate-line-0123456789'] * 100 + [f'unique-line-{i:04d}-xyz' for i in range(100)])
+    bundle_values = credential_scrub.handed_forms([pem_bundle], [])
+    credential_scrub.register_values(control, bundle_values)
+    for line in key_body:
+        assert line in bundle_values
+        assert credential_scrub.mask(f'stderr: {line}', [control]) == 'stderr: ***'
+
+    # 2. Standalone RSA-8192-length private key (99 body lines): every body line is masked
+    rsa_body = [f'RSA8192LN{i:04d}' + ('R' * 51) for i in range(99)]
+    rsa_pem = '\n'.join([rsa_begin, *rsa_body, rsa_end])
+    rsa_values = credential_scrub.handed_forms([rsa_pem], [])
+    credential_scrub.register_values(control, rsa_values)
+    for line in rsa_body:
+        assert line in rsa_values
+        assert credential_scrub.mask(f'stderr: {line}', [control]) == 'stderr: ***'
+
+    # 3. Duplicate lines are deduplicated and JSON secret members keep all lines masked
+    padded = '\n'.join(['duplicate-line-0123456789'] * 100 + [f'unique-line-{i:04d}-xyz' for i in range(80)])
     deduped = credential_scrub.lines_of(padded)
-    assert len(deduped) == credential_scrub.MAX_LINES
+    assert len(deduped) == 81
     assert deduped[0] == 'duplicate-line-0123456789'
-    assert deduped[1] == 'unique-line-0000-xyz'
+    assert deduped[-1] == 'unique-line-0079-xyz'
 
-    # Two multi-line secret members within MAX_LINES each keep all standalone lines masked (no cross-secret starvation)
-    two_members = json.dumps(
-        {
-            'primary_key': '\n'.join(f'primary-line-{i:04d}-abcdef' for i in range(30)),
-            'secondary_key': '\n'.join(f'secondary-line-{i:04d}-abcdef' for i in range(30)),
-        }
-    )
-    two_values = credential_scrub.handed_forms([two_members], [])
-    credential_scrub.register_values(control, two_values)
-    assert 'secondary-line-0029-abcdef' in two_values
-    assert credential_scrub.mask('leaked secondary-line-0029-abcdef', [control]) == 'leaked ***'
-
-    # Across many oversized JSON secret members, each member is capped at MAX_LINES
-    doc = json.dumps(
-        {f'secret_key_{k}': '\n'.join(f'm{k:02d}-line-{i:04d}-abcdef' for i in range(200)) for k in range(5)}
-    )
-    values = credential_scrub.handed_forms([doc], [])
-    # 1 whole doc + 5 JSON members + at most MAX_LINES per member + MAX_LINES from raw JSON
-    assert len(set(values)) <= 1 + 5 + 6 * credential_scrub.MAX_LINES
-    assert 'm04-line-0051-abcdef' in values
-    assert 'm04-line-0052-abcdef' not in values
-
-    # Pretty-printed JSON metadata lines do not crowd out a multi-line secret member's lines
     pretty = json.dumps(
         {
-            **{f'meta_{i:03d}': f'public-metadata-value-{i:03d}' for i in range(credential_scrub.MAX_LINES + 10)},
-            'private_key': 'secret-pem-line-0001\nsecret-pem-line-0002',
+            **{f'meta_{i:03d}': f'public-metadata-value-{i:03d}' for i in range(65)},
+            'private_key': '\n'.join(f'm04-line-{i:04d}-abcdef' for i in range(80)),
         },
         indent=2,
     )
     pretty_values = credential_scrub.handed_forms([pretty], [])
-    assert 'secret-pem-line-0001' in pretty_values and 'secret-pem-line-0002' in pretty_values
+    assert 'm04-line-0052-abcdef' in pretty_values
+    assert 'm04-line-0079-abcdef' in pretty_values
 
 
 def test_register_values_keeps_longest_first_order_without_quadratic_insertion(control):

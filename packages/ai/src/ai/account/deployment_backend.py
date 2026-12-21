@@ -2250,12 +2250,22 @@ class FileDeploymentBackend:
                 meta = self._normalize_meta(meta, org_id, project_id)
                 meta.setdefault('history', [])
 
+            existing_inline = list(meta.get('history') or []) if isinstance(meta.get('history'), list) else []
+            inline_count = len(existing_inline)
+            meta['history'] = list(existing_inline)
+
             result = await mutate(meta)
-            # Commit pending history (including any migrated legacy inline rows)
-            # atomically inside meta.json before appending to history.jsonl so an
-            # append failure or crash never loses audit rows or delete-retry records.
+            # Leave any pre-upgrade inline meta['history'] rows in place so a binary
+            # rollback still reads the pre-upgrade trail (including delete-retry rows),
+            # and stage only the rows added by this mutation in pendingHistory before
+            # appending them to history.jsonl.
             prior_pending = list(meta.get('pendingHistory') or [])
-            new_rows = list(meta.pop('history', None) or [])
+            after_history = meta.get('history') if isinstance(meta.get('history'), list) else []
+            new_rows = list(after_history[inline_count:])
+            if existing_inline:
+                meta['history'] = existing_inline
+            else:
+                meta.pop('history', None)
             pending_batches = list(prior_pending)
             if new_rows:
                 pending_batches.append({'id': uuid.uuid4().hex, 'rows': new_rows})

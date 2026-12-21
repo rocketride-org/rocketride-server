@@ -1899,7 +1899,9 @@ async def test_meta_json_stays_bounded_across_publish_delete_cycles_and_migrates
     assert hist['total'] == 40
     assert [r['seq'] for r in hist['rows']] == list(range(39, -1, -1))
 
-    # Legacy inline meta['history'] reads cleanly and migrates on the next mutation without losing rows
+    # Legacy inline meta['history'] stays in meta.json across mutations so a rollback to a previous binary
+    # still sees the pre-upgrade trail, while only the new rows append to history.jsonl without duplicating.
+    legacy_row = {'at': 1.0, 'action': 'publish', 'teamId': '', 'version': 1, 'actor': ACTOR}
     legacy_path = 'orgs/org-1/files/.deployments/acme.legacy/meta.json'
     await store.write_file(
         legacy_path,
@@ -1910,16 +1912,19 @@ async def test_meta_json_stays_bounded_across_publish_delete_cycles_and_migrates
                 'kind': 'pipe',
                 'versions': [],
                 'publishes': {},
-                'history': [{'at': 1.0, 'action': 'publish', 'teamId': '', 'version': 1, 'actor': ACTOR}],
+                'history': [legacy_row],
             }
         ),
     )
     assert (await backend.history('org-1', 'acme.legacy'))['total'] == 1
     await backend.history_append('org-1', 'acme.legacy', 'reply', ACTOR, version=1, data={'body': 'hi'})
-    migrated = await backend.history('org-1', 'acme.legacy')
-    assert [r['action'] for r in migrated['rows']] == ['reply', 'publish']
-    assert 'history' not in json.loads(await store.read_file(legacy_path))
-    assert 'pendingHistory' not in json.loads(await store.read_file(legacy_path))
+    after = await backend.history('org-1', 'acme.legacy')
+    assert [r['action'] for r in after['rows']] == ['reply', 'publish']
+    raw_meta = json.loads(await store.read_file(legacy_path))
+    assert raw_meta['history'] == [legacy_row]
+    assert 'pendingHistory' not in raw_meta
+    log_rows = await backend._read_history_log('org-1', 'acme.legacy')
+    assert [r['action'] for r in log_rows] == ['reply']
 
 
 @pytest.mark.asyncio
@@ -1962,21 +1967,25 @@ async def test_delete_version_and_legacy_migration_recover_when_history_append_f
     store.append_file = flaky_append  # type: ignore[method-assign]
 
     # delete_version still returns and removes the artifact after meta.json commits;
-    # pendingHistory preserves both the delete row and migrated legacy row until flushed.
+    # pendingHistory preserves the delete row while legacy inline history stays in meta.json.
     deleted = await backend.delete_version('org-1', 'acme.recover', 1, ACTOR)
     assert deleted['deleted'] is True
     assert not (tmp_path / artifact_file).exists()
-    assert json.loads(await store.read_file(meta_rel)).get('pendingHistory')
+    meta_during = json.loads(await store.read_file(meta_rel))
+    assert meta_during.get('pendingHistory')
+    assert [r['action'] for r in meta_during.get('history', [])] == ['legacy_note']
     hist_during_outage = await backend.history('org-1', 'acme.recover', None, {'page_size': 20})
-    assert [r['action'] for r in hist_during_outage['rows']] == ['delete', 'legacy_note', 'publish']
+    assert [r['action'] for r in hist_during_outage['rows']] == ['delete', 'publish', 'legacy_note']
 
     # Once history.jsonl recovers, retrying delete_version is idempotent and flushes pendingHistory
     fail_append = False
     retried = await backend.delete_version('org-1', 'acme.recover', 1, ACTOR)
     assert retried['deleted'] is True
     hist_after = await backend.history('org-1', 'acme.recover', None, {'page_size': 20})
-    assert [r['action'] for r in hist_after['rows']] == ['delete', 'legacy_note', 'publish']
-    assert 'pendingHistory' not in json.loads(await store.read_file(meta_rel))
+    assert [r['action'] for r in hist_after['rows']] == ['delete', 'publish', 'legacy_note']
+    meta_after = json.loads(await store.read_file(meta_rel))
+    assert 'pendingHistory' not in meta_after
+    assert [r['action'] for r in meta_after.get('history', [])] == ['legacy_note']
 
 
 @pytest.mark.asyncio
