@@ -190,7 +190,9 @@ export function isWritable(doc: LayoutDoc): boolean {
  * Only ids the host passed are shown: an id it did not pass (an app that no
  * longer reaches the person) stays in the document and is not drawn. An app
  * the host passed that sits in no group goes to the end of My apps, in the
- * host's order.
+ * host's order, except, when the document says `push`, a team or workspace
+ * app: the server places those itself, so one missing from every group was
+ * removed by the person and stays off (Find lists it instead).
  *
  * @param doc - The tidy document.
  * @param apps - The host's apps, in its order.
@@ -211,8 +213,21 @@ export function showGroups<A extends { id: string }>(doc: LayoutDoc, apps: reado
 	});
 
 	const mine = shown.find((group) => group.mine) ?? shown[0];
-	if (mine) for (const app of apps) if (!placed.has(app.id)) mine.apps.push(app);
+	const pushed = doc.push === true;
+	if (mine) for (const app of apps) if (!placed.has(app.id) && !(pushed && placedByServer(app))) mine.apps.push(app);
 	return shown;
+}
+
+/**
+ * Whether the server places this app in the groups itself (a team or
+ * workspace app), read structurally from the host's entry.
+ *
+ * @param app - The host's app.
+ * @returns True for a team or workspace app.
+ */
+function placedByServer(app: { id: string }): boolean {
+	const rung = (app as { rung?: unknown }).rung;
+	return rung === 'team' || rung === 'org';
 }
 
 /**

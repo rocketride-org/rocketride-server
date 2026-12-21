@@ -170,6 +170,17 @@ test('rule 5, reading and drawing take no person or permission: only the documen
 	);
 });
 
+test('with push on, a team or workspace app the person removed stays off; with it off it lands in My apps', () => {
+	const teamApp = { id: 'acme.team-tool', name: 'Team tool', rung: 'team' };
+	const orgApp = { id: 'acme.org-tool', name: 'Org tool', rung: 'org' };
+	const ownApp = { id: 'acme.own', name: 'Own', rung: 'personal' };
+	const doc = read({ ...stored(), push: true });
+	const mine = (shown: ReturnType<typeof showGroups>) => shown[0].apps.map((app) => app.id);
+	assert.deepEqual(mine(showGroups(doc, [teamApp, orgApp, ownApp])), ['acme.own']);
+	const off = read(stored());
+	assert.deepEqual(mine(showGroups(off, [teamApp, orgApp, ownApp])), ['acme.team-tool', 'acme.org-tool', 'acme.own']);
+});
+
 // =============================================================================
 // READ
 // =============================================================================
