@@ -969,6 +969,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **builder**: a `Sanitize` build no longer reports `container-overflow` for a `vector` filled by a vcpkg library (the AWS SDK in the S3 node), which is built without ASan. The build turns off the libc++ container annotations, so it does not check `container-overflow` at all; the other ASan checks and UBSan are unchanged (#4577)
 - **agent** — CrewAI reliability — stop, trace, config shape (RR-1363)
 - **ai** — Cap matplotlib<3.11 — 3.11.0 ft2font aborts model server on detection load
 - **ai** — Install test deps via depends() so engine constraints apply

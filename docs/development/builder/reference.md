@@ -280,6 +280,11 @@ engine, its test programs (`aptest`, `engtest`, `nodetest`) and the C++ nodes.
 A `Sanitize` engine is for tests only: never deploy it, and never run untrusted
 pipelines on it.
 
+A `Sanitize` build does not check `container-overflow` (a read of the unused
+capacity of a `vector`, `string` or `deque`): the vcpkg libraries are built
+without ASan, so the C++ code here turns off the libc++ container annotations
+(`-D_LIBCPP_HAS_NO_ASAN`) to agree with them.
+
 A `Sanitize` build needs these variables in **every** call, the build call too
 (the build already runs the new engine, for example to set up pip). The report
 directory must exist and its path must be absolute:
