@@ -15,14 +15,14 @@ test('keyboardGridAttributes: none for a plain grid, a label when activatable, n
 	assert.deepEqual(keyboardGridAttributes({ activatable: true }), {});
 });
 
-test('classifyRowKey: move keys, Ctrl only with Home/End, Enter gated by the grid, other keys and modifiers ignored', () => {
+test('classifyRowKey: move keys, Ctrl only with Home/End, Enter gated by the grid, other keys, modifiers and a repeated Enter ignored', () => {
 	for (const key of ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'] as const) {
 		assert.deepEqual(classifyRowKey({ key }, on), { kind: 'move', key });
 	}
 	assert.deepEqual(classifyRowKey({ key: 'End', ctrlKey: true }, on), { kind: 'move', key: 'End' });
 	assert.deepEqual(classifyRowKey({ key: 'Enter' }, on), { kind: 'activate' });
 	assert.equal(classifyRowKey({ key: 'Enter' }, { activatable: false }), null);
-	const ignored = [{ key: 'ArrowDown', altKey: true }, { key: 'ArrowDown', metaKey: true }, { key: 'ArrowDown', shiftKey: true }, { key: 'ArrowDown', ctrlKey: true }, { key: 'Enter', ctrlKey: true }, { key: 'Tab' }, { key: 'ArrowLeft' }, { key: ' ' }];
+	const ignored = [{ key: 'ArrowDown', altKey: true }, { key: 'ArrowDown', metaKey: true }, { key: 'ArrowDown', shiftKey: true }, { key: 'ArrowDown', ctrlKey: true }, { key: 'Enter', ctrlKey: true }, { key: 'Enter', repeat: true }, { key: 'Tab' }, { key: 'ArrowLeft' }, { key: ' ' }];
 	for (const event of ignored) assert.equal(classifyRowKey(event, on), null, JSON.stringify(event));
 });
 

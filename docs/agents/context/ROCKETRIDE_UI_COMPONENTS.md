@@ -797,7 +797,8 @@ area, or from a focused row, Arrow Up/Down move one row, Page Up/Down
 move by the rows the viewport shows, and Home/End (also with Ctrl) go to the first/last displayed row (the
 current page when paginated). A click focuses its row, and tabbing back
 into the grid continues from the row focused last. Enter calls
-`onRowActivate` on the focused row. Keys pressed
+`onRowActivate` on the focused row, once per press (a held Enter does not
+repeat). Keys pressed
 on a control inside a row (an action button) are left alone. When a redraw drops
 the focused row (data replace, sort, filter, page turn, `deleteRow`), focus
 returns to the same row if its Tabulator index value (`id` unless

@@ -28,6 +28,8 @@ export interface IRowKeyEvent {
 	altKey?: boolean;
 	metaKey?: boolean;
 	shiftKey?: boolean;
+	/** The key is held down and repeating. */
+	repeat?: boolean;
 }
 
 /** A focused row as remembered across a re-render: its position and key. */
@@ -65,7 +67,8 @@ export function keyboardGridAttributes(opts: { activatable: boolean; label?: str
  * Classify a key press on a focused row.
  *
  * Alt, Meta and Shift combinations are never grid keys (Shift ranges are not
- * supported); Ctrl is accepted only with Home and End.
+ * supported); Ctrl is accepted only with Home and End. A held Enter
+ * activates once: its repeats are ignored (move keys do repeat).
  *
  * @param event - The key and its modifiers.
  * @param opts - Whether Enter activates on this grid.
@@ -78,7 +81,7 @@ export function classifyRowKey(event: IRowKeyEvent, opts: { activatable: boolean
 		return { kind: 'move', key: event.key as RowMoveKey };
 	}
 	if (event.ctrlKey) return null;
-	if (event.key === 'Enter') return opts.activatable ? { kind: 'activate' } : null;
+	if (event.key === 'Enter') return opts.activatable && !event.repeat ? { kind: 'activate' } : null;
 	return null;
 }
 
