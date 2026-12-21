@@ -53,8 +53,7 @@
 // turn just ended) or stuck (a failure since the conversation opened is the
 // last row, or the load failed; an error row it was loaded ending on is old news).
 // That drives the rail mascot and the mascot in this conversation's welcome.
-// The session is held open while a view of it is mounted; focus comes from
-// the agent sidebar (AgentTool), which knows the fronted document.
+// The session is held open while a view of it is mounted.
 //
 // Beside the composer, ApprovalModeSwitch sets the approval mode for every agent chat (the Settings setting),
 // and ModelPicker sets this conversation's model.

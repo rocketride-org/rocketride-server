@@ -25,12 +25,14 @@
 // =============================================================================
 //
 // Registered ONCE by the host, it subscribes to the agent-status store itself.
-// The rail button's name stays "Agent", so while any copy is mounted one shared
-// polite live region says when the agent needs the person or is stuck.
+// The rail button's name stays "Agent", so the copy given `announce` keeps a
+// polite live region that says when the agent needs the person or is stuck.
 // =============================================================================
 
-import React, { useEffect } from 'react';
-import { getAgentSessionState, getAgentStatus, subscribeAgentStatus, useAgentStatus } from '../../modules/agent/agentStatus';
+import React from 'react';
+import { createPortal } from 'react-dom';
+import { commonStyles } from 'shell';
+import { useAgentStatus } from '../../modules/agent/agentStatus';
 import type { AgentMascotState } from '../../modules/agent/agentStatus';
 import { AgentMascot } from './AgentMascot';
 
@@ -46,88 +48,27 @@ export function agentStateAnnouncement(state: AgentMascotState): string {
 	return '';
 }
 
-/** The shared live region: how many mascots hold it, and how to take it down. */
-type Announcer = { holds: number; dispose: () => void };
-
-/** On globalThis, as the store is: a module loaded once per remote must still make one region. */
-const ANNOUNCER_KEY = Symbol.for('rocketride.agent.announcer');
-const realm = globalThis as unknown as { [ANNOUNCER_KEY]?: Announcer };
-
-/**
- * Holds the shared live region open: the first hold adds it to the document and follows the store, the
- * last release removes it.
- *
- * @param doc - The document the region lives in.
- * @returns Release; calling it again does nothing.
- */
-export function holdAgentAnnouncer(doc: Document): () => void {
-	if (!realm[ANNOUNCER_KEY]) {
-		const region = doc.createElement('div');
-		region.setAttribute('role', 'status');
-		region.setAttribute('aria-live', 'polite');
-		// Visually hidden, still read
-		Object.assign(region.style, { position: 'absolute', width: '1px', height: '1px', margin: '-1px', padding: '0', border: '0', overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' });
-		doc.body.appendChild(region);
-		let said = '';
-		/** What was said for each session, while that session is still in that state. */
-		const told = new Map<string, string>();
-		const update = (): void => {
-			const { state, sessionId } = getAgentStatus();
-			// Offline empties the region but keeps what was said, so a connection that comes back to the same state is not news
-			if (state === 'offline') {
-				region.textContent = '';
-				return;
-			}
-			// a session whose own state moved off what was said for it (or that closed) is news again next time
-			told.forEach((text, id) => {
-				if (agentStateAnnouncement(getAgentSessionState(id)) !== text) told.delete(id);
-			});
-			const text = agentStateAnnouncement(state);
-			const heard = text === said || (sessionId !== undefined && text !== '' && told.get(sessionId) === text);
-			said = text;
-			if (sessionId !== undefined && text !== '') told.set(sessionId, text);
-			if (heard) {
-				if (text !== region.textContent) region.textContent = '';
-				return;
-			}
-			region.textContent = text;
-		};
-		// The state the glyph shows when it mounts is not news; only a change to it is said
-		const first = getAgentStatus();
-		said = agentStateAnnouncement(first.state);
-		if (first.sessionId !== undefined && said !== '') told.set(first.sessionId, said);
-		const unsubscribe = subscribeAgentStatus(update);
-		realm[ANNOUNCER_KEY] = {
-			holds: 0,
-			dispose: () => {
-				unsubscribe();
-				region.parentNode?.removeChild(region);
-			},
-		};
-	}
-	const held = realm[ANNOUNCER_KEY] as Announcer;
-	held.holds++;
-	let released = false;
-	return () => {
-		if (released || realm[ANNOUNCER_KEY] !== held) return;
-		released = true;
-		held.holds--;
-		if (held.holds > 0) return;
-		held.dispose();
-		delete realm[ANNOUNCER_KEY];
-	};
-}
-
 /**
  * The agent mascot driven by the live aggregate agent status.
  *
  * @param props.size - Rendered size in px.
  * @param props.zoom - Draws the glyph larger inside the same box (see AgentMascot).
+ * @param props.announce - Also keeps the polite live region. It is drawn in the document's body, not
+ *   inside the glyph: a rail tab's children are presentational, and a compact rail may be hidden.
  */
-export const LiveAgentMascot: React.FC<{ size?: number; zoom?: number }> = ({ size, zoom }) => {
-	const { state } = useAgentStatus();
-	useEffect(() => holdAgentAnnouncer(document), []);
-	return <AgentMascot state={state} size={size} zoom={zoom} />;
+export const LiveAgentMascot: React.FC<{ size?: number; zoom?: number; announce?: boolean }> = ({ size, zoom, announce }) => {
+	const state = useAgentStatus();
+	const region = announce && typeof document !== 'undefined' && (
+		<span role="status" aria-live="polite" aria-atomic="true" style={commonStyles.srOnly}>
+			{agentStateAnnouncement(state)}
+		</span>
+	);
+	return (
+		<>
+			{region && createPortal(region, document.body)}
+			<AgentMascot state={state} size={size} zoom={zoom} />
+		</>
+	);
 };
 
 export default LiveAgentMascot;

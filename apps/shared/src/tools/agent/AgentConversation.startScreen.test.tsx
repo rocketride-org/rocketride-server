@@ -14,7 +14,7 @@ import React, { useCallback, useState } from 'react';
 
 import { elementsUnder, installFakeDom, propsOf, type FakeElement } from '../../../../../packages/shell/src/util/testDom';
 import { AgentSession } from '../../modules/agent/agent';
-import { getAgentSessionState, setAgentConnection } from '../../modules/agent/agentStatus';
+import { getAgentSessionState } from '../../modules/agent/agentStatus';
 import { setAgentHost, type AgentHost, type AgentStartViewProps } from '../../modules/agent/host';
 
 const load = createRequire(__filename);
@@ -85,8 +85,6 @@ function startScreen(initial: boolean) {
 const page = installFakeDom();
 const doc = page.document;
 const { createRoot } = load('react-dom/client') as typeof import('react-dom/client');
-// the mascot states below need the agent connected; nothing else here reads it
-setAgentConnection(true);
 
 const act = (fn: () => unknown) => React.act(async () => void (await fn()));
 
