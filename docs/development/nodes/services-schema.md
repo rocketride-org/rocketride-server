@@ -574,7 +574,8 @@ another, and fails the node if it is not refused.
 
 **May write.** Whether a database connection may be used to write is no
 scope. The PostgreSQL, MySQL and MariaDB forms carry a plain boolean field
-`mayWrite` ("May write", false unless set). A connection that holds a
+`mayWrite` ("May write", true for a new connection: one that must only read
+sets it to false). A connection that holds a
 read-only login (`readUser`, `readPassword`) hands it always, and its main
 login (`user`, `password`) only when `mayWrite` is true. A connection with no
 read-only login hands its main login whatever `mayWrite` says, to read with:

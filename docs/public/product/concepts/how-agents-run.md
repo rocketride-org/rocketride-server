@@ -352,8 +352,8 @@ refusal names each node and why, and opens this page.
    including ones added later" allows every choice, or every value). A new
    connection starts allowing everything: every choice, and any collection or
    database, until you untick "All" and list the ones it may use. The PostgreSQL, MySQL and
-   MariaDB connections also have **May write**: off, the node gets only the read
-   login.
+   MariaDB connections also have **May write**, on for a new connection: off, the
+   node gets only the read login.
 
 A connection added is found at the next start of a run. An edit reaches the runs
 using it; disabling or deleting it ends its use.

@@ -576,7 +576,7 @@ what the connection stores for it:
   one; when the connection allows several, the start passes and validation warns that each call
   must name one the connection allows; when it allows none, the start is refused `not_allowed`.
 - **May write.** PostgreSQL, MySQL and MariaDB connections have a plain field `mayWrite` ("May
-  write", off unless set). A connection with a read-only login hands the node that login always
+  write", on for a new connection: one that must only read sets it to false). A connection with a read-only login hands the node that login always
   and its main login only when May write is on. A connection with no read-only login hands its
   main login to read with, and the node writes only when May write is on.
 

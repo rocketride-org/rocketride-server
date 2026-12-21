@@ -153,7 +153,8 @@ an empty list allows nothing.
 - A node with no value for a scoped setting runs when its connection allows
   exactly one exact value, and is refused `not_allowed` otherwise.
 - The PostgreSQL, MySQL and MariaDB connections have a plain boolean field
-  `mayWrite` ("May write", false unless set). The node is handed the write login
+  `mayWrite` ("May write", true for a new connection: one that must only read
+  sets it to false). The node is handed the write login
   only when it is true; the read login always.
 
 ## Sharing and overriding
@@ -349,10 +350,11 @@ The reasons, and what fixes each, are in
 
 ### Before a run: validation
 
-`client.validate(...)` answers `credentials`: one entry per node that takes a
-connection with its config as it is, `{node, type, label, name, status, reason?, message?, level?, connection?, missing?}`
-(`CREDENTIAL_BINDING`). `name` is the name the node gives, or `None`. `status`
-is:
+`client.validate(...)` of a pipeline answers `credentials`: one entry per node
+that takes a connection with its config as it is, `{node, type, label, name, status, reason?, message?, level?, connection?, missing?}`
+(`CREDENTIAL_BINDING`). A validate of an app's own pipe by reference (`app=...`)
+answers `errors` and `warnings` only. `name` is the name the node gives, or
+`None`. `status` is:
 
 - `bound`: the name finds an active connection that allows what the node asks
   for;
@@ -500,7 +502,10 @@ owner allows that node for the pipeline. It warns; it never blocks.
 ```python
 deployment = await client.deploy.deploy(project_id, version, team_id)
 for use in deployment.get('unavailable', []):
-    print(f'{use["node"]} names "{use["name"]}", a {use["label"]} connection this audience does not have')
+    if use['reason'] == 'admin_consent_needed':
+        print(f'{use["node"]} runs once the owner of its {use["label"]} connection "{use["name"]}" allows it')
+    else:
+        print(f'{use["node"]}: its {use["label"]} connection is not available to this audience ({use["reason"]})')
 ```
 
 It is returned by `client.deploy.deploy(project_id, version, team_id)`
