@@ -28,7 +28,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ConnectionManager } from '../../connection/connection';
 import SettingsProvider from '../../providers/SettingsProvider';
 import { SettingsCloseContext } from '../settings/SettingsCloseContext';
-import { useWorkspace } from '../workspace/WorkspaceContext';
+import { useShellLook } from '../workspace/WorkspaceContext';
 import { injectSettingsStyles } from '../settings/settingsStyles';
 import { takeSettingsLink } from '../../util/settingsLink';
 import { WORKSPACES_SECTION_ID } from '../../modules/account/WorkspaceSettings';
@@ -163,8 +163,7 @@ export const OverlayManager: React.FC<OverlayManagerProps> = ({ children }) => {
 	}, [overlay, closeOverlay]);
 
 	// The active app picks how Settings is drawn (the Desktop asks for its own look)
-	const { loadedApps, activeAppId } = useWorkspace();
-	const look = loadedApps[activeAppId]?.settingsLook ?? 'vscode';
+	const look = useShellLook();
 	injectSettingsStyles();
 
 	return (

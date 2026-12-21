@@ -30,7 +30,7 @@
 // in the schemas).
 //
 // Behaviour (per the approved design):
-// - Look: the host picks one (SettingsLook), the sections are the same in
+// - Look: the host picks one (ShellLook), the sections are the same in
 //   both. 'vscode' (the default) is a settings editor: the title, a search
 //   bar, a SidebarMenu whose groups expand (dev tools under "Rocket
 //   Builder"), then the section under its title. 'desktop' is the Desktop's
@@ -81,7 +81,7 @@ import { PLATFORM_APP_ID, PLATFORM_APP_NAME } from '../modules/billing/platform'
 import { ThemeCard } from '../components/settings/AppearanceCards';
 import { labelFromKey, settingStoreOf } from '../components/workspace/settingsRegistry';
 import type { RegistryEntry, RegistrySection, SettingsRegistry } from '../components/workspace/settingsRegistry';
-import type { SettingsLook, SettingValue } from '../components/workspace/types';
+import type { ShellLook, SettingValue } from '../components/workspace/types';
 import { SettingsNav } from '../components/settings/SettingsNav';
 import { SettingsCloseContext } from '../components/settings/SettingsCloseContext';
 import { RowMenu, SettingsButton, SettingsCard } from '../components/settings/SettingsParts';
@@ -400,7 +400,7 @@ export interface SettingsPageProps {
 	 *  signed-out warning here; absent = no banner row). */
 	banner?: React.ReactNode;
 	/** How the page is drawn (default 'vscode'). */
-	look?: SettingsLook;
+	look?: ShellLook;
 }
 
 /**
@@ -909,7 +909,7 @@ export interface ISettingsProviderProps {
 	/** The nav section to open at (from shell:openOverlay's `section`). */
 	initialSectionId?: string;
 	/** How the page is drawn (default 'vscode'). */
-	look?: SettingsLook;
+	look?: ShellLook;
 }
 
 /**
