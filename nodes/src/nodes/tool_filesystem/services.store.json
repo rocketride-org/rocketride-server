@@ -67,7 +67,8 @@
 			"type": "array",
 			"optional": true,
 			"minItems": 0,
-			"items": {
+			"item": {
+				"name": "entry",
 				"type": "object",
 				"properties": ["filesystem.whitelistPattern"]
 			}

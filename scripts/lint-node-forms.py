@@ -84,6 +84,10 @@ rule:
                        was to read its value from (``${ROCKETRIDE_<NAME>}``). No
                        pipeline takes one: a secret is the node's connection's,
                        any other value is written in the node's setting.
+  items-unresolved     an array field whose item is written ``"items"`` and names
+                       properties. The engine resolves the names only under
+                       ``"item"``, so under ``"items"`` they stay names and no
+                       element of the array is checked at all.
 
 The last rule is what the cut is gated on: the central file goes, and a name
 resolves to the file's own ``propertyDefinitions`` or to the global name space,
@@ -951,6 +955,68 @@ def env_declarations(parsed: dict) -> list[Finding]:
     return out
 
 
+#: Arrays still written with ``"items"``, each with the reason it cannot move yet. Their elements are not checked.
+ITEMS_KEPT = {
+    # A field of its item is a secret (the token in each row, masked in the form), and the engine refuses a secret
+    # inside an array item (services.cpp, expandProperty) once the item is resolved
+    ('tool_github/services.json', 'github.credentialMap'),
+}
+
+
+def unresolved_items(parsed: dict) -> list[Finding]:
+    """
+    Every array field whose item is written ``"items"`` and names properties, which the engine leaves unresolved.
+
+    The engine expands an array's ``"item"`` (services.cpp, expandChildren) and nothing under ``"items"``, so names
+    written there reach the resolver as names, and the resolver, finding no fields, checks no element: ``[5]`` passed
+    for a list of objects. An ``"items"`` holding one inline scalar descriptor (``{"type": "string"}``) names nothing
+    and is read the same under either key, so it is left alone.
+
+    Args:
+        parsed: ``{name: parsed file}``.
+
+    Returns:
+        One finding per such field, naming it.
+    """
+    out: list[Finding] = []
+
+    def walk(node, where: str, name: str, names: bool = False) -> None:
+        # names: the node is a map whose keys are names, not field metadata (a selector's enum map, or
+        # propertyDefinitions), so a branch or definition called "items" or "default" is walked as one
+        if isinstance(node, dict):
+            items = node.get('items')
+            if (
+                not names
+                and isinstance(items, dict)
+                and isinstance(items.get('properties'), list)
+                and (name, where) not in ITEMS_KEPT
+            ):
+                out.append(
+                    Finding(
+                        'items-unresolved',
+                        name,
+                        f'{where or "a field"} names its item\'s properties under "items", which the engine does not '
+                        'resolve, so no element is checked: write "item": {"name": "entry", "properties": [...]}',
+                    )
+                )
+            for key, child in node.items():
+                if key == 'default' and not names:
+                    continue
+                walk(
+                    child,
+                    key if where in ('', 'propertyDefinitions') else f'{where}.{key}',
+                    name,
+                    not names and key in ('enum', 'propertyDefinitions'),
+                )
+        elif isinstance(node, list):
+            for index, child in enumerate(node):
+                walk(child, f'{where}[{index}]', name)
+
+    for name in sorted(parsed):
+        walk(parsed[name], '', name)
+    return out
+
+
 def parse_all(root, rev: str | None = None, problems: list | None = None) -> dict:
     """
     Every service file under one repository root, parsed.
@@ -996,6 +1062,7 @@ def lint(root, rev: str | None = None, secrets: dict | None = None) -> list[Find
         out.extend(check_form(name, service, context, forms))
     out.extend(unresolved_properties(parsed))
     out.extend(env_declarations(parsed))
+    out.extend(unresolved_items(parsed))
     return out
 
 

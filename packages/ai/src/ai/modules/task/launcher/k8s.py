@@ -290,10 +290,10 @@ def label_value(text: str) -> str:
 
 def job_name(task_id: str) -> str:
     """
-    A new Job name for a task: ``rr-<task id>-<6 hex>``.
+    A new Job name for a task: ``rr-<task id>-<12 hex>``.
 
-    The id is cut to what a DNS label allows; the suffix tells two runs of
-    one task apart.
+    The id is cut to what a DNS label allows; the suffix tells two runs with
+    the same stem apart, with the 48 bits a docker container name has.
 
     Args:
         task_id: The task's id.
@@ -302,7 +302,7 @@ def job_name(task_id: str) -> str:
         The name, short enough for the pod name made from it.
     """
     stem = re.sub(r'[^a-z0-9]+', '-', task_id.lower()).strip('-')[:40].strip('-') or 'task'
-    return f'rr-{stem}-{uuid.uuid4().hex[:6]}'
+    return f'rr-{stem}-{uuid.uuid4().hex[:12]}'
 
 
 def double_dollars(command: Sequence[str]) -> List[str]:
