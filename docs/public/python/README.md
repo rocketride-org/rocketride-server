@@ -10,7 +10,7 @@
 
 The RocketRide Python SDK starts and calls AI agents from Python. Start an agent or pipeline from a `.pipe` file on a RocketRide engine, send it a question with `chat()` or data with `send()`, and read the answer. Self-host the engine with Docker or the VS Code extension, or use RocketRide Cloud; coding agents reach the same engine over MCP. MIT licensed.
 
-**Build your first agent:** follow [Build your first agent](https://docs.rocketride.ai/quickstart/first-agent/) or start from a ready agent template in [examples/agent-templates](https://github.com/rocketride-org/rocketride-server/tree/develop/examples/agent-templates) (support triage, research assistant, review loop and more), then run it from Python with the Quick Start below.
+**Build your first agent:** follow [Build your first agent](https://docs.rocketride.ai/quickstart/first-agent/) or start from a ready agent template in [examples/agent-templates](https://github.com/rocketride-org/rocketride-server/tree/develop/examples/agent-templates) (support triage, research assistant, review loop and more), then run it from Python. The templates use a `chat` source, so ask them with `client.chat()` as shown in [Chat](https://docs.rocketride.ai/clients/python/chat), not with the `send()` call in the Quick Start below.
 
 <p align="center">
   <a href="https://pypi.org/project/rocketride/"><img src="https://img.shields.io/pypi/v/rocketride?color=222223&label=PyPI" alt="PyPI"></a>

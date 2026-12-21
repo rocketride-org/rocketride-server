@@ -105,7 +105,7 @@ For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/htt
 
 ## Quick Start
 
-Not sure whether you need RocketRide Cloud or your own engine? [Cloud or self-hosted](https://docs.rocketride.ai/quickstart/cloud-or-self-hosted) compares them and gives a copyable start for each.
+Not sure whether you need RocketRide Cloud or your own engine? [Operate](https://docs.rocketride.ai/operate) compares them and gives a copyable start for each.
 
 ### From a coding agent (MCP)
 

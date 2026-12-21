@@ -15,7 +15,7 @@ The full documentation index for agents is at https://docs.rocketride.ai/llms.tx
 
 - Repository: https://github.com/rocketride-org/rocketride-server (organization rocketride-org, default branch develop)
 - Packages: `pip install rocketride` (PyPI, Python 3.10 or newer) and `npm install rocketride` (npm)
-- Hosted MCP server: https://api.rocketride.ai/mcp, with an `rr_` API key sent as a bearer token; clients read the key from `ROCKETRIDE_APIKEY`
+- Hosted MCP server: https://api.rocketride.ai/mcp, sign in with OAuth, or send an `rr_` API key as `Authorization: Bearer rr_...` (see https://docs.rocketride.ai/quickstart/coding-agents.md)
 - Domains: rocketride.ai (site), docs.rocketride.ai (docs), cloud.rocketride.ai (RocketRide Cloud)
 
 ## In this repository
