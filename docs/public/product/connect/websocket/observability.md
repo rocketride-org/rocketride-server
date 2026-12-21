@@ -49,6 +49,13 @@ for an ingestion service. Subscriptions are per-connection and not durable: on
 reconnect, resubscribe. If a monitor or opener connection does not consume
 pushed events within 5 seconds, the server closes that connection so a slow
 subscriber cannot stall other clients; reconnect and resubscribe to resume.
+A slow connection can also lose events: once 256 events are waiting for it,
+the server drops a non-critical event (telemetry such as `FLOW` or `OUTPUT`),
+either the new one or the oldest waiting one to make room for a critical event
+(a `TASK` lifecycle event, a workspace change, or any event sent to the
+connection that opened the run). It closes the connection only when all 256
+waiting events are critical. A client that needs every event can fill the gaps
+from the run log (`rrext_log`).
 
 ### Event types
 

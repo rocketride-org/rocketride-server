@@ -810,4 +810,10 @@ your backfill and crash-recovery source.
 - A monitor or opener connection that fails to consume pushed events within 5 s
   is closed by the server so a backlogged subscriber cannot stall other
   clients; reconnect and resubscribe (the SDKs replay active monitors on
-  reconnect automatically).
+  reconnect automatically). A slow connection can also lose events:
+  once 256 events wait for it, a non-critical event (telemetry such as `FLOW`
+  or `OUTPUT`) is dropped, the new one or the oldest waiting one to make room
+  for a critical one (a `TASK` lifecycle event, a workspace change, or any event
+  sent to the connection that opened the run);
+  the connection is closed only when all 256 are critical. Read the run log to
+  fill gaps when every event matters.
