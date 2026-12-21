@@ -21,13 +21,14 @@
 // SOFTWARE.
 
 /**
- * TypeTile — a credential type's small letter tile: the nav icon of a
- * service, the avatar of the node and connection panels, and the leading
- * mark of a node row. The catalog carries no brand colour per type, so the
- * tile uses the theme's quiet widget tokens and the type's initials.
+ * TypeTile — a credential type's small tile: the leading mark of a service
+ * or node row and the avatar of the node and connection panels. It draws the
+ * service's logo in the theme's ink when the services summary has a
+ * one-colour icon for the type, else the type's initials on an ink tile.
  */
 
 import { CSSProperties, ReactElement } from 'react';
+import { useTypeLogo } from './serviceLogos';
 
 // =============================================================================
 // STYLES
@@ -49,6 +50,15 @@ const styles = {
 		// Ink with the page's own colour for the letters, as an app's mark
 		background: 'var(--rr-text-primary)',
 		color: 'var(--rr-bg-card, var(--rr-bg-default))',
+	}),
+	// A logo: no tile behind it, the drawing in the text's ink, filling the square
+	logo: (size: number): CSSProperties => ({
+		width: size,
+		height: size,
+		display: 'inline-flex',
+		flex: 'none',
+		overflow: 'hidden',
+		color: 'var(--rr-text-primary)',
 	}),
 };
 
@@ -78,18 +88,27 @@ export function tileInitials(label: string): string {
 export interface ITypeTileProps {
 	/** The type's display name. */
 	label: string;
+	/** The type id (`anthropic`), for its logo; without one the tile shows letters. */
+	type?: string;
 	/** Edge length in px (default 16). */
 	size?: number;
 }
 
 /**
- * Renders a type's letter tile.
+ * Renders a type's logo, or its letter tile when it has none.
  *
  * @param props - {@link ITypeTileProps}.
  * @returns The tile.
  */
-export function TypeTile({ label, size = 16 }: ITypeTileProps): ReactElement {
-	// A custom tile: the shell has no logo/tile control
+export function TypeTile({ label, type, size = 16 }: ITypeTileProps): ReactElement {
+	const logo = useTypeLogo(type);
+	// The logo is a React element built from an allow-listed copy of the icon (serviceLogos.ts)
+	if (logo)
+		return (
+			<span style={styles.logo(size)} aria-hidden="true">
+				{logo}
+			</span>
+		);
 	return (
 		<span style={styles.tile(size)} aria-hidden="true">
 			{tileInitials(label)}

@@ -144,7 +144,7 @@ export function LandingPageView({ rows: owned, others: unowned, onAdd, onOpen, a
 				<AcCard header={<span>Services</span>}>
 					{rows.map((row) => (
 						<OpenableRow key={row.type.type} actionLabel="Open" onOpen={() => onOpen(row.type)}>
-							<TypeTile label={row.type.label} size={20} />
+							<TypeTile label={row.type.label} type={row.type.type} size={20} />
 							<b className="rr-set-acname">{row.type.label}</b>
 							<span className="rr-set-acmeta">{apps[row.type.type] ? appCountWords(apps[row.type.type]) : ''}</span>
 							{row.count > 0 && <span className="rr-set-acmeta is-used">{connectionCountWords(row.count)}</span>}
@@ -157,7 +157,7 @@ export function LandingPageView({ rows: owned, others: unowned, onAdd, onOpen, a
 				<AcCard header={<span>{OTHER_SERVICES}</span>}>
 					{others.map((type) => (
 						<OpenableRow key={type.type} actionLabel="Open" onOpen={() => onOpen(type)}>
-							<TypeTile label={type.label} size={20} />
+							<TypeTile label={type.label} type={type.type} size={20} />
 							<b className="rr-set-acname">{type.label}</b>
 							<span className="rr-set-acmeta" />
 						</OpenableRow>

@@ -107,7 +107,7 @@ export function AgentPageView({ agent, ctx, connections, types, onEdit }: IAgent
 					// The row, its Edit button and its keys open the node, once
 					return (
 						<OpenableRow key={node.nodeId} node onOpen={() => onEdit(node.nodeId)}>
-							<TypeTile label={labelOf(node.type)} size={20} />
+							<TypeTile label={labelOf(node.type)} type={node.type} size={20} />
 							<b className="rr-set-acname">{node.title}</b>
 							<span className="rr-set-acmeta is-used is-fixed">{labelOf(node.type)}</span>
 							<span className="rr-set-acstatus">{status}</span>

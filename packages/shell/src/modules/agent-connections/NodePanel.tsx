@@ -333,7 +333,7 @@ export function NodePanel({ agent, node, ctx, connections, types, actions, onClo
 
 	return (
 		<>
-			<DetailPanel open contained onClose={onClose} avatar={<TypeTile label={type.label} size={28} />} title={node.title} subtitle={`${type.label} · in ${agent.name}`} width={RECORD_PANEL_WIDTH} dirty={dirty} busy={busy} footer={footer}>
+			<DetailPanel open contained onClose={onClose} avatar={<TypeTile label={type.label} type={type.type} size={28} />} title={node.title} subtitle={`${type.label} · in ${agent.name}`} width={RECORD_PANEL_WIDTH} dirty={dirty} busy={busy} footer={footer}>
 				{sections.map((section, index) => {
 					// The level's own connections only, its live caption, and any missing access
 					const own = connectionsOwnedBy(all, node.type, section.level);

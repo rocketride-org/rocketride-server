@@ -49,6 +49,7 @@ import type { INodePanelActions } from './NodePanel';
 import { OpenableRow } from './OpenableRow';
 import type { IOpenableRowProps } from './OpenableRow';
 import { ServicePageView } from './ServicePage';
+import { logosByType, oneColourLogo } from './serviceLogos';
 import { createAgentConnectionsStore, otherServiceRows, serviceRows } from './store';
 import { AGENTS, CALLERS, DEV, TYPES, seedFor } from './testSeed';
 
@@ -595,4 +596,23 @@ test('a service page’s Edit opens its connection once', async () => {
 	assert.ok(edit);
 	click([row, edit]);
 	assert.deepEqual(edited, ['c3']);
+});
+
+test('a type takes the shell mark, else the icon most of its services carry, and none when that icon is not one colour', () => {
+	// anthropic: two services carry i2, one i1; postgres's own icon is multi-colour, so no other service's icon stands in; slack's mark wins over its icon
+	const services = { llm_c: { icon: 'i2', credentials: { type: 'anthropic' } }, llm_b: { icon: 'i1', credentials: { type: 'anthropic' } }, llm_d: { icon: 'i2', credentials: { type: 'anthropic' } }, db_a: { icon: 'i3', credentials: { type: 'postgres' } }, db_a_hosted: { icon: 'i1', credentials: { type: 'postgres' } }, db_b: { icon: 'i3', credentials: { type: 'postgres' } }, tool_x: { icon: 'i1' }, tool_slack: { icon: 'i1', credentials: { type: 'slack' } } };
+	const logos = logosByType(services, { i1: 'one', i2: 'two', i3: 'multi' }, (svg) => (svg === 'multi' ? null : `<${svg}>`), { slack: 'mark' });
+	assert.deepEqual(logos, { slack: '<mark>', anthropic: '<two>' });
+});
+
+test('a logo drawn from hostile SVG keeps only its shapes', () => {
+	// Comments, processing instructions and CDATA that break out when read as HTML, and outside urls
+	const svg = (inner: string): string => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">${inner}<path d="M0 0h24v24H0z" fill="#000" clip-path="url(#a)" style="clip-path:url(https://x.test/c#c)"/></svg>`;
+	const payloads = ['<!--><img src=x onerror=alert(1)>-->', '<g><!--><img src=x onerror=alert(1)>--></g>', '<?x ><img src=x onerror=alert(1)>?>', '<title><?x ><img src=x onerror=alert(1)>?></title>', '<title><![CDATA[><img src=x onerror=alert(1)>]]></title>', '<path d="M0 0" fill="#000" clip-path="url(https://x.test/f#a)"><![CDATA[><img src=x onerror=alert(1)>]]></path>'];
+	for (const payload of payloads) {
+		const logo = oneColourLogo(svg(payload), '7');
+		assert.ok(logo, payload);
+		const markup = renderToStaticMarkup(logo);
+		assert.doesNotMatch(markup, /<img|<!|<\?|CDATA|onerror|url\((?!#rr-logo-7-)/i, payload);
+	}
 });

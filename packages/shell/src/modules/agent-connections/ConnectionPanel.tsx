@@ -593,7 +593,7 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 				open
 				contained
 				onClose={added ? handleDone : onClose}
-				avatar={<TypeTile label={type?.label ?? NEW_CONNECTION_LABEL} size={28} />}
+				avatar={<TypeTile label={type?.label ?? NEW_CONNECTION_LABEL} type={type?.type} size={28} />}
 				title={type ? connectionPanelTitle(type.label, current) : 'New connection'}
 				subtitle={type ? `${type.label} · for ${levelHeading(level, ctx)}` : `for ${levelHeading(level, ctx)}`}
 				width={RECORD_PANEL_WIDTH}
