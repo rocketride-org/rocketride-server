@@ -309,6 +309,40 @@ def summary_record(node: Dict[str, Any], upload: bool = False) -> Dict[str, Any]
     return record
 
 
+class CredentialFormDiffers(NodePackageInvalid):
+    """The engine refuses a declared credential form: a node the server serves declares its type otherwise."""
+
+
+async def upload_record(node: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    :func:`summary_record` for an upload, with the platform's declarations read as a validate reads them.
+
+    The rail is read first for a type the server does not hold (:func:`read_credential_types`). A form that differs
+    from the one held is compared again after one more read: another server may have changed the platform's form
+    of the type since this one read it. That read shares the bound of an unknown type's
+    (``node_store.read_again``), so a differing form reads the rail at most once in ``UNKNOWN_TYPE_READ_SECONDS``;
+    a form that matches reads nothing. The engine calls run on a worker thread.
+
+    Args:
+        node: The version's ``metadata.node`` (``inspect_package``'s result).
+
+    Returns:
+        As :func:`summary_record`.
+
+    Raises:
+        NodePackageInvalid: As :func:`summary_record` with ``upload``.
+    """
+    from ai.modules.task import node_store
+
+    await read_credential_types(node)
+    try:
+        return await asyncio.to_thread(summary_record, node, True)
+    except CredentialFormDiffers:
+        if not await node_store.read_again(f'an uploaded credential form of {node.get("nodeId")} differs'):
+            raise
+    return await asyncio.to_thread(summary_record, node, True)
+
+
 async def read_credential_types(node: Dict[str, Any]) -> None:
     """
     Before an upload's checks (:func:`summary_record`), read the platform's declarations again when the credential
@@ -497,7 +531,7 @@ def _check_credentials(node_id: str, definition: Dict[str, Any], schema: Dict[st
         try:
             schemas = IJson.toDict(getCredentialTypes(same + [declaration]))
         except Exception as e:  # noqa: BLE001 - the engine's sentence names both nodes and how they differ
-            raise NodePackageInvalid(f'The engine refuses the credential form of {node_id}: {e}') from None
+            raise CredentialFormDiffers(f'The engine refuses the credential form of {node_id}: {e}') from None
         types = CredentialTypes.from_mapping(schemas)
     try:
         credential_decl(definition, schema, types, schemas)
