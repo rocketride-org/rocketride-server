@@ -29,6 +29,7 @@ import assert from 'node:assert/strict';
 import type { RocketRideClient } from 'shell';
 import type { SqlEndpoint } from '../src/connect';
 import { createSqlSession } from '../src/connect/session';
+import { WORDING } from '../src/components/AskBar';
 import { ASK_DIRECT_TEXT, askOutcome, askRefusal, askSeed, runAsk } from '../src/sql/ask';
 import { confirmMessage } from '../src/sql/safety';
 import { splitStatements } from '../src/sql/split';
@@ -93,5 +94,11 @@ describe('askRefusal', () => {
 		assert.equal(askRefusal({ ...ENDPOINT, key: 'sqlconn-c1:db_mysql_1' }, true), ASK_DIRECT_TEXT);
 		assert.equal(askRefusal(ENDPOINT, true), null);
 		assert.notEqual(askRefusal(ENDPOINT, false), null);
+	});
+});
+
+describe('the Ask bar wording', () => {
+	it('labels a failed call with a short prefix, before the node\'s own message', () => {
+		assert.equal(WORDING.replyLabel.failed, 'Ask failed:');
 	});
 });

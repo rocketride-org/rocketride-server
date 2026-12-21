@@ -46,13 +46,16 @@
 //        keeps the whole string.
 //   anything else — the database's own text, shown verbatim.
 //
-// Both node generations are handled: the app runs against whatever node a
-// workspace has, so the old placeholder and the prefixed message both read right.
+// Both node generations are handled at once, on purpose: this app is deployed
+// against whatever node a workspace happens to run, so the older placeholder
+// and the newer prefixed message both have to read correctly.
 //
-// Matching is on a SUBSTRING of each message (the refusal's clause,
-// `max_execute_rows`), never on the whole sentence, so a reworded backend
-// message keeps working. The refusal is not matched on `allow_execute` alone:
-// a driver error quoting a column of that name is not a refusal.
+// Matching is on a PART of each message, never on the whole sentence, so a
+// reworded tail keeps working. `max_execute_rows` is matched anywhere. The
+// refusal is matched only where the message STARTS: the node raises it bare,
+// before any statement is sent, so the same words further in are the database
+// quoting a name (`Table 'shop.execute tool is disabled' doesn't exist`) and
+// not a refusal. Nor is it matched on `allow_execute` alone.
 // =============================================================================
 
 // =============================================================================
@@ -110,8 +113,8 @@ const GENERIC_FAILURE = /SQL execution failed \(check server logs for details\)/
  */
 const NODE_EXECUTE_PREFIX = /^SQL execution failed:\s*/i;
 
-/** The node's refusal to execute (db_instance_base.py, db_hotdata). */
-const EXECUTE_REFUSAL = /execute tool is disabled|raw SQL execution is disabled/i;
+/** The node's refusal to execute (db_instance_base.py, db_hotdata), at the start only. */
+const EXECUTE_REFUSAL = /^\s*(?:execute tool is disabled|db_hotdata: raw SQL execution is disabled)/i;
 
 /** The node's row-cap overflow, carrying the cap. */
 const MAX_ROWS = /max_execute_rows[=:\s]+(\d+)/i;
@@ -156,8 +159,10 @@ export function describeFailure(message: string): FailureNotice {
 	return {
 		headline: `Database reported: ${said}`,
 		verbatim,
-		// No text, or a wrapper with nothing behind it, is the placeholder's
-		// situation: nothing real to quote, so the bound wording is used.
+		// No text at all is the same situation as the node's placeholder: there
+		// is nothing real to quote. Calling it generic picks the bound wording
+		// instead of rendering the headline "Database reported:" with nothing
+		// after it. A wrapper with nothing behind it is that same situation.
 		generic: said === '' || GENERIC_FAILURE.test(verbatim),
 		allowExecuteOff: isExecuteRefusal(verbatim),
 		maxExecuteRows: maxRows ? Number(maxRows[1]) : null,

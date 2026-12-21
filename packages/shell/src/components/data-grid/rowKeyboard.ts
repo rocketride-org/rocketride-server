@@ -28,16 +28,18 @@ export interface IRowKeyEvent {
 	altKey?: boolean;
 	metaKey?: boolean;
 	shiftKey?: boolean;
+	/** The key is held down and repeating. */
+	repeat?: boolean;
 }
 
-/** A focused row as remembered across a re-render: its position and key. */
+/** A focused row as remembered across a re-render: its position, key and rank. */
 export interface IRowFocus {
 	/** Position among the displayed rows. */
 	index: number;
 	/** The row's Tabulator index value (`id` by default); null or undefined when the row has none. */
 	key: unknown;
-	/** Position among all the grid's rows in display order, across pages; absent when unknown. */
-	order?: number;
+	/** How many displayed rows before it had the same key (0 unless rows repeat it). */
+	rank?: number;
 }
 
 /**
@@ -67,7 +69,8 @@ export function keyboardGridAttributes(opts: { activatable: boolean; label?: str
  * Classify a key press on a focused row.
  *
  * Alt, Meta and Shift combinations are never grid keys (Shift ranges are not
- * supported); Ctrl is accepted only with Home and End.
+ * supported); Ctrl is accepted only with Home and End. A held Enter
+ * activates once: its repeats are ignored (move keys do repeat).
  *
  * @param event - The key and its modifiers.
  * @param opts - Whether Enter activates on this grid.
@@ -80,7 +83,7 @@ export function classifyRowKey(event: IRowKeyEvent, opts: { activatable: boolean
 		return { kind: 'move', key: event.key as RowMoveKey };
 	}
 	if (event.ctrlKey) return null;
-	if (event.key === 'Enter') return opts.activatable ? { kind: 'activate' } : null;
+	if (event.key === 'Enter') return opts.activatable && !event.repeat ? { kind: 'activate' } : null;
 	return null;
 }
 
@@ -141,7 +144,9 @@ export function focusAfterRemoval(removedIndex: number, newCount: number): numbe
 
 /**
  * The row to refocus after a re-render: the same row when its key is still
- * displayed, otherwise its neighbour by position.
+ * displayed, otherwise its neighbour by position. When more than one
+ * displayed row has the key, the row is the one at the remembered rank among
+ * them; with no rank, or fewer such rows, the key counts as not displayed.
  *
  * @param prev - The focused row before the re-render.
  * @param keys - The displayed rows' keys after it.
@@ -149,38 +154,9 @@ export function focusAfterRemoval(removedIndex: number, newCount: number): numbe
  */
 export function resolveFocusIndex(prev: IRowFocus, keys: readonly unknown[]): number {
 	if (prev.key != null) {
-		const kept = keys.indexOf(prev.key);
-		if (kept >= 0) return kept;
+		const hits = keys.flatMap((key, index) => (key === prev.key ? [index] : []));
+		const kept = hits.length === 1 ? hits[0] : hits[prev.rank ?? -1];
+		if (kept !== undefined) return kept;
 	}
 	return focusAfterRemoval(prev.index, keys.length);
 }
-
-/**
- * The row to refocus after a redraw that may also have changed the page.
- * The same row when it is shown. When its keyed row is gone, the row now in
- * its place in the whole row order, else the row before, as long as that row
- * is shown: a removal on a later page can send the grid back a page, so the
- * neighbour is found in the whole order rather than on the page. While the
- * page shown is empty but rows remain, Tabulator is about to fall back a
- * page, so the answer is to wait for that render. Otherwise the neighbour by
- * position on the page shown.
- *
- * @param prev - The focused row before the redraw.
- * @param shownKeys - Keys of the rows shown after it (the current page).
- * @param allKeys - Keys of all the grid's rows after it, in display order, across pages.
- * @returns The index into the rows shown, -1 when no rows are left, or 'wait'.
- */
-export function resolveRefocus(prev: IRowFocus, shownKeys: readonly unknown[], allKeys: readonly unknown[]): number | 'wait' {
-	if (prev.key != null) {
-		const kept = shownKeys.indexOf(prev.key);
-		if (kept >= 0) return kept;
-		if (prev.order !== undefined && prev.order >= 0 && allKeys.length > 0 && !allKeys.includes(prev.key)) {
-			const neighbour = allKeys[Math.min(prev.order, allKeys.length - 1)];
-			const shown = neighbour == null ? -1 : shownKeys.indexOf(neighbour);
-			if (shown >= 0) return shown;
-		}
-	}
-	if (shownKeys.length === 0 && allKeys.length > 0) return 'wait';
-	return focusAfterRemoval(prev.index, shownKeys.length);
-}
-

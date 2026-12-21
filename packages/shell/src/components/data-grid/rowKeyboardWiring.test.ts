@@ -20,12 +20,14 @@ function onHolder(rows: FakeRow[], remembered: RememberedRowFocus | null): IRowK
 	return { rows, target: holder, isRow: false, isHolder: true, remembered, activatable: true, step: 3 };
 }
 
-test('decideRowKey: the holder resumes the row focused last (by key); Enter needs a focused row; controls inside a row and undisplayed rows are ignored', () => {
+test('decideRowKey: the holder resumes the row focused last (itself, else by key); Enter needs a focused row; controls inside a row and undisplayed rows are ignored', () => {
 	const rows = fakeRows(1, 2, 3, 4, 5, 6, 7, 8);
 	assert.deepEqual(decideRowKey({ key: 'End' }, onHolder(rows, null)), { kind: 'focus', index: 7 });
 	assert.deepEqual(decideRowKey({ key: 'ArrowDown' }, onHolder(rows, null)), { kind: 'focus', index: 0 });
 	const resorted = fakeRows(6, 5, 4, 3, 2, 1);
 	assert.deepEqual(decideRowKey({ key: 'ArrowDown' }, onHolder(resorted, { el: fakeElement(), index: 0, key: 4 })), { kind: 'focus', index: 3 });
+	const twins = fakeRows(1, 7, 7, 3);
+	assert.deepEqual(decideRowKey({ key: 'ArrowDown' }, onHolder([twins[3], twins[2], twins[1], twins[0]], { el: twins[2].el, index: 2, key: 7, rank: 1 })), { kind: 'focus', index: 2 });
 	assert.deepEqual(decideRowKey({ key: 'PageDown' }, onRow(rows, 1)), { kind: 'focus', index: 4 });
 	assert.deepEqual(decideRowKey({ key: 'Enter' }, onRow(rows, 2)), { kind: 'activate', index: 2 });
 	assert.equal(decideRowKey({ key: ' ' }, onRow(rows, 0)), null);
@@ -52,11 +54,11 @@ test('runRowKey: focuses or activates the row and prevents the default only for 
 	assert.deepEqual(calls, ['focus:2', 'activate:3']);
 });
 
-test('rowFocusOf remembers position on the page, key and order among all rows', () => {
-	const all = fakeRows('x', 'y', 'a', 'b', 'c');
-	const page = all.slice(2);
-	assert.deepEqual(rowFocusOf(page[1].el, page, all), { el: page[1].el, index: 1, key: 'b', order: 3 });
-	assert.equal(rowFocusOf(holder, page, all), null);
+test('rowFocusOf remembers position on the page, key and rank among the rows repeating it', () => {
+	const page = fakeRows('a', 'b', 'b');
+	assert.deepEqual(rowFocusOf(page[1].el, page), { el: page[1].el, index: 1, key: 'b', rank: 0 });
+	assert.deepEqual(rowFocusOf(page[2].el, page), { el: page[2].el, index: 2, key: 'b', rank: 1 });
+	assert.equal(rowFocusOf(holder, page), null);
 });
 
 test('focusRow scrolls in then focuses (no tab stop); with scroll off it focuses in place', async () => {

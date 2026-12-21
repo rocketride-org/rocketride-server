@@ -25,13 +25,14 @@
 // =============================================================================
 //
 // App-owned Documents instance shared between SqlApp and SqlSidebar. Every
-// SQL Explorer document is static (nothing is VFS-backed), so the instance is
-// created over the shared NOOP_VFS.
+// SQL Explorer document is STATIC (connections landing, connection workbench,
+// and later query/designer/diagram docs) — nothing is VFS-backed, so the
+// instance is created over the shared NOOP_VFS.
 // =============================================================================
 
 import { Documents } from 'shell';
 import { NOOP_VFS } from 'shell';
-import { activeEndpointKey, createEndpointUriReader, editorDocKey, parseEditorDocKey, routeDocKey } from 'shared/explorer';
+import { activeEndpointKey, editorDocKey, parseEditorDocKey, routeDocKey } from 'shared/explorer';
 import type { ActiveEditorState, ExplorerDocRoute } from 'shared/explorer';
 import { parseToolDocKey } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
 import type { SqlEndpoint } from './connect';
@@ -90,8 +91,11 @@ export function closeDocumentByUri(uri: string): void {
 /**
  * What a query document carries as its static content.
  *
- * Defined here, beside the URI builders, so producers need not import a view;
- * typing it at the call site catches a misspelled field.
+ * It lives here, beside the URI builders, because every producer of a query
+ * document already imports this module and none of them should have to
+ * import a VIEW to describe what they are handing it. Typing the payload at
+ * the call site is what stops a generated query from quietly shipping a
+ * misspelled field that the reader would never see.
  */
 export interface QueryDocPayload {
 	/** The connection the document is pinned to for life. */
@@ -129,10 +133,10 @@ export function endpointKeyFromUri(uri: string): string | null {
 }
 
 /**
- * Extract the endpoint key from ANY SQL Explorer document URI, so the active
- * connection stays bound while a query/table/design/diagram tab is active.
+ * Extract the endpoint key from ANY SQL Explorer document URI, so the sidebar
+ * schema tree stays bound while a query/table/design/diagram tab is active.
  * connection:/diagram: carry the key verbatim; query:/table:/design: append
- * one `:segment` (seq, table, or draft name), stripped by the shared URI rule.
+ * one `:segment` (seq, table, or draft name), and exactly that one is cut.
  *
  * That rule is only sound because every suffix is colon-free: query and
  * design-draft suffixes are generated counters, and table names are
@@ -142,10 +146,15 @@ export function endpointKeyFromUri(uri: string): string | null {
  * @param uri - A document URI of any scheme.
  * @returns The endpoint key, or null for non-endpoint documents (landing doc).
  */
-export const endpointKeyFromAnyUri = createEndpointUriReader({
-	verbatim: ['connection', 'diagram'],
-	suffixed: ['query', 'table', 'design'],
-});
+export function endpointKeyFromAnyUri(uri: string): string | null {
+	const m = /^(connection|diagram|query|table|design):(.+)$/.exec(uri);
+	if (!m || !m[1] || !m[2]) return null;
+	// connection:/diagram: carry the key verbatim.
+	if (m[1] === 'connection' || m[1] === 'diagram') return m[2];
+	// query:/table:/design: append one `:segment` (seq, table, or draft name).
+	const cut = m[2].lastIndexOf(':');
+	return cut > 0 ? m[2].slice(0, cut) : null;
+}
 
 // Monotonic query-document counter — labels new query tabs Query 1, 2, ...
 let querySeq = 0;
