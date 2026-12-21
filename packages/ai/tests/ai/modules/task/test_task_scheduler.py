@@ -302,18 +302,24 @@ class TestStartRun:
         account_stub.deployments_versions.return_value = [
             {'version': 1, 'kind': 'pipe', 'state': 'ready', 'metadata': {'build': {'status': 'seeding'}}}
         ]
-        await scheduler._start_run(_entry(scheduler))
+        entry = _entry(scheduler)
+        # The tick loop marks the key in flight before it starts the run
+        scheduler._active_tokens[entry.key] = sched_mod._DISPATCHING
+        await scheduler._start_run(entry)
         dispatch.assert_not_awaited()
         account_stub.deployments_artifact.assert_not_awaited()
         account_stub.deployments_set_state.assert_not_awaited()
         assert "is not complete (build 'seeding')" in recorded.await_args.kwargs['text']
+        # The schedule stays as it was, and the in-flight mark is gone, so the next tick may fire it
+        assert scheduler._entries.get(entry.key) is entry
+        assert entry.key not in scheduler._active_tokens
 
-        # The seed ends 'ok': the next tick fires the same deployment
+        # The seed ends 'ok': the next tick fires the same entry, with no re-sync and nothing cleared by hand
         account_stub.deployments_versions.return_value = [
             {'version': 1, 'kind': 'pipe', 'state': 'ready', 'metadata': {'build': {'status': 'ok'}}}
         ]
-        scheduler._active_tokens.clear()
-        await scheduler._start_run(_entry(scheduler))
+        scheduler._active_tokens[entry.key] = sched_mod._DISPATCHING
+        await scheduler._start_run(entry)
         dispatch.assert_awaited_once()
         account_stub.deployments_set_state.assert_not_awaited()
 
