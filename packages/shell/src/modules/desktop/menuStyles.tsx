@@ -12,7 +12,7 @@
 // (themes/deskTokens.ts) with the light value as fallback. Spacing uses
 // margins, never flexbox gap (older browsers).
 
-import React from 'react';
+import React, { useMemo } from 'react';
 import { AnchoredPopup } from '../../components/AnchoredPopup';
 
 /** Id of the injected stylesheet. */
@@ -91,15 +91,44 @@ export interface DeskMenuProps {
 }
 
 /**
- * One Desktop menu: positioned under its anchor, at its left edge, 6px below.
+ * The anchor a menu is placed against: the opener's box narrowed or widened
+ * to the menu's own width about its middle, so a menu placed at its left
+ * edge sits centred under the opener (still kept inside the window). A press
+ * inside the opener still counts as inside.
+ *
+ * @param anchorRef - The opener.
+ * @param boxRef - The menu's own box.
+ * @returns A stand-in anchor.
+ */
+function useCentredAnchor(anchorRef: React.RefObject<HTMLElement | null>, boxRef: React.RefObject<HTMLElement | null>): React.RefObject<HTMLElement | null> {
+	return useMemo(() => {
+		const stand = {
+			getBoundingClientRect(): DOMRect {
+				const at = anchorRef.current?.getBoundingClientRect();
+				const w = boxRef.current?.offsetWidth ?? 0;
+				if (!at || !w) return at ?? ({ top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0 } as DOMRect);
+				const left = at.left + (at.width - w) / 2;
+				return { top: at.top, bottom: at.bottom, height: at.height, y: at.top, left, x: left, right: left + w, width: w, toJSON: () => null } as DOMRect;
+			},
+			contains: (node: Node | null): boolean => !!anchorRef.current?.contains(node),
+		};
+		return { get current() {
+			return anchorRef.current ? (stand as unknown as HTMLElement) : null;
+		} };
+	}, [anchorRef, boxRef]);
+}
+
+/**
+ * One Desktop menu: centred under its opener, 6px below.
  *
  * @param props - See {@link DeskMenuProps}.
  * @returns The menu while open.
  */
 export function DeskMenu({ anchorRef, open, onClose, label, listRef, onKeyDown, children }: DeskMenuProps): React.ReactElement {
 	injectMenuStyles();
+	const centred = useCentredAnchor(anchorRef, listRef);
 	return (
-		<AnchoredPopup anchorRef={anchorRef} open={open} onClose={onClose} align="start" gap={6}>
+		<AnchoredPopup anchorRef={centred} open={open} onClose={onClose} align="start" gap={6}>
 			<div ref={listRef} className={MENU.box} role="menu" aria-label={label} tabIndex={-1} onKeyDown={onKeyDown}>
 				{children}
 			</div>

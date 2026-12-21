@@ -13,13 +13,18 @@
 import React, { type CSSProperties, type ReactNode } from 'react';
 import type { Day1Layout, Day1TileSize } from './day1Layout';
 import { HEADER_ATTR } from './desktopTour';
+import { DESK_ROW_GAP } from './tileStyle';
 import type { DesktopApp } from './types';
 
 const S = {
-	header: { textAlign: 'center', width: '100%' } as CSSProperties,
+	header: { position: 'relative', textAlign: 'center', width: '100%', boxSizing: 'border-box' } as CSSProperties,
 	line: { display: 'flex', justifyContent: 'center', alignItems: 'center' } as CSSProperties,
 	end: { display: 'flex', justifyContent: 'center', marginTop: 16 } as CSSProperties,
+	ring: { position: 'absolute', right: 0, width: 44, zIndex: 3 } as CSSProperties,
 };
+
+/** The room the greeting keeps from the ring at the right of its line, in px. */
+const RING_ROOM = 56;
 
 /** The pencil and the gap before it, in px. */
 const PENCIL_ROOM = 40;
@@ -37,6 +42,7 @@ export function ComposedHeader({
 	headerEnd,
 	layout,
 	className,
+	ring,
 }: {
 	/** The greeting's words (the name may be its own element, to fade in). */
 	greeting: ReactNode;
@@ -49,9 +55,17 @@ export function ComposedHeader({
 	layout: Day1Layout;
 	/** A class on the header (its entrance fade). */
 	className?: string;
+	/** Drawn at the right of the greeting's line (the minimised plan box, on a narrow window). */
+	ring?: ReactNode;
 }): React.ReactElement {
+	const pad = ring ? Math.max(layout.headPad, RING_ROOM) : layout.headPad;
 	return (
-		<div className={className} style={{ ...S.header, paddingTop: layout.padTop, marginBottom: layout.headGap }} {...{ [HEADER_ATTR]: '' }}>
+		<div className={className} style={{ ...S.header, paddingTop: layout.padTop, paddingLeft: pad, paddingRight: pad, marginBottom: layout.headGap - DESK_ROW_GAP }} {...{ [HEADER_ATTR]: '' }}>
+			{ring != null && ring !== false && (
+				<div style={{ ...S.ring, top: layout.padTop - 2 }} data-flip-key="plan" data-flip-kind="lt">
+					{ring}
+				</div>
+			)}
 			{/* The words stay centred: the pencil hangs after them (its width and gap padded on the left) */}
 			<div style={afterGreeting ? { ...S.line, paddingLeft: PENCIL_ROOM } : S.line}>
 				{/* data-rr-private comes after the host's attributes, so the built-in masking marker cannot be overridden */}

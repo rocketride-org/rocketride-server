@@ -21,9 +21,9 @@
 // SOFTWARE.
 
 /**
- * node:test suite for the plan box's ring: how much arc is drawn, its ink
- * when something needs attention, the "!", what it says to a screen reader,
- * and that the minimised ring carries no number. Run via `./builder shell:test`.
+ * node:test suite for the plan box's ring: the "!" when something needs
+ * attention, what it says to a screen reader, and the number in its middle.
+ * Run via `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
@@ -43,17 +43,7 @@ type AnyProps = Record<string, any>;
  * @returns The tree.
  */
 function ring(over: Partial<PlanRingProps> = {}): React.ReactElement {
-	return PlanRing({ tokens: 880, allowance: 1000, alert: null, size: 80, ...over });
-}
-
-/**
- * The ring's circles: the track first, then the arc when one is drawn.
- *
- * @param tree - The tree.
- * @returns Their props.
- */
-function circles(tree: React.ReactElement): AnyProps[] {
-	return findAll(tree, (element) => element.type === 'circle').map((each) => each.props as AnyProps);
+	return PlanRing({ tokens: 880, allowance: 1000, alert: null, ...over });
 }
 
 /**
@@ -67,31 +57,33 @@ function spans(tree: React.ReactElement, text: string): React.ReactElement[] {
 	return findAll(tree, (element) => element.type === 'span' && (element.props as AnyProps).children === text);
 }
 
-test('an alert draws the arc in ink with a "!"; without one the arc is the accent and there is no "!"', () => {
-	const alerted = ring({ tokens: 0, allowance: null, alert: 'due' });
-	assert.equal(circles(alerted).length, 1);
-	assert.equal(spans(alerted, '!').length, 1);
-	assert.equal(circles(ring({ alert: 'low' }))[1].stroke, 'var(--rr-text-primary)');
+/**
+ * The ring's meter element.
+ *
+ * @param tree - The tree.
+ * @returns Its props.
+ */
+function meter(tree: React.ReactElement): AnyProps {
+	return findAll(tree, (element) => (element.props as AnyProps).role === 'meter')[0].props as AnyProps;
+}
 
-	const calm = ring();
-	assert.equal(circles(calm)[1].stroke, 'var(--rr-accent)');
-	assert.equal(spans(calm, '!').length, 0);
+test('an alert puts a "!" on the ring; without one there is none', () => {
+	assert.equal(spans(ring({ tokens: 0, allowance: null, alert: 'due' }), '!').length, 1);
+	assert.equal(spans(ring({ alert: 'low' }), '!').length, 1);
+	assert.equal(spans(ring(), '!').length, 0);
 });
 
 test('the ring is a meter capped at the allowance, out of 1 with no allowance', () => {
-	const open = ring({ tokens: 1500 }).props as AnyProps;
-	assert.equal(open.role, 'meter');
+	const open = meter(ring({ tokens: 1500 }));
 	assert.equal(open['aria-valuemax'], 1000);
 	assert.equal(open['aria-valuenow'], 1000);
 
-	const none = ring({ tokens: 0, allowance: null, alert: 'out' }).props as AnyProps;
+	const none = meter(ring({ tokens: 0, allowance: null, alert: 'out' }));
 	assert.equal(none['aria-valuemax'], 1);
 	assert.equal(none['aria-valuenow'], 0);
 });
 
-test('the open ring shows the number, never below 0; the minimised ring shows none', () => {
+test('the ring shows the number left, never below 0', () => {
 	assert.equal(spans(ring(), '880').length, 1);
 	assert.equal(spans(ring({ tokens: -5, alert: 'out' }), '0').length, 1);
-	assert.equal(spans(ring({ size: 44 }), '880').length, 0);
-	assert.equal((ring({ size: 44 }).props as AnyProps).style.width, 44);
 });

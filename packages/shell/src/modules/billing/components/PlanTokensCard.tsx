@@ -38,18 +38,13 @@
  * events to the view.
  */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
-import { Button } from '../../../components/button/Button';
-import { Card } from '../../../components/card/Card';
-import { StatusBadge } from '../../../components/status-badge/StatusBadge';
-import type { StatusVariant } from '../../../components/status-badge/StatusBadge';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ConnectionManager } from '../../../connection/connection';
 import { useShellConnection } from '../../../connection/ConnectionContext';
 import { Minus } from 'lucide-react';
 import { useAuthUser } from '../../../hooks/useAuthUser';
-import { TOKEN_RESOURCE } from '../../account/components/billingReads';
-import { alertWords, allowanceCaption, isMinimised, MINIMISED_BELOW, PLAN_ACTION_LABEL, PLAN_RING_MINIMISED, PLAN_RING_OPEN, planActions, planAlert, planName, planSummary } from '../planBox';
+import { formatCount, TOKEN_RESOURCE } from '../../account/components/billingReads';
+import { alertWords, allowanceCaption, isMinimised, MINIMISED_BELOW, PLAN_ACTION_LABEL, planActions, planAlert, planName, planSummary, ringPercent } from '../planBox';
 import type { PlanAction } from '../planBox';
 import { usePlanBoxMinimised } from '../usePlanBoxMinimised';
 import { holdsPlatformPlan, PLATFORM_APP_ID, PLATFORM_APP_NAME } from '../platform';
@@ -58,13 +53,12 @@ import type { CreditBalance } from '../types';
 import type { CheckoutPlan } from '../../checkout';
 import { purchaseTopupPack } from '../topupPurchase';
 import { PlanRing } from './PlanRing';
+import { injectPlanBoxStyles, PB, PB_MORPH } from './planBoxStyles';
 import { TopUpModal } from './TopUpModal';
 
 // =============================================================================
 // TEXT
 // =============================================================================
-
-/** What the plan part says when the org holds no plan. */
 
 /** What a paid plan is for, said to an admin of an org on the Free plan. */
 export const NO_PLAN_SENTENCE = 'A paid plan adds tokens every month and unlocks the developer tools.';
@@ -72,140 +66,14 @@ export const NO_PLAN_SENTENCE = 'A paid plan adds tokens every month and unlocks
 /** The Settings section the Manage plan button opens: SettingsProvider's Billing entry. */
 export const BILLING_SECTION_ID = 'account:billing';
 
-/** The word and the badge colour for a held plan that is not plainly active. */
-const STATUS_WORDS: Record<string, { word: string; variant: StatusVariant }> = {
-	trialing: { word: 'Trial', variant: 'info' },
-	past_due: { word: 'Payment past due', variant: 'warning' },
+/** The word and the badge's tone for a held plan that is not plainly active. */
+const STATUS_WORDS: Record<string, { word: string; tone: string }> = {
+	trialing: { word: 'Trial', tone: PB.info },
+	past_due: { word: 'Payment past due', tone: PB.warning },
 };
 
-// =============================================================================
-// STYLES
-// =============================================================================
-
-const styles = {
-	/** The box: narrow and tall; it takes the width of the column its host gives it. */
-	box: {
-		width: '100%',
-	} as CSSProperties,
-
-	/** The plan, the tokens and the buttons, one under the other. */
-	row: {
-		display: 'flex',
-		flexDirection: 'column',
-		alignItems: 'stretch',
-		gap: 16,
-	} as CSSProperties,
-
-	/** The ring, then the plan's name and what the ring measures, then the minimise button. */
-	top: {
-		display: 'flex',
-		alignItems: 'center',
-	} as CSSProperties,
-
-	/** The plan's name over the caption, beside the ring. */
-	summary: {
-		display: 'flex',
-		flexDirection: 'column',
-		flex: '1 1 auto',
-		minWidth: 0,
-		marginLeft: 16,
-	} as CSSProperties,
-
-	/** The caption under the plan's name. */
-	caption: {
-		marginTop: 4,
-		fontSize: 12,
-		color: 'var(--rr-text-secondary)',
-	} as CSSProperties,
-
-	/** The round minimise button at the box's top right. */
-	minimise: {
-		display: 'flex',
-		alignItems: 'center',
-		justifyContent: 'center',
-		alignSelf: 'flex-start',
-		flexShrink: 0,
-		width: 28,
-		height: 28,
-		marginLeft: 8,
-		padding: 0,
-		border: 'none',
-		borderRadius: '50%',
-		background: 'transparent',
-		color: 'var(--rr-text-secondary)',
-		cursor: 'pointer',
-	} as CSSProperties,
-
-	/** The alert, in words, when the org is low or out of tokens. */
-	alertLine: {
-		fontSize: 13,
-		fontWeight: 700,
-		color: 'var(--rr-text-primary)',
-	} as CSSProperties,
-
-	/** The minimised box: only the ring, pressable, no card around it. */
-	ringButton: {
-		display: 'block',
-		padding: 0,
-		border: 'none',
-		borderRadius: '50%',
-		background: 'transparent',
-		cursor: 'pointer',
-	} as CSSProperties,
-
-	/** The plan's name, with its badge beside it. */
-	value: {
-		display: 'flex',
-		alignItems: 'center',
-		gap: 8,
-		fontSize: 16,
-		fontWeight: 600,
-		color: 'var(--rr-text-primary)',
-	} as CSSProperties,
-
-	/** A sentence under the plan's value. */
-	sentence: {
-		fontSize: 12,
-		color: 'var(--rr-text-secondary)',
-	} as CSSProperties,
-
-	/** The big button with its link centred under it, at the foot of the box. */
-	actions: {
-		display: 'flex',
-		flexDirection: 'column',
-	} as CSSProperties,
-
-	/** A link under the big button (a margin, not flexbox gap). */
-	linkUnder: {
-		marginTop: 4,
-	} as CSSProperties,
-
-	/** A quiet action: text only, no box. */
-	link: {
-		height: 32,
-		padding: '0 8px',
-		border: 'none',
-		borderRadius: 8,
-		background: 'transparent',
-		fontFamily: 'inherit',
-		fontSize: 13,
-		fontWeight: 600,
-		color: 'var(--rr-text-secondary)',
-		cursor: 'pointer',
-		alignSelf: 'center',
-	} as CSSProperties,
-
-	/** Quiet links side by side, when there is no big button. */
-	quietRow: {
-		display: 'flex',
-		marginLeft: -8,
-	} as CSSProperties,
-
-	/** The space before each quiet link after the first in a row. */
-	linkAfter: {
-		marginLeft: 8,
-	} as CSSProperties,
-};
+/** The box's element id, which its fold button controls. */
+const BOX_ID = 'rr-plan-box';
 
 // =============================================================================
 // READS
@@ -239,95 +107,200 @@ export interface PlanTokensCardViewProps {
 	onOpenBilling: () => void;
 	/** Opens the token purchase dialog. */
 	onBuyTokens: () => void;
-	/** True to draw only the ring (default false). */
+	/** True to fold the box to its ring (default false). */
 	minimised?: boolean;
 	/** True to offer the minimise button (default false). */
 	minimisable?: boolean;
 	/** Saves the minimise choice: true minimises, false opens. */
 	onMinimise?: (next: boolean) => void;
+	/** True to pop the "!" in (its first showing). */
+	popAlert?: boolean;
+	/** Takes the box's element, for its motion. */
+	boxRef?: React.Ref<HTMLElement>;
 }
 
 /**
- * The plan and tokens card, drawn from props.
+ * The plan and tokens box, drawn from props: one element that folds to its
+ * ring. Open, the ring, the plan's name and what the ring measures, then the
+ * alert, the sentence and the actions; folded, the ring alone, which is then
+ * the button that opens it, with the plan in a tooltip.
  *
- * @param props - The plan, the balance, whether to offer the actions, and the two actions.
- * @returns The card.
+ * @param props - The plan, the balance, whether to offer the actions, and the actions.
+ * @returns The box.
  */
-export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpenBilling, onBuyTokens, minimised = false, minimisable = false, onMinimise }: PlanTokensCardViewProps): React.ReactElement {
+export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpenBilling, onBuyTokens, minimised = false, minimisable = false, onMinimise, popAlert = false, boxRef }: PlanTokensCardViewProps): React.ReactElement {
 	const held = holdsPlatformPlan(plan);
 	const status = held ? STATUS_WORDS[plan.status] : undefined;
 	const allowance = plan.allowance?.tokens ?? null;
 	const alert = planAlert(held, plan.status, tokens, allowance);
 	const name = planName(plan);
-
-	// Minimised: the ring alone, which opens the box again
-	if (minimised) {
-		return (
-			<button
-				type="button"
-				data-rr-plan-ring=""
-				aria-expanded={false}
-				aria-label={`${planSummary(name, tokens, allowance, alert)} Show plan`}
-				title={planSummary(name, tokens, allowance, alert)}
-				style={styles.ringButton}
-				onClick={() => onMinimise?.(false)}
-			>
-				<PlanRing tokens={tokens} allowance={allowance} alert={alert} size={PLAN_RING_MINIMISED} />
-			</button>
-		);
-	}
-
+	const folded = minimisable && minimised;
 	const { big, links } = planActions(held, alert, isAdmin);
 	const handlers: Record<PlanAction, () => void> = { choose: onChoosePlan, manage: onOpenBilling, tokens: onBuyTokens };
+	const lowLine = alert === 'low' || alert === 'out';
+	const sentence = !held && isAdmin;
+	const more = lowLine || sentence || !!big || links.length > 0;
+	const classes = [PB.box, folded ? PB.folded : '', alert ? PB.alerted : ''].filter(Boolean).join(' ');
+	const leftWords = `${formatCount(Math.max(0, tokens))} tokens left${allowance ? ` of ${formatCount(allowance)}` : ''}`;
+	const link = (action: PlanAction): React.ReactElement => (
+		<button key={action} type="button" className={PB.link} onClick={handlers[action]}>
+			{PLAN_ACTION_LABEL[action]}
+		</button>
+	);
 	return (
-		<div style={styles.box} data-rr-plan-box="">
-		<Card>
-			<div style={styles.row}>
-				<div style={styles.top}>
-					<PlanRing tokens={tokens} allowance={allowance} alert={alert} size={PLAN_RING_OPEN} />
-					<div style={styles.summary}>
-						<span style={styles.value}>
-							{name}
-							{status && <StatusBadge variant={status.variant}>{status.word}</StatusBadge>}
-						</span>
-						<span style={styles.caption}>{allowanceCaption(plan.allowance)}</span>
+		<aside ref={boxRef} id={BOX_ID} className={classes} aria-label="Plan and tokens" data-rr-plan-box="">
+			<div className={PB.top}>
+				<PlanRing tokens={tokens} allowance={allowance} alert={alert} pop={popAlert} />
+				<div className={PB.id}>
+					<div className={`${PB.fx} ${PB.full}`}>
+						<div className={PB.in}>
+							<span className={PB.name}>{name}</span>
+							{status && <span className={`${PB.badge} ${status.tone}`}>{status.word}</span>}
+							<span className={PB.cap}>{allowanceCaption(plan.allowance)}</span>
+						</div>
 					</div>
-					{minimisable && (
-						<button type="button" data-rr-plan-minimise="" style={styles.minimise} aria-label="Minimise plan" aria-expanded={true} onClick={() => onMinimise?.(true)}>
-							<Minus size={16} />
-						</button>
-					)}
 				</div>
-				{(alert === 'low' || alert === 'out') && <span style={styles.alertLine}>{alertWords(alert)}</span>}
-				{!held && isAdmin && <span style={styles.sentence}>{NO_PLAN_SENTENCE}</span>}
-				{(big || links.length > 0) && (
-					<div style={styles.actions}>
-						{big && (
-							<Button variant="primary" large fullWidth onClick={handlers[big]}>
-								{PLAN_ACTION_LABEL[big]}
-							</Button>
-						)}
-						{big ? (
-							links.map((action) => (
-								<button key={action} type="button" style={{ ...styles.link, ...styles.linkUnder }} onClick={handlers[action]}>
-									{PLAN_ACTION_LABEL[action]}
-								</button>
-							))
-						) : (
-							<div style={styles.quietRow}>
-								{links.map((action, index) => (
-									<button key={action} type="button" style={index > 0 ? { ...styles.link, ...styles.linkAfter } : styles.link} onClick={handlers[action]}>
-										{PLAN_ACTION_LABEL[action]}
-									</button>
-								))}
-							</div>
-						)}
-					</div>
+				{minimisable && (
+					<button
+						type="button"
+						className={PB.fold}
+						data-rr-plan-fold=""
+						aria-controls={BOX_ID}
+						aria-expanded={!folded}
+						aria-label={folded ? `${planSummary(name, tokens, allowance, alert)} Show plan` : 'Minimise plan'}
+						onClick={() => onMinimise?.(!folded)}
+					>
+						<Minus size={16} aria-hidden="true" />
+					</button>
+				)}
+				{minimisable && (
+					<span className={PB.tip} aria-hidden="true">
+						<b>{name}</b>
+						<span>{leftWords}</span>
+						{alert && <span className={PB.tipAlert}>{alertWords(alert)}</span>}
+					</span>
 				)}
 			</div>
-		</Card>
-		</div>
+			{more && (
+				<div className={`${PB.fx} ${PB.more}`}>
+					<div className={PB.in}>
+						{lowLine && (
+							<p className={PB.low}>
+								<b>{alertWords(alert)}</b>
+							</p>
+						)}
+						{sentence && <p className={PB.sentence}>{NO_PLAN_SENTENCE}</p>}
+						{big ? (
+							<div className={PB.actions}>
+								<button type="button" className={PB.cta} onClick={handlers[big]}>
+									{PLAN_ACTION_LABEL[big]}
+								</button>
+								{links.map(link)}
+							</div>
+						) : (
+							links.length > 0 && <div className={`${PB.actions} ${PB.quiet}`}>{links.map(link)}</div>
+						)}
+					</div>
+				</div>
+			)}
+		</aside>
 	);
+}
+
+// =============================================================================
+// MOTION
+// =============================================================================
+
+/** The balances whose ring has swept in, and when, so a redraw (or a move of the box) does not sweep again. */
+let swept = { key: '', at: 0 };
+
+/** The alerts whose "!" has popped in, per person and reason. */
+const popped = new Set<string>();
+
+/** How long the ring's arrival takes, in ms. */
+const ARRIVE_MS = 700;
+
+/** Whether the person asks for less motion. */
+function reducedMotion(): boolean {
+	return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+/**
+ * The ring's arrival: the arc sweeps from empty and the number counts up,
+ * once per balance; a redraw part way through picks the sweep up where it was.
+ *
+ * @param box - The box.
+ * @param key - The person and the balance.
+ * @returns Stops the sweep.
+ */
+function arrive(box: HTMLElement, key: string): () => void {
+	const ring = box.querySelector<HTMLElement>(`.${PB.ring}`);
+	const arc = box.querySelector<SVGElement>(`.${PB.arc}`);
+	const num = box.querySelector<HTMLElement>(`.${PB.n}`);
+	if (!ring || !arc || !num || typeof requestAnimationFrame !== 'function') return () => {};
+	const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+	if (swept.key !== key) swept = { key, at: now() };
+	else if (now() - swept.at >= ARRIVE_MS) return () => {};
+	if (reducedMotion()) return () => {};
+	const left = Number(ring.dataset.left) || 0;
+	const pct = Number(ring.dataset.pct) || 0;
+	const t0 = swept.at;
+	let frame = 0;
+	const settle = (): void => {
+		arc.style.transition = '';
+		arc.style.strokeDashoffset = '';
+		arc.style.opacity = '';
+		num.textContent = formatCount(left);
+	};
+	const step = (): void => {
+		const t = Math.min(1, (now() - t0) / ARRIVE_MS);
+		const e = 1 - Math.pow(1 - t, 3);
+		arc.style.strokeDashoffset = String(100 - pct * e);
+		arc.style.opacity = pct * e > 0.5 || t === 1 ? '' : '0';
+		num.textContent = formatCount(left * e);
+		if (t < 1) frame = requestAnimationFrame(step);
+		else settle();
+	};
+	arc.style.transition = 'none';
+	step();
+	return () => {
+		cancelAnimationFrame(frame);
+		settle();
+	};
+}
+
+/**
+ * The words' fold and unfold: each row folds by its measured height on the
+ * box's curve, its words held at the open width so they never rewrap while
+ * the box narrows.
+ *
+ * @param box - The box, already in its new state.
+ * @param folding - True when it is folding to the ring.
+ * @param widths - The rows' open widths, kept from the last fold.
+ */
+function foldRows(box: HTMLElement, folding: boolean, widths: Map<string, number>): void {
+	const rows = Array.prototype.slice.call(box.querySelectorAll(`.${PB.fx}`)) as HTMLElement[];
+	rows.forEach((row) => {
+		const inner = row.firstElementChild as HTMLElement | null;
+		if (!inner) return;
+		const kind = row.classList.contains(PB.more) ? PB.more : PB.full;
+		if (folding) {
+			// The box still has its open size on this frame: keep the words at it
+			widths.set(kind, inner.getBoundingClientRect().width);
+		}
+		const width = widths.get(kind);
+		if (width) inner.style.width = `${width}px`;
+		if (typeof row.animate !== 'function' || reducedMotion()) {
+			if (!folding) inner.style.width = '';
+			return;
+		}
+		const height = `${inner.scrollHeight}px`;
+		const run = row.animate([{ height: folding ? height : '0px' }, { height: folding ? '0px' : height }], PB_MORPH);
+		if (!folding)
+			run.onfinish = () => {
+				inner.style.width = '';
+			};
+	});
 }
 
 // =============================================================================
@@ -373,9 +346,10 @@ export function PlanTokensCard({ minimisable = false, windowWidth = MINIMISED_BE
 	const plan = user?.platformPlan;
 	const orgId = user?.organization?.id ?? '';
 	const held = holdsPlatformPlan(plan);
+	injectPlanBoxStyles();
 
-	// Minimising unmounts the button pressed and mounts the other one: focus
-	// follows to the ring, or back to "Minimise plan", when the person did it
+	// Where the box moves to another place on the page as it folds (a narrow
+	// window), focus follows to its fold button when the person did it
 	const toggled = useRef(false);
 	const onMinimise = useCallback(
 		(next: boolean) => {
@@ -387,9 +361,29 @@ export function PlanTokensCard({ minimisable = false, windowWidth = MINIMISED_BE
 	useEffect(() => {
 		if (!toggled.current) return;
 		toggled.current = false;
-		const tick = setTimeout(() => document.querySelector<HTMLElement>(minimised ? '[data-rr-plan-ring]' : '[data-rr-plan-minimise]')?.focus(), 0);
+		const tick = setTimeout(() => {
+			const fold = document.querySelector<HTMLElement>('[data-rr-plan-fold]');
+			if (fold && document.activeElement !== fold) fold.focus();
+		}, 0);
 		return () => clearTimeout(tick);
 	}, [minimised]);
+
+	// The fold and open morph, where the box stays in place (its words; the shape moves by its stylesheet)
+	const boxRef = useRef<HTMLElement>(null);
+	const widths = useRef(new Map<string, number>());
+	const wasMinimised = useRef(minimised);
+	const poppedNow = useRef('');
+	useLayoutEffect(() => {
+		if (wasMinimised.current === minimised) return;
+		wasMinimised.current = minimised;
+		if (boxRef.current) foldRows(boxRef.current, minimised, widths.current);
+	}, [minimised]);
+
+	// The ring sweeps in once per balance
+	const tokens = tokenBalance((user as { credits?: CreditBalance } | null)?.credits);
+	const sweepKey = `${user?.userId ?? ''}|${orgId}|${tokens}|${ringPercent(tokens, plan?.allowance?.tokens ?? null)}`;
+	const hasPlan = !!plan;
+	useEffect(() => (hasPlan && boxRef.current ? arrive(boxRef.current, sweepKey) : undefined), [sweepKey, hasPlan]);
 
 	/** Opens the token purchase dialog with the platform app's packs. */
 	const buyTokens = useCallback(async () => {
@@ -413,12 +407,19 @@ export function PlanTokensCard({ minimisable = false, windowWidth = MINIMISED_BE
 	if (!user || !plan) return null;
 	// The test the account pages use for an org admin (AccountView's isOrgAdmin)
 	const isAdmin = user.organization?.permissions?.includes('org.admin') ?? false;
-	const credits = (user as { credits?: CreditBalance }).credits;
+	// The "!" pops in the first time it shows for this person and reason
+	const alert = planAlert(held, plan.status, tokens, plan.allowance?.tokens ?? null);
+	const popKey = `${user.userId}|${alert}`;
+	const popAlert = !!alert && (!popped.has(popKey) || poppedNow.current === popKey);
+	if (popAlert) {
+		popped.add(popKey);
+		poppedNow.current = popKey;
+	}
 	return (
 		<>
 			<PlanTokensCardView
 				plan={plan}
-				tokens={tokenBalance(credits)}
+				tokens={tokens}
 				isAdmin={isAdmin}
 				onChoosePlan={choosePlatformPlan}
 				onOpenBilling={openBillingSettings}
@@ -426,6 +427,8 @@ export function PlanTokensCard({ minimisable = false, windowWidth = MINIMISED_BE
 				minimised={minimised}
 				minimisable={minimisable}
 				onMinimise={onMinimise}
+				popAlert={popAlert}
+				boxRef={boxRef}
 			/>
 			{packs && <TopUpModal plans={packs} onPurchase={purchase} onClose={() => setPacks(null)} />}
 		</>

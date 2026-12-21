@@ -491,8 +491,8 @@ export interface ConnectResult {
 		appId: string;
 		status: string;
 		plan: string | null;
-		/** The plan's token allowance for the current period, when the plan has one. */
-		allowance?: { tokens: number; periodStart: string | null; periodDays: number } | null;
+		/** The plan's token allowance for the current period, when the plan has one; `interval` says how often a held plan's tokens come. */
+		allowance?: { tokens: number; periodStart: string | null; periodDays: number; interval?: 'month' | 'year' | null } | null;
 	};
 
 	/**

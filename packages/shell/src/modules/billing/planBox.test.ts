@@ -28,7 +28,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isMinimised, planActions, planAlert, planName, railReserve, ringPercent } from './planBox';
+import { allowanceCaption, isMinimised, planActions, planAlert, planName, railRoom, ringPercent } from './planBox';
 import { PLATFORM_APP_ID, PLATFORM_APP_NAME } from './platform';
 
 test('a member is offered nothing, on any plan and in any state', () => {
@@ -79,13 +79,23 @@ test('the ring is the share of the allowance left, full with no allowance, empty
 test("the plan's name: a held plan's own, else Free plan", () => {
 	assert.equal(planName({ appId: PLATFORM_APP_ID, status: '', plan: null }), 'Free plan');
 	assert.equal(planName({ appId: PLATFORM_APP_ID, status: 'canceled', plan: 'Pro' }), 'Free plan');
-	assert.equal(planName({ appId: PLATFORM_APP_ID, status: 'active', plan: 'Pro' }), 'Pro');
-	assert.equal(planName({ appId: PLATFORM_APP_ID, status: 'active', plan: null }), PLATFORM_APP_NAME);
+	assert.equal(planName({ appId: PLATFORM_APP_ID, status: 'active', plan: 'Pro' }), 'Pro plan');
+	assert.equal(planName({ appId: PLATFORM_APP_ID, status: 'active', plan: 'Team Plan' }), 'Team Plan');
+	assert.equal(planName({ appId: PLATFORM_APP_ID, status: 'active', plan: null }), `${PLATFORM_APP_NAME} plan`);
 });
 
-test('the apps keep clear only of as much of the open card as they reach into', () => {
-	assert.equal(railReserve(1400, 1440, 40, true), 312);
-	assert.equal(railReserve(1000, 1440, 40, true), 0);
-	assert.equal(railReserve(1400, 1440, 40, false), 0);
-	assert.equal(railReserve(1400.4, 1440, 40, true), 312);
+test('beside the open card the apps move left as far as the window allows, then narrow; minimised they stay', () => {
+	// 1440 wide, the 880 column centred: it moves 48px left and keeps its width
+	assert.deepEqual(railRoom({ left: 280, right: 1160 }, 1440, 16, true), { shift: 48, pad: 0 });
+	// 1100 wide: it moves to the left edge, then gives up the rest at its right
+	assert.deepEqual(railRoom({ left: 110, right: 990 }, 1100, 16, true), { shift: 78, pad: 140 });
+	assert.deepEqual(railRoom({ left: 32, right: 600 }, 1100, 16, true), { shift: 0, pad: 0 });
+	assert.deepEqual(railRoom({ left: 280, right: 1160 }, 1440, 16, false), { shift: 0, pad: 0 });
+});
+
+test('the caption says how often the tokens come: a month or a year for a held plan, every so many days for Free', () => {
+	assert.equal(allowanceCaption({ tokens: 20000, periodStart: null, periodDays: 30, interval: 'month' }), 'left of 20,000 a month');
+	assert.equal(allowanceCaption({ tokens: 240000, periodStart: null, periodDays: 365, interval: 'year' }), 'left of 240,000 a year');
+	assert.equal(allowanceCaption({ tokens: 1000, periodStart: null, periodDays: 30 }), 'left of 1,000 every 30 days');
+	assert.equal(allowanceCaption(null), 'tokens left');
 });

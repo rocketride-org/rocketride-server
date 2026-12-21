@@ -22,7 +22,7 @@
 // This file is pure: no React, no DOM.
 
 import { PLAN_CARD_WIDTH, PLAN_GAP } from '../billing/planBox';
-import type { TileStyle } from './tileStyle';
+import { DESK_COLUMN_MAX, type TileStyle } from './tileStyle';
 
 // =============================================================================
 // HELPERS
@@ -158,6 +158,8 @@ export interface Day1Layout {
 	blockW: number;
 	/** How far left of centre the block sits to keep clear of the plan box (0 or less). */
 	shift: number;
+	/** The greeting's room on each side, so it keeps clear of the open plan box. */
+	headPad: number;
 	/** Each tile's size. */
 	tile: Day1TileSize;
 }
@@ -207,6 +209,7 @@ export function day1Layout(i: { w: number; h: number; n: number; planOpen: boole
 		rowGap,
 		blockW,
 		shift: Math.min(0, 0.5 * w - SIDE - plan - Math.max(blockW, 400) / 2),
+		headPad: Math.max(0, (Math.min(DESK_COLUMN_MAX - 2 * SIDE, w - 2 * SIDE) - w + 2 * SIDE + 2 * plan) / 2),
 		tile,
 	};
 }

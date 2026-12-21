@@ -94,6 +94,8 @@ const CSS = [
 	// A group: 32px under it, 16px when collapsed (its grid is not drawn)
 	`.${G.root}{margin:0 0 32px}`,
 	`.${G.root}.${I.collapsed}{margin-bottom:16px}`,
+	// Its heading's own margin merges into those 16px, as a block's would (a flex item's never does)
+	`.${G.root}.${I.collapsed}>.${G.head}.${G.head}{margin-bottom:0}`,
 	// The heading: the name, the collapse chevron right after it, the count or nothing, the dots
 	`.${G.head}{display:flex;align-items:center;min-height:28px;margin:0 8px 8px;font-family:var(--rr-font-family)}`,
 	`.${G.head}>*+*{margin-left:12px}`,
@@ -177,14 +179,18 @@ const CSS = [
 	`.${B.seg} button>svg{flex:none}`,
 	`.${B.seg} button>svg+span{margin-left:6px}`,
 	`.${B.seg} button.is-on{background:var(--k-tile,#fff);color:${INK};font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.12)}`,
-	`.${B.done}{display:inline-flex;align-items:center;justify-content:center;flex:none;min-width:72px;height:34px;margin:0;padding:0 16px;border:0;border-radius:999px;background:var(--k-ink,#0a0a0a);color:var(--k-on-ink,#f0efe9);font-size:13px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;transition:opacity .15s}`,
+	`.${B.done}{display:inline-flex;align-items:center;justify-content:center;flex:none;min-width:72px;height:34px;margin:0;padding:0 16px;box-sizing:border-box;border:1px solid var(--k-ink,#0a0a0a);border-radius:999px;background:var(--k-ink,#0a0a0a);color:var(--k-on-ink,#f0efe9);font-size:13px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;transition:opacity .15s}`,
 	`.${B.done}:hover{opacity:.88}`,
+	// After the last line, the bar's own spacing (the button's margin reset above would take it away)
+	`.${B.root}>.${B.done}{margin-left:12px}`,
 	// A narrow window: the words go, the bar never runs past the window, the strip shows 5
 	'@media (max-width:940px){' +
 		[
 			`.${B.root}{max-width:calc(100% - 32px)}`,
-			`.${B.root}>*+*{margin-left:8px}`,
+			`.${B.root}>*+*,.${B.root}>.${B.done}{margin-left:8px}`,
 			`.${B.label},.${B.seg} button>span{display:none}`,
+			// The hidden words take no space, so the swatches start at the bar's edge
+			`.${B.root}>.${B.label}+*{margin-left:0}`,
 			`.${B.walls}{min-width:0;flex:0 1 auto}`,
 			`.${B.walls}.is-many{max-width:212px}`,
 		].join('') +
@@ -196,7 +202,7 @@ const CSS = [
 			`.${B.root}>.${B.sep}.is-first{display:none}`,
 			`.${B.root}>.${B.sep}.is-first+*{margin-left:8px}`,
 			`.${B.walls}.is-many{max-width:128px}`,
-			`.${B.done}{min-width:0;padding:0 14px}`,
+			`.${B.done}{min-width:0;height:40px;padding:0 14px}`,
 			`.${G.head}{flex-wrap:wrap;margin:0 0 12px}`,
 			`.${G.head}.${I.hasMore}{position:relative;padding-right:40px}`,
 			`.${G.head}>.${G.dots}{position:absolute;top:-2px;right:0;width:32px;height:32px;margin:0;opacity:1}`,

@@ -98,6 +98,8 @@ export interface DesktopAppCardProps {
 	first?: boolean;
 	/** A phone-sized window. */
 	phone?: boolean;
+	/** Once the tile has vanished on Remove: the removal sent to the server, so the view can close the gap at once. */
+	onRemoved?: (removal: Promise<void>) => void;
 }
 
 // =============================================================================
@@ -185,6 +187,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 	day1,
 	first = false,
 	phone = false,
+	onRemoved,
 }) => {
 	injectTileStyles();
 	const rootRef = useRef<HTMLDivElement>(null);
@@ -309,7 +312,9 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 		const near = at < 0 ? null : (tiles[at + 1] ?? tiles[at - 1] ?? null);
 		setVanishing(true);
 		vanish(root, boxRef.current, () => {
-			void adapter.removeApp!(app.id);
+			const removal = new Promise<void>((resolve) => resolve(adapter.removeApp!(app.id)));
+			if (onRemoved) onRemoved(removal);
+			else removal.catch(() => {});
 			showToast(removedLine(app.name, names));
 			if (!hadFocus) return;
 			const to = near?.querySelector<HTMLElement>(`.${TILE.hit}`) ?? document.querySelector<HTMLElement>('.rr-dk-edit');

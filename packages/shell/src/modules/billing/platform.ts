@@ -53,6 +53,8 @@ export interface PlanAllowance {
 	periodStart: string | null;
 	/** The period's length in days. */
 	periodDays: number;
+	/** How often a held plan's tokens come: 'month' or 'year'; absent for the Free plan, whose period is {@link periodDays}. */
+	interval?: 'month' | 'year' | null;
 }
 
 /** The org's platform plan as the sign-in reply carries it; undefined on a server that sells no plans. */

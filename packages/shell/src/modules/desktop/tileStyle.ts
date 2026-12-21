@@ -25,8 +25,17 @@ export const APP_TRACK_MIN = 320;
 /** The width of one Icons grid cell. */
 const ICON_CELL = 112;
 
-/** The widest the Desktop's column gets. */
+/** The widest the Desktop's column gets, its side padding included. */
 export const DESK_COLUMN_MAX = 944;
+
+/** The column's padding at each side, in px. */
+export const DESK_COLUMN_PAD = 32;
+
+/** The space between the Desktop's rows (header, plan line, groups), in px. */
+export const DESK_ROW_GAP = 32;
+
+/** The widest the Desktop's content gets: the column less its padding (two Details tracks of 432px). */
+export const DESK_CONTENT_MAX = DESK_COLUMN_MAX - 2 * DESK_COLUMN_PAD;
 
 /**
  * A stored value read as a tile style: only 'icons' is Icons, anything else
@@ -47,7 +56,7 @@ export function tileStyleOf(v: unknown): TileStyle {
  * @returns Details: columns of at least {@link APP_TRACK_MIN}px, 4px between rows and 16px between columns. Icons: fixed {@link ICON_CELL}px cells from the left, 8px apart.
  */
 export function tileGridStyle(s: TileStyle, phone = false): CSSProperties {
-	const base: CSSProperties = { display: 'grid', width: '100%', maxWidth: DESK_COLUMN_MAX };
+	const base: CSSProperties = { display: 'grid', width: '100%', maxWidth: DESK_CONTENT_MAX };
 	if (s === 'icons') {
 		return phone
 			? { ...base, gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '16px 8px' }

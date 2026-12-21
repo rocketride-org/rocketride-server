@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T09:45:40.041Z
-// Source commit: 54cc92fa4dee92ca0f95d80ea3503b53a12836a2
+// Generated:     2026-12-21T10:20:13.115Z
+// Source commit: dd970b3b8d1fe9969de1a72052d29a797f5dda55
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -3348,11 +3348,12 @@ export interface ConnectResult {
         appId: string;
         status: string;
         plan: string | null;
-        /** The plan's token allowance for the current period, when the plan has one. */
+        /** The plan's token allowance for the current period, when the plan has one; `interval` says how often a held plan's tokens come. */
         allowance?: {
             tokens: number;
             periodStart: string | null;
             periodDays: number;
+            interval?: "month" | "year" | null;
         } | null;
     };
     /**
@@ -20258,6 +20259,8 @@ export interface PlanAllowance {
     periodStart: string | null;
     /** The period's length in days. */
     periodDays: number;
+    /** How often a held plan's tokens come: 'month' or 'year'; absent for the Free plan, whose period is {@link periodDays}. */
+    interval?: "month" | "year" | null;
 }
 /** The org's platform plan as the sign-in reply carries it; undefined on a server that sells no plans. */
 export interface PlatformPlan {

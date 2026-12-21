@@ -102,7 +102,13 @@ export const PLAN_GAP = 24;
 export const MINIMISED_BELOW = 1280;
 
 /** From this window width (px) the plan box hangs at the window's right edge, under the host's account button. */
-export const RAIL_MIN_WIDTH = 760;
+export const RAIL_MIN_WIDTH = 761;
+
+/** The least space the Desktop's content keeps from the window's left edge when it moves aside for the open card, in px. */
+export const RAIL_LEFT_EDGE = 32;
+
+/** The space the Desktop's header keeps from the minimised ring, in px. */
+const RING_GAP = 12;
 
 /** The space between the host's header and the plan box hung under it, in px. */
 export const PLAN_RAIL_TOP_GAP = 12;
@@ -119,16 +125,35 @@ export function railOn(anchor: { right: number; top: number } | undefined, windo
 }
 
 /**
- * How far the Desktop's content keeps clear of the hung box: how much of the open card's room its right edge reaches into.
+ * How the Desktop's content keeps clear of the hung, open card: it first
+ * moves left, as far as the window's left edge allows, and only then gives
+ * up width at its right. Minimised, the ring needs no room.
  *
- * @param viewRight - The Desktop's right edge, in px from the window's left.
+ * @param view - The content's left and right edges, in px from the window's left, where they would be without this room.
  * @param windowWidth - The window's width without its scrollbar, in px.
  * @param rightInset - The card's distance from the window's right edge, in px.
- * @param open - Whether the box is open; the minimised ring needs no room.
- * @returns The padding the Desktop takes on its right, in px.
+ * @param open - Whether the box is open.
+ * @returns How far the content moves left (`shift`) and the padding it takes on its right (`pad`), in px.
  */
-export function railReserve(viewRight: number, windowWidth: number, rightInset: number, open: boolean): number {
-	return open ? Math.max(0, Math.round(viewRight - (windowWidth - (PLAN_CARD_WIDTH + rightInset + PLAN_GAP)))) : 0;
+export function railRoom(view: { left: number; right: number }, windowWidth: number, rightInset: number, open: boolean): { shift: number; pad: number } {
+	if (!open) return { shift: 0, pad: 0 };
+	const need = Math.max(0, Math.round(view.right - (windowWidth - (PLAN_CARD_WIDTH + rightInset + PLAN_GAP))));
+	const shift = Math.min(need, Math.max(0, Math.round(view.left - RAIL_LEFT_EDGE)));
+	return { shift, pad: need - shift };
+}
+
+/**
+ * How far the header keeps clear of the minimised ring under the host's
+ * account button, where the window leaves less than the ring and a gap at
+ * the content's right.
+ *
+ * @param viewRight - The content's right edge, in px from the window's left.
+ * @param windowWidth - The window's width without its scrollbar, in px.
+ * @param rightInset - The ring's distance from the window's right edge, in px.
+ * @returns The padding the header takes on its right, in px.
+ */
+export function ringRoom(viewRight: number, windowWidth: number, rightInset: number): number {
+	return Math.max(0, Math.round(viewRight - (windowWidth - (PLAN_RING_MINIMISED + rightInset + RING_GAP))));
 }
 
 /**
@@ -163,21 +188,25 @@ export function ringPercent(tokens: number, allowance: number | null): number {
  * The plan's name as the box shows it.
  *
  * @param plan - The sign-in reply's platformPlan.
- * @returns The held plan's name, else "Free plan".
+ * @returns The held plan's name with " plan" after it ("Team plan"), else "Free plan".
  */
 export function planName(plan: PlatformPlan): string {
-	return holdsPlatformPlan(plan) ? (plan.plan ?? PLATFORM_APP_NAME) : NO_PLAN;
+	if (!holdsPlatformPlan(plan)) return NO_PLAN;
+	const name = (plan.plan ?? PLATFORM_APP_NAME).trim();
+	return /\bplan$/i.test(name) ? name : `${name} plan`;
 }
 
 /**
- * The words under the plan's name: what the ring measures against. Only the
- * Free plan carries an allowance.
+ * The words under the plan's name: what the ring measures against. A held
+ * plan's allowance comes each month or year; the Free plan's every so many days.
  *
  * @param allowance - The plan's allowance, when the server sends one.
  * @returns The caption.
  */
 export function allowanceCaption(allowance: PlanAllowance | null | undefined): string {
-	return allowance ? `left of ${formatCount(allowance.tokens)} every ${allowance.periodDays} days` : 'tokens left';
+	if (!allowance) return 'tokens left';
+	const every = allowance.interval === 'month' ? 'a month' : allowance.interval === 'year' ? 'a year' : `every ${allowance.periodDays} days`;
+	return `left of ${formatCount(allowance.tokens)} ${every}`;
 }
 
 /**

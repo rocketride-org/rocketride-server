@@ -38,7 +38,10 @@ const SETTLE_MS = 950;
  * @returns Each piece by its key, in page order.
  */
 function measure(root: HTMLElement): Map<string, Measured> {
-	const rootBox = root.getBoundingClientRect();
+	// The root moves left beside the open plan box (a negative left margin): measure from where it would be, so that move glides too
+	const r0 = root.getBoundingClientRect();
+	const moved = (root.style && parseFloat(root.style.marginLeft)) || 0;
+	const rootBox = { left: r0.left - moved, top: r0.top, width: r0.width, height: r0.height };
 	const out = new Map<string, Measured>();
 	root.querySelectorAll<HTMLElement>('[data-flip-key]').forEach((el) => {
 		const key = el.getAttribute('data-flip-key');

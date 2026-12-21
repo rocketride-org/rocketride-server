@@ -40,7 +40,7 @@ import { ShellIdentityContext } from '../../hooks/useAuthUser';
 import { find, findAll, shallow } from '../../util/testShallow';
 import { PlanTokensCard } from '../billing/components/PlanTokensCard';
 import { DesktopView } from './DesktopView';
-import { PlanRail } from './PlanRail';
+import { columnRoom, PlanRail } from './PlanRail';
 import type { DesktopViewProps } from './types';
 
 /** An element's props, read loosely. */
@@ -109,7 +109,6 @@ test('with an anchor on a wide window the box hangs in the rail, minimisable, an
 
 	assert.equal(rails.length, 1);
 	assert.deepEqual((rails[0].props as AnyProps).anchor, ANCHOR);
-	assert.equal((rails[0].props as AnyProps).open, true);
 	const cards = findAll(rails[0], (element) => element.type === PlanTokensCard);
 	assert.equal(cards.length, 1);
 	assert.equal((cards[0].props as AnyProps).minimisable, true);
@@ -155,4 +154,17 @@ test('without the header there is no plan box, anchor or not', () => {
 
 	assert.equal(findAll(tree, (element) => element.type === PlanTokensCard).length, 0);
 	assert.equal(findAll(tree, (element) => element.type === PlanRail).length, 0);
+});
+
+test('beside the open card the centred column moves left only as far as it must, then narrows', () => {
+	// The host pads the root 32px; the card hangs 16px from the right edge, 288 wide, 24px from the content
+	const room = (width: number, open = true) => columnRoom({ left: 32, right: width - 32 }, width, 16, open);
+	// 1440: the 880 column moves from 280 to 232
+	assert.deepEqual(room(1440), { margin: 0, left: 200, right: 296, ring: 0 });
+	// 1280: from 200 to 72
+	assert.deepEqual(room(1280), { margin: 0, left: 40, right: 296, ring: 0 });
+	// 1100: to the left edge, and 740 wide
+	assert.deepEqual(room(1100), { margin: 0, left: 0, right: 296, ring: 0 });
+	// Minimised it stays centred
+	assert.deepEqual(room(1440, false), { margin: 0, left: 0, right: 0, ring: 0 });
 });

@@ -38,8 +38,6 @@
 import assert from 'node:assert/strict';
 import test, { afterEach, mock } from 'node:test';
 import React from 'react';
-import { Button } from '../../../components/button/Button';
-import { StatusBadge } from '../../../components/status-badge/StatusBadge';
 import { ConnectionManager } from '../../../connection/connection';
 import { ShellIdentityContext } from '../../../hooks/useAuthUser';
 import { findAll, shallow } from '../../../util/testShallow';
@@ -48,6 +46,7 @@ import type { PlatformPlan } from '../platform';
 import { NO_PLAN } from '../planBox';
 import { BILLING_SECTION_ID, NO_PLAN_SENTENCE, PlanTokensCard, PlanTokensCardView } from './PlanTokensCard';
 import { PlanRing } from './PlanRing';
+import { PB } from './planBoxStyles';
 import type { PlanTokensCardViewProps } from './PlanTokensCard';
 
 /** The identity context's value slot, which the shallow render's useContext reads. */
@@ -122,13 +121,33 @@ function texts(node: React.ReactNode): string[] {
 }
 
 /**
- * Whether an element is something to press: the shell's Button or a plain button.
+ * Whether an element is something to press.
  *
  * @param element - The element.
- * @returns True for a button of either kind.
+ * @returns True for a button.
  */
 function pressable(element: React.ReactElement): boolean {
-	return element.type === Button || element.type === 'button';
+	return element.type === 'button';
+}
+
+/**
+ * Whether a button is the box's big button.
+ *
+ * @param props - The button's props.
+ * @returns True for the big button.
+ */
+function big(props: AnyProps): boolean {
+	return props.className === PB.cta;
+}
+
+/**
+ * The status words on a tree's badges.
+ *
+ * @param tree - The tree.
+ * @returns Each badge's words.
+ */
+function badges(tree: React.ReactElement): string[] {
+	return findAll(tree, (element) => String((element.props as AnyProps).className ?? '').startsWith(PB.badge)).map((badge) => texts((badge.props as AnyProps).children).join(''));
 }
 
 /**
@@ -191,30 +210,30 @@ test('an admin of an org on the Free plan sees "Free plan", what a paid plan is 
 	assert.ok(said.includes(NO_PLAN) && said.includes(NO_PLAN_SENTENCE), said.join(' | '));
 	assert.equal(rings(tree)[0].tokens, 12500);
 	assert.deepEqual(buttons(tree), ['Choose a plan', 'Buy tokens']);
-	assert.equal(button(tree, 'Choose a plan').large, true);
+	assert.ok(big(button(tree, 'Choose a plan')));
 });
 
 test("an admin of an org with an active plan sees the plan's name, two quiet links and no status word", () => {
 	const tree = view(card(user(PRO, true)));
 	const said = texts(tree);
 
-	assert.ok(said.includes('Pro') && !said.includes(NO_PLAN) && !said.includes(NO_PLAN_SENTENCE), said.join(' | '));
+	assert.ok(said.includes('Pro plan') && !said.includes(NO_PLAN) && !said.includes(NO_PLAN_SENTENCE), said.join(' | '));
 	assert.deepEqual(buttons(tree), ['Manage plan', 'Buy tokens']);
-	assert.equal(button(tree, 'Manage plan').large, undefined);
-	assert.deepEqual(findAll(tree, (element) => element.type === StatusBadge), []);
+	assert.ok(!big(button(tree, 'Manage plan')));
+	assert.deepEqual(badges(tree), []);
 });
 
 test('an admin of an org with a plan and no tokens left gets a big Buy tokens and a Manage plan link', () => {
 	const tree = view(card(user(PRO, true, 0)));
 
 	assert.deepEqual(buttons(tree), ['Buy tokens', 'Manage plan']);
-	assert.equal(button(tree, 'Buy tokens').large, true);
+	assert.ok(big(button(tree, 'Buy tokens')));
 });
 
 test('a member gets nothing to press and no sentence, on any plan, with tokens or out of them', () => {
 	for (const [plan, tokens] of [[PRO, 40], [PRO, 0], [{ ...PRO, status: 'past_due' }, 0], [NONE, undefined], [NONE, 0]] as const) {
 		const tree = view(card(user(plan, false, tokens)));
-		assert.deepEqual(findAll(tree, pressable), [], `${plan.status} ${tokens}`);
+		assert.deepEqual(buttons(tree), [], `${plan.status} ${tokens}`);
 		assert.ok(!texts(tree).includes(NO_PLAN_SENTENCE));
 	}
 });
@@ -232,12 +251,11 @@ test('a trial and a plan past due are held plans that carry their status word', 
 		['past_due', 'Payment past due'],
 	]) {
 		const tree = view(card(user({ ...PRO, status }, true)));
-		const badges = findAll(tree, (element) => element.type === StatusBadge);
 
-		assert.deepEqual(badges.map((badge) => texts((badge.props as AnyProps).children).join('')), [word], status);
+		assert.deepEqual(badges(tree), [word], status);
 		assert.deepEqual(buttons(tree), ['Manage plan', 'Buy tokens'], status);
-		assert.equal(button(tree, 'Manage plan').large, status === 'past_due' ? true : undefined, status);
-		assert.ok(texts(tree).includes('Pro'), status);
+		assert.equal(big(button(tree, 'Manage plan')), status === 'past_due', status);
+		assert.ok(texts(tree).includes('Pro plan'), status);
 	}
 });
 
@@ -298,29 +316,26 @@ test('past due is said by the badge, not by a second alert line', () => {
 	assert.equal(texts(tree).filter((each) => each === 'Payment past due').length, 1);
 });
 
-test('minimised, the box is only its ring, which says the plan and opens the box', () => {
+test('minimised, the box folds to its ring, whose button says the plan and opens the box', () => {
 	const calls: boolean[] = [];
 	const tree = PlanTokensCardView(props({ plan: { ...NONE, allowance: FREE_ALLOWANCE }, minimised: true, minimisable: true, onMinimise: (next) => calls.push(next) }));
+	const fold = button(tree, '');
 
-	assert.equal(tree.type, 'button');
-	const ring = tree.props as AnyProps;
-	assert.equal(ring['data-rr-plan-ring'], '');
-	assert.equal(ring['aria-expanded'], false);
-	assert.equal(ring['aria-label'], 'Free plan, 880 tokens left of 1,000. Show plan');
-	assert.equal(rings(tree)[0].size, 44);
-	assert.deepEqual(findAll(tree, (element) => element.type === Button), []);
-	ring.onClick();
+	assert.ok(String((tree.props as AnyProps).className).split(' ').includes(PB.folded));
+	assert.equal(fold['aria-expanded'], false);
+	assert.equal(fold['aria-label'], 'Free plan, 880 tokens left of 1,000. Show plan');
+	fold.onClick();
 	assert.deepEqual(calls, [false]);
 });
 
 test('the minus button minimises the box; a box that cannot be minimised has none', () => {
 	const calls: boolean[] = [];
 	const tree = PlanTokensCardView(props({ minimisable: true, onMinimise: (next) => calls.push(next) }));
-	const minus = findAll(tree, (element) => element.type === 'button' && (element.props as AnyProps)['aria-label'] === 'Minimise plan');
+	const minus = button(tree, '');
 
-	assert.equal(minus.length, 1);
-	assert.equal((minus[0].props as AnyProps)['aria-expanded'], true);
-	(minus[0].props as AnyProps).onClick();
+	assert.equal(minus['aria-label'], 'Minimise plan');
+	assert.equal(minus['aria-expanded'], true);
+	minus.onClick();
 	assert.deepEqual(calls, [true]);
 
 	const fixed = PlanTokensCardView(props({}));

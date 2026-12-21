@@ -51,7 +51,7 @@ import { PLAIN } from './wallpapers';
 import { GROUP, GROUP_IS, injectEditStyles } from './editStyles';
 import { EDIT_IN } from './tileStyles';
 import { LAND_MS, LAND_STYLE, injectTileMotion, prefersReducedMotion, useStaggerReveal } from './useStaggerReveal';
-import { APP_TRACK_MIN, DESK_COLUMN_MAX, tileGridStyle } from './tileStyle';
+import { APP_TRACK_MIN, DESK_CONTENT_MAX, DESK_ROW_GAP, tileGridStyle } from './tileStyle';
 import { useTileStyle } from './useTileStyle';
 import { createShellDesktopAdapter, defaultLaunch, launchAgent } from './adapter';
 import { isAgent } from './launch';
@@ -65,7 +65,8 @@ import type { Day1Layout, Day1TileSize } from './day1Layout';
 import { PlanTokensCard } from '../billing/components/PlanTokensCard';
 import { usePlanBoxMinimised } from '../billing/usePlanBoxMinimised';
 import { isMinimised, MINIMISED_BELOW, railOn } from '../billing/planBox';
-import { PlanRail, useRailReserve } from './PlanRail';
+import { PlanRail, useRailRoom } from './PlanRail';
+import { PB } from '../billing/components/planBoxStyles';
 import { useViewportSize } from '../../hooks/useViewportSize';
 import { useAuthUser } from '../../hooks/useAuthUser';
 import type { DesktopAdapter, DesktopApp, DesktopViewProps } from './types';
@@ -80,6 +81,9 @@ const PLAN_COLUMN_WIDTH = 260;
 /** The gap between the desktop and the plan box (and between them when stacked). */
 const DESKTOP_GAP = 32;
 
+/** From this window width (px) the open plan box hangs beside a Day 1 Desktop; narrower, it takes a line under the greeting. */
+const DAY1_RAIL_MIN = 1024;
+
 const S = {
 	/** Root column — centred content; the HOST supplies padding/background. A one-column grid, so the row gap works in every browser. */
 	root: {
@@ -87,7 +91,7 @@ const S = {
 		display: 'grid',
 		gridAutoColumns: 'minmax(0, 1fr)',
 		justifyItems: 'center',
-		rowGap: 32,
+		rowGap: DESK_ROW_GAP,
 		width: '100%',
 		boxSizing: 'border-box' as const,
 		fontFamily: 'var(--rr-font-family)',
@@ -100,13 +104,25 @@ const S = {
 		alignItems: 'center',
 		minHeight: 40,
 		width: '100%',
-		maxWidth: DESK_COLUMN_MAX,
+		maxWidth: DESK_CONTENT_MAX,
+		boxSizing: 'border-box' as const,
 	} as CSSProperties,
 
 	/** On a phone the header wraps, and sits 24px above the groups (the root's row gap is 32). */
 	headPhone: {
 		flexWrap: 'wrap' as const,
 		marginBottom: -8,
+	} as CSSProperties,
+
+	/** On a phone with more under the greeting (the open plan box): the greeting sits at the header's top. */
+	headPhoneTop: {
+		alignItems: 'flex-start',
+	} as CSSProperties,
+
+	/** On a phone while editing: the header keeps a line under the greeting for its tools, so it is 4px taller and the greeting sits at its top. */
+	headPhoneEditing: {
+		minHeight: 44,
+		alignItems: 'flex-start',
 	} as CSSProperties,
 
 	/** The greeting and the pencil right after it, on one line. */
@@ -162,8 +178,14 @@ const S = {
 	/** The open plan box on its own line under the greeting (16px under it; the root's row gap is 32). */
 	planLine: {
 		width: '100%',
-		maxWidth: DESK_COLUMN_MAX,
+		maxWidth: DESK_CONTENT_MAX,
 		marginTop: -16,
+	} as CSSProperties,
+
+	/** On a phone: 12px under the greeting's line (the header sits 24px above what follows it), 24px above the apps. */
+	planLinePhone: {
+		marginTop: -20,
+		marginBottom: -8,
 	} as CSSProperties,
 
 	/**
@@ -181,7 +203,7 @@ const S = {
 		// The space between the two columns, and between them stacked: half on each column, taken back at the edges
 		margin: -DESKTOP_GAP / 2,
 		width: `calc(100% + ${DESKTOP_GAP}px)`,
-		maxWidth: DESK_COLUMN_MAX + 2 * DESKTOP_GAP + PLAN_COLUMN_WIDTH,
+		maxWidth: DESK_CONTENT_MAX + 2 * DESKTOP_GAP + PLAN_COLUMN_WIDTH,
 	} as CSSProperties,
 
 	/** The desktop's own column beside the plan box: the greeting, then the cards. Its basis is the grid's least track, so the row wraps before the grid would spill into the box. */
@@ -214,7 +236,7 @@ const S = {
 		display: 'flex',
 		flexDirection: 'column' as const,
 		width: '100%',
-		maxWidth: DESK_COLUMN_MAX,
+		maxWidth: DESK_CONTENT_MAX,
 	} as CSSProperties,
 
 	/** The add tile's icon, spaced from its words (margins, not flexbox gap). */
@@ -244,7 +266,7 @@ const S = {
 	/** The failed-starter-adds notice — as wide as the grid it sits above. */
 	notice: {
 		width: '100%',
-		maxWidth: DESK_COLUMN_MAX,
+		maxWidth: DESK_CONTENT_MAX,
 	} as CSSProperties,
 
 	/** The notice's message and its Dismiss, on one row. */
@@ -264,7 +286,7 @@ const S = {
 	/** The host's content above the cards — the grid's width, so a card passed in lines up with the cards below. */
 	aboveApps: {
 		width: '100%',
-		maxWidth: DESK_COLUMN_MAX,
+		maxWidth: DESK_CONTENT_MAX,
 	} as CSSProperties,
 };
 
@@ -284,7 +306,7 @@ const FIND_S = {
 		flexWrap: 'wrap' as const,
 		alignItems: 'center',
 		width: '100%',
-		maxWidth: DESK_COLUMN_MAX,
+		maxWidth: DESK_CONTENT_MAX,
 	} as CSSProperties,
 
 	noneText: {
@@ -296,6 +318,12 @@ const FIND_S = {
 
 /** Visually hidden: the line a screen reader hears after a move. */
 const SR_ONLY: CSSProperties = { position: 'absolute', width: 1, height: 1, margin: -1, padding: 0, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap', border: 0 };
+
+/** No tile removed here yet. */
+const NONE_REMOVED: ReadonlySet<string> = new Set();
+
+/** How long a removed tile stays away after its removal settles while the server still lists it, in ms. */
+const REMOVE_GRACE_MS = 4000;
 
 /** A host that passes no tour stops of its own (a stable reference, so the tour is not rebuilt each render). */
 const NO_STOPS: readonly never[] = [];
@@ -469,13 +497,10 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// on a narrow window) it keeps its column beside the desktop on a wide window, else its own line too.
 	const viewport = useViewportSize();
 	const windowWidth = viewport.w;
-	const rail = hasPlanBox && railOn(planRail, windowWidth);
-	const inFlow = hasPlanBox && !rail && (!!planRail || windowWidth < MINIMISED_BELOW);
-	const sideColumn = hasPlanBox && !rail && !inFlow;
+	const railRoomy = hasPlanBox && railOn(planRail, windowWidth);
 	const [minPref] = usePlanBoxMinimised();
 	const open = !isMinimised(minPref, windowWidth);
 	const rootRef = useRef<HTMLDivElement>(null);
-	const reserve = useRailReserve(rootRef, rail ? planRail : undefined, open, windowWidth);
 
 	// The person's groups, where the sign-in reply carries them (read
 	// structurally). Without them the Desktop is the one grid. Memoised so the
@@ -502,7 +527,29 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		const timer = setTimeout(() => setDeferIds(null), 480);
 		return () => clearTimeout(timer);
 	}, [deferIds]);
-	const apps = useMemo(() => (deferIds ? allApps.filter((app) => !deferIds.has(app.id)) : allApps), [allApps, deferIds]);
+	// Tiles removed here leave at once, so the gap closes as the icon vanishes; one the server still lists a
+	// while after its removal settles comes back (the removal did not take)
+	const [removed, setRemoved] = useState<ReadonlySet<string>>(NONE_REMOVED);
+	const listed = useRef(allApps);
+	listed.current = allApps;
+	useEffect(() => {
+		setRemoved((was) => (was.size > 0 && [...was].some((id) => !allApps.some((app) => app.id === id)) ? new Set([...was].filter((id) => allApps.some((app) => app.id === id))) : was));
+	}, [allApps]);
+	const onRemoved = useCallback((appId: string, removal: Promise<void>) => {
+		setRemoved((was) => new Set(was).add(appId));
+		const back = (): void => {
+			setTimeout(() => {
+				if (!listed.current.some((app) => app.id === appId)) return;
+				setRemoved((was) => {
+					const next = new Set(was);
+					next.delete(appId);
+					return next;
+				});
+			}, REMOVE_GRACE_MS);
+		};
+		removal.then(back, back);
+	}, []);
+	const apps = useMemo(() => (deferIds || removed.size > 0 ? allApps.filter((app) => !deferIds?.has(app.id) && !removed.has(app.id)) : allApps), [allApps, deferIds, removed]);
 	// Editing (the pencil): every group drawn, headings always, the "New group" well; and the group being renamed
 	const [editing, setEditing] = useState(false);
 	const [renaming, setRenaming] = useState<string | null>(null);
@@ -669,7 +716,6 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const frozen = editing || query.trim() !== '' || drag !== null;
 	/** The group an app is in, for Move to and drag (Day 1 may draw it in My apps' block). */
 	const gidOf = (id: string): string | undefined => ownGroups?.find((group) => group.apps.some((app) => app.id === id))?.id;
-	const planOpen = rail && open;
 	const day1 = useComposed({
 		workspaceId: authUser?.defaultOrgId ?? '',
 		live: viewport,
@@ -678,10 +724,17 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		n: d1Blocks ? Math.max(0, ...d1Blocks.map((group) => group.apps.length)) : apps.length,
 		frozen,
 		// Day 1 is sized to the window, so never inside the side column, which takes part of it
-		enabled: composed && showHeader && !sideColumn,
-		planOpen,
+		enabled: composed && showHeader && !(hasPlanBox && !planRail && windowWidth >= MINIMISED_BELOW),
+		planOpen: railRoomy && open,
 		style: tileStyle,
 	});
+	// On Day 1 under 1024px wide the centred greeting and apps cannot give up the open card's width on both
+	// sides, so the open card takes its own line under the greeting there; minimised, the ring keeps its spot
+	const rail = railRoomy && !(day1.layout && open && windowWidth < DAY1_RAIL_MIN);
+	const inFlow = hasPlanBox && !rail && (!!planRail || windowWidth < MINIMISED_BELOW);
+	const sideColumn = hasPlanBox && !rail && !inFlow;
+	const planOpen = rail && open;
+	const room = useRailRoom(rootRef, rail ? planRail : undefined, open, windowWidth);
 
 	// Motion: the Day 1 look ending or coming back, a tile style swap and the plan box opening or minimising glide;
 	// a remove, a move or a group folding slides what moved; reduced motion is instant
@@ -758,6 +811,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 				onEdit={doc ? () => setEditing((on) => !on) : undefined}
 				cue={cue?.id === app.id ? cue.cue : null}
 				placeholder={drag?.kind === 'tile' && drag.id === app.id}
+				onRemoved={(removal) => onRemoved(app.id, removal)}
 				{...(doc && gid !== undefined ? moveProps(doc, app, gid) : null)}
 			/>
 		);
@@ -1044,8 +1098,10 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		/** Lines folding away that were drawn before this group. */
 		const outBefore = (next: string | null): React.ReactNode =>
 			closing.filter((line) => line.next === next || (next === null && !drawnIds.includes(line.next ?? ''))).map((line) => renderSlim(line.group, GONE, undefined, true));
+		// When Find hides every group the column takes no row, so what Find shows instead sits right under the header
+		const empty = shown.length === 0 && closing.length === 0 && !editing && !tileDrag;
 		return (
-			<div key={reveal.revealKey} style={S.groups}>
+			<div key={reveal.revealKey} style={empty ? { ...S.groups, display: 'none' } : S.groups}>
 				{shown.map((group, g) => {
 					const next = shown[g + 1]?.id ?? null;
 					const before = closing.length > 0 ? outBefore(group.id) : null;
@@ -1154,7 +1210,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// The pencil turns into a check while editing (a press ends it); the tip says what a press does.
 	const isPhone = windowWidth <= 600;
 	// Without room for the plan box's rail, its minimised ring sits at the right of the greeting row
-	const ringInHead = inFlow && !open && !day1.layout;
+	const ringInHead = inFlow && !open;
+	const planLineClass = isPhone ? `${PB.line} ${PB.phone}` : day1.layout ? `${PB.line} ${PB.centre}` : PB.line;
 	const editIconPx = isPhone ? 18 : 16;
 	const editWords = editing ? COPY.doneEditing : COPY.editDesktop;
 	const pencil = doc && (
@@ -1199,12 +1256,13 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 					afterGreeting={pencil}
 					headerEnd={findElsewhere ? undefined : findField}
 					layout={day1.layout}
+					ring={ringInHead ? <PlanTokensCard minimisable windowWidth={windowWidth} /> : undefined}
 				/>
 			)}
 
 			{/* The header: the greeting on one line, the pencil after it, Find at the right */}
 			{showHeader && !day1.layout && (
-				<div className={entering ? HEAD_ENTER : undefined} style={isPhone ? { ...S.head, ...S.headPhone } : S.head} {...{ [HEADER_ATTR]: '' }}>
+				<div className={entering ? HEAD_ENTER : undefined} style={{ ...S.head, ...(isPhone ? S.headPhone : null), ...(isPhone && inFlow && !ringInHead ? S.headPhoneTop : null), ...(isPhone && editing ? S.headPhoneEditing : null), ...(rail && !open && room.ring ? { paddingRight: room.ring } : null) }} {...{ [HEADER_ATTR]: '' }}>
 					<div style={{ ...S.hello, ...(isPhone ? { flexBasis: '100%' } : null), ...(ringInHead ? { paddingRight: 56 } : null) }}>
 						{/* data-rr-private: the greeting carries the user's real first name —
 						    session replay masks it and click capture ignores it (home-ui
@@ -1222,7 +1280,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 						</div>
 					)}
 					{ringInHead && (
-						<div style={S.ring} data-flip-key="plan" data-flip-kind="lt">
+						<div className={PB.line} style={S.ring} data-flip-key="plan" data-flip-kind="lt">
 							<PlanTokensCard minimisable windowWidth={windowWidth} />
 						</div>
 					)}
@@ -1231,7 +1289,12 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 
 			{/* The open plan box on its own line under the greeting, when the window is too narrow to hang it */}
 			{inFlow && !ringInHead && (
-				<div style={day1.layout ? { display: 'flex', justifyContent: 'flex-end', width: '100%' } : S.planLine} data-flip-key="plan" data-flip-kind="lt">
+				<div
+					className={planLineClass}
+					style={day1.layout ? { ...S.planLine, marginTop: 16 - day1.layout.headGap, marginBottom: day1.layout.headGap - DESK_ROW_GAP } : isPhone ? { ...S.planLine, ...S.planLinePhone } : S.planLine}
+					data-flip-key="plan"
+					data-flip-kind="lt"
+				>
 					<PlanTokensCard minimisable windowWidth={windowWidth} />
 				</div>
 			)}
@@ -1315,7 +1378,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		</>
 	);
 
-	const rootStyle: CSSProperties = rail && !day1.composed ? { ...S.root, ...style, paddingRight: reserve } : { ...S.root, ...style };
+	// Beside the hung, open card the content moves left as far as the window allows, then narrows
+	const rootStyle: CSSProperties = rail && !day1.composed ? { ...S.root, ...style, marginLeft: room.margin || undefined, paddingLeft: room.left || undefined, paddingRight: room.right } : { ...S.root, ...style };
 	// A wallpaper drawn in the Desktop's own box (no page scroll area around it): the root holds it, behind the content
 	if (wallInline && showHeader && wallpaper !== PLAIN) Object.assign(rootStyle, { position: 'relative', isolation: 'isolate' });
 
@@ -1331,7 +1395,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			{rail && planRail ? (
 				<>
 					{/* First in the page, so the keyboard reaches it where it shows, at the top; it is fixed, so where it sits here does not move it */}
-					<PlanRail anchor={planRail} open={open}>
+					<PlanRail anchor={planRail}>
 						<PlanTokensCard minimisable windowWidth={windowWidth} />
 					</PlanRail>
 					{content}
