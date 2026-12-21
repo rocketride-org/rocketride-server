@@ -14,31 +14,16 @@
 // connection) drops what was waiting. No retry and no timer: the caller
 // hears the outcome once the saver is idle again.
 
-import type { LayoutGroup } from './groups';
+import type { DesktopLayout } from 'rocketride';
 
 /** What is written: the layout's version and its groups, nothing else. */
-export interface LayoutWrite {
-	version: 1;
-	groups: LayoutGroup[];
-}
+export type LayoutWrite = Pick<DesktopLayout, 'version' | 'groups'>;
 
 /** Sends one write with the rev it was built from; gives the new rev. */
 export type SendLayout = (layout: LayoutWrite, rev: number) => Promise<{ rev: number }>;
 
 /** How the saver ended up once idle: saved (with the newest rev) or failed. */
 export type SaveOutcome = 'saved' | 'failed';
-
-/** The saver. */
-export interface LayoutSaver {
-	/**
-	 * Saves a layout: sent now when nothing is in flight, else sent once the
-	 * write in flight lands, unless a newer save replaces it first.
-	 *
-	 * @param layout - The layout to write.
-	 * @param rev - The rev it was built from (used only when nothing is in flight).
-	 */
-	save(layout: LayoutWrite, rev: number): void;
-}
 
 /**
  * Makes a saver around one send function.
@@ -47,7 +32,7 @@ export interface LayoutSaver {
  * @param onSettled - Called once the saver is idle: 'saved' with the newest rev, or 'failed'.
  * @returns The saver.
  */
-export function createLayoutSaver(send: SendLayout, onSettled: (outcome: SaveOutcome, rev?: number) => void): LayoutSaver {
+export function createLayoutSaver(send: SendLayout, onSettled: (outcome: SaveOutcome, rev?: number) => void): { save(layout: LayoutWrite, rev: number): void } {
 	let busy = false;
 	let waiting: LayoutWrite | null = null;
 
@@ -74,6 +59,7 @@ export function createLayoutSaver(send: SendLayout, onSettled: (outcome: SaveOut
 	};
 
 	return {
+		// Sent now when nothing is in flight, else once the write in flight lands, unless a newer save replaces it first
 		save(layout, rev) {
 			if (busy) waiting = layout;
 			else run(layout, rev);

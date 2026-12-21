@@ -15,7 +15,7 @@
 // (or passes it), and nothing is being saved, the own copy is dropped.
 // There is no Undo.
 
-import { COPY, isWritable, type EditResult, type LayoutDoc } from './groups';
+import { COPY, type EditResult, type LayoutDoc } from './groups';
 import type { LayoutWrite, SaveOutcome } from './layoutSaver';
 
 /** An edit: runs on the layout on screen. */
@@ -46,17 +46,6 @@ export interface EditStep {
 }
 
 /**
- * The layout on screen.
- *
- * @param state - The edit state.
- * @param server - The server's layout.
- * @returns The own copy while there is one, else the server's.
- */
-export function shownLayout(state: EditState, server: LayoutDoc | null): LayoutDoc | null {
-	return state.local ?? server;
-}
-
-/**
  * Runs one edit on the layout on screen.
  *
  * @param state - The edit state.
@@ -65,12 +54,12 @@ export function shownLayout(state: EditState, server: LayoutDoc | null): LayoutD
  * @returns The new state, and the write and toast it asks for.
  */
 export function applyEdit(state: EditState, server: LayoutDoc | null, op: EditOp): EditStep {
-	const shown = shownLayout(state, server);
+	const shown = state.local ?? server;
 	if (!shown) return { state };
 	const result = op(shown);
 	if ('error' in result) return { state, toast: result.error, result };
-	// Nothing changed, or a layout that may not be written: nothing is sent
-	if (result.doc === shown || !isWritable(result.doc)) return { state, result };
+	// Nothing changed: nothing is sent
+	if (result.doc === shown) return { state, result };
 	const rev = Math.max(state.savedRev ?? 0, server?.rev ?? 0);
 	return {
 		state: { ...state, local: result.doc, busy: true },

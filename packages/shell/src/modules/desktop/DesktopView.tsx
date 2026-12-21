@@ -40,7 +40,7 @@ import { findTiles, offDesktopRows, type FindGroup } from './findDesktop';
 import { FirstUseDialog } from './FirstUseDialog';
 import { ADD_ATTR, HEADER_ATTR, TILE_MENU_STOP, desktopTour, tourMenuApp } from './desktopTour';
 import { startAppName, startChanges } from './firstUseApps';
-import { COPY, canMoveGroup, createGroup, deleteGroup, drawnGroups, dropResult, moveApp, moveGroup, newGroupId, readLayout, renameGroup, setCollapsed, showGroups, showHeadings, type DropTarget, type EditResult, type LayoutDoc } from './groups';
+import { COPY, canMoveGroup, createGroup, deleteGroup, drawnGroups, dropResult, moveApp, moveGroup, newGroupId, readLayout, renameGroup, setCollapsed, showGroups, type DropTarget, type EditResult, type LayoutDoc } from './groups';
 import { useDesktopLayout } from './useDesktopLayout';
 import { RevealText } from './RevealText';
 import { useStaggerReveal } from './useStaggerReveal';
@@ -732,13 +732,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 				groups: layoutDoc.groups.map((group) => ({ id: group.id, name: group.name })),
 				current: gid,
 				onMove: (to: string) => runMove(app, (d) => moveApp(d, app.id, to)),
-				onNew: () => {
-					const id = newGroupId();
-					runMove(app, (d) => {
-						const made = createGroup(d, id, app.id);
-						return 'doc' in made ? { doc: made.doc, renaming: id } : made;
-					});
-				},
+				onNew: () => runMove(app, (d) => dropResult(d, app.id, { well: true })),
 			},
 			drag: {
 				onDragStart: (e: React.DragEvent) => {
@@ -806,7 +800,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		const dragging = drag?.appId ?? null;
 		const drawn = drawnGroups(showGroups(layoutDoc, apps), { editing, dragging });
 		const well: DropTarget = { well: true };
-		const heading = showHeadings(drawn.length, editing);
+		const heading = drawn.length > 1 || editing;
 		const drawnIds = drawn.map((group) => group.id);
 		let index = 0;
 		return (

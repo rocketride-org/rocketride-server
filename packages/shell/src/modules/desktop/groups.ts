@@ -15,9 +15,9 @@
 //
 // This file is pure: no React, no fetch, no state. It reads the stored
 // document into a tidy one (never writing anything back on read) and works
-// out what the Desktop draws from it and the apps the host passes. The types
-// are structural, so the shell reads the field without depending on the
-// client's own layout types.
+// out what the Desktop draws from it and the apps the host passes.
+
+import type { DesktopGroup as LayoutGroup, DesktopGroupApp } from 'rocketride';
 
 // =============================================================================
 // TYPES AND WORDS
@@ -43,23 +43,8 @@ export const COPY = {
 /** The longest a group's name may be. */
 export const NAME_MAX = 40;
 
-/** One app in a group: its id, and who put it there. */
-export interface LayoutApp {
-	id: string;
-	by: string[];
-}
-
 /** One group as stored. The order of `apps` is the tile order. */
-export interface LayoutGroup {
-	id: string;
-	name: string;
-	collapsed: boolean;
-	apps: LayoutApp[];
-	x?: number | null;
-	y?: number | null;
-	width?: number | null;
-	height?: number | null;
-}
+export type { LayoutGroup };
 
 /**
  * The stored layout. The order of `groups` is the order on screen. Top-level
@@ -86,9 +71,6 @@ export interface ShownGroup<A extends { id: string }> {
 // =============================================================================
 // READ
 // =============================================================================
-
-/** The optional screen-position keys a group keeps (stored, not drawn). */
-const POSITION_KEYS = ['x', 'y', 'width', 'height'] as const;
 
 /**
  * Whether a value is a plain object (not null, not an array).
@@ -137,7 +119,7 @@ export function readLayout(raw: unknown): LayoutDoc | null {
 		if (groupIds.has(entry.id)) continue;
 		groupIds.add(entry.id);
 
-		const apps: LayoutApp[] = [];
+		const apps: DesktopGroupApp[] = [];
 		for (const app of entry.apps) {
 			if (!isObject(app) || typeof app.id !== 'string' || !app.id || appIds.has(app.id)) continue;
 			appIds.add(app.id);
@@ -145,17 +127,12 @@ export function readLayout(raw: unknown): LayoutDoc | null {
 			apps.push({ id: app.id, by });
 		}
 
-		const group: LayoutGroup = {
+		groups.push({
 			id: entry.id,
 			name: tidyName(entry.name, entry.id === MINE),
 			collapsed: typeof entry.collapsed === 'boolean' ? entry.collapsed : false,
 			apps,
-		};
-		for (const key of POSITION_KEYS) {
-			const value = entry[key];
-			if (value === null || (typeof value === 'number' && Number.isFinite(value))) group[key] = value;
-		}
-		groups.push(group);
+		});
 	}
 
 	// My apps first, and never missing
@@ -168,16 +145,6 @@ export function readLayout(raw: unknown): LayoutDoc | null {
 	if (typeof raw.rev === 'number' && Number.isFinite(raw.rev)) doc.rev = raw.rev;
 	else delete doc.rev;
 	return doc;
-}
-
-/**
- * Whether a document may be written: exactly one My apps, and it first.
- *
- * @param doc - The document.
- * @returns True when it may be sent.
- */
-export function isWritable(doc: LayoutDoc): boolean {
-	return doc.groups.length > 0 && doc.groups[0].id === MINE && doc.groups.filter((group) => group.id === MINE).length === 1;
 }
 
 // =============================================================================
@@ -244,18 +211,6 @@ export function drawnGroups<A extends { id: string }>(shown: readonly ShownGroup
 }
 
 /**
- * Whether groups show their headings: once more than one is drawn, and
- * always while editing.
- *
- * @param drawnCount - How many groups are drawn.
- * @param editing - Whether the Desktop is being edited.
- * @returns True when headings show.
- */
-export function showHeadings(drawnCount: number, editing: boolean): boolean {
-	return drawnCount > 1 || editing;
-}
-
-/**
  * How many apps a group holds, in words.
  *
  * @param n - The count.
@@ -279,40 +234,12 @@ export function appCount(n: number): string {
 export type EditResult = { doc: LayoutDoc; text?: string } | { error: string };
 
 /**
- * A copy of the document with new groups; every other field is kept.
- *
- * @param doc - The document.
- * @param groups - The new groups.
- * @returns The new document.
- */
-function withGroups(doc: LayoutDoc, groups: LayoutGroup[]): LayoutDoc {
-	return { ...doc, groups };
-}
-
-/**
- * What is wrong with a group name, if anything.
- *
- * @param name - The name as typed.
- * @returns '' when it is fine, else the sentence to show.
- */
-export function nameError(name: string): string {
-	const trimmed = name.trim();
-	if (!trimmed) return COPY.nameEmpty;
-	if (trimmed.length > NAME_MAX) return COPY.nameLong;
-	return '';
-}
-
-/**
  * A new group id: "g_" then ten random base-36 characters.
  *
  * @returns The id.
  */
 export function newGroupId(): string {
-	const bytes = new Uint8Array(10);
-	const random = typeof globalThis.crypto?.getRandomValues === 'function' ? globalThis.crypto : null;
-	if (random) random.getRandomValues(bytes);
-	else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
-	return 'g_' + Array.from(bytes, (byte) => (byte % 36).toString(36)).join('');
+	return 'g_' + Array.from(crypto.getRandomValues(new Uint8Array(10)), (byte) => (byte % 36).toString(36)).join('');
 }
 
 /**
@@ -326,7 +253,7 @@ export function newGroupId(): string {
  */
 export function createGroup(doc: LayoutDoc, id: string, appId?: string): EditResult {
 	if (doc.groups.some((group) => group.id === id)) return { doc };
-	const made = withGroups(doc, [...doc.groups, { id, name: COPY.newGroup, collapsed: false, apps: [] }]);
+	const made: LayoutDoc = { ...doc, groups: [...doc.groups, { id, name: COPY.newGroup, collapsed: false, apps: [] }] };
 	return appId ? moveApp(made, appId, id) : { doc: made };
 }
 
@@ -339,14 +266,14 @@ export function createGroup(doc: LayoutDoc, id: string, appId?: string): EditRes
  * @returns The new document, or why the name cannot be used.
  */
 export function renameGroup(doc: LayoutDoc, gid: string, name: string): EditResult {
-	const error = nameError(name);
-	if (error) return { error };
 	const trimmed = name.trim();
+	if (!trimmed) return { error: COPY.nameEmpty };
+	if (trimmed.length > NAME_MAX) return { error: COPY.nameLong };
 	const at = doc.groups.findIndex((group) => group.id === gid);
 	if (at < 0 || doc.groups[at].name === trimmed) return { doc };
 	const groups = [...doc.groups];
 	groups[at] = { ...groups[at], name: trimmed };
-	return { doc: withGroups(doc, groups) };
+	return { doc: { ...doc, groups } };
 }
 
 /**
@@ -362,7 +289,7 @@ export function setCollapsed(doc: LayoutDoc, gid: string, collapsed: boolean): E
 	if (at < 0 || doc.groups[at].collapsed === collapsed) return { doc };
 	const groups = [...doc.groups];
 	groups[at] = { ...groups[at], collapsed };
-	return { doc: withGroups(doc, groups) };
+	return { doc: { ...doc, groups } };
 }
 
 /**
@@ -400,7 +327,7 @@ export function moveGroup(doc: LayoutDoc, gid: string, dir: -1 | 1, drawnIds: re
 	const groups = doc.groups.filter((group) => group.id !== gid);
 	const at = groups.findIndex((group) => group.id === past);
 	groups.splice(dir < 0 ? at : at + 1, 0, moving);
-	return { doc: withGroups(doc, groups) };
+	return { doc: { ...doc, groups } };
 }
 
 /**
@@ -432,7 +359,7 @@ export function deleteGroup(doc: LayoutDoc, gid: string): EditResult {
 	const held = new Set(first.apps.map((app) => app.id));
 	rest[0] = { ...first, apps: [...first.apps, ...gone.apps.filter((app) => !held.has(app.id))] };
 	const text = gone.apps.length > 0 ? `Deleted ${gone.name}. Its apps are in ${first.name}.` : `Deleted ${gone.name}.`;
-	return { doc: withGroups(doc, rest), text };
+	return { doc: { ...doc, groups: rest }, text };
 }
 
 // =============================================================================
@@ -466,7 +393,7 @@ export function moveApp(doc: LayoutDoc, appId: string, toGid: string, beforeId: 
 	const was = doc.groups[to].apps;
 	if (was.length === apps.length && was.every((app, i) => app.id === apps[i].id)) return { doc };
 	groups[to] = { ...groups[to], apps };
-	return { doc: withGroups(doc, groups) };
+	return { doc: { ...doc, groups } };
 }
 
 /** Where a dragged tile is dropped: before a tile (or at the end) of a group, or on the "New group" well. */

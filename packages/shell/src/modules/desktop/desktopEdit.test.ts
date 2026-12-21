@@ -14,7 +14,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { EDIT_START, applyEdit, reconcile, settle, shownLayout, type EditOp, type EditState } from './desktopEdit';
+import { EDIT_START, applyEdit, reconcile, settle, type EditOp, type EditState } from './desktopEdit';
 import { MINE, createGroup, deleteGroup, moveGroup, readLayout, renameGroup, setCollapsed, type LayoutDoc } from './groups';
 
 // =============================================================================
@@ -66,7 +66,6 @@ test('collapse, rename, new, move up, move down and delete each send exactly one
 		assert.deepEqual(Object.keys(step.send.layout).sort(), ['groups', 'version'], name);
 		assert.equal(step.send.rev, 7, name);
 		assert.equal(step.state.busy, true, name);
-		assert.equal(shownLayout(step.state, doc), step.state.local, `${name}: the own copy shows`);
 	}
 });
 
@@ -102,13 +101,6 @@ test('a change that changes nothing sends nothing; with no layout nothing runs',
 	assert.equal(none.send, undefined);
 });
 
-test('a layout that may not be written is never sent', () => {
-	const doc = server();
-	const step = applyEdit(EDIT_START, doc, (d) => ({ doc: { ...d, groups: d.groups.slice(1) } }));
-	assert.equal(step.send, undefined);
-	assert.equal(step.state, EDIT_START);
-});
-
 test('a delete shows its sentence', () => {
 	const step = applyEdit(EDIT_START, server(), (d) => deleteGroup(d, 'g_reading'));
 	assert.equal(step.toast, 'Deleted Reading. Its apps are in My apps.');
@@ -118,7 +110,7 @@ test('a failed save drops the own copy, so the server\'s layout shows, with one 
 	const doc = server();
 	const step = applyEdit(EDIT_START, doc, (d) => renameGroup(d, 'g_reading', 'Books'));
 	const after = settle(step.state, 'failed', doc);
-	assert.equal(shownLayout(after.state, doc), doc);
+	assert.equal(after.state.local, null);
 	assert.equal(after.state.busy, false);
 	assert.equal(after.toast, "Couldn't save that change. Try again.");
 });

@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { showToast } from '../../components/toast/Toast';
 import { ConnectionManager } from '../../connection/connection';
-import { EDIT_START, applyEdit, reconcile, settle, shownLayout, type EditOp, type EditState } from './desktopEdit';
+import { EDIT_START, applyEdit, reconcile, settle, type EditOp, type EditState } from './desktopEdit';
 import type { EditResult, LayoutDoc } from './groups';
 import { createLayoutSaver, type SendLayout } from './layoutSaver';
 
@@ -81,5 +81,5 @@ export function useDesktopLayout(server: LayoutDoc | null): {
 		[commit, saver],
 	);
 
-	return { doc: shownLayout(state, server), apply };
+	return { doc: state.local ?? server, apply };
 }

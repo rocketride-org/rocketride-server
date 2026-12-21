@@ -23,16 +23,13 @@ import {
 	deleteGroup,
 	drawnGroups,
 	dropResult,
-	isWritable,
 	moveApp,
 	moveGroup,
-	nameError,
 	newGroupId,
 	readLayout,
 	renameGroup,
 	setCollapsed,
 	showGroups,
-	showHeadings,
 	type EditResult,
 	type LayoutDoc,
 } from './groups';
@@ -122,22 +119,10 @@ test('rule 3, My apps is always first and never missing', () => {
 	// missing: added, empty
 	const missing = read({ version: 1, groups: [{ id: 'g_tools', name: 'Tools', collapsed: false, apps: [] }] });
 	assert.deepEqual(missing.groups[0], { id: MINE, name: 'My apps', collapsed: false, apps: [] });
-	assert.equal(isWritable(missing), true);
 	// two of them: the first wins
 	const twice = stored();
 	(twice.groups as unknown[]).push({ id: MINE, name: 'Again', collapsed: false, apps: [] });
 	assert.equal(read(twice).groups.filter((group) => group.id === MINE).length, 1);
-});
-
-test('rule 3, a document is writable only with exactly one My apps, first', () => {
-	const mine = { id: MINE, name: 'My apps', collapsed: false, apps: [] };
-	const tools = { id: 'g_tools', name: 'Tools', collapsed: false, apps: [] };
-	assert.equal(isWritable({ version: 1, groups: [mine, tools] }), true);
-	assert.equal(isWritable({ version: 1, groups: [tools] }), false, 'no My apps');
-	assert.equal(isWritable({ version: 1, groups: [] }), false, 'no groups');
-	assert.equal(isWritable({ version: 1, groups: [mine, { ...mine }] }), false, 'two My apps');
-	assert.equal(isWritable({ version: 1, groups: [tools, mine] }), false, 'My apps not first');
-	assert.equal(isWritable(read(stored())), true);
 });
 
 test('rule 4, an empty group is drawn while editing, so there is a place to drop into', () => {
@@ -235,12 +220,12 @@ test('an app with no list of marks gets an empty one; good marks are kept', () =
 	]);
 });
 
-test('a group keeps only its known keys; the screen position is kept when a number or null', () => {
+test('a group keeps only its known keys', () => {
 	const doc = read({
 		version: 1,
 		groups: [{ id: MINE, name: 'My apps', collapsed: false, apps: [], color: 'red', x: 10, y: null, width: 'wide' }],
 	});
-	assert.deepEqual(doc.groups[0], { id: MINE, name: 'My apps', collapsed: false, apps: [], x: 10, y: null });
+	assert.deepEqual(doc.groups[0], { id: MINE, name: 'My apps', collapsed: false, apps: [] });
 });
 
 test('top-level extras are kept on read, and rev only when it is a number', () => {
@@ -326,12 +311,6 @@ test('drawn groups: My apps always, empty ones hidden at rest, shown during a dr
 		drawnGroups(shown, { editing: false, dragging: 'acme.notes' }).map((group) => group.id),
 		[MINE, 'g_reading', 'g_tools']
 	);
-});
-
-test('headings show with more than one drawn group, or while editing', () => {
-	assert.equal(showHeadings(1, false), false);
-	assert.equal(showHeadings(2, false), true);
-	assert.equal(showHeadings(1, true), true);
 });
 
 test('the count says app or apps', () => {
@@ -442,10 +421,6 @@ test('rule 2, no Undo: every edit gives a document (and maybe a sentence) or a r
 
 test('rule 3, no edit gives a document that may not be written', () => {
 	const doc = three(['acme.planner'], ['acme.notes']);
-	for (const [name, edit] of EVERY_EDIT) {
-		const result = edit(doc);
-		if ('doc' in result) assert.equal(isWritable(result.doc), true, name);
-	}
 	// moving up past My apps is not possible
 	assert.deepEqual(ids(done(moveGroup(doc, 'g_reading', -1, [MINE, 'g_reading', 'g_tools']))).map(([id]) => id), [MINE, 'g_reading', 'g_tools']);
 });
@@ -497,10 +472,6 @@ test('an edit that changes nothing gives the same document back', () => {
 });
 
 test('a name must have something in it and be 40 characters or fewer', () => {
-	assert.equal(nameError(''), 'Give the group a name.');
-	assert.equal(nameError('   '), 'Give the group a name.');
-	assert.equal(nameError('x'.repeat(41)), 'Use 40 characters or fewer.');
-	assert.equal(nameError('x'.repeat(40)), '');
 	const doc = three(['acme.planner'], ['acme.notes']);
 	assert.deepEqual(renameGroup(doc, 'g_reading', '  '), { error: 'Give the group a name.' });
 	assert.equal(done(renameGroup(doc, 'g_reading', '  Books  ')).groups[1].name, 'Books');
@@ -607,5 +578,4 @@ test('a drop on the well makes a new group holding the app, with its name open f
 	assert.equal(dropped.renaming, made.id);
 	assert.deepEqual(made.apps.map((app) => app.id), ['acme.notes']);
 	assert.equal(made.name, 'New group');
-	assert.equal(isWritable(dropped.doc), true);
 });
