@@ -389,10 +389,10 @@ export interface AgentStartViewProps {
 	readonly draft?: { get(): string; set(text: string): void };
 	/** Sends the first message of this conversation; the thread then replaces the start screen. */
 	onSend(text: string): void;
-	/** The conversation's model, so the start screen can connect a provider and show the picker; unset in hosts that give none. */
-	readonly model?: AgentStartModel;
+	/** The conversation's model, so the start screen can connect a provider and show the picker. */
+	readonly model: AgentStartModel;
 	/** Says whether the start screen waits on the person (a prompt kept until a model is connected); the conversation then shows that it needs them. */
-	readonly onWaiting?: (waiting: boolean) => void;
+	readonly onWaiting: (waiting: boolean) => void;
 }
 
 /** The conversation's model, as its start screen connects and shows it. */

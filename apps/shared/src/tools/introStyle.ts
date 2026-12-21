@@ -25,15 +25,9 @@
 // =============================================================================
 //
 // Every tools/<tool>/intro.ts page embeds INTRO_STYLE in its <style> element,
-// so the four pages share one look: the RocketRide brand palette (sand paper,
-// ink text, cyan only for state: selection rings, live dots, lane labels),
-// one type scale, hairline rules instead of tinted panels.
-//
-// Host-safe: a plain string, importable by the VS Code extension host. The
-// pages stay self-contained: no web fonts, images or other fetches (the font
-// stacks name the brand faces first and fall back to local system faces).
-// The rules for every page's own figures live here too, scoped by class, so a
-// page carries no <style> of its own.
+// so the pages share one look (cyan only for state) and carry no <style> of
+// their own. Host-safe: a plain string, importable by the VS Code extension
+// host. Self-contained: no web fonts, images or other fetches.
 //
 // Browser floor: Chrome 81 / Safari 13 (no :has, aspect-ratio, color-mix).
 // =============================================================================

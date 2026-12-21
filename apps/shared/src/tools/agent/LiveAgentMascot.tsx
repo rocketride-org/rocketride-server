@@ -24,16 +24,9 @@
 // LIVE AGENT MASCOT — the rail's self-updating agent glyph
 // =============================================================================
 //
-// A stable component the host registers ONCE (e.g. in a memoized rail item
-// list): it subscribes to the realm's agent-status store itself, so the
-// host never re-renders it to change state.
-//
-// The rail button's name stays "Agent", so a screen reader would never hear
-// that the agent waits on the person. While any live mascot is mounted, one
-// polite live region (shared by every copy of the glyph, so a state is said
-// once) says so when the agent comes to need the person or gets stuck. A
-// connection that drops and comes back to the same state, or a question
-// answered while an error already said is still up, does not say it again.
+// Registered ONCE by the host, it subscribes to the agent-status store itself.
+// The rail button's name stays "Agent", so while any copy is mounted one shared
+// polite live region says when the agent needs the person or is stuck.
 // =============================================================================
 
 import React, { useEffect } from 'react';
@@ -134,7 +127,7 @@ export function holdAgentAnnouncer(doc: Document): () => void {
 export const LiveAgentMascot: React.FC<{ size?: number; zoom?: number }> = ({ size, zoom }) => {
 	const { state } = useAgentStatus();
 	useEffect(() => holdAgentAnnouncer(document), []);
-	return <AgentMascot state={state} {...(size !== undefined ? { size } : {})} {...(zoom !== undefined ? { zoom } : {})} />;
+	return <AgentMascot state={state} size={size} zoom={zoom} />;
 };
 
 export default LiveAgentMascot;
