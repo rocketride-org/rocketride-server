@@ -10,9 +10,9 @@
  * (`@me/.workspace/rocketride.<app>.json`) — a connection describes a node
  * reachable through the connected server, so its scope is per-user-per-server,
  * and every host (the shell app, the App Builder preview, the VS Code tool
- * mount) reads the same list. Records are stored AS-IS (no fake client-side
- * crypto): secret fields should carry `${ROCKETRIDE_*}` env references, which
- * the server stores encrypted.
+ * mount) reads the same list. Every app the user runs can read that file,
+ * so a record must hold no secret: an app keeps a login where it is stored
+ * encrypted (SQL Explorer: a keyring connection) and saves only its id here.
  *
  * OWNERSHIP (one writer): exactly one realm loads the store with persistence
  * — the CONTROLLER realm, i.e. whichever document renders the sidebar list

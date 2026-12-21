@@ -34,7 +34,6 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { RocketRideClient } from 'rocketride';
 import { WorkspaceStore } from '../workspace/workspaceStore';
-import { ConnectionManager } from '../connection/connection';
 import { usePrefsHost } from '../ops/prefsHost';
 import { devBootConfig } from '../util/devGate';
 
@@ -71,12 +70,9 @@ export function useWorkspaceState(
 		[],
 	);
 
-	// The store drives its own load off the connection. A different user
-	// signing in on the same connection changes neither argument, so an
-	// account update re-offers them and the store compares the user itself.
+	// The store drives its own load off the connection.
 	useEffect(() => {
 		store.setConnection(client, isConnected);
-		return ConnectionManager.getInstance().on('shell:accountUpdate', () => store.setConnection(client, isConnected));
 	}, [store, client, isConnected]);
 
 	useEffect(() => () => store.dispose(), [store]);
@@ -95,10 +91,8 @@ export function useWorkspaceState(
 		appState: snapshot.appState,
 		settings: snapshot.settings,
 		switchApp: store.switchApp,
-		// Bound to the signed-in user (ViewWriters): what a view built for the
-		// previous user writes never reaches the next user's file.
-		updatePrefs: snapshot.writers.updatePrefs,
-		updateAppState: snapshot.writers.updateAppState,
+		updatePrefs: store.updatePrefs,
+		updateAppState: store.updateAppState,
 		flushWorkspaceNow: store.flushNow,
 		/** Partition-routed (the context resolves the owner from the registry). */
 		updateSetting: store.updateSetting,
