@@ -35,7 +35,7 @@ import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Button, Card, ConnectionManager, EmptyState, InputField } from 'shell';
 
-import { currentAccountOf, developerGateOf, isValidDeveloperId, noteRegistered, PUBLIC_NAME_MAX, publicNameDefault, publicNameProblem } from '../developerRequired';
+import { currentAccountOf, developerGateOf, isDefaultWorkspaceName, isValidDeveloperId, noteRegistered, PUBLIC_NAME_MAX, publicNameDefault, publicNameProblem } from '../developerRequired';
 import type { IDeveloperGate } from '../developerRequired';
 import { DEVELOPER_STATUS_TIMEOUT_MS, watchDeveloperGate } from '../developerGateWatch';
 import type { IDeveloperGateWatch } from '../developerGateWatch';
@@ -203,13 +203,16 @@ export const DeveloperIdGatePage: React.FC<IDeveloperIdGatePageProps> = ({ gate,
 
 	// ── Render ────────────────────────────────────────────────────────────
 
-	const who = organizationName ? `${organizationName} has no developer id yet.` : 'Your workspace has no developer id yet.';
+	// A named organization reads as one; a personal workspace (no name, or the one sign-up gave it) as "your workspace"
+	const company = !!organizationName && !isDefaultWorkspaceName(organizationName);
+	const unit = company ? 'organization' : 'workspace';
+	const who = company ? `${organizationName} has no developer id yet.` : 'Your workspace has no developer id yet.';
 	return (
 		<div style={styles.page}>
 			<div style={styles.card}>
-				<Card header="Register your workspace's developer id">
+				<Card header={`Register your ${unit}'s developer id`}>
 					<p style={styles.text}>{who} Every run and every app is named &lt;developerId&gt;.&lt;pipeline&gt;.&lt;source&gt;, so nothing runs, deploys or publishes until it is set.</p>
-					<p style={styles.note}>It is set once for the whole workspace and cannot be changed afterwards.</p>
+					<p style={styles.note}>{`It is set once for the whole ${unit} and cannot be changed afterwards.`}</p>
 					{canRegister !== false ? (
 						<>
 							<label htmlFor={`${nameId}-name`} style={styles.label}>
@@ -224,14 +227,14 @@ export const DeveloperIdGatePage: React.FC<IDeveloperIdGatePageProps> = ({ gate,
 								disabled={registration.busy}
 								autoFocus
 							/>
-							<p id={`${nameId}-note`} style={styles.note}>
-								People see this on everything you publish. You can change your public name later.
-							</p>
 							{edited && nameProblem ? (
 								<div role="alert" style={styles.fieldError}>
 									{nameProblem}
 								</div>
 							) : null}
+							<p id={`${nameId}-note`} style={styles.note}>
+								People see this on everything you publish. You can change it later.
+							</p>
 							<label htmlFor={`${nameId}-id`} style={styles.label}>
 								Developer id
 							</label>
@@ -258,7 +261,7 @@ export const DeveloperIdGatePage: React.FC<IDeveloperIdGatePageProps> = ({ gate,
 							{registration.error ? <div style={styles.error}>{registration.error}</div> : null}
 						</>
 					) : (
-						<p style={styles.text}>{`Only an admin of ${organizationName || 'your workspace'} can set it.`}</p>
+						<p style={styles.text}>Only an admin of your workspace can set it.</p>
 					)}
 				</Card>
 			</div>

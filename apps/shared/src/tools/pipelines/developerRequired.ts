@@ -314,6 +314,17 @@ export const PUBLIC_NAME_MAX = 48;
 const DEFAULT_WORKSPACE_NAME_RE = /(^my workspace$)|(['\u2019]s workspace$)/i;
 
 /**
+ * Whether a workspace's name is the one sign-up gave it (a personal
+ * workspace no one has named yet).
+ *
+ * @param name - The workspace's name.
+ * @returns True for "My Workspace" and "<First>'s Workspace".
+ */
+export function isDefaultWorkspaceName(name: string | null | undefined): boolean {
+	return DEFAULT_WORKSPACE_NAME_RE.test((name ?? '').trim());
+}
+
+/**
  * What is wrong with a public name, if anything.
  *
  * @param name - The name as typed.

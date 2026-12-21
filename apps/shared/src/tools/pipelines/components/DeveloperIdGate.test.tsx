@@ -20,7 +20,8 @@ import { DeveloperIdGateLoading, DeveloperIdGatePage } from './DeveloperIdGate';
 
 test('an org admin is offered the claim form: the id field and Register', () => {
 	const html = renderToStaticMarkup(<DeveloperIdGatePage gate={{ state: 'blocked', canRegister: true, organizationId: 'org-1', organizationName: 'Acme Labs' }} />);
-	assert.match(html, /Register your workspace(&#x27;|')s developer id/);
+	assert.match(html, /Register your organization(&#x27;|')s developer id/);
+	assert.match(html, /set once for the whole organization/);
 	assert.match(html, /Acme Labs has no developer id yet/);
 	assert.match(html, /nothing runs, deploys or publishes until it is set/);
 	assert.match(html, /cannot be changed afterwards/);
@@ -34,6 +35,9 @@ test('an org admin is offered the claim form: the id field and Register', () => 
 test('a workspace with a default name and no signed-in account opens with an empty public name, and Register is off', () => {
 	const html = renderToStaticMarkup(<DeveloperIdGatePage gate={{ state: 'blocked', canRegister: true, organizationId: 'org-1', organizationName: "Jordan's Workspace" }} />);
 	assert.match(html, /<button[^>]*disabled=""[^>]*>Register<\/button>/);
+	// a personal workspace reads as one
+	assert.match(html, /Your workspace has no developer id yet\./);
+	assert.match(html, /set once for the whole workspace/);
 });
 
 test('a member is told only an admin can set it, names no one, and is offered no form', () => {
@@ -42,7 +46,7 @@ test('a member is told only an admin can set it, names no one, and is offered no
 	assert.doesNotMatch(html, /<input/);
 	assert.doesNotMatch(html, />Register</);
 	const named = renderToStaticMarkup(<DeveloperIdGatePage gate={{ state: 'blocked', canRegister: false, organizationId: 'org-1', organizationName: 'Acme Labs' }} />);
-	assert.match(named, /Only an admin of Acme Labs can set it\./);
+	assert.match(named, /Only an admin of your workspace can set it\./);
 });
 
 test('the loading state draws a neutral message, and neither the form nor the product', () => {
