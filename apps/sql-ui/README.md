@@ -326,8 +326,9 @@ is never flagged, inside a clause or out.
 
 `EXPLAIN ANALYZE` runs the statement it describes rather than only planning
 it, so it is checked as that statement: `EXPLAIN ANALYZE DELETE FROM orders`
-is asked about like the `DELETE` it would run. A plain `EXPLAIN` runs
-nothing and is never asked about.
+is asked about like the `DELETE` it would run, and so are the `ANALYSE`
+spelling and MySQL's `DESCRIBE ANALYZE` or `DESC ANALYZE`. A plain `EXPLAIN`
+runs nothing and is never asked about.
 
 A MySQL `/*! … */` or MariaDB `/*M! … */` executable comment is read both
 ways here, as code and as a comment, because which one runs depends on the

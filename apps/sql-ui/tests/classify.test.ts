@@ -351,6 +351,14 @@ describe('patternCheck — EXPLAIN', () => {
 		assert.equal(classifyStatement('EXPLAIN ANALYZE DELETE FROM orders'), 'write');
 		assert.notEqual(patternCheck('EXPLAIN ANALYZE DELETE FROM orders'), null);
 	});
+
+	it('ANALYSE, DESCRIBE ANALYZE and DESC ANALYZE: each is the statement it runs', () => {
+		assert.equal(classifyStatement('EXPLAIN ANALYSE DELETE FROM orders', 'postgres'), 'write');
+		assert.deepEqual(patternCheck('EXPLAIN ANALYSE DELETE FROM orders', 'postgres'), { kind: 'DELETE without WHERE' });
+		assert.equal(classifyStatement('DESCRIBE ANALYZE DELETE FROM orders', 'mysql'), 'write');
+		assert.deepEqual(patternCheck('DESC ANALYZE UPDATE orders SET x = 1', 'mysql'), { kind: 'UPDATE without WHERE' });
+		assert.equal(classifyStatement('DESCRIBE orders', 'mysql'), 'read');
+	});
 });
 
 // =============================================================================
