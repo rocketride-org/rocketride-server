@@ -116,6 +116,8 @@ Each entry is one of:
   `hidden`, `secret`, `readonly`, `required`. Standard constraints also apply:
   `minLength`/`maxLength` for strings, `minimum`/`maximum` and
   `exclusiveMinimum`/`exclusiveMaximum` for numbers, and `pattern` for strings.
+  As in JSON Schema, an `integer` setting takes a number with no fraction
+  however it is written (`5`, `5.0`, `1e1`), and the node reads it as an int.
 - **`pattern` and `patternDescription`** — `pattern` is the form a string value
   must have, and it is enforced: the engine refuses a value its leaf's pattern
   refuses while the config resolves, and the node panel refuses it before the
@@ -124,7 +126,9 @@ Each entry is one of:
   `\w`, whose meanings differ between them (spell the characters out as a class
   instead), and anchor it with `^` and `$`: the check is a search, so an
   unanchored pattern also takes any value that merely contains an acceptable
-  part. A test over every pattern every node ships holds all of this.
+  part. `$` is the end of the value in both engines, as in JSON Schema: the
+  engine does not read it as Python's "end, or before a final newline". A test
+  over every pattern every node ships holds all of this.
 
   `patternDescription` says the same form in words, and it is what the person
   reads when the value is refused; without it the refusal prints the pattern
