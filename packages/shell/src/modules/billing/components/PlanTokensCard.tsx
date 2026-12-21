@@ -41,6 +41,7 @@
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ConnectionManager } from '../../../connection/connection';
 import { useShellConnection } from '../../../connection/ConnectionContext';
 import { Minus } from 'lucide-react';
@@ -371,7 +372,8 @@ export function PlanBox({ minimised = false, onMinimise, instant = false, foldRe
 				boxRef={boxRef}
 				foldRef={foldRef}
 			/>
-			{packs && <TopUpModal plans={packs} onPurchase={purchase} onClose={() => setPacks(null)} />}
+			{/* On the page, not in the box: the box's layer would trap the dialog under the Desktop */}
+			{packs && createPortal(<TopUpModal plans={packs} onPurchase={purchase} onClose={() => setPacks(null)} />, document.body)}
 		</>
 	);
 }
