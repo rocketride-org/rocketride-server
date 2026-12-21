@@ -1061,10 +1061,11 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			    the right, its top level with the greeting, the cards beside it. */}
 			{rail && planRail ? (
 				<>
-					{content}
+					{/* First in the page, so the keyboard reaches it where it shows, at the top; it is fixed, so where it sits here does not move it */}
 					<PlanRail anchor={planRail} open={open}>
 						<PlanTokensCard minimisable windowWidth={windowWidth} />
 					</PlanRail>
+					{content}
 				</>
 			) : inFlow ? (
 				content

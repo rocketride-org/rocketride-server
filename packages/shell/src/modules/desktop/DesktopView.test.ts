@@ -537,7 +537,9 @@ test('a group with controls: its name opens and folds it, and its three dots ope
 	const toggle = find(tree, (element) => element.type === 'button' && (element.props as AnyProps)['aria-controls'] === 'rr-group-g_reading-g');
 	assert.ok(toggle, 'no toggle');
 	assert.equal((toggle.props as AnyProps)['aria-expanded'], true);
-	assert.equal((toggle.props as AnyProps)['aria-label'], 'Collapse Reading');
+	// Its name is the group's name, so the heading and the section are named by it too; aria-expanded gives the state
+	assert.equal((toggle.props as AnyProps)['aria-label'], undefined);
+	assert.ok(Children.toArray((toggle.props as AnyProps).children).includes('Reading'));
 	(toggle.props as AnyProps).onClick();
 	assert.equal(toggled, 1);
 	const dots = find(tree, (element) => element.type === 'button' && (element.props as AnyProps)['aria-haspopup'] === 'menu');

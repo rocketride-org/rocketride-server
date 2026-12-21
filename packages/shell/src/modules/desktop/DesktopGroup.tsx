@@ -370,7 +370,7 @@ export function DesktopGroup({ group, heading, collapsed, gridStyle, style, cont
 					) : (
 						<h2 id={headingId} style={S.name}>
 							{canCollapse ? (
-								<button type="button" style={S.toggle} aria-expanded={!collapsed} aria-controls={gridId} aria-label={(collapsed ? 'Expand ' : 'Collapse ') + group.name} onClick={onToggle}>
+								<button type="button" style={S.toggle} aria-expanded={!collapsed} aria-controls={gridId} onClick={onToggle}>
 									<ChevronDown size={16} aria-hidden="true" style={collapsed ? { ...S.chevron, transform: 'rotate(-90deg)' } : S.chevron} />
 									{group.name}
 								</button>

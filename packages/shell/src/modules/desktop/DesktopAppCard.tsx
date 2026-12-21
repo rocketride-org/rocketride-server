@@ -540,7 +540,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 					else if (!blocked && !confirmOpen) onLaunch(app.id);
 				}}
 				style={{
-					position: 'absolute', inset: 0, zIndex: 0,
+					position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 0,
 					margin: 0, padding: 0, border: 'none', borderRadius: radius,
 					backgroundColor: 'transparent',
 					cursor: blocked && !moving ? 'default' : 'pointer',
