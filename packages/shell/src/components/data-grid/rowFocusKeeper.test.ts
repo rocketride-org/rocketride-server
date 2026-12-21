@@ -89,6 +89,16 @@ test('the remembered row follows a redraw while the holder has focus, so a later
 	assert.deepEqual(h.state.calls, []);
 });
 
+test('a remembered row that is filtered out while focus is elsewhere stays remembered, so it is the row again once it is back', () => {
+	const rows = fakeRows(1, 2, 3, 4);
+	const h = keeperHost(rows, 1);
+	h.state.active = fakeElement();
+	h.keeper.renderStarted();
+	h.state.rows = [rows[0], rows[2], rows[3]];
+	h.keeper.renderComplete();
+	assert.equal(h.state.remembered.key, 2);
+});
+
 test('nested renders refocus once, when the outermost completes', () => {
 	const rows = fakeRows(1, 2, 3);
 	const h = keeperHost(rows, 1);
