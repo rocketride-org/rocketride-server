@@ -270,7 +270,7 @@ export function DesktopGroup({ group, heading, collapsed, gridStyle, style, cont
 	const gridId = `rr-group-${group.id}-g`;
 	// The grid's own display would win over the hidden attribute, so a folded grid sets it too
 	const grid = collapsed ? { ...gridStyle, display: 'none' } : gridStyle;
-	const label = heading ? { 'aria-labelledby': headingId } : { 'aria-label': 'Your apps' };
+	const label = heading ? { 'aria-labelledby': headingId } : { 'aria-label': group.name };
 	const sectionStyle = style ? { ...S.section, ...style } : S.section;
 
 	// The three dots show while the heading is pointed at or focused, while its menu is open, and always while editing

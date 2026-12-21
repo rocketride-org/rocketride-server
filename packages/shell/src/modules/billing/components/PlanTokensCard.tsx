@@ -38,7 +38,7 @@
  * events to the view.
  */
 
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Button } from '../../../components/button/Button';
 import { Card } from '../../../components/card/Card';
@@ -174,7 +174,11 @@ const styles = {
 	actions: {
 		display: 'flex',
 		flexDirection: 'column',
-		gap: 4,
+	} as CSSProperties,
+
+	/** A link under the big button (a margin, not flexbox gap). */
+	linkUnder: {
+		marginTop: 4,
 	} as CSSProperties,
 
 	/** A quiet action: text only, no box. */
@@ -304,7 +308,7 @@ export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpen
 						<span style={styles.caption}>{allowanceCaption(held, plan.allowance)}</span>
 					</div>
 					{minimisable && (
-						<button type="button" style={styles.minimise} aria-label="Minimise plan" aria-expanded={true} onClick={() => onMinimise(true)}>
+						<button type="button" data-rr-plan-minimise="" style={styles.minimise} aria-label="Minimise plan" aria-expanded={true} onClick={() => onMinimise(true)}>
 							<Minus size={16} />
 						</button>
 					)}
@@ -320,7 +324,7 @@ export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpen
 						)}
 						{big ? (
 							links.map((action) => (
-								<button key={action} type="button" style={styles.link} onClick={handlers[action]}>
+								<button key={action} type="button" style={{ ...styles.link, ...styles.linkUnder }} onClick={handlers[action]}>
 									{PLAN_ACTION_LABEL[action]}
 								</button>
 							))
@@ -385,6 +389,23 @@ export function PlanTokensCard({ minimisable = false, windowWidth = MINIMISED_BE
 	const orgId = user?.organization?.id ?? '';
 	const held = holdsPlatformPlan(plan);
 
+	// Minimising unmounts the button pressed and mounts the other one: focus
+	// follows to the ring, or back to "Minimise plan", when the person did it
+	const toggled = useRef(false);
+	const onMinimise = useCallback(
+		(next: boolean) => {
+			toggled.current = true;
+			setMinimised(next);
+		},
+		[setMinimised]
+	);
+	useEffect(() => {
+		if (!toggled.current) return;
+		toggled.current = false;
+		const tick = setTimeout(() => document.querySelector<HTMLElement>(minimised ? '[data-rr-plan-ring]' : '[data-rr-plan-minimise]')?.focus(), 0);
+		return () => clearTimeout(tick);
+	}, [minimised]);
+
 	/** Opens the token purchase dialog with the platform app's packs. */
 	const buyTokens = useCallback(async () => {
 		if (!client) return;
@@ -419,7 +440,7 @@ export function PlanTokensCard({ minimisable = false, windowWidth = MINIMISED_BE
 				onBuyTokens={buyTokens}
 				minimised={minimised}
 				minimisable={minimisable}
-				onMinimise={setMinimised}
+				onMinimise={onMinimise}
 			/>
 			{packs && <TopUpModal plans={packs} onPurchase={purchase} onClose={() => setPacks(null)} />}
 		</>

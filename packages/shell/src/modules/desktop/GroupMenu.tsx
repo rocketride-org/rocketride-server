@@ -65,7 +65,7 @@ export const MENU_S: Record<string, CSSProperties> = {
 		borderRadius: 10,
 		backgroundColor: 'var(--rr-bg-paper)',
 		border: '1px solid var(--rr-border)',
-		boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
+		boxShadow: '0 8px 24px var(--rr-shadow-widget)',
 		fontFamily: 'var(--rr-font-family)',
 	},
 	header: {

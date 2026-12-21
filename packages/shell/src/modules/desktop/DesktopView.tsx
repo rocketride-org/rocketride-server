@@ -907,8 +907,9 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		<button
 			type="button"
 			aria-pressed={editing}
-			aria-label={editing ? COPY.doneEditing : COPY.editDesktop}
-			style={{ ...S.pencil, opacity: pencilLit ? 1 : 0.5 }}
+			aria-label={COPY.editDesktop}
+			title={editing ? COPY.doneEditing : COPY.editDesktop}
+			style={{ ...S.pencil, color: pencilLit ? 'var(--rr-text-primary)' : 'var(--rr-text-secondary)' }}
 			onMouseEnter={() => setPencilLit(true)}
 			onMouseLeave={() => setPencilLit(false)}
 			onFocus={() => setPencilLit(true)}

@@ -16,6 +16,7 @@
 
 import React, { useState, type CSSProperties } from 'react';
 import { Button } from '../../components/button/Button';
+import { showToast } from '../../components/toast/Toast';
 import { sourceLine, type FindEntry, type OffDesktopRow } from './findDesktop';
 import type { DesktopApp } from './types';
 
@@ -138,6 +139,7 @@ function AddButton({ entry, onAdd }: IAddButtonProps): React.ReactElement {
 		setBusy(true);
 		new Promise<void>((resolve) => resolve(onAdd(entry.id))).catch((err) => {
 			console.log(`[desktop] add ${entry.id} failed:`, err);
+			showToast(`Couldn't add ${entry.name}. Try again.`);
 			setBusy(false);
 		});
 	};

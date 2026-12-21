@@ -175,11 +175,7 @@ const StartTile: React.FC<{
 	const isOpen = label === 'Open';
 	return (
 		<div
-			role="button"
-			tabIndex={0}
-			aria-label={`Show details for ${app.name}`}
 			onClick={() => onOpen(app)}
-			onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onOpen(app); } }}
 			onMouseEnter={() => setHover(true)}
 			onMouseLeave={() => setHover(false)}
 			style={{
@@ -198,9 +194,17 @@ const StartTile: React.FC<{
 			}}>
 				{icon ? <img src={icon} alt="" style={{ width: 64, height: 64, objectFit: 'cover' }} /> : app.name[0]}
 			</div>
-			<div style={{ margin: '10px 0 0', maxWidth: '100%', fontSize: 14, fontWeight: 600, color: t.textPri, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+			<button
+				type="button"
+				aria-label={`Show details for ${app.name}`}
+				onClick={(e) => { e.stopPropagation(); onOpen(app); }}
+				style={{
+					display: 'block', margin: '10px 0 0', padding: 0, maxWidth: '100%', border: 'none', background: 'none', cursor: 'pointer',
+					fontFamily: t.font, fontSize: 14, fontWeight: 600, color: t.textPri, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+				}}
+			>
 				{app.name}
-			</div>
+			</button>
 			<button
 				type="button"
 				onClick={(e) => { e.stopPropagation(); onCta(app); }}
@@ -252,6 +256,8 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = ({ t, entries, identit
 	const baseId = useId();
 	const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
 	const searchRef = useRef<HTMLInputElement | null>(null);
+	// The field's own outline is off, so its box shows keyboard focus instead
+	const [searchFocused, setSearchFocused] = useState(false);
 	const [ownedOpen, setOwnedOpen] = useState(false);
 
 	const parts = useMemo(
@@ -328,7 +334,7 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = ({ t, entries, identit
 					style={{
 						display: 'flex', alignItems: 'center',
 						width: isMobile ? '100%' : 280, margin: isMobile ? '12px 0 0' : '0 0 0 auto',
-						border: `1px solid ${t.border}`, borderRadius: 8, backgroundColor: t.bgSurface,
+						border: `1px solid ${searchFocused ? t.accent : t.border}`, borderRadius: 8, backgroundColor: t.bgSurface,
 					}}
 				>
 					<style>{SEARCH_STYLE}</style>
@@ -344,6 +350,8 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = ({ t, entries, identit
 							aria-label="Search the Catalog: apps and agents"
 							value={query}
 							onChange={(e) => onQueryChange(e.target.value)}
+							onFocus={() => setSearchFocused(true)}
+							onBlur={() => setSearchFocused(false)}
 							onKeyDown={(e) => { if (e.key === 'Escape' && query !== '') { e.preventDefault(); onQueryChange(''); } }}
 							style={{
 								flex: 1, minWidth: 0, margin: '0 0 0 8px', padding: '8px 0', border: 'none', outline: 'none',

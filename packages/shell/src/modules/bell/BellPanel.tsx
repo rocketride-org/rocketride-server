@@ -25,6 +25,7 @@ const styles = {
 		padding: '12px 8px 8px',
 		color: 'var(--rr-text-primary)',
 		fontFamily: 'var(--rr-font-family)',
+		outline: 'none',
 	} as CSSProperties,
 
 	/** "Notifications". */
@@ -145,7 +146,7 @@ export function BellPanel({ lines, onLine }: BellPanelProps): React.ReactElement
 	};
 
 	return (
-		<div role="dialog" aria-label="Notifications" style={styles.panel}>
+		<div role="dialog" aria-label="Notifications" tabIndex={-1} style={styles.panel}>
 			<div style={styles.header}>Notifications</div>
 			{lines.length === 0 ? (
 				<>

@@ -13,9 +13,11 @@
  * back to the button.
  */
 
-import React, { useEffect, useRef, type CSSProperties } from 'react';
+import React, { useRef, type CSSProperties } from 'react';
 import { Users } from 'lucide-react';
 import { AnchoredPopup } from '../../components/AnchoredPopup';
+import { MENU_ITEM_HOVER } from './GroupMenu';
+import { moveMenuFocus, useMenuFocus } from './menuKeys';
 import { SHARE_COPY, type ShareTeam } from './teamShare';
 
 // =============================================================================
@@ -50,7 +52,7 @@ const S: Record<string, CSSProperties> = {
 		borderRadius: 10,
 		backgroundColor: 'var(--rr-bg-paper)',
 		border: '1px solid var(--rr-border)',
-		boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
+		boxShadow: '0 8px 24px var(--rr-shadow-widget)',
 		fontFamily: 'var(--rr-font-family)',
 	},
 	header: {
@@ -81,9 +83,6 @@ const S: Record<string, CSSProperties> = {
 	name: { minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
 };
 
-/** The row's surface under the pointer or focus. */
-const ITEM_HOVER = 'var(--rr-bg-list-hover, var(--rr-bg-surface-alt))';
-
 // =============================================================================
 // COMPONENT
 // =============================================================================
@@ -97,38 +96,13 @@ const ITEM_HOVER = 'var(--rr-bg-list-hover, var(--rr-bg-surface-alt))';
 export function ShareMenu({ anchorRef, open, onClose, appName, teams, onShare }: ShareMenuProps): React.ReactElement {
 	const listRef = useRef<HTMLDivElement>(null);
 
-	// Focus the first team on open (on the next tick: the popup stays hidden
-	// until it is measured, and a hidden button takes no focus); give focus
-	// back to the button on close.
-	useEffect(() => {
-		if (!open) return;
-		const tick = setTimeout(() => listRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus(), 0);
-		const anchor = anchorRef.current;
-		return () => {
-			clearTimeout(tick);
-			(anchor?.querySelector<HTMLElement>('button') ?? anchor)?.focus();
-		};
-	}, [open, anchorRef]);
-
-	/** Arrow Up and Down, Home and End move focus through the teams. */
-	const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-		const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
-		if (items.length === 0) return;
-		const at = items.indexOf(document.activeElement as HTMLButtonElement);
-		let next = -1;
-		if (e.key === 'ArrowDown') next = at < 0 ? 0 : (at + 1) % items.length;
-		else if (e.key === 'ArrowUp') next = at < 0 ? items.length - 1 : (at - 1 + items.length) % items.length;
-		else if (e.key === 'Home') next = 0;
-		else if (e.key === 'End') next = items.length - 1;
-		if (next < 0) return;
-		e.preventDefault();
-		items[next].focus();
-	};
+	// Focus the first team on open; give focus back to the button on close
+	useMenuFocus(open, listRef, anchorRef);
 
 	const header = SHARE_COPY.header(appName);
 	return (
 		<AnchoredPopup anchorRef={anchorRef} open={open} onClose={onClose} align="end" style={S.menu}>
-			<div ref={listRef} role="menu" aria-label={header} onKeyDown={onKeyDown}>
+			<div ref={listRef} role="menu" aria-label={header} onKeyDown={moveMenuFocus}>
 				<div style={S.header} aria-hidden="true">{header}</div>
 				{teams.map((team) => (
 					<button
@@ -136,9 +110,9 @@ export function ShareMenu({ anchorRef, open, onClose, appName, teams, onShare }:
 						type="button"
 						role="menuitem"
 						style={S.item}
-						onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = ITEM_HOVER; }}
+						onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = MENU_ITEM_HOVER; }}
 						onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
-						onFocus={(e) => { e.currentTarget.style.backgroundColor = ITEM_HOVER; }}
+						onFocus={(e) => { e.currentTarget.style.backgroundColor = MENU_ITEM_HOVER; }}
 						onBlur={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
 						onClick={() => onShare(team)}
 					>

@@ -69,8 +69,17 @@ let statusClearTimer: ReturnType<typeof setTimeout> | null = null;
  * @param workspace - The workspace's name.
  */
 function sayRequestSent(workspace: string): void {
+	say(`Request sent to ${workspace}.`);
+}
+
+/**
+ * Puts a line in the status bar for a few seconds.
+ *
+ * @param message - The line.
+ */
+function say(message: string): void {
 	const cm = ConnectionManager.getInstance();
-	cm.emit('shell:statusMessage', { message: `Request sent to ${workspace}.` });
+	cm.emit('shell:statusMessage', { message });
 	if (statusClearTimer) clearTimeout(statusClearTimer);
 	statusClearTimer = setTimeout(() => {
 		statusClearTimer = null;
@@ -104,13 +113,22 @@ export function RequestButton({ entry }: IRequestButtonProps): ReactElement | nu
 		const workspace = identity?.organization?.name ?? 'your workspace';
 		myRequests.ask(entry.id).then(
 			() => sayRequestSent(workspace),
-			(err) => console.log('[requests] request failed:', err),
+			(err) => {
+				console.log('[requests] request failed:', err);
+				say("Couldn't send the request. Try again.");
+			},
 		).finally(() => setBusy(false));
 	}, [entry.id, identity]);
 
 	const onCancel = useCallback(() => {
 		setBusy(true);
-		myRequests.cancel(entry.id).catch((err) => console.log('[requests] cancel failed:', err)).finally(() => setBusy(false));
+		myRequests
+			.cancel(entry.id)
+			.catch((err) => {
+				console.log('[requests] cancel failed:', err);
+				say("Couldn't cancel the request. Try again.");
+			})
+			.finally(() => setBusy(false));
 	}, [entry.id]);
 
 	if (!needsAppRequest(entry, identity)) return null;

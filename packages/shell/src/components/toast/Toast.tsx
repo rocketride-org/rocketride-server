@@ -144,7 +144,7 @@ const S: Record<string, CSSProperties> = {
 		fontFamily: 'var(--rr-font-family)',
 		fontSize: 13,
 		lineHeight: 1.4,
-		boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
+		boxShadow: '0 8px 24px var(--rr-shadow-widget)',
 	},
 	open: {
 		marginLeft: 12,

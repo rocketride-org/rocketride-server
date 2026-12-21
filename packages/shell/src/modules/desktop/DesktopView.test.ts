@@ -484,7 +484,7 @@ test('a collapsed group keeps its heading, says how many apps it holds, and hide
 
 	// with no heading, the section is named for the reader and has no h2
 	const lone = shallow(DesktopGroup, { group: { ...group, collapsed: false }, heading: false, collapsed: false, gridStyle: { display: 'grid' }, children: null }).render();
-	assert.equal((lone.props as AnyProps)['aria-label'], 'Your apps');
+	assert.equal((lone.props as AnyProps)['aria-label'], 'Reading');
 	assert.equal(find(lone, (element) => element.type === 'h2'), undefined);
 });
 
@@ -514,7 +514,10 @@ test('editing draws every group with headings, the New group well, and Done; Esc
 		assert.deepEqual(groups.map((group) => (group.props as AnyProps).group.id), ['mine', 'g_reading', 'g_tools']);
 		assert.ok(groups.every((group) => (group.props as AnyProps).heading === true && (group.props as AnyProps).controls.editing === true));
 		assert.ok(find(tree, (element) => element.type === 'button' && Children.toArray((element.props as AnyProps).children).includes('New group')), 'no New group well');
-		assert.equal((pencilOf(tree)?.props as AnyProps)['aria-label'], 'Done editing');
+		// one name, the pressed state says it is on; the hover title says what a press does
+		assert.equal((pencilOf(tree)?.props as AnyProps)['aria-label'], 'Edit Desktop');
+		assert.equal((pencilOf(tree)?.props as AnyProps)['aria-pressed'], true);
+		assert.equal((pencilOf(tree)?.props as AnyProps).title, 'Done editing');
 
 		// Escape on the Desktop ends it
 		(tree.props as AnyProps).onKeyDown({ key: 'Escape', target: { closest: () => null } });

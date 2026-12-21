@@ -4,7 +4,7 @@
 // =============================================================================
 
 // =============================================================================
-// PUBLISHER BYLINE — the workspace that published a listing
+// PUBLISHER BYLINE: the workspace that published a listing
 // =============================================================================
 
 import React from 'react';

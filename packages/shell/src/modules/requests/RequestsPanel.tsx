@@ -138,7 +138,7 @@ export function RequestsPanel(): ReactElement {
 		try {
 			list = await s.client.account.listAppRequests(s.orgId);
 		} catch (err) {
-			if (mounted.current) setError(err instanceof Error ? err.message : 'Could not load the requests.');
+			if (mounted.current) setError(err instanceof Error ? err.message : "Couldn't load the requests. Try again.");
 			return;
 		}
 		if (mounted.current) setRequests(list);
@@ -233,10 +233,10 @@ export function RequestsPanel(): ReactElement {
 										<div style={styles.muted}>{requestLine(r)}</div>
 									</div>
 									<div style={S.rowActions}>
-										<Button small disabled={busyId === r.id} onClick={() => void approve(r)}>
+										<Button small disabled={busyId === r.id} ariaLabel={`Approve ${r.appName}`} onClick={() => void approve(r)}>
 											Approve
 										</Button>
-										<Button small variant="secondary" disabled={busyId === r.id} onClick={() => void decline(r)}>
+										<Button small variant="secondary" disabled={busyId === r.id} ariaLabel={`Decline ${r.appName}`} onClick={() => void decline(r)}>
 											Decline
 										</Button>
 									</div>

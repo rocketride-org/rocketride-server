@@ -10,7 +10,7 @@
 // A host places it in its own header, beside the account button. It draws
 // nothing with nobody signed in, or when the server has no inbox to read.
 
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Bell as BellIcon } from 'lucide-react';
 import type { InboxLine } from 'rocketride';
@@ -113,6 +113,23 @@ export function Bell(): React.ReactElement | null {
 
 	const close = useCallback(() => setOpen(false), []);
 
+	// Keyboard: opening moves focus into the panel (its first row, else the
+	// panel itself); closing gives it back to the bell when it was left inside
+	const panelRef = useRef<HTMLDivElement>(null);
+	useEffect(() => {
+		if (!open) return;
+		const tick = setTimeout(() => {
+			const panel = panelRef.current;
+			(panel?.querySelector<HTMLElement>('button') ?? panel?.querySelector<HTMLElement>('[role="dialog"]'))?.focus();
+		}, 0);
+		const anchor = anchorRef.current;
+		return () => {
+			clearTimeout(tick);
+			const active = document.activeElement;
+			if (anchor?.isConnected && (!active || active === document.body || panelRef.current?.contains(active))) anchor.focus();
+		};
+	}, [open]);
+
 	const onLine = useCallback((l: InboxLine) => {
 		openLine(l);
 		setOpen(false);
@@ -127,7 +144,9 @@ export function Bell(): React.ReactElement | null {
 				{count > 0 && <span style={styles.dot} aria-hidden="true" />}
 			</button>
 			<AnchoredPopup anchorRef={anchorRef} open={open} onClose={close} placement="below" align="end" style={styles.popup}>
-				<BellPanel lines={lines ?? []} onLine={onLine} />
+				<div ref={panelRef}>
+					<BellPanel lines={lines ?? []} onLine={onLine} />
+				</div>
 			</AnchoredPopup>
 		</>
 	);
