@@ -262,9 +262,8 @@ export interface ProfilePanelProps {
 	onSetTeamOrder?: (order: string[]) => Promise<void>;
 	/** Switches the user's active organization by its ID. */
 	onSetDefaultOrg: (orgId: string) => void;
-	/** Render ONLY the identity card (+ its edit panel) — the collapsed
-	 *  Profile section (ProfileSection) renders the workspace machinery
-	 *  itself, so the Teams and memberships cards would be duplicates. */
+	/** Render ONLY the identity card (+ its edit panel), without the Teams
+	 *  and memberships cards. */
 	identityOnly?: boolean;
 }
 

@@ -21,7 +21,7 @@
 // SOFTWARE.
 
 /**
- * RequestsSettings: the "Requests" entry of the Account settings group.
+ * RequestsSettings: the "Requests" entry of the Workspace settings group.
  *
  * A built-in section source, registered once per realm by settingsBuiltins.
  * It offers one section, `account:requests`, only on a cloud account
@@ -51,8 +51,8 @@ const SECTION: readonly SettingsRichSection[] = [
 	{
 		id: REQUESTS_SECTION_ID,
 		title: 'Requests',
-		group: { id: 'account', label: 'Account' },
-		order: 10,
+		group: { id: 'workspace', label: 'Workspace' },
+		order: 15,
 		render: () => <RequestsPanel />,
 	},
 ];

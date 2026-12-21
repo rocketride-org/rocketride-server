@@ -17,7 +17,7 @@
  *  - passing the results down as `IAccountViewProps`
  */
 
-import React, { useMemo, useCallback, useState } from 'react';
+import React, { useContext, useMemo, useCallback, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { TabPanel } from '../../components/tab-panel/TabPanel';
 import { TabControl } from '../../components/tab-control/TabControl';
@@ -30,13 +30,15 @@ import type { ConnectResult, ApiKeyRecord, OrgDetail, MemberRecord, TeamRecord, 
 import type { BillingDetail, CreditBalance, PublicationUsage, TransactionsResult, UsageRollup } from '../billing/types';
 import type { ActiveTask } from '../billing/components/BillingDashboard';
 import { ProfilePanel } from './components/ProfilePanel';
-import { ProfileSection } from './components/ProfileSection';
 import { BillingPanel } from './components/BillingPanel';
 import type { IBillingReads } from './components/billingReads';
 import { ApiKeysPanel } from './components/ApiKeysPanel';
 import { OrganizationPanel } from './components/OrganizationPanel';
 import { TeamsPanel } from './components/TeamsPanel';
 import { MembersPanel } from './components/MembersPanel';
+import { TeamOrderCard } from './components/ProfilePanel';
+import { ProfilePane, TeamsHow, WorkspacesPane } from './components/SettingsPanes';
+import { AccountPaneContext } from './accountPane';
 
 // =============================================================================
 // LAYOUT STYLES
@@ -313,6 +315,9 @@ export interface IAccountViewProps {
 const AccountView: React.FC<IAccountViewProps> = (props) => {
 	const { isConnected, sectionError, profile, authUser, keys, org, members, teams, teamDetail, subscriptions, billingLoading, billingError, creditBalance, apps, onCancelSubscription, onOpenPortal, onSubscribe, transactions, usageByUser, usageByTeam, usageByPublication, publicationPeriod, publicationError, activeTasks, dashboardLoading, onTransactionPage, fetchTransactions, fetchTransactionDistinct, topupPlans, onBuyTopup, allPlans, onPurchaseTopup, pricesError, onRetryPrices, onUpgradeSubscription, billingReads, section, onSectionChange, activeTeamId, onActiveTeamIdChange, embeddedSection, onNavigateSection, onRenameWorkspace, onCreateWorkspace, onLeaveWorkspace, onDeleteWorkspace, onDeleteWorkspacePrecheck, onSaveProfile, onSetTeamOrder, onSetDefaultOrg, onSaveOrgName, onCreateKey, onRevokeKey, onInviteMember, onUpdateMemberRole, onRemoveMember, onResendInvite, onCreateTeam, onDeleteTeam, onAddTeamMember, onEditTeamMemberPerms, onRemoveTeamMember, onLoadTeamDetail } = props;
 
+	// The Workspace pane to draw in place of Profile (Settings' Workspace group)
+	const pane = useContext(AccountPaneContext);
+
 	// =========================================================================
 	// PERMISSION HELPERS
 	// =========================================================================
@@ -488,14 +493,19 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 	// =========================================================================
 
 	if (embeddedSection) {
+		// The team order of the workspace showing (Teams pane)
+		const activeOrg = profile?.organization ?? authUser?.organization ?? null;
+		const activeTeams = activeOrg?.teams ?? [];
+		const teamOrder = profile?.teamOrder ?? authUser?.teamOrder ?? [];
+
 		/** The live workspace chip + "change…" link shown on the Billing and
-		 *  API Keys panes — the one committed switcher lives on Profile. */
+		 *  API Keys panes — the one committed switcher lives on Workspaces. */
 		const workspaceName = profile?.organization?.name ?? authUser?.organization?.name ?? '';
 		const chip = workspaceName ? (
 			<span style={embeddedStyles.chipRow}>
 				for <span style={embeddedStyles.chip}>{workspaceName}</span>
 				{onNavigateSection && (
-					<button style={embeddedStyles.chipLink} onClick={() => onNavigateSection('account:profile')}>
+					<button style={embeddedStyles.chipLink} onClick={() => onNavigateSection('workspace:workspaces')}>
 						change…
 					</button>
 				)}
@@ -504,41 +514,40 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 
 		return (
 			<div style={embeddedStyles.root}>
-				{embeddedSection === 'profile' && (
-					<>
-						<div>
-							{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 }}>{sectionError}</p>}
-							<ProfileSection
-								profile={profile}
-								authUser={authUser}
-								members={members}
-								teams={teams}
-								teamDetail={teamDetail}
-								activeTeamId={activeTeamId}
-								isOrgAdmin={isOrgAdmin}
-								isActiveTeamAdmin={isActiveTeamAdmin}
-								onActiveTeamIdChange={onActiveTeamIdChange}
-								onLoadTeamDetail={onLoadTeamDetail}
-								onSaveProfile={onSaveProfile}
-								onSetTeamOrder={onSetTeamOrder}
-								onSetDefaultOrg={async (id) => onSetDefaultOrg(id)}
-								onRenameWorkspace={onRenameWorkspace ?? (async (_orgId, name) => onSaveOrgName(name))}
-								{...(onCreateWorkspace ? { onCreateWorkspace } : {})}
-								{...(onLeaveWorkspace ? { onLeaveWorkspace } : {})}
-								{...(onDeleteWorkspace ? { onDeleteWorkspace } : {})}
-								{...(onDeleteWorkspacePrecheck ? { onDeleteWorkspacePrecheck } : {})}
-								onInviteMember={onInviteMember}
-								onUpdateMemberRole={onUpdateMemberRole}
-								onRemoveMember={onRemoveMember}
-								onResendInvite={onResendInvite}
-								onCreateTeam={onCreateTeam}
-								onDeleteTeam={onDeleteTeam}
-								onAddTeamMember={onAddTeamMember}
-								onEditTeamMemberPerms={onEditTeamMemberPerms}
-								onRemoveTeamMember={onRemoveTeamMember}
-							/>
-						</div>
-					</>
+				{embeddedSection === 'profile' && !pane && (
+					<div>
+						{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 }}>{sectionError}</p>}
+						<ProfilePane profile={profile} authUser={authUser} onSave={onSaveProfile} onNavigateSection={onNavigateSection} />
+					</div>
+				)}
+				{embeddedSection === 'profile' && pane === 'workspaces' && (
+					<div>
+						{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 }}>{sectionError}</p>}
+						<WorkspacesPane
+							profile={profile}
+							authUser={authUser}
+							onSwitch={async (id) => onSetDefaultOrg(id)}
+							onRename={onRenameWorkspace ?? (async (_orgId, name) => onSaveOrgName(name))}
+							onCreate={onCreateWorkspace}
+							onLeave={onLeaveWorkspace}
+							onDelete={onDeleteWorkspace}
+							onDeletePrecheck={onDeleteWorkspacePrecheck}
+						/>
+					</div>
+				)}
+				{embeddedSection === 'profile' && pane === 'teams' && (
+					<div className="rr-set-stack">
+						{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, margin: 0 }}>{sectionError}</p>}
+						{activeTeams.length > 0 && <TeamOrderCard teams={activeTeams} order={teamOrder} onSetTeamOrder={onSetTeamOrder} />}
+						<TeamsPanel teams={teams} teamDetail={teamDetail} activeTeamId={activeTeamId} onActiveTeamIdChange={onActiveTeamIdChange} onLoadTeamDetail={onLoadTeamDetail} members={members} profile={profile} onCreateTeam={onCreateTeam} onDeleteTeam={onDeleteTeam} onAddTeamMember={onAddTeamMember} onEditTeamMemberPerms={onEditTeamMemberPerms} onRemoveTeamMember={onRemoveTeamMember} isOrgAdmin={isOrgAdmin} isActiveTeamAdmin={isActiveTeamAdmin} />
+						<TeamsHow admin={isOrgAdmin} />
+					</div>
+				)}
+				{embeddedSection === 'profile' && pane === 'people' && (
+					<div>
+						{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 }}>{sectionError}</p>}
+						<MembersPanel members={members} teams={teams} profile={profile} isOrgAdmin={isOrgAdmin} onInviteMember={onInviteMember} onUpdateMemberRole={onUpdateMemberRole} onRemoveMember={onRemoveMember} onResendInvite={onResendInvite} />
+					</div>
 				)}
 				{embeddedSection === 'billing' && (
 					<>

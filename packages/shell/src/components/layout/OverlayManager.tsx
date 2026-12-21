@@ -50,9 +50,12 @@ const isOpenableOverlay = (id: unknown): id is (typeof OPENABLE_OVERLAYS)[number
 /** The Settings section id the legacy 'account' overlay maps to. */
 const ACCOUNT_SECTION_ID = 'account:profile';
 
-/** sessionStorage flag the Profile workspace picker sets before committing a
+/** The Settings section a workspace switch lands back on. */
+const WORKSPACES_SECTION_ID = 'workspace:workspaces';
+
+/** sessionStorage flag the Workspaces list sets before committing a
  *  switch: a freshly (re)mounted OverlayManager that finds it opens Settings
- *  at the Profile section — continuity for the person who initiated the
+ *  at the Workspaces section — continuity for the person who initiated the
  *  switch there. sessionStorage, not state: the in-process rescope remounts
  *  this component, and the rescope's reload FALLBACK replaces the page. */
 export const WORKSPACE_SWITCH_LAND_KEY = 'rr:workspace-switch-land';
@@ -104,10 +107,10 @@ export const OverlayManager: React.FC<OverlayManagerProps> = ({ children }) => {
 	}, []);
 
 	// --- Post-switch landing ---------------------------------------------------
-	// A workspace switch initiated from the Profile picker remounts this
+	// A workspace switch initiated from Settings > Workspaces remounts this
 	// component (in-process rescope) or reloads the page (fallback); either
 	// way the picker's sessionStorage flag survives into this fresh mount and
-	// reopens Settings at Profile, so the person lands where they left off.
+	// reopens Settings at Workspaces, so the person lands where they left off.
 	useEffect(() => {
 		try {
 			if (window.sessionStorage.getItem(WORKSPACE_SWITCH_LAND_KEY) !== '1') return;
@@ -116,7 +119,7 @@ export const OverlayManager: React.FC<OverlayManagerProps> = ({ children }) => {
 			return; // storage unavailable — land on the workbench
 		}
 		setOverlayState('settings');
-		setSettingsSection(ACCOUNT_SECTION_ID);
+		setSettingsSection(WORKSPACES_SECTION_ID);
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only: the flag is consumed once per (re)mount
 	}, []);
 

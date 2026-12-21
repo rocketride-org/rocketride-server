@@ -33,7 +33,6 @@
 import { ReactElement, useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import type { AppRequestRecord } from 'rocketride';
 import { Banner } from '../../components/banner/Banner';
-import { ContentHeader } from '../../components/content-header/ContentHeader';
 import { useOptionalWorkspace } from '../../components/workspace/WorkspaceContext';
 import { ConnectionManager } from '../../connection/connection';
 import { useAuthUser } from '../../hooks/useAuthUser';
@@ -184,8 +183,7 @@ export function RequestsPanel(): ReactElement {
 
 	return (
 		<div>
-			<ContentHeader title="Requests" subtitle="People in this workspace asking for an app." />
-			<div style={commonStyles.tabContent}>
+			<div>
 				{error && (
 					<div className="rr-dk-req-error">
 						<Banner variant="error">{error}</Banner>

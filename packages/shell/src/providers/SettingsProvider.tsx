@@ -83,6 +83,7 @@ import { SettingsNav } from '../components/settings/SettingsNav';
 import { SettingsCloseContext } from '../components/settings/SettingsCloseContext';
 import { injectSettingsStyles } from '../components/settings/settingsStyles';
 import { mergeSettingsSections } from '../components/settings/settingsMerge';
+import { getSettingsDeep, onSettingsDeep, setSettingsDeep } from '../components/settings/settingsDeep';
 import { installKeyboardMode } from '../util/keyboardMode';
 import { Banner } from '../components/banner/Banner';
 import type { ViewMenu } from '../types/viewMenu';
@@ -769,6 +770,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 
 	/** Selecting a section exits search mode and shows only that pane. */
 	const handleNavSelect = useCallback((id: string) => {
+		setSettingsDeep(null);
 		setSelectedNav(id);
 		setSearch('');
 		setListOpen(false);
@@ -796,14 +798,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 		for (const entry of navMenu.entries) {
 			if (entry.id === effectiveNav) return entry.label;
 			const child = entry.children?.find((c) => c.id === effectiveNav);
-			if (child) return `${entry.label} · ${child.label}`;
+			// A section named for its group ("Workspaces" in Workspace) needs no prefix
+			if (child) return child.label.startsWith(entry.label) ? child.label : `${entry.label} · ${child.label}`;
 		}
 		return '';
 	}, [navMenu, effectiveNav, query]);
 
 	// Narrow: the list shows until a section is picked; a search shows its results
 	const showList = narrow && listOpen && !query;
-	const rootClass = `rr-set${narrow ? ' is-narrow' : ''}${showList ? ' is-list' : ''}${narrow && query ? ' is-searching' : ''}${closeDialog ? ' has-close' : ''}`;
+	// A section's page one level down (a team's page): the back arrow goes up one level, on a wide window too
+	const deepStep = useSyncExternalStore(onSettingsDeep, getSettingsDeep, getSettingsDeep);
+	// The page one level down may name itself in the head band ("Agent Connections · OpenAI")
+	const groupOfActive = navMenu.entries.find((entry) => entry.children?.some((c) => c.id === effectiveNav));
+	const shownTitle = deepStep?.title && !query ? (groupOfActive ? `${groupOfActive.label} · ${deepStep.title}` : deepStep.title) : headTitle;
+	const rootClass = `rr-set${deepStep && !query ? ' is-deep' : ''}${narrow ? ' is-narrow' : ''}${showList ? ' is-list' : ''}${narrow && query ? ' is-searching' : ''}${closeDialog ? ' has-close' : ''}`;
 	const closeButton = (className: string) =>
 		closeDialog ? (
 			<button type="button" className={`rr-set-icon-btn ${className}`} onClick={closeDialog} aria-label="Close settings" title="Close">
@@ -836,15 +844,19 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 						type="button"
 						className="rr-set-icon-btn rr-set-back"
 						onClick={() => {
+							if (deepStep && !query) {
+								deepStep.back();
+								return;
+							}
 							setSearch('');
 							setListOpen(true);
 						}}
-						aria-label="All settings"
-						title="All settings"
+						aria-label={deepStep && !query ? deepStep.label : 'All settings'}
+						title={deepStep && !query ? deepStep.label : 'All settings'}
 					>
 						<ArrowLeft size={18} />
 					</button>
-					<h3 tabIndex={-1}>{headTitle}</h3>
+					<h3 tabIndex={-1}>{shownTitle}</h3>
 					{closeButton('rr-set-x')}
 				</header>
 
@@ -973,6 +985,14 @@ const SettingsProvider: React.FC<ISettingsProviderProps> = ({ initialSectionId }
 	const privacyAvailable = privacySectionVisible(telemetryEnabled(), getConsentState());
 	const extraSections = useMemo<SettingsRichSection[]>(() => {
 		const sections: SettingsRichSection[] = [];
+		// Privacy: the device's analytics-consent record, mirrored from the
+		// banner's localStorage state (one key, one transition set). Offered
+		// wherever telemetry is live, saas or not: the banner's withdrawal path
+		// must exist on every shell that captures. VS Code never gets here (its
+		// consent source is the editor's setting, so telemetry is off in the
+		// host), and a server serving no telemetry key has nothing to consent to.
+		// It is the person's own, so it sits in Account, before Appearance.
+		const privacy: SettingsRichSection[] = privacyAvailable ? [{ id: 'privacy', title: 'Privacy', group: ACCOUNT_GROUP, order: 10, render: () => <PrivacyPanel /> }] : [];
 		if (isSaas) {
 			const onSubscribe = (): void => {
 				// Shell.tsx mounts the global CheckoutFlow — the emit is enough.
@@ -992,22 +1012,17 @@ const SettingsProvider: React.FC<ISettingsProviderProps> = ({ initialSectionId }
 					id: 'account:keys', title: 'API Keys', group: ACCOUNT_GROUP, order: 10,
 					render: (ctx) => <AccountProvider embeddedSection="api-keys" {...(ctx ? { onNavigateSection: ctx.navigate } : {})} />,
 				},
+				...privacy,
+				// Appearance: the app's themes. The Desktop gives its own
+				// (account:appearance registered by its host) while it is open.
 				{
 					id: 'account:appearance', title: 'Appearance', group: ACCOUNT_GROUP, order: 10,
 					render: () => <ThemeCard />,
 				},
 			);
+			return sections;
 		}
-		// Privacy: the device's analytics-consent record, mirrored from the
-		// banner's localStorage state (one key, one transition set). Offered
-		// wherever telemetry is live, saas or not: the banner's withdrawal path
-		// must exist on every shell that captures. VS Code never gets here (its
-		// consent source is the editor's setting, so telemetry is off in the
-		// host), and a server serving no telemetry key has nothing to consent to.
-		if (privacyAvailable) {
-			sections.push({ id: 'privacy', title: 'Privacy', order: 50, render: () => <PrivacyPanel /> });
-		}
-		return sections;
+		return privacy;
 	}, [isSaas, privacyAvailable]);
 
 	// Signed out, the workspace store never writes — changes would apply in
