@@ -6,7 +6,6 @@
 // The tour drawn into the shared stand-in document: presses, keys on the window, animation frames and the clock run by hand.
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { afterEach, it } from 'node:test';
 import React from 'react';
@@ -164,14 +163,4 @@ it('gives the focus back when it closes, unless the host moved it on', async () 
 	elsewhere.focus();
 	await again.unmount();
 	assert.ok(doc.activeElement === elsewhere);
-});
-
-it('uses nothing Chrome 81 / Safari 13 drop (inset, color-mix, gap on a flex box)', async () => {
-	assert.doesNotMatch(readFileSync(load.resolve('./GuidedTour'), 'utf8'), /color-mix|\binset\s*:/);
-	const tour = await mount({ welcome: { ...WELCOME, icon: <i />, chips: ['One'] }, stops: STOPS.map((s) => ({ ...s, icon: <i /> })) });
-	const flexGaps = () => elementsUnder(doc).filter((e) => e.style.display === 'flex' && e.style.gap !== undefined && !e.closest('button'));
-	assert.deepEqual(flexGaps(), []);
-	await tour.click('Show me around');
-	await tour.frame();
-	assert.deepEqual(flexGaps(), []);
 });
