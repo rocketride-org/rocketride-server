@@ -76,7 +76,7 @@ If your pipeline only needs a subset of the data, you can still pass an explicit
 
 ### Agent Connections
 
-The node holds no token of its own: it uses the one an **Oura** connection holds (Settings → Agent Connections → Add connection → Oura, then choose it for the node by name). The connection holds one access token, obtained as above. The node fetches the connection when the pipeline starts and keeps it, for that caller only, until the pipeline ends, and sends the token only to the Oura API (`api.ouraring.com`). A pipeline whose node has no connection to be had fails to start with a sentence naming what to do.
+The node holds no token of its own: it uses the one an **Oura** connection holds (Settings → Agent Connections → Add connection → Oura, then name it in the node's settings by name). The connection holds one access token, obtained as above. The node fetches the connection when the pipeline starts and keeps it, for that caller only, until the pipeline ends, and sends the token only to the Oura API (`api.ouraring.com`). A pipeline whose node has no connection to be had fails to start with a sentence naming what to do.
 
 ---
 

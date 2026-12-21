@@ -116,7 +116,7 @@ serves the Firestore, Vertex AI Vector Search and Google Workspace (app) nodes, 
 Choose the connection for the node (for yourself, your team or the workspace).
 The node fetches its key when the pipeline starts and uses it with the read-only
 Cloud Storage scope (`https://www.googleapis.com/auth/devstorage.read_only`). A pipeline
-started with no connection chosen for the node is refused with
+started while the node names no connection is refused with
 `TASK_AUTH_REQUIRED` naming the node, and one whose connection allows no bucket
 is refused at start too.
 

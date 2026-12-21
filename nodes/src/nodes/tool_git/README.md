@@ -107,8 +107,8 @@ not let the node refuse such redirects.
 ### Agent Connections
 
 With **Authentication Type** set to **Git connection**, the node holds no credential of its own: the credentials
-are the ones a **Git server** connection from Settings → Agent Connections holds, chosen for the node for yourself,
-your team or the workspace. The connection names the server's URL, `http://` or `https://` (its host, and optionally
+are the ones a **Git server** connection from Settings → Agent Connections holds, which the node names in its settings (yours,
+your team's or the workspace's). The connection names the server's URL, `http://` or `https://` (its host, and optionally
 the path every repository stays under: `https://github.com/acme` reaches acme's repositories only), a user name
 (empty sends `git`) and a token for HTTPS remotes, an SSH private key (with its passphrase, if any) for SSH remotes,
 or both. A connection that holds neither fails the start.

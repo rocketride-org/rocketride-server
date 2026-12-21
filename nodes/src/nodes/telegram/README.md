@@ -36,7 +36,7 @@ This value is used only in webhook mode. Provide the complete public URL, includ
 
 ## Authentication
 
-The node holds no bot token of its own: it uses the one a **Telegram bot** connection holds (Settings → Agent Connections → Add connection → Telegram bot, then choose it for the node, for yourself, your team or the workspace). The node fetches the connection as the pipeline starts and keeps it until the pipeline ends, and sends the token only to the Telegram Bot API (`api.telegram.org`); the monitor information says a token is set and shows nothing of it. Telegram lets one listener at a time take a bot's updates (one webhook, or one polling consumer), so give each listening pipeline its own bot. A pipeline whose node has no connection chosen, or whose connection's token is empty, fails to start with a sentence naming what to do.
+The node holds no bot token of its own: it uses the one a **Telegram bot** connection holds (Settings → Agent Connections → Add connection → Telegram bot, then name it in the node's settings, for yourself, your team or the workspace). The node fetches the connection as the pipeline starts and keeps it until the pipeline ends, and sends the token only to the Telegram Bot API (`api.telegram.org`); the monitor information says a token is set and shows nothing of it. Telegram lets one listener at a time take a bot's updates (one webhook, or one polling consumer), so give each listening pipeline its own bot. A pipeline whose node has no connection chosen, or whose connection's token is empty, fails to start with a sentence naming what to do.
 
 ## Notes
 

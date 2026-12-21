@@ -64,7 +64,7 @@ Both `run_code` and `run_command` use **Execution Timeout**, which defaults to 1
 
 ## Authentication
 
-The node holds no key of its own: it uses the one a **Daytona** connection holds (Settings > Agent Connections > Add connection > Daytona, then choose it for the node by name). The connection holds the API key and, optionally, an **API URL** (empty is Daytona's cloud API, `https://app.daytona.io/api`; set it for a self-hosted Daytona) and the **Target Region** the key is scoped to. The node fetches the connection when the pipeline starts and keeps its client until the pipeline ends; the key goes only to the connection's API URL. The region is the connection's when it names one, and the node's own **Target Region** otherwise; a node **Target Region** other than the connection's fails the start. A pipeline whose node has no connection to be had fails to start with a sentence naming what to do.
+The node holds no key of its own: it uses the one a **Daytona** connection holds (Settings > Agent Connections > Add connection > Daytona, then name it in the node's settings by name). The connection holds the API key and, optionally, an **API URL** (empty is Daytona's cloud API, `https://app.daytona.io/api`; set it for a self-hosted Daytona) and the **Target Region** the key is scoped to. The node fetches the connection when the pipeline starts and keeps its client until the pipeline ends; the key goes only to the connection's API URL. The region is the connection's when it names one, and the node's own **Target Region** otherwise; a node **Target Region** other than the connection's fails the start. A pipeline whose node has no connection to be had fails to start with a sentence naming what to do.
 
 ## Notes
 

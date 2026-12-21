@@ -157,7 +157,7 @@ header or query parameter.
 
 With Authentication set to **HTTP API connection**, the node holds no credential of its own: the credential is the
 one an **Agent Connections** connection of the HTTP API type holds (Settings → Agent Connections → Add connection →
-HTTP API, then choose it for the node, for yourself, your team or the workspace). The connection names:
+HTTP API, then name it in the node's settings, for yourself, your team or the workspace). The connection names:
 
 - **API URL**: the API's URL, `http://` or `https://`, its server and optionally the path every request stays under,
   such as `https://api.example.com/v2`;
@@ -187,7 +187,7 @@ public certificate is refused saying so. Without one, calls verify as before.
 
 On a connection the URL whitelist is optional and only narrows the calls further; default headers need no pinned
 whitelist, since the connection's origin pins them too. Per-call credentials are refused. A pipeline whose node has
-no connection chosen fails to start with a sentence naming what to do. Authentication `none` holds no credential and
+no connection named fails to start with a sentence naming what to do. Authentication `none` holds no credential and
 asks for no connection.
 
 ## Notes
