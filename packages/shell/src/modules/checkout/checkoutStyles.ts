@@ -21,6 +21,8 @@
 // Class names start rr-co-. Injected once per document.
 // =============================================================================
 
+import { injectLookStyles } from '../../themes/lookStyles';
+
 /** The id of the injected sheet. */
 const SHEET_ID = 'rr-checkout-css';
 
@@ -230,6 +232,7 @@ const CHECKOUT_CSS = [
  * Adds the checkout's stylesheet to the document once.
  */
 export function injectCheckoutStyles(): void {
+	injectLookStyles();
 	if (typeof document === 'undefined' || document.getElementById(SHEET_ID)) return;
 	const el = document.createElement('style');
 	el.id = SHEET_ID;

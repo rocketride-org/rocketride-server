@@ -38,6 +38,8 @@ import { CLOSE_GLYPH, trapFocus, acquireOverlayLayer, isTopOverlayLayer, release
 import { ConfirmDialog } from '../modal/ConfirmDialog';
 import { BxChevronLeft } from '../BoxIcon';
 import { usePrefs } from '../contexts/PrefsContext';
+import { injectLookStyles } from '../../themes/lookStyles';
+import { useShellLook } from '../workspace/WorkspaceContext';
 
 // =============================================================================
 // CONSTANTS
@@ -277,7 +279,7 @@ const styles = {
 	panel: (size: number, entered: boolean, bottom: boolean): CSSProperties => ({
 		position: 'absolute',
 		...(bottom ? { left: 0, right: 0, bottom: 0, height: size } : { top: 0, right: 0, bottom: 0, width: size }),
-		background: 'var(--rr-bg-default)',
+		background: 'var(--rr-ui-card-bg, var(--rr-bg-default))',
 		boxShadow: bottom ? '0 -10px 30px color-mix(in srgb, var(--rr-text-primary) 20%, transparent)' : '-10px 0 30px color-mix(in srgb, var(--rr-text-primary) 20%, transparent)',
 		// The drawer box always captures pointer events, so a MODELESS overlay
 		// (pointerEvents:none) still lets the drawer itself be interactive while
@@ -359,8 +361,8 @@ const styles = {
 		padding: '8px 2px 10px',
 		fontSize: 13.5,
 		fontWeight: 600,
-		color: active ? 'var(--rr-brand)' : 'var(--rr-text-secondary)',
-		borderBottom: `2px solid ${active ? 'var(--rr-brand)' : 'transparent'}`,
+		color: active ? 'var(--rr-ui-primary-bg, var(--rr-brand))' : 'var(--rr-text-secondary)',
+		borderBottom: `2px solid ${active ? 'var(--rr-ui-primary-bg, var(--rr-brand))' : 'transparent'}`,
 		cursor: 'pointer',
 	}),
 
@@ -462,6 +464,10 @@ export function DetailPanel({ open, onClose, avatar, title, subtitle, tabs, acti
 	// The ambient workspace-prefs accessor (no-op when no PrefsProvider is
 	// mounted) — the single store DetailPanel persists its width through.
 	const prefs = usePrefs();
+	// The look it is drawn in. The drawer may portal out of the window that
+	// opened it, so it carries data-rr-look on its own root.
+	const look = useShellLook();
+	injectLookStyles();
 	// Orientation flag: a bottom tray resizes along Y instead of X; every
 	// other behavior (layering, focus, containment) is orientation-agnostic.
 	const bottom = side === 'bottom';
@@ -858,7 +864,7 @@ export function DetailPanel({ open, onClose, avatar, title, subtitle, tabs, acti
 		/* Dismissal is deliberate-only per the 2026-07-08 design decision: the
 		   close glyph, back arrow, sliver, or Escape — clicking the dim
 		   backdrop must NOT close. */
-		<div ref={overlayRef} style={styles.overlay(contained === true, modeless === true)}>
+		<div ref={overlayRef} style={styles.overlay(contained === true, modeless === true)} data-rr-look={look}>
 			<div ref={panelRef} style={styles.panel(renderSize, entered, bottom)} role="dialog" aria-modal={modeless ? undefined : 'true'} aria-label={title}>
 				{/* Growing-edge resize handle (drag, arrow keys, Home = reset,
 				    double-click = reset). Only the stack TOP's handle is live —

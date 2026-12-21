@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T20:56:54.111Z
-// Source commit: 3cf65815fb641c875b92effe73fb18817075df98
+// Generated:     2026-12-21T23:03:10.030Z
+// Source commit: 1025886a3aedeb8f0d9644c321ca38242eac6e65
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -16176,8 +16176,6 @@ export interface SettingsPageProps {
     /** Host notice rendered under the page heading (the cloud passes its
      *  signed-out warning here; absent = no banner row). */
     banner?: React$1.ReactNode;
-    /** How the page is drawn (default 'vscode'). */
-    look?: ShellLook;
 }
 /**
  * The one settings surface, VSCode-style, rendered from the registry — the
@@ -16189,8 +16187,6 @@ export declare const SettingsPage: React$1.FC<SettingsPageProps>;
 export interface ISettingsProviderProps {
     /** The nav section to open at (from shell:openOverlay's `section`). */
     initialSectionId?: string;
-    /** How the page is drawn (default 'vscode'). */
-    look?: ShellLook;
 }
 export declare const SettingsProvider: React$1.FC<ISettingsProviderProps>;
 interface CheckoutFlowProps {

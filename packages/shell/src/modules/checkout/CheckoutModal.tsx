@@ -407,7 +407,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 	return (
 		/* Backdrop is inert: dismissal is deliberate-only (close button) per the
 		   2026-07-08 design decision — clicking outside must NOT close. */
-		<div className={lookClass(desk, 'rr-co-scrim')} style={commonStyles.modalOverlay}>
+		<div className={lookClass(desk, 'rr-co-scrim')} style={commonStyles.modalOverlay} data-rr-look={desk ? 'desktop' : 'vscode'}>
 			<div className="rr-co-modal">
 				<button type="button" className="rr-co-x" onClick={onClose} aria-label="Close">&times;</button>
 

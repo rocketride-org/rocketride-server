@@ -30,6 +30,7 @@ import SettingsProvider from '../../providers/SettingsProvider';
 import { SettingsCloseContext } from '../settings/SettingsCloseContext';
 import { useShellLook } from '../workspace/WorkspaceContext';
 import { injectSettingsStyles } from '../settings/settingsStyles';
+import { injectLookStyles } from '../../themes/lookStyles';
 import { takeSettingsLink } from '../../util/settingsLink';
 import { WORKSPACES_SECTION_ID } from '../../modules/account/WorkspaceSettings';
 
@@ -162,9 +163,12 @@ export const OverlayManager: React.FC<OverlayManagerProps> = ({ children }) => {
 		return () => window.removeEventListener('keydown', handler);
 	}, [overlay, closeOverlay]);
 
-	// The active app picks how Settings is drawn (the Desktop asks for its own look)
+	// The active app picks how Settings is drawn (the Desktop asks for its own
+	// look). The look goes on the scrim as data-rr-look, so everything inside
+	// (Settings and the shared pieces it uses) switches from there.
 	const look = useShellLook();
 	injectSettingsStyles();
+	injectLookStyles();
 
 	return (
 		<OverlayContext.Provider value={setOverlay}>
@@ -177,7 +181,7 @@ export const OverlayManager: React.FC<OverlayManagerProps> = ({ children }) => {
 			    (SettingsCloseContext). In the Desktop's look the scrim fades
 			    in and the dialog rises, full screen on a phone (settingsStyles). */}
 			{overlay !== null && (
-				<div className={`rr-ovl-scrim${look === 'desktop' ? ' is-desk' : ''}`}>
+				<div className={`rr-ovl-scrim${look === 'desktop' ? ' is-desk' : ''}`} data-rr-look={look}>
 					{/* aria-label carries the overlay id (account/settings/…): the
 					    dialog itself has no visible heading to reference.
 					    data-rr-overlay-root: the dialog IS the owning surface for
@@ -185,7 +189,7 @@ export const OverlayManager: React.FC<OverlayManagerProps> = ({ children }) => {
 					    drawers slide over (and dim) the whole dialog, chrome and
 					    nav included. */}
 					<div className="rr-ovl-dialog" role="dialog" aria-modal="true" aria-label={overlay} data-rr-overlay-root="1">
-						<SettingsCloseContext.Provider value={closeOverlay}>{overlay === 'settings' && <SettingsProvider initialSectionId={settingsSection} look={look} />}</SettingsCloseContext.Provider>
+						<SettingsCloseContext.Provider value={closeOverlay}>{overlay === 'settings' && <SettingsProvider initialSectionId={settingsSection} />}</SettingsCloseContext.Provider>
 					</div>
 				</div>
 			)}

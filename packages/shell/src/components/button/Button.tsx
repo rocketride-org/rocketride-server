@@ -77,17 +77,19 @@ export interface IButtonProps {
 
 const styles = {
 	// Shared base — sizing, radius, and typography common to every variant.
+	// Height, corners and the primary/secondary colours follow the look
+	// (themes/lookStyles: var(--rr-ui-*, today's value)).
 	base: {
 		display: 'inline-flex',
 		alignItems: 'center',
 		justifyContent: 'center',
 		gap: 7,
-		height: 34,
+		height: 'var(--rr-ui-btn-h, 34px)',
 		padding: '0 16px',
 		fontFamily: 'inherit',
 		fontSize: 13,
 		fontWeight: 600,
-		borderRadius: 7,
+		borderRadius: 'var(--rr-ui-radius-sm, 7px)',
 		cursor: 'pointer',
 		border: '1px solid transparent',
 		whiteSpace: 'nowrap',
@@ -99,7 +101,7 @@ const styles = {
 		height: 26,
 		padding: '0 11px',
 		fontSize: 11,
-		borderRadius: 6,
+		borderRadius: 'var(--rr-ui-radius-sm, 6px)',
 	} as CSSProperties,
 
 	// Micro size modifier — the canvas-node scale (the former PipelineActions
@@ -124,14 +126,14 @@ const styles = {
 
 	// Variant colour treatments.
 	primary: {
-		background: 'var(--rr-bg-button)',
-		borderColor: 'var(--rr-bg-button)',
-		color: 'var(--rr-fg-button)',
+		background: 'var(--rr-ui-primary-bg, var(--rr-bg-button))',
+		borderColor: 'var(--rr-ui-primary-bg, var(--rr-bg-button))',
+		color: 'var(--rr-ui-primary-fg, var(--rr-fg-button))',
 	} as CSSProperties,
 	secondary: {
 		background: 'transparent',
-		borderColor: 'var(--rr-brand)',
-		color: 'var(--rr-brand)',
+		borderColor: 'var(--rr-ui-primary-bg, var(--rr-brand))',
+		color: 'var(--rr-ui-primary-bg, var(--rr-brand))',
 	} as CSSProperties,
 	ghost: {
 		background: 'transparent',

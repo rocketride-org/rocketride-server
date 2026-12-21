@@ -30,7 +30,7 @@
 // in the schemas).
 //
 // Behaviour (per the approved design):
-// - Look: the host picks one (ShellLook), the sections are the same in
+// - Look: the active app's (useShellLook), the sections are the same in
 //   both. 'vscode' (the default) is a settings editor: the title, a search
 //   bar, a SidebarMenu whose groups expand (dev tools under "Rocket
 //   Builder"), then the section under its title. 'desktop' is the Desktop's
@@ -73,7 +73,7 @@ import { CONNECTIONS_LANDING_SECTION, agentConnectionsSection } from 'rocketride
 import { ArrowLeft, Search, X } from 'lucide-react';
 import { ContentHeader } from '../components/content-header/ContentHeader';
 import { SidebarMenu } from '../components/sidebar-menu/SidebarMenu';
-import { useWorkspace } from '../components/workspace/WorkspaceContext';
+import { useShellLook, useWorkspace } from '../components/workspace/WorkspaceContext';
 import { getRegisteredSettingsSections, onRegisteredSettingsSectionsChanged } from '../components/workspace/settingsSections';
 import { useShellConnection } from '../connection/ConnectionContext';
 import { ConnectionManager } from '../connection/connection';
@@ -81,7 +81,7 @@ import { PLATFORM_APP_ID, PLATFORM_APP_NAME } from '../modules/billing/platform'
 import { ThemeCard } from '../components/settings/AppearanceCards';
 import { labelFromKey, settingStoreOf } from '../components/workspace/settingsRegistry';
 import type { RegistryEntry, RegistrySection, SettingsRegistry } from '../components/workspace/settingsRegistry';
-import type { ShellLook, SettingValue } from '../components/workspace/types';
+import type { SettingValue } from '../components/workspace/types';
 import { SettingsNav } from '../components/settings/SettingsNav';
 import { SettingsCloseContext } from '../components/settings/SettingsCloseContext';
 import { RowMenu, SettingsButton, SettingsCard } from '../components/settings/SettingsParts';
@@ -399,8 +399,6 @@ export interface SettingsPageProps {
 	/** Host notice rendered under the page heading (the cloud passes its
 	 *  signed-out warning here; absent = no banner row). */
 	banner?: React.ReactNode;
-	/** How the page is drawn (default 'vscode'). */
-	look?: ShellLook;
 }
 
 /**
@@ -408,7 +406,7 @@ export interface SettingsPageProps {
  * cloud mounts it via {@link SettingsProvider} (modal overlay), VS Code as an
  * editor tab over its mirrored stores.
  */
-export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides, updateSetting, hostStore, extraSections, initialSectionId, banner, look = 'vscode' }) => {
+export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides, updateSetting, hostStore, extraSections, initialSectionId, banner }) => {
 	// ── Committed values: workspace overrides ⊕ host-store values ──────────
 	// Host keys are disjoint from workspace keys (the registry routes each key
 	// to exactly one store), so the merge cannot collide.
@@ -533,7 +531,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 	}, [initialSectionId]);
 
 	// ── Look: the stylesheet, keyboard focus rings, and the dialog's close ──
-	const desk = look === 'desktop';
+	// How the page is drawn: the active app's look, read from the shell
+	const desk = useShellLook() === 'desktop';
 	injectSettingsStyles();
 	useEffect(installKeyboardMode, []);
 	const closeDialog = useContext(SettingsCloseContext);
@@ -908,8 +907,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 export interface ISettingsProviderProps {
 	/** The nav section to open at (from shell:openOverlay's `section`). */
 	initialSectionId?: string;
-	/** How the page is drawn (default 'vscode'). */
-	look?: ShellLook;
 }
 
 /**
@@ -919,7 +916,7 @@ export interface ISettingsProviderProps {
 /** The Account group's nav identity (Profile / Billing / API Keys children). */
 const ACCOUNT_GROUP = { id: 'account', label: 'Account' };
 
-const SettingsProvider: React.FC<ISettingsProviderProps> = ({ initialSectionId, look }) => {
+const SettingsProvider: React.FC<ISettingsProviderProps> = ({ initialSectionId }) => {
 	const { settingsRegistry, settingsOverrides, updateSetting } = useWorkspace();
 	const authUser = useAuthUser();
 	const isSaas = (authUser?.capabilities ?? []).includes('saas');
@@ -985,7 +982,7 @@ const SettingsProvider: React.FC<ISettingsProviderProps> = ({ initialSectionId, 
 		</div>
 	);
 
-	return <SettingsPage registry={settingsRegistry} overrides={settingsOverrides} updateSetting={updateSetting} extraSections={extraSections} {...(initialSectionId !== undefined ? { initialSectionId } : {})} {...(signedOutBanner !== undefined ? { banner: signedOutBanner } : {})} {...(look !== undefined ? { look } : {})} />;
+	return <SettingsPage registry={settingsRegistry} overrides={settingsOverrides} updateSetting={updateSetting} extraSections={extraSections} {...(initialSectionId !== undefined ? { initialSectionId } : {})} {...(signedOutBanner !== undefined ? { banner: signedOutBanner } : {})} />;
 };
 
 export default SettingsProvider;
