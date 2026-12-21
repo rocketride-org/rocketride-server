@@ -2574,6 +2574,27 @@ async def test_a_read_passes_over_a_withdrawn_run_found_among_several(rungs, mon
     assert (read.control, read.pin.rung, read.pin.version) == (None, 'me', 2)
 
 
+@pytest.mark.parametrize('name', [ADDRESS, 'acme.docBrain'])
+async def test_a_read_goes_on_to_the_callers_run_on_a_later_rung_past_a_withdrawn_one(rungs, monkeypatch, name):
+    """D11. The @me run an unpublish has yet to end stood in the walk's way: the read described the team's publication
+    instead of the caller's live team run, which a restart may have given other parameters.
+    """
+    rungs.publish(ME)
+    rungs.publish(TEAM, 7)
+    await _call(rungs)
+    await _call(rungs, name=f'=team/team-1/{ADDRESS}')
+    mine, team = rungs.control('me'), rungs.control('team')
+    assert mine is not None and team is not None
+    monkeypatch.setattr(rungs.ts, 'remove_task', AsyncMock(side_effect=RuntimeError('store hiccup')))
+    with pytest.raises(RuntimeError, match='1 hold'):
+        await rungs.unpublish(ME)
+    assert rungs.ts._task_control.get(mine.key) is mine and rungs.ts._is_withdrawn(mine)
+
+    read = await rungs.ts.resolve_target(_caller(), name, 'task.data', mode=RESOLVE_READ)
+    assert (read.control, read.pin) == (team, None)
+    assert rungs.ts._task_control.get(mine.key) is mine
+
+
 @pytest.mark.parametrize(('name', 'expected'), [(ADDRESS, 1), ('acme.docBrain', 3)])
 async def test_a_call_its_me_run_answers_reads_no_more_than_before(rungs, name, expected):
     """D12. The rungs after @me are read only when that run cannot serve."""
@@ -2695,6 +2716,93 @@ async def test_a_rollback_while_a_call_moves_the_run_is_answered_by_the_version_
     assert [sent[0] for sent in rungs.sent] == [mine.task]
     assert door != 'submit' or (body['version'], body['token']) == (1, mine.control_id)
     _nothing_left(rungs)
+
+
+@pytest.mark.parametrize('refusal', ['subscription', 'roots'])
+@pytest.mark.parametrize('door', ['submit', 'tool'])
+@pytest.mark.parametrize('name', [ADDRESS, f'@public/{ADDRESS}'])
+async def test_a_refusal_by_the_version_rolled_back_from_is_not_the_answer(rungs, monkeypatch, refusal, door, name):
+    """D1. The caller's @public run is on version 1; version 2, which refuses this caller (no subscription, or roots
+    that @public never runs), was published and rolled back while the call read it. Before: version 2's refusal,
+    though version 1 served throughout. Now the rung is read again on that refusal, and its run of version 1 answers.
+    """
+    from ai.account.base import SubscriptionRequiredError
+    from ai.modules.task import store_gate
+
+    rungs.publish(PUBLIC)
+    await _call(rungs, name=ADDRESS)
+    mine = rungs.control('public')
+    v2 = _pipeline(instructions=['v2'])
+    if refusal == 'roots':
+        v2 = {**v2, 'roots': ['=team/team-1']}
+    else:
+        asked = []
+
+        async def unsubscribed(listing, **kwargs):
+            asked.append(1)
+            return SubscriptionRequiredError('subscribe') if len(asked) == 1 else None
+
+        monkeypatch.setattr(store_gate, 'subscription_refusal', unsubscribed)
+    rungs.publish(PUBLIC, 2, pipeline=v2)
+    rungs.sent.clear()
+    _then_publish(monkeypatch, rungs, PUBLIC, 1)
+
+    body = await _call(rungs, door, name)
+    assert (mine.version, _instructions(mine)) == (1, ['v1'])
+    assert [sent[0] for sent in rungs.sent] == [mine.task]
+    assert door != 'submit' or (body['version'], body['token']) == (1, mine.control_id)
+    _nothing_left(rungs)
+
+
+@pytest.mark.parametrize('refusal', ['subscription', 'roots'])
+async def test_a_refusal_by_the_version_still_published_stands(rungs, monkeypatch, refusal):
+    """D1. No rollback: version 2's refusal is the answer, read once more, and the run stays on version 1."""
+    from ai.account.base import SubscriptionRequiredError
+    from ai.modules.task import store_gate
+
+    rungs.publish(PUBLIC)
+    await _call(rungs, name=ADDRESS)
+    mine = rungs.control('public')
+    v2 = _pipeline(instructions=['v2'])
+    if refusal == 'roots':
+        v2 = {**v2, 'roots': ['=team/team-1']}
+    else:
+        monkeypatch.setattr(
+            store_gate, 'subscription_refusal', AsyncMock(return_value=SubscriptionRequiredError('subscribe'))
+        )
+    rungs.publish(PUBLIC, 2, pipeline=v2)
+    with pytest.raises((SubscriptionRequiredError, PermissionError)):
+        await _call(rungs, name=f'@public/{ADDRESS}')
+    assert mine.version == 1 and rungs.moves() == []
+
+
+async def test_a_store_that_cannot_be_read_after_the_checks_fails_the_call_and_moves_nothing(rungs, monkeypatch):
+    """D2. The read after the new version's checks is what keeps a move off a version just rolled back: when it cannot
+    be made the call fails, and the run stays on its version with no record of a move. The next call moves it.
+    """
+    from ai.account.store import StorageError
+    from ai.modules.task import task_server as task_server_module
+
+    mine = await _on_version_1(rungs, ME)
+    real_build, real_pins = task_server_module.TaskServer._build_spec, task_server_module.resolve_pins
+
+    async def store_down(*args, **kwargs):
+        raise StorageError('store hiccup')
+
+    async def checks_then_store_down(self, *args, **kwargs):
+        shape = await real_build(self, *args, **kwargs)
+        if args and getattr(args[0], 'version', None) == 2:
+            monkeypatch.setattr(task_server_module, 'resolve_pins', store_down)
+        return shape
+
+    with monkeypatch.context() as patched:
+        patched.setattr(task_server_module.TaskServer, '_build_spec', checks_then_store_down)
+        with pytest.raises(StorageError):
+            await _call(rungs)
+        monkeypatch.setattr(task_server_module, 'resolve_pins', real_pins)
+    assert (mine.version, _instructions(mine), mine.unlogged_moves, rungs.sent) == (1, ['v1'], [], [])
+    body = await _call(rungs)
+    assert (body['version'], mine.version) == (2, 2)
 
 
 @pytest.mark.parametrize('after', [1, 2], ids=['before-the-checks', 'during-the-checks'])
@@ -3029,6 +3137,31 @@ async def test_a_record_that_cannot_be_written_is_said_in_the_server_log_and_fai
     assert (await _call(rungs))['version'] == 2
     assert len(server_log) == 1 and mine.key in server_log[0]
     assert 'from version 1 to version 2 by user-a: disk full' in server_log[0]
+
+
+async def test_a_record_the_log_refuses_is_written_with_the_runs_next_event(rungs, monkeypatch, server_log):
+    """D5. Before: the record left the run before the write, so a refused write lost who moved it and between which
+    versions. It now stays on the run until its log takes it, and the refusal is said in the server log once.
+    """
+    from ai.modules.task import task_server as task_server_module
+
+    mine = await _on_version_1(rungs, ME)
+    log = _Log(fails=True)
+    monkeypatch.setattr(task_server_module, 'live_writer', lambda *stream: log)
+    assert (await _call(rungs))['version'] == 2
+    assert log.markers == [] and [m['toVersion'] for m in mine.unlogged_moves] == [2] and len(server_log) == 1
+
+    # Still refused at the next event: kept, and not said again
+    engine = mine.task
+    engine._run_logs[mine.key] = log
+    await engine._run_log_for(mine.key)
+    assert log.markers == [] and len(mine.unlogged_moves) == 1 and len(server_log) == 1
+
+    # The log takes it at the event after that: written once, as it was made
+    log.fails = False
+    await engine._run_log_for(mine.key)
+    await engine._run_log_for(mine.key)
+    assert log.markers == [_moved_by(mine)] and mine.unlogged_moves == [] and len(server_log) == 1
 
 
 async def test_a_record_waits_past_a_launch_that_could_not_open_the_log(rungs, server_log):

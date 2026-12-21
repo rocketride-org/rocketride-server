@@ -191,7 +191,7 @@ from .task_engine import (
     pipeline_args_macro_refusal,
 )
 from .launcher import Launcher, create_launcher
-from .types import LAUNCH_TYPE, EngineState, TaskError, TaskPermissionDenied
+from .types import LAUNCH_TYPE, EngineState, SessionChanged, TaskError, TaskPermissionDenied
 from .task_credentials import resolve_credentials
 from .pipeline import MultipleSourcesError, resolve_implied_source
 from .commands.cmd_monitor import owner_key
@@ -2412,10 +2412,17 @@ class TaskServer(DAPBase):
                 else:
                     try:
                         resolution = await self._start_candidate(target, chosen, account_info, require, state_epoch)
-                    except RuntimeError as e:
+                    except SessionChanged:
+                        raise
+                    except (RuntimeError, PermissionError) as e:
                         # The copy was withdrawn while it was being used: said on the error, for the call that
                         # looks again (engine_access.call_by_name)
                         left = self.copy_withdrawn(e, chosen, state_epoch)
+                        if left is None and promoted is not None and getattr(e, 'reason', None) != 'superseded':
+                            # A refusal by the version the caller's run was to move to (its listing, its subscription,
+                            # its roots, its sources): the rung may have been rolled back since the ladder read it, and
+                            # the version it publishes now answers. A superseded run's refusal read the rung itself
+                            left = await self._left_since_read(promoted, target.address, account_info)
                         if left is not None:
                             e.left_copy = left
                         if passed is not None:
@@ -2683,8 +2690,9 @@ class TaskServer(DAPBase):
                 chooses a source (``_walk_rungs``), and a bare name means
                 that version's default (``_walk_by_default``).
             reading: A ``read``: a run whose publication was withdrawn is passed
-                over, and the publications answer. A ``start`` keeps it as its
-                candidate, is refused and drops it (``_check_engine_available``).
+                over by the walk, as if it were not registered: the caller's run
+                on a later rung, or the publications, answer. A ``start`` keeps it
+                as its candidate, is refused and drops it (``_check_engine_available``).
 
         Returns:
             The candidates in answer order, each a ``TaskControl``, a ``Pin``
@@ -2703,9 +2711,12 @@ class TaskServer(DAPBase):
         # so a held rung reuses the publications it read
         held: Optional[TaskError] = None
         reads = _BareNameReads()
+        # A read passes over a withdrawn run inside the walk, before a rung's run is chosen: the walk then goes on to
+        # the caller's run on a later rung, and a withdrawn source never makes a rung ambiguous
+        passed = self._is_withdrawn if reading else None
         try:
             live, _pins = await self._walk_by_default(
-                parsed, account_info, require, True, rungs, plan, expect_pin=expect_pin, reads=reads
+                parsed, account_info, require, True, rungs, plan, expect_pin=expect_pin, reads=reads, passes_over=passed
             )
         except TaskError as e:
             if e.code != TaskError.SOURCE_REQUIRED or getattr(e, 'rung', '') == 'spec':
@@ -2718,8 +2729,6 @@ class TaskServer(DAPBase):
             # has nothing to rank
             if reads.pins is None:
                 raise
-            live = None
-        if reading and live is not None and self._is_withdrawn(live):
             live = None
         if live is not None and live.rung in ('spec', 'me'):
             return [live]
@@ -2757,10 +2766,8 @@ class TaskServer(DAPBase):
         # because its control walk was already held to that version and a second walk would find the same runs
         if held is not None and expect_pin is None:
             live, held = self._published_among(
-                parsed, account_info, require, plan, tuple(pins) + reads.later_teams, held
+                parsed, account_info, require, plan, tuple(pins) + reads.later_teams, held, passes_over=passed
             )
-            if reading and live is not None and self._is_withdrawn(live):
-                live = None
             if live is not None and live.rung == 'me':
                 return [live]
 
@@ -2799,6 +2806,7 @@ class TaskServer(DAPBase):
         *,
         live_only: bool = True,
         unattended: bool = False,
+        passes_over: Optional[Callable[[TaskControl], bool]] = None,
     ) -> Tuple[Optional[TaskControl], Optional[TaskError]]:
         """
         The answer of a rung whose live sources are ambiguous, read among the runs of the version it publishes.
@@ -2823,6 +2831,7 @@ class TaskServer(DAPBase):
             held: The ``TASK_SOURCE_REQUIRED`` the control walk raised, naming its rung and team.
             live_only: Consider only live (or dormant) controls, as the control walk did.
             unattended: An attach: the walk again falls back to the run with no caller (``_walk_rungs``).
+            passes_over: The runs the walk again takes as not registered (``_walk_rungs``).
 
         Returns:
             ``(control, None)`` when one live run of the published version answers; ``(None, None)`` when
@@ -2846,7 +2855,15 @@ class TaskServer(DAPBase):
         one_rung = RungPlan((rung,), (team_id,) if rung == 'team' else (), plan.root)
         try:
             control = self._walk_rungs(
-                parsed, account_info, require, live_only, [], one_rung, unattended, expect_version=pin.version
+                parsed,
+                account_info,
+                require,
+                live_only,
+                [],
+                one_rung,
+                unattended,
+                expect_version=pin.version,
+                passes_over=passes_over,
             )
             return control, None
         except TaskPermissionDenied as e:
@@ -2875,6 +2892,7 @@ class TaskServer(DAPBase):
         unattended: bool = False,
         expect_pin: Optional[Pin] = None,
         reads: Optional[_BareNameReads] = None,
+        passes_over: Optional[Callable[[TaskControl], bool]] = None,
     ) -> Tuple[Optional[TaskControl], Optional[Tuple[Pin, ...]]]:
         """
         ``_walk_rungs`` with a two-segment address read as each publishing rung's default source.
@@ -2909,6 +2927,7 @@ class TaskServer(DAPBase):
                 (``_walk_rungs``), and on its rung its version's default is the bare name's meaning.
             reads: What the request has read so far, shared by its walks and filled by this one; None
                 reads afresh.
+            passes_over: The runs every walk takes as not registered (``_walk_rungs``).
 
         Returns:
             The control the walk resolved (or None), and the plan's publications when the request has
@@ -2927,7 +2946,15 @@ class TaskServer(DAPBase):
         # An address that names its source has no default to read
         if parsed.source is not None:
             control = self._walk_rungs(
-                parsed, account_info, require, live_only, rungs, plan, unattended, expect_version
+                parsed,
+                account_info,
+                require,
+                live_only,
+                rungs,
+                plan,
+                unattended,
+                expect_version,
+                passes_over=passes_over,
             )
             return control, None
 
@@ -2976,6 +3003,7 @@ class TaskServer(DAPBase):
                     unattended,
                     expect_version,
                     defaults=reads.defaults,
+                    passes_over=passes_over,
                 )
                 return control, reads.pins
             except _DefaultUnread as unread:
@@ -3084,6 +3112,7 @@ class TaskServer(DAPBase):
         unattended: bool = False,
         expect_version: Optional[int] = None,
         defaults: Optional[Dict[Tuple[str, str], Optional[str]]] = None,
+        passes_over: Optional[Callable[[TaskControl], bool]] = None,
     ) -> Optional[TaskControl]:
         """
         One walk of the plan's rungs over the registry indexes: the first hit, verified, or None.
@@ -3132,6 +3161,9 @@ class TaskServer(DAPBase):
                 default) where the rung publishes nothing or its publication
                 names no default. None walks every source, as an address with
                 its source and ``@spec`` always do.
+            passes_over: Runs taken as not registered, before any rung's run
+                is chosen (a read's withdrawn runs, ``_candidates``): the walk
+                goes on past them, and they count among no rung's sources.
 
         Returns:
             The control the first answering rung resolved, or None.
@@ -3160,6 +3192,7 @@ class TaskServer(DAPBase):
                 control is not None
                 and (control.live or not live_only)
                 and (expect_version is None or control.version == expect_version)
+                and (passes_over is None or not passes_over(control))
             )
 
         def _pick(candidates: List[TaskControl], rung: str, team_id: str = '') -> Optional[TaskControl]:
@@ -3761,6 +3794,9 @@ class TaskServer(DAPBase):
         checks and once more after them, with no await before the move: a call whose rung published another
         version meanwhile (a rollback) repoints nothing, and looks at the rung again. A failure of the new
         version's checks raises and leaves the control on its version, unless the rung has left that version.
+        A store that cannot be read before the checks, or once more after them, fails the call (``StorageError``)
+        and moves nothing: a run is never put on a version its rung was not read to publish after the checks. Only
+        the read made after FAILED checks goes on without it, since the checks' own refusal is the answer then.
         Each move is recorded in the run's log, with who, the control, and both versions (``_record_move``).
 
         Args:
@@ -3779,6 +3815,7 @@ class TaskServer(DAPBase):
 
         Raises:
             TaskError, PermissionError, ValueError: The new version's spec is refused, or the control is ending.
+            StorageError: The rung could not be read again; the control stays on its version.
         """
         # Step 1: the rung still publishes this version (the pointer may have moved again since the call read it)
         left = await self._left_version(pin, parsed, account_info)
@@ -3821,7 +3858,9 @@ class TaskServer(DAPBase):
 
         # Step 3: whatever holds the control's barrier finishes first (a restart, a submit's values, a request
         # telling its run began), then the rung is read once more: the checks above may have taken long enough for
-        # its publisher to roll back. Then the control as it is after the awaits; none follows before the move
+        # its publisher to roll back. A read that fails raises: the call fails and the run stays where it is, rather
+        # than move on a read made before the checks. Then the control as it is after the awaits; none follows before
+        # the move
         while True:
             while control.restarting is not None:
                 await control.restarting.wait()
@@ -3865,6 +3904,21 @@ class TaskServer(DAPBase):
             f'by {getattr(account_info, "userId", "") or "?"} ({moved})'
         )
         return control, ''
+
+    async def _left_since_read(self, pin: Pin, parsed: Address, account_info: AccountInfo) -> Optional[LeftCopy]:
+        """
+        ``pin`` as a copy the call left, when its rung publishes another version or nothing now; else None.
+
+        For a refusal by a promoted version, raised before the run is moved (``resolve_target``): the call then
+        looks again, on the same rung when its name gives one. A store that cannot be read says nothing: the
+        refusal stands.
+        """
+        try:
+            why = await self._left_version(pin, parsed, account_info)
+        except StorageError as e:
+            self.debug_message(f'Whether the rung of {self.copy_label(pin)} still publishes it could not be read: {e}')
+            return None
+        return self._left_on_its_rung(pin, why) if why else None
 
     async def _left_version(self, pin: Pin, parsed: Address, account_info: AccountInfo) -> str:
         """Why a call leaves ``pin``'s version, its rung read now; '' while the rung still publishes it."""
@@ -4428,7 +4482,7 @@ class TaskServer(DAPBase):
             self._engine_unavailable.pop(control.key, None)
             # A version move its run log never opened to take is said in the server log
             for move in control.unlogged_moves:
-                unrecorded_move(move, 'the run ended before its log opened again')
+                unrecorded_move(move, 'the run ended before its log took the record')
             # Its request trees go with it (their records did)
             self.trace_owners.forget_control(control.key)
             # So do the credentials its fetches handed out: their masking ends now, or once no engine it held
