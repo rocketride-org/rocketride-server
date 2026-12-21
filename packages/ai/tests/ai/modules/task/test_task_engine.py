@@ -4314,6 +4314,8 @@ def _exit_task(exit_event_seen=False):
     t._process_killed = False
     t._start_failed = False
     t._launch = None
+    t.nodes = {}
+    t.platform_nodes = {}
     return t
 
 
@@ -4339,6 +4341,18 @@ async def test_refusal_warning_becomes_exit_message_when_no_exit_event():
     assert t._status.exitMessage == (
         'Refusing to run: node_a and node_b cannot be installed together: six==1.* vs six==2.'
     )
+
+
+@pytest.mark.asyncio
+async def test_refusal_exit_message_names_the_node_by_its_id():
+    """The exit message names a node by its id (rocketride.qa), not its folder, as the server log does."""
+    t = _exit_task()
+    t.nodes, t.platform_nodes = {'rocketride.qa': {}}, {'rocketride.other': {}}
+    t._status.warnings = [
+        'Warning*Refusing to run: rocketride__qa cannot be installed with the engine: × No solution*node.py:2'
+    ]
+    await TaskEngine._apply_process_exit_code(t, 1, t._stop_reason)
+    assert t._status.exitMessage == 'Refusing to run: rocketride.qa cannot be installed with the engine: × No solution'
 
 
 @pytest.mark.asyncio

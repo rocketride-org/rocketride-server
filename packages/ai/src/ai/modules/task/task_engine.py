@@ -3913,7 +3913,10 @@ class TaskEngine(DAPBase):
         return engine.returncode
 
     def _refusal_exit_message(self) -> Optional[str]:
-        """Return the task's last self-refusal warning text, stripped of its Warning*...*file:line wrapper."""
+        """Return the task's last self-refusal warning text, stripped of its Warning*...*file:line wrapper.
+
+        A node is named by its id (``rocketride.x``), not its folder, as the server log names it.
+        """
         for entry in reversed(self._status.warnings):
             text = str(entry)
             if text.startswith('Warning*'):
@@ -3922,7 +3925,7 @@ class TaskEngine(DAPBase):
                 if sep and ':' in loc:
                     text = body
             if text.startswith('Refusing to run: '):
-                return text
+                return named_by_node(text, {*self.platform_nodes, *self.nodes})
         return None
 
     async def _apply_process_exit_code(
