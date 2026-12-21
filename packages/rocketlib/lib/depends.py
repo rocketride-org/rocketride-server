@@ -1378,6 +1378,7 @@ def _compile_constraints(
     overrides_path: str,
     base_path: Optional[str] = None,
     attempt: bool = False,
+    excludes: Optional[list[str]] = None,
 ):
     """Use uv pip compile to generate the constraints file from combined_path and overrides_path.
 
@@ -1394,6 +1395,8 @@ def _compile_constraints(
             base set's versions, before the joint resolve). Such a failure is no error of the run: it is
             raised to the caller and logged at debug only, so a run that then resolves and installs
             carries no error in its status.
+        excludes: Packages the resolve leaves out, with what only they need (``--excludes``), written
+            beside ``constraints_path`` while it runs. None or empty leaves out nothing.
 
     Raises:
         RuntimeError: The resolve failed; the message is ``Failed to compile constraints: <resolver tail>``.
@@ -1430,6 +1433,9 @@ def _compile_constraints(
     if base_path:
         # Relative to cwd (exe_dir): uv splits the value on whitespace, as for -c and --override
         args.extend(['--constraints', _uv_relpath(base_path, exe_dir)])
+    # Beside the file it compiles, a side file of that file's writer, never the engine cache's own
+    excludes_path = constraints_path + '.excludes'
+    args.extend(_write_excludes_args(excludes or [], exe_dir, excludes_path))
     debug(f'Compile: {args}')
 
     def compile_once(extra_args: Optional[list[str]] = None) -> subprocess.CompletedProcess:
@@ -1479,6 +1485,13 @@ def _compile_constraints(
         if os.path.exists(staged_path):
             os.replace(staged_path, constraints_path)
     finally:
+        # One that cannot be removed is only left behind (the next compile writes over it): raised here,
+        # it would take the place of the compile's own result
+        try:
+            if excludes and os.path.exists(excludes_path):
+                os.remove(excludes_path)
+        except OSError as e:
+            debug(f'  Could not remove {excludes_path}: {e}')
         try:
             if os.path.exists(staged_path):
                 os.remove(staged_path)
@@ -1784,10 +1797,19 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
                         # cache again, whatever the failed compile tried after it
                         if offline is not None:
                             os.environ['UV_OFFLINE'] = offline
+                        # Under a model server torch is never installed (the exclude hooks), so this resolve
+                        # leaves it out too. The base files ask for it, and on Linux its CUDA packages do not
+                        # resolve from an image's wheel cache: a run offline failed here. A hook's refusal
+                        # is its own error, not this resolve's
                         try:
-                            _compile_constraints(joint_next, combined_next, overrides_next)
+                            joint_excludes = _run_exclude_hooks([])
+                        except RuntimeError as refused:
+                            error(f"Refusing the nodes' packages: {refused}")
+                            raise
+                        try:
+                            _compile_constraints(joint_next, combined_next, overrides_next, excludes=joint_excludes)
                         except RuntimeError as joint_error:
-                            _refuse_unresolved(joint_error, req_files, override_files)
+                            _refuse_unresolved(joint_error, req_files, override_files, excludes=joint_excludes)
                         # The nodes' own closure, at the joint versions: what install_nodes installs
                         _compile_constraints(scope_next, nodes_combined, overrides_next, joint_next)
                         joint = True
@@ -1852,7 +1874,11 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
 
 
 def _refuse_unresolved(
-    failure: RuntimeError, req_files: list[str], override_files: list[str], base_path: Optional[str] = None
+    failure: RuntimeError,
+    req_files: list[str],
+    override_files: list[str],
+    base_path: Optional[str] = None,
+    excludes: Optional[list[str]] = None,
 ) -> None:
     """
     Refuse a set whose compile failed, naming the node, or the two nodes, that cannot be installed.
@@ -1865,13 +1891,14 @@ def _refuse_unresolved(
         req_files: The requirement files whose compile failed.
         override_files: The override files it was compiled with.
         base_path: The base constraints the compile resolved under, or None.
+        excludes: The packages the compile left out, left out of the probes too.
 
     Raises:
         RequirementsConflict: The probes named a node.
         RuntimeError: ``failure`` itself, when they named none.
     """
     try:
-        conflict = _conflict(req_files, override_files, base_path)
+        conflict = _conflict(req_files, override_files, base_path, excludes=excludes)
     except OSError as probe_error:
         debug(f'  Could not probe for the conflicting node ({probe_error}); no node is named')
         conflict = None
@@ -1966,7 +1993,12 @@ def _node_of(path: str) -> Optional[str]:
     return parts[0]
 
 
-def _probe(req_files: list[str], override_files: list[str], base_path: Optional[str] = None) -> Optional[str]:
+def _probe(
+    req_files: list[str],
+    override_files: list[str],
+    base_path: Optional[str] = None,
+    excludes: Optional[list[str]] = None,
+) -> Optional[str]:
     """
     Compile ``req_files`` with ``override_files`` into temporary files, to see whether they resolve.
 
@@ -1979,6 +2011,7 @@ def _probe(req_files: list[str], override_files: list[str], base_path: Optional[
         req_files: The requirement files to resolve together.
         override_files: The override files to resolve them with.
         base_path: The base constraints they must resolve under, or None.
+        excludes: The packages the resolve leaves out, or None.
 
     Returns:
         None when they resolve; else the resolver's last lines (``_resolver_tail``), as the compile reported them.
@@ -1991,7 +2024,7 @@ def _probe(req_files: list[str], override_files: list[str], base_path: Optional[
         _combine_requirements(req_files, combined)
         _combine_requirements(override_files, overrides)
         try:
-            _compile_constraints(constraints, combined, overrides, base_path)
+            _compile_constraints(constraints, combined, overrides, base_path, excludes=excludes)
         except RuntimeError as e:
             return str(e).removeprefix(_COMPILE_FAILED)
         return None
@@ -2001,7 +2034,12 @@ def _probe(req_files: list[str], override_files: list[str], base_path: Optional[
                 os.remove(leftover)
 
 
-def _conflict(req_files: list[str], override_files: list[str], base_path: Optional[str] = None) -> Optional[str]:
+def _conflict(
+    req_files: list[str],
+    override_files: list[str],
+    base_path: Optional[str] = None,
+    excludes: Optional[list[str]] = None,
+) -> Optional[str]:
     """
     Say which node, or which two nodes, the found set cannot be installed with, after its compile failed.
 
@@ -2010,7 +2048,7 @@ def _conflict(req_files: list[str], override_files: list[str], base_path: Option
     failure that is no node's doing names no node; then each node with them;
     then, with at most ``_CONFLICT_PAIR_LIMIT`` node folders, each pair of
     nodes with them. Every probe resolves under ``base_path``, the base set's
-    versions, as the compile that failed did. The first probe that fails is
+    versions, and leaves out ``excludes``, as the compile that failed did. The first probe that fails is
     the answer. No probe starts once the probes have taken
     ``_CONFLICT_BUDGET_SECONDS`` in all: every other install waits on them,
     and the resolver's own error is refusal enough.
@@ -2019,6 +2057,7 @@ def _conflict(req_files: list[str], override_files: list[str], base_path: Option
         req_files: The requirement files whose compile failed.
         override_files: The override files it was compiled with.
         base_path: The base constraints the compile resolved under, or None.
+        excludes: The packages the compile left out, or None.
 
     Returns:
         ``<node> cannot be installed with the engine: <resolver tail>``, or
@@ -2045,6 +2084,7 @@ def _conflict(req_files: list[str], override_files: list[str], base_path: Option
             base_reqs + [path for name in chosen for path in node_reqs.get(name, [])],
             base_overrides + [path for name in chosen for path in node_overrides.get(name, [])],
             base_path,
+            excludes=excludes,
         )
 
     deadline = time.monotonic() + _CONFLICT_BUDGET_SECONDS
@@ -2365,6 +2405,9 @@ def _run_exclude_hooks(packages: list[str]) -> list[str]:
     that computation: a hook raises, and that propagates to the caller
     wrapped in an ExcludeHookRefused (a RuntimeError), so every refusal reads the same way regardless
     of the exception type the hook used.
+
+    ``packages`` are the names an install would add. A run's joint resolve (``ensure_constraints``) asks
+    before any plan exists, with none: what a hook would leave out of every install.
     """
     excludes: set[str] = set()
     for path in _find_hook_files():
@@ -2381,11 +2424,15 @@ def _run_exclude_hooks(packages: list[str]) -> list[str]:
     return sorted(excludes)
 
 
-def _write_excludes_args(names: list[str], exe_dir: str) -> list[str]:
-    """``--excludes`` args for an arbitrary name list, or [] when there is none."""
+def _write_excludes_args(names: list[str], exe_dir: str, path: Optional[str] = None) -> list[str]:
+    """``--excludes`` args for an arbitrary name list, or [] when there is none.
+
+    The names are written to ``path``, by default ``excludes-combined.txt`` in the engine's cache.
+    """
     if not names:
         return []
-    path = os.path.join(engine_cache_dir(create=True), 'excludes-combined.txt')
+    if path is None:
+        path = os.path.join(engine_cache_dir(create=True), 'excludes-combined.txt')
     with open(path, 'w', encoding='utf-8') as f:
         f.write(''.join(f'{name}\n' for name in names))
     # Relative to cwd (exe_dir) — uv splits the value on whitespace (#1256).
