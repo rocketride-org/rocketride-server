@@ -93,8 +93,8 @@ const styles = {
 	teamOrderFoot: {
 		...commonStyles.textMuted,
 		padding: '10px 18px',
-		background: 'var(--rr-bg-surface-alt)',
-		borderTop: '1px solid var(--rr-border)',
+		background: 'var(--rr-ui-head-bg, var(--rr-bg-surface-alt))',
+		borderTop: '1px solid var(--rr-ui-card-border, var(--rr-border))',
 		lineHeight: 1.5,
 	} as CSSProperties,
 

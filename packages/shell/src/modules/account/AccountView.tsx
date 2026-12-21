@@ -55,7 +55,7 @@ const styles = {
 		height: '100%',
 		overflow: 'hidden',
 		backgroundColor: 'var(--rr-bg-default)',
-		fontFamily: 'var(--rr-font-family, Roboto, sans-serif)',
+		fontFamily: 'var(--rr-ui-font, var(--rr-font-family, Roboto, sans-serif))',
 		fontSize: 13,
 		color: 'var(--rr-text-primary)',
 	} as CSSProperties,
@@ -87,7 +87,7 @@ const embeddedStyles = {
 	 *  scrolls away with the content. */
 	root: {
 		width: '100%',
-		fontFamily: 'var(--rr-font-family, Roboto, sans-serif)',
+		fontFamily: 'var(--rr-ui-font, var(--rr-font-family, Roboto, sans-serif))',
 		fontSize: 13,
 		color: 'var(--rr-text-primary)',
 	} as CSSProperties,

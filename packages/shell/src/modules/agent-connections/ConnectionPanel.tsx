@@ -115,9 +115,9 @@ const styles = {
 		...commonStyles.textMuted,
 		marginBottom: 14,
 		padding: '8px 10px',
-		background: 'var(--rr-bg-paper)',
-		border: '1px solid var(--rr-border)',
-		borderRadius: 5,
+		background: 'var(--rr-ui-card-bg, var(--rr-bg-paper))',
+		border: '1px solid var(--rr-ui-card-border, var(--rr-border))',
+		borderRadius: 'var(--rr-ui-radius-sm, 5px)',
 		lineHeight: 1.5,
 	} as CSSProperties,
 
