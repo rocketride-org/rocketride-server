@@ -58,7 +58,7 @@ import json
 import time
 import unicodedata
 import uuid
-from typing import Any, AsyncGenerator, AsyncIterator, Dict, List, Optional, Sequence, Tuple
+from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
 from rocketlib import error
 
@@ -79,6 +79,10 @@ class _CorruptMetaError(StorageError):
 
 class _SkipRecovery(Exception):
     """Internal control-flow sentinel when a candidate row no longer qualifies for recovery."""
+
+
+class _SkipPublish(Exception):
+    """Internal control-flow sentinel when a guarded ``publish_set`` leaves the binding as it is."""
 
 
 # How many CAS retries a meta.json read-modify-write attempts before failing.
@@ -1421,7 +1425,9 @@ class FileDeploymentBackend:
         snapshot: Dict[str, Any],
         actor: Dict[str, Any],
         state: str = 'enabled',
-    ) -> Dict[str, Any]:
+        *,
+        guard: Optional[Callable[[Optional[Dict[str, Any]]], Awaitable[Optional[str]]]] = None,
+    ) -> Optional[Dict[str, Any]]:
         """Create or repoint one audience's binding (upsert-in-place).
 
         The binding is a pure pointer — the REVIEW state lives on the
@@ -1430,6 +1436,12 @@ class FileDeploymentBackend:
         + manifest snapshot and lands the binding in `state`: 'enabled' by
         default (a repoint re-enables), or 'disabled' when the caller carries a
         prior disabled state through the bump in the same write (the reseed).
+
+        ``guard`` (the seeder's fence) is called inside the catalog's
+        compare-and-swap write with the audience's current binding (None when
+        unbound or removed). It returns the state to write, or None to leave
+        the binding as it is, in which case this returns None. A concurrent
+        write makes the swap retry, and the guard sees that write.
         """
         _safe_id(org_id, 'org_id')
         _safe_id(app_id, 'app_id')
@@ -1449,13 +1461,26 @@ class FileDeploymentBackend:
                 raise ValueError(f'{app_id} v{version} is a {entry.get("kind") or "pipe"}, not a {kind}')
             publishes = self._publishes_of(meta)
             existing = publishes.get(key) or {}
+            row_state = state
+            if guard is not None:
+                current = (
+                    dict(existing)
+                    if existing and existing.get('state') != 'removed' and self._row_kind(meta, existing) == kind
+                    else None
+                )
+                guarded = await guard(current)
+                if guarded is None:
+                    raise _SkipPublish()
+                if guarded not in ('enabled', 'disabled'):
+                    raise ValueError(f'publish_set: unsupported state {guarded!r}')
+                row_state = guarded
             now = time.time()
             # A pipe pointer repointed here keeps what the pointer verbs
             # stamped: its schedules and its billing team.
             row = {
                 'kind': kind,
                 'version': version,
-                'state': state,
+                'state': row_state,
                 'snapshot': dict(snapshot or {}),
                 'billingTeamId': existing.get('billingTeamId', ''),
                 'schedules': existing.get('schedules', {}),
@@ -1498,7 +1523,10 @@ class FileDeploymentBackend:
                 **self._node_field(kind, ver),
             }
 
-        return await self._mutate_meta(org_id, app_id, mutate)
+        try:
+            return await self._mutate_meta(org_id, app_id, mutate)
+        except _SkipPublish:
+            return None
 
     async def publish_get(
         self, org_id: str, kind: str, app_id: str, audience: Dict[str, str]

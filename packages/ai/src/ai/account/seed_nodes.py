@@ -699,14 +699,26 @@ async def bind_seed_public(
         True when the binding was written, False when it was left as it is.
     """
     active_lease = lease or _active_lease_for(org_id, name)
-    if active_lease is not None:
-        await active_lease.ensure_held()
-    public = await account.publish_get(org_id, kind, name, PUBLIC_AUDIENCE)
-    if public is not None and (
-        int(public.get('version') or 0) >= version or public_serves_user_deploy(rows or [], public)
-    ):
+
+    async def guard(public: Optional[Dict[str, Any]]) -> Optional[str]:
+        """The state to bind with, or None to leave the binding; fenced on the lease at the write itself."""
+        if active_lease is not None:
+            await active_lease.ensure_held()
+        if public is not None and (
+            int(public.get('version') or 0) >= version or public_serves_user_deploy(rows or [], public)
+        ):
+            return None
+        return 'disabled' if public is not None and public.get('state') == 'disabled' else 'enabled'
+
+    guarded_set = getattr(account, 'publish_set_guarded', None)
+    if callable(guarded_set):
+        # The check and the write are one compare-and-swap on the registry: a seeder that paused past
+        # its lease finds the newer binding another seeder made, and leaves it
+        written = await guarded_set(org_id, kind, name, PUBLIC_AUDIENCE, version, snapshot, actor, guard)
+        return written is not None
+    state = await guard(await account.publish_get(org_id, kind, name, PUBLIC_AUDIENCE))
+    if state is None:
         return False
-    state = 'disabled' if public is not None and public.get('state') == 'disabled' else 'enabled'
     await account.publish_set(org_id, kind, name, PUBLIC_AUDIENCE, version, snapshot, actor, state=state)
     return True
 

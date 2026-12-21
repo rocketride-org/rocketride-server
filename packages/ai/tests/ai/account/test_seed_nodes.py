@@ -749,6 +749,59 @@ def test_seed_lock_renews_while_held_and_fences_lost_lease(env, monkeypatch):
     asyncio.run(run())
 
 
+def test_a_seeder_paused_after_its_binding_read_leaves_a_newer_seeders_binding(env):
+    """Seeder A reads @public unbound and pauses at its write; B binds v2; A resumes and leaves v2 bound.
+
+    The check runs inside the registry's compare-and-swap write, so A's write
+    retries on B's binding and finds it newer.
+    """
+    _boot()
+    name = 'rocketride.echo'
+
+    def server():
+        account = Account.__new__(Account)
+        account._deployments_backend = None
+        return account
+
+    async def run():
+        seeder_a, seeder_b = server(), server()
+        rows = await seeder_b.deployments_versions('local', name)
+        v1 = max(int(r['version']) for r in rows)
+        artifact = await seeder_b.deployments_artifact('local', name, v1)
+        newer = await seeder_b.deployments_publish(
+            'local', name, artifact, {'userId': 'system'}, comment=seed_nodes.SEED_COMMENT, state='ready'
+        )
+        v2 = int(newer['version'])
+        # Unbind @public so both seeders find it to bind
+        await seeder_b.publish_set_state('local', 'node', name, seed_nodes.PUBLIC_AUDIENCE, 'removed', {'userId': 'x'})
+        assert await seeder_a.publish_get('local', 'node', name, seed_nodes.PUBLIC_AUDIENCE) is None
+
+        read_done = asyncio.Event()
+        resume = asyncio.Event()
+
+        class _PausedLease:
+            """Seeder A's lease: held, but A stalls at its fence, after the binding was read."""
+
+            async def ensure_held(self):
+                read_done.set()
+                await resume.wait()
+
+        rows = await seeder_a.deployments_versions('local', name)
+        a = asyncio.create_task(
+            seed_nodes.bind_seed_public(
+                seeder_a, 'local', 'node', name, rows, v1, {}, {'userId': 'a'}, lease=_PausedLease()
+            )
+        )
+        await asyncio.wait_for(read_done.wait(), 5)
+        assert await seed_nodes.bind_seed_public(seeder_b, 'local', 'node', name, rows, v2, {}, {'userId': 'b'})
+        resume.set()
+        assert await asyncio.wait_for(a, 5) is False
+        public = await seeder_b.publish_get('local', 'node', name, seed_nodes.PUBLIC_AUDIENCE)
+        assert int(public['version']) == v2
+
+    asyncio.run(run())
+
+
 def test_seed_lease_serializes_concurrent_renewals_and_waits_before_release(env, monkeypatch):
     """Concurrent renew()/ensure_held() never spuriously lose the lease, and release waits for in-flight renewal."""
     Store.reset()
