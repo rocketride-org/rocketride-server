@@ -66,6 +66,8 @@ export interface FlipState {
 	composed: boolean;
 	style: TileStyle;
 	planOpen: boolean;
+	/** The plan box's saved minimise choice (absent: none). Only a press saves one, so the box glides open or shut only when this changed with it: a change the window's width made is drawn at once. */
+	planPref?: boolean;
 	/** Counts changes of place (absent: none); a new count slides what moved, translate only. */
 	moves?: number;
 	/** The tiles in their groups, in order (absent: not tracked); a change slides what moved, translate only. */
@@ -78,7 +80,8 @@ export type FlipMode = 'main' | 'plan' | 'swap' | 'move';
 /**
  * The glide a change between two states runs, or null when nothing glides.
  * Day 1 starting or ending wins over everything else; then a tile style
- * swap; then the plan box; then a change of places.
+ * swap; then the plan box, when the person opened or minimised it; then a
+ * change of places.
  *
  * @param prev - The state before.
  * @param next - The state now.
@@ -87,7 +90,7 @@ export type FlipMode = 'main' | 'plan' | 'swap' | 'move';
 export function flipMode(prev: FlipState, next: FlipState): FlipMode | null {
 	if (prev.composed !== next.composed) return 'main';
 	if (prev.style !== next.style) return 'swap';
-	if (prev.planOpen !== next.planOpen) return 'plan';
+	if (prev.planOpen !== next.planOpen && prev.planPref !== next.planPref) return 'plan';
 	if ((prev.moves ?? 0) !== (next.moves ?? 0) || (prev.order ?? '') !== (next.order ?? '')) return 'move';
 	return null;
 }

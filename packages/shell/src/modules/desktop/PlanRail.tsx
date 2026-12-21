@@ -29,6 +29,7 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { PLAN_CARD_WIDTH, PLAN_RAIL_TOP_GAP, railRoom, ringRoom } from '../billing/planBox';
+import { PB } from '../billing/components/planBoxStyles';
 import { DESK_CONTENT_MAX } from './tileStyle';
 
 /** Where the host's account button is: its distance from the window's right edge, and the header's bottom, both in px. */
@@ -131,7 +132,7 @@ const railStyle = (anchor: PlanRailAnchor): CSSProperties => ({
  */
 export function PlanRail({ anchor, children }: { anchor: PlanRailAnchor; children: React.ReactNode }): React.ReactElement {
 	return (
-		<div style={railStyle(anchor)} data-rr-plan-rail="">
+		<div className={PB.rail} style={railStyle(anchor)} data-rr-plan-rail="">
 			{children}
 		</div>
 	);

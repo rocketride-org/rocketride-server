@@ -29,6 +29,8 @@
  * keyboard ring reads `data-rr-kbd` on the document element.
  */
 
+import { PLAN_CARD_WIDTH } from '../planBox';
+
 /** Id of the injected stylesheet. */
 const STYLE_ID = 'rr-dk-plan-box';
 
@@ -48,6 +50,7 @@ export const PB = {
 	pop: 'is-pop',
 	id: 'rr-dk-pb-id',
 	fx: 'rr-dk-pb-fx',
+	clip: 'rr-dk-pb-clip',
 	in: 'rr-dk-pb-in',
 	full: 'is-full',
 	more: 'is-more',
@@ -65,25 +68,35 @@ export const PB = {
 	quiet: 'is-quiet',
 	cta: 'rr-dk-pb-cta',
 	link: 'rr-dk-pb-link',
+	instant: 'is-instant',
+	rail: 'rr-dk-pb-rail',
 	line: 'rr-dk-pb-line',
 	centre: 'is-centre',
 	phone: 'is-phone',
 } as const;
 
-/** The box's own curve: the fold and open morph. */
-export const PB_MORPH = { duration: 460, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' };
+/** The open card's padding, in px. */
+const PAD = 20;
+/** The ring's slot beside the plan's name in the open card (the ring and its margin), in px. */
+const SLOT = 80 + 14;
+/** The room the top row keeps at its right for the minimise button, in px. */
+const TOP_RIGHT = 8;
+/** The room each row's clip keeps at its sides, so a focus ring at a button's edge is not cut, in px. */
+const RING_ROOM = 12;
 
 const T = '.46s cubic-bezier(0.22,1,0.36,1)';
 const B = `.${PB.box}`;
 const F = `${B}.${PB.folded}`;
 const DARK = ":root[data-rr-mode='dark']";
+/** In the rail the open card is the rail's width: its words keep their open width while the box folds and opens, so they never rewrap. */
+const RAIL_IN = PLAN_CARD_WIDTH - 2 * PAD;
 
 const CSS = [
-	`${B}{position:relative;pointer-events:auto;display:flex;flex-direction:column;box-sizing:border-box;width:100%;margin-left:auto;padding:20px;border-radius:22px;background:var(--k-tile,#fff);color:var(--rr-text-primary);font-family:var(--rr-font-family);text-align:left;box-shadow:0 1px 2px rgba(10,10,10,.03),0 10px 32px -12px rgba(10,10,10,.14);transition:width ${T},padding ${T},border-radius ${T},box-shadow .24s}`,
+	`${B}{position:relative;pointer-events:auto;display:flex;flex-direction:column;box-sizing:border-box;width:100%;margin-left:auto;padding:${PAD}px;border-radius:22px;background:var(--k-tile,#fff);color:var(--rr-text-primary);font-family:var(--rr-font-family);text-align:left;box-shadow:0 1px 2px rgba(10,10,10,.03),0 10px 32px -12px rgba(10,10,10,.14);transition:width ${T},padding ${T},border-radius ${T},box-shadow .24s}`,
 	`${B}:hover{box-shadow:0 1px 2px rgba(10,10,10,.04),0 14px 36px -12px rgba(10,10,10,.18)}`,
 	`${DARK} ${B}{box-shadow:inset 0 0 0 1px rgba(255,255,255,.04),0 12px 32px -12px rgba(0,0,0,.7)}`,
 	`${DARK} ${B}:hover{box-shadow:inset 0 0 0 1px rgba(255,255,255,.06),0 14px 36px -12px rgba(0,0,0,.8)}`,
-	`.${PB.top}{display:flex;align-items:center;padding-right:8px;transition:padding ${T}}`,
+	`.${PB.top}{display:flex;align-items:center;padding-right:${TOP_RIGHT}px;transition:padding ${T}}`,
 	// The ring: drawn at 80px and scaled from its top left while its slot shrinks
 	`.${PB.slot}{position:relative;flex:none;width:80px;height:80px;margin-right:14px;transition:width ${T},height ${T},margin ${T}}`,
 	`.${PB.ring}{position:absolute;top:0;left:0;width:80px;height:80px;-webkit-transform-origin:0 0;transform-origin:0 0;transition:transform ${T}}`,
@@ -107,11 +120,15 @@ const CSS = [
 	'@-webkit-keyframes rr-dk-pb-pop{from{-webkit-transform:scale(.3);opacity:0}to{-webkit-transform:scale(1);opacity:1}}',
 	'@keyframes rr-dk-pb-pop{from{transform:scale(.3);opacity:0}to{transform:scale(1);opacity:1}}',
 	`.${PB.alert}.${PB.pop}{-webkit-animation:rr-dk-pb-pop .5s cubic-bezier(.34,1.4,.64,1) .3s both;animation:rr-dk-pb-pop .5s cubic-bezier(.34,1.4,.64,1) .3s both}`,
-	// The plan's name and caption beside the ring, and the rows under it: each folds by its measured height
+	// The plan's name and caption beside the ring, and the rows under it: each folds as a grid row, 1fr to 0fr,
+	// so a press mid-motion turns it round from where it is (a browser that cannot glide grid rows just jumps)
 	`.${PB.id}{display:flex;flex:1;flex-direction:column;justify-content:center;min-width:0}`,
-	`.${PB.fx}{overflow:hidden;margin:0 -4px;padding:0 4px;opacity:1;visibility:visible;transition:opacity .3s ease .16s,visibility 0s}`,
-	`.${PB.fx}.${PB.full}>.${PB.in}{display:flex;flex-direction:column;align-items:flex-start}`,
-	`.${PB.fx}.${PB.full}>.${PB.in}>*+*{margin-top:2px}`,
+	`.${PB.fx}{display:grid;grid-template-rows:1fr;opacity:1;visibility:visible;transition:grid-template-rows ${T},opacity .3s ease .16s,visibility 0s}`,
+	`.${PB.clip}{min-height:0;overflow:hidden;margin:0 -${RING_ROOM}px;padding:0 ${RING_ROOM}px}`,
+	`.${PB.full} .${PB.in}{display:flex;flex-direction:column;align-items:flex-start}`,
+	`.${PB.full} .${PB.in}>*+*{margin-top:2px}`,
+	`.${PB.rail} .${PB.more} .${PB.in}{width:${RAIL_IN}px}`,
+	`.${PB.rail} .${PB.full} .${PB.in}{width:${RAIL_IN - TOP_RIGHT - SLOT}px}`,
 	`.${PB.name}{font-size:18px;font-weight:700;line-height:1.3;letter-spacing:-.3px;white-space:nowrap;color:var(--rr-text-primary)}`,
 	`.${PB.cap}{font-size:12px;font-weight:400;line-height:1.45;color:var(--rr-text-secondary);text-wrap:balance}`,
 	`.${PB.in}>.${PB.badge}{display:inline-flex;align-items:center;height:20px;margin:6px 0 2px;padding:0 8px;border-radius:999px;font-size:11px;font-weight:600;line-height:1.3;white-space:nowrap}`,
@@ -126,8 +143,8 @@ const CSS = [
 	`[data-rr-kbd] .${PB.fold}:focus{opacity:1;outline:2px solid var(--rr-border-focus,#0089b8);outline-offset:2px}`,
 	`.${PB.fold} svg{transition:opacity .1s}`,
 	// Under the ring: the low line, the sentence, then one big ink button with a quiet link under it
-	`.${PB.fx}.${PB.more}>.${PB.in}{padding-top:20px}`,
-	`.${PB.fx}.${PB.more}>.${PB.in}>*+*{margin-top:16px}`,
+	`.${PB.more} .${PB.in}{padding-top:20px}`,
+	`.${PB.more} .${PB.in}>*+*{margin-top:16px}`,
 	`.${PB.low}{display:block;margin:0;font-size:12px;line-height:1.45;color:var(--rr-text-primary)}`,
 	`.${PB.low} b{font-weight:600}`,
 	`.${PB.sentence}{margin:0;font-size:12px;line-height:1.45;color:var(--rr-text-secondary)}`,
@@ -153,7 +170,7 @@ const CSS = [
 	`${F} .${PB.fold}:hover+.${PB.tip},[data-rr-kbd] ${F} .${PB.fold}:focus+.${PB.tip}{opacity:1;visibility:visible;-webkit-transform:none;transform:none;transition:opacity .16s .2s,transform .16s .2s,visibility 0s .2s}`,
 	// Folded: the card closes round the ring; the words fade first, the shape follows on the one curve
 	`${F}{width:44px;padding:4px;border-radius:22px}`,
-	`${F} .${PB.fx}{height:0;opacity:0;visibility:hidden;transition:opacity .1s,visibility 0s .46s}`,
+	`${F} .${PB.fx}{grid-template-rows:0fr;opacity:0;visibility:hidden;transition:grid-template-rows ${T},opacity .1s,visibility 0s .46s}`,
 	`${F} .${PB.top}{padding-right:0}`,
 	`${F} .${PB.slot}{width:36px;height:36px;margin-right:0}`,
 	`${F} .${PB.ring}{-webkit-transform:scale(.45);transform:scale(.45)}`,
@@ -165,6 +182,8 @@ const CSS = [
 	`${F} .${PB.fold} svg{opacity:0}`,
 	// The open card on its own line under the greeting (a narrow window, a phone): opens and folds at once
 	`.${PB.line}>${B},.${PB.line}>${B} *{transition:none!important}`,
+	// A fold or open the window's width made: at once
+	`${B}.${PB.instant},${B}.${PB.instant} *{transition:none!important}`,
 	`.${PB.line}>${B}{max-width:360px}`,
 	`.${PB.line}.${PB.centre}>${B}{margin-right:auto}`,
 	`.${PB.line}.${PB.phone}>${B}{max-width:none}`,

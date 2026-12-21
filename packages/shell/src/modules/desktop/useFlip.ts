@@ -187,7 +187,8 @@ export function useFlip(rootRef: RefObject<HTMLElement>, state: FlipState): void
 			return;
 		}
 
-		if (!had) return;
+		// The plan box's glide moves the greeting and the tools even with no tile drawn (an empty Desktop, Find with no match)
+		if (!had && from.mode !== 'plan') return;
 		const lead = state.style === 'icons' ? 'x' : 'y';
 		const plan = planMorph(from.boxes, boxes, from.mode, lead);
 		plan.steps.forEach(({ key, frames, timing }) => {

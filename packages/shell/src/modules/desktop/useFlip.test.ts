@@ -89,17 +89,28 @@ test('a look change that lands over two commits before paint glides from where t
 	Reflect.set(globalThis.window, 'requestAnimationFrame', (cb: () => void) => frames.push(cb));
 	const [t, a] = tileOf({ left: 0, top: 0, width: 300, height: 100 });
 	const rootRef = { current: rootOf(() => [t, a]) } as unknown as React.RefObject<HTMLElement>;
-	const view = shallow(Probe, { rootRef, state: { ...CARDS, planOpen: true } });
+	const view = shallow(Probe, { rootRef, state: { ...CARDS, planOpen: true, planPref: false } });
 	view.render();
-	// The plan box minimises; the tile moves only in the next commit, when the reserve lands
-	view.render({ state: CARDS });
+	// The person minimises the plan box; the tile moves only in the next commit, when the reserve lands
+	view.render({ state: { ...CARDS, planPref: true } });
 	a.box = { left: 0, top: 0, width: 420, height: 100 };
-	view.render({ state: { ...CARDS } });
+	view.render({ state: { ...CARDS, planPref: true } });
 	assert.equal(a.asked.length, 1);
 	assert.equal(a.asked[0].timing, PLAN_TIMING);
 	assert.match(String(a.asked[0].frames[0].transform), /scale\(0\.71/);
 	// Once painted, a later commit with nothing changed glides nothing
 	frames.forEach((cb) => cb());
-	view.render({ state: { ...CARDS } });
+	view.render({ state: { ...CARDS, planPref: true } });
 	assert.equal(a.asked.length, 1);
+});
+
+test('the plan box opening or minimising because the window crossed its default width is drawn at once', () => {
+	setWindow(false);
+	const [t, a] = tileOf({ left: 0, top: 0, width: 300, height: 100 });
+	const rootRef = { current: rootOf(() => [t, a]) } as unknown as React.RefObject<HTMLElement>;
+	const view = shallow(Probe, { rootRef, state: { ...CARDS, planOpen: true } });
+	view.render();
+	a.box = { left: 0, top: 0, width: 420, height: 100 };
+	view.render({ state: CARDS });
+	assert.equal(a.asked.length, 0);
 });

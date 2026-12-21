@@ -38,7 +38,7 @@
  * events to the view.
  */
 
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ConnectionManager } from '../../../connection/connection';
 import { useShellConnection } from '../../../connection/ConnectionContext';
 import { Minus } from 'lucide-react';
@@ -53,7 +53,7 @@ import type { CreditBalance } from '../types';
 import type { CheckoutPlan } from '../../checkout';
 import { purchaseTopupPack } from '../topupPurchase';
 import { PlanRing } from './PlanRing';
-import { injectPlanBoxStyles, PB, PB_MORPH } from './planBoxStyles';
+import { injectPlanBoxStyles, PB } from './planBoxStyles';
 import { TopUpModal } from './TopUpModal';
 
 // =============================================================================
@@ -115,6 +115,8 @@ export interface PlanTokensCardViewProps {
 	onMinimise?: (next: boolean) => void;
 	/** True to pop the "!" in (its first showing). */
 	popAlert?: boolean;
+	/** True to fold or open at once, without the morph (default false). */
+	instant?: boolean;
 	/** Takes the box's element, for its motion. */
 	boxRef?: React.Ref<HTMLElement>;
 }
@@ -128,7 +130,7 @@ export interface PlanTokensCardViewProps {
  * @param props - The plan, the balance, whether to offer the actions, and the actions.
  * @returns The box.
  */
-export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpenBilling, onBuyTokens, minimised = false, minimisable = false, onMinimise, popAlert = false, boxRef }: PlanTokensCardViewProps): React.ReactElement {
+export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpenBilling, onBuyTokens, minimised = false, minimisable = false, onMinimise, popAlert = false, instant = false, boxRef }: PlanTokensCardViewProps): React.ReactElement {
 	const held = holdsPlatformPlan(plan);
 	const status = held ? STATUS_WORDS[plan.status] : undefined;
 	const allowance = plan.allowance?.tokens ?? null;
@@ -140,7 +142,7 @@ export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpen
 	const lowLine = alert === 'low' || alert === 'out';
 	const sentence = !held && isAdmin;
 	const more = lowLine || sentence || !!big || links.length > 0;
-	const classes = [PB.box, folded ? PB.folded : '', alert ? PB.alerted : ''].filter(Boolean).join(' ');
+	const classes = [PB.box, folded ? PB.folded : '', alert ? PB.alerted : '', instant ? PB.instant : ''].filter(Boolean).join(' ');
 	const leftWords = `${formatCount(Math.max(0, tokens))} tokens left${allowance ? ` of ${formatCount(allowance)}` : ''}`;
 	const link = (action: PlanAction): React.ReactElement => (
 		<button key={action} type="button" className={PB.link} onClick={handlers[action]}>
@@ -153,10 +155,12 @@ export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpen
 				<PlanRing tokens={tokens} allowance={allowance} alert={alert} pop={popAlert} />
 				<div className={PB.id}>
 					<div className={`${PB.fx} ${PB.full}`}>
-						<div className={PB.in}>
-							<span className={PB.name}>{name}</span>
-							{status && <span className={`${PB.badge} ${status.tone}`}>{status.word}</span>}
-							<span className={PB.cap}>{allowanceCaption(plan.allowance)}</span>
+						<div className={PB.clip}>
+							<div className={PB.in}>
+								<span className={PB.name}>{name}</span>
+								{status && <span className={`${PB.badge} ${status.tone}`}>{status.word}</span>}
+								<span className={PB.cap}>{allowanceCaption(plan.allowance)}</span>
+							</div>
 						</div>
 					</div>
 				</div>
@@ -183,23 +187,25 @@ export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpen
 			</div>
 			{more && (
 				<div className={`${PB.fx} ${PB.more}`}>
-					<div className={PB.in}>
-						{lowLine && (
-							<p className={PB.low}>
-								<b>{alertWords(alert)}</b>
-							</p>
-						)}
-						{sentence && <p className={PB.sentence}>{NO_PLAN_SENTENCE}</p>}
-						{big ? (
-							<div className={PB.actions}>
-								<button type="button" className={PB.cta} onClick={handlers[big]}>
-									{PLAN_ACTION_LABEL[big]}
-								</button>
-								{links.map(link)}
-							</div>
-						) : (
-							links.length > 0 && <div className={`${PB.actions} ${PB.quiet}`}>{links.map(link)}</div>
-						)}
+					<div className={PB.clip}>
+						<div className={PB.in}>
+							{lowLine && (
+								<p className={PB.low}>
+									<b>{alertWords(alert)}</b>
+								</p>
+							)}
+							{sentence && <p className={PB.sentence}>{NO_PLAN_SENTENCE}</p>}
+							{big ? (
+								<div className={PB.actions}>
+									<button type="button" className={PB.cta} onClick={handlers[big]}>
+										{PLAN_ACTION_LABEL[big]}
+									</button>
+									{links.map(link)}
+								</div>
+							) : (
+								links.length > 0 && <div className={`${PB.actions} ${PB.quiet}`}>{links.map(link)}</div>
+							)}
+						</div>
 					</div>
 				</div>
 			)}
@@ -216,6 +222,12 @@ let swept = { key: '', at: 0 };
 
 /** The alerts whose "!" has popped in, per person and reason. */
 const popped = new Set<string>();
+
+/** When the person last pressed the fold button (ms since the epoch), so focus can follow the box to a new place. */
+let pressedAt = 0;
+
+/** How long after a press a box drawn anew takes the focus, in ms. */
+const PRESS_FOCUS_MS = 1000;
 
 /** How long the ring's arrival takes, in ms. */
 const ARRIVE_MS = 700;
@@ -269,40 +281,6 @@ function arrive(box: HTMLElement, key: string): () => void {
 	};
 }
 
-/**
- * The words' fold and unfold: each row folds by its measured height on the
- * box's curve, its words held at the open width so they never rewrap while
- * the box narrows.
- *
- * @param box - The box, already in its new state.
- * @param folding - True when it is folding to the ring.
- * @param widths - The rows' open widths, kept from the last fold.
- */
-function foldRows(box: HTMLElement, folding: boolean, widths: Map<string, number>): void {
-	const rows = Array.prototype.slice.call(box.querySelectorAll(`.${PB.fx}`)) as HTMLElement[];
-	rows.forEach((row) => {
-		const inner = row.firstElementChild as HTMLElement | null;
-		if (!inner) return;
-		const kind = row.classList.contains(PB.more) ? PB.more : PB.full;
-		if (folding) {
-			// The box still has its open size on this frame: keep the words at it
-			widths.set(kind, inner.getBoundingClientRect().width);
-		}
-		const width = widths.get(kind);
-		if (width) inner.style.width = `${width}px`;
-		if (typeof row.animate !== 'function' || reducedMotion()) {
-			if (!folding) inner.style.width = '';
-			return;
-		}
-		const height = `${inner.scrollHeight}px`;
-		const run = row.animate([{ height: folding ? height : '0px' }, { height: folding ? '0px' : height }], PB_MORPH);
-		if (!folding)
-			run.onfinish = () => {
-				inner.style.width = '';
-			};
-	});
-}
-
 // =============================================================================
 // THE CARD
 // =============================================================================
@@ -349,18 +327,18 @@ export function PlanTokensCard({ minimisable = false, windowWidth = MINIMISED_BE
 	injectPlanBoxStyles();
 
 	// Where the box moves to another place on the page as it folds (a narrow
-	// window), focus follows to its fold button when the person did it
-	const toggled = useRef(false);
+	// window), it is drawn anew there; focus follows to its fold button when
+	// the person did it (the press is kept outside this drawing of the box)
 	const onMinimise = useCallback(
 		(next: boolean) => {
-			toggled.current = true;
+			pressedAt = Date.now();
 			setMinimised(next);
 		},
 		[setMinimised]
 	);
 	useEffect(() => {
-		if (!toggled.current) return;
-		toggled.current = false;
+		if (Date.now() - pressedAt > PRESS_FOCUS_MS) return;
+		pressedAt = 0;
 		const tick = setTimeout(() => {
 			const fold = document.querySelector<HTMLElement>('[data-rr-plan-fold]');
 			if (fold && document.activeElement !== fold) fold.focus();
@@ -368,15 +346,29 @@ export function PlanTokensCard({ minimisable = false, windowWidth = MINIMISED_BE
 		return () => clearTimeout(tick);
 	}, [minimised]);
 
-	// The fold and open morph, where the box stays in place (its words; the shape moves by its stylesheet)
+	// The fold and open morph is the stylesheet's; the ring's arrival is drawn here
 	const boxRef = useRef<HTMLElement>(null);
-	const widths = useRef(new Map<string, number>());
-	const wasMinimised = useRef(minimised);
 	const poppedNow = useRef('');
-	useLayoutEffect(() => {
-		if (wasMinimised.current === minimised) return;
-		wasMinimised.current = minimised;
-		if (boxRef.current) foldRows(boxRef.current, minimised, widths.current);
+	// A fold or open the window's width made (no choice saved, the window crossed the default's edge) happens
+	// at once; the next one the person makes moves again. Only a press saves a choice, so a change with the
+	// same saved choice is the width's. The flag holds until a frame has drawn the new state, then goes.
+	const shown = useRef({ minimised, pref: minimisedPref, instant: false });
+	if (shown.current.minimised !== minimised) shown.current = { minimised, pref: minimisedPref, instant: shown.current.pref === minimisedPref };
+	else shown.current.pref = minimisedPref;
+	const [, redraw] = useState(0);
+	useEffect(() => {
+		if (!shown.current.instant || typeof requestAnimationFrame !== 'function') return;
+		let next = 0;
+		const first = requestAnimationFrame(() => {
+			next = requestAnimationFrame(() => {
+				shown.current.instant = false;
+				redraw((n) => n + 1);
+			});
+		});
+		return () => {
+			cancelAnimationFrame(first);
+			cancelAnimationFrame(next);
+		};
 	}, [minimised]);
 
 	// The ring sweeps in once per balance
@@ -428,6 +420,7 @@ export function PlanTokensCard({ minimisable = false, windowWidth = MINIMISED_BE
 				minimisable={minimisable}
 				onMinimise={onMinimise}
 				popAlert={popAlert}
+				instant={shown.current.instant}
 				boxRef={boxRef}
 			/>
 			{packs && <TopUpModal plans={packs} onPurchase={purchase} onClose={() => setPacks(null)} />}

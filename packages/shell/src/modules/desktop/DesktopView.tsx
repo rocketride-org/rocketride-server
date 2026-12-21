@@ -840,7 +840,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// Motion: the Day 1 look ending or coming back, a tile style swap and the plan box opening or minimising glide;
 	// a remove, a move or a group folding slides what moved; reduced motion is instant
 	const order = useMemo(() => (ownGroups ? ownGroups.map((group) => `${group.id}:${group.apps.map((app) => app.id).join(',')}`).join('|') : apps.map((app) => app.id).join(',')), [ownGroups, apps]);
-	useFlip(rootRef, { composed: day1.composed, style: tileStyle, planOpen, moves, order });
+	useFlip(rootRef, { composed: day1.composed, style: tileStyle, planOpen, planPref: minPref, moves, order });
 	const appTour = useAppTour(firstUse ? hostAppId : '', !!steps);
 	const touring = appTour.open;
 	// The stop the tour is on: the tile-menu stop shows one tile's dots.
@@ -1591,17 +1591,15 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			    the server sells plans (the sign-in reply carries one) and the greeting row is shown. Hung at the
 			    window's right edge when the host says where its account button is; else a column of its own at
 			    the right, its top level with the greeting, the cards beside it. */}
-			{rail && planRail ? (
-				<>
-					{/* First in the page, so the keyboard reaches it where it shows, at the top; it is fixed, so where it sits here does not move it */}
-					<PlanRail anchor={planRail}>
-						<PlanTokensCard minimisable windowWidth={windowWidth} />
-					</PlanRail>
-					{content}
-				</>
-			) : inFlow ? (
-				content
-			) : sideColumn ? (
+			{/* The rail comes first in the page, so the keyboard reaches it where it shows, at the top; it is fixed, so
+			    where it sits here does not move it. The content keeps its place in the tree whether the rail is drawn
+			    or not, so the box moving between the rail and its own line never draws the Desktop anew. */}
+			{rail && planRail && (
+				<PlanRail anchor={planRail}>
+					<PlanTokensCard minimisable windowWidth={windowWidth} />
+				</PlanRail>
+			)}
+			{sideColumn ? (
 				<div style={S.withSide}>
 					<div style={S.main}>{content}</div>
 					<div style={S.side}>
