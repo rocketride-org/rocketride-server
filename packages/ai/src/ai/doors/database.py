@@ -227,6 +227,8 @@ def _reflect(conn: Connection) -> Dict[str, Any]:
                 'columns': list(key['constrained_columns']),
                 'referred_table': key['referred_table'],
                 'referred_columns': list(key['referred_columns']),
+                # Named only for a key into another schema, as _getDatabaseSchema names it
+                **({'referred_schema': key['referred_schema']} if key.get('referred_schema') else {}),
             }
             for key in found.get_foreign_keys(table)
         ]
