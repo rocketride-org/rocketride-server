@@ -330,6 +330,79 @@ class TestEngineFolderWithSpace:
         assert '--constraints' in args
         self._assert_list_options_relative(args, cwd, spaced_exe_dir)
 
+    @pytest.mark.parametrize(
+        ('offline', 'returncodes'),
+        [(False, [0]), (False, [1]), (True, [1, 0]), (True, [1, 1])],
+        ids=['resolved', 'failed', 'resolved-with-the-network', 'failed-with-the-network'],
+    )
+    def test_a_compile_that_leaves_packages_out_names_them_in_a_file_beside_its_output_while_uv_runs(
+        self, spaced_exe_dir, monkeypatch, offline, returncodes
+    ):
+        """The names go to uv in a file beside the constraints it writes, relative to its cwd with no space to
+        split on, to its second try with the network too; the file is gone once the compile returns,
+        resolved or not.
+        """
+        seen = []
+        codes = iter(returncodes)
+
+        def run(args, **kwargs):
+            value = args[args.index('--excludes') + 1]
+            with open(os.path.join(kwargs.get('cwd'), value), encoding='utf-8') as f:
+                seen.append((value, f.read()))
+            return SimpleNamespace(returncode=next(codes), stderr='No solution found', stdout='')
+
+        monkeypatch.setattr(depends.subprocess, 'run', run)
+        if offline:
+            monkeypatch.setenv('UV_OFFLINE', '1')
+        else:
+            monkeypatch.delenv('UV_OFFLINE', raising=False)
+        monkeypatch.setattr(depends, 'error', lambda message: None)
+        cache = spaced_exe_dir / 'run' / 'cache'
+        overrides = _write(cache / 'overrides-combined.txt', '')
+        combined = _write(cache / 'combined.txt', 'pyjwt\n')
+
+        def compile_():
+            depends._compile_constraints(
+                str(cache / 'constraints.txt'), str(combined), str(overrides), excludes=['torch', 'torchvision']
+            )
+
+        if returncodes[-1]:
+            with pytest.raises(RuntimeError, match='Failed to compile constraints'):
+                compile_()
+        else:
+            compile_()
+
+        excludes = (os.path.join('run', 'cache', 'constraints.txt.excludes'), 'torch\ntorchvision\n')
+        assert seen == [excludes] * len(returncodes)
+        assert not any(c.isspace() for c in excludes[0])
+        assert list(cache.glob('*.excludes')) == []
+
+    def test_an_excludes_file_that_cannot_be_removed_leaves_the_compiles_own_failure(self, spaced_exe_dir, monkeypatch):
+        """A file another process holds is only left behind: the caller still gets the failed compile."""
+        monkeypatch.setattr(
+            depends.subprocess,
+            'run',
+            lambda args, **kwargs: SimpleNamespace(returncode=1, stderr='No solution found', stdout=''),
+        )
+        monkeypatch.delenv('UV_OFFLINE', raising=False)
+        monkeypatch.setattr(depends, 'error', lambda message: None)
+        real_remove = os.remove
+
+        def remove(path):
+            if str(path).endswith('.excludes'):
+                raise PermissionError(errno.EACCES, 'held by another process', path)
+            real_remove(path)
+
+        monkeypatch.setattr(depends.os, 'remove', remove)
+        cache = spaced_exe_dir / 'run' / 'cache'
+        overrides = _write(cache / 'overrides-combined.txt', '')
+        combined = _write(cache / 'combined.txt', 'pyjwt\n')
+
+        with pytest.raises(RuntimeError, match='Failed to compile constraints'):
+            depends._compile_constraints(
+                str(cache / 'constraints.txt'), str(combined), str(overrides), excludes=['torch']
+            )
+
     def test_a_dry_run_names_its_constraints_overrides_and_excludes_relative(self, spaced_exe_dir, monkeypatch):
         """A dry run names its constraints, overrides and excludes to uv relative to its cwd, with no space to split on."""
         calls = []
@@ -441,7 +514,7 @@ class TestEnsureConstraints:
         """
         calls = []
 
-        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None):
             with open(combined_path, encoding='utf-8') as f:
                 requirements = f.read()
             with open(overrides_path, encoding='utf-8') as f:
@@ -606,7 +679,7 @@ class TestEnsureConstraints:
         torch_index = '--extra-index-url https://download.pytorch.org/whl/cu128\n'
         private_index = '--extra-index-url https://private.example.com/simple\n'
 
-        def compile_(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def compile_(constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None):
             with open(constraints_path, 'w', encoding='utf-8') as f:
                 if base_path:
                     f.write(index + torch_index + private_index + 'alpha==1.0\n    # via -r combined\n')
@@ -701,7 +774,7 @@ class TestEnsureConstraints:
         monkeypatch.setattr(depends, '_stop_heartbeat', lambda: events.append('stop'))
         monkeypatch.setattr(depends, '_heartbeat_thread', object() if outer else None)
 
-        def compile_(constraints_path, *inputs, attempt=False):
+        def compile_(constraints_path, *inputs, attempt=False, excludes=None):
             events.append('compile')
             with open(constraints_path, 'w', encoding='utf-8') as f:
                 f.write('pyjwt==2.13.0\n')
@@ -724,9 +797,11 @@ class TestEnsureConstraints:
         monkeypatch.setattr(depends, '_start_heartbeat', lambda: events.append('start'))
         monkeypatch.setattr(depends, '_stop_heartbeat', lambda: events.append('stop'))
         monkeypatch.setattr(depends, '_heartbeat_thread', None)
-        monkeypatch.setattr(depends, '_conflict', lambda req_files, override_files, base_path=None: None)
+        monkeypatch.setattr(depends, '_conflict', lambda req_files, override_files, base_path=None, excludes=None: None)
 
-        def nodes_compile_fails(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def nodes_compile_fails(
+            constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None
+        ):
             # The base compiles; the nodes' compile fails with its side files written
             if base_path:
                 raise RuntimeError('Failed to compile constraints')
@@ -790,7 +865,7 @@ class TestEnsureConstraints:
         # they need not be at the cached paths yet
         compiled = []
 
-        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None):
             with open(combined_path, encoding='utf-8') as f:
                 combined = f.read()
             with open(overrides_path, encoding='utf-8') as f:
@@ -853,7 +928,7 @@ class TestEnsureConstraints:
         _write(exe_dir / 'ai' / 'requirements.txt', 'mcp>=2.0.0,<3\n')
         _write(exe_dir / 'ai' / 'overrides.txt', 'mcp>=2.0.0,<3\n')
 
-        def compile_succeeds(constraints_path, *inputs, attempt=False):
+        def compile_succeeds(constraints_path, *inputs, attempt=False, excludes=None):
             with open(constraints_path, 'w', encoding='utf-8') as f:
                 f.write('mcp==2.1.0\n')
 
@@ -874,7 +949,9 @@ class TestEnsureConstraints:
         self._node(exe_dir, 'agent_crewai', 'crewai\n', overrides='mcp<2\n')
         failed = []
 
-        def compile_fails(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def compile_fails(
+            constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None
+        ):
             failed.append(base_path)
             raise RuntimeError('Failed to compile constraints')
 
@@ -897,7 +974,7 @@ class TestEnsureConstraints:
         ai_overrides = _write(exe_dir / 'ai' / 'overrides.txt', 'mcp>=2.0.0,<3\n')
         compiled = []
 
-        def compile_(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def compile_(constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None):
             compiled.append(base_path)
             with open(overrides_path, encoding='utf-8') as f:
                 if 'mcp' not in f.read():
@@ -942,7 +1019,7 @@ class TestEnsureConstraints:
         compiled = []
         base_compiles = []
 
-        def compile_(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def compile_(constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None):
             if not base_path:
                 base_compiles.append(constraints_path)
                 with open(constraints_path, 'w', encoding='utf-8') as f:
@@ -1830,7 +1907,7 @@ class TestConflict:
             with open(path, encoding='utf-8') as f:
                 return sorted({line.strip() for line in f if '==' in line and not line.startswith('#')})
 
-        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None):
             solved = pins(combined_path)
             kept = pins(base_path) if base_path else None
             compiled.append((solved, kept))
@@ -1949,7 +2026,7 @@ class TestConflict:
         clock = [0.0]
         compile_ = depends._compile_constraints
 
-        def slow_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def slow_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None):
             clock[0] += 50
             return compile_(constraints_path, combined_path, overrides_path, base_path)
 
@@ -1982,7 +2059,7 @@ class TestConflict:
         self._node(exe_dir, 'store_b', 'shared==2\n')
         probed = []
 
-        def probe_cannot_write(req_files, override_files, base_path=None):
+        def probe_cannot_write(req_files, override_files, base_path=None, excludes=None):
             probed.append(base_path)
             raise PermissionError('probe-combined.txt')
 
@@ -2058,7 +2135,9 @@ class TestConflict:
         overrides_seen = []
         compile_ = depends._compile_constraints
 
-        def compile_recording_overrides(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def compile_recording_overrides(
+            constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None
+        ):
             with open(overrides_path, encoding='utf-8') as f:
                 overrides_seen.append('beta==3' in f.read())
             return compile_(constraints_path, combined_path, overrides_path, base_path)
@@ -2176,7 +2255,8 @@ class TestRunEnvironment:
         constraints it was given and their text while it ran, whether the engine's install.lock was held
         (``locked``) and which lock files were (``held``), and what UV_OFFLINE was. A kind named in ``fail`` does not resolve ('nodes-under-base' fails only
         the nodes' compile under the base constraints). Each uv install is recorded with its arguments,
-        the lines of the file it was handed and whether the lock was held.
+        the lines of the file it was handed and whether the lock was held. A compile records too the
+        packages it was told to leave out (``excludes``).
         """
         state = SimpleNamespace(
             env=exe_dir / 'run',
@@ -2196,7 +2276,7 @@ class TestRunEnvironment:
         base_constraints = str(state.cache / 'base-constraints.txt')
         closures = {'base-combined.txt': 'base', 'file-combined.txt': 'file', 'moved-combined.txt': 'moved'}
 
-        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None):
             kind = closures.get(os.path.basename(combined_path)) or ('nodes' if base_path else 'joint')
             with open(combined_path, encoding='utf-8') as f:
                 requirements = f.read()
@@ -2210,6 +2290,7 @@ class TestRunEnvironment:
                     requirements=requirements,
                     base_path=base_path,
                     base_text=base_text,
+                    excludes=excludes,
                     locked=bool(state.held),
                     held=list(state.held),
                     offline=os.environ.get('UV_OFFLINE'),
@@ -2435,7 +2516,7 @@ class TestRunEnvironment:
         monkeypatch.setattr(depends, '_uv_available', lambda: True)
         monkeypatch.setattr(depends.subprocess, 'run', fake_uv)
         monkeypatch.setattr(depends, 'error', logged.append)
-        monkeypatch.setattr(depends, '_conflict', lambda req_files, override_files, base_path=None: None)
+        monkeypatch.setattr(depends, '_conflict', lambda req_files, override_files, base_path=None, excludes=None: None)
         monkeypatch.delenv('UV_OFFLINE', raising=False)
         return logged, failures
 
@@ -2487,7 +2568,7 @@ class TestRunEnvironment:
         run.fail.update({'nodes-under-base', 'joint'})
         probed = []
 
-        def fake_conflict(req_files, override_files, base_path=None):
+        def fake_conflict(req_files, override_files, base_path=None, excludes=None):
             probed.append((req_files, base_path))
             return 'llm_x cannot be installed with the engine: no solution found'
 
@@ -2506,7 +2587,7 @@ class TestRunEnvironment:
         depends.use_environment(str(run.env))
         self._node(run, 'llm_x')
         run.fail.update({'nodes-under-base', 'joint'})
-        monkeypatch.setattr(depends, '_conflict', lambda req_files, override_files, base_path=None: None)
+        monkeypatch.setattr(depends, '_conflict', lambda req_files, override_files, base_path=None, excludes=None: None)
 
         with pytest.raises(RuntimeError, match='Failed to compile constraints') as failed:
             depends.install_nodes()
@@ -2514,6 +2595,22 @@ class TestRunEnvironment:
         assert type(failed.value) is RuntimeError
         assert self._kinds(run) == ['base', 'nodes', 'joint']
         assert run.installs == []
+
+    def test_the_probes_after_a_failed_joint_compile_leave_out_what_it_left_out(self, run, exe_dir):
+        """The probe that looks for a node to blame resolves what the joint compile resolved: with torch left
+        out under a model server, or it fails for torch (with no network: its CUDA packages) and blames nothing.
+        """
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        run.fail.update({'nodes-under-base', 'joint'})
+        _write(exe_dir / '_depends_hooks.py', 'def excludes(packages): return ["torch"]\n')
+
+        with pytest.raises(RuntimeError, match='Failed to compile constraints'):
+            depends.install_nodes()
+
+        # The joint compile, then the probe of the files of no node alone
+        assert self._kinds(run) == ['base', 'nodes', 'joint', 'joint']
+        assert [call.excludes for call in run.calls] == [None, None, ['torch'], ['torch']]
 
     def test_only_what_the_engine_lacks_is_installed_into_the_runs_own_folder(self, run, exe_dir, monkeypatch):
         """A node's file, when the node asks: its closure is compiled under the run's constraints; a pin the
@@ -2749,9 +2846,11 @@ class TestRunEnvironment:
         monkeypatch.setenv('UV_OFFLINE', '1')
         recorder = depends._compile_constraints
 
-        def going_online_on_failure(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def going_online_on_failure(
+            constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None
+        ):
             try:
-                return recorder(constraints_path, combined_path, overrides_path, base_path)
+                return recorder(constraints_path, combined_path, overrides_path, base_path, excludes=excludes)
             except RuntimeError:
                 # What the real compile leaves behind: its second try, with the network, cleared the variable
                 os.environ.pop('UV_OFFLINE', None)
@@ -2763,6 +2862,36 @@ class TestRunEnvironment:
 
         assert self._kinds(run) == ['base', 'nodes', 'joint', 'nodes']
         assert [call.offline for call in run.calls] == ['1', '1', '1', '1']
+
+    def test_the_joint_resolve_alone_leaves_out_what_the_exclude_hooks_leave_out(self, run, exe_dir):
+        """Under a model server torch is never installed, and on Linux its CUDA packages do not resolve from
+        an image's wheel cache: the base files' and the nodes' resolve together leaves out what the hooks
+        exclude. The base set's and the nodes' own resolves leave out nothing.
+        """
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        run.fail.add('nodes-under-base')
+        _write(exe_dir / '_depends_hooks.py', 'def excludes(packages): return ["torchvision", "torch"]\n')
+
+        depends.install_nodes()
+
+        assert self._kinds(run) == ['base', 'nodes', 'joint', 'nodes']
+        assert [call.excludes for call in run.calls] == [None, None, ['torch', 'torchvision'], None]
+
+    def test_a_hook_that_refuses_the_joint_resolve_is_raised_as_its_refusal(self, run, exe_dir):
+        """A hook that refuses even with no package named fails the run with its own words, not as a resolve."""
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        run.fail.add('nodes-under-base')
+        _write(
+            exe_dir / '_depends_hooks.py',
+            'def excludes(packages):\n    raise ValueError("never resolved on a hosted engine")\n',
+        )
+
+        with pytest.raises(depends.ExcludeHookRefused, match='never resolved on a hosted engine'):
+            depends.install_nodes()
+
+        assert self._kinds(run) == ['base', 'nodes']
 
     def test_an_exclude_hook_that_refuses_is_not_tried_again_with_the_network(self, run, exe_dir, monkeypatch):
         """A refusal is ExcludeHookRefused, a RuntimeError: one resolve, no second try, and the run stays offline."""
