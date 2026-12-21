@@ -504,7 +504,8 @@ def test_a_dial_that_holds_the_connection_is_part_of_the_calls_one_wait(play, mo
     """E5. The first engine takes 19 of the 20 s to end; the dial of the next one holds its connection for a minute.
 
     Before, the call had one second for the connection and then waited for that dial without a limit, and sent: 79 s.
-    Now it is let go at 20 s with a connection error (the engine lives), and nothing ran.
+    Now it is let go at 20 s, told to send the request again (the engine lives), and nothing ran. Before this, it was
+    told with an uncoded connection error, which the editor's agent counts as a billed call.
     """
     up = stops._World.up
 
@@ -529,6 +530,9 @@ def test_a_dial_that_holds_the_connection_is_part_of_the_calls_one_wait(play, mo
 
     monkeypatch.setattr(stops._World, 'up', dialling)
     game = play(door, how, [('crash_for_most_of_the_wait', -1)])
-    assert isinstance(game.error, ConnectionError) and 'in time' in str(game.error), repr(game.error)
+    error = game.error
+    assert isinstance(error, TaskError) and error.code == TaskError.ENGINE_UNAVAILABLE, repr(error)
+    assert str(error) == 'The engine took no connection in time; send the request again'
+    assert 'mayHaveRun' not in error.wire_fields()
     assert not game.ran
     assert CONST_ENGINE_END_WAIT <= game.took < CONST_ENGINE_END_WAIT + 1

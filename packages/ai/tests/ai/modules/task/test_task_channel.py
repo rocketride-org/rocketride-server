@@ -461,6 +461,33 @@ async def test_a_dial_one_call_gives_up_does_not_hold_back_another(monkeypatch):
     assert len(sent) == 1 and len(attempts) == 2
 
 
+async def test_a_call_with_no_wait_left_is_told_to_send_its_request_again(monkeypatch):
+    """E5. The call's 20 s are used up and the engine lives: its connection is not waited for, and the call is told so.
+
+    Before, the error had no code (``The engine took no connection in time``), so the editor's agent counted the call
+    as billed although nothing was sent.
+    """
+    from ai.modules.task.types import TaskError
+
+    client = _client('c1')
+    client.dap_request = AsyncMock(return_value={'success': True})
+    t = _engine(client)
+    t.engine_key = 'engine-1'
+    t._data_connected.set()
+    t._provider = None
+    t._ran = True
+    task_engine.END_WAITED.set(task_engine.CONST_ENGINE_END_WAIT)
+    with pytest.raises(TaskError) as refused:
+        await TaskEngine._send_data(t, {'command': 'x', 'arguments': {'subcommand': 'process'}})
+    error = refused.value
+    assert (error.code, str(error)) == (
+        TaskError.ENGINE_UNAVAILABLE,
+        'The engine took no connection in time; send the request again',
+    )
+    assert 'mayHaveRun' not in error.wire_fields()
+    client.dap_request.assert_not_awaited()
+
+
 # ---------------------------------------------------------------------------
 # _send_data in the signalled mode
 # ---------------------------------------------------------------------------
