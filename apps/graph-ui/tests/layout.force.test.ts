@@ -115,6 +115,28 @@ describe('force layout', () => {
 		}
 	});
 
+	it('leaves no new node circle over another when a node of a 100-node graph is expanded', () => {
+		let overlapping = 0;
+		for (let seed = 1; seed <= 10; seed++) {
+			const { nodes, relationships } = generateGraph({ nodes: 100, relationships: 150, seed });
+			const first = modelFromResult(entitiesOf(nodes, relationships));
+			const before = layoutModel(first, { seed });
+			const hub = nodes[seed].id;
+			const leaves = Array.from({ length: 6 }, (_, i) => node(`leaf${i}`));
+			const spokes = leaves.map((leaf, i) => rel(`x${i}`, 'T', hub, leaf.id));
+			const { model } = expandNode(first, hub, entitiesOf([nodes[seed], ...leaves], spokes));
+			const after = layoutModel(model, { seed, previous: before, expanded: hub });
+			for (const [id, p] of before) assert.deepEqual(after.get(id), p, `${id} did not move`);
+			// Two circles of the default radius (28) overlap when their centres are closer than 56.
+			const over = leaves.filter(({ id }) => {
+				const p = after.get(id) as Point;
+				return [...after].some(([other, q]) => other !== id && Math.hypot(p.x - q.x, p.y - q.y) < 56);
+			});
+			if (over.length > 0) overlapping++;
+		}
+		assert.equal(overlapping, 0, `${overlapping} of 10 expansions left a new node over another`);
+	});
+
 	it('bounds the work at the canvas budget, and small graphs keep the full tick counts', () => {
 		assert.equal(layoutTicks(40, false), 300);
 		assert.equal(layoutTicks(40, true), 150);

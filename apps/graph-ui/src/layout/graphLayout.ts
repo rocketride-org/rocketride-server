@@ -32,7 +32,8 @@
 //     never shuffles what the user is looking at.
 //   - New nodes start on a ring around the expanded node, and any others on a
 //     wider ring around the centroid of what is placed; the simulation then
-//     places them. A first layout starts from nothing and runs longer.
+//     places them, moving any left on top of another node to a free spot.
+//     A first layout starts from nothing and runs longer.
 //   - Every node costs per tick, pinned ones too, so past 200 nodes the tick
 //     count shrinks to keep the run within TICK_BUDGET node-ticks.
 //   - Positions of nodes no longer in the model are dropped.
