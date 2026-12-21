@@ -603,8 +603,8 @@ export class WorkspaceStore {
 	}
 
 	/** Applies an updater to the active partition's slice and schedules a write. */
-	private updateActive(updater: (prev: AppWorkspaceState) => AppWorkspaceState): void {
-		const partition = this.activePartition;
+	private updateActive(updater: (prev: AppWorkspaceState) => AppWorkspaceState, partition = this.activePartition): void {
+		if (this.afterRead(partition, () => this.updateActive(updater, partition))) return;
 		const current = this.partitions[partition] ?? makeDefaultAppState();
 		this.partitions = { ...this.partitions, [partition]: updater(current) };
 		this.commit();

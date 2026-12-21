@@ -111,3 +111,37 @@ test('a write made while its file is being read is merged into the file, and sav
 		[TOOL_FILE]: { prefs: { kept: 1, x: 1 }, appState: { doc: 1, doc2: 2 }, settings: { y: 3 } },
 	});
 });
+
+test("a view's write to the active app while its file is read again is merged into the file", async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const at = { userId: 'alice' };
+	let hold = false;
+	let release = (): void => {};
+	const writes: Record<string, unknown> = {};
+	const client = {
+		getAccountInfo: () => ({ userId: at.userId }),
+		fsReadJson: (path: string) =>
+			new Promise((resolve, reject) => {
+				const answer = (): void => (path === TOOL_FILE ? resolve({ prefs: { kept: 1 }, appState: { doc: 1 } }) : reject(new Error('ENOENT')));
+				if (hold && path === TOOL_FILE) release = answer;
+				else answer();
+			}),
+		fsWriteJson: async (path: string, body: unknown) => void (writes[path] = body),
+		clearAllMonitors: async () => {},
+		identify: async () => {},
+	} as unknown as RocketRideClient;
+	// The browser shell's store: the person is on the tool when another user signs in on the same page.
+	const store = new WorkspaceStore({ defaultAppId: 'home' });
+	store.setConnection(client, true);
+	await settle();
+	await store.switchApp('acme.tool');
+	hold = true;
+	at.userId = 'bob';
+	store.setConnection(client, true);
+	store.updatePrefs({ activeView: 'grid' });
+	store.updateAppState((prev) => ({ ...prev, doc2: 2 }));
+	release();
+	await settle();
+	t.mock.timers.tick(1000);
+	assert.deepEqual(writes[TOOL_FILE], { prefs: { kept: 1, activeView: 'grid' }, appState: { doc: 1, doc2: 2 } });
+});
