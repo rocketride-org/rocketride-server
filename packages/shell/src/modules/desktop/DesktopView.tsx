@@ -36,7 +36,7 @@ import { DesktopAppCard } from './DesktopAppCard';
 import { DesktopGroup } from './DesktopGroup';
 import type { GroupAct } from './GroupMenu';
 import { FindOffDesktop } from './FindOffDesktop';
-import { findTiles, offDesktopRows, type FindEntry, type FindGroup } from './findDesktop';
+import { findTiles, offDesktopRows, type FindGroup } from './findDesktop';
 import { FirstUseDialog } from './FirstUseDialog';
 import { ADD_ATTR, HEADER_ATTR, TILE_MENU_STOP, desktopTour, tourMenuApp } from './desktopTour';
 import { startAppName, startChanges } from './firstUseApps';
@@ -52,14 +52,14 @@ import { getGreeting, plainGreeting } from './greeting';
 import { ComposedGrid, ComposedHeader } from './ComposedDesktop';
 import { useComposed } from './useComposed';
 import { useFlip } from './useFlip';
-import type { ComposedGroup, Day1TileSize } from './day1Layout';
+import type { Day1TileSize } from './day1Layout';
 import { DESKTOP_QUOTES, currentQuoteIndex } from './quotes';
 import { PlanTokensCard } from '../billing/components/PlanTokensCard';
 import { usePlanBoxMinimised } from '../billing/usePlanBoxMinimised';
 import { isMinimised, MINIMISED_BELOW, railOn } from '../billing/planBox';
-import { PlanRail, useRailReserve, useWindowWidth } from './PlanRail';
+import { PlanRail, useRailReserve } from './PlanRail';
+import { useViewportSize } from '../../hooks/useViewportSize';
 import { useAuthUser } from '../../hooks/useAuthUser';
-import { RequestButton } from '../requests/RequestButton';
 import type { DesktopAdapter, DesktopApp, DesktopViewProps } from './types';
 
 // =============================================================================
@@ -300,13 +300,6 @@ const FIND_S = {
 		justifyContent: 'flex-end',
 	} as CSSProperties,
 
-	/** Above a quote, spaced from it. */
-	fieldRowAboveQuote: {
-		display: 'flex',
-		justifyContent: 'flex-end',
-		marginBottom: 12,
-	} as CSSProperties,
-
 	field: {
 		width: '100%',
 		maxWidth: 320,
@@ -328,14 +321,6 @@ const FIND_S = {
 		color: 'var(--rr-text-secondary)',
 	} as CSSProperties,
 };
-
-/**
- * Request permission for an off-Desktop app that needs it (a stable reference).
- *
- * @param entry - The app.
- * @returns The button, which draws nothing when the app needs no request.
- */
-const renderRequest = (entry: FindEntry): React.ReactNode => <RequestButton entry={entry} />;
 
 /** The drag data type of a Desktop tile (scoped, so a drag from elsewhere is ignored). */
 const TILE_DND_MIME = 'application/x-rr-desktop-app';
@@ -522,7 +507,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// button and the content keeps clear of the open card; with the anchor but too narrow a window, it takes
 	// its own line under the greeting. Without an anchor (older hosts, or a host whose account button is hidden
 	// on a narrow window) it keeps its column beside the desktop on a wide window, else its own line too.
-	const windowWidth = useWindowWidth();
+	const viewport = useViewportSize();
+	const windowWidth = viewport.w;
 	const rail = hasPlanBox && railOn(planRail, windowWidth);
 	const inFlow = hasPlanBox && !rail && (!!planRail || windowWidth < MINIMISED_BELOW);
 	const sideColumn = hasPlanBox && !rail && !inFlow;
@@ -603,13 +589,11 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// the window. Derived, never stored: it holds while the Desktop is edited,
 	// searched or dragged in, and ends for the session once it no longer fits.
 	const ownGroups = useMemo(() => (doc ? showGroups(doc, apps) : null), [doc, apps]);
-	const day1Groups = useMemo<ComposedGroup[]>(
-		() => (ownGroups ? ownGroups.map((group) => ({ id: group.id, count: group.apps.length, first: group.mine })) : [{ id: 'mine', count: apps.length, first: true }]),
-		[ownGroups, apps.length],
-	);
+	const day1Groups = useMemo(() => (ownGroups ? ownGroups.map((group) => group.apps.length) : [apps.length]), [ownGroups, apps.length]);
 	const planOpen = rail && open;
 	const day1 = useComposed({
 		workspaceId: authUser?.defaultOrgId ?? '',
+		live: viewport,
 		groups: day1Groups,
 		n: apps.length,
 		frozen: editing || query.trim() !== '' || drag !== null,
@@ -829,6 +813,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			<div key={reveal.revealKey} style={S.groups}>
 				{drawn.filter((group) => !found.hiddenGroupIds.has(group.id)).map((group, g) => {
 					const collapsed = heading && group.collapsed && !found.openGroupIds.has(group.id);
+					const end: DropTarget = { gid: group.id, before: null };
 					/** One item of the group's menu. */
 					const onMenu = (act: GroupAct): void => {
 						if (act === 'rename') setRenaming(group.id);
@@ -845,9 +830,9 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 						onMenu,
 						drop: dragging
 							? {
-									onDragOver: (e: React.DragEvent) => dragOver(e, { gid: group.id, before: null }),
-									onDrop: (e: React.DragEvent) => dropOn(e, { gid: group.id, before: null }),
-									over: !!drag?.over && !('well' in drag.over) && drag.over.gid === group.id && drag.over.before === null,
+									onDragOver: (e: React.DragEvent) => dragOver(e, end),
+									onDrop: (e: React.DragEvent) => dropOn(e, end),
+									over: sameTarget(drag?.over ?? null, end),
 								}
 							: undefined,
 					};
@@ -973,7 +958,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 				<div style={S.headerSpacer} />
 				<div style={findOn ? FIND_S.headerRight : S.headerRight}>
 					{/* Find: the search field, above the quote */}
-					{findOn && <div style={quote ? FIND_S.fieldRowAboveQuote : FIND_S.fieldRow}>{findField}</div>}
+					{findOn && <div style={quote ? { ...FIND_S.fieldRow, marginBottom: 12 } : FIND_S.fieldRow}>{findField}</div>}
 					{quote && (
 						<>
 							{/* Quote slightly bolder; attribution italic underneath */}
@@ -1038,7 +1023,6 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 					workspaceName={authUser?.organization?.name}
 					resolveIcon={resolveIcon}
 					onAdd={(id) => adapter.addApp?.(id)}
-					renderRequest={renderRequest}
 				/>
 			)}
 

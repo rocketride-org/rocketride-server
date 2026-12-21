@@ -4,33 +4,16 @@
 // =============================================================================
 
 /**
- * ComposedDesktop: the Day 1 look. A centred greeting sized to the window,
- * then the apps as one centred block (a balanced grid of cards, or one row of
- * icons). Every size comes from {@link Day1Layout} as inline px.
+ * The Day 1 look, in two parts: ComposedHeader (a centred greeting sized to
+ * the window) and ComposedGrid (the apps as one centred block: a balanced
+ * grid of cards, or one row of icons). Every size comes from
+ * {@link Day1Layout} as inline px.
  */
 
 import React, { type CSSProperties, type ReactNode } from 'react';
 import type { Day1Layout, Day1TileSize } from './day1Layout';
 import { HEADER_ATTR } from './desktopTour';
 import type { DesktopApp } from './types';
-
-/** Props for {@link ComposedDesktop}. */
-export interface ComposedDesktopProps {
-	/** The greeting line. */
-	greeting: string;
-	/** Extra attributes on the greeting heading (the host's masking marker). */
-	greetingAttrs?: Record<string, string>;
-	/** Drawn after the greeting on its line (the edit pencil). */
-	afterGreeting?: ReactNode;
-	/** Drawn centred under the greeting (the Find field). */
-	headerEnd?: ReactNode;
-	/** The sizes. */
-	layout: Day1Layout;
-	/** The apps, in order. */
-	apps: readonly DesktopApp[];
-	/** One app's tile at the Day 1 size. */
-	renderTile: (app: DesktopApp, size: Day1TileSize) => ReactNode;
-}
 
 const S = {
 	header: { textAlign: 'center', width: '100%' } as CSSProperties,
@@ -45,7 +28,22 @@ const S = {
  * @param props - The greeting, its attributes, what follows it, and the layout.
  * @returns The header.
  */
-export function ComposedHeader({ greeting, greetingAttrs, afterGreeting, headerEnd, layout }: Omit<ComposedDesktopProps, 'apps' | 'renderTile'>): React.ReactElement {
+export function ComposedHeader({
+	greeting,
+	greetingAttrs,
+	afterGreeting,
+	headerEnd,
+	layout,
+}: {
+	greeting: string;
+	/** Extra attributes on the greeting heading (the host's masking marker). */
+	greetingAttrs?: Record<string, string>;
+	/** Drawn after the greeting on its line (the edit pencil). */
+	afterGreeting?: ReactNode;
+	/** Drawn centred under the greeting (the Find field). */
+	headerEnd?: ReactNode;
+	layout: Day1Layout;
+}): React.ReactElement {
 	return (
 		<div style={{ ...S.header, paddingTop: layout.padTop, marginBottom: layout.headGap }} {...{ [HEADER_ATTR]: '' }}>
 			<div style={S.line}>
@@ -79,7 +77,7 @@ export function ComposedHeader({ greeting, greetingAttrs, afterGreeting, headerE
  * @param props - The layout, the apps and how to draw one.
  * @returns The grid.
  */
-export function ComposedGrid({ layout, apps, renderTile }: Pick<ComposedDesktopProps, 'layout' | 'apps' | 'renderTile'>): React.ReactElement {
+export function ComposedGrid({ layout, apps, renderTile }: { layout: Day1Layout; apps: readonly DesktopApp[]; renderTile: (app: DesktopApp, size: Day1TileSize) => ReactNode }): React.ReactElement {
 	return (
 		<div
 			data-rr-desktop-day1=""
@@ -95,20 +93,5 @@ export function ComposedGrid({ layout, apps, renderTile }: Pick<ComposedDesktopP
 		>
 			{apps.map((app) => renderTile(app, layout.tile))}
 		</div>
-	);
-}
-
-/**
- * The Day 1 look: the header, then the tiles.
- *
- * @param props - {@link ComposedDesktopProps}.
- * @returns The header and the block of tiles.
- */
-export function ComposedDesktop(props: ComposedDesktopProps): React.ReactElement {
-	return (
-		<>
-			<ComposedHeader {...props} />
-			<ComposedGrid {...props} />
-		</>
 	);
 }

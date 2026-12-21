@@ -267,7 +267,7 @@ test('a team app that is not on the Desktop is listed, and Add goes through the 
 	assert.deepEqual((notes!.props as AnyProps).rows, []);
 });
 
-test('the list itself: Add per row, and a row that needs a request is left out without a way to draw it', () => {
+test('the list itself: a row per app', () => {
 	const rows = [
 		{ entry: { id: 'acme.reports', name: 'Reports' }, source: 'org' as const, action: 'add' as const },
 		{ entry: { id: 'acme.billing', name: 'Billing' }, source: 'team' as const, action: 'request' as const },
@@ -275,14 +275,7 @@ test('the list itself: Add per row, and a row that needs a request is left out w
 	const tree = FindOffDesktop({ rows, workspaceName: 'Acme', onAdd: () => {} });
 	assert.ok(tree);
 	assert.equal((tree.props as AnyProps)['aria-label'], 'Not on your Desktop');
-	assert.equal(findAll(tree, (element) => element.type === 'li').length, 1);
+	assert.equal(findAll(tree, (element) => element.type === 'li').length, 2);
 	assert.ok(find(tree, (element) => (element.props as AnyProps).children === 'In Acme'));
-
-	// with a request button, both rows draw
-	const both = FindOffDesktop({ rows, onAdd: () => {}, renderRequest: () => React.createElement('span', null, 'ask') });
-	assert.equal(findAll(both!, (element) => element.type === 'li').length, 2);
-	assert.ok(find(both!, (element) => (element.props as AnyProps).children === 'From a team'));
-
-	// nothing left to draw: nothing at all
-	assert.equal(FindOffDesktop({ rows: rows.slice(1), onAdd: () => {} }), null);
+	assert.ok(find(tree, (element) => (element.props as AnyProps).children === 'From a team'));
 });

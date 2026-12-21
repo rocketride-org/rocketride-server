@@ -16,6 +16,7 @@
 
 import React, { useState, type CSSProperties } from 'react';
 import { Button } from '../../components/button/Button';
+import { RequestButton } from '../requests/RequestButton';
 import { showToast } from '../../components/toast/Toast';
 import { sourceLine, type FindEntry, type OffDesktopRow } from './findDesktop';
 import type { DesktopApp } from './types';
@@ -115,8 +116,6 @@ export interface IFindOffDesktopProps {
 	resolveIcon?: (app: DesktopApp) => string | undefined;
 	/** Adds an app to the person's Desktop. */
 	onAdd: (appId: string) => Promise<void> | void;
-	/** Draws Request permission for a row that needs it; absent, those rows are left out. */
-	renderRequest?: (entry: FindEntry) => React.ReactNode;
 }
 
 /** Props for {@link AddButton}. */
@@ -156,15 +155,14 @@ function AddButton({ entry, onAdd }: IAddButtonProps): React.ReactElement {
  * @param props - {@link IFindOffDesktopProps}.
  * @returns The list, or null when no row is left to draw.
  */
-export function FindOffDesktop({ rows, workspaceName, resolveIcon, onAdd, renderRequest }: IFindOffDesktopProps): React.ReactElement | null {
-	const drawn = rows.filter((row) => row.action === 'add' || !!renderRequest);
-	if (drawn.length === 0) return null;
+export function FindOffDesktop({ rows, workspaceName, resolveIcon, onAdd }: IFindOffDesktopProps): React.ReactElement | null {
+	if (rows.length === 0) return null;
 
 	return (
 		<section aria-label="Not on your Desktop" style={S.section}>
 			<h2 style={S.heading}>Not on your Desktop</h2>
 			<ul role="list" style={S.list}>
-				{drawn.map(({ entry, source, action }) => {
+				{rows.map(({ entry, source, action }) => {
 					const icon = resolveIcon?.({ id: entry.id, moduleId: entry.moduleId ?? '', name: entry.name, icon: entry.icon }) ?? entry.icon;
 					return (
 						<li key={entry.id} style={S.row}>
@@ -173,7 +171,7 @@ export function FindOffDesktop({ rows, workspaceName, resolveIcon, onAdd, render
 								<div style={S.name}>{entry.name}</div>
 								<div style={S.source}>{sourceLine(source, workspaceName)}</div>
 							</div>
-							<div style={S.action}>{action === 'add' ? <AddButton entry={entry} onAdd={onAdd} /> : renderRequest?.(entry)}</div>
+							<div style={S.action}>{action === 'add' ? <AddButton entry={entry} onAdd={onAdd} /> : <RequestButton entry={entry} />}</div>
 						</li>
 					);
 				})}

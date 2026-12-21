@@ -22,14 +22,13 @@
 
 /**
  * PlanRail: the plan box hung at the window's right edge, under the host's
- * account button, and the hooks the Desktop lays out around it: the
- * window's width, and how far the Desktop's content keeps clear of the open
- * card. Plain `resize` listeners only, so it runs on every supported browser.
+ * account button, and useRailReserve: how far the Desktop's content keeps
+ * clear of the open card.
  */
 
-import React, { useEffect, useLayoutEffect, useState } from 'react';
+import React, { useLayoutEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { MINIMISED_BELOW, PLAN_CARD_WIDTH, PLAN_RAIL_TOP_GAP, railReserve } from '../billing/planBox';
+import { PLAN_CARD_WIDTH, PLAN_RAIL_TOP_GAP, railReserve } from '../billing/planBox';
 
 /** Where the host's account button is: its distance from the window's right edge, and the header's bottom, both in px. */
 export interface PlanRailAnchor {
@@ -37,24 +36,6 @@ export interface PlanRailAnchor {
 	right: number;
 	/** The bottom of the host's header, from the window's top. */
 	top: number;
-}
-
-/**
- * The window's width, live. Where there is no window (server render, tests)
- * it is {@link MINIMISED_BELOW}, the width at which the box starts open.
- *
- * @returns The width in px.
- */
-export function useWindowWidth(): number {
-	const [width, setWidth] = useState(() => (typeof window === 'undefined' ? MINIMISED_BELOW : window.innerWidth));
-	useEffect(() => {
-		if (typeof window === 'undefined') return;
-		const onResize = (): void => setWidth(window.innerWidth);
-		onResize();
-		window.addEventListener('resize', onResize);
-		return () => window.removeEventListener('resize', onResize);
-	}, []);
-	return width;
 }
 
 /**

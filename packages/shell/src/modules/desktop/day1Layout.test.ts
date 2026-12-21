@@ -13,7 +13,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DAY1_PLAN_ROOM, balancedGrid, composedFit, composedNext, d1Lay, d1Metrics, day1Layout, type ComposedGroup, type ComposedState } from './day1Layout';
+import { DAY1_PLAN_ROOM, balancedGrid, composedFit, composedNext, d1Lay, d1Metrics, day1Layout, type ComposedState } from './day1Layout';
 
 /** To one decimal, as the table is written. */
 const r1 = (x: number): number => Math.round(x * 10) / 10;
@@ -83,8 +83,6 @@ test('the balanced grid: two a row under 1600px, three from 1600px', () => {
 	});
 	assert.deepEqual(at(1599), ['1x1', '2x1', '2x2', '2x2', '2x3', '2x3']);
 	assert.deepEqual(at(1600), ['1x1', '2x1', '3x1', '2x2', '3x2', '3x2']);
-	assert.equal(balancedGrid(1, 1600).solo, true);
-	assert.equal(balancedGrid(2, 1600).solo, false);
 });
 
 test('names step up to the title style only at 1600 x 960 and over', () => {
@@ -121,17 +119,17 @@ test('the plan room follows the plan box constants', () => {
 // =============================================================================
 
 /** My apps with n apps. */
-const mine = (n: number): ComposedGroup[] => [{ id: 'mine', count: n, first: true }];
-const FRESH: ComposedState = { latch: null };
-const ON: ComposedState = { latch: true };
-const OFF: ComposedState = { latch: false };
-const step = (s: ComposedState, groups: ComposedGroup[], extra: { frozen?: boolean; phone?: boolean } = {}) =>
+const mine = (n: number): number[] => [n];
+const FRESH: ComposedState = null;
+const ON: ComposedState = true;
+const OFF: ComposedState = false;
+const step = (s: ComposedState, groups: number[], extra: { frozen?: boolean; phone?: boolean } = {}) =>
 	composedNext(s, { groups, fit: 6, frozen: !!extra.frozen, phone: !!extra.phone });
 
 test('a fresh load starts the Day 1 look at four apps or fewer', () => {
-	assert.equal(step(FRESH, mine(5)).latch, false);
-	assert.equal(step(FRESH, mine(4)).latch, true);
-	assert.equal(step(FRESH, mine(1)).latch, true);
+	assert.equal(step(FRESH, mine(5)), false);
+	assert.equal(step(FRESH, mine(4)), true);
+	assert.equal(step(FRESH, mine(1)), true);
 });
 
 test('an empty Desktop leaves the latch undecided', () => {
@@ -140,24 +138,24 @@ test('an empty Desktop leaves the latch undecided', () => {
 });
 
 test('the Day 1 look holds to six apps and ends at the seventh', () => {
-	assert.equal(step(ON, mine(6)).latch, true);
-	assert.equal(step(ON, mine(7)).latch, false);
+	assert.equal(step(ON, mine(6)), true);
+	assert.equal(step(ON, mine(7)), false);
 });
 
 test('a second group with apps ends the Day 1 look', () => {
-	assert.equal(step(ON, [...mine(2), { id: 'g1', count: 1, first: false }]).latch, false);
+	assert.equal(step(ON, [...mine(2), 1]), false);
 	// An empty second group does not
-	assert.equal(step(ON, [...mine(2), { id: 'g1', count: 0, first: false }]).latch, true);
+	assert.equal(step(ON, [...mine(2), 0]), true);
 });
 
 test('once ended, the Day 1 look stays ended', () => {
-	assert.equal(step(OFF, mine(4)).latch, false);
-	assert.equal(step(OFF, mine(1)).latch, false);
+	assert.equal(step(OFF, mine(4)), false);
+	assert.equal(step(OFF, mine(1)), false);
 });
 
 test('a frozen Desktop keeps the latch either way', () => {
-	assert.equal(step(ON, mine(7), { frozen: true }).latch, true);
-	assert.equal(step(OFF, mine(3), { frozen: true }).latch, false);
+	assert.equal(step(ON, mine(7), { frozen: true }), true);
+	assert.equal(step(OFF, mine(3), { frozen: true }), false);
 });
 
 test('on a phone the latch is unchanged', () => {

@@ -27,17 +27,8 @@ import type { TileStyle } from './tileStyle';
 // HELPERS
 // =============================================================================
 
-/**
- * A value held between two bounds, in CSS clamp() order. Rounding with
- * Math.round matches CSS round(nearest) for positive values only, which is
- * all this file rounds.
- *
- * @param lo - The least value.
- * @param v - The preferred value.
- * @param hi - The greatest value.
- * @returns v, held between lo and hi (lo wins when they cross).
- */
-export function clamp(lo: number, v: number, hi: number): number {
+/** v held between lo and hi (lo wins when they cross). */
+function clamp(lo: number, v: number, hi: number): number {
 	return Math.max(lo, Math.min(v, hi));
 }
 
@@ -130,24 +121,13 @@ export function composedFit(w: number, m: Day1Metrics): number {
  *
  * @param n - How many apps.
  * @param w - The window's width (two a row under 1600px, else three).
- * @returns Columns, rows, and whether it is a lone app.
+ * @returns Columns and rows.
  */
-export function balancedGrid(n: number, w: number): { cols: number; rows: number; solo: boolean } {
+export function balancedGrid(n: number, w: number): { cols: number; rows: number } {
 	const cap = w < 1600 ? 2 : 3;
 	const rows = Math.ceil(n / cap);
 	const cols = Math.ceil(n / rows);
-	return { cols, rows, solo: n === 1 };
-}
-
-/**
- * The greeting's size, growing with the window in whole pixels.
- *
- * @param w - The window's width.
- * @param h - The window's height.
- * @returns 28 to 56.
- */
-export function greetingFontPx(w: number, h: number): number {
-	return Math.round(clamp(28, Math.min(0.024 * w, 0.044 * h), 56));
+	return { cols, rows };
 }
 
 // =============================================================================
@@ -205,19 +185,20 @@ export function day1Layout(i: { w: number; h: number; n: number; planOpen: boole
 		tile = { look: 'icons', width: ic, icon: Math.min(m.s, ic - 32) };
 	} else {
 		const grid = balancedGrid(n, w);
+		const solo = n === 1;
 		cols = grid.cols;
 		colGap = clamp(12, 0.012 * w, 32);
 		rowGap = clamp(8, 0.02 * h, 32);
 		const pad = clamp(12, Math.min(0.014 * w, 0.024 * h), 40);
-		const preferred = grid.solo ? clamp(480, 0.44 * w, 1040) : clamp(300, 0.25 * w + (3 - cols) * 0.05 * w, 680);
+		const preferred = solo ? clamp(480, 0.44 * w, 1040) : clamp(300, 0.25 * w + (3 - cols) * 0.05 * w, 680);
 		const card = Math.min(preferred, (lay - (cols - 1) * colGap) / cols);
-		const icon = Math.min(grid.solo ? 1.15 * m.s : clamp(64, Math.min(0.065 * w, 0.12 * h), 176), 0.3 * card);
+		const icon = Math.min(solo ? 1.15 * m.s : clamp(64, Math.min(0.065 * w, 0.12 * h), 176), 0.3 * card);
 		blockW = cols * card + (cols - 1) * colGap;
 		tile = { look: 'cards', width: card, icon, pad, name: w >= 1600 && h >= 960 ? 'title' : 'heading' };
 	}
 
 	return {
-		greetingPx: greetingFontPx(w, h),
+		greetingPx: Math.round(clamp(28, Math.min(0.024 * w, 0.044 * h), 56)),
 		padTop: m.top,
 		headGap: m.headGap,
 		cols,
@@ -233,34 +214,22 @@ export function day1Layout(i: { w: number; h: number; n: number; planOpen: boole
 // THE COMPOSED LATCH
 // =============================================================================
 
-/** One of the person's groups, as the latch sees it. */
-export interface ComposedGroup {
-	id: string;
-	/** Its apps. */
-	count: number;
-	/** Whether it is My apps. */
-	first: boolean;
-}
-
 /** The latch: undecided (null), on, or ended for the session. */
-export interface ComposedState {
-	latch: boolean | null;
-}
+export type ComposedState = boolean | null;
 
 /**
  * Whether a Desktop fits the Day 1 look: exactly one group with apps, and no
  * more apps than fit (and than the limit, when given).
  *
- * @param groups - The person's groups.
+ * @param counts - How many apps each of the person's groups holds.
  * @param fit - How many apps the window holds ({@link composedFit}).
  * @param limit - A lower cap (a fresh load's).
  * @returns True when it fits.
  */
-export function composedFits(groups: readonly ComposedGroup[], fit: number, limit?: number): boolean {
-	const filled = groups.filter((group) => group.count > 0);
+export function composedFits(counts: readonly number[], fit: number, limit?: number): boolean {
+	const filled = counts.filter((c) => c > 0);
 	if (filled.length !== 1) return false;
-	const total = filled[0].count;
-	return total <= Math.min(fit, limit ?? fit) && groups.every((group) => group.count <= fit);
+	return filled[0] <= Math.min(fit, limit ?? fit) && counts.every((c) => c <= fit);
 }
 
 /**
@@ -271,15 +240,15 @@ export function composedFits(groups: readonly ComposedGroup[], fit: number, limi
  * stays ended. On a phone nothing changes.
  *
  * @param s - The latch now.
- * @param i - The groups, how many fit, whether the Desktop is frozen, and whether it is a phone.
- * @returns The latch next (the same object when unchanged).
+ * @param i - The app count per group, how many fit, whether the Desktop is frozen, and whether it is a phone.
+ * @returns The latch next.
  */
-export function composedNext(s: ComposedState, i: { groups: readonly ComposedGroup[]; fit: number; frozen: boolean; phone: boolean }): ComposedState {
+export function composedNext(s: ComposedState, i: { groups: readonly number[]; fit: number; frozen: boolean; phone: boolean }): ComposedState {
 	if (i.phone) return s;
-	if (s.latch === null) {
-		if (!i.groups.some((group) => group.count > 0)) return s;
-		return { latch: composedFits(i.groups, i.fit, FRESH_LIMIT) };
+	if (s === null) {
+		if (!i.groups.some((c) => c > 0)) return s;
+		return composedFits(i.groups, i.fit, FRESH_LIMIT);
 	}
-	if (s.latch && !i.frozen && !composedFits(i.groups, i.fit)) return { latch: false };
+	if (s && !i.frozen && !composedFits(i.groups, i.fit)) return false;
 	return s;
 }
