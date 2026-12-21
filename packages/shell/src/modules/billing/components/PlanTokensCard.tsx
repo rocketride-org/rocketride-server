@@ -45,7 +45,7 @@ import { ConnectionManager } from '../../../connection/connection';
 import { useShellConnection } from '../../../connection/ConnectionContext';
 import { Minus } from 'lucide-react';
 import { useAuthUser } from '../../../hooks/useAuthUser';
-import { formatCount, TOKEN_RESOURCE } from '../../account/components/billingReads';
+import { formatCount } from '../../account/components/billingReads';
 import { alertWords, allowanceCaption, PLAN_ACTION_LABEL, planActions, planAlert, planName, planSummary, ringPercent, tokensLeft } from '../planBox';
 import type { PlanAction } from '../planBox';
 import { holdsPlatformPlan, PLATFORM_APP_ID, PLATFORM_APP_NAME, shownPlan } from '../platform';
@@ -53,6 +53,7 @@ import type { PlatformPlan } from '../platform';
 import type { CreditBalance } from '../types';
 import type { CheckoutPlan } from '../../checkout';
 import { purchaseTopupPack } from '../topupPurchase';
+import { useTokenBalance } from '../useTokenBalance';
 import { PlanRing } from './PlanRing';
 import { injectPlanBoxStyles, PB } from './planBoxStyles';
 import { settleProductPrices } from './billingLoad';
@@ -76,30 +77,6 @@ const STATUS_WORDS: Record<string, { word: string; tone: string }> = {
 
 /** The box's element id, which its fold button controls. */
 const BOX_ID = 'rr-plan-box';
-
-// =============================================================================
-// READS
-// =============================================================================
-
-/** The last token balance a reply carried for each org. */
-const lastTokens = new Map<string, number>();
-
-/**
- * The org's token balance: the net balance of the token resource. An org's
- * balance, once on record, stays on record, so a later reply without it is
- * one whose wallet could not be read (the server still answers the sign-in):
- * the last balance the org's replies carried stands.
- *
- * @param credits - The sign-in reply's credits, when it carries them.
- * @param orgId - The org the reply is for.
- * @returns The balance; the last one known, or 0, when the reply carries none; below 0 when the org owes tokens.
- */
-export function tokenBalance(credits: CreditBalance | null | undefined, orgId = ''): number {
-	const tokens = credits?.balances?.[TOKEN_RESOURCE];
-	if (typeof tokens !== 'number') return lastTokens.get(orgId) ?? 0;
-	lastTokens.set(orgId, tokens);
-	return tokens;
-}
 
 // =============================================================================
 // THE VIEW
@@ -344,7 +321,7 @@ export function PlanBox({ minimised = false, onMinimise, instant = false, foldRe
 	const poppedNow = useRef('');
 
 	// The ring sweeps in once per balance
-	const tokens = tokenBalance((user as { credits?: CreditBalance } | null)?.credits, orgId);
+	const tokens = useTokenBalance((user as { credits?: CreditBalance } | null)?.credits, orgId);
 	const sweepKey = `${user?.userId ?? ''}|${orgId}|${tokens}|${ringPercent(tokens, plan?.allowance?.tokens ?? null)}`;
 	const hasPlan = !!plan;
 	useEffect(() => (hasPlan && boxRef.current ? arrive(boxRef.current, sweepKey) : undefined), [sweepKey, hasPlan]);

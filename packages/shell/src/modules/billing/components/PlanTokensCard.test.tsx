@@ -44,7 +44,7 @@ import { findAll, shallow } from '../../../util/testShallow';
 import { PLAN_UNREAD, PLATFORM_APP_ID, PLATFORM_APP_NAME } from '../platform';
 import type { PlatformPlan } from '../platform';
 import { NO_PLAN } from '../planBox';
-import { BILLING_SECTION_ID, NO_PLAN_SENTENCE, PlanBox, PlanTokensCardView, tokenBalance } from './PlanTokensCard';
+import { BILLING_SECTION_ID, NO_PLAN_SENTENCE, PlanBox, PlanTokensCardView } from './PlanTokensCard';
 import { PlanRing } from './PlanRing';
 import { PB } from './planBoxStyles';
 import type { PlanTokensCardViewProps } from './PlanTokensCard';
@@ -341,11 +341,4 @@ test('the minus button minimises the box; a box that cannot be minimised has non
 
 	const fixed = PlanTokensCardView(props({}));
 	assert.deepEqual(findAll(fixed, (element) => (element.props as AnyProps)['aria-label'] === 'Minimise plan'), []);
-});
-
-test("a reply whose wallet could not be read keeps the org's last balance; with none known it is 0", () => {
-	assert.equal(tokenBalance({ balances: {} } as never, 'org-wallet'), 0);
-	assert.equal(tokenBalance({ balances: { tokens: 13580 } } as never, 'org-wallet'), 13580);
-	assert.equal(tokenBalance({ balances: {} } as never, 'org-wallet'), 13580);
-	assert.equal(tokenBalance({ balances: {} } as never, 'org-other'), 0);
 });
