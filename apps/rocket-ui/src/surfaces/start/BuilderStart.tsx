@@ -28,7 +28,7 @@ import { builderUri, findEditor } from '../../agent/userView';
 import { appPrefsStore } from '../devtools/devToolPins';
 import { ROCKET_MODE_KEY, rocketModeOf } from '../mode/rocketMode';
 import { scanApps, type StoredApp } from '../preview/session/appStore';
-import { setStartSettled } from '../tour/tourStops';
+import { setStartState } from '../tour/tourStops';
 import { ConnectChip, ConnectTray, chipText, focusFirstIn, mayMoveFocus } from './ConnectModelCard';
 import { askedReady, readinessOf, type SetupRead, type TurnModel } from './readiness';
 
@@ -528,12 +528,12 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 
 	// step: the first Builder tour waits until this screen is on view (a tab kept behind another has no width)
 	// and has settled: connected, its models read (or failed) and its apps read
-	const tourReady = width > 0 && !disabled && readiness.kind !== 'reading' && apps !== null;
+	const tourState = width <= 0 ? null : !disabled && readiness.kind !== 'reading' && apps !== null ? 'settled' : 'loading';
 	const [token] = useState(() => ({}));
 	useEffect(() => {
-		setStartSettled(token, tourReady);
-		return () => setStartSettled(token, false);
-	}, [token, tourReady]);
+		setStartState(token, tourState);
+		return () => setStartState(token, null);
+	}, [token, tourState]);
 
 	/** A starting point fills the box and puts the cursor at its end; the person finishes the sentence and sends it. */
 	const fill = (prompt: string) => {

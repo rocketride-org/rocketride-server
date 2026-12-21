@@ -240,27 +240,33 @@ export function tourFor(mode: RocketMode, onScreen: (selector: string) => boolea
 // A SETTLED START SCREEN
 // =============================================================================
 
-/** The start screens on view that have settled (several session tabs can each draw one). */
-const settledStarts = new Set<object>();
-const settledListeners = new Set<() => void>();
+/** The start screens on view (several session tabs can each draw one), and whether each has settled. */
+const startsOnView = new Map<object, 'loading' | 'settled'>();
+const startListeners = new Set<() => void>();
 
-/** A start screen (`token`) reports whether it is on view and settled: connected, its models and apps read. */
-export function setStartSettled(token: object, settled: boolean): void {
-	if (settled === settledStarts.has(token)) return;
-	if (settled) settledStarts.add(token);
-	else settledStarts.delete(token);
-	settledListeners.forEach((listener) => listener());
+/**
+ * A start screen (`token`) reports itself: on view and still loading, on view and settled (connected,
+ * its models and apps read), or null when it is off view or gone.
+ */
+export function setStartState(token: object, state: 'loading' | 'settled' | null): void {
+	if ((startsOnView.get(token) ?? null) === state) return;
+	if (state) startsOnView.set(token, state);
+	else startsOnView.delete(token);
+	startListeners.forEach((listener) => listener());
 }
 
-const subscribeSettled = (listener: () => void): (() => void) => {
-	settledListeners.add(listener);
-	return () => void settledListeners.delete(listener);
+const subscribeStarts = (listener: () => void): (() => void) => {
+	startListeners.add(listener);
+	return () => void startListeners.delete(listener);
 };
-const anySettled = (): boolean => settledStarts.size > 0;
+const startView = (): 'none' | 'loading' | 'settled' => {
+	const states = [...startsOnView.values()];
+	return states.includes('settled') ? 'settled' : states.length ? 'loading' : 'none';
+};
 
-/** Whether some start screen is on view and settled: what a first Builder tour waits for. */
-export function useStartSettled(): boolean {
-	return useSyncExternalStore(subscribeSettled, anySettled, anySettled);
+/** Whether a start screen is on view and has settled: what a first Builder tour waits for. */
+export function useStartView(): 'none' | 'loading' | 'settled' {
+	return useSyncExternalStore(subscribeStarts, startView, startView);
 }
 
 /** Hidden though it may keep its box, as everything in the closed compact sidebar is. */

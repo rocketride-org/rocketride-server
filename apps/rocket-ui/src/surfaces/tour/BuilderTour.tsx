@@ -34,11 +34,13 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { GuidedTour, useAppTour, useFirstUse } from 'shell';
 import { useRocketMode, type RocketMode } from '../mode/rocketMode';
 import { APP_ID, BUILDER_KEY, CODER_KEY, isReplay, keysOnClose, tourDue, tourWaitsForStart, type TourSeen } from './tourPlan';
-import { BUILDER_CONNECT, BUILDER_PROMPT, OPEN_OVERLAY, isOnScreen, tourFor, useStartSettled, type ModeTour } from './tourStops';
+import { BUILDER_CONNECT, BUILDER_PROMPT, OPEN_OVERLAY, isOnScreen, tourFor, useStartView, type ModeTour } from './tourStops';
 import { openConnect } from '../start/ConnectModelCard';
 
 /** How often a tour that is due looks again for a shell overlay to close. */
 const WAIT_MS = 400;
+/** How long a first Builder tour waits for a start screen to come on view before opening without one. */
+const NO_START_MS = 1500;
 
 /** The tour on screen, fixed when it opened. */
 interface OpenTour extends ModeTour {
@@ -80,7 +82,7 @@ function BuilderTourOn(): React.ReactElement | null {
 	useAppTour(APP_ID, true);
 	const { ready, isFirstUse, markUsed } = useFirstUse();
 	const { mode, ready: modeReady } = useRocketMode();
-	const startSettled = useStartSettled();
+	const startView = useStartView();
 
 	const seen = useMemo<TourSeen>(() => ({ app: !isFirstUse(APP_ID), builder: !isFirstUse(BUILDER_KEY), coder: !isFirstUse(CODER_KEY) }), [isFirstUse]);
 	const due = ready && modeReady && tourDue(mode, seen);
@@ -96,9 +98,20 @@ function BuilderTourOn(): React.ReactElement | null {
 		if (closed && replay) setClosed(null);
 	}, [closed, replay]);
 
+	// step: with no start screen on view (restored tabs keep it behind a session), a first Builder tour
+	// stops waiting after a moment, so it, and the menu's "Tour", still open
+	const [noStart, setNoStart] = useState(false);
+	useEffect(() => {
+		setNoStart(false);
+		if (!due || !waits || startView !== 'none') return undefined;
+		const id = window.setTimeout(() => setNoStart(true), NO_START_MS);
+		return () => window.clearTimeout(id);
+	}, [due, waits, startView]);
+	const waiting = waits && startView !== 'settled' && !(startView === 'none' && noStart);
+
 	useEffect(() => {
 		// step: a first Builder tour waits for a start screen on view that has settled, so the connect card is counted right
-		if (tour || !due || closed === mode || (waits && !startSettled)) return undefined;
+		if (tour || !due || closed === mode || waiting) return undefined;
 		// step: never over Settings or another dialog, whose own Escape would close with the tour's; looked at
 		// again only while one is open
 		const check = (): boolean => {
@@ -111,7 +124,7 @@ function BuilderTourOn(): React.ReactElement | null {
 			if (check()) window.clearInterval(id);
 		}, WAIT_MS);
 		return () => window.clearInterval(id);
-	}, [due, closed, tour, waits, startSettled, mode]);
+	}, [due, closed, tour, waiting, mode]);
 
 	const onClose = useCallback(
 		(completed: boolean) => {

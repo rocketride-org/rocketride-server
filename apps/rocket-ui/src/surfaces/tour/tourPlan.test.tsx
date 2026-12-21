@@ -8,12 +8,14 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 
 import { installFakeDom, type FakeElement } from '../../../../../packages/shell/src/util/testDom';
 import type { IGuidedTourCard, IGuidedTourStop } from 'shell';
 import type { RocketMode } from '../mode/rocketMode';
 import { APP_ID, BUILDER_KEY, CODER_KEY, keysOnClose, tourDue, tourWaitsForStart, type TourSeen } from './tourPlan';
-import { BUILDER_CONNECT, BUILDER_FINISH, BUILDER_FINISH_CONNECT, BUILDER_IDEAS, BUILDER_PROMPT, BUILDER_SESSIONS as SESSIONS, BUILDER_SESSIONS_CLOSED as RAIL, CODER_FINISH, CODER_STOPS, isOnScreen, tourFor } from './tourStops';
+import { BUILDER_CONNECT, BUILDER_FINISH, BUILDER_FINISH_CONNECT, BUILDER_IDEAS, BUILDER_PROMPT, BUILDER_SESSIONS as SESSIONS, BUILDER_SESSIONS_CLOSED as RAIL, CODER_FINISH, CODER_STOPS, isOnScreen, setStartState, tourFor } from './tourStops';
 
 type FirstUse = Set<string>;
 const seenOf = (r: FirstUse): TourSeen => ({ app: r.has(APP_ID), builder: r.has(BUILDER_KEY), coder: r.has(CODER_KEY) });
@@ -112,4 +114,26 @@ test('an account from before the split: Coder counts as seen, and Builder shows 
 	assert.equal(due(r), 'builder:true coder:false');
 	close(r, 'builder');
 	assert.equal(due(r), 'builder:false coder:false');
+});
+
+test('the start-screen signal: none on view, then loading, then settled; a settled screen counts while another loads', async () => {
+	const { useStartView } = await import('./tourStops');
+	const view = (): string => {
+		let seen = '';
+		const Probe = (): null => {
+			seen = useStartView();
+			return null;
+		};
+		renderToStaticMarkup(React.createElement(Probe));
+		return seen;
+	};
+	const [a, b] = [{}, {}];
+	assert.equal(view(), 'none');
+	setStartState(a, 'loading');
+	assert.equal(view(), 'loading');
+	setStartState(b, 'settled');
+	assert.equal(view(), 'settled');
+	setStartState(b, null);
+	setStartState(a, null);
+	assert.equal(view(), 'none');
 });
