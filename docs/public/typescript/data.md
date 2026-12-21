@@ -98,14 +98,21 @@ pipe itself accept an `onSSE` callback for server-sent events, and
 `DataPipe.tool()` invokes a pipeline tool function through the pipe — see the
 [reference](/clients/typescript/reference#datapipe).
 
-**Concurrency slots:** each open pipe holds one of the run's concurrency slots
-(`threads` in `use()`, `threadCount` in engine config, default `64`) from
-`open()` until `close()`. While open pipes hold all slots on a run, `send()`,
-`chat()`, standalone `client.tool()`, and further `pipe.open()` calls on that
-run wait silently (no busy status or warning) until a pipe closes or the idle
-reaper reclaims an inactive pipe after 60 seconds of inactivity
-(`DataPipe.tool()` reuses its own open pipe's slot). Close idle pipes promptly
-(for example in a `finally` block) or increase `threads`.
+**Concurrency slots:** each open pipe holds one of the engine data connection's
+concurrency slots (`threads` in `use()` for spec runs, `threadCount` in engine
+config, default `64`; published engines use the policy thread count and ignore a
+caller's `threads` value) from `open()` until `close()` succeeds (if a request
+timeout makes `close()` fail while a pipe-bound call is still active, the engine
+holds the slot until that work finishes or is reaped). Controls with the same
+shape share an engine and connection, so pipes opened through one control can
+make requests through another wait. While open pipes hold all slots on an
+engine, `send()`, `chat()`, standalone `client.tool()`, and further
+`pipe.open()` calls wait silently (no busy status or warning) until a pipe
+closes, the idle reaper reclaims an inactive pipe after 60 seconds of
+inactivity, or a caller-configured timeout (a per-call `client.tool()` timeout
+or client-wide request timeout) expires (`DataPipe.tool()` reuses its own open
+pipe's slot). Close idle pipes promptly (for example in a `finally` block) or,
+for spec runs, increase `threads`.
 
 ## Choosing
 

@@ -48,7 +48,7 @@ the MCP `is_error` flag mirrors it, and `structured_content` mirrors the text JS
 
 All keyed by `(projectId, source[, teamId])` **returned by `run_pipeline`/`run_dropper_pipe`** —
 never by task token. Omit `teamId` for your own dev runs. Works for past and live runs.
-Retention: 7 days (dev) / 30 days (deploy), evicted on segment seal (no background sweeper for idle streams; use `delete` or bucket lifecycle policies). Runs started with `pipelineTraceLevel: "none"` have
+Retention: 7 days (dev) / 30 days (deploy) age limits (byte or segment-count budgets may evict sooner), evicted on segment seal (no background sweeper for idle streams; there is no MCP log-delete tool — delete via SDK `client.log.delete()` or bucket lifecycle policies). Runs started with `pipelineTraceLevel: "none"` have
 chapters/console but **empty traces**.
 
 | Tool | Purpose |

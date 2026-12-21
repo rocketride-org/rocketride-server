@@ -92,8 +92,8 @@ resolves a trace by its begin event's continuum seq (pass the trace's own
 `beginSeq` from its `LogTraceSummary`, not the chapter's). That seq is
 monotonic and unique across normal runs, segment seals, and engine restarts
 (unlike pipe slot IDs, which recycle within a run), **unless** the stream is
-wiped with `delete(stream, { all: true })`, which removes the control file and
-resets `logSeq` from `1`. Hosts that own a live subscription feed
+wiped with `delete(stream, { all: true })` while no live writer is active, which
+removes the control file and resets `logSeq` from `1`. Hosts that own a live subscription feed
 arriving events to the session via `ingestLive(event)`; while pinned, arrival
 paces delivery.
 
@@ -107,7 +107,9 @@ Two DVR session caveats to keep in mind:
   `\u2028`, `\u2029`, etc., and preserving blank lines as `''`). Seeking to a
   position after a mid-run seal returns that bounded keyframe scrollback plus
   subsequent output lines. Use `client.log.read(stream, { types: ['output'] })`
-  or `client.log.segment()` when you need exact, untruncated output across seals.
+  or `client.log.segment()` to avoid the keyframe scrollback limits across seals
+  (individual output events remain subject to event-level recording truncation
+  caps).
 - **Seeking before retained history:** calling `seek(pos)` with a timestamp
   earlier than the first surviving segment span (for example, after
   `delete(stream, { beforeTime })` or retention eviction) succeeds without error
@@ -172,7 +174,8 @@ Every event carries the continuum stamps in its **body**, the only place they
 exist: `body.eventTime` (epoch seconds, stamped once at engine ingress) and
 `body.logSeq` (catalog-seeded: a fresh stream starts at 1 and continues from the
 recorded `lastSeq + 1` across normal runs, segment seals, and restarts,
-resetting to 1 only if the stream is wiped with `delete(stream, { all: true })`):
+resetting to 1 only if the stream is wiped with `delete(stream, { all: true })`
+with no live writer active):
 identical live and on replay. The DAP envelope's own `seq` is per-connection protocol
 bookkeeping and says nothing about the continuum.
 
@@ -203,15 +206,17 @@ use `read()` for filtered or narrow ranged queries.
 
 Destructive. `beforeTime` drops segments wholly older than the cutoff (chapters
 trimmed, horizon advanced). `all: true` deletes all sealed historical segments,
-clears the chapter list, and removes the control file — so the next fresh run
-restarts `logSeq` from `1` (previously held `logSeq` / `beginSeq` values may be
-reissued).
+clears the chapter list, and removes the control file — when no live writer is
+active, the next fresh run restarts `logSeq` from `1` (previously held `logSeq`
+/ `beginSeq` values may be reissued).
 
 Calling `delete(stream, { all: true })` **during a live run** deletes historical
-sealed segments and clears the chapter list, while the currently running run
-continues writing its active segment (its events remain readable via `read()`
-and `segment()`, though `chapters()` will not list that run's cleared chapter).
-Terminate the live run first if you want to clear the stream completely.
+sealed segments and clears the chapter list, while the active writer retains its
+`lastSeq`, continues writing its active segment (its events remain readable via
+`read()` and `segment()`, though `chapters()` will not list that run's cleared
+chapter), and recreates the control file so subsequent runs continue above that
+sequence rather than resetting to `1`. Terminate the live run **before
+deletion** if you want to clear the stream completely and reset `logSeq` to `1`.
 
 ```typescript
 await client.log.delete(stream, { beforeTime: Date.now() / 1000 - 86400 });

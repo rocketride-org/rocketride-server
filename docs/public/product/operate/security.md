@@ -36,10 +36,15 @@ at run time: it is text like any other in its setting (see the placeholder rule 
 
 ### Output and log credential masking
 
-Credential values handed to nodes on a control are registered in a per-control
-scrub registry and masked as `***` in pipeline answers, streamed node-to-UI
-messages, live events, status snapshots, and run-log reads (in stored run-log
-segments, registered values are sealed in place rather than written in clear).
+Credential values (at least **8 characters** long) handed to nodes on a control
+are registered in a per-control scrub registry and masked as `***` in pipeline
+answers, streamed node-to-UI messages, live events, status snapshots, and
+run-log reads (in stored run-log segments, registered values are sealed in place
+rather than written in clear). Credentials shorter than 8 characters are not
+registered for masking and may appear in clear text if output by a node.
+Run-log sealing applies only to new records written from this version on and
+does not retroactively mask older records: records written before sealing carry
+no seal stamp and are served as stored.
 
 Each control keeps at most **256** distinct credential fetch groups
 (`MAX_GROUPS_PER_CONTROL = 256`), evicted least-recently-used (LRU): re-fetching

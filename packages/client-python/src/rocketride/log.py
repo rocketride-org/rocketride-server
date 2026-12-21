@@ -315,11 +315,13 @@ class LogApi:
         Provide ``before_time`` to drop segments wholly older than the
         cutoff (chapters trimmed, horizon advanced), or ``all=True`` to
         delete all sealed historical segments, clear the chapter list, and
-        remove the control file (so the next fresh run restarts ``logSeq``
-        from 1). Calling ``delete(..., all=True)`` during a live run removes
-        historical sealed segments and clears the chapter list while the live
-        run continues writing its active segment; terminate the run first to
-        clear the stream completely.
+        remove the control file (when no live writer is active, the next fresh
+        run restarts ``logSeq`` from 1). Calling ``delete(..., all=True)``
+        during a live run removes historical sealed segments and clears the
+        chapter list while the active writer retains ``lastSeq``, continues
+        writing its active segment, and recreates the control file so later
+        runs continue above that sequence; terminate the live run before
+        deletion to wipe the stream and reset ``logSeq`` to 1.
 
         Args:
             project_id: Pipeline project id.

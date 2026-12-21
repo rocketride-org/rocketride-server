@@ -866,8 +866,9 @@ class LogEventStream:
         scrollback holds at most the trailing 2,000 lines, truncates lines to
         400 characters without a marker, and normalizes line endings via
         ``splitlines()`` (preserving blank lines as ``''``). Use
-        ``client.log.read(..., types=['output'])`` for exact raw output across
-        seals.
+        ``client.log.read(..., types=['output'])`` or ``client.log.segment()``
+        to avoid the keyframe scrollback limits across seals (individual output
+        events remain subject to event-level recording truncation caps).
 
         Args:
             n: Number of trailing lines wanted.

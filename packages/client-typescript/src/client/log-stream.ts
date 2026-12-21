@@ -729,8 +729,9 @@ export class LogEventStream {
 	 * scrollback holds at most the trailing 2,000 lines, truncates lines to
 	 * 400 characters without a marker, and normalizes line endings via Python's
 	 * `splitlines()` (preserving blank lines as `''`). Use
-	 * `client.log.read(stream, { types: ['output'] })` for exact raw output
-	 * across seals.
+	 * `client.log.read(stream, { types: ['output'] })` or `client.log.segment()`
+	 * to avoid the keyframe scrollback limits across seals (individual output
+	 * events remain subject to event-level recording truncation caps).
 	 *
 	 * @param n - Number of trailing lines wanted.
 	 * @returns The last `n` console lines as of the position.

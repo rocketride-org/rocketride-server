@@ -161,11 +161,13 @@ export class LogApi {
 	 * Provide `beforeTime` to drop segments wholly older than the cutoff
 	 * (chapters trimmed, horizon advanced), or `all: true` to delete all sealed
 	 * historical segments, clear the chapter list, and remove the control file
-	 * (so the next fresh run restarts `logSeq` from 1). Calling
-	 * `delete(stream, { all: true })` during a live run removes historical
-	 * sealed segments and clears the chapter list while the live run continues
-	 * writing its active segment; terminate the run first to clear the stream
-	 * completely.
+	 * (when no live writer is active, the next fresh run restarts `logSeq` from
+	 * 1). Calling `delete(stream, { all: true })` during a live run removes
+	 * historical sealed segments and clears the chapter list while the active
+	 * writer retains `lastSeq`, continues writing its active segment, and
+	 * recreates the control file so later runs continue above that sequence;
+	 * terminate the live run before deletion to wipe the stream and reset
+	 * `logSeq` to 1.
 	 *
 	 * @param stream - Stream identity (projectId + source; teamId = a team deploy continuum).
 	 * @param options - Cutoff time and/or the delete-all flag.

@@ -583,6 +583,11 @@ class StoreMixin(DAPClient):
         run-log API (``client.log.*`` / ``rrext_log``) for server-recorded run
         logs, or store custom JSON documents with ``fs_write_json`` under a
         regular path outside ``.logs/``.
+
+        For ``sys.admin`` callers or older servers, ``contents`` must be a
+        non-empty dict containing ``contents['body']['startTime']``; writes
+        ``.logs/<project_id>/<source>-<startTime>.log`` and returns the
+        generated filename (``<source>-<startTime>.log``).
         """
         self._validate_id(project_id, 'project_id')
         self._validate_id(source, 'source')
