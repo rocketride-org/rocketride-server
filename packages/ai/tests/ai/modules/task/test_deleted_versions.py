@@ -589,6 +589,27 @@ async def test_a_callers_own_team_run_is_apart_from_the_fired_one(rungs, fires):
     assert (fired.version, fired.live, mine.version) == (1, True, 2)
 
 
+async def test_on_a_server_with_one_user_a_fired_store_run_is_in_the_way_too(rungs):
+    """
+    The one user's id is the org's too (on such a server all are 'local'): their own @public run and the fired one
+    are the same run, so a newer version is refused by name, as on @me. Another caller is served beside it
+    (``test_a_run_that_is_in_no_calls_way_is_not_to_be_stopped``).
+    """
+    one_user = _caller('org-1', org='org-1')
+    one_user.organization['permissions'] = ['org.admin']  # the one user administers the one org
+    rungs.publish(PUBLIC, 1)
+    control = await _fire(rungs, audience=PUBLIC)
+    rungs.publish(PUBLIC, 2)
+
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, 'tool', LISTENER, account=one_user)
+    error = refused.value
+    assert (error.code, error.reason, error.version) == (TaskError.ENGINE_UNAVAILABLE, 'superseded', 1)
+    assert str(error).startswith(f"Version 1 of '{LISTENER}' still runs on the public rung; version 2 answers once")
+    assert rungs.sent == [] and list(rungs.ts._task_control.values()) == [control]
+    assert (control.version, control.live) == (1, True)
+
+
 async def test_a_publication_switched_off_while_a_fired_run_starts_refuses_it(rungs):
     """The fire read the publication before the switch: no run is left behind it."""
     rungs.publish(ME, 1)
