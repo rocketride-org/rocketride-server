@@ -56,7 +56,6 @@
 # a team needs task.control on THAT team (cmd_pipe.py).
 # =============================================================================
 
-import asyncio
 import json
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Tuple
 
@@ -88,6 +87,7 @@ from ai.account.pipe_bundle import (
 )
 from ai.common.dap import DAPConn, TransportBase
 from ai.common.list_rows import paginate_rows, split_range_suffix
+from ai.common.utils.worker_permit import WorkerPermit
 
 from ..address import validate_component_ids, validate_segment
 from ..deploy_events import broadcast_deploy_changed, broadcast_review_state, release_deployment_holds
@@ -937,47 +937,11 @@ class DeployCommands(_DeployBase):
             raise NodePackageInvalid(f'The package is over the {node_deploy._ZIP_MAX_ZIPPED // (1024 * 1024)} MB limit')
 
         standing_pre = session_standing(getattr(self, '_account_info', None))
-        loop = asyncio.get_running_loop()
         upload_sem = app_deploy.deploy_upload_semaphore()
         await upload_sem.acquire()
-        sem_released = False
-        handed_to_worker = False
-
-        def _release_upload_sem() -> None:
-            nonlocal sem_released
-            if sem_released:
-                return
-            sem_released = True
-            upload_sem.release()
-
-        async def _to_thread_guarded(fn: Any, *fn_args: Any) -> Any:
-            """Run ``fn`` in the worker thread pool, retaining the upload permit until the worker exits."""
-            nonlocal handed_to_worker
-            worker_done = False
-
-            def _on_worker_exit() -> None:
-                nonlocal worker_done
-                worker_done = True
-                if handed_to_worker:
-                    _release_upload_sem()
-
-            def _wrapped() -> Any:
-                try:
-                    return fn(*fn_args)
-                finally:
-                    if not loop.is_closed():
-                        try:
-                            loop.call_soon_threadsafe(_on_worker_exit)
-                        except RuntimeError:
-                            pass
-
-            fut = loop.run_in_executor(None, _wrapped)
-            try:
-                return await asyncio.shield(fut)
-            except BaseException:
-                if not worker_done:
-                    handed_to_worker = True
-                raise
+        # The upload permit is kept until a worker thread exits, even if this caller is cancelled
+        permit = WorkerPermit(upload_sem.release)
+        _to_thread_guarded = permit.run
 
         try:
             # Re-verify session & permission after potentially waiting on the upload semaphore.
@@ -1026,8 +990,7 @@ class DeployCommands(_DeployBase):
                 request, args, self._registry_id(node['nodeId']), artifact, {'node': node}, write_content
             )
         finally:
-            if not handed_to_worker:
-                _release_upload_sem()
+            permit.release_unless_handed()
 
     async def _add_version(
         self,

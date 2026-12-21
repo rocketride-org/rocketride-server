@@ -87,6 +87,7 @@ from ai.constants import (
 from ai.account.audience import parse_owner
 from ai.account.roots import format_root
 from ai.account.store import StorageError, StorageNotFoundError
+from ai.common.utils.worker_permit import WorkerPermit
 from .run_log_seal import ESCAPE, SEAL_STAMP, SEAL_VERSION, TOKEN_END, TOKEN_START, escape_record, is_sealed_record
 from .task_home import _is_link_status, _server_running
 
@@ -3195,7 +3196,6 @@ class RunLogReader:
         sem: Optional[asyncio.Semaphore] = None
         sem_held = False
         admission_released = False
-        handed_to_worker = False
 
         def _release_admission() -> None:
             nonlocal admission_released, sem_held, lock_held
@@ -3212,34 +3212,9 @@ class RunLogReader:
             if entry[1] <= 0 and loop_locks.get(cache_key) is entry:
                 loop_locks.pop(cache_key, None)
 
-        async def _run_in_executor_guarded(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-            """Run ``fn(*args, **kwargs)`` on the executor, keeping load admission until the worker thread exits."""
-            nonlocal handed_to_worker
-            worker_done = False
-
-            def _on_worker_exit() -> None:
-                nonlocal worker_done
-                worker_done = True
-                if handed_to_worker:
-                    _release_admission()
-
-            def _wrapped() -> Any:
-                try:
-                    return fn(*args, **kwargs)
-                finally:
-                    if not loop.is_closed():
-                        try:
-                            loop.call_soon_threadsafe(_on_worker_exit)
-                        except RuntimeError:
-                            pass
-
-            fut = loop.run_in_executor(None, _wrapped)
-            try:
-                return await asyncio.shield(fut)
-            except BaseException:
-                if not worker_done:
-                    handed_to_worker = True
-                raise
+        # The read admission is kept until a worker thread exits, even if this caller is cancelled
+        permit = WorkerPermit(_release_admission)
+        _run_in_executor_guarded = permit.run
 
         try:
             await lock.acquire()
@@ -3301,8 +3276,7 @@ class RunLogReader:
             _READ_CACHE.put(cache_key, decoded, expected_generation=gen)
             return decoded
         finally:
-            if not handed_to_worker:
-                _release_admission()
+            permit.release_unless_handed()
 
     @staticmethod
     def _seg_last_seq(seg: Dict[str, Any], segments: List[Dict[str, Any]]) -> int:
