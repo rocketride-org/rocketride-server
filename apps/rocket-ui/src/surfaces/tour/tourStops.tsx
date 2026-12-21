@@ -275,13 +275,16 @@ export function builderFinish(onScreen: (selector: string) => boolean): IGuidedT
 /**
  * The Coder tour's stops for the screen as it is: a stop whose elements are
  * all hidden (the closed compact sidebar) is left out. One with no element yet
- * is kept: the tour waits for it and passes it over itself.
+ * is kept: the tour waits for it and passes it over itself. The home stop is
+ * the exception: its button is drawn only while the sidebar panel is open, so
+ * with the panel closed it never comes, and the tour would open on step 2.
  *
  * @param putAway - Whether a selector matches only hidden elements.
+ * @param absent - Whether a selector matches no element at all.
  * @returns The stops, in order.
  */
-export function coderStops(putAway: (selector: string) => boolean): IGuidedTourStop[] {
-	return CODER_STOPS.filter((stop) => !putAway(stop.selector));
+export function coderStops(putAway: (selector: string) => boolean, absent: (selector: string) => boolean = isAbsent): IGuidedTourStop[] {
+	return CODER_STOPS.filter((stop) => !putAway(stop.selector) && !(stop.id === 'home' && absent(stop.selector)));
 }
 
 /**
@@ -323,6 +326,17 @@ export function isOnScreen(selector: string): boolean {
 		const r = el.getBoundingClientRect();
 		return r.width > 0 && r.height > 0 && r.right > 0 && !isHidden(el);
 	});
+}
+
+/**
+ * Whether a selector matches no element at all. False without a page.
+ *
+ * @param selector - A CSS selector.
+ * @returns True when nothing matches.
+ */
+export function isAbsent(selector: string): boolean {
+	if (typeof document === 'undefined') return false;
+	return document.querySelectorAll(selector).length === 0;
 }
 
 /**

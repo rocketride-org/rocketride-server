@@ -378,7 +378,18 @@ test('Coder in the compact layout with the drawer closed leaves out the sidebar 
 
 test('Coder keeps a stop whose element is not on the page yet: the tour waits for it and passes it over itself', () => {
 	onPage({ [CODER_MAIN[0]]: [shown] }, () => {
-		assert.deepEqual(tourFor('coder', isOnScreen).stops, CODER_STOPS);
+		assert.deepEqual(tourFor('coder', isOnScreen).stops, CODER_STOPS.filter((s) => s.id !== 'home'));
+	});
+});
+
+test('Coder with the sidebar panel closed has no home button, so the tour starts on its modules', () => {
+	const home = CODER_STOPS.find((s) => s.id === 'home')!.selector;
+	const page: Record<string, FakeElement[]> = {};
+	for (const selector of [...CODER_SIDEBAR, ...CODER_MAIN]) if (selector !== home) page[selector] = [shown];
+	onPage(page, () => {
+		const stops = tourFor('coder', isOnScreen).stops;
+		assert.equal(stops[0].id, 'toolbar');
+		assert.deepEqual(stops.map((s) => s.id), ['toolbar', 'sidebar', 'editors', 'docs', 'account', 'status-bar']);
 	});
 });
 
