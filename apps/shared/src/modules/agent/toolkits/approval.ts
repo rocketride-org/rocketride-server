@@ -883,7 +883,8 @@ function consentUses(o: unknown): string {
 
 /**
  * What a consent answer hands over beyond the use itself: each use by a node
- * that is not a platform node gives that node the connection's key.
+ * that is not a platform node gives that node the connection's key. A use that
+ * does not say it is a platform node counts as one that is not, as the server stores it.
  *
  * @param o - The call's parameters object.
  * @returns One sentence per such use, each ending in a space; empty when there is none.
@@ -891,7 +892,7 @@ function consentUses(o: unknown): string {
 function consentKeysHanded(o: unknown): string {
 	const uses = isJsonObject(o) && Array.isArray(o.uses) ? o.uses : [];
 	return uses
-		.filter((use) => isJsonObject(use) && use.platformNode === false)
+		.filter((use) => isJsonObject(use) && use.platformNode !== true)
 		.map((use) => `${field(use, 'provider')} is not a platform node: it receives the key of ${field(use, 'name')} itself. `)
 		.join('');
 }

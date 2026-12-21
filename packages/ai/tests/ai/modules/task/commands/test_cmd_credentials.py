@@ -387,7 +387,10 @@ class _AdminKeyring(_Keyring):
         if 'scopes' in changes:
             # As the protocol has it: the map given replaces the whole map held
             changes['scopes'] = dict(changes['scopes'])
-        row = dataclasses.replace(row, updated_at=ADDED + timedelta(hours=1), **changes)
+        # As the protocol has it: every write moves the revision
+        row = dataclasses.replace(
+            row, updated_at=ADDED + timedelta(hours=1), revision=str(int(row.revision) + 1), **changes
+        )
         if row_check is not None:
             # As the protocol has it: the row this write would keep, and the secret it would hold, before anything
             # is written; a refusal writes nothing
@@ -2728,7 +2731,8 @@ async def test_update_renames_reseals_moves_and_disables_in_the_callers_org(keyr
         'canEdit': True,
         # Disabled, and still the one its name finds for the person: a run naming it is refused, not sent on
         'used': True,
-        'revision': '0',
+        # The update moved it: what the next edit saves against
+        'revision': '1',
         # A new key: where it goes
         'sendingTo': {'url': 'https://q2.example.com'},
     }
@@ -2881,7 +2885,7 @@ async def test_a_disable_written_while_an_enable_reads_the_grant_stands(keyring,
     def disabled_after_the_read(row_id):
         held = opened(row_id)
         # Another request's disable commits between the enable's grant read and its mark
-        keyring.rows[row_id] = dataclasses.replace(keyring.rows[row_id], status='disabled', revision='1')
+        keyring.update(row_id, org_id=keyring.rows[row_id].org_id, status='disabled')
         return held
 
     monkeypatch.setattr(keyring, 'secret', disabled_after_the_read)

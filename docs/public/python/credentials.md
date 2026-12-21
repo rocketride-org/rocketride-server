@@ -161,9 +161,13 @@ an empty list allows nothing.
   for the setting.
 - The PostgreSQL, MySQL and MariaDB connections have a plain boolean field
   `mayWrite` ("May write", true for a new connection: one that must only read
-  sets it to false). Reads use the read-only login when the connection has one,
-  else the main login; writes use the main login and need `mayWrite`. With it
-  false the node refuses its own writes before anything is sent.
+  sets it to false). With it false the node reads with the read-only login when
+  the connection has one, else the main login, and refuses its own writes before
+  anything is sent. With it true the node uses the main login for its reads too,
+  a vector store's searches and the SQL a database node is given included; only
+  the queries a database node generates (SQL a model wrote) run on the read-only
+  login when the connection has one. Writes use the main login and need
+  `mayWrite`.
 
 ## Sharing and overriding
 

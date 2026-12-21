@@ -99,7 +99,7 @@ endpoint host, like every model. Open-weight identifiers use `org/model-name`, s
 The node has no `apikey` or endpoint URL field and holds no key. Its service declares a
 `gmi` credential, so the key is the one held by an **Agent Connections** connection of
 the GMI Cloud type: add one in Settings → Agent Connections with your GMI Cloud API key
-and the endpoint host, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas, or one whose settings are opened while it names none, takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you).
+and the endpoint host, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings).
 
 **The connection's endpoint host picks where requests go.** It is the part of the
 endpoint URL before `.gmi-serving.com` (up to three labels); the type appends

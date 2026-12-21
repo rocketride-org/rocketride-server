@@ -89,7 +89,7 @@ output token limit (at least 1,024). The custom defaults are 131,072 total token
 The node has no `apikey`, `region` or `base_url` field and holds no key. Its service
 declares a `dashscope` credential, so the key is the one held by an **Agent Connections**
 connection of the Alibaba DashScope type: add one in Settings → Agent Connections with
-your DashScope API key and the URL of the region that issued it, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas, or one whose settings are opened while it names none, takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you).
+your DashScope API key and the URL of the region that issued it, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings).
 
 **The connection's URL picks the region.** Enter the region's host, without the
 `/compatible-mode/v1` path (the type adds it):

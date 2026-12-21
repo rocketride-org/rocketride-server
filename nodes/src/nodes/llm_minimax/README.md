@@ -64,7 +64,7 @@ model, for example `MiniMax-M4` in place of `MiniMax-M3` or `MiniMax-M2.7`, or `
 The node has no `apikey` or server URL field and holds no key. Its service declares a
 `minimax` credential, so the key is the one held by an **Agent Connections** connection
 of the MiniMax type: add one in Settings → Agent Connections with your MiniMax API key
-and the region that issued it, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas, or one whose settings are opened while it names none, takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you).
+and the region that issued it, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings).
 
 **The connection's region picks the host.** The type adds the `/v1` path:
 
