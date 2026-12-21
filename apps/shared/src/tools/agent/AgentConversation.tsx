@@ -95,9 +95,6 @@ export const STARTERS: ReadonlyArray<{ label: string; text: string }> = [
  * Fills a prompt box that is on screen, as typing would: its value is set through the element's own setter
  * and an input event bubbles from it, so React's onChange stores the draft and the conversation hears the
  * box change; then the box takes the focus with the cursor at the end. A disabled box is left alone.
- *
- * @param box - The prompt box.
- * @param text - What it holds afterwards.
  */
 export function fillPromptBox(box: HTMLTextAreaElement, text: string): void {
 	if (box.getAttribute('disabled') !== null) return;
@@ -217,20 +214,13 @@ const readOffers = () => readModelOffers(getClient);
 /** The chat's turn controls, as useChatMessages returns them. */
 type TurnControls = ReturnType<typeof useChatMessages>['turn'];
 
-/** A counter a keystroke bumps; the status report reads it through useSyncExternalStore. */
-interface Pulse {
-	readonly get: () => number;
-	readonly subscribe: (listener: () => void) => () => void;
-	readonly bump: () => void;
-}
-
-/** A new pulse, one per conversation view. */
-function createPulse(): Pulse {
+/** A counter a keystroke bumps, one per conversation view; the status report reads it through useSyncExternalStore. */
+function createPulse() {
 	let count = 0;
 	const listeners = new Set<() => void>();
 	return {
 		get: () => count,
-		subscribe: (listener) => {
+		subscribe: (listener: () => void) => {
 			listeners.add(listener);
 			return () => {
 				listeners.delete(listener);
@@ -243,11 +233,11 @@ function createPulse(): Pulse {
 	};
 }
 
+type Pulse = ReturnType<typeof createPulse>;
+
 /**
  * The welcome's mascot, which follows this conversation's state by itself, so a change of state redraws it
  * and not the conversation.
- *
- * @param props.sessionId - The conversation.
  */
 const SessionMascot: React.FC<{ sessionId: string }> = ({ sessionId }) => <AgentMascot state={useAgentSessionState(sessionId)} size={60} zoom={1.35} />;
 
@@ -265,10 +255,9 @@ const SessionMascot: React.FC<{ sessionId: string }> = ({ sessionId }) => <Agent
  * @param props.isTyping - A turn runs.
  * @param props.asks - How many cards wait in the running turn.
  * @param props.lastIsError - The thread ends on an error row added since the conversation opened.
- * @param props.draft - The chat's shared draft, when it has one.
+ * @param props.draft - The chat's shared draft.
  * @param props.phase - The turn slot's phase.
  * @param props.returned - Text the chat last handed back to the box.
- * @param props.boxText - The last box text seen, for a chat with no shared draft.
  * @param props.pulse - Bumped on each keystroke and start screen draft write.
  * @param props.startWaiting - The start screen waits on the person.
  */
@@ -280,10 +269,9 @@ const StatusReport: React.FC<{
 	draft: TurnControls['draft'];
 	phase: TurnControls['phase'];
 	returned: TurnControls['returned'];
-	boxText: React.MutableRefObject<string>;
 	pulse: Pulse;
 	startWaiting: boolean;
-}> = ({ session, isTyping, asks, lastIsError, draft, phase, returned, boxText, pulse, startWaiting }) => {
+}> = ({ session, isTyping, asks, lastIsError, draft, phase, returned, pulse, startWaiting }) => {
 	const sessionId = session.sessionId;
 	// step: hold the session open before reporting (a report counts only while the session is held; an
 	// effect declared first runs first)
@@ -311,7 +299,7 @@ const StatusReport: React.FC<{
 		// Stop, or text handed back to the box (Stop's queued messages, Edit), means the turn did not just finish
 		if (phase === 'stopping' || (returned !== lastReturned.current && (isTyping || ended))) stopped.current = true;
 		lastReturned.current = returned;
-		const drafted = (draft ? draft.get() : boxText.current).trim() !== '';
+		const drafted = !!draft?.get().trim();
 		if (drafted) {
 			cancelRelease();
 			listening.current = true;
@@ -330,7 +318,7 @@ const StatusReport: React.FC<{
 		}
 		const base: AgentMascotState = waiting ? 'needs-you' : isTyping ? 'thinking' : listening.current ? 'listening' : lastIsError ? 'stuck' : 'ready';
 		reportAgentSession(sessionId, { state: ended && !stopped.current && base === 'ready' ? 'done' : base });
-	}, [sessionId, isTyping, waiting, lastIsError, draft, phase, returned, inputs, boxText, pulse, cancelRelease]);
+	}, [sessionId, isTyping, waiting, lastIsError, draft, phase, returned, inputs, pulse, cancelRelease]);
 	return null;
 };
 
@@ -428,16 +416,11 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 
 	// step: report this session's state from a child that draws nothing (StatusReport, below), so a keystroke
 	// redraws it and never the thread. The prompt box's input events bubble out of the chat to the root here,
-	// which keeps the box's text and pulses the reporter; nothing here changes state on a keystroke
+	// which pulses the reporter; nothing here changes state on a keystroke
 	const pulse = useMemo(createPulse, []);
-	// The last box text seen, for a chat with no shared draft
-	const boxText = useRef('');
 	const handleInput = useCallback(
 		(e: React.FormEvent<HTMLDivElement>) => {
-			const box = e.target as HTMLTextAreaElement;
-			if (box.tagName !== 'TEXTAREA') return;
-			boxText.current = box.value;
-			pulse.bump();
+			if ((e.target as HTMLElement).tagName === 'TEXTAREA') pulse.bump();
 		},
 		[pulse]
 	);
@@ -512,7 +495,7 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 	// the welcome then: only one prompt box is ever on screen
 	const startScreen = findAgentHost()?.startScreen;
 	const startSource = startScreen ?? NO_START_SCREEN;
-	const startShown = useSyncExternalStore(startSource.subscribe, startSource.shown) && !!startScreen;
+	const startShown = useSyncExternalStore(startSource.subscribe, startSource.shown);
 	const StartView = startScreen?.View;
 	const composerHidden = startShown && messages.length === 0 && !isTyping;
 	// A send from the start screen: the composer that shows next takes the focus (below)
@@ -581,7 +564,7 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 			{watch && <AgentWatchSlot place={watch} variant="strip" />}
 			<ChatView messages={shown} isTyping={isTyping} isConnected={isConnected} onSend={handleSend} placeholder="Reply to the agent..." emptySlot={emptySlot} controlsRow={composerControls} turn={controls} onCardAction={handleCardAction} composerHidden={composerHidden} />
 			{/* After the chat: its effects run after the box's, which has stored the draft by then */}
-			<StatusReport session={session} isTyping={isTyping} asks={controls.asks?.length ?? 0} lastIsError={lastIsError} draft={controls.draft} phase={controls.phase} returned={controls.returned} boxText={boxText} pulse={pulse} startWaiting={startWaiting && composerHidden} />
+			<StatusReport session={session} isTyping={isTyping} asks={controls.asks?.length ?? 0} lastIsError={lastIsError} draft={controls.draft} phase={controls.phase} returned={controls.returned} pulse={pulse} startWaiting={startWaiting && composerHidden} />
 		</div>
 	);
 };

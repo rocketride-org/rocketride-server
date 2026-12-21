@@ -4,24 +4,14 @@
 // =============================================================================
 
 /**
- * The start screen's prompt while no model can answer it. The box is never blocked: a prompt sent
- * before a model is connected is kept, not sent, and goes out by itself the moment one is connected.
- * A prompt kept while the screen still draws is sent once; editing the box after it was kept replaces
- * it, and clearing the box drops it.
- *
- * What is kept is the conversation's, not the screen's: it is held per conversation for the page's
- * lifetime, so a Coder / Builder switch or a layout change that draws the start screen again finds it
- * still waiting.
+ * The start screen's prompt while no model can answer it: kept, not sent, and sent once a model is connected.
+ * It is kept per conversation for the page's lifetime, so a Coder/Builder switch or a layout remount finds it.
  */
 
 /** The prompt each conversation keeps, by session id. */
 const keptBySession = new Map<string, string>();
 
 export class KeptPrompt {
-	/**
-	 * @param sessionId - The conversation whose prompt this is.
-	 * @param send - Sends a prompt as the conversation's first message.
-	 */
 	constructor(
 		private readonly sessionId: string,
 		private readonly send: (text: string) => void
@@ -38,13 +28,7 @@ export class KeptPrompt {
 		else keptBySession.set(this.sessionId, text);
 	}
 
-	/**
-	 * A press of the start button, or Enter.
-	 *
-	 * @param text - The box's text, trimmed by the caller.
-	 * @param ready - Whether a model can answer now.
-	 * @returns 'sent' when it went out, 'kept' when it waits for a model, 'empty' when there was nothing to send.
-	 */
+	/** Start or Enter with the trimmed text: 'sent' when it went out, 'kept' when it waits for a model, 'empty' when there was nothing. */
 	submit(text: string, ready: boolean): 'sent' | 'kept' | 'empty' {
 		if (!text) return 'empty';
 		if (ready) {
@@ -56,12 +40,7 @@ export class KeptPrompt {
 		return 'kept';
 	}
 
-	/**
-	 * The box changed after a prompt was kept: what it holds now is what goes out, and an empty box
-	 * sends nothing.
-	 *
-	 * @param text - The box's text, trimmed by the caller.
-	 */
+	/** The box changed after a prompt was kept: its trimmed text is what goes out, and an empty box sends nothing. */
 	edited(text: string): void {
 		if (this.text === null) return;
 		this.keep(text || null);
@@ -72,11 +51,7 @@ export class KeptPrompt {
 		this.keep(null);
 	}
 
-	/**
-	 * A model became ready: the kept prompt goes out, once.
-	 *
-	 * @returns The prompt that was sent, or null when none was kept.
-	 */
+	/** A model became ready: the kept prompt goes out, once; returns it, or null when none was kept. */
 	ready(): string | null {
 		const text = this.text;
 		if (text === null) return null;

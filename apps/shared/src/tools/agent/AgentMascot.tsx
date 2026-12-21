@@ -4,45 +4,16 @@
 // =============================================================================
 
 /**
- * AgentMascot — the "Ringlet" Agent mascot: a small ringed planet with a face,
- * drawn as a 24-unit line glyph in `currentColor` so it inherits the rail (or
- * any host) color like every other icon. At full size it also wears a soft
- * pink anime blush under the eyes (the one non-monochrome touch).
+ * AgentMascot: the "Ringlet" agent glyph, a ringed planet with a face drawn in
+ * `currentColor` on a 24-unit canvas (with a pink blush at full size).
  *
- * Nine states cover what the agent is doing:
- *
- *   offline   — faded, broken ring, flat eyes; no engine connection (no motion)
- *   idle      — eyes closed, slow breathe; connected, no session open
- *   ready     — awake and smiling, star twinkles nearby (default)
- *   listening — big eyes looking down, small nods; the user is typing
- *   thinking  — head tilt, glancing eyes, thought dots filling in turn
- *   working   — focused eyes, a light travels around the ring
- *   needs-you — raised brows, perk-up hop, bobbing question mark
- *   done      — happy eyes, one hop and a star pop (plays ONCE, ~1.2s)
- *   stuck     — worried brows, wavy mouth, drooping ring, sweat bead
- *
- * Transitions: every part of every state is mounted ONCE and the state is a
- * class on the <svg> (`rr-mascot-s-<state>`). Parts that differ by state fade
- * (opacity) or morph (CSS transform transitions on the eyes, ring tilt, pose
- * and blush), so a state change never snaps. On top of that, a one-shot
- * Web Animations "reaction" plays on the body for the change itself — the
- * big one is entering 'listening': an anticipatory squash, a perk-up with
- * overshoot, a quick blink, a light sweeping the ring and a sparkle pop.
- * Reactions scale with the rendered size (none at rail sizes) and are skipped
- * under `prefers-reduced-motion`, which also limits the CSS to crossfades.
- * The per-state idle loop (sway, nod, ...) is swapped imperatively so the
- * outgoing loop's current pose can be blended out instead of jumping to rest.
- *
- * Styling: one shared stylesheet is injected into document.head once (by
- * element id) at module load, following the TypingIndicator pattern. Every
- * class and keyframe carries the `rr-mascot-` prefix because the rules are
- * document-global. Motion respects `prefers-reduced-motion` (scoped to the
- * mascot's own subtree only).
- *
- * 'done' is a one-shot: after the hop and star pop finish the glyph settles
- * to the 'ready' face and `onDoneSettled` fires. Completion is detected from
- * `animationend` with a timer fallback (reduced motion never fires
- * animationend). Re-entering 'done' replays it.
+ * Every part of every state is mounted once and the state is a class on the
+ * <svg> (`rr-mascot-s-<state>`), so parts fade or morph between states. At
+ * large sizes a one-shot Web Animations reaction plays on each change, and the
+ * per-state loop is swapped imperatively so the old pose blends out. Reduced
+ * motion limits all of it to crossfades. 'done' plays once, then the glyph
+ * settles to the 'ready' face itself (animationend, with a timer fallback);
+ * re-entering 'done' replays it.
  */
 
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
@@ -61,20 +32,8 @@ export interface AgentMascotProps {
 	state?: AgentMascotState;
 	/** Square size in px (the rail standard is 20). */
 	size?: number;
-	/**
-	 * Draws the glyph this much larger INSIDE the same `size` box, by cropping
-	 * the viewBox around the planet's centre. The planet sits in its 24-unit
-	 * canvas with margin, so a chrome slot can show it bigger without growing
-	 * the slot (and every layout that measures it). The stroke is divided by
-	 * the same factor so its rendered weight matches the unzoomed glyph.
-	 * Ornaments near the canvas edge (star, question mark) spill outside the
-	 * box rather than clip. Defaults to 1.
-	 */
+	/** Draws the glyph this much larger inside the same box by cropping the viewBox around the planet; edge ornaments spill out. Defaults to 1. */
 	zoom?: number;
-	/** Accessible name. When set the glyph is exposed as role="img" with a <title>; otherwise it is aria-hidden. */
-	title?: string;
-	/** Fired once each time the one-shot 'done' animation finishes. */
-	onDoneSettled?: () => void;
 }
 
 // =============================================================================
@@ -97,21 +56,13 @@ const EASE_SETTLE = 'cubic-bezier(0.2, 0, 0, 1)';
 /** Slow-in for the anticipation before a perk. */
 const EASE_ANTICIPATE = 'cubic-bezier(0.5, 0, 0.75, 0)';
 
-/**
- * Blush pink and the deeper hatch strokes over it: the mascot's one fixed
- * colour (no theme token is pink). Where color-mix is supported the
- * stylesheet mixes some `currentColor` in, so the pink comes out lighter on
- * dark themes and deeper on light ones; these raw values are the fallback.
- * Everything else draws in `currentColor`.
- */
+/** Blush pink and its hatch strokes: the one fixed colour (no theme token is pink). The CSS mixes in `currentColor` where color-mix works. */
 const BLUSH = '#ff6f9c';
 const BLUSH_HATCH = '#ff3d7f';
 
 /**
- * Ringlet stylesheet. State is a class on the <svg> (`rr-mascot-s-<state>`);
- * parts carry `rr-mascot-p-<part>` and are opacity 0 unless their state shows
- * them. `rr-mascot-t` marks the parts that transition. Reduced motion is
- * scoped to `.rr-mascot` so it never stops another SVG's animation.
+ * Document-global, hence the `rr-mascot-` prefix. Parts (`rr-mascot-p-<part>`) are hidden unless their state
+ * shows them; `rr-mascot-t` parts transition. Reduced motion is scoped to `.rr-mascot`.
  */
 const MASCOT_CSS = `
 .rr-mascot{--rr-mascot-perk:${EASE_PERK};--rr-mascot-settle:${EASE_SETTLE}}
@@ -140,9 +91,6 @@ const MASCOT_CSS = `
 .rr-mascot-s-thinking .rr-mascot-p-ring,
 .rr-mascot-s-thinking .rr-mascot-p-m-hmm,
 .rr-mascot-s-thinking .rr-mascot-p-dots,
-.rr-mascot-s-working .rr-mascot-p-ring-light,
-.rr-mascot-s-working .rr-mascot-p-m-flat,
-.rr-mascot-s-working .rr-mascot-p-b-focus,
 .rr-mascot-s-needs-you .rr-mascot-p-ring,
 .rr-mascot-s-needs-you .rr-mascot-p-m-flat,
 .rr-mascot-s-needs-you .rr-mascot-p-b-raised,
@@ -155,7 +103,6 @@ const MASCOT_CSS = `
 .rr-mascot-s-stuck .rr-mascot-p-m-wavy,
 .rr-mascot-s-stuck .rr-mascot-p-b-worried,
 .rr-mascot-s-stuck .rr-mascot-p-sweat{opacity:1;transition:opacity .16s ease-out .09s}
-.rr-mascot-s-working .rr-mascot-p-ring{opacity:.3;transition:opacity .16s ease-out .09s}
 
 .rr-mascot-tilt{transform-box:view-box;transform-origin:12px 12px;transform:rotate(-12deg)}
 .rr-mascot-s-listening .rr-mascot-tilt{transform:rotate(-16deg)}
@@ -167,7 +114,6 @@ const MASCOT_CSS = `
 .rr-mascot-s-listening .rr-mascot-eye-l{transform:translate(-.1px,.5px) scale(1.23,1.235)}
 .rr-mascot-s-listening .rr-mascot-eye-r{transform:translate(.1px,.5px) scale(1.23,1.235)}
 .rr-mascot-s-thinking .rr-mascot-eye{transform:translate(.6px,-.7px)}
-.rr-mascot-s-working .rr-mascot-eye{transform:translateY(.4px) scale(1.077,.706)}
 .rr-mascot-s-needs-you .rr-mascot-eye{transform:translateY(.3px) scale(1.31,1)}
 .rr-mascot-lids,.rr-mascot-blinker{transform-box:fill-box;transform-origin:50% 50%}
 .rr-mascot-s-ready .rr-mascot-blinker,.rr-mascot-s-listening .rr-mascot-blinker,.rr-mascot-s-needs-you .rr-mascot-blinker,.rr-mascot-s-stuck .rr-mascot-blinker{animation:rr-mascot-blink 5.5s infinite}
@@ -178,7 +124,6 @@ const MASCOT_CSS = `
 .rr-mascot-s-ready .rr-mascot-blush{opacity:.8}
 .rr-mascot-s-listening .rr-mascot-blush{opacity:1;transform:translateY(.35px) scale(1.12)}
 .rr-mascot-s-thinking .rr-mascot-blush{opacity:.7;transform:translate(.4px,-.4px)}
-.rr-mascot-s-working .rr-mascot-blush{opacity:.6;transform:translateY(.2px)}
 .rr-mascot-s-needs-you .rr-mascot-blush{opacity:.8;transform:translateY(.2px)}
 .rr-mascot-s-done .rr-mascot-blush{opacity:1;transform:translateY(-.1px) scale(1.08)}
 .rr-mascot-s-stuck .rr-mascot-blush{opacity:.45}
@@ -211,8 +156,6 @@ const MASCOT_CSS = `
 .rr-mascot-s-done .rr-mascot-star{animation:rr-mascot-pop-once ${DONE_MS}ms ease-out 1 both}
 @keyframes rr-mascot-pop-once{0%{transform:scale(0) rotate(-45deg);opacity:0}40%{transform:scale(1.25) rotate(0);opacity:1}70%,100%{transform:scale(1);opacity:1}}
 .rr-mascot-sparkle{opacity:0}
-.rr-mascot-s-working .rr-mascot-dash{animation:rr-mascot-dash 1.8s linear infinite}
-@keyframes rr-mascot-dash{to{stroke-dashoffset:-100}}
 .rr-mascot-dot{transform-box:fill-box;transform-origin:50% 50%;opacity:.2}
 .rr-mascot-s-thinking .rr-mascot-dot{animation:rr-mascot-dot 2.4s ease-in-out infinite}
 .rr-mascot-s-thinking .rr-mascot-d2{animation-delay:.4s}.rr-mascot-s-thinking .rr-mascot-d3{animation-delay:.8s}
@@ -233,12 +176,7 @@ const MASCOT_CSS = `
 }
 `;
 
-/**
- * Injects the mascot stylesheet exactly once.
- *
- * Guarded against non-DOM environments and repeated insertion (repeat mounts
- * and duplicate module copies find the existing element by id and skip).
- */
+/** Injects the stylesheet once (found by id, so duplicate module copies skip it); a no-op outside the DOM. */
 function injectStyles(): void {
 	if (typeof document === 'undefined' || document.getElementById(STYLE_ID)) return;
 	const el = document.createElement('style');
@@ -247,23 +185,14 @@ function injectStyles(): void {
 	document.head.appendChild(el);
 }
 
-// Inject once at module load (safe no-op outside the DOM). Same reasoning as
-// TypingIndicator: render-body injection breaks render purity, and a mount
-// effect would start the animations one frame late.
+// At module load, as TypingIndicator does: not in render (purity) and not in an effect (one frame late).
 injectStyles();
 
 // =============================================================================
 // GEOMETRY
 // =============================================================================
 
-/**
- * Below this many rendered px per canvas unit the glyph draws in its compact
- * form: ~36px and under, i.e. every chrome slot. There the mouth, brows and
- * blush are ~1px marks that smear the face into the outline, so they drop
- * out; the body takes a faint tint and the ring a heavier stroke so the
- * silhouette reads as a ringed planet first. Eyes and the state ornaments
- * (star, dots, question mark, sweat, ring light) stay.
- */
+/** Below this many rendered px per unit (~36px, every chrome slot) the compact form drops mouth, brows and blush, tints the body and thickens the ring. */
 const COMPACT_MAX_PX_PER_UNIT = 1.5;
 
 /** Ring stroke relative to the outline stroke in the compact form. */
@@ -304,7 +233,6 @@ const LOOPS: Record<Shown, string> = {
 	ready: 'rr-mascot-sway',
 	listening: 'rr-mascot-nod',
 	thinking: 'rr-mascot-ponder',
-	working: '',
 	'needs-you': 'rr-mascot-perk',
 	done: 'rr-mascot-hop-once',
 	stuck: 'rr-mascot-wobble',
@@ -390,17 +318,6 @@ function reactionFor(from: Shown, to: Shown, d: number): Reaction | null {
 			],
 		};
 	}
-	if (to === 'working') {
-		// Dip in and lock on.
-		return {
-			ms: 420,
-			body: [
-				{ offset: 0, transform: tf(), easing: EASE_SETTLE },
-				{ offset: 0.35, transform: tf(0.3 * d, 1 + 0.02 * d, 1 - 0.03 * d), easing: EASE_SETTLE },
-				{ offset: 1, transform: tf() },
-			],
-		};
-	}
 	// Default: a small lift and settle (waking up, leaning into a thought, ...).
 	return {
 		ms: 440,
@@ -445,7 +362,7 @@ const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : use
  *
  * @param props - {@link AgentMascotProps}.
  */
-export const AgentMascot: React.FC<AgentMascotProps> = ({ state = 'ready', size = 20, zoom = 1, title, onDoneSettled }) => {
+export const AgentMascot: React.FC<AgentMascotProps> = ({ state = 'ready', size = 20, zoom = 1 }) => {
 	// Derive "entered done" from the prop during render (React's sanctioned
 	// prev-prop pattern) so a re-entry replays without a one-frame flash of
 	// the settled face.
@@ -460,10 +377,6 @@ export const AgentMascot: React.FC<AgentMascotProps> = ({ state = 'ready', size 
 		}
 	}
 
-	// Keep the latest callback without re-arming the timer when it changes identity.
-	const onDoneSettledRef = useRef(onDoneSettled);
-	onDoneSettledRef.current = onDoneSettled;
-
 	// The run that already settled, so animationend and the timer fire it only once.
 	const settledRunRef = useRef(0);
 
@@ -471,7 +384,6 @@ export const AgentMascot: React.FC<AgentMascotProps> = ({ state = 'ready', size 
 		if (settledRunRef.current === doneRun) return;
 		settledRunRef.current = doneRun;
 		setSettled(true);
-		onDoneSettledRef.current?.();
 	}, [doneRun]);
 
 	const playingDone = state === 'done' && !settled;
@@ -584,7 +496,6 @@ export const AgentMascot: React.FC<AgentMascotProps> = ({ state = 'ready', size 
 		}
 	}, [shown]);
 
-	const labelled = !!title;
 	const svgClass = `rr-mascot rr-mascot-s-${shown}${compact ? ' rr-mascot-compact' : ''}`;
 	const eye = (side: 'l' | 'r', cx: number) => (
 		<g className={`rr-mascot-t rr-mascot-eye rr-mascot-eye-${side}`}>
@@ -598,8 +509,7 @@ export const AgentMascot: React.FC<AgentMascotProps> = ({ state = 'ready', size 
 		</>
 	);
 	return (
-		<svg xmlns="http://www.w3.org/2000/svg" {...(labelled ? { role: 'img' } : { 'aria-hidden': true })} focusable="false" width={size} height={size} viewBox={`${origin} ${origin} ${span} ${span}`} overflow={zoom > 1 ? 'visible' : undefined} className={svgClass} style={compact ? ({ '--rr-mascot-ring-w': `${ringWidth}px` } as React.CSSProperties) : undefined} fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round">
-			{labelled && <title>{title}</title>}
+		<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false" width={size} height={size} viewBox={`${origin} ${origin} ${span} ${span}`} overflow={zoom > 1 ? 'visible' : undefined} className={svgClass} style={compact ? ({ '--rr-mascot-ring-w': `${ringWidth}px` } as React.CSSProperties) : undefined} fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round">
 			<defs>
 				{/* The planet outline is knocked out where the ring crosses in front of it, so the
 				    ring reads as passing in front rather than as a line drawn through a circle. The
@@ -624,7 +534,6 @@ export const AgentMascot: React.FC<AgentMascotProps> = ({ state = 'ready', size 
 							<g className="rr-mascot-t rr-mascot-tilt">
 								<path className="rr-mascot-ring rr-mascot-p rr-mascot-p-ring" d={RING_D} />
 								<path className="rr-mascot-ring rr-mascot-p rr-mascot-p-ring-dashed" pathLength={100} strokeDasharray="5 7" d={RING_D} />
-								<path className="rr-mascot-ring rr-mascot-p rr-mascot-p-ring-light rr-mascot-dash" pathLength={100} strokeDasharray="22 78" d={RING_D} />
 								<path ref={sweepRef} className="rr-mascot-detail rr-mascot-sweep" pathLength={100} strokeDasharray="10 90" d={RING_D} strokeWidth={strokeWidth * 1.3} />
 							</g>
 							<g className="rr-mascot-detail rr-mascot-t rr-mascot-blush">
@@ -647,7 +556,6 @@ export const AgentMascot: React.FC<AgentMascotProps> = ({ state = 'ready', size 
 							<path className="rr-mascot-detail rr-mascot-p rr-mascot-p-m-flat" d="M11.4 12.95H12.6" />
 							<path className="rr-mascot-detail rr-mascot-p rr-mascot-p-m-grin" d="M10.7 12.4Q12 13.6 13.3 12.4" />
 							<path className="rr-mascot-detail rr-mascot-p rr-mascot-p-m-wavy" d="M10.8 13Q11.4 12.5 12 13T13.2 13" />
-							<path className="rr-mascot-detail rr-mascot-p rr-mascot-p-b-focus" d="M9.4 9.4L10.9 9.7M14.6 9.4L13.1 9.7" />
 							<path className="rr-mascot-detail rr-mascot-p rr-mascot-p-b-raised" d="M9.3 8.9Q10.2 8.3 11.1 8.9M12.9 8.9Q13.8 8.3 14.7 8.9" />
 							<path className="rr-mascot-detail rr-mascot-p rr-mascot-p-b-worried" d="M9.2 9.2L10.9 8.6M14.8 9.2L13.1 8.6" />
 						</g>

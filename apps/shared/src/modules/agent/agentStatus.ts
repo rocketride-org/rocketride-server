@@ -24,37 +24,17 @@
 // AGENT STATUS — the live state behind the agent mascot
 // =============================================================================
 //
-// One store per JS realm: each open conversation holds its session open
-// while mounted (openAgentSession) and reports its own state
-// (reportAgentSession), the agent sidebar reports which session is fronted,
-// and the connection level comes from the retained `host:connection` system
-// topic. The store derives ONE aggregate state for the rail:
-//
-//   not connected      → offline
-//   no open sessions   → idle
-//   otherwise          → the most urgent session state
-//                        (needs-you > stuck > working > thinking > done >
-//                         listening > ready; ties → the focused session,
-//                         then the most recent change)
-//
-// 'done' is a transient edge: the store itself holds it for DONE_HOLD_MS and
-// then reverts that session to 'ready', so the rail and the conversation's
-// welcome mascot settle together.
+// Each open conversation holds its session open while mounted
+// (openAgentSession) and reports its own state (reportAgentSession); the agent
+// sidebar reports which session is fronted; the connection level follows the
+// retained `host:connection` topic. The rail shows one aggregate: offline when
+// not connected, idle with no open sessions, otherwise the most urgent session
+// state (PRIORITY; ties go to the focused session, then the latest change).
+// 'done' reverts to 'ready' after DONE_HOLD_MS.
 //
 // The store is anchored on globalThis, not module scope: Module Federation
-// can load this module once per remote, and module-scoped singletons then
-// silently split (the ConnectionManager lesson).
-//
-// NOT MIRRORED ON THE SHELL BUS (deliberately). In the cloud host the rail
-// (RocketApp), the agent sidebar and every conversation frame share the
-// framework root's realm, so this in-realm store is the single source and a
-// retained topic would add a hop with no reader. In VS Code each
-// conversation is its own webview realm; publishing `agent:status` from each
-// would make N writers of one topic — the multi-writer last-wins fight the
-// retained doctrine forbids — and nothing there renders the aggregate yet.
-// When a cross-realm reader appears, the aggregate belongs to ONE writer
-// (an extension-host aggregator fed per-session reports over a bus op), publishing
-// a static `agent:status` topic.
+// can load this module once per remote. It is not mirrored on the shell bus:
+// nothing outside this realm reads the aggregate.
 // =============================================================================
 
 import { useSyncExternalStore } from 'react';
@@ -64,12 +44,8 @@ import { ConnectionManager, HOST_CONNECTION_TOPIC } from 'shell';
 // TYPES
 // =============================================================================
 
-/**
- * The mascot's states. Mirrors (structurally identical to) AgentMascotState
- * in tools/agent/AgentMascot.tsx — declared here so the modules layer does
- * not import from the tools layer.
- */
-export type AgentMascotState = 'offline' | 'idle' | 'ready' | 'listening' | 'thinking' | 'working' | 'needs-you' | 'done' | 'stuck';
+/** The mascot's states (AgentMascot re-exports this type, so the modules layer never imports the tools layer). */
+export type AgentMascotState = 'offline' | 'idle' | 'ready' | 'listening' | 'thinking' | 'needs-you' | 'done' | 'stuck';
 
 /** The derived aggregate the rail renders. */
 export type AgentStatus = {
@@ -77,8 +53,6 @@ export type AgentStatus = {
 	state: AgentMascotState;
 	/** The session that drove `state` (absent for offline/idle). */
 	sessionId?: string;
-	/** Epoch ms of the last change to `state`/`sessionId`. */
-	since: number;
 };
 
 /** A per-session report. Each field is optional; omitted fields keep their value. */
@@ -108,7 +82,6 @@ interface StoreRecord {
 	connectionBound: boolean;
 	listeners: Set<() => void>;
 	snapshot?: AgentStatus;
-	last?: AgentStatus;
 }
 
 // =============================================================================
@@ -119,7 +92,7 @@ interface StoreRecord {
 export const DONE_HOLD_MS = 1500;
 
 /** Most urgent first — the aggregate picks the earliest present. A question comes before an error: the person can answer it now, and an error in another conversation must not hide it. */
-const PRIORITY: AgentMascotState[] = ['needs-you', 'stuck', 'working', 'thinking', 'done', 'listening', 'ready'];
+const PRIORITY: AgentMascotState[] = ['needs-you', 'stuck', 'thinking', 'done', 'listening', 'ready'];
 
 /** The globalThis anchor (one store per realm, across MF remotes). */
 const STORE_KEY = Symbol.for('rocketride.agent.status');
@@ -177,7 +150,7 @@ function ensureConnectionBinding(st: StoreRecord): void {
  * @param st - The store.
  * @returns The aggregate state and the session behind it.
  */
-function derive(st: StoreRecord): { state: AgentMascotState; sessionId?: string } {
+function derive(st: StoreRecord): AgentStatus {
 	if (!st.connected) return { state: 'offline' };
 	if (st.sessions.size === 0) return { state: 'idle' };
 	let best: { id: string; entry: SessionEntry; rank: number } | undefined;
@@ -227,15 +200,8 @@ function changed(st: StoreRecord): void {
 export function getAgentStatus(): AgentStatus {
 	const st = store();
 	ensureConnectionBinding(st);
-	const prev = st.snapshot;
-	if (prev) return prev;
-	const next = derive(st);
-	// `since` survives recomputes that land on the same state + session.
-	const last = st.last;
-	const snapshot: AgentStatus = last && last.state === next.state && last.sessionId === next.sessionId ? last : { ...next, since: Date.now() };
-	st.last = snapshot;
-	st.snapshot = snapshot;
-	return snapshot;
+	if (!st.snapshot) st.snapshot = derive(st);
+	return st.snapshot;
 }
 
 /**

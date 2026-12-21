@@ -11,10 +11,10 @@
  * What a start screen needs to connect a model provider in one step, with no trip to Settings: the
  * providers in the order it offers them, which ones take only an API key (and in which field), and
  * the connect itself. A connection the server holds is not used until it is chosen for the
- * provider's agent, so connecting is: add the connection, test it where a test exists, choose it for
- * the agent at the person's own level, check the key with one tiny request where the server's test
- * cannot say, and make that provider's default model the conversation's. A step that fails undoes
- * the connection it added, so nothing is left half done without saying so.
+ * provider's agent, so connecting is: add the connection, choose it for the agent at the person's
+ * own level, check the key with one tiny request, and make that provider's default model the
+ * conversation's. A step that fails undoes the connection it added, so nothing is left half done
+ * without saying so.
  */
 
 import { flattenLeaves } from 'shell';
@@ -34,8 +34,6 @@ export const FEATURED_PROVIDERS: readonly ProviderId[] = ['anthropic', 'openai',
 /**
  * The providers as a start screen offers them: the featured ones the engine has, in their order, then
  * the rest by title, with any that takes a typed model name (OpenAI-compatible) last.
- *
- * @param providers - Every provider the engine has.
  */
 export function providerMenu(providers: readonly Provider[]): { featured: Provider[]; more: Provider[] } {
 	const featured = FEATURED_PROVIDERS.flatMap((id) => providers.filter((provider) => provider.id === id));
@@ -175,10 +173,10 @@ export function withoutKey(message: string, secret: string): string {
 }
 
 /**
- * Connects a provider with an API key: adds a connection of its type for the person, tests it where
- * the server has a test, chooses it for the provider's agent at the person's own level, checks the key
- * with one tiny request when the test could not say (checkKey), then sets the provider's default model.
- * A refused test, choice or check removes the connection again; when that removal fails too, the
+ * Connects a provider with an API key: adds a connection of its type for the person, chooses it for the
+ * provider's agent at the person's own level, checks the key with one tiny request (checkKey; the
+ * server's connection test answers for no type), then sets the provider's default model.
+ * A refused choice or check removes the connection again; when that removal fails too, the
  * message says where the key was saved. A save whose answer was lost (the connection dropped) looks
  * for the connection it may have added and removes it. No message ever holds the key.
  *
@@ -237,30 +235,17 @@ async function connectSteps(c: RocketRideClient, provider: Provider, keyField: s
 		}
 	};
 
-	// step: a server with a test for the type says whether the provider takes the key; with none (or an older one that cannot), the key check below does
-	let tested = false;
-	try {
-		const test = await c.credentials.test(added.id);
-		if (test.available !== false && !test.ok) return await undo(`${title} did not accept this key.${test.message ? ` ${sentence(test.message)}` : ''} Check the key and try again.`);
-		tested = test.available !== false;
-	} catch {
-		// step: no test to run: the key check below asks the provider
-	}
-
 	try {
 		await chooseForAgent(c, provider.id, added.id);
 	} catch (err) {
 		return await undo(`Could not set up ${title} for the agent. ${answered(err) ? `${sentence(err)} Try again.` : NO_ANSWER}`);
 	}
 
-	// step: with no test to say, one tiny request on the provider's pipeline does: a refused key is caught
-	// here, while the key field is still on screen, and never takes the person's first prompt with it
-	if (!tested) {
-		const checked = await checkKey(c, provider);
-		if (checked === 'refused') {
-			forgetChoice(c, provider.id);
-			return await undo(`${title} did not accept this key. Check the key and try again.`);
-		}
+	// step: one tiny request on the provider's pipeline: a refused key is caught here, while the key field
+	// is still on screen, and never takes the person's first prompt with it
+	if ((await checkKey(c, provider)) === 'refused') {
+		forgetChoice(c, provider.id);
+		return await undo(`${title} did not accept this key. Check the key and try again.`);
 	}
 	setModel({ provider: provider.id, model: provider.models.default });
 	return { ok: true };

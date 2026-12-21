@@ -24,13 +24,7 @@ import type { RocketMode } from './rocketMode';
 const SEGMENT_HEIGHT = 20;
 const ICON = 13;
 
-/**
- * Below this viewport width the switch shows its icons only: beside an app's
- * actions, a labelled switch does not fit a 300px status bar. The labels are
- * clipped to 0 width, not removed, so each radio keeps its accessible name,
- * and its title still names the mode. The shell's status bar tightens at the
- * same width.
- */
+/** Below this viewport width (the shell status bar's own) the switch shows icons only; the labels are clipped, not removed, so each radio keeps its name. */
 const LABELS_MIN_VIEWPORT = 520;
 /** 0 below LABELS_MIN_VIEWPORT, no limit from it up (max() is Chrome 79, Safari 11.1, Firefox 75; the factor stays small enough for any screen). */
 const LABEL_ROOM = `max(0px, calc((100vw - ${LABELS_MIN_VIEWPORT - 0.2}px) * 1000))`;
@@ -47,8 +41,7 @@ const styles = {
 		fontFamily: 'var(--rr-font-family)',
 		fontSize: 12,
 	} as CSSProperties,
-	// the checked segment carries a transparent 1px border (padding 1px less, so both segments keep one
-	// size): forced colors paint it, so the checked side stays visible without its fill
+	// the checked side's transparent border (1px less padding) is what forced colors paint
 	segment: (on: boolean, first: boolean): CSSProperties => ({
 		display: 'inline-flex',
 		alignItems: 'center',
@@ -63,9 +56,7 @@ const styles = {
 		lineHeight: 1,
 		whiteSpace: 'nowrap',
 		fontWeight: on ? 600 : 500,
-		// the checked side is the theme's link colour as a fill, labelled in the bar's own paper: a pair that
-		// reads at AA in every theme (the button pair does not: white on cyan in RocketRide Dark); the other
-		// side keeps primary text, which the track never dims below AA
+		// link colour on the bar's paper reads at AA in every theme (the button pair does not)
 		background: on ? 'var(--rr-text-link)' : 'transparent',
 		color: on ? 'var(--rr-bg-paper)' : 'var(--rr-text-primary)',
 	}),
@@ -78,17 +69,10 @@ const styles = {
 // MODES
 // =============================================================================
 
-interface ModeOption {
-	mode: RocketMode;
-	label: string;
-	title: string;
-	Icon: typeof CodeXml;
-}
-
-const OPTIONS: readonly ModeOption[] = [
+const OPTIONS = [
 	{ mode: 'coder', label: 'Coder', title: 'Coder: every tool (files, pipelines, source control, nodes)', Icon: CodeXml },
 	{ mode: 'builder', label: 'Builder', title: 'Builder: the agent and your apps', Icon: Sparkles },
-];
+] as const;
 
 // =============================================================================
 // COMPONENTS

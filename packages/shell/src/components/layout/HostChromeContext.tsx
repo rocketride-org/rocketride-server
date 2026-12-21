@@ -40,9 +40,9 @@
 //   identity on the left and the shell status message on the right). The
 //   bar's PRESENCE is content-driven: a non-null registration shows it
 //   (AppLayout registers an empty fragment for a bare `showStatus`),
-//   nothing registered means no bar. An optional CENTRE node rides the same
+//   nothing registered means no bar. An optional centre node rides the same
 //   registration (`useStatusBarContent(node, { center })`) and mounts in the
-//   bar's fixed centre column, so it never shifts when the app slot changes.
+//   bar's fixed centre column.
 //
 // The registration API lives in a DIFFERENT context than the resolved state
 // the shell reads, so that updating the rendered content does NOT re-render
@@ -90,12 +90,6 @@ export interface HostChromeState {
 	statusBarCenter: ReactNode | null;
 }
 
-/** The app's status-bar options riding alongside the app-slot node. */
-export interface StatusBarChromeOptions {
-	/** Node for the bar's centred column, or null for none. */
-	center?: ReactNode | null;
-}
-
 /** The stable registration API apps call. Identity never changes across renders. */
 interface HostChromeApi {
 	/** Register/replace the sidebar content owned by `token`. */
@@ -103,7 +97,7 @@ interface HostChromeApi {
 	/** Clear the sidebar content if `token` still owns it. */
 	unregisterSidebarContent: (token: object) => void;
 	/** Register/replace the status-bar content owned by `token`. */
-	registerStatusBarContent: (token: object, content: ReactNode | null, options?: StatusBarChromeOptions) => void;
+	registerStatusBarContent: (token: object, content: ReactNode | null, center: ReactNode | null) => void;
 	/** Clear the status-bar content if `token` still owns it. */
 	unregisterStatusBarContent: (token: object) => void;
 }
@@ -177,9 +171,8 @@ export const HostChromeProvider: React.FC<{ children: ReactNode }> = ({ children
 			// Clear only if this token still owns the slot (last-writer-wins).
 			setSidebarSlot((cur) => (cur && cur.token === token ? null : cur));
 		},
-		registerStatusBarContent: (token, content, options) => {
+		registerStatusBarContent: (token, content, center) => {
 			// Same dedupe rule as the sidebar slot (owner, node and centre node).
-			const center = options?.center ?? null;
 			setStatusBarSlot((cur) => (cur && cur.token === token && cur.content === content && cur.center === center ? cur : { token, content, center }));
 		},
 		unregisterStatusBarContent: (token) => {
@@ -277,13 +270,10 @@ export function useSidebarContent(content: ReactNode | null, chrome?: SidebarChr
  *
  * Same ownership model as the sidebar slot: the mounted active view wins.
  *
- * The optional `options.center` node mounts in the bar's centred column. It
- * rides the same registration, so it has the same owner and lifetime.
- *
  * @param content - The status-bar node to mount, or null to declare nothing.
- * @param options - Optional centre node riding with it.
+ * @param options - `center`: node for the bar's centred column (same owner and lifetime), or null for none.
  */
-export function useStatusBarContent(content: ReactNode | null, options?: StatusBarChromeOptions): void {
+export function useStatusBarContent(content: ReactNode | null, options?: { center?: ReactNode | null }): void {
 	const api = useContext(HostChromeApiContext);
 	// Stable per-instance ownership token for last-writer-wins arbitration.
 	const tokenRef = useRef<object>({});
@@ -299,6 +289,6 @@ export function useStatusBarContent(content: ReactNode | null, options?: StatusB
 	// dedupes by node identity, so a stable node registers once.
 	const center = options?.center ?? null;
 	useLayoutEffect(() => {
-		api.registerStatusBarContent(tokenRef.current, content ?? null, { center });
+		api.registerStatusBarContent(tokenRef.current, content ?? null, center);
 	}, [api, content, center]);
 }

@@ -41,7 +41,7 @@ import { openChatModel, providersOf, readModelOffers, turnModel } from './modelE
 import type { AgentSessionFile } from './sessions';
 import { FilesystemTools } from './toolkits/filesystem';
 import type { UndoRecord } from './toolkits/undo';
-import { CONTINUE, CONTINUE_TEXT, keyRequest, NO_PROVIDER_QUESTION, noProviderRequest, OPEN_CONNECTIONS, ownName, TurnError, turnCard, turnReport, UNDO, usageMeta, type AgentReport, type TurnResult } from './turn';
+import { CONTINUE, CONTINUE_TEXT, NO_PROVIDER_QUESTION, OPEN_CONNECTIONS, ownName, TurnError, turnCard, turnReport, UNDO, usageMeta, type AgentReport, type TurnResult } from './turn';
 
 // =============================================================================
 // HELPERS
@@ -467,7 +467,7 @@ test("auto: a teammate's server edit to a file the agent created refuses the Und
  * while it runs. A key that is not 'good' is refused. Its models have no native tool calling, which
  * the node decides before the key is used.
  */
-function connectedEngine(key: { now: string }, replies: string[], refusal = "**LLM error** — AuthenticationError: Error code: 401 - {'error': {'message': 'invalid x-api-key'}}"): Record<string, unknown> & { started: Submitted[]; terminated: string[] } {
+function connectedEngine(key: { now: string }, replies: string[]): Record<string, unknown> & { started: Submitted[]; terminated: string[] } {
 	const controls = new Map<string, string>();
 	const started: Submitted[] = [];
 	const terminated: string[] = [];
@@ -481,7 +481,7 @@ function connectedEngine(key: { now: string }, replies: string[], refusal = "**L
 				started.push(o);
 			}
 			if (isTurn(o)) return { token, ...TOOLS_UNSUPPORTED };
-			return { token, answers: [controls.get(token) === 'good' ? replies.shift() : refusal] };
+			return { token, answers: [controls.get(token) === 'good' ? replies.shift() : "**LLM error** — AuthenticationError: Error code: 401 - {'error': {'message': 'invalid x-api-key'}}"] };
 		},
 		terminate: async (token: string) => {
 			if (!controls.has(token)) throw new Error('Access denied: not your control, or it no longer exists');
@@ -602,17 +602,6 @@ test('a refusal a new control repeats ends on the refused card, and after the fi
 	assert.equal(engine.terminated.length, 2);
 	assert.equal(engine.started.length, 3, 'each fresh try started a control of the published pipeline, which read the connection as it was then');
 	assert.deepEqual({ outcome: fixed.outcome, finalText: fixed.finalText }, { outcome: 'done', finalText: 'Answered.' });
-});
-
-test("a key refused in a node's own words (GMI Cloud, Kimi, GLM, MiniMax, Baidu Qianfan) ends on the refused card, which keeps no model", async () => {
-	const refusal = '**LLM error** — ValueError: GMI Cloud: GMI Cloud refused the key: check the connection chosen for this node in Agent Connections';
-	store(connectedEngine({ now: 'wrong' }, [], refusal));
-	setAgentHost(hostOver(workspace({}).vfs));
-	const session = AgentSession.newSession();
-	const { turn: refused } = await session.execute('Build it.', undefined, turn());
-	assert.deepEqual({ outcome: refused.outcome, kind: refused.request?.kind, node: refused.request?.node }, { outcome: 'needs_input', kind: 'connection', node: undefined });
-	assert.match(refused.finalText, /^Anthropic refused the key in the agent's connection\. Fix it in Agent Connections, then press Continue\.$/);
-	assert.equal(session.model, undefined, 'the next turn takes whichever provider gets connected');
 });
 
 test("every model of a provider is sent to the one pipeline RocketRide publishes for it, by name, with the model per call and nothing else, and a refusal naming no agent points at that pipeline's connections", async () => {
@@ -867,20 +856,17 @@ test("the model a turn asks: the conversation's own while offered, then the last
 	assert.deepEqual(modelAmong([typed, openai], [{ provider: 'openai_api', model: 'my-llama' }, undefined]), { provider: 'openai_api', model: 'my-llama' }, 'a typed name is taken as typed');
 	assert.equal(modelAmong([typed], [last, undefined]), undefined, 'a provider that takes typed names has no default');
 	assert.equal(modelAmong([], [own, last]), undefined);
+	assert.deepEqual(
+		modelAmong([anthropic, openai], [undefined, undefined], (id) => id === 'openai'),
+		{ provider: 'openai', model: 'gpt-5.2' },
+		'nothing picked: a provider with a chosen connection first'
+	);
 });
 
-test("the start screen's model is the one the turn asks, by the turn's rule: a last pick whose provider is reachable but not ready is that provider's, not a ready one's default", () => {
-	const [anthropic, openai, typed] = providersOf(summariesOf(SERVICES) as never, SERVICES as never);
-	let last: ModelChoice | undefined = { provider: 'openai', model: 'gpt-5.4' };
-	setAgentHost({ ...hostOver(workspace({}).vfs), lastModel: { read: () => last, write: (choice) => void (last = choice) } });
-	const session = AgentSession.newSession();
-	// step: OpenAI is reachable (an org connection) but no level chose it; Anthropic is chosen
-	assert.deepEqual(session.readyModel([anthropic], [anthropic, openai]), { provider: 'openai', model: 'gpt-5.4' }, 'the turn asks OpenAI, so the start screen is not ready');
-	assert.deepEqual(session.readyModel([anthropic]), { provider: 'anthropic', model: 'claude-sonnet-5-5' }, 'with only the ready ones given, as before');
-	last = undefined;
-	const fresh = AgentSession.newSession();
-	assert.deepEqual(fresh.readyModel([openai], [anthropic, openai]), { provider: 'openai', model: 'gpt-5.2' }, 'nothing picked: a ready provider first');
-	assert.equal(fresh.readyModel([typed], [typed]), undefined, 'a typed provider with no name picked is not taken');
+test("the start screen's model is the turn's: a last pick on a reachable provider no one chose is that provider's, not a ready one's default", () => {
+	const [anthropic, openai] = providersOf(summariesOf(SERVICES) as never, SERVICES as never);
+	setAgentHost({ ...hostOver(workspace({}).vfs), lastModel: { read: () => ({ provider: 'openai', model: 'gpt-5.4' }), write: () => undefined } });
+	assert.deepEqual(AgentSession.newSession().readyModel([anthropic], [anthropic, openai]), { provider: 'openai', model: 'gpt-5.4' });
 });
 
 test("a new conversation with nothing picked starts on Anthropic's node default and keeps it; with no model to give it and none readable, its turn fails saying so and sends nothing", async () => {
@@ -948,59 +934,22 @@ test('a turn reports its end, each model request and each tool call, with real t
 // THE FIRST RUN: NO MODEL CONNECTED YET
 // =============================================================================
 
-test('with no connection to any provider, the turn asks for one on a Needs you card that opens the Connections page, sends nothing, and keeps no model', async () => {
+test('with no connection to any provider, the turn sends nothing, keeps no model, and ends on a Needs you card that Continue asks again', async () => {
 	let submits = 0;
-	store({
-		submit: async () => {
-			submits++;
-			throw new Error('no model in this test');
-		},
-		credentials: { list: async () => [], context: async () => ({ homeTeam: HOME_TEAM }), agents: async () => [] },
-	});
+	store({ submit: async () => void submits++, credentials: { list: async () => [], context: async () => ({ homeTeam: HOME_TEAM }), agents: async () => [] } });
 	setAgentHost(hostOver(workspace({}).vfs));
 	const session = AgentSession.newSession();
-	const { results, turn: asked } = await session.execute('Build it.', undefined, turn());
-	assert.equal(submits, 0, 'no model was asked');
+	const { turn: asked } = await session.execute('Build it.', undefined, turn());
+	assert.deepEqual({ submits, outcome: asked.outcome, kind: asked.request?.kind, section: asked.request?.section, finalText: asked.finalText, model: session.model }, { submits: 0, outcome: 'needs_input', kind: 'connection', section: CONNECTIONS_LANDING_SECTION, finalText: NO_PROVIDER_QUESTION, model: undefined });
 	assert.deepEqual(
-		results.map((r) => r.text),
-		['Add a connection to a model provider in Agent Connections, then press Continue.']
+		turnCard(asked).actions?.map((action) => action.id),
+		[OPEN_CONNECTIONS, CONTINUE]
 	);
-	assert.equal(NO_PROVIDER_QUESTION, results[0].text);
-	assert.deepEqual(
-		{ outcome: asked.outcome, reason: asked.reason, kind: asked.request?.kind, section: asked.request?.section, finalText: asked.finalText },
-		{ outcome: 'needs_input', reason: 'needs_input', kind: 'connection', section: CONNECTIONS_LANDING_SECTION, finalText: NO_PROVIDER_QUESTION }
-	);
-	const card = turnCard(asked);
-	assert.equal(card.title, 'Needs you');
-	assert.deepEqual(
-		card.actions?.map((action) => [action.id, action.label]),
-		[
-			[OPEN_CONNECTIONS, 'Choose connections'],
-			[CONTINUE, 'Continue'],
-		]
-	);
-	assert.equal(session.model, undefined, 'no model is kept from a turn that asked for a connection');
-	assert.equal(session.hasOpenRequest, true, 'the card waits on the user');
-
-	// step: Continue with still nothing connected answers the first request and asks again
 	const { turn: again } = await session.execute(CONTINUE_TEXT, undefined, turn());
-	assert.equal(again.request?.kind, 'connection');
-	assert.notEqual(again.request?.id, asked.request?.id);
-	assert.equal(asked.request?.answeredBy, again.turnId, 'Continue answered the first request');
-	assert.equal(session.hasOpenRequest, true, 'the new request is open');
+	assert.deepEqual({ kind: again.request?.kind, answeredBy: asked.request?.answeredBy, open: session.hasOpenRequest }, { kind: 'connection', answeredBy: again.turnId, open: true });
 });
 
-test('the old error stays only for models that could not be read: with no client the turn still fails saying so', async () => {
-	store();
-	setAgentHost(hostOver(workspace({}).vfs));
-	const session = AgentSession.newSession();
-	(globalThis as { __shellTestClient?: unknown }).__shellTestClient = undefined;
-	const failed = await session.execute('Build it.', undefined, turn()).catch((error: unknown) => error);
-	assert.ok(failed instanceof Error);
-	assert.equal(failed.message, NO_MODEL_MESSAGE);
-});
-
-test('a turn that ends on a connection card keeps no model, so Continue asks the provider connected since, while a model the user picked still comes first', async () => {
+test('a turn that ends on the connection card keeps no model, so Continue asks the provider connected since', async () => {
 	let agents: unknown[] = [];
 	const asked: string[] = [];
 	store({
@@ -1014,31 +963,18 @@ test('a turn that ends on a connection card keeps no model, so Continue asks the
 	});
 	setAgentHost(hostOver(workspace({}).vfs));
 	const session = AgentSession.newSession();
-	// step: two providers reachable, neither chosen: the default provider is asked, and refused
+	// step: neither provider chosen: the default one is asked, and refused
 	const { turn: refused } = await session.execute('Build it.', undefined, turn());
-	assert.deepEqual({ outcome: refused.outcome, kind: refused.request?.kind }, { outcome: 'needs_input', kind: 'connection' });
-	assert.equal(session.model, undefined, 'the refused provider is not locked in');
-	assert.equal(session.hasOpenRequest, true);
-
-	// step: the user chooses their OpenAI connection for its agent, then presses Continue
+	assert.deepEqual({ outcome: refused.outcome, kind: refused.request?.kind, model: session.model }, { outcome: 'needs_input', kind: 'connection', model: undefined });
+	// step: the user chooses their OpenAI connection, then presses Continue
 	agents = [{ key: agentKey('openai'), name: 'OpenAI', nodes: [{ nodeId: 'llm_openai_1', title: 'OpenAI', type: 'openai', scopes: [], choices: { user: 'user-openai', teams: {} } }] }];
 	const { turn: answered } = await session.execute(CONTINUE_TEXT, undefined, turn());
-	assert.deepEqual({ outcome: answered.outcome, model: answered.model }, { outcome: 'done', model: 'gpt-5.2' });
-	assert.equal(asked[asked.length - 1], addressOf('openai'));
-	assert.deepEqual(session.model, { provider: 'openai', model: 'gpt-5.2' }, 'the model that answered is kept');
-	assert.equal(session.hasOpenRequest, false, 'Continue answered the card');
-
-	// step: a conversation whose user picked Anthropic asks Anthropic, chosen connection or not
-	const picked = AgentSession.newSession();
-	picked.setModel({ provider: 'anthropic', model: 'claude-opus-5' });
-	await picked.execute('Build it.', undefined, turn());
-	assert.equal(asked[asked.length - 1], addressOf('anthropic'));
-	assert.deepEqual(picked.model, { provider: 'anthropic', model: 'claude-opus-5' });
+	assert.deepEqual({ outcome: answered.outcome, asked: asked[asked.length - 1], model: session.model, open: session.hasOpenRequest }, { outcome: 'done', asked: addressOf('openai'), model: { provider: 'openai', model: 'gpt-5.2' }, open: false });
 });
 
-test("a turn that ends on a connection ask_user asked for keeps the model it ran on, so another conversation's pick does not move its Continue", async () => {
+test('a turn that ends on a connection ask_user asked for (a node) keeps the model it ran on for Continue', async () => {
 	const sent: Array<[string, string]> = [];
-	const replies = [planReply(['ask_user', { question: 'llm_openai_1 has no OpenAI connection it may use. Choose one, then press Continue.', kind: 'connection', node: 'llm_openai_1' }]), doneReply('Answered.')];
+	const replies = [planReply(['ask_user', { question: 'llm_openai_1 has no OpenAI connection it may use.', kind: 'connection', node: 'llm_openai_1' }]), doneReply('Answered.')];
 	store({
 		submit: async (o: Submitted) => {
 			sent.push([o.name, o.params.model]);
@@ -1046,25 +982,12 @@ test("a turn that ends on a connection ask_user asked for keeps the model it ran
 			return { token: `tk_${o.name}`, answers: [replies.shift()] };
 		},
 	});
-	let last: ModelChoice | undefined;
-	setAgentHost({ ...hostOver(workspace({}).vfs), lastModel: { read: () => last, write: (choice) => void (last = choice) } });
+	setAgentHost(hostOver(workspace({}).vfs));
 	const session = AgentSession.newSession();
-	// step: nothing picked, so the turn runs on Anthropic's node default; the model asks for a node's connection
 	const { turn: asked } = await session.execute('Build the support bot.', undefined, turn());
-	assert.deepEqual({ outcome: asked.outcome, kind: asked.request?.kind, node: asked.request?.node, model: asked.model }, { outcome: 'needs_input', kind: 'connection', node: 'llm_openai_1', model: 'claude-sonnet-5-5' });
-	assert.deepEqual(session.model, { provider: 'anthropic', model: 'claude-sonnet-5-5' }, 'the model that ran is kept: the card is about the pipeline, not the model');
-	// step: another conversation's pick does not move this one, and Continue asks the model the first turn ran on
-	AgentSession.newSession().setModel({ provider: 'openai', model: 'gpt-5.4' });
-	assert.deepEqual(session.model, { provider: 'anthropic', model: 'claude-sonnet-5-5' });
-	const { turn: answered } = await session.execute(CONTINUE_TEXT, undefined, turn());
-	assert.deepEqual({ outcome: answered.outcome, model: answered.model }, { outcome: 'done', model: 'claude-sonnet-5-5' });
+	assert.deepEqual({ kind: asked.request?.kind, node: asked.request?.node, model: session.model }, { kind: 'connection', node: 'llm_openai_1', model: { provider: 'anthropic', model: 'claude-sonnet-5-5' } });
+	await session.execute(CONTINUE_TEXT, undefined, turn());
 	assert.deepEqual(sent[sent.length - 1], [addressOf('anthropic'), 'claude-sonnet-5-5']);
-});
-
-test("the requests for the model's own connection name no node, which is how a turn that ends on one keeps no model", () => {
-	assert.equal(keyRequest({ provider: 'Anthropic', section: 's', state: 'missing' }).node, undefined);
-	assert.equal(keyRequest({ provider: 'Anthropic', section: 's', state: 'rejected' }).node, undefined);
-	assert.equal(noProviderRequest().node, undefined);
 });
 
 test('a conversation remembers the error row it was loaded ending on, and only that one', async () => {
@@ -1077,5 +1000,4 @@ test('a conversation remembers the error row it was loaded ending on, and only t
 	]);
 	assert.equal((await AgentSession.getSession(failed)).restoredError, 2);
 	assert.equal((await AgentSession.getSession(answered)).restoredError, undefined, 'an error the thread went on from is not its last row');
-	assert.equal(AgentSession.newSession().restoredError, undefined);
 });

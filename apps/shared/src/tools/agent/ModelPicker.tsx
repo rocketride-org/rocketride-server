@@ -111,7 +111,13 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ session, disabled, off
 	const [open, setOpen] = useState(false);
 	const reachable = typeof offered === 'string' ? null : offered;
 	// step: the turn's own rule, starting among the providers whose agent has a connection chosen, so the label is the model the turn asks
-	const model = (reachable && session.modelAmong(reachable, (id) => reachable.some((offer) => offer.id === id && offer.connection === 'chosen'))) || own;
+	const model =
+		(reachable &&
+			session.readyModel(
+				reachable.filter((offer) => offer.connection === 'chosen'),
+				reachable
+			)) ||
+		own;
 	const [viewed, setViewed] = useState<ProviderId>(model?.provider ?? '');
 	const anchorRef = useRef<HTMLDivElement>(null);
 

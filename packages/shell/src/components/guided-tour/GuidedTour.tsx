@@ -44,7 +44,7 @@
 //
 // The tour is modal. A blocker over the whole page takes every click, it
 // takes focus when it opens and gives it back when it closes, Tab stays inside
-// its card, and no key reaches the page under it (tourKeys.ts).
+// its card, and no key reaches the page under it.
 //
 // A screen reader hears each stop as it comes up: the card's status line
 // reads out the step, its title and its text once the stop's element is
@@ -58,7 +58,6 @@ import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState
 import { createPortal } from 'react-dom';
 import { commonStyles } from '../../themes/styles';
 import { Button } from '../button/Button';
-import { tourKeyAction } from './tourKeys';
 
 // =============================================================================
 // CONSTANTS
@@ -384,12 +383,7 @@ export function GuidedTour({ stops, welcome, finish, onStop, onClose, skippable 
 	const onStopRef = useRef(onStop);
 	onStopRef.current = onStop;
 	const onCloseRef = useRef(onClose);
-	// A tour that cannot be skipped ends only at its end: a skip from any path is ignored.
-	onCloseRef.current = skippable
-		? onClose
-		: (completed) => {
-				if (completed) onClose(true);
-			};
+	onCloseRef.current = onClose;
 
 	/** Go to stop `index`, or off either end of the list. */
 	const go = useCallback(
@@ -490,17 +484,20 @@ export function GuidedTour({ stops, welcome, finish, onStop, onClose, skippable 
 	// one, and a shell overlay's own Escape does not close along with the tour.
 	useEffect(() => {
 		const onKey = (e: KeyboardEvent): void => {
-			const box = typeof phase === 'number' ? tipRef.current : cardRef.current;
-			const inside = !!box && e.target instanceof Node && box.contains(e.target);
-			const action = tourKeyAction(e, typeof phase === 'number', inside, skippable);
-			if (action === 'pass') return;
+			const stopIndex = typeof phase === 'number' ? phase : null;
+			const box = stopIndex === null ? cardRef.current : tipRef.current;
+			const own = e.key === 'Escape' || e.key === 'Tab' || (stopIndex !== null && (e.key === 'ArrowRight' || e.key === 'ArrowLeft'));
+			// step: any other key on the tour's own card (Enter on a button) goes through; one aimed at the page never reaches it
+			if (!own && box && e.target instanceof Node && box.contains(e.target)) return;
 			e.stopPropagation();
-			if (action === 'block') return;
+			// step: a Ctrl or Cmd shortcut aimed at the page still reaches the browser
+			if (!own && (e.ctrlKey || e.metaKey)) return;
 			e.preventDefault();
-			if (action === 'close') onCloseRef.current(false);
-			else if (action === 'next' && typeof phase === 'number') go(phase + 1, 1);
-			else if (action === 'back' && typeof phase === 'number') go(phase - 1, -1);
-			else if (action === 'tab' && box) {
+			if (e.key === 'Escape') {
+				if (skippable) onCloseRef.current(false);
+			} else if (stopIndex !== null && e.key === 'ArrowRight') go(stopIndex + 1, 1);
+			else if (stopIndex !== null && e.key === 'ArrowLeft') go(stopIndex - 1, -1);
+			else if (e.key === 'Tab' && box) {
 				const buttons = box.querySelectorAll<HTMLButtonElement>('button:not([disabled])');
 				if (!buttons.length) return;
 				const at = Array.prototype.indexOf.call(buttons, document.activeElement) as number;

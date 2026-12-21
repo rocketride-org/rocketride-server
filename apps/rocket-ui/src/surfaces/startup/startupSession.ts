@@ -4,70 +4,26 @@
 // =============================================================================
 
 /**
- * Opening Agent sessions as tabs: at startup, and from an empty pane's
- * "New session" button.
- *
- * The startup session rule: "no session exists" opens a fresh Agent
- * conversation, whose empty view is the start screen in Builder mode
- * (BuilderStart) and the agent's welcome in Coder mode.
- *
- * - Coder, as before: only when NO tab was restored.
- * - Builder: also when tabs were restored but none of them is an Agent
- *   conversation (`tool:agent/…`). That tab opens beside them, and the
- *   restored active tab keeps the focus.
- *
- * Every restored tab comes back exactly as left in both modes.
+ * Opening Agent sessions as tabs: at startup, and from an empty pane's "New session" button. At startup,
+ * Coder opens a fresh conversation only when no tab was restored; Builder also when none of the restored
+ * tabs is an Agent conversation (`tool:agent/…`), opened beside them without taking the focus.
  */
 
+import type { Documents } from 'shell';
 import { ROCKET_MODE_KEY, rocketModeOf } from '../mode/rocketMode';
 
-// =============================================================================
-// TYPES
-// =============================================================================
-
-/** The part of the shell's Documents the rule reads and writes. */
-export interface StartupDocs {
-	getState(): {
-		editors: Record<string, { documentUri?: string } | undefined>;
-		groups: Record<string, { editorIds: string[]; activeEditorIndex: number } | undefined>;
-		activeGroupId: string;
-	};
-	openStaticDocument(uri: string, label: string, content?: unknown, groupId?: string): void;
-	setActiveEditor(groupId: string, index: number): void;
-}
+type StartupDocs = Pick<Documents, 'getState' | 'openStaticDocument' | 'setActiveEditor'>;
+type NewSession = () => { sessionId: string; title: string };
 
 /** The part of the app's prefs store the rule reads: the stored mode. */
-export interface StartupPrefs {
-	readonly ready: Promise<void>;
-	get(key: string): unknown;
-}
-
-/** A newly minted Agent session. */
-export interface StartupSession {
-	sessionId: string;
-	title: string;
-}
-
-// =============================================================================
-// THE RULE
-// =============================================================================
+export type StartupPrefs = { readonly ready: Promise<void>; get(key: string): unknown };
 
 /**
- * Opens the startup Agent session when the rule calls for one.
- *
- * The mode lives in the app's prefs, so this waits for them, with no time
- * cap: the workspace view waits for the same store before it draws, so a
- * slow load still gets the Builder rule. A failed load leaves the mode
- * unknown, and an absent key reads as Builder, so the Builder rule applies
- * only to a mode that really loaded: a Coder person never gets a stray tab.
- *
- * @param docs - The workspace's Documents, after the restore pass.
- * @param prefs - The active app's prefs store.
- * @param newSession - Mints a new Agent session.
- * @param isCancelled - True once the bootstrap that called this was torn down.
- * @returns False when the bootstrap was cancelled while waiting (nothing opened).
+ * Opens the startup session when the rule calls for one; false when cancelled while waiting. It waits for the
+ * prefs with no cap (the workspace view waits for them too); a failed load is not Builder, since an absent key
+ * reads as Builder, so a Coder person never gets a stray tab.
  */
-export async function openStartupSession(docs: StartupDocs, prefs: StartupPrefs, newSession: () => StartupSession, isCancelled: () => boolean): Promise<boolean> {
+export async function openStartupSession(docs: StartupDocs, prefs: StartupPrefs, newSession: NewSession, isCancelled: () => boolean): Promise<boolean> {
 	const prefsLoaded = await prefs.ready.then(
 		() => true,
 		() => false
@@ -94,18 +50,10 @@ export async function openStartupSession(docs: StartupDocs, prefs: StartupPrefs,
 }
 
 /**
- * Opens a fresh Agent session in one empty group: an empty pane's "New
- * session" button. The group is passed rather than taken from the active one,
- * because the pane's own click makes its group active only after the button's
- * click has run. A group that is no longer empty (a double click: the first
- * click already filled it) gets nothing.
- *
- * @param docs - The workspace's Documents.
- * @param groupId - The empty pane's group.
- * @param newSession - Mints a new Agent session.
- * @returns True when a session was opened.
+ * An empty pane's "New session": the group is passed, as the pane activates only after the button's click; a
+ * group no longer empty (a double click) gets nothing. True when a session was opened.
  */
-export function openSessionInGroup(docs: StartupDocs, groupId: string, newSession: () => StartupSession): boolean {
+export function openSessionInGroup(docs: StartupDocs, groupId: string, newSession: NewSession): boolean {
 	if (docs.getState().groups[groupId]?.editorIds.length !== 0) return false;
 	const session = newSession();
 	docs.openStaticDocument(`tool:agent/${session.sessionId}`, session.title, undefined, groupId);

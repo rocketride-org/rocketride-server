@@ -4,20 +4,13 @@
 // =============================================================================
 
 /**
- * Connecting a model from the start screen's prompt box, while the model the first turn would ask cannot
- * answer. Two parts:
- * - The chip (ConnectChip) sits in the model picker's slot. It names the one press waiting in the tray
- *   ("Use your OpenAI"), else "Connect a model", and only opens and closes the tray.
- * - The tray (ConnectTray) opens inside the box. What the person already has comes first, one press
- *   each: a provider that is connected, their own connection not yet chosen for the agent, and the
- *   workspace's or the home team's (for an admin of it). A member is told to ask an admin. Below them,
- *   folded behind "Add a key instead" when there are any, is one row: a provider menu (every provider,
- *   the connected ones marked), the API key, and Connect. A provider a key alone cannot connect (a
- *   sign-in, a region, a server you run) is set up in Agent Connections. The link to Settings, to manage
- *   connections, is always there.
+ * Connecting a model from the start screen's prompt box while the turn's model cannot answer. The chip
+ * (ConnectChip) sits in the model picker's slot and opens the tray (ConnectTray): what the person already
+ * has, one press each, then, behind "Add a key instead", a provider menu, the API key and Connect. A provider
+ * a key alone cannot connect is set up in Agent Connections.
  */
 
-import { forwardRef, useCallback, useEffect, useId, useRef, useState } from 'react';
+import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { AlertCircle, ChevronDown } from 'lucide-react';
 import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
@@ -40,48 +33,22 @@ export const KEPT_LINE = 'Your prompt is kept. It starts once a model is connect
 /** The link to the Connections page: it manages connections, it does not choose one for the agent. */
 export const ADVANCED_LINK = 'Manage connections in Settings';
 
-/** What a button says while its step runs. */
 const CONNECTING = 'Connecting...';
 
-/** "a" or "an" before a provider's name. */
-export const articleOf = (title: string): string => (/^[aeiou]/i.test(title) ? 'an' : 'a');
+const articleOf = (title: string): string => (/^[aeiou]/i.test(title) ? 'an' : 'a');
 
-/** The level a shared connection belongs to, as the tray names it. */
 const levelName = (shared: Pick<SharedConnection, 'level'>): string => (shared.level === 'org' ? 'workspace' : 'team');
 
-/**
- * What the tray says of a provider whose only connection is the workspace's or the home team's, which no
- * one chose for the agent: an admin of it may choose it here; anyone else asks one, or adds a key.
- */
-export function sharedText(provider: Provider, shared: Pick<SharedConnection, 'level' | 'mayChoose'>): string {
+/** A provider whose only connection is the workspace's or home team's, not chosen for the agent: an admin may choose it; anyone else asks one. */
+function sharedText(provider: Provider, shared: Pick<SharedConnection, 'level' | 'mayChoose'>): string {
 	const level = levelName(shared);
 	const has = `Your ${level} has ${articleOf(provider.title)} ${provider.title} connection`;
 	if (shared.mayChoose) return `${has} the agent does not use yet.`;
 	return `${has}, but no admin has chosen it for the agent. Ask a ${level} admin, or add your own key.`;
 }
 
-/** The button that chooses a shared connection for the agent. */
-export function sharedButtonText(provider: Provider, shared: Pick<SharedConnection, 'level'>): string {
-	return `Use ${levelName(shared)} ${provider.title}`;
-}
-
-/** Who a shared connection chosen for the agent applies to. */
-export function sharedReachText(shared: Pick<SharedConnection, 'level'>): string {
-	return shared.level === 'org' ? 'Everyone in the workspace without their own choice will use it.' : 'Everyone on your team without their own choice will use it.';
-}
-
-/** What the tray says of a provider that is connected and can answer now, when the conversation's model is another's. */
-export function readyText(provider: Provider): string {
-	return `${provider.title} is connected.`;
-}
-
-/** What the tray says of a provider the person has a connection of, not yet chosen for the agent. */
-export function ownText(provider: Provider): string {
-	return `You have ${articleOf(provider.title)} ${provider.title} connection the agent does not use yet.`;
-}
-
 /** What the tray says of a provider it cannot connect with a key alone. */
-export function setupElsewhereText(provider: Provider): string {
+function setupElsewhereText(provider: Provider): string {
 	return provider.models.kind === 'typed' ? `${provider.title} connects to a server you run. Add its address and key in Agent Connections, then come back to enter its model name.` : `${provider.title} needs more than an API key, such as a region or a sign-in.`;
 }
 
@@ -104,12 +71,8 @@ const inMenuOrder = (providers: readonly Provider[]): Provider[] => {
 };
 
 /**
- * What the person already has, one row per provider: connected first, then their own connection not yet
- * chosen, then the workspace's or team's that they may choose; the provider the first turn would ask
- * leads. A shared connection they may not choose is not a row (the tray says to ask an admin).
- *
- * @param setup - What the engine and the person's connections say.
- * @param preselect - The provider the first turn would ask, when it has one.
+ * What the person already has, one row per provider: connected, then their own connection not yet chosen,
+ * then a shared one they may choose; the provider the first turn would ask (`preselect`) leads.
  */
 export function quickRows(setup: ModelSetup, preselect?: ProviderId): QuickRow[] {
 	const rank = { ready: 0, name: 0, own: 1, shared: 2 } as const;
@@ -124,7 +87,7 @@ export function quickRows(setup: ModelSetup, preselect?: ProviderId): QuickRow[]
 			continue;
 		}
 		const shared = setup.shared.get(provider.id);
-		if (shared?.mayChoose) rows.push({ provider, kind: 'shared', button: sharedButtonText(provider, shared) });
+		if (shared?.mayChoose) rows.push({ provider, kind: 'shared', button: `Use ${levelName(shared)} ${provider.title}` });
 	}
 	const lead = (row: QuickRow): number => (row.provider.id === preselect ? -1 : rank[row.kind]);
 	return rows
@@ -133,14 +96,7 @@ export function quickRows(setup: ModelSetup, preselect?: ProviderId): QuickRow[]
 		.map(({ row }) => row);
 }
 
-/**
- * The chip's text: the one press waiting in the tray (the first turn's provider's, else the first), else
- * "Connect a model"; "Connecting..." while a step runs.
- *
- * @param setup - What the engine and the person's connections say.
- * @param busy - A connect step runs.
- * @param preselect - The provider the first turn would ask.
- */
+/** The chip's text: the one press waiting in the tray, else "Connect a model"; "Connecting..." while a step runs. */
 export function chipText(setup: ModelSetup, busy: boolean, preselect?: ProviderId): string {
 	if (busy) return CONNECTING;
 	return quickRows(setup, preselect).find((row) => row.button)?.button ?? CONNECT_TITLE;
@@ -170,73 +126,40 @@ function firstKeyOf(setup: ModelSetup, rows: readonly QuickRow[], preselect?: Pr
 // =============================================================================
 
 /**
- * Whether a step that ended may move the focus: only while it is nowhere (on the body or the root, as when
- * the press that started the step disabled its button, or when what held it is gone) or still inside
- * `within`; never away from where the person went while the step ran, another frame or window included.
- *
- * @param within - The element the focus may be taken from (the tray); null when it is gone.
- * @param doc - The document; the page's own by default.
- * @returns True if the focus may be moved.
+ * Whether a step that ended may move the focus: only while it is nowhere (the body or the root) or still inside
+ * `within` (null: gone); never from where the person went meanwhile, another frame or window included.
  */
-export function mayMoveFocus(within: Element | null, doc: Document = document): boolean {
-	if (typeof doc.hasFocus === 'function' && !doc.hasFocus()) return false;
-	const active = doc.activeElement;
-	return !active || active === doc.body || active === doc.documentElement || (!!within && within.contains(active));
+export function mayMoveFocus(within: Element | null): boolean {
+	if (!document.hasFocus()) return false;
+	const active = document.activeElement;
+	return !active || active === document.body || active === document.documentElement || (!!within && within.contains(active));
 }
 
-/** The attribute that marks the control a tray that just opened focuses (on an input, or on a wrapper of a button). */
+/** Marks what a tray that just opened focuses: an input, or a wrapper of a button. */
 const FIRST = 'data-rr-tray-first';
 
-/** Whether an element can take the focus as the tray's first control. */
-const isControl = (el: Element): boolean => (el.tagName === 'INPUT' || el.tagName === 'BUTTON' || el.tagName === 'SELECT') && el.getAttribute('disabled') === null;
+const CONTROL = 'input:not([disabled]), button:not([disabled]), select:not([disabled])';
 
-/** The first element under `node`, in document order, that passes `test`. A walk over childNodes, so it needs no selector engine. */
-function findUnder(node: Node, test: (el: Element) => boolean): Element | null {
-	for (const child of Array.from(node.childNodes)) {
-		if (child.nodeType !== 1) continue;
-		const el = child as Element;
-		if (test(el)) return el;
-		const deeper = findUnder(el, test);
-		if (deeper) return deeper;
-	}
-	return null;
-}
-
-/**
- * The control a tray that just opened focuses: the first one-press button, else the key field, else the
- * tray itself.
- *
- * @param tray - The tray.
- */
-export function trayFocusTarget(tray: HTMLElement): HTMLElement {
-	const marked = findUnder(tray, (el) => el.getAttribute(FIRST) !== null);
-	if (marked && isControl(marked)) return marked as HTMLElement;
-	const inner = marked ? findUnder(marked, isControl) : null;
-	return (inner as HTMLElement | null) ?? tray;
-}
-
-/** Focuses the tray's first control (see {@link trayFocusTarget}). */
+/** Focuses the tray's first control: the first one-press button, else the key field, else the tray itself. */
 export function focusFirstIn(tray: HTMLElement): void {
-	trayFocusTarget(tray).focus();
+	const marked = tray.querySelector(`[${FIRST}]`);
+	const target = marked?.matches(CONTROL) ? marked : marked?.querySelector(CONTROL);
+	((target as HTMLElement | null | undefined) ?? tray).focus();
 }
 
-/**
- * Opens the connect tray from its chip, or, when it is already open, focuses its first control. Pressing
- * the chip of an open tray would close it.
- *
- * @param chip - The connect chip.
- * @param doc - The document; the page's own by default.
- * @param press - Presses the chip; opening focuses the tray's first control once it is drawn.
- */
-export function openConnect(chip: HTMLElement, doc: Document = document, press: (el: HTMLElement) => void = (el) => el.click()): void {
-	const tray = chip.getAttribute('aria-expanded') === 'true' ? doc.getElementById(chip.getAttribute('aria-controls') ?? '') : null;
+/** The tour's way in: presses the chip, or, when the tray is open (a press would close it), focuses its first control. */
+export function openConnect(chip: HTMLElement): void {
+	const tray = chip.getAttribute('aria-expanded') === 'true' ? document.getElementById(chip.getAttribute('aria-controls') ?? '') : null;
 	if (tray) focusFirstIn(tray);
-	else press(chip);
+	else chip.click();
 }
 
 // =============================================================================
 // STYLES
 // =============================================================================
+
+/** Read by screen readers only. Local, not the shell's commonStyles.srOnly, which hosts before contract v15 lack. */
+export const SR_ONLY: CSSProperties = { position: 'absolute', width: 1, height: 1, margin: -1, padding: 0, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap', border: 0 };
 
 const styles: Record<string, CSSProperties> = {
 	text: { margin: 0, fontSize: 12, lineHeight: 1.5, color: 'var(--rr-text-secondary)' },
@@ -245,35 +168,13 @@ const styles: Record<string, CSSProperties> = {
 	// icon and a bar in the error colour
 	error: { display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', columnGap: 6, alignItems: 'start', margin: 0, paddingLeft: 8, borderLeft: '2px solid var(--rr-color-error)', fontSize: 12, lineHeight: 1.5, color: 'var(--rr-text-primary)' },
 	errorIcon: { display: 'flex', marginTop: 2, color: 'var(--rr-color-error)' },
-	select: {
-		height: 30,
-		minWidth: 0,
-		width: '100%',
-		padding: '0 8px',
-		borderRadius: 6,
-		border: '1px solid var(--rr-border-input)',
-		background: 'var(--rr-bg-input)',
-		color: 'var(--rr-text-primary)',
-		font: 'inherit',
-		fontSize: 12,
-	},
-	// read by screen readers only
-	hidden: { position: 'absolute', width: 1, height: 1, margin: -1, padding: 0, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap', border: 0 },
+	select: { height: 30, minWidth: 0, width: '100%', padding: '0 8px', borderRadius: 6, border: '1px solid var(--rr-border-input)', background: 'var(--rr-bg-input)', color: 'var(--rr-text-primary)', font: 'inherit', fontSize: 12 },
 	foot: { display: 'flex', alignItems: 'center', justifyContent: 'flex-start' },
-	stack: { display: 'grid', rowGap: 6, justifyItems: 'start' },
 	chipIcon: { display: 'inline-flex', marginLeft: 6 },
 };
 
 /** The tray: a band inside the prompt box, above its bottom row. Its outline shows while it holds the focus itself. */
-const trayStyle = (focused: boolean): CSSProperties => ({
-	position: 'relative',
-	display: 'grid',
-	rowGap: 10,
-	paddingTop: 10,
-	borderTop: '1px solid var(--rr-border)',
-	outline: focused ? '2px solid var(--rr-border-focus)' : 'none',
-	outlineOffset: 2,
-});
+const trayStyle = (focused: boolean): CSSProperties => ({ position: 'relative', display: 'grid', rowGap: 10, paddingTop: 10, borderTop: '1px solid var(--rr-border)', outline: focused ? '2px solid var(--rr-border-focus)' : 'none', outlineOffset: 2 });
 
 /** A one-press row: its text, and its button at the right; stacked in a narrow pane. */
 const rowStyle = (narrow: boolean): CSSProperties => (narrow ? { display: 'grid', rowGap: 6, justifyItems: 'start' } : { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', columnGap: 12, alignItems: 'center' });
@@ -285,53 +186,23 @@ const keyRowStyle = (narrow: boolean): CSSProperties => (narrow ? { display: 'gr
 const ringed = (style: CSSProperties, focused: boolean): CSSProperties => ({ ...style, outline: focused ? '2px solid var(--rr-border-focus)' : 'none', outlineOffset: 1 });
 
 /** The chip: the height of the button beside it, outlined in the brand colour so it reads as the one step left. */
-const chipStyle = (focused: boolean, hovered: boolean, inactive: boolean): CSSProperties => ({
-	display: 'inline-flex',
-	alignItems: 'center',
-	height: 34,
-	maxWidth: '100%',
-	padding: '0 12px',
-	margin: 0,
-	borderRadius: 7,
-	border: '1px solid var(--rr-brand)',
-	background: hovered && !inactive ? 'var(--rr-bg-list-hover)' : 'transparent',
-	color: 'var(--rr-text-primary)',
-	font: 'inherit',
-	fontSize: 13,
-	fontWeight: 600,
-	whiteSpace: 'nowrap',
-	overflow: 'hidden',
-	textOverflow: 'ellipsis',
-	cursor: inactive ? 'default' : 'pointer',
-	opacity: inactive ? 0.6 : 1,
-	outline: focused ? '2px solid var(--rr-border-focus)' : 'none',
-	outlineOffset: 2,
-});
+const chipStyle = (focused: boolean, hovered: boolean, inactive: boolean): CSSProperties => ({ display: 'inline-flex', alignItems: 'center', height: 34, maxWidth: '100%', padding: '0 12px', margin: 0, borderRadius: 7, border: '1px solid var(--rr-brand)', background: hovered && !inactive ? 'var(--rr-bg-list-hover)' : 'transparent', color: 'var(--rr-text-primary)', font: 'inherit', fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', cursor: inactive ? 'default' : 'pointer', opacity: inactive ? 0.6 : 1, outline: focused ? '2px solid var(--rr-border-focus)' : 'none', outlineOffset: 2 });
 
 // =============================================================================
 // THE CHIP
 // =============================================================================
 
 export interface ConnectChipProps {
-	/** What it says: see {@link chipText}. */
 	text: string;
-	/** The tray is open. */
 	open: boolean;
-	/** The tray's id, named while it is open. */
 	trayId: string;
 	/** A connect step runs: a press does nothing (the chip keeps the focus: it is not disabled). */
 	busy: boolean;
-	/** No server connection. */
 	disabled: boolean;
-	/** Opens or closes the tray. */
 	onToggle: () => void;
 }
 
-/**
- * The connect chip, in the model picker's slot while no model can answer. It carries the tour's connect anchor.
- *
- * @param props - {@link ConnectChipProps}; the ref is the button, which takes the focus back when the tray closes.
- */
+/** The connect chip, in the model picker's slot; it carries the tour's connect anchor, and takes the focus back when the tray closes. */
 export const ConnectChip = forwardRef<HTMLButtonElement, ConnectChipProps>(({ text, open, trayId, busy, disabled, onToggle }, ref) => {
 	const [focused, setFocused] = useState(false);
 	const [hovered, setHovered] = useState(false);
@@ -367,21 +238,16 @@ ConnectChip.displayName = 'ConnectChip';
 // =============================================================================
 
 export interface ConnectTrayProps {
-	/** The tray's id, which the chip names in aria-controls. */
 	id?: string;
-	/** What the engine and the person's connections say, and each provider's key field. */
 	setup: ModelSetup;
 	/** The key field of each provider a key alone connects. */
 	keyFields: ReadonlyMap<ProviderId, string>;
-	/** The conversation's model. */
 	model: AgentStartModel;
 	/** A prompt waits for a model: the tray says so. */
 	waiting: boolean;
-	/** Nothing can be sent or connected (no server connection). */
 	disabled: boolean;
-	/** The provider to start on: the one the conversation's first turn would ask, when it has one. */
+	/** The provider the first turn would ask, when it has one. */
 	preselect?: ProviderId;
-	/** The pane is narrow: rows stack. */
 	narrow?: boolean;
 	/** A provider is ready (its title): read the setup again. */
 	onConnected: (provider: string) => void;
@@ -391,11 +257,7 @@ export interface ConnectTrayProps {
 	onClose?: () => void;
 }
 
-/**
- * The connect tray.
- *
- * @param props - {@link ConnectTrayProps}; the ref is the tray, which takes the focus after a failed one-press step.
- */
+/** The connect tray; its ref takes the focus after a failed one-press step. */
 export const ConnectTray = forwardRef<HTMLElement, ConnectTrayProps>(({ id, setup, keyFields, model, waiting, disabled, preselect, narrow = false, onConnected, onBusy, onClose }, forwarded) => {
 	const keyId = useId();
 	const selectId = useId();
@@ -411,15 +273,8 @@ export const ConnectTray = forwardRef<HTMLElement, ConnectTrayProps>(({ id, setu
 	// step: after "Add a key instead", the key field (else the provider menu) takes the focus once drawn
 	const focusKey = useRef(false);
 	// step: the tray is the parent's ref, and this tray's own, to take the focus after a failed step
-	const tray = useRef<HTMLElement | null>(null);
-	const ref = useCallback(
-		(el: HTMLElement | null) => {
-			tray.current = el;
-			if (typeof forwarded === 'function') forwarded(el);
-			else if (forwarded) forwarded.current = el;
-		},
-		[forwarded]
-	);
+	const tray = useRef<HTMLElement>(null);
+	useImperativeHandle(forwarded, () => tray.current as HTMLElement, []);
 	const provider = setup.providers.find((p) => p.id === picked);
 	const keyField = provider ? keyFields.get(provider.id) : undefined;
 	const pickedIsReady = !!provider && setup.ready.some((ready) => ready.id === provider.id);
@@ -452,12 +307,7 @@ export const ConnectTray = forwardRef<HTMLElement, ConnectTrayProps>(({ id, setu
 		(document.getElementById(keyId) ?? document.getElementById(selectId))?.focus();
 	});
 
-	/**
-	 * Runs one connect step; the tray stays, with what went wrong, until it succeeds.
-	 *
-	 * @param on - What runs it: a provider's one-press row, or the key row.
-	 * @param step - The step.
-	 */
+	/** Runs one connect step for a one-press row or the key row; the tray stays, with what went wrong, until it succeeds. */
 	const run = async (on: ProviderId | 'key', step: (c: NonNullable<ReturnType<typeof getClient>>) => ReturnType<typeof connectProvider>, title: string): Promise<void> => {
 		const c = getClient();
 		if (!c || busy) return;
@@ -511,13 +361,14 @@ export const ConnectTray = forwardRef<HTMLElement, ConnectTrayProps>(({ id, setu
 	};
 
 	const rowText = (row: QuickRow): ReactNode => {
-		if (row.kind === 'own') return ownText(row.provider);
+		const p = row.provider;
+		if (row.kind === 'own') return `You have ${articleOf(p.title)} ${p.title} connection the agent does not use yet.`;
 		if (row.kind === 'shared') {
-			const shared = setup.shared.get(row.provider.id);
-			return shared ? `${sharedText(row.provider, shared)} ${sharedReachText(shared)}` : null;
+			const shared = setup.shared.get(p.id);
+			return shared ? `${sharedText(p, shared)} Everyone ${shared.level === 'org' ? 'in the workspace' : 'on your team'} without their own choice will use it.` : null;
 		}
-		if (row.kind === 'name') return `${row.provider.title} is connected. Choose its model name:`;
-		return readyText(row.provider);
+		if (row.kind === 'name') return `${p.title} is connected. Choose its model name:`;
+		return `${p.title} is connected.`;
 	};
 
 	const { featured, more } = providerMenu(setup.providers);
@@ -532,7 +383,7 @@ export const ConnectTray = forwardRef<HTMLElement, ConnectTrayProps>(({ id, setu
 
 	return (
 		<section
-			ref={ref}
+			ref={tray}
 			id={id}
 			tabIndex={-1}
 			aria-label={CONNECT_TITLE}
@@ -620,7 +471,7 @@ export const ConnectTray = forwardRef<HTMLElement, ConnectTrayProps>(({ id, setu
 						</select>
 						{provider && !pickedIsReady && !pickedUnchosen && keyField && (
 							<>
-								<label htmlFor={keyId} style={styles.hidden}>
+								<label htmlFor={keyId} style={SR_ONLY}>
 									{provider.title} API key
 								</label>
 								{/* step: never filled from, nor offered for saving as, a login: password managers ignore autocomplete off on a password field */}
@@ -634,7 +485,7 @@ export const ConnectTray = forwardRef<HTMLElement, ConnectTrayProps>(({ id, setu
 					{provider && !pickedIsReady && !pickedUnchosen && keyField && <p style={styles.text}>Your key is saved as a connection in Agent Connections.</p>}
 					{provider && (pickedIsReady || pickedUnchosen) && <p style={styles.text}>{`You can use ${provider.title} with its button above.`}</p>}
 					{provider && !pickedIsReady && !pickedUnchosen && !keyField && (
-						<div style={styles.stack}>
+						<div style={rowStyle(true)}>
 							<p style={styles.text}>{setupElsewhereText(provider)}</p>
 							<Button variant="ghost" disabled={disabled} onClick={toConnections}>
 								Set up in Agent Connections

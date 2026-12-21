@@ -4,60 +4,33 @@
 // =============================================================================
 
 /**
- * Builder mode's start screen: the empty state of an Agent conversation tab.
- *
- * It is not a page of its own. A new conversation (`tool:agent/<id>`) draws it
- * in place of its empty thread while the workspace is in Builder mode, through
- * AgentHost.startScreen, so the start screen always lives in a document tab:
- * - the prompt box sends this conversation's first message, and the thread
- *   replaces the start screen in the same tab (the same session, in place);
- * - a starting point ("Build an app") fills the prompt box with the start of a
- *   sentence and puts the cursor at its end (it sends nothing by itself, and
- *   Start stays off until the sentence goes on);
- * - "Blank app" opens the New App wizard (`tool:apps/newapp`) and an app under
- *   "Your apps" opens its App Builder (`tool:apps/<id>`), as the Apps list does.
- *   Like a browser's new tab page: a plain click replaces this start tab
- *   while the session is empty (no draft), or focuses the app's tab when it is
- *   already open; Cmd/Ctrl-click or a middle-click (or any click once the box
- *   holds a draft or the first message is sent) opens it in a new tab behind
- *   and keeps the start tab, and changes nothing when it is already open.
- *   While disconnected, the starting points and cards are disabled.
- *
- * - While the model the first turn will ask cannot answer (by the turn's own rule: its provider must be
- *   reachable with a connection chosen for its agent), a connect chip takes the model picker's place in
- *   the box's bottom row (ConnectChip). It opens a tray inside the box (ConnectTray): what the person
- *   already has, one press each, then a provider, a key and Connect. The box is never blocked: a prompt
- *   sent then is kept (per conversation, so a mode switch keeps it), the tray opens and takes the focus,
- *   and the prompt goes out by itself once a provider is connected; the tray then folds and the chip
- *   becomes the picker again. A read that could not check the models is
- *   not ready: it says so, keeps the prompt and offers to try again. Nothing pushes a connection change,
- *   so readiness is read again when the window or this screen gets the focus back, and when the page
- *   shows again, at most once per return and not once a model is ready with nothing kept.
- *
- * Coder mode keeps the conversation's stock welcome: shown() reads the mode
- * live, so a mode switch swaps the empty state and closes nothing.
+ * Builder mode's start screen: the empty view of an Agent conversation tab (AgentHost.startScreen). The box
+ * sends the conversation's first message in place; a starting point fills the box; a card opens like a browser's
+ * new tab page (openFromStart). Until the model the first turn will ask can answer, a connect chip and tray
+ * (ConnectModelCard) take the picker's place, and a prompt sent meanwhile is kept (KeptPrompt) and goes out
+ * once one is connected. Nothing pushes a connection change, so readiness is read again when the window, the
+ * page or this screen gets the focus back. Coder mode keeps the stock welcome.
  */
 
 import React, { useCallback, useEffect, useId, useReducer, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { AppWindow, Plus } from 'lucide-react';
-import { Button, getClient } from 'shell';
+import { Button, commonStyles, getClient } from 'shell';
 import type { Documents, DocumentsState } from 'shell';
 import { AgentSession } from 'shared/modules/agent/agent';
 import type { AgentStartScreen, AgentStartViewProps } from 'shared/modules/agent/host';
 import { useAgentSessionState } from 'shared/modules/agent/agentStatus';
 import { readKeyFields } from 'shared/modules/agent/connectModel';
-import type { ModelChoice } from 'shared/modules/agent/model';
-import { readModelSetup, type ModelSetup } from 'shared/modules/agent/modelEngine';
+import { readModelSetup } from 'shared/modules/agent/modelEngine';
 import { AgentMascot } from 'shared/tools/agent/AgentMascot';
 import { getDocs } from '../../docs';
 import { builderUri } from '../../agent/userView';
 import { appPrefsStore } from '../devtools/devToolPins';
 import { ROCKET_MODE_KEY, rocketModeOf } from '../mode/rocketMode';
 import { scanApps, type StoredApp } from '../preview/session/appStore';
-import { ConnectChip, ConnectTray, KEPT_LINE, chipText, focusFirstIn, mayMoveFocus } from './ConnectModelCard';
+import { ConnectChip, ConnectTray, KEPT_LINE, SR_ONLY, chipText, focusFirstIn, mayMoveFocus } from './ConnectModelCard';
 import { KeptPrompt } from './keptPrompt';
-import { ReadGate, readinessOf, showsPicker, type Readiness, type SetupRead } from './readiness';
+import { ReadGate, askedReady, readinessOf, type SetupRead, type TurnModel } from './readiness';
 
 // =============================================================================
 // STARTING POINTS
@@ -80,6 +53,7 @@ const MAX_APPS = 3;
 // STYLES
 // =============================================================================
 
+// Spacing is grid gaps or margins, never flex gap (Chrome 84 / Safari 14.1).
 const styles: Record<string, CSSProperties> = {
 	// Fills the empty thread and scrolls on its own when the pane is short.
 	root: {
@@ -94,7 +68,6 @@ const styles: Record<string, CSSProperties> = {
 		maxWidth: 680,
 		margin: 'auto 0',
 		padding: '32px 4px',
-		// grid, not flex gap: flexbox gap needs Chrome 84 and Safari 14.1
 		display: 'grid',
 		rowGap: 28,
 	},
@@ -123,8 +96,7 @@ const styles: Record<string, CSSProperties> = {
 		fontSize: 14,
 		lineHeight: 1.5,
 	},
-	// wraps in a narrow pane: the hint above, the picker and the button below, at the right. The rows'
-	// space is the items' top margin taken back by the row's own (flexbox gap needs Chrome 84 and Safari 14.1)
+	// wraps in a narrow pane: the hint above, the picker and the button below; row space is the items' top margin
 	boxRow: {
 		display: 'flex',
 		flexWrap: 'wrap',
@@ -142,10 +114,7 @@ const styles: Record<string, CSSProperties> = {
 		minWidth: 0,
 		maxWidth: '100%',
 	},
-	// a margin, not flex gap: flexbox gap needs Chrome 84 and Safari 14.1
-	startButton: {
-		marginLeft: 8,
-	},
+	startButton: { marginLeft: 8 },
 	hint: {
 		marginRight: 12,
 		marginTop: 6,
@@ -160,45 +129,17 @@ const styles: Record<string, CSSProperties> = {
 		fontSize: 12,
 		color: 'var(--rr-text-primary)',
 	},
-	noticeText: {
-		marginRight: 8,
-	},
-	// read by screen readers only: what changed (a model connected, a check that failed)
-	announcer: {
-		position: 'absolute',
-		width: 1,
-		height: 1,
-		margin: -1,
-		padding: 0,
-		overflow: 'hidden',
-		clip: 'rect(0 0 0 0)',
-		whiteSpace: 'nowrap',
-		border: 0,
-	},
-	label: {
-		fontSize: 11,
-		fontWeight: 600,
-		letterSpacing: 0.4,
-		textTransform: 'uppercase',
-		color: 'var(--rr-text-secondary)',
-		marginBottom: 8,
-	},
+	noticeText: { marginRight: 8 },
+	label: { ...commonStyles.labelUppercase, letterSpacing: 0.4, marginBottom: 8 },
 	// centred under the box and wrapping; each item's margin spaces them, taken back by the row's own
-	// (flexbox gap needs Chrome 84 and Safari 14.1)
 	starters: {
 		display: 'flex',
 		flexWrap: 'wrap',
 		justifyContent: 'center',
 		margin: '-16px -4px -4px',
 	},
-	starter: {
-		margin: 4,
-	},
-	starterIcon: {
-		display: 'inline-flex',
-		marginRight: 6,
-		color: 'var(--rr-brand)',
-	},
+	starter: { margin: 4 },
+	starterIcon: { display: 'inline-flex', marginRight: 6, color: 'var(--rr-brand)' },
 	apps: {
 		display: 'grid',
 		gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))',
@@ -227,48 +168,17 @@ const styles: Record<string, CSSProperties> = {
 		lineHeight: 1.45,
 		color: 'var(--rr-text-secondary)',
 	},
-	ellipsis: {
-		overflow: 'hidden',
-		textOverflow: 'ellipsis',
-		whiteSpace: 'nowrap',
-	},
 };
 
-/** A card that is a real <button>, so a click's modifier keys and the middle button can be read. */
-const cardButtonStyle = (hovered: boolean): CSSProperties => ({
-	display: 'block',
-	width: '100%',
-	padding: 16,
+/** A card that is a real <button>, so a click's modifier keys and the middle button can be read; a starter is drawn as a small ghost button. */
+const cardButtonStyle = (hovered: boolean, starter?: boolean): CSSProperties => ({
 	margin: 0,
-	borderRadius: 8,
 	borderWidth: 1,
 	borderStyle: 'solid',
 	borderColor: hovered ? 'var(--rr-border-hover)' : 'var(--rr-border)',
-	background: 'var(--rr-bg-paper)',
-	color: 'inherit',
 	font: 'inherit',
-	textAlign: 'left',
 	cursor: 'pointer',
-});
-
-/** A card button drawn as a starting point: the size and look of a small ghost button. */
-const starterButtonStyle = (hovered: boolean): CSSProperties => ({
-	display: 'inline-flex',
-	alignItems: 'center',
-	height: 26,
-	padding: '0 11px',
-	margin: 0,
-	borderRadius: 6,
-	borderWidth: 1,
-	borderStyle: 'solid',
-	borderColor: hovered ? 'var(--rr-border-hover)' : 'var(--rr-border)',
-	background: 'transparent',
-	color: 'var(--rr-text-primary)',
-	font: 'inherit',
-	fontSize: 11,
-	fontWeight: 400,
-	whiteSpace: 'nowrap',
-	cursor: 'pointer',
+	...(starter ? { display: 'inline-flex', alignItems: 'center', height: 26, padding: '0 11px', borderRadius: 6, background: 'transparent', color: 'var(--rr-text-primary)', fontSize: 11, fontWeight: 400, whiteSpace: 'nowrap' } : { display: 'block', width: '100%', padding: 16, borderRadius: 8, background: 'var(--rr-bg-paper)', color: 'inherit', textAlign: 'left' }),
 });
 
 /**
@@ -298,9 +208,9 @@ interface Placed {
 	index: number;
 }
 
-/** The first editor whose document matches, the active group's first. */
-function findEditor(state: DocumentsState, match: (uri: string) => boolean): Placed | null {
-	const found = Object.values(state.groups).flatMap((group) => group.editorIds.flatMap((editorId, index) => (match(state.editors[editorId]?.documentUri ?? '') ? [{ groupId: group.id, editorId, index }] : [])));
+/** The first editor that matches, the active group's first. */
+function findEditor(state: DocumentsState, match: (uri: string, editorId: string) => boolean): Placed | null {
+	const found = Object.values(state.groups).flatMap((group) => group.editorIds.flatMap((editorId, index) => (match(state.editors[editorId]?.documentUri ?? '', editorId) ? [{ groupId: group.id, editorId, index }] : [])));
 	return found.find((p) => p.groupId === state.activeGroupId) ?? found[0] ?? null;
 }
 
@@ -308,12 +218,8 @@ function findEditor(state: DocumentsState, match: (uri: string) => boolean): Pla
 const WIZARD_URI = 'tool:apps/newapp';
 
 /**
- * Does the open document `docUri` show the target `uri`? An app (`tool:apps/<id>`) also matches its
- * by-folder tab (`tool:apps/<id>/<folder>`), as the agent opens it. The wizard matches only itself, so
- * it never matches the by-folder tab of an app whose id is `newapp`.
- *
- * @param uri - The document to open.
- * @param docUri - An open editor's document.
+ * Does the open document `docUri` show the target `uri`? An app also matches its by-folder tab
+ * (`tool:apps/<id>/<folder>`); the wizard matches only itself, never the by-folder tab of an app named `newapp`.
  */
 export function showsTarget(uri: string, docUri: string): boolean {
 	if (docUri === uri) return true;
@@ -322,30 +228,15 @@ export function showsTarget(uri: string, docUri: string): boolean {
 
 /** Focuses the editor `editorId` wherever it now sits (a no-op when it is gone). */
 function focusEditor(docs: Pick<Documents, 'getState' | 'setActiveEditor'>, editorId: string): void {
-	const state = docs.getState();
-	for (const group of Object.values(state.groups)) {
-		const index = group.editorIds.indexOf(editorId);
-		if (index >= 0) {
-			docs.setActiveEditor(group.id, index);
-			return;
-		}
-	}
+	const at = findEditor(docs.getState(), (_uri, id) => id === editorId);
+	if (at) docs.setActiveEditor(at.groupId, at.index);
 }
 
 /**
- * Opens `uri` from the start tab of conversation `sessionId`.
- * - In place (`newTab` false): focus the document's tab when it is open (for an app, also its by-folder
- *   tab `<uri>/<folder>`), else open it in the start tab's group; then close the start tab and focus the
- *   document's tab again, since closing a tab can move the group's active index. Documents appends a new
- *   tab, so the slot is exact when the start tab is its group's last (the startup case).
- * - New tab: when the document is already open nothing changes; otherwise it opens behind, and the start
- *   tab keeps the focus.
- *
- * @param docs - The editor area.
- * @param sessionId - The start tab's conversation (`tool:agent/<sessionId>`).
- * @param uri - The document to open.
- * @param label - Its tab label.
- * @param newTab - Keep the start tab (Cmd/Ctrl/middle click, or the session is no longer empty).
+ * Opens `uri` from the start tab of conversation `sessionId`. In place: focus the document's tab when it is
+ * open, else open it in the start tab's group; then close the start tab and focus the document again (closing
+ * can move the active index). `newTab`: an open document changes nothing; otherwise it opens behind and the
+ * start tab keeps the focus.
  */
 export function openFromStart(docs: Pick<Documents, 'getState' | 'openStaticDocument' | 'closeEditor' | 'setActiveEditor'>, sessionId: string, uri: string, label: string, newTab: boolean): void {
 	const state = docs.getState();
@@ -369,39 +260,11 @@ export function openFromStart(docs: Pick<Documents, 'getState' | 'openStaticDocu
 	if (target) focusEditor(docs, target);
 }
 
-/** Did this click ask for a new tab (Cmd/Ctrl-click, middle-click)? */
-export const wantsNewTab = (e: React.MouseEvent): boolean => e.metaKey || e.ctrlKey || e.button === 1;
+/** Does a card click open behind and keep the start tab? On request (Cmd/Ctrl/middle), or once the session has a draft or a sent message. */
+export const opensBehind = (e: React.MouseEvent, sent: boolean, draft: string): boolean => e.metaKey || e.ctrlKey || e.button === 1 || sent || draft.trim().length > 0;
 
-/**
- * Does a card click open behind and keep the start tab? On request (Cmd/Ctrl/middle), or once the
- * session is no longer empty: the box holds a draft, or its first message has been sent.
- *
- * @param e - The click.
- * @param sent - The first message has been sent from the start screen.
- * @param draft - The box's text.
- */
-export const opensBehind = (e: React.MouseEvent, sent: boolean, draft: string): boolean => wantsNewTab(e) || sent || draft.trim().length > 0;
-
-/**
- * Does this keydown send the prompt? Enter without Shift, and not the Enter that commits an IME
- * candidate: Safari reports that one with `isComposing` false, so keyCode 229 is checked too.
- *
- * @param e - The keydown, as React hands it to the textarea.
- */
+/** Does this keydown send? Enter without Shift, and not an IME commit: Safari reports that with `isComposing` false, so keyCode 229 too. */
 export const sendsOnEnter = (e: Pick<React.KeyboardEvent, 'key' | 'shiftKey' | 'keyCode'> & { nativeEvent: { isComposing?: boolean } }): boolean => e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229;
-
-/**
- * A card's click handler that runs `onPress` once the click is done. The click reaches the pane first,
- * which makes that pane the active one, so a start tab split into two panes opens in the pane clicked;
- * and a pane the press closes is gone only after its own handler ran, never before.
- *
- * @param onPress - What the card does.
- */
-export const afterTheClick =
-	(onPress: (e: React.MouseEvent) => void) =>
-	(e: React.MouseEvent): void => {
-		void Promise.resolve().then(() => onPress(e));
-	};
 
 /**
  * A clickable card as a real button: a plain or Cmd/Ctrl click, and a middle-click, all reach `onPress`.
@@ -415,13 +278,14 @@ const CardButton: React.FC<{ label?: string; onPress: (e: React.MouseEvent) => v
 			type="button"
 			aria-label={label}
 			disabled={disabled}
-			style={{ ...(starter ? starterButtonStyle : cardButtonStyle)(hovered && !disabled), ...(disabled ? { cursor: 'default', opacity: 0.6 } : undefined) }}
+			style={{ ...cardButtonStyle(hovered && !disabled, starter), ...(disabled ? { cursor: 'default', opacity: 0.6 } : undefined) }}
 			onMouseEnter={() => setHovered(true)}
 			onMouseLeave={() => {
 				setHovered(false);
 				middleDown.current = false;
 			}}
-			onClick={afterTheClick(onPress)}
+			// after the click: the pane it reaches first becomes active, and a pane the press closes is gone only after its handler ran
+			onClick={(e) => void Promise.resolve().then(() => onPress(e))}
 			// middle button: no autoscroll on press, and its release on the card opens a new tab
 			onMouseDown={(e) => {
 				middleDown.current = e.button === 1;
@@ -444,25 +308,16 @@ const CardButton: React.FC<{ label?: string; onPress: (e: React.MouseEvent) => v
 // =============================================================================
 
 /**
- * Whether the model this conversation's first turn will ask can answer now, read fresh on mount, on
- * reconnect, after a connect, on Retry, and when the window, the page or this screen gets the focus
- * back. A read asked for by an event is skipped while one runs, just after one, and once the model is
- * ready with nothing kept (`settled`); a failed one keeps what the last good read showed. Only the
- * newest read lands, and none that was in flight when the connection went away.
- *
- * @param turnModel - The model the turn would ask among a setup's providers; read through a ref, so the newest is used.
- * @param hasModel - The host gives the conversation's model; one that does not never shows the connect chip.
- * @param disabled - Nothing can be read while disconnected.
- * @param settled - Whether event reads can stop: ready, and no prompt waits.
- * @param connecting - A connect from the tray runs: event reads wait, since its provider is chosen before its key is checked.
- * @returns What was read, and `reread` (force: start it whatever runs or just ran).
+ * Whether the model the first turn will ask can answer, read on mount, on reconnect, after a connect, on Retry,
+ * and when the window, the page or this screen gets the focus back. An event's read is skipped while one runs,
+ * just after one, while a tray connect runs (`connecting`), and once ready with nothing kept (`settled`).
  */
-function useModelRead(turnModel: React.MutableRefObject<(setup: ModelSetup) => ModelChoice | undefined>, hasModel: boolean, disabled: boolean, settled: React.MutableRefObject<boolean>, connecting: React.MutableRefObject<boolean>): { read: 'reading' | 'failed' | SetupRead; reread: (force: boolean) => void } {
+function useModelRead(turnModel: React.MutableRefObject<TurnModel>, disabled: boolean, settled: React.MutableRefObject<boolean>, connecting: React.MutableRefObject<boolean>): { read: 'reading' | 'failed' | SetupRead; reread: (force: boolean) => void } {
 	const [read, setRead] = useState<'reading' | 'failed' | SetupRead>('reading');
 	const [gate] = useState(() => new ReadGate());
 	const reread = useCallback(
 		(force: boolean) => {
-			if (!hasModel || disabled) return;
+			if (disabled) return;
 			const id = gate.begin(force);
 			if (id === null) return;
 			void (async () => {
@@ -470,10 +325,8 @@ function useModelRead(turnModel: React.MutableRefObject<(setup: ModelSetup) => M
 				let next: 'failed' | SetupRead = 'failed';
 				if (setup) {
 					// step: the key fields matter only while the connect chip shows
-					const asked = turnModel.current(setup);
-					const ready = !!asked && setup.ready.some((provider) => provider.id === asked.provider);
 					const c = getClient();
-					next = { setup, keyFields: ready ? undefined : c ? await readKeyFields(c, setup.providers) : null };
+					next = { setup, keyFields: askedReady(setup, turnModel.current) ? undefined : c ? await readKeyFields(c, setup.providers) : null };
 				}
 				if (!gate.end(id)) return;
 				// step: an event's read that failed keeps what the last good one showed (a wake from sleep with
@@ -481,7 +334,7 @@ function useModelRead(turnModel: React.MutableRefObject<(setup: ModelSetup) => M
 				setRead((prev) => (next === 'failed' && !force && typeof prev === 'object' ? prev : next));
 			})();
 		},
-		[hasModel, disabled, gate, turnModel]
+		[disabled, gate, turnModel]
 	);
 
 	// step: on mount and on reconnect; a lost connection drops every read in flight and starts over
@@ -511,71 +364,8 @@ function useModelRead(turnModel: React.MutableRefObject<(setup: ModelSetup) => M
 	return { read, reread };
 }
 
-/** What the start screen says when the models could not be checked. */
-export const CHECK_FAILED = 'Could not check your models.';
-
-/** What it says while a prompt waits for the first check. */
-export const CHECKING = 'Checking your models...';
-
-/**
- * The hand-off once a provider connected from the tray is ready: the box takes the focus, unless the
- * first prompt went out (the composer takes it) or the focus is where the person put it while it
- * connected. Only a focus that is nowhere (it went with the tray) or still in the tray moves.
- *
- * @param box - The prompt box.
- * @param card - The connect tray, null once it is gone.
- * @param sent - The first prompt went out.
- * @param doc - The document; the page's own by default.
- */
-export function focusBoxAfterConnect(box: HTMLElement | null, card: Element | null, sent: boolean, doc: Document = document): void {
-	if (!sent && box && mayMoveFocus(card, doc)) box.focus();
-}
-
-/** What the start screen announces once a provider is connected. */
-export const connectedText = (provider: string): string => `Connected to ${provider}.`;
-
-/** What the start screen announces when its model turns ready by a read of its own and the provider cannot be named. */
-export const MODEL_READY = 'A model is connected.';
-
-/**
- * What the start screen announces when its model turns ready by a read of its own (back from Settings,
- * the window's focus): the provider the turn will ask, by name.
- *
- * @param read - What was read.
- * @param turnModel - The model the turn would ask among a setup's providers.
- * @returns The announcement.
- */
-export function modelReadyText(read: 'reading' | 'failed' | SetupRead, turnModel: (setup: ModelSetup) => ModelChoice | undefined): string {
-	if (typeof read !== 'object') return MODEL_READY;
-	const asked = turnModel(read.setup);
-	const provider = asked && read.setup.ready.find((p) => p.id === asked.provider);
-	return provider ? connectedText(provider.title) : MODEL_READY;
-}
-
-/**
- * What the start screen does once its model turns ready. The chip and the tray fold, and the focus they
- * had goes to the box (focusBoxAfterConnect decides whether it may). A connect from the tray has already
- * said so; a model that turned ready by a read of its own while the chip showed is said here, and its
- * focus moves only while the box is on view (the read can come while another screen shows). A model
- * that was ready all along (a first read, a reconnect) does nothing.
- *
- * @param viaTray - A connect from the tray made it ready.
- * @param chipShown - The connect chip was on screen since the model was last ready.
- * @param said - What to announce for a read of its own.
- * @param boxOnView - The prompt box is laid out on the page.
- * @returns Whether the box may take the focus, and what to announce (null: nothing new).
- */
-export function readyHandOff(viaTray: boolean, chipShown: boolean, said: string, boxOnView: boolean): { focus: boolean; announce: string | null } {
-	if (viaTray) return { focus: true, announce: null };
-	if (!chipShown) return { focus: false, announce: null };
-	return { focus: boxOnView, announce: said };
-}
-
-/** The mascot's size: full in a pane wide enough, smaller in a narrow one; the zoom keeps the face and its reactions at both. */
-export const mascotSizeFor = (paneWidth: number): { size: number; zoom: number } => (paneWidth > 0 && paneWidth < NARROW_PANE ? { size: 60, zoom: 1.25 } : { size: 80, zoom: 1.25 });
-
-/** Below this width (px) the start screen's pane is narrow. */
-const NARROW_PANE = 420;
+const CHECK_FAILED = 'Could not check your models.';
+const connected = (provider: string): string => `Connected to ${provider}.`;
 
 /** The width of an element, followed as it changes: ResizeObserver where there is one (not Safari 13.0), else the window's resizes. */
 function useWidth(ref: React.RefObject<HTMLElement>): number {
@@ -600,11 +390,7 @@ function useWidth(ref: React.RefObject<HTMLElement>): number {
 // COMPONENT
 // =============================================================================
 
-/**
- * The start screen of one empty conversation.
- *
- * @param props - {@link AgentStartViewProps}.
- */
+/** The start screen of one empty conversation. */
 export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disabled, draft, onSend, model, onWaiting }) => {
 	// step: the box holds the conversation's draft, so a mode switch or a layout change keeps the text
 	const [value, setValue] = useState(() => draft?.get() ?? '');
@@ -616,7 +402,7 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 	const boxRef = useRef<HTMLTextAreaElement>(null);
 	useEffect(() => draft?.set(value), [draft, value]);
 
-	// step: once the first message is handed over (its send is deferred, so the start screen stays up until it lands)
+	// the first message was handed over (its send is deferred: the screen stays up until it lands)
 	const sent = useRef(false);
 
 	// step: the workspace's apps, read once connected and again on each reconnect (the same scan the Apps list runs)
@@ -635,24 +421,19 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 		};
 	}, [disabled]);
 
-	// step: whether the model the turn will ask can answer; while it cannot, the connect chip shows and a prompt waits for one
-	const turnModel = useRef<(setup: ModelSetup) => ModelChoice | undefined>(() => undefined);
-	turnModel.current = (setup) => {
-		// The turn's own rule, on the conversation's own wanted models (AgentSession.readyModel)
-		const session = AgentSession.loaded(sessionId);
-		return session ? session.readyModel(setup.ready, setup.reachable) : model?.pick(setup.ready, setup.reachable);
-	};
+	// through a ref, so reread keeps its identity as the picker changes
+	const turnModel = useRef<TurnModel>(() => undefined);
+	turnModel.current = (setup) => model.pick(setup.ready, setup.reachable);
 	const settled = useRef(false);
-	// step: while the tray connects, its provider is chosen before its key is checked: a read then would call
-	// it ready and send a kept prompt on a key that may yet be refused, so only the connect's own reread counts
+	// a tray connect chooses its provider before the key is checked: only its own reread counts
 	const connecting = useRef(false);
 	const [connectBusy, setConnectBusy] = useState(false);
 	const onBusy = useCallback((busy: boolean) => {
 		connecting.current = busy;
 		setConnectBusy(busy);
 	}, []);
-	const { read, reread } = useModelRead(turnModel, model !== undefined, disabled, settled, connecting);
-	const readiness: Readiness = model ? readinessOf(read, turnModel.current) : { kind: 'ready' };
+	const { read, reread } = useModelRead(turnModel, disabled, settled, connecting);
+	const readiness = readinessOf(read, turnModel.current);
 	const ready = readiness.kind === 'ready';
 	const trayRef = useRef<HTMLElement>(null);
 	const chipRef = useRef<HTMLButtonElement>(null);
@@ -660,10 +441,10 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 	const focusTray = useRef(false);
 	const onSendRef = useRef(onSend);
 	onSendRef.current = onSend;
+	// the thread can unmount this screen before the [draft, value] effect writes the cleared draft
 	const draftRef = useRef(draft);
 	draftRef.current = draft;
-	// step: the box clears only once the send has taken the text: if it throws, the prompt stays. What is
-	// kept is the conversation's, so a start screen drawn again (a mode switch) finds it still waiting
+	// the box clears only once the send took the text: if it throws, the prompt stays
 	const [kept] = useState(
 		() =>
 			new KeptPrompt(sessionId, (text) => {
@@ -674,18 +455,17 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 			})
 	);
 	const [waiting, setWaiting] = useState(() => kept.text !== null);
-	// step: the connect tray; a start screen drawn again with a prompt still kept (a mode switch) opens it again
+	// a start screen drawn again with a prompt still kept (a mode switch) opens the tray again
 	const [trayOpen, setTrayOpen] = useState(() => kept.text !== null);
 
-	// step: the conversation shows that it needs the person while a prompt waits for a model
-	// a block, not an arrow's value: whatever the host's callback returns must not reach React as a cleanup
+	// a block, not an arrow's value: the host's return must not become a React cleanup
 	useEffect(() => {
-		onWaiting?.(waiting);
+		onWaiting(waiting);
 	}, [onWaiting, waiting]);
-	useEffect(() => () => onWaiting?.(false), [onWaiting]);
+	useEffect(() => () => onWaiting(false), [onWaiting]);
 	settled.current = ready && kept.text === null;
 
-	// step: the conversation's model changed (a name typed in the picker, a pick): the rule is read again
+	// the conversation's model changed (a pick, a typed name): read again
 	const [, redraw] = useReducer((n: number) => n + 1, 0);
 	useEffect(() => {
 		const session = AgentSession.loaded(sessionId);
@@ -718,71 +498,68 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 		if (!canSend) return;
 		const outcome = kept.submit(value.trim(), ready);
 		if (outcome !== 'kept') return;
-		// step: no model yet: the prompt stays in the box and waits, and the tray opens and takes the focus once it shows
 		setWaiting(true);
 		openTray();
 	};
 
-	// step: the tray that opens takes the focus once it is drawn (its first one-press button, else its key field)
 	useEffect(() => {
 		if (!focusTray.current || !trayOpen || !trayRef.current) return;
 		focusTray.current = false;
 		focusFirstIn(trayRef.current);
 	});
 
-	// step: once a model is ready the tray folds; it stays through a failed check, so a Retry finds it as it was
+	// the tray stays through a failed check, so a Retry finds it as it was
 	useEffect(() => {
 		if (ready) setTrayOpen(false);
 	}, [ready]);
 
-	// step: a model became ready while a prompt waited: it goes out by itself
 	useEffect(() => {
 		if (!ready || disabled) return;
 		if (kept.ready() !== null) setWaiting(false);
 	}, [ready, disabled, kept]);
 
-	// step: editing the box after the prompt was kept changes what goes out; clearing it sends nothing
 	useEffect(() => {
 		kept.edited(value.trim());
 		if (kept.text === null) setWaiting(false);
 	}, [kept, value]);
 
-	// step: a provider was connected from the tray: it is announced, and once the model is ready the focus
-	// goes back to the box, unless a prompt that waited went out or the person went elsewhere meanwhile
 	const [announce, setAnnounce] = useState('');
 	const focusBox = useRef(false);
-	// step: the chip showed since the model was last ready. A model can also turn ready by a read of its own
-	// (back from Settings, the window's focus): the chip and the tray fold all the same and take the focus
-	// with them, so that is handed to the box and announced too
+	// the chip showed since the model was last ready: a read of its own that makes it ready is announced too
 	const chipShown = useRef(false);
 	if (readiness.kind === 'connect') chipShown.current = true;
-	// what was read last, for the hand-off below: only the ready transition starts it, not each new read
 	const lastRead = useRef(read);
 	lastRead.current = read;
 	const onConnected = (provider: string): void => {
-		setAnnounce(connectedText(provider));
+		setAnnounce(connected(provider));
 		focusBox.current = true;
 		reread(true);
 	};
-	// step: the chip shows again (a connection removed): the status line empties, so the next connect is read even if it says the same
+	// the chip shows again: the status line empties, so the next connect is read even if it says the same
 	useEffect(() => {
 		if (readiness.kind === 'connect') setAnnounce('');
 	}, [readiness.kind]);
+	// once ready, the box takes the focus the chip and tray had, unless the prompt went out or the person went
+	// elsewhere. A connect from the tray announced itself; a read of its own announces here, and moves the
+	// focus only while the box is on view
 	useEffect(() => {
 		if (!ready) return;
-		const boxOnView = !!boxRef.current && boxRef.current.getClientRects().length > 0;
-		const handOff = readyHandOff(focusBox.current, chipShown.current, modelReadyText(lastRead.current, turnModel.current), boxOnView);
+		const viaTray = focusBox.current;
+		const wasShown = chipShown.current;
 		focusBox.current = false;
 		chipShown.current = false;
-		if (handOff.announce) setAnnounce(handOff.announce);
-		if (handOff.focus) focusBoxAfterConnect(boxRef.current, trayRef.current, sent.current);
+		if (!viaTray) {
+			if (!wasShown) return;
+			const provider = typeof lastRead.current === 'object' ? askedReady(lastRead.current.setup, turnModel.current) : undefined;
+			setAnnounce(provider ? connected(provider.title) : 'A model is connected.');
+			if (!boxRef.current || boxRef.current.getClientRects().length === 0) return;
+		}
+		if (!sent.current && boxRef.current && mayMoveFocus(trayRef.current)) boxRef.current.focus();
 	}, [ready]);
 
-	// step: the mascot is the screen's face: large, and smaller in a narrow pane
 	const rootRef = useRef<HTMLDivElement>(null);
 	const width = useWidth(rootRef);
-	const mascot = mascotSizeFor(width);
-	const narrow = width > 0 && width < NARROW_PANE;
+	const narrow = width > 0 && width < 420;
 
 	/**
 	 * A starting point fills the box and puts the cursor at its end; the person finishes the sentence and
@@ -810,7 +587,7 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 	const openWizard = (e: React.MouseEvent) => go(e, WIZARD_URI, 'Untitled');
 	const openApp = (e: React.MouseEvent, app: StoredApp) => go(e, builderUri(app.id), app.name);
 
-	// step: back from Settings (an overlay or another tab) the focus comes into this screen from outside it: read again
+	// back from Settings the focus comes into this screen from outside it: read again
 	const onFocusIn = (e: React.FocusEvent<HTMLDivElement>) => {
 		if (!e.currentTarget.contains(e.relatedTarget as Node | null) && !settled.current && !connecting.current) reread(false);
 	};
@@ -819,10 +596,10 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 		<div ref={rootRef} style={styles.root} onFocus={onFocusIn}>
 			<div style={styles.column}>
 				<div style={styles.hero}>
-					<p role="status" style={styles.announcer}>
+					<p role="status" style={SR_ONLY}>
 						{readiness.kind === 'failed' ? CHECK_FAILED : announce}
 					</p>
-					<AgentMascot state={mascotState} size={mascot.size} zoom={mascot.zoom} />
+					<AgentMascot state={mascotState} size={narrow ? 60 : 80} zoom={1.25} />
 					<h1 style={styles.title}>What do you want to build?</h1>
 				</div>
 
@@ -839,7 +616,7 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 				)}
 				{readiness.kind === 'reading' && waiting && !disabled && (
 					<p role="status" style={styles.notice}>
-						{CHECKING}
+						Checking your models...
 					</p>
 				)}
 
@@ -864,13 +641,13 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 							}
 						}}
 					/>
-					{readiness.kind === 'connect' && model && trayOpen && <ConnectTray ref={trayRef} id={trayId} setup={readiness.setup} keyFields={readiness.keyFields} preselect={readiness.provider} model={model} waiting={waiting} disabled={disabled} narrow={narrow} onConnected={onConnected} onBusy={onBusy} onClose={closeTray} />}
+					{readiness.kind === 'connect' && trayOpen && <ConnectTray ref={trayRef} id={trayId} setup={readiness.setup} keyFields={readiness.keyFields} preselect={readiness.provider} model={model} waiting={waiting} disabled={disabled} narrow={narrow} onConnected={onConnected} onBusy={onBusy} onClose={closeTray} />}
 					<div style={styles.boxRow}>
 						<span id={hintId} style={styles.hint}>
 							{waiting && readiness.kind === 'connect' && !trayOpen ? KEPT_LINE : 'Enter to start · Shift+Enter for a new line'}
 						</span>
 						<span style={styles.boxEnd}>
-							{readiness.kind === 'connect' && model ? <ConnectChip ref={chipRef} text={chipText(readiness.setup, connectBusy, readiness.provider)} open={trayOpen} trayId={trayId} busy={connectBusy} disabled={disabled} onToggle={toggleTray} /> : showsPicker(readiness) && model?.picker}
+							{readiness.kind === 'connect' ? <ConnectChip ref={chipRef} text={chipText(readiness.setup, connectBusy, readiness.provider)} open={trayOpen} trayId={trayId} busy={connectBusy} disabled={disabled} onToggle={toggleTray} /> : ready && model.picker}
 							<span style={styles.startButton}>
 								<Button variant="primary" disabled={!canSend} onClick={submit}>
 									Start building
@@ -909,8 +686,8 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 											<AppWindow size={16} aria-hidden />
 										</span>
 										<span style={{ display: 'block', minWidth: 0 }}>
-											<span style={{ ...styles.cardTitle, ...styles.ellipsis, display: 'block' }}>{app.name}</span>
-											{app.description && <span style={{ ...styles.cardText, ...styles.ellipsis, display: 'block' }}>{app.description}</span>}
+											<span style={{ ...styles.cardTitle, ...commonStyles.textEllipsis, display: 'block' }}>{app.name}</span>
+											{app.description && <span style={{ ...styles.cardText, ...commonStyles.textEllipsis, display: 'block' }}>{app.description}</span>}
 										</span>
 									</span>
 								</CardButton>
@@ -927,12 +704,7 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 // THE HOST'S START SCREEN
 // =============================================================================
 
-/**
- * Rocket Builder's AgentHost.startScreen: shown while the workspace is in
- * Builder mode, read live from the same prefs key useRocketMode reads.
- *
- * @param appId - The hosting app's id (its prefs partition).
- */
+/** Rocket Builder's AgentHost.startScreen: shown while the workspace is in Builder mode, read live from the prefs key useRocketMode reads. */
 export function builderStartScreen(appId: string): AgentStartScreen {
 	const store = appPrefsStore(appId);
 	return {

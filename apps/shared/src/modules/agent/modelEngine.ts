@@ -192,17 +192,10 @@ interface Reach {
 	readonly usable: readonly CredentialRecord[];
 	/** The providers `all` lacks because their node could not be read: the engine has them. */
 	readonly unread: readonly ProviderId[];
-	/** Who reads, and in which org: the person's id and their workspace's, as `credentials.context` gives them. */
-	readonly account: string;
 	/** Whether the person administers the workspace: they may choose a connection for an agent at the org's level. */
 	readonly workspaceAdmin: boolean;
 	/** Whether the person administers their home team: they may choose a connection for an agent at its level. */
 	readonly homeTeamAdmin: boolean;
-}
-
-/** The account a read is for: a choice is the person's own, and kept per org. */
-function accountOf(context: { user?: { id?: string } | null; workspace?: { id?: string } | null } | null | undefined): string {
-	return `${context?.user?.id ?? ''}@${context?.workspace?.id ?? ''}`;
 }
 
 /** One read of the engine's providers and the person's connections, or null when either cannot be read. Connections are read fresh, so one added since counts. */
@@ -214,7 +207,7 @@ async function readReach(c: RocketRideClient): Promise<Reach | null> {
 		const homeTeamAdmin = homeTeamId !== undefined && (context.teamsAdministered ?? []).some((team) => team.id === homeTeamId);
 		const usableOnes = connections.filter((connection) => usable(connection, homeTeamId));
 		const types = new Set(usableOnes.map((connection) => connection.type));
-		return { all, reachable: all.filter((provider) => types.has(provider.credentialType)), homeTeamId, usable: usableOnes, unread, account: accountOf(context), workspaceAdmin, homeTeamAdmin };
+		return { all, reachable: all.filter((provider) => types.has(provider.credentialType)), homeTeamId, usable: usableOnes, unread, workspaceAdmin, homeTeamAdmin };
 	} catch (err) {
 		console.log(`[agent] could not read the providers or connections: ${messageOf(err)}`);
 		return null;
@@ -488,36 +481,17 @@ async function providerFor(c: RocketRideClient, id: ProviderId): Promise<Provide
 // =============================================================================
 
 /**
- * The connections this page chose for a provider's agent (chooseForAgent), per client and per account
- * (the person and their org), by provider. An agent the person's org has never run is not listed among
- * their agents, so its choice reads 'unknown' until its first run records it; a choice made here is
- * known to be there, for as long as the connection it chose is still one of the person's usable ones.
- * Another account on the same page (a sign-out, an org switch) never sees it.
+ * The connections this page chose for a provider's agent (chooseForAgent), per client, by provider. An
+ * agent the person's org has never run is not listed among their agents, so its choice reads 'unknown'
+ * until its first run records it; a choice made here counts while its connection is one of the reader's
+ * usable ones (another org never lists it, nor another person a connection of the chooser's own).
  */
-const chosenHere = new WeakMap<RocketRideClient, Map<string, Map<ProviderId, { connectionId: string; account: string | undefined }>>>();
+const chosenHere = new WeakMap<RocketRideClient, Map<ProviderId, string>>();
 
-/** The choices this page made on a client: by account ('' when it could not be read), then by provider. */
-function chosenOn(c: RocketRideClient): Map<string, Map<ProviderId, { connectionId: string; account: string | undefined }>> {
-	let byProvider = chosenHere.get(c);
-	if (!byProvider) {
-		byProvider = new Map();
-		chosenHere.set(c, byProvider);
-	}
-	return byProvider;
-}
-
-/**
- * Whether this page chose a connection for the provider's agent, for the account `reach` was read for,
- * and that connection is still usable. A record that no longer holds (another account, or the
- * connection is gone) is dropped.
- */
-function choseHere(c: RocketRideClient, provider: ProviderId, reach: Pick<Reach, 'account' | 'usable'>): boolean {
-	const records = chosenOn(c).get(reach.account) ?? chosenOn(c).get('');
-	const record = records?.get(provider);
-	if (!record) return false;
-	const holds = (record.account === undefined || record.account === reach.account) && reach.usable.some((connection) => connection.id === record.connectionId);
-	if (!holds) records?.delete(provider);
-	return holds;
+/** Whether this page chose a connection for the provider's agent that is still one of the person's usable ones. */
+function choseHere(c: RocketRideClient, provider: ProviderId, usableOnes: readonly CredentialRecord[]): boolean {
+	const connectionId = chosenHere.get(c)?.get(provider);
+	return connectionId !== undefined && usableOnes.some((connection) => connection.id === connectionId);
 }
 
 /**
@@ -552,11 +526,11 @@ async function readAgents(client: RocketRideClient): Promise<readonly AgentConne
  * Whether a level a run reads chose a connection for the provider's agent: the person's own, their
  * home team's or the org's. Another team's choice is not one their run uses. 'unknown' when the agents
  * could not be read, or the agent is not listed, unless this page chose one for it (chooseForAgent)
- * for the same account, and that connection is still usable.
+ * and that connection is still usable.
  */
-function connectionOf(c: RocketRideClient | null | undefined, agents: readonly AgentConnections[] | null, provider: ProviderId, reach: Pick<Reach, 'account' | 'usable' | 'homeTeamId'>): ProviderOffer['connection'] {
+function connectionOf(c: RocketRideClient | null | undefined, agents: readonly AgentConnections[] | null, provider: ProviderId, reach: Pick<Reach, 'usable' | 'homeTeamId'>): ProviderOffer['connection'] {
 	const node = agents?.find((agent) => agent.key === agentKeyOf(provider))?.nodes.find((n) => n.nodeId === nodeIdOf(provider));
-	if (!node) return c && choseHere(c, provider, reach) ? 'chosen' : 'unknown';
+	if (!node) return c && choseHere(c, provider, reach.usable) ? 'chosen' : 'unknown';
 	const { user, teams, org } = node.choices;
 	const { homeTeamId } = reach;
 	return user || org || (homeTeamId !== undefined && teams?.[homeTeamId]) ? 'chosen' : 'missing';
@@ -578,29 +552,17 @@ function connectionOf(c: RocketRideClient | null | undefined, agents: readonly A
  */
 export async function chooseForAgent(c: RocketRideClient, provider: ProviderId, connectionId: string, level: ConnectionLevel = { kind: 'user' }): Promise<void> {
 	await c.credentials.choose(agentKeyOf(provider), nodeIdOf(provider), [{ level, connectionId }]);
-	// step: the account the choice was made for; when it cannot be read, the connection alone ties the record to the person
-	let account: string | undefined;
-	try {
-		account = accountOf(await c.credentials.context());
-	} catch {
-		account = undefined;
-	}
-	const records = chosenOn(c);
-	const key = account ?? '';
-	const byProvider = records.get(key) ?? new Map<ProviderId, { connectionId: string; account: string | undefined }>();
-	byProvider.set(provider, { connectionId, account });
-	records.set(key, byProvider);
+	const byProvider = chosenHere.get(c) ?? new Map<ProviderId, string>();
+	byProvider.set(provider, connectionId);
+	chosenHere.set(c, byProvider);
 }
 
 /**
  * Forgets a choice this page made for a provider's agent: its connection was removed again (a key the
  * provider refused).
- *
- * @param c - The client.
- * @param provider - The provider.
  */
 export function forgetChoice(c: RocketRideClient, provider: ProviderId): void {
-	for (const byProvider of chosenOn(c).values()) byProvider.delete(provider);
+	chosenHere.get(c)?.delete(provider);
 }
 
 /** What a start screen needs before a first turn: which providers there are, which can answer now, and what one press could fix. */
@@ -632,18 +594,14 @@ export interface SharedConnection {
 	readonly mayChoose: boolean;
 }
 
-/**
- * The level a shared connection is chosen at for the agent.
- *
- * @param shared - The connection.
- */
+/** The level a shared connection is chosen at for the agent. */
 export function levelOf(shared: SharedConnection): ConnectionLevel {
 	return shared.level === 'team' && shared.teamId !== undefined ? { kind: 'team', teamId: shared.teamId } : { kind: 'org' };
 }
 
 /**
  * Reads what the start screen shows about models, fresh. A provider is ready when a connection is
- * chosen for its agent at a level a run reads, or this page chose one for this account. A read that
+ * chosen for its agent at a level a run reads, or this page chose one for it. A read that
  * cannot say is no setup: when the providers, the connections or the agents cannot be read, or a
  * provider's node could not be read and nothing else is ready.
  *

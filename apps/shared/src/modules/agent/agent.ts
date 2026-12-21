@@ -41,7 +41,7 @@ import { getClient, TurnController } from 'shell';
 import type { ChatCard, ChatCardAction, ChatMessage, ChatTurn, TextResult } from 'shell';
 import { provenAbsent } from '../vfs/staging';
 import { findAgentHost, getAgentHost } from './host';
-import { modelAmong, parseModelChoice, type ModelChoice, type Provider, type ProviderId } from './model';
+import { modelAmong, parseModelChoice, type ModelChoice, type Provider } from './model';
 import { openChatModel, turnModel } from './modelEngine';
 import { BUILDER_PROMPTS } from './prompts';
 import { runAgent } from './run';
@@ -465,15 +465,6 @@ export class AgentSession {
 	/** What a turn falls back through when the conversation's model is out of reach: its own, then the last pick. */
 	private get wanted(): [ModelChoice | undefined, ModelChoice | undefined] {
 		return [this.chosen, findAgentHost()?.lastModel?.read()];
-	}
-
-	/**
-	 * The model a turn asks among the providers the user can reach (modelAmong): the picker shows this one.
-	 *
-	 * @param ready - Whether a provider's agent has a connection chosen, as the turn reads it.
-	 */
-	modelAmong(providers: readonly Provider[], ready?: (provider: ProviderId) => boolean): ModelChoice | undefined {
-		return modelAmong(providers, this.wanted, ready) ?? this.chosen;
 	}
 
 	/**
