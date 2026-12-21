@@ -11,12 +11,9 @@
  * the dashed border highlights with the brand colour. Clicking the target (or
  * pressing Enter / Space while it is focused) opens the native file picker, so
  * keyboard, screen-reader, and touch users are not locked out of drop-only input.
- * A host that sets `onDroppedFiles` instead gets dropped folders walked into
- * their files, each with its path relative to the drop (see `droppedFiles.ts`).
  */
 
 import React, { CSSProperties, DragEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
-import { collectDropSources, droppedFilesFromList, walkDropSources, type IDroppedFile } from './droppedFiles';
 
 // =============================================================================
 // TYPES
@@ -28,16 +25,8 @@ export interface IDropZoneProps {
 	title: string;
 	/** Optional secondary hint, e.g. "Supports PDF, TXT, MD, HTML, CSV". */
 	hint?: string;
-	/** Fired with the dropped files. A dropped folder arrives as the browser gives it, not walked; use `onDroppedFiles` for its contents. */
+	/** Fired with the dropped files. */
 	onFiles: (files: FileList) => void;
-	/**
-	 * Fired with every dropped or picked file, dropped folders walked into
-	 * their files, each with its path relative to the drop. When set it
-	 * replaces `onFiles`, which is then never called. The picker selects
-	 * files only, so a folder arrives by drop alone. A drop that yields no
-	 * file (an empty folder, or nothing the browser would read) fires nothing.
-	 */
-	onDroppedFiles?: (files: IDroppedFile[]) => void;
 	/**
 	 * The slim one-row variant: an upload mark, the title and the hint on one
 	 * line, for a drop bar pinned under a thread.
@@ -142,7 +131,7 @@ const styles = {
  * @param props - {@link IDropZoneProps}.
  * @returns The drop-zone element.
  */
-export function DropZone({ title, hint, onFiles, onDroppedFiles, compact = false, highlighted = false, autoFocus = false }: IDropZoneProps): React.ReactElement {
+export function DropZone({ title, hint, onFiles, compact = false, highlighted = false, autoFocus = false }: IDropZoneProps): React.ReactElement {
 	// Tracks whether a drag is currently over the target (drives the highlight).
 	const [dragging, setDragging] = useState(false);
 	// Tracks the keyboard focus (draws the focus border).
@@ -188,14 +177,7 @@ export function DropZone({ title, hint, onFiles, onDroppedFiles, compact = false
 	const handleDrop = (e: DragEvent<HTMLDivElement>): void => {
 		e.preventDefault();
 		setDragging(false);
-		if (!e.dataTransfer) return;
-		if (onDroppedFiles) {
-			// The entries must be taken now: the browser empties the drop once this handler returns.
-			const sources = collectDropSources(e.dataTransfer);
-			void walkDropSources(sources).then((files) => {
-				if (files.length > 0) onDroppedFiles(files);
-			});
-		} else if (e.dataTransfer.files.length > 0) {
+		if (e.dataTransfer && e.dataTransfer.files.length > 0) {
 			onFiles(e.dataTransfer.files);
 		}
 	};
@@ -223,11 +205,7 @@ export function DropZone({ title, hint, onFiles, onDroppedFiles, compact = false
 				multiple
 				style={styles.input}
 				onChange={(e) => {
-					const picked = e.target.files;
-					if (picked && picked.length > 0) {
-						if (onDroppedFiles) onDroppedFiles(droppedFilesFromList(picked));
-						else onFiles(picked);
-					}
+					if (e.target.files && e.target.files.length > 0) onFiles(e.target.files);
 					// Reset so picking the same file again still fires onChange.
 					e.target.value = '';
 				}}
