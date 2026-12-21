@@ -101,12 +101,17 @@ test('Builder mode leaves out what is not on screen (no connect card, a collapse
 	assert.deepEqual(ids, ['builder-prompt', 'builder-ideas', 'mode-switch']);
 });
 
-test("neither mode's tour can be skipped, and neither welcome card offers a way out", () => {
-	for (const tour of [tourFor('builder', screen(...FULL)), tourFor('coder', screen(), () => false)]) {
-		assert.equal(tour.skippable, false);
-		assert.equal(tour.welcome.dismiss, undefined, tour.welcome.title);
-		assert.equal(tour.finish.dismiss, undefined, tour.finish.title);
-	}
+test('the Builder tour cannot be skipped and its welcome card offers no way out', () => {
+	const tour = tourFor('builder', screen(...FULL));
+	assert.equal(tour.skippable, false);
+	assert.equal(tour.welcome.dismiss, undefined);
+	assert.equal(tour.finish.dismiss, undefined);
+});
+
+test('the Coder tour can be skipped, from its welcome card too', () => {
+	const tour = tourFor('coder', screen(), () => false);
+	assert.equal(tour.skippable, true);
+	assert.equal(tour.welcome.dismiss, 'Skip the tour');
 });
 
 test('with "Your apps" on screen the ideas stop covers both, and the count stays at six', () => {
@@ -117,9 +122,11 @@ test('with "Your apps" on screen the ideas stop covers both, and the count stays
 	assert.ok(ideas.selector.includes(BUILDER_IDEAS) && ideas.selector.includes(BUILDER_APPS));
 });
 
-test('both modes welcome people to RocketRide, not to a mode', () => {
+test('Builder welcomes people to RocketRide; Coder says what Coder is', () => {
 	assert.equal(tourFor('builder', screen(...FULL)).welcome.title, 'Welcome to RocketRide');
-	assert.equal(tourFor('coder', screen(), () => false).welcome.title, 'Welcome to RocketRide');
+	const coder = tourFor('coder', screen(), () => false).welcome;
+	assert.equal(coder.title, 'This is Coder');
+	assert.match(coder.text, /files, the pipeline canvas, the code editor and developer tools/);
 });
 
 test('the starting points stop says what a starting point does, with or without "Your apps"', () => {

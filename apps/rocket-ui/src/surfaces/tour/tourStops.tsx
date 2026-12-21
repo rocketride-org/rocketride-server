@@ -122,11 +122,12 @@ export const CODER_STOPS: readonly IGuidedTourStop[] = [
 ];
 
 export const CODER_WELCOME: IGuidedTourCard = {
-	title: 'Welcome to RocketRide',
-	text: 'A one-minute look around, so you know where everything is before you build.',
+	title: 'This is Coder',
+	text: 'Coder is the full workspace: your files, the pipeline canvas, the code editor and developer tools. A one-minute look at where everything is.',
 	icon: <RocketRideMark size={46} />,
 	chips: ['Your modules', 'Your files', 'Your editors'],
 	action: 'Show me around',
+	dismiss: 'Skip the tour',
 };
 
 export const CODER_FINISH: IGuidedTourCard = {
@@ -273,7 +274,8 @@ export function coderStops(putAway: (selector: string) => boolean): IGuidedTourS
  * @returns The stops and cards. Neither mode's tour can be skipped.
  */
 export function tourFor(mode: RocketMode, onScreen: (selector: string) => boolean, putAway: (selector: string) => boolean = isPutAway): ModeTour {
-	if (mode === 'coder') return { stops: coderStops(putAway), welcome: CODER_WELCOME, finish: CODER_FINISH, skippable: false };
+	// step: a first Coder tour can come days into using the app, mid-task, so it can be skipped; the Builder tour cannot
+	if (mode === 'coder') return { stops: coderStops(putAway), welcome: CODER_WELCOME, finish: CODER_FINISH, skippable: true };
 	return { stops: builderStops(onScreen), welcome: BUILDER_WELCOME, finish: builderFinish(onScreen), skippable: false };
 }
 
