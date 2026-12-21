@@ -20,7 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-import type { ConnectResult } from 'rocketride';
+import type { ConnectResult, ConnectionUse } from 'rocketride';
 import type { ToolChannel } from './toolChannel';
 
 // =============================================================================
@@ -318,6 +318,13 @@ export interface AppManifestEntry {
 	 * requests from 3 customers); absent otherwise, and the stat is left out.
 	 */
 	costPer1k?: { tokens: number; cents: number; period?: number };
+	/**
+	 * What the version the entry resolves to uses, as the server recorded it
+	 * when it was published: each connection a node names, its type, the
+	 * scoped settings it stores, and whether the node is a platform node. An
+	 * app's entries also carry the pipeline file. Absent: nothing recorded.
+	 */
+	uses?: ConnectionUse[];
 	/**
 	 * The shell-api contract version this app was built against (stamped into
 	 * apps.json by the registration step from shell's apiver.ts). The lowest

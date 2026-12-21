@@ -22,16 +22,14 @@
 
 /**
  * node:test suite for the Agent Connections seam held in memory: the rules
- * its header states, each proven over the sample workspace. The ladder (own
- * choice, own default, home team's default, workspace's default, none);
- * what a use may choose (only a connection of the person's own); the
- * picker's lines, of which only the person's own can be chosen, and the note
- * on each team or workspace line; each level's one default per type (the first added, setDefault,
- * passed on when deleted); a deleted choice going back to the ladder; an
- * unusable connection skipped at every rung; missing scopes and Allow;
- * visibility; who writes which level; used-by counts; and the create,
- * update, delete, get, test and secret rules the server's `create` and
- * `update` apply. Run via `./builder shell:test`.
+ * its header states, each proven over the sample workspace. Which connection
+ * a type and name finds for the caller (`used`: their own, else their home
+ * team's, else the workspace's, names compared without regard to case);
+ * visibility; who writes which level; names (stored with spaces collapsed,
+ * one per type at a level); what a connection allows (`scopes`, a map by
+ * setting, never among the fields, an update's map replacing the whole map);
+ * and the create, update, delete, get, test and secret rules the server's
+ * `create` and `update` apply. Run via `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
@@ -39,39 +37,15 @@ import { test } from 'node:test';
 
 import type { ServiceProperty } from 'rocketride';
 
-import type { IAgentConnectionsContext, IConnection, IConnectionType, IUse } from './api';
-import { OWN_USED_NOTE, TEAM_USED_NOTE, createMemoryAgentConnectionsApi } from './memoryApi';
+import type { IAgentConnectionsContext, IConnectionRecord, IConnectionType, LevelRef } from './api';
+import { createMemoryAgentConnectionsApi } from './memoryApi';
 import type { IMemoryAgentConnectionsOptions, IMemoryConnectionSeed, MemoryAgentConnectionsApi } from './memoryApi';
 import { buildConnectionCreate } from './model';
-import { CALLERS, CONNECTIONS, DEV, TYPES, USES, sampleFor } from './sampleWorkspace';
+import { CALLERS, CONNECTIONS, DEV, TYPES, sampleFor } from './sampleWorkspace';
 
 // =============================================================================
 // FIXTURES
 // =============================================================================
-
-/** A use, by its app or agent and its node. */
-interface IUseAt {
-	agentKey: string;
-	nodeId: string;
-}
-
-/** Stock Research › Analyst: Anthropic, no choice (the person's own default, MyClaude). */
-const ANALYST: IUseAt = { agentKey: 'app:acme.stockresearch/main', nodeId: 'n2' };
-
-/** Stock Research › Filings: Qdrant, only the team has one. */
-const FILINGS: IUseAt = { agentKey: 'app:acme.stockresearch/main', nodeId: 'n3' };
-
-/** company_research › Researcher: Anthropic, no choice (the person's own default, MyClaude). */
-const RESEARCHER: IUseAt = { agentKey: 'acme.company_research', nodeId: 'n4' };
-
-/** company_research › Web search: Tavily, only the workspace has one. */
-const WEB_SEARCH: IUseAt = { agentKey: 'acme.company_research', nodeId: 'n5' };
-
-/** company_research › Write sheet: Google, needs sheets.edit that rod-gmail does not allow. */
-const WRITE_SHEET: IUseAt = { agentKey: 'acme.company_research', nodeId: 'n11' };
-
-/** trace_test › Embed: OpenAI, nothing anywhere. */
-const EMBED: IUseAt = { agentKey: 'acme.trace_test', nodeId: 'n7' };
 
 /** Another team: never the caller's home team. */
 const DS = { id: 'team-ds', name: 'Data Science' };
@@ -87,6 +61,7 @@ const QDRANT_KEY = { apikey: 'secret-abcd' };
 const POSTGRES: IConnectionType = {
 	type: 'postgres',
 	label: 'PostgreSQL',
+	standardName: 'PostgreSQL',
 	fields: [
 		{ name: 'host', path: 'host', title: 'Host', type: 'string' },
 		{ name: 'port', path: 'port', title: 'Port', type: 'number', default: 5432 },
@@ -98,14 +73,26 @@ const POSTGRES: IConnectionType = {
 /** The sample's types with PostgreSQL. */
 const WITH_POSTGRES = [...TYPES, POSTGRES];
 
-/** The sample's types with Qdrant as the server answers it: its collections a field, what a connection allows. */
-const SCOPED_TYPES = TYPES.map((type) => (type.type === 'qdrant' ? { ...type, fields: [...type.fields!, { name: 'scopes', path: 'scopes', title: 'Collections', type: 'array', item: { name: 'collection', type: 'string', title: 'Collection' }, default: [] } as ServiceProperty] } : type));
+/** The sample's types, MySQL narrowing one setting of each kind: a choice, a text and a number. */
+const WITH_EVERY_KIND: IConnectionType[] = TYPES.map((type) =>
+	type.type === 'mysql'
+		? {
+				...type,
+				scopes: [
+					{ field: 'model', kind: 'choice', title: 'Model', choices: [] },
+					{ field: 'database', kind: 'text', title: 'Database' },
+					{ field: 'size', kind: 'number', title: 'Size', min: 1, max: 5 },
+				],
+			}
+		: type
+);
 
 /** A database login with four optional secret fields, and a type requiring both of its two. */
 const SECRET_TYPES: IConnectionType[] = [
 	{
 		type: 'pglogin',
 		label: 'Database login',
+		standardName: 'Database login',
 		fields: [
 			{ name: 'host', path: 'host', title: 'Host', type: 'string' },
 			...['password', 'readPassword', 'sslkey', 'sslpassword'].map((name) => ({ name, path: name, title: name, type: 'string', secret: true })),
@@ -114,6 +101,7 @@ const SECRET_TYPES: IConnectionType[] = [
 	{
 		type: 'twokey',
 		label: 'Two keys',
+		standardName: 'Two keys',
 		fields: [
 			{ name: 'url', path: 'url', title: 'URL', type: 'string' },
 			{ name: 'apikey', path: 'apikey', title: 'Key', type: 'string', secret: true, required: true },
@@ -121,6 +109,23 @@ const SECRET_TYPES: IConnectionType[] = [
 		],
 	},
 ] as IConnectionType[];
+
+/** The team level of the caller's home team. */
+const DEV_LEVEL: LevelRef = { kind: 'team', teamId: DEV.id };
+
+/**
+ * A seeded connection, with what a case does not care about filled in.
+ *
+ * @param parts - What differs.
+ * @returns The seed.
+ */
+function seed(parts: Partial<IMemoryConnectionSeed> & Pick<IMemoryConnectionSeed, 'id' | 'name' | 'type'>): IMemoryConnectionSeed {
+	return { level: { kind: 'user' }, ownerName: 'Rod', fields: {}, scopes: {}, status: 'active', ...parts };
+}
+
+/** Another team's Claude and its vectors: seen only by an admin of that team. */
+const DS_CLAUDE = seed({ id: 'ds1', name: 'Claude', type: 'anthropic', level: { kind: 'team', teamId: DS.id }, ownerName: DS.name, secrets: { apikey: 'ds-key-0001' } });
+const DS_VECTORS = seed({ id: 'ds2', name: 'ds-vectors', type: 'qdrant', level: { kind: 'team', teamId: DS.id }, ownerName: DS.name, fields: { url: 'https://qdrant.ds.io:6333' }, secrets: { apikey: 'ds-key-0002' } });
 
 // =============================================================================
 // HELPERS
@@ -130,13 +135,12 @@ const SECRET_TYPES: IConnectionType[] = [
  * The sample workspace for a caller, with its connections and caller changed.
  *
  * @param caller - Who is looking.
- * @param change - The connections kept (or added), and the caller's parts replaced.
+ * @param change - The connections kept (or added), the caller's parts replaced, and other options.
  * @returns The stand-in.
  */
 function sample(caller: keyof typeof CALLERS, change: { connections?: (seeded: IMemoryConnectionSeed[]) => IMemoryConnectionSeed[]; context?: Partial<IAgentConnectionsContext>; options?: Partial<IMemoryAgentConnectionsOptions> } = {}): MemoryAgentConnectionsApi {
-	const seed = sampleFor(caller);
 	return createMemoryAgentConnectionsApi({
-		...seed,
+		...sampleFor(caller),
 		...(change.connections ? { connections: change.connections(CONNECTIONS) } : {}),
 		context: { ...CALLERS[caller], ...change.context },
 		...change.options,
@@ -144,579 +148,281 @@ function sample(caller: keyof typeof CALLERS, change: { connections?: (seeded: I
 }
 
 /**
- * One use as the stand-in answers it now.
- *
- * @param api - The stand-in.
- * @param at - The use.
- * @returns The use.
- */
-async function useOf(api: MemoryAgentConnectionsApi, at: IUseAt): Promise<IUse> {
-	const found = (await api.overview()).uses.find((use) => use.agentKey === at.agentKey && use.nodeId === at.nodeId);
-	assert.ok(found, `no use ${at.agentKey} › ${at.nodeId}`);
-	return found;
-}
-
-/**
- * The connection a use resolves to now, by id.
- *
- * @param api - The stand-in.
- * @param at - The use.
- * @returns Its id, or null when none resolves.
- */
-async function usingOf(api: MemoryAgentConnectionsApi, at: IUseAt): Promise<string | null> {
-	return (await useOf(api, at)).using?.connectionId ?? null;
-}
-
-/**
- * One listed connection, as the overview answers it.
+ * One listed connection.
  *
  * @param api - The stand-in.
  * @param id - The connection.
  * @returns It, or undefined when not listed.
  */
-async function listed(api: MemoryAgentConnectionsApi, id: string): Promise<IConnection | undefined> {
-	return (await api.overview()).connections.find((connection) => connection.id === id);
+async function listed(api: MemoryAgentConnectionsApi, id: string): Promise<IConnectionRecord | undefined> {
+	return (await api.listConnections()).find((connection) => connection.id === id);
 }
 
 /**
- * Adds a second Anthropic connection of the person's own (not their default: they hold MyClaude).
+ * Each listed connection's `used`, by id.
  *
  * @param api - The stand-in.
- * @param name - Its name.
- * @returns It.
+ * @returns `{ id: used }`.
  */
-function addOwnClaude(api: MemoryAgentConnectionsApi, name = 'work-claude'): Promise<IConnection> {
-	return api.createConnection({ type: 'anthropic', level: { kind: 'user' }, name, fields: {}, secretFields: CLAUDE_KEY });
+async function usedOfEach(api: MemoryAgentConnectionsApi): Promise<Record<string, boolean>> {
+	return Object.fromEntries((await api.listConnections()).map((connection) => [connection.id, connection.used]));
+}
+
+/**
+ * The ids listed, sorted.
+ *
+ * @param api - The stand-in.
+ * @returns The ids.
+ */
+async function listedIds(api: MemoryAgentConnectionsApi): Promise<string[]> {
+	return (await api.listConnections()).map((connection) => connection.id).sort();
 }
 
 // =============================================================================
-// THE LADDER
+// WHICH CONNECTION A NAME FINDS
 // =============================================================================
 
-test('the ladder: the connection of their own chosen for the use, else their default, else the home team’s, else the workspace’s, else none', async () => {
-	// Rung 2: no choice, their own default (MyClaude) though the team and the workspace have one too
-	const api = sample('member');
-	assert.equal(await usingOf(api, ANALYST), 'c1');
-
-	// Rung 1: another connection of their own, chosen for this use, wins over their default
-	const work = await addOwnClaude(api);
-	await api.setUse(ANALYST.agentKey, ANALYST.nodeId, work.id);
-	const chosen = await useOf(api, ANALYST);
-	assert.equal(chosen.using?.connectionId, work.id);
-	assert.equal(chosen.choice, work.id);
-	assert.deepEqual(chosen.using, { connectionId: work.id, name: 'work-claude', level: { kind: 'user' }, ownerName: 'Rod' });
-
-	// Rung 3: nothing of their own, the home team's default
+test('used marks the row the caller’s lookup finds: their own over the home team’s over the workspace’s', async () => {
+	// Claude at every level: the person's own is used, the team's and the workspace's are overridden
+	assert.deepEqual(await usedOfEach(sample('member')), { c1: true, c2: false, c3: false, c4: true, c5: true, c6: true, c7: true });
+	// Without their own: the home team's
 	const noOwn = sample('member', { connections: (seeded) => seeded.filter((row) => row.id !== 'c1') });
-	assert.deepEqual((await useOf(noOwn, ANALYST)).using, { connectionId: 'c2', name: 'dev-claude', level: { kind: 'team', teamId: DEV.id }, ownerName: 'Development' });
-
-	// Rung 4: nothing of their team's either, the workspace's
+	assert.deepEqual([(await listed(noOwn, 'c2'))?.used, (await listed(noOwn, 'c3'))?.used], [true, false]);
+	// Without the team's either: the workspace's
 	const noTeam = sample('member', { connections: (seeded) => seeded.filter((row) => row.id !== 'c1' && row.id !== 'c2') });
-	assert.equal(await usingOf(noTeam, ANALYST), 'c3');
-
-	// Rung 5: nothing anywhere: none, and nothing missing
-	const nothing = sample('member', { connections: (seeded) => seeded.filter((row) => row.type !== 'anthropic') });
-	const none = await useOf(nothing, ANALYST);
-	assert.equal(none.using, null);
-	assert.deepEqual(none.missing, []);
-	assert.deepEqual(none.options, []);
+	assert.equal((await listed(noTeam, 'c3'))?.used, true);
+	// No home team: the team level is not read, the person's own still wins over the workspace's
+	const homeless = sample('workspaceAdmin', { context: { homeTeam: null } });
+	assert.deepEqual([(await listed(homeless, 'c1'))?.used, (await listed(homeless, 'c2'))?.used, (await listed(homeless, 'c3'))?.used], [true, false, false]);
 });
 
-test('the sample workspace resolves each service by the ladder: the team’s Qdrant, the workspace’s Tavily, no OpenAI', async () => {
-	const api = sample('member');
-	assert.equal(await usingOf(api, FILINGS), 'c5');
-	assert.equal(await usingOf(api, WEB_SEARCH), 'c6');
-	assert.equal(await usingOf(api, EMBED), null);
+test('a name is looked up ignoring case and runs of spaces: one of the person’s own overrides the workspace’s of that name', async () => {
+	const api = sample('member', { connections: (seeded) => [...seeded, seed({ id: 'm1', name: 'sales   DB', type: 'mysql', fields: { host: 'mine.example' } })] });
+	assert.deepEqual([(await listed(api, 'm1'))?.used, (await listed(api, 'c7'))?.used], [true, false]);
+	// Of another type, the same name overrides nothing
+	const other = sample('member', { connections: (seeded) => [...seeded, seed({ id: 'm2', name: 'Sales DB', type: 'tavily' })] });
+	assert.deepEqual([(await listed(other, 'm2'))?.used, (await listed(other, 'c7'))?.used], [true, true]);
 });
 
-test('the team rung is the home team’s only: never another team’s, and none without a home team', async () => {
-	// No home team: the team's default is passed over for the workspace's
-	const homeless = sample('workspaceAdmin', { connections: (seeded) => seeded.filter((row) => row.id !== 'c1'), context: { homeTeam: null } });
-	assert.equal(await usingOf(homeless, ANALYST), 'c3');
-
-	// Another team's default, even one the caller administers, is never theirs to resolve to
-	const elsewhere = sample('workspaceAdmin', {
-		connections: (seeded) => [...seeded.filter((row) => row.id !== 'c1' && row.id !== 'c2'), { id: 'ds1', name: 'ds-claude', type: 'anthropic', level: { kind: 'team', teamId: DS.id }, ownerName: DS.name, origin: '', fields: {}, secretsSet: ['apikey'], status: 'active' }],
-		context: { teamsAdministered: [DEV, DS] },
-	});
-	assert.equal(await usingOf(elsewhere, ANALYST), 'c3');
+test('a row the lookup finds is used whatever its status: a disabled one of the person’s own still overrides', async () => {
+	const api = sample('member', { connections: (seeded) => seeded.map((row) => (row.id === 'c1' ? { ...row, status: 'disabled' as const } : row)) });
+	assert.deepEqual([(await listed(api, 'c1'))?.used, (await listed(api, 'c2'))?.used, (await listed(api, 'c3'))?.used], [true, false, false]);
+	// The sample's signed-out Google sign-in is the one its name finds
+	assert.equal((await listed(sample('member'), 'c4'))?.used, true);
 });
 
-// =============================================================================
-// WHAT A USE MAY CHOOSE
-// =============================================================================
-
-test('the sample workspace sets no choice: the Researcher resolves to the person’s own default, as every Anthropic use does', async () => {
-	const api = sample('member');
-	const researcher = await useOf(api, RESEARCHER);
-	assert.equal(researcher.choice, null);
-	assert.equal(researcher.using?.connectionId, 'c1');
-	assert.ok((await api.overview()).uses.every((use) => use.choice === null));
+test('a row of a team the caller only administers is listed but never used: the lookup reads the home team only', async () => {
+	const api = sample('workspaceAdmin', { connections: (seeded) => [...seeded.filter((row) => row.id !== 'c1' && row.id !== 'c2'), DS_CLAUDE, DS_VECTORS], context: { teamsAdministered: [DEV, DS] } });
+	const used = await usedOfEach(api);
+	// Data Science's Claude and vectors: listed, not used; the workspace's Claude is
+	assert.deepEqual([used.ds1, used.ds2, used.c3], [false, false, true]);
+	// The admin may still change them
+	assert.equal((await listed(api, 'ds1'))?.canEdit, true);
 });
 
-test('choosing one’s own default stores no choice, and null lets the ladder decide again', async () => {
-	const api = sample('member');
-	// Another of their own is stored, and wins over their default
-	const work = await addOwnClaude(api);
-	await api.setUse(ANALYST.agentKey, ANALYST.nodeId, work.id);
-	assert.equal((await useOf(api, ANALYST)).choice, work.id);
-	assert.equal(await usingOf(api, ANALYST), work.id);
-	// Choosing MyClaude (their default) clears it: the ladder gives the same answer
-	await api.setUse(ANALYST.agentKey, ANALYST.nodeId, 'c1');
-	let analyst = await useOf(api, ANALYST);
-	assert.equal(analyst.choice, null);
-	assert.equal(analyst.using?.connectionId, 'c1');
-	// Null clears a stored one
-	await api.setUse(ANALYST.agentKey, ANALYST.nodeId, work.id);
-	await api.setUse(ANALYST.agentKey, ANALYST.nodeId, null);
-	analyst = await useOf(api, ANALYST);
-	assert.equal(analyst.choice, null);
-	assert.equal(analyst.using?.connectionId, 'c1');
-});
-
-test('a use takes only a connection of the person’s own, of its type: a team’s, the workspace’s or another type’s is refused and nothing changes', async () => {
-	const api = sample('workspaceAdmin');
-	// The team's and the workspace's (even for an admin of both), and their own Google sign-in for an Anthropic node
-	await assert.rejects(api.setUse(ANALYST.agentKey, ANALYST.nodeId, 'c2'), /dev-claude cannot be chosen for this node: it takes a connection of your own, of its type/);
-	await assert.rejects(api.setUse(ANALYST.agentKey, ANALYST.nodeId, 'c3'), /acme-claude cannot be chosen/);
-	await assert.rejects(api.setUse(ANALYST.agentKey, ANALYST.nodeId, 'c4'), /rod-gmail cannot be chosen/);
-	// No such connection, no such use
-	await assert.rejects(api.setUse(ANALYST.agentKey, ANALYST.nodeId, 'no-such'), /No connection no-such/);
-	await assert.rejects(api.setUse(ANALYST.agentKey, 'n99', null), /No node n99 in app:acme\.stockresearch\/main/);
-	// Nothing was stored by any of them
-	const analyst = await useOf(api, ANALYST);
-	assert.equal(analyst.choice, null);
-	assert.equal(analyst.using?.connectionId, 'c1');
-});
-
-test('a connection of the person’s own that a run cannot use is refused as a choice, and nothing changes', async () => {
-	const problem = 'Saved before its type: its address is no longer one the type takes.';
-	const api = sample('member', { connections: (seeded) => [...seeded, ownClaude('off', 'disabled'), ownClaude('signin', 'auth_required'), ownClaude('broken', 'active', { problem })] });
-	for (const id of ['off', 'signin', 'broken']) await assert.rejects(api.setUse(ANALYST.agentKey, ANALYST.nodeId, id), new RegExp(`^Error: ${id} cannot be used now, so it cannot be chosen$`));
-	const analyst = await useOf(api, ANALYST);
-	assert.equal(analyst.choice, null);
-	assert.equal(analyst.using?.connectionId, 'c1');
-});
-
-// =============================================================================
-// THE PICKER
-// =============================================================================
-
-test('the picker lists the workspace’s, the team’s, then the person’s own; only the person’s own can be chosen', async () => {
-	const api = sample('member');
-	const work = await addOwnClaude(api);
-	const lines = (await useOf(api, ANALYST)).options.map((option) => [option.connectionId, option.level.kind, option.selectable, option.isDefault, option.note]);
-	// The person has their own: the team's and the workspace's say theirs is used
-	assert.deepEqual(lines, [
-		['c3', 'org', false, true, OWN_USED_NOTE],
-		['c2', 'team', false, true, OWN_USED_NOTE],
-		['c1', 'user', true, true, undefined],
-		[work.id, 'user', true, false, undefined],
-	]);
-	assert.equal(OWN_USED_NOTE, 'your connection is used');
-	// Each line names its connection as a use does
-	const [workspace] = (await useOf(api, ANALYST)).options;
-	assert.deepEqual([workspace.name, workspace.ownerName], ['acme-claude', 'acme']);
-});
-
-test('nothing of the person’s own while the team provides one: the team’s line is in use with no note, the workspace’s says the team’s is used', async () => {
-	const api = sample('member', { connections: (seeded) => seeded.filter((row) => row.id !== 'c1') });
-	const analyst = await useOf(api, ANALYST);
-	assert.equal(analyst.using?.connectionId, 'c2');
-	assert.deepEqual(
-		analyst.options.map((option) => [option.connectionId, option.selectable, option.note]),
-		[
-			['c3', false, TEAM_USED_NOTE],
-			['c2', false, undefined],
-		],
-	);
-	assert.equal(TEAM_USED_NOTE, 'team connection is used');
-	// The sample's Filings: only the team has a Qdrant
-	assert.deepEqual(
-		(await useOf(api, FILINGS)).options.map((option) => [option.connectionId, option.selectable, option.note]),
-		[['c5', false, undefined]],
-	);
-});
-
-test('only the workspace provides one: its line is the one in use, with no note, and still cannot be chosen', async () => {
-	const api = sample('member', { connections: (seeded) => seeded.filter((row) => row.id !== 'c1' && row.id !== 'c2') });
-	const analyst = await useOf(api, ANALYST);
-	assert.equal(analyst.using?.connectionId, 'c3');
-	assert.deepEqual(
-		analyst.options.map((option) => [option.connectionId, option.selectable, option.note]),
-		[['c3', false, undefined]],
-	);
-	// The sample's Web search: only the workspace has a Tavily
-	assert.deepEqual(
-		(await useOf(sample('member'), WEB_SEARCH)).options.map((option) => [option.connectionId, option.selectable, option.note]),
-		[['c6', false, undefined]],
-	);
-	// A person with no home team and their own: the workspace's says theirs is used
-	const homeless = sample('member', { context: { homeTeam: null } });
-	assert.deepEqual(
-		(await useOf(homeless, ANALYST)).options.map((option) => [option.connectionId, option.selectable, option.note]),
-		[
-			['c3', false, OWN_USED_NOTE],
-			['c1', true, undefined],
-		],
-	);
-});
-
-test('a picker line says whether its caller may change the connection', async () => {
-	const editable = async (caller: keyof typeof CALLERS): Promise<string[]> => (await useOf(sample(caller), ANALYST)).options.filter((option) => option.canEdit).map((option) => option.connectionId);
-	assert.deepEqual(await editable('workspaceAdmin'), ['c3', 'c2', 'c1']);
-	assert.deepEqual(await editable('teamAdmin'), ['c2', 'c1']);
-	assert.deepEqual(await editable('member'), ['c1']);
-});
-
-// =============================================================================
-// DEFAULTS
-// =============================================================================
-
-test('the first connection of a type at a level becomes its default; a later one does not', async () => {
-	const api = sample('workspaceAdmin');
-	// The person's first OpenAI key: their default, and Embed resolves to it
-	const first = await api.createConnection({ type: 'openai', level: { kind: 'user' }, name: 'my-openai', fields: {}, secretFields: { apikey: 'sk-first-0001' } });
-	assert.equal(first.isDefault, true);
-	assert.equal(await usingOf(api, EMBED), first.id);
-	// A second: not the default, and Embed stays on the first
-	const second = await api.createConnection({ type: 'openai', level: { kind: 'user' }, name: 'my-openai-2', fields: {}, secretFields: { apikey: 'sk-second-0002' } });
-	assert.equal(second.isDefault, false);
-	assert.equal(await usingOf(api, EMBED), first.id);
-	// The team's first and the workspace's first are each their level's default
-	assert.equal((await api.createConnection({ type: 'openai', level: { kind: 'team', teamId: DEV.id }, name: 'team-openai', fields: {}, secretFields: { apikey: 'sk-team-0003' } })).isDefault, true);
-	assert.equal((await api.createConnection({ type: 'openai', level: { kind: 'org' }, name: 'workspace-openai', fields: {}, secretFields: { apikey: 'sk-org-0004' } })).isDefault, true);
-});
-
-test('setDefault makes a connection its level’s default for its type, for whoever may change it', async () => {
+test('deleting an override leaves the row above it found again', async () => {
 	const api = sample('teamAdmin');
-	const work = await addOwnClaude(api);
-	await api.setDefault(work.id);
-	// Every use of the type with no choice follows; the old default is no longer one
-	assert.equal(await usingOf(api, ANALYST), work.id);
-	assert.equal((await listed(api, work.id))?.isDefault, true);
-	assert.equal((await listed(api, 'c1'))?.isDefault, false);
-
-	// A team admin moves the team's default: a person with nothing of their own follows it
-	const noOwn = sample('teamAdmin', { connections: (seeded) => seeded.filter((row) => row.id !== 'c1') });
-	const team = await noOwn.createConnection({ type: 'anthropic', level: { kind: 'team', teamId: DEV.id }, name: 'dev-claude-2', fields: {}, secretFields: CLAUDE_KEY });
-	assert.equal(team.isDefault, false);
-	assert.equal(await usingOf(noOwn, ANALYST), 'c2');
-	await noOwn.setDefault(team.id);
-	assert.equal(await usingOf(noOwn, ANALYST), team.id);
-
-	// The workspace's is not theirs to change; nor is any level a member does not write
-	await assert.rejects(api.setDefault('c3'), /Only a workspace admin changes the workspace connections/);
-	await assert.rejects(sample('member').setDefault('c2'), /Only a team admin changes the team connections/);
-	await assert.rejects(api.setDefault('no-such'), /No connection no-such/);
-});
-
-test('deleting a default passes it to the level’s next connection of the type; the last one leaves the level with none', async () => {
-	const api = sample('member');
-	const work = await addOwnClaude(api);
 	await api.deleteConnection('c1');
-	// The next of their own is the default now, and the uses follow it
-	assert.equal((await listed(api, work.id))?.isDefault, true);
-	assert.equal(await usingOf(api, ANALYST), work.id);
-	// Their last gone: the ladder falls to the team's
-	await api.deleteConnection(work.id);
-	assert.equal(await usingOf(api, ANALYST), 'c2');
-	// A new one is the first again: the default
-	assert.equal((await addOwnClaude(api, 'new-claude')).isDefault, true);
+	assert.deepEqual([(await listed(api, 'c2'))?.used, (await listed(api, 'c3'))?.used], [true, false]);
+	await api.deleteConnection('c2');
+	assert.equal((await listed(api, 'c3'))?.used, true);
 });
 
-/**
- * A connection of the person's own (Anthropic), as seeded.
- *
- * @param id - Its id, and its name.
- * @param status - Whether it is active.
- * @param extra - Its other parts.
- * @returns The seed.
- */
-function ownClaude(id: string, status: IMemoryConnectionSeed['status'], extra: Partial<IMemoryConnectionSeed> = {}): IMemoryConnectionSeed {
-	return { id, name: id, type: 'anthropic', level: { kind: 'user' }, ownerName: 'Rod', origin: '', fields: {}, secretsSet: ['apikey'], status, ...extra };
-}
-
-/**
- * The person's own Anthropic connections that are their default.
- *
- * @param api - The stand-in.
- * @returns Their ids.
- */
-async function ownDefaults(api: MemoryAgentConnectionsApi): Promise<string[]> {
-	return (await api.overview()).connections.filter((connection) => connection.level.kind === 'user' && connection.type === 'anthropic' && connection.isDefault).map((connection) => connection.id);
-}
-
-test('with no default set, a level’s default is its oldest connection a run can use; with none usable it has none', async () => {
-	const problem = 'Saved before its type: its address is no longer one the type takes.';
-	// A disabled one and one with a problem are older: the oldest usable one is the default, and the uses resolve to it
-	const usableLater = sample('member', { connections: (seeded) => [ownClaude('off', 'disabled'), ownClaude('broken', 'active', { problem }), ownClaude('on', 'active'), ...seeded.filter((row) => row.id !== 'c1')] });
-	assert.deepEqual(await ownDefaults(usableLater), ['on']);
-	assert.equal(await usingOf(usableLater, ANALYST), 'on');
-
-	// None usable: the level has no default at all, and the ladder moves on to the team's
-	const noneUsable = sample('member', { connections: (seeded) => [ownClaude('off', 'disabled'), ownClaude('signin', 'auth_required'), ...seeded.filter((row) => row.id !== 'c1')] });
-	assert.deepEqual(await ownDefaults(noneUsable), []);
-	assert.equal(await usingOf(noneUsable, ANALYST), 'c2');
-});
-
-test('a default set explicitly wins over the oldest while a run can use it; unusable, it is passed over for the oldest usable one', async () => {
-	// Two of their own, the newer one set as the default; the stand-in changes no status, so the two states are seeded
-	const seeded = (status: IMemoryConnectionSeed['status']) => sample('member', { connections: (rows) => [ownClaude('older', 'active'), ownClaude('named', status), ...rows.filter((row) => row.id !== 'c1')], options: { defaults: ['named'] } });
-	const usable = seeded('active');
-	assert.deepEqual(await ownDefaults(usable), ['named']);
-	assert.equal(await usingOf(usable, ANALYST), 'named');
-	// The one set disabled: the oldest usable is the default; usable again (the first state), it is back
-	const disabled = seeded('disabled');
-	assert.deepEqual(await ownDefaults(disabled), ['older']);
-	assert.equal(await usingOf(disabled, ANALYST), 'older');
-	assert.equal((await listed(disabled, 'named'))?.isDefault, false);
-});
-
-test('a disabled default of the person’s own, with another of their own active, resolves to the active one: the team’s line then says theirs is used', async () => {
-	// MyClaude set as the default, then disabled; another of their own active
-	const api = sample('member', { connections: (seeded) => [...seeded.map((row) => (row.id === 'c1' ? { ...row, status: 'disabled' as const } : row)), ownClaude('on', 'active')], options: { defaults: ['c1'] } });
-	const analyst = await useOf(api, ANALYST);
-	assert.equal(analyst.using?.connectionId, 'on');
-	assert.deepEqual(
-		analyst.options.map((option) => [option.connectionId, option.selectable, option.isDefault, option.note]),
-		[
-			['c3', false, true, OWN_USED_NOTE],
-			['c2', false, true, OWN_USED_NOTE],
-			['on', true, true, undefined],
-		],
-	);
-
-	// With no usable one of their own, the team's is the one used: its line has no note, the workspace's names the team's
-	const none = sample('member', { connections: (seeded) => seeded.map((row) => (row.id === 'c1' ? { ...row, status: 'disabled' as const } : row)), options: { defaults: ['c1'] } });
-	const fallen = await useOf(none, ANALYST);
-	assert.equal(fallen.using?.connectionId, 'c2');
-	assert.deepEqual(
-		fallen.options.map((option) => [option.connectionId, option.note]),
-		[
-			['c3', TEAM_USED_NOTE],
-			['c2', undefined],
-		],
-	);
-});
-
-test('isDefault follows which connection a run can use: the older one while it is active, the newer while it is not', async () => {
-	// The stand-in changes no status, so each state is seeded
-	const state = (olderStatus: IMemoryConnectionSeed['status']) => sample('member', { connections: (seeded) => [ownClaude('a', olderStatus), ownClaude('b', 'active'), ...seeded.filter((row) => row.id !== 'c1')] });
-	const both = state('active');
-	assert.deepEqual([(await listed(both, 'a'))?.isDefault, (await listed(both, 'b'))?.isDefault], [true, false]);
-	const disabled = state('disabled');
-	assert.deepEqual([(await listed(disabled, 'a'))?.isDefault, (await listed(disabled, 'b'))?.isDefault], [false, true]);
-	const signIn = state('auth_required');
-	assert.deepEqual([(await listed(signIn, 'a'))?.isDefault, (await listed(signIn, 'b'))?.isDefault], [false, true]);
-});
-
-test('deleting a default leaves the oldest usable sibling the default; with only an unusable one left, the level has none', async () => {
-	// MyClaude (the oldest), then a disabled sibling, then a usable one
-	const api = sample('member', { connections: (seeded) => [...seeded, ownClaude('off', 'disabled'), ownClaude('on', 'active')] });
-	assert.deepEqual(await ownDefaults(api), ['c1']);
-	await api.deleteConnection('c1');
-	// The usable one, though the disabled one is older; the uses follow it
-	assert.deepEqual(await ownDefaults(api), ['on']);
-	assert.equal((await listed(api, 'off'))?.isDefault, false);
-	assert.equal(await usingOf(api, ANALYST), 'on');
-
-	// Only the disabled one left: no default, and the uses fall to the team's
-	await api.deleteConnection('on');
-	assert.deepEqual(await ownDefaults(api), []);
-	assert.equal(await usingOf(api, ANALYST), 'c2');
-});
-
-test('deleting a default that was set explicitly drops it: the oldest usable connection is the default again', async () => {
+test('a created override is used at once, and the row it overrides is not', async () => {
 	const api = sample('member');
-	const work = await addOwnClaude(api);
-	await api.setDefault(work.id);
-	assert.deepEqual(await ownDefaults(api), [work.id]);
-	await api.deleteConnection(work.id);
-	assert.deepEqual(await ownDefaults(api), ['c1']);
-	// A new one is not the default: nothing was stored for it, and MyClaude is older
-	assert.equal((await addOwnClaude(api, 'newer-claude')).isDefault, false);
-});
-
-test('deleting a chosen connection sends every use that chose it back to the ladder', async () => {
-	const api = sample('member');
-	const work = await addOwnClaude(api);
-	await api.setUse(ANALYST.agentKey, ANALYST.nodeId, work.id);
-	await api.setUse(RESEARCHER.agentKey, RESEARCHER.nodeId, work.id);
-	await api.deleteConnection(work.id);
-	for (const at of [ANALYST, RESEARCHER]) {
-		const use = await useOf(api, at);
-		assert.equal(use.choice, null);
-		assert.equal(use.using?.connectionId, 'c1');
-	}
+	const mine = await api.createConnection({ type: 'mysql', level: { kind: 'user' }, name: 'SALES DB', fields: { host: 'mine.example' }, secretFields: {}, scopes: { database: ['sales'] } });
+	assert.equal(mine.used, true);
+	assert.equal((await listed(api, 'c7'))?.used, false);
+	// Renamed away, the workspace's is found again
+	await api.updateConnection(mine.id, { name: 'My sales' });
+	assert.equal((await listed(api, 'c7'))?.used, true);
 });
 
 // =============================================================================
-// A CONNECTION THAT CANNOT BE USED
+// VISIBILITY AND LEVELS
 // =============================================================================
 
-test('a connection that cannot be used (disabled, needing a sign-in, or with a problem) is skipped at every rung', async () => {
-	const problem = 'Saved before its type: its address is no longer one the type takes. Delete it and add it again.';
-	const off = (ids: Record<string, Partial<IMemoryConnectionSeed>>) => sample('member', { connections: (seeded) => seeded.map((row) => (ids[row.id] ? { ...row, ...ids[row.id] } : row)) });
-
-	// Their own default disabled, or with a problem: the team's
-	assert.equal(await usingOf(off({ c1: { status: 'disabled' } }), ANALYST), 'c2');
-	assert.equal(await usingOf(off({ c1: { problem } }), ANALYST), 'c2');
-	// The team's needing a sign-in too: the workspace's, the one line listed (in use, so no note, and never chosen)
-	const teamOff = off({ c1: { status: 'disabled' }, c2: { status: 'auth_required' } });
-	const analyst = await useOf(teamOff, ANALYST);
-	assert.equal(analyst.using?.connectionId, 'c3');
-	assert.deepEqual(
-		analyst.options.map((option) => [option.connectionId, option.selectable, option.note]),
-		[['c3', false, undefined]],
-	);
-	// Every rung unusable: none
-	assert.equal(await usingOf(off({ c1: { status: 'disabled' }, c2: { problem }, c3: { status: 'auth_required' } }), ANALYST), null);
-
-	// A connection of their own chosen for the use (stored while it could be used), now disabled, is passed over for their default
-	const api = sample('member', {
-		connections: (seeded) => [...seeded, ownClaude('own2', 'disabled')],
-		options: { uses: USES.map((use) => (use.nodeId === ANALYST.nodeId ? { ...use, choice: 'own2' } : use)) },
-	});
-	const passed = await useOf(api, ANALYST);
-	assert.equal(passed.choice, 'own2');
-	assert.equal(passed.using?.connectionId, 'c1');
-	assert.equal(passed.options.some((option) => option.connectionId === 'own2'), false);
-});
-
-// =============================================================================
-// SCOPES
-// =============================================================================
-
-test('a use lists the scopes its connection does not allow, and Allow clears them', async () => {
-	const api = sample('member');
-	const sheet = await useOf(api, WRITE_SHEET);
-	assert.equal(sheet.using?.connectionId, 'c4');
-	assert.deepEqual(sheet.missing, ['sheets.edit']);
-	// The uses rod-gmail allows are missing nothing
-	assert.deepEqual((await useOf(api, { agentKey: 'app:acme.stockresearch/main', nodeId: 'n8' })).missing, []);
-
-	// Allowed: nothing missing, and what it allowed before stays
-	const allowed = await api.allowAccess('c4', ['sheets.edit']);
-	assert.deepEqual(allowed.grants, ['gmail.send', 'gmail.read', 'sheets.edit']);
-	assert.deepEqual((await useOf(api, WRITE_SHEET)).missing, []);
-	// A sign-in's grant is not a field: its fields are untouched
-	assert.deepEqual(allowed.fields, { authType: 'user' });
-	// Allow on a connection the caller may not change is refused
-	await assert.rejects(api.allowAccess('c5', ['docs']), /Only a team admin changes the team connections/);
-});
-
-test('the scopes field and what a connection allows stay one list', async () => {
-	const api = sample('workspaceAdmin', { options: { types: SCOPED_TYPES } });
-	// A create that lists scopes allows exactly them; an empty list allows none; none listed is unscoped
-	const scoped = await api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'docs-vectors', fields: { url: 'https://q:6333', scopes: ['docs'] }, secretFields: QDRANT_KEY });
-	assert.deepEqual(scoped.grants, ['docs']);
-	assert.deepEqual((await api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'none-vectors', fields: { ...QDRANT_FIELDS, scopes: [] }, secretFields: QDRANT_KEY })).grants, []);
-	assert.equal((await api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'open-vectors', fields: QDRANT_FIELDS, secretFields: QDRANT_KEY })).grants, undefined);
-	// An update that lists scopes replaces both; one that lists none keeps both
-	const replaced = await api.updateConnection(scoped.id, { fields: { url: 'https://q:6333', scopes: ['docs', 'tickets'] } });
-	assert.deepEqual([replaced.grants, replaced.fields.scopes], [['docs', 'tickets'], ['docs', 'tickets']]);
-	const kept = await api.updateConnection(scoped.id, { fields: { url: 'https://r:6333' } });
-	assert.deepEqual([kept.grants, kept.fields], [['docs', 'tickets'], { url: 'https://r:6333', scopes: ['docs', 'tickets'] }]);
-	// Allow widens both
-	const allowed = await api.allowAccess(scoped.id, ['invoices']);
-	assert.deepEqual([allowed.grants, allowed.fields.scopes], [['docs', 'tickets', 'invoices'], ['docs', 'tickets', 'invoices']]);
-});
-
-test('a form save with what it loaded keeps a scope allowed since and drops only its own removal (R254)', async () => {
-	const api = sample('workspaceAdmin', { options: { types: SCOPED_TYPES } });
-	const scoped = await api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'docs-vectors', fields: { url: 'https://q:6333', scopes: ['docs', 'payroll'] }, secretFields: QDRANT_KEY });
-	// The form loaded docs and payroll; a run's allow adds invoices after that
-	await api.allowAccess(scoped.id, ['invoices']);
-	// The form saves docs and reports: payroll removed, reports added; invoices stays
-	const saved = await api.updateConnection(scoped.id, { fields: { url: 'https://q:6333', scopes: ['docs', 'reports'] }, scopesLoaded: ['docs', 'payroll'] });
-	assert.deepEqual([saved.grants, saved.fields.scopes], [['docs', 'invoices', 'reports'], ['docs', 'invoices', 'reports']]);
-});
-
-// =============================================================================
-// VISIBILITY, LEVELS AND COUNTS
-// =============================================================================
-
-test('the caller sees their own, their home team’s and the workspace’s connections, never another team’s', async () => {
-	const otherTeam: IMemoryConnectionSeed = { id: 'ds1', name: 'ds-vectors', type: 'qdrant', level: { kind: 'team', teamId: DS.id }, ownerName: DS.name, origin: '', fields: { url: 'https://qdrant.ds.io:6333' }, secretsSet: ['apikey'], status: 'active' };
-	const ids = async (caller: keyof typeof CALLERS, context: Partial<IAgentConnectionsContext> = {}): Promise<string[]> => (await sample(caller, { connections: (seeded) => [...seeded, otherTeam], context }).overview()).connections.map((connection) => connection.id).sort();
-	assert.deepEqual(await ids('member'), ['c1', 'c2', 'c3', 'c4', 'c5', 'c6']);
-	assert.deepEqual(await ids('teamAdmin'), ['c1', 'c2', 'c3', 'c4', 'c5', 'c6']);
-	// A workspace admin who administers Data Science too: still not listed (it is not their home team)
-	assert.deepEqual(await ids('workspaceAdmin', { teamsAdministered: [DEV, DS] }), ['c1', 'c2', 'c3', 'c4', 'c5', 'c6']);
+test('the caller sees their own, their home team’s, those of the teams they administer and the workspace’s, never another team’s', async () => {
+	const withDs = (seeded: IMemoryConnectionSeed[]) => [...seeded, DS_VECTORS];
+	const all = ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7'];
+	assert.deepEqual(await listedIds(sample('member', { connections: withDs })), all);
+	assert.deepEqual(await listedIds(sample('teamAdmin', { connections: withDs })), all);
+	assert.deepEqual(await listedIds(sample('workspaceAdmin', { connections: withDs })), all);
+	// An admin of Data Science sees its rows too
+	assert.deepEqual(await listedIds(sample('workspaceAdmin', { connections: withDs, context: { teamsAdministered: [DEV, DS] } })), [...all, 'ds2']);
 	// Without a home team: their own and the workspace's
-	assert.deepEqual(await ids('member', { homeTeam: null }), ['c1', 'c3', 'c4', 'c6']);
+	assert.deepEqual(await listedIds(sample('member', { connections: withDs, context: { homeTeam: null } })), ['c1', 'c3', 'c4', 'c6', 'c7']);
+	// One they cannot see is answered as an unknown id
+	await assert.rejects(sample('member', { connections: withDs }).getConnection('ds2'), /No credential with that id is yours to use/);
 });
 
 test('a level is written only by whoever may write it: the person their own, a team its admins, the workspace its admins', async () => {
-	const add = (api: MemoryAgentConnectionsApi, level: IConnection['level'], name: string) => api.createConnection({ type: 'qdrant', level, name, fields: QDRANT_FIELDS, secretFields: QDRANT_KEY });
-	const team = { kind: 'team' as const, teamId: DEV.id };
+	const add = (api: MemoryAgentConnectionsApi, level: LevelRef, name: string) => api.createConnection({ type: 'qdrant', level, name, fields: QDRANT_FIELDS, secretFields: QDRANT_KEY });
 
 	// A member: their own only, to add, change or delete
 	const member = sample('member');
 	assert.equal((await add(member, { kind: 'user' }, 'mine')).ownerName, 'Rod');
-	await assert.rejects(add(member, team, 'teams'), /Only a team admin changes the team connections/);
+	await assert.rejects(add(member, DEV_LEVEL, 'teams'), /Only a team admin changes the team connections/);
 	await assert.rejects(add(member, { kind: 'org' }, 'orgs'), /Only a workspace admin changes the workspace connections/);
 	await assert.rejects(member.updateConnection('c5', { name: 'renamed' }), /Only a team admin/);
 	await assert.rejects(member.deleteConnection('c3'), /Only a workspace admin/);
 
 	// A team admin: their team too, never another team or the workspace
 	const teamAdmin = sample('teamAdmin');
-	assert.equal((await add(teamAdmin, team, 'team-two')).ownerName, 'Development');
+	assert.equal((await add(teamAdmin, DEV_LEVEL, 'team-two')).ownerName, 'Development');
 	await assert.rejects(add(teamAdmin, { kind: 'team', teamId: DS.id }, 'elsewhere'), /Only a team admin/);
 	await assert.rejects(add(teamAdmin, { kind: 'org' }, 'orgs'), /Only a workspace admin/);
 
 	// A workspace admin: the workspace too
 	assert.equal((await add(sample('workspaceAdmin'), { kind: 'org' }, 'org-vectors')).ownerName, 'acme');
 	// Nothing refused was added
-	assert.equal((await member.overview()).connections.some((connection) => ['teams', 'orgs'].includes(connection.name)), false);
+	assert.equal((await member.listConnections()).some((connection) => ['teams', 'orgs'].includes(connection.name)), false);
 });
 
 test('each listed connection says whether its caller may change it', async () => {
-	const editable = async (caller: keyof typeof CALLERS): Promise<string[]> => (await sample(caller).overview()).connections.filter((connection) => connection.canEdit).map((connection) => connection.id).sort();
-	assert.deepEqual(await editable('workspaceAdmin'), ['c1', 'c2', 'c3', 'c4', 'c5', 'c6']);
+	const editable = async (caller: keyof typeof CALLERS): Promise<string[]> => (await sample(caller).listConnections()).filter((connection) => connection.canEdit).map((connection) => connection.id).sort();
+	assert.deepEqual(await editable('workspaceAdmin'), ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7']);
 	assert.deepEqual(await editable('teamAdmin'), ['c1', 'c2', 'c4', 'c5']);
 	assert.deepEqual(await editable('member'), ['c1', 'c4']);
 });
 
-test('usedBy counts the caller’s uses that resolve to a connection, and isDefault marks each level’s default', async () => {
-	const api = sample('member');
-	const counts = async (): Promise<Record<string, [number | undefined, boolean | undefined]>> => Object.fromEntries((await api.overview()).connections.map((connection) => [connection.id, [connection.usedBy, connection.isDefault]]));
-	// MyClaude: every Anthropic use (Analyst, the Researcher, both Summarize, the Anthropic agent); the team's and the
-	// workspace's Anthropic none; rod-gmail: three Google uses
-	assert.deepEqual(await counts(), { c1: [5, true], c2: [0, true], c3: [0, true], c4: [3, true], c5: [1, true], c6: [1, true] });
+// =============================================================================
+// NAMES
+// =============================================================================
 
-	// A use moved to another of their own moves its count
-	const work = await addOwnClaude(api);
-	await api.setUse(ANALYST.agentKey, ANALYST.nodeId, work.id);
-	const after = await counts();
-	assert.deepEqual(after.c1, [4, true]);
-	assert.deepEqual(after[work.id], [1, false]);
+test('a name with spaces, dots, - and _ is accepted and stored with its spaces collapsed; any other character is refused', async () => {
+	const api = sample('workspaceAdmin');
+	const created = await api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: '  My   vectors_v2.prod-1 ', fields: QDRANT_FIELDS, secretFields: QDRANT_KEY });
+	assert.equal(created.name, 'My vectors_v2.prod-1');
+	assert.equal((await listed(api, created.id))?.name, 'My vectors_v2.prod-1');
+	await assert.rejects(api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'bad/name', fields: QDRANT_FIELDS, secretFields: QDRANT_KEY }), /The connection name may use only letters, digits, spaces, -, _ and \./);
+	await assert.rejects(api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: '   ', fields: QDRANT_FIELDS, secretFields: QDRANT_KEY }), /The connection name is required/);
+	await assert.rejects(api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'x'.repeat(65), fields: QDRANT_FIELDS, secretFields: QDRANT_KEY }), /The connection name must be at most 64 characters/);
+});
+
+test('a create refuses a name another connection of its type holds at that level, case and spaces aside', async () => {
+	const api = sample('workspaceAdmin');
+	await assert.rejects(api.createConnection({ type: 'anthropic', level: { kind: 'user' }, name: 'CLAUDE', fields: {}, secretFields: CLAUDE_KEY }), /A anthropic connection named CLAUDE already exists there/);
+	await assert.rejects(api.createConnection({ type: 'anthropic', level: DEV_LEVEL, name: ' claude ', fields: {}, secretFields: CLAUDE_KEY }), /named claude already exists there/);
+	await assert.rejects(api.createConnection({ type: 'mysql', level: { kind: 'org' }, name: 'sales  db', fields: { host: 'h' }, secretFields: {} }), /A mysql connection named sales db already exists there/);
+	// The same name at another type, or at a level that holds none of it, is free
+	assert.equal((await api.createConnection({ type: 'tavily', level: { kind: 'user' }, name: 'Claude', fields: {}, secretFields: { apikey: 'tv-0001' } })).name, 'Claude');
+	assert.equal((await api.createConnection({ type: 'qdrant', level: { kind: 'org' }, name: 'team-vectors', fields: QDRANT_FIELDS, secretFields: QDRANT_KEY })).name, 'team-vectors');
+	// Nothing refused was added
+	assert.equal((await api.listConnections()).filter((connection) => connection.type === 'anthropic').length, 3);
+});
+
+test('a rename to a name another connection of its type holds at that level is refused; its own name in another case is not', async () => {
+	const api = sample('teamAdmin');
+	const second = await api.createConnection({ type: 'anthropic', level: DEV_LEVEL, name: 'dev-claude-2', fields: {}, secretFields: CLAUDE_KEY });
+	await assert.rejects(api.updateConnection(second.id, { name: 'CLAUDE' }), /A anthropic connection named CLAUDE already exists there/);
+	assert.equal((await listed(api, second.id))?.name, 'dev-claude-2');
+	// Its own name, recased, and a rename with spaces stored collapsed
+	assert.equal((await api.updateConnection('c2', { name: 'CLAUDE' })).name, 'CLAUDE');
+	assert.equal((await api.updateConnection(second.id, { name: '  Dev   Claude ' })).name, 'Dev Claude');
+	await assert.rejects(api.updateConnection(second.id, { name: 'bad/name' }), /may use only letters, digits/);
+});
+
+// =============================================================================
+// WHAT A CONNECTION ALLOWS
+// =============================================================================
+
+test('a create keeps the map of what it allows it is given, each kind of entry as given', async () => {
+	const api = sample('workspaceAdmin', { options: { types: WITH_EVERY_KIND } });
+	const map = { model: '*' as const, database: ['sales', 'hr'], size: { min: 1, max: 5 } };
+	const scoped = await api.createConnection({ type: 'mysql', level: { kind: 'user' }, name: 'My DB', fields: { host: 'h' }, secretFields: {}, scopes: map });
+	assert.deepEqual(scoped.scopes, map);
+	assert.deepEqual((await listed(api, scoped.id))?.scopes, map);
+	assert.deepEqual((await api.getConnection(scoped.id)).scopes, map);
+});
+
+test('a create without a map starts allowing everything for each setting its type narrows, as the server starts one', async () => {
+	const api = sample('workspaceAdmin');
+	const created = await api.createConnection({ type: 'mysql', level: { kind: 'user' }, name: 'Open DB', fields: { host: 'h' }, secretFields: {} });
+	assert.deepEqual(created.scopes, { database: ['*'] });
+	assert.deepEqual((await listed(api, created.id))?.scopes, { database: ['*'] });
+	// A type that narrows nothing holds an empty map
+	const plain = await api.createConnection({ type: 'tavily', level: { kind: 'user' }, name: 'Search', fields: {}, secretFields: { apikey: 'k' } });
+	assert.deepEqual(plain.scopes, {});
+});
+
+test('a create with a partial map starts each setting it leaves out; an empty list stays empty', async () => {
+	const api = sample('workspaceAdmin');
+	const partial = await api.createConnection({ type: 'anthropic', level: { kind: 'user' }, name: 'Mine', fields: {}, secretFields: { apikey: 'k' }, scopes: {} });
+	assert.deepEqual(partial.scopes, { model: '*' });
+	const emptied = await api.createConnection({ type: 'mysql', level: { kind: 'user' }, name: 'Shut DB', fields: { host: 'h' }, secretFields: {}, scopes: { database: [] } });
+	assert.deepEqual(emptied.scopes, { database: [] });
+});
+
+test('an update’s map replaces the whole map; an update without one keeps it', async () => {
+	const api = sample('workspaceAdmin', { options: { types: WITH_EVERY_KIND } });
+	// Sales DB allows { database: ['sales'] }: a map naming another setting replaces it, the database entry goes
+	assert.deepEqual((await api.updateConnection('c7', { scopes: { model: '*' } })).scopes, { model: '*' });
+	assert.deepEqual((await listed(api, 'c7'))?.scopes, { model: '*' });
+	// An update without a map keeps what it allows
+	const kept = await api.updateConnection('c7', { fields: { host: 'db2.corp.com' } });
+	assert.deepEqual([kept.scopes, kept.fields], [{ model: '*' }, { host: 'db2.corp.com' }]);
+	// An empty map: it allows nothing
+	assert.deepEqual((await api.updateConnection('c7', { scopes: {} })).scopes, {});
+});
+
+test('a map is refused as the server refuses it: a setting the type does not narrow, a choice it does not declare, a range outside its own, text that is not a list', async () => {
+	const api = sample('workspaceAdmin', { options: { types: WITH_EVERY_KIND } });
+	await assert.rejects(api.createConnection({ type: 'mysql', level: { kind: 'user' }, name: 'Odd DB', fields: { host: 'h' }, secretFields: {}, scopes: { region: ['eu'] } }), /no mysql node lets a connection narrow "region"/);
+	await assert.rejects(api.updateConnection('c7', { scopes: { model: ['gpt-9'] } }), /"gpt-9" is no choice of Model/);
+	await assert.rejects(api.updateConnection('c7', { scopes: { size: { min: 0, max: 9 } } }), /Size runs from 1 to 5/);
+	// A range runs from its first number to its second, never backwards
+	await assert.rejects(api.updateConnection('c7', { scopes: { size: { min: 5, max: 1 } } }), /a range is \{"min": n, "max": m\}, two numbers, min not above max/);
+	await assert.rejects(api.updateConnection('c7', { scopes: { size: { min: 1, max: Number.NaN } } }), /a range is \{"min": n, "max": m\}, two numbers, min not above max/);
+	await assert.rejects(api.updateConnection('c7', { scopes: { database: '*' } }), /Database is text: a connection allows a list of values/);
+	assert.deepEqual((await listed(api, 'c7'))?.scopes, { database: ['sales'] });
+});
+
+test('an update naming the revision its editor loaded is refused once the row was written since', async () => {
+	const api = sample('workspaceAdmin', { connections: (seeded) => seeded.map((row) => (row.id === 'c7' ? { ...row, revision: 'r1' } : row)) });
+	const first = await api.updateConnection('c7', { fields: { host: 'db2.corp.com' }, revision: 'r1' });
+	assert.notEqual(first.revision, 'r1');
+	await assert.rejects(api.updateConnection('c7', { fields: { host: 'db3.corp.com' }, revision: 'r1' }), /changed by someone else since it was opened/);
+	assert.deepEqual((await listed(api, 'c7'))?.fields, { host: 'db2.corp.com' });
+	assert.deepEqual((await api.updateConnection('c7', { fields: { host: 'db3.corp.com' }, revision: first.revision })).fields, { host: 'db3.corp.com' });
+});
+
+test('fields.scopes is refused on a create and an update, and nothing changes', async () => {
+	const api = sample('workspaceAdmin');
+	await assert.rejects(api.createConnection({ type: 'mysql', level: { kind: 'user' }, name: 'Bad DB', fields: { host: 'h', scopes: { database: ['x'] } }, secretFields: {} }), /fields\.scopes is not taken: what a connection allows is sent as scopes/);
+	assert.equal((await api.listConnections()).some((connection) => connection.name === 'Bad DB'), false);
+	await assert.rejects(api.updateConnection('c7', { fields: { host: 'h', scopes: { database: ['x'] } } }), /fields\.scopes is not taken/);
+	const after = await listed(api, 'c7');
+	assert.deepEqual([after?.fields, after?.scopes], [{ host: 'db.corp.com' }, { database: ['sales'] }]);
 });
 
 // =============================================================================
 // CREATE, UPDATE, DELETE, GET, TEST AND SECRETS
 // =============================================================================
 
-test('a created connection keeps its secrets apart, with only their paths and a hint', async () => {
+test('a created connection keeps its secrets apart: get answers only the names of the secret fields it holds', async () => {
 	const api = sample('teamAdmin');
-	const created = await api.createConnection({ type: 'qdrant', level: { kind: 'team', teamId: DEV.id }, name: 'dev-vectors', fields: { url: 'https://q:6333' }, secretFields: { apikey: 'secret-abcd' } });
+	const created = await api.createConnection({ type: 'qdrant', level: DEV_LEVEL, name: 'dev-vectors', fields: { url: 'https://q:6333' }, secretFields: { apikey: 'secret-abcd' } });
 	assert.equal(created.ownerName, 'Development');
-	assert.equal(created.origin, '');
-	assert.deepEqual(created.secretsSet, ['apikey']);
-	assert.equal(created.secretHint, 'abcd');
+	assert.deepEqual(created.level, DEV_LEVEL);
+	assert.deepEqual([created.status, created.canEdit, created.used], ['active', true, true]);
 	assert.equal(JSON.stringify(created).includes('secret-abcd'), false);
 	assert.deepEqual(api.secretsOf(created.id), { apikey: 'secret-abcd' });
-	// The overview never carries a secret, seeded or added
-	const overview = JSON.stringify(await api.overview());
-	assert.equal(overview.includes('secret-abcd'), false);
-	assert.equal(overview.includes('sample-key'), false);
-	// A name the keyring would refuse is refused here too
-	await assert.rejects(api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'bad name', fields: QDRANT_FIELDS, secretFields: QDRANT_KEY }), /letters, digits/);
+	// get: the held secret fields by name, never a value
+	const read = await api.getConnection(created.id);
+	assert.deepEqual(read.secretFieldsHeld, ['apikey']);
+	assert.equal(JSON.stringify(read).includes('secret-abcd'), false);
+	assert.deepEqual((await api.getConnection('c1')).secretFieldsHeld, ['apikey']);
+	assert.equal(JSON.stringify(await api.getConnection('c1')).includes('sample-key'), false);
+	// The listing never carries a secret, seeded or added, nor which are held
+	const list = JSON.stringify(await api.listConnections());
+	assert.equal(list.includes('secret-abcd'), false);
+	assert.equal(list.includes('sample-key'), false);
+	assert.equal(list.includes('secretFieldsHeld'), false);
 });
 
 test('a created connection takes a fresh id, never a seeded one', async () => {
-	const api = sample('member', { connections: (seeded) => [...seeded, { id: 'conn-1', name: 'seeded', type: 'tavily', level: { kind: 'user' }, ownerName: 'Rod', origin: '', fields: {}, secretsSet: [], status: 'active' }] });
+	const api = sample('member', { connections: (seeded) => [...seeded, seed({ id: 'conn-1', name: 'seeded', type: 'tavily' })] });
 	const created = await api.createConnection({ type: 'tavily', level: { kind: 'user' }, name: 'fresh', fields: {}, secretFields: { apikey: 'tv-key-0001' } });
 	assert.notEqual(created.id, 'conn-1');
 	assert.equal((await listed(api, 'conn-1'))?.name, 'seeded');
@@ -741,23 +447,25 @@ test('a create is refused as the server refuses it: non-empty secret fields, onl
 	await assert.rejects(create({}, QDRANT_KEY), /A qdrant connection needs url in fields/);
 	await assert.rejects(create({}, { apikey: 'k' }, 'nosuch'), /nosuch is no credential type this server serves/);
 	// Nothing was added by any of them
-	assert.equal((await api.overview()).connections.some((connection) => connection.name === 'vectors'), false);
+	assert.equal((await api.listConnections()).some((connection) => connection.name === 'vectors'), false);
 	// Well formed, it is added
 	assert.equal((await create(QDRANT_FIELDS, QDRANT_KEY)).name, 'vectors');
 });
 
 test('a create is checked before its level: a bad argument is refused as such even at a level the caller may not write', async () => {
 	const api = sample('member');
-	await assert.rejects(api.createConnection({ type: 'qdrant', level: { kind: 'org' }, name: 'bad name', fields: QDRANT_FIELDS, secretFields: QDRANT_KEY }), /letters, digits/);
+	await assert.rejects(api.createConnection({ type: 'qdrant', level: { kind: 'org' }, name: 'bad/name', fields: QDRANT_FIELDS, secretFields: QDRANT_KEY }), /letters, digits/);
 	await assert.rejects(api.createConnection({ type: 'qdrant', level: { kind: 'org' }, name: 'w', fields: {}, secretFields: QDRANT_KEY }), /needs url in fields/);
+	await assert.rejects(api.createConnection({ type: 'mysql', level: { kind: 'org' }, name: 'w', fields: { host: 'h', scopes: {} }, secretFields: {} }), /fields\.scopes is not taken/);
+	// Well formed: the level is refused
+	await assert.rejects(api.createConnection({ type: 'qdrant', level: { kind: 'org' }, name: 'w', fields: QDRANT_FIELDS, secretFields: QDRANT_KEY }), /Only a workspace admin/);
 });
 
 test('a connection of a type whose secret is optional may hold none, as the server keeps {}', async () => {
 	const api = sample('workspaceAdmin', { options: { types: WITH_POSTGRES } });
-	// Created with no secret field: kept with none, and no hint
+	// Created with no secret field: kept with none
 	const keyless = await api.createConnection({ type: 'postgres', level: { kind: 'user' }, name: 'local-db', fields: { host: 'localhost' }, secretFields: {} });
-	assert.deepEqual(keyless.secretsSet, []);
-	assert.equal(keyless.secretHint, undefined);
+	assert.deepEqual((await api.getConnection(keyless.id)).secretFieldsHeld, []);
 	assert.deepEqual(api.secretsOf(keyless.id), {});
 	// Given one later; {} on an update is refused, whatever the type requires, since a field left out is kept
 	await api.updateConnection(keyless.id, { secretFields: { password: 'pw-12345678' } });
@@ -771,15 +479,27 @@ test('a connection of a type whose secret is optional may hold none, as the serv
 test('a sign-in’s grant is a secret field, as the form sends it', async () => {
 	const api = sample('member');
 	const google = TYPES.find((type) => type.type === 'google')!;
-	// The form's own create for Google's user sign-in: the grant goes among the secret fields
-	const input = buildConnectionCreate('google', { kind: 'user' }, 'mine', google.fields!, { authType: 'user', user: { userAuth: 'grant-token' } });
-	assert.deepEqual(input.secretFields, { 'user.userAuth': 'grant-token' });
+	// The form's own create for a Google sign-in: the grant goes among the secret fields
+	const input = buildConnectionCreate('google', { kind: 'user' }, 'mine', google.fields!, { grant: 'grant-token' });
+	assert.deepEqual(input.secretFields, { grant: 'grant-token' });
 	const created = await api.createConnection(input);
-	assert.deepEqual(created.secretsSet, ['user.userAuth']);
-	assert.deepEqual(api.secretsOf(created.id), { 'user.userAuth': 'grant-token' });
+	assert.deepEqual((await api.getConnection(created.id)).secretFieldsHeld, ['grant']);
+	assert.deepEqual(api.secretsOf(created.id), { grant: 'grant-token' });
 	// Sent in the clear instead, it is no plain field of the type
-	await assert.rejects(api.createConnection({ ...input, name: 'mine-2', fields: { authType: 'user', 'user.userAuth': 'grant-token' }, secretFields: { 'user.userAuth': 'x' } }), /cannot be both a secret field and a field/);
-	await assert.rejects(api.createConnection({ type: 'google', level: { kind: 'user' }, name: 'mine-3', fields: { authType: 'user', 'user.userAuth': 'grant-token' }, secretFields: { 'service.adminEmail': 'a@b.c' } }), /fields names user\.userAuth: no field of a google connection/);
+	await assert.rejects(api.createConnection({ ...input, name: 'mine-2', fields: { grant: 'grant-token' }, secretFields: { grant: 'x' } }), /cannot be both a secret field and a field/);
+	await assert.rejects(api.createConnection({ type: 'google', level: { kind: 'user' }, name: 'mine-3', fields: { grant: 'grant-token' }, secretFields: {} }), /fields names grant: no field of a google connection/);
+});
+
+test('a new grant stored on a signed-out sign-in connection makes it active, as the server does', async () => {
+	const api = sample('member');
+	assert.equal((await api.getConnection('c4')).status, 'auth_required');
+	// Another change leaves it signed out
+	await api.updateConnection('c4', { name: 'Google' });
+	assert.equal((await api.getConnection('c4')).status, 'auth_required');
+	// The grant alone, no status sent
+	const saved = await api.updateConnection('c4', { secretFields: { grant: '{"refresh_token":"again"}' } });
+	assert.equal(saved.status, 'active');
+	assert.equal((await api.getConnection('c4')).status, 'active');
 });
 
 test('changing a database password keeps its read password and client key', async () => {
@@ -787,9 +507,9 @@ test('changing a database password keeps its read password and client key', asyn
 	const held = { password: 'pw-1111', readPassword: 'read-2222', sslkey: 'key-3333', sslpassword: 'kp-4444' };
 	const created = await api.createConnection({ type: 'pglogin', level: { kind: 'user' }, name: 'db', fields: { host: 'h' }, secretFields: held });
 	// The form sends only the field typed: the others stay held
-	const updated = await api.updateConnection(created.id, { secretFields: { password: 'pw-5555' } });
+	await api.updateConnection(created.id, { secretFields: { password: 'pw-5555' } });
 	assert.deepEqual(api.secretsOf(created.id), { ...held, password: 'pw-5555' });
-	assert.deepEqual([...updated.secretsSet].sort(), ['password', 'readPassword', 'sslkey', 'sslpassword']);
+	assert.deepEqual((await api.getConnection(created.id)).secretFieldsHeld, ['password', 'readPassword', 'sslkey', 'sslpassword']);
 });
 
 test('changing one of two required secrets needs no retyping of the other', async () => {
@@ -806,7 +526,6 @@ test('an update edits the secret, and is checked as a create is', async () => {
 	const created = await api.createConnection({ type: 'postgres', level: { kind: 'user' }, name: 'db', fields: { host: 'h' }, secretFields: { password: 'pw-1111' } });
 	const updated = await api.updateConnection(created.id, { name: 'db-2', secretFields: { password: 'pw-3333' } });
 	assert.equal(updated.name, 'db-2');
-	assert.equal(updated.secretHint, '3333');
 	assert.deepEqual(api.secretsOf(created.id), { password: 'pw-3333' });
 	// Nothing to change, an undeclared secret beside a declared one, an undeclared one, a required field left out: refused, nothing changed
 	await assert.rejects(api.updateConnection(created.id, {}), /update changes at least one of/);
@@ -815,26 +534,23 @@ test('an update edits the secret, and is checked as a create is', async () => {
 	await assert.rejects(api.updateConnection('c5', { fields: {} }), /A qdrant connection needs url in fields/);
 	// A field may not become what the kept secret already is
 	await assert.rejects(api.updateConnection(created.id, { fields: { host: 'h', password: 'x' } }), /no field of a postgres connection|cannot be both/);
-	await assert.rejects(api.updateConnection(created.id, { name: 'bad name' }), /letters, digits/);
-	await assert.rejects(api.updateConnection('no-such', { name: 'x' }), /No connection no-such/);
+	await assert.rejects(api.updateConnection(created.id, { name: 'bad/name' }), /letters, digits/);
+	await assert.rejects(api.updateConnection('no-such', { name: 'x' }), /No credential with that id is yours to use/);
 	assert.deepEqual(api.secretsOf(created.id), { password: 'pw-3333' });
 	assert.equal((await listed(api, 'c5'))?.fields.url, 'https://qdrant.dev.acme.io:6333');
 });
 
-test('tests: a saved one passes by default and records its last test; one not added yet has none; a host’s test runs for both', async () => {
+test('tests: a saved one passes by default; one not added yet has none; a host’s test runs for both', async () => {
 	const api = sample('member');
-	assert.equal((await api.testConnection({ connectionId: 'c1' })).ok, true);
-	assert.equal((await listed(api, 'c1'))?.lastTest?.ok, true);
+	assert.deepEqual(await api.testConnection({ connectionId: 'c1' }), { ok: true, available: true, message: 'Connected. The test passed.' });
 	assert.equal((await api.testConnection({ connectionId: 'no-such' })).ok, false);
 	const draft = await api.testConnection({ input: { type: 'qdrant', level: { kind: 'user' }, name: 'x', fields: {}, secretFields: {} } });
-	assert.equal(draft.available, false);
+	assert.deepEqual(draft, { ok: false, available: false, message: 'A connection can be tested once it is added.' });
 
 	// A host's test sees the saved connection (never its secret) and the unsaved input
 	const seen: string[] = [];
 	const hosted = sample('member', { options: { test: (target) => (seen.push('id' in target ? `saved ${target.id} ${JSON.stringify(target).includes('sample-key')}` : `input ${target.name}`), { ok: false, message: 'refused' }) } });
 	assert.deepEqual(await hosted.testConnection({ connectionId: 'c1' }), { ok: false, message: 'refused' });
-	const last = (await listed(hosted, 'c1'))?.lastTest;
-	assert.deepEqual([last?.ok, last?.message], [false, 'refused']);
 	await hosted.testConnection({ input: { type: 'tavily', level: { kind: 'user' }, name: 'draft', fields: {}, secretFields: { apikey: 'tv-0001' } } });
 	assert.deepEqual(seen, ['saved c1 false', 'input draft']);
 });
@@ -843,13 +559,13 @@ test('a held optional secret is removed by name, the others kept, and get says w
 	const api = sample('member', { options: { types: [...TYPES, ...SECRET_TYPES] } });
 	const held = { password: 'pw-1111', readPassword: 'read-2222', sslkey: 'key-3333', sslpassword: 'kp-4444' };
 	const created = await api.createConnection({ type: 'pglogin', level: { kind: 'user' }, name: 'db', fields: { host: 'h' }, secretFields: held });
-	assert.deepEqual((await api.getConnection!(created.id)).secretFieldsHeld, ['password', 'readPassword', 'sslkey', 'sslpassword']);
+	assert.deepEqual((await api.getConnection(created.id)).secretFieldsHeld, ['password', 'readPassword', 'sslkey', 'sslpassword']);
 
 	// Removed with another set in the same edit; one not held removes nothing
 	await api.updateConnection(created.id, { secretFields: { password: 'pw-5555' }, clearSecretFields: ['readPassword', 'sslkey'] });
 	assert.deepEqual(api.secretsOf(created.id), { password: 'pw-5555', sslpassword: 'kp-4444' });
 	await api.updateConnection(created.id, { clearSecretFields: ['readPassword'] });
-	const read = await api.getConnection!(created.id);
+	const read = await api.getConnection(created.id);
 	assert.deepEqual(read.secretFieldsHeld, ['password', 'sslpassword']);
 	assert.equal(read.heldUnknown, undefined);
 });
@@ -865,19 +581,20 @@ test('a removal the type does not allow is refused, naming it, and nothing chang
 });
 
 test('get answers an unknown or unseen connection alike, and a disabled one as not known', async () => {
-	const off: IMemoryConnectionSeed = { id: 'c-off', name: 'off-db', type: 'postgres', level: { kind: 'user' }, ownerName: 'Rod', origin: '', fields: { host: 'h' }, secretsSet: ['password'], status: 'disabled', secrets: { password: 'pw-1111' } };
-	const unseen: IMemoryConnectionSeed = { id: 'ds1', name: 'ds-vectors', type: 'qdrant', level: { kind: 'team', teamId: DS.id }, ownerName: DS.name, origin: '', fields: { url: 'https://qdrant.ds.io:6333' }, secretsSet: ['apikey'], status: 'active' };
-	const api = sample('member', { connections: (seeded) => [...seeded, off, unseen], options: { types: WITH_POSTGRES } });
+	const off = seed({ id: 'c-off', name: 'off-db', type: 'postgres', fields: { host: 'h' }, status: 'disabled', secrets: { password: 'pw-1111' } });
+	const api = sample('member', { connections: (seeded) => [...seeded, off, DS_VECTORS], options: { types: WITH_POSTGRES } });
 	// Unknown, and another team's the caller cannot see: one answer
-	await assert.rejects(api.getConnection!('no-such-row'), /No credential with that id is yours to use/);
-	await assert.rejects(api.getConnection!('ds1'), /No credential with that id is yours to use/);
+	await assert.rejects(api.getConnection('no-such-row'), /No credential with that id is yours to use/);
+	await assert.rejects(api.getConnection('ds2'), /No credential with that id is yours to use/);
 	// Disabled: which secret fields it holds is not known, and never read as none
-	const read = await api.getConnection!('c-off');
+	const read = await api.getConnection('c-off');
 	assert.equal(read.heldUnknown, true);
 	assert.equal(read.secretFieldsHeld, undefined);
 	assert.match(read.heldUnknownReason ?? '', /enable it to see which secret fields it holds/);
-	// Active: the ones it holds, by name
-	assert.deepEqual((await api.getConnection!('c5')).secretFieldsHeld, ['apikey']);
+	// Active: the ones it holds, by name, as the list shows it otherwise
+	const active = await api.getConnection('c5');
+	assert.deepEqual(active.secretFieldsHeld, ['apikey']);
+	assert.deepEqual([active.used, active.canEdit], [true, false]);
 	// A listing says nothing of what is held
 	assert.equal((await listed(api, 'c-off'))?.secretFieldsHeld, undefined);
 });
@@ -886,8 +603,6 @@ test('a connection seeded with a problem is listed with it until it is deleted',
 	const problem = 'Saved before its type: its address is no longer one the type takes. Delete it and add it again.';
 	const api = sample('teamAdmin', { connections: (seeded) => seeded.map((row) => (row.id === 'c5' ? { ...row, problem } : row)) });
 	assert.equal((await listed(api, 'c5'))?.problem, problem);
-	// The use it would serve resolves to nothing while it has one
-	assert.equal(await usingOf(api, FILINGS), null);
 	// A rename keeps it: only the server says when it is cleared
 	await api.updateConnection('c5', { name: 'old-vectors' });
 	assert.equal((await listed(api, 'c5'))?.problem, problem);
@@ -896,14 +611,41 @@ test('a connection seeded with a problem is listed with it until it is deleted',
 	assert.equal(await listed(api, 'c5'), undefined);
 });
 
-test('what the overview answers is a copy: changing it changes nothing held', async () => {
+test('what the stand-in answers is a copy: changing it changes nothing held', async () => {
 	const api = sample('member');
-	const first = await api.overview();
-	first.connections[0].name = 'changed';
-	first.uses[0].scopes.push('changed');
-	first.ctx.user.name = 'changed';
-	const again = await api.overview();
-	assert.equal(again.connections[0].name, 'MyClaude');
-	assert.deepEqual(again.uses[0].scopes, []);
-	assert.equal(again.ctx.user.name, 'Rod');
+	const first = await api.listConnections();
+	first[0].name = 'changed';
+	first[0].scopes.model = ['changed'];
+	const salesDb = first.find((connection) => connection.id === 'c7')!;
+	(salesDb.scopes.database as string[]).push('changed');
+	const ctx = await api.context();
+	ctx.user.name = 'changed';
+	const types = await api.connectionTypes();
+	types[0].label = 'changed';
+	types[0].scopes![0].choices![0].title = 'changed';
+	const again = await api.listConnections();
+	assert.equal(again[0].name, 'Claude');
+	assert.deepEqual(again[0].scopes, { model: '*' });
+	assert.deepEqual((await listed(api, 'c7'))?.scopes, { database: ['sales'] });
+	assert.equal((await api.context()).user.name, 'Rod');
+	assert.equal((await api.connectionTypes())[0].label, 'Anthropic');
+	assert.equal((await api.connectionTypes())[0].scopes![0].choices![0].title, 'Claude Haiku 4.5');
+	// A seed or an input changed after the fact changes nothing held either
+	const admin = sample('workspaceAdmin');
+	const databases = ['sales'];
+	const created = await admin.createConnection({ type: 'mysql', level: { kind: 'user' }, name: 'db', fields: { host: 'h' }, secretFields: {}, scopes: { database: databases } });
+	databases.push('changed');
+	assert.deepEqual((await listed(admin, created.id))?.scopes, { database: ['sales'] });
+	const replacing = { database: ['hr'] };
+	await admin.updateConnection(created.id, { scopes: replacing });
+	replacing.database.push('changed');
+	assert.deepEqual((await listed(admin, created.id))?.scopes, { database: ['hr'] });
+});
+
+test('the types answer what a connection of each may narrow, as seeded; a type that narrows nothing has none', async () => {
+	const types = await sample('member').connectionTypes();
+	const byType = (type: string): IConnectionType => types.find((candidate) => candidate.type === type)!;
+	assert.deepEqual(byType('anthropic').scopes, TYPES.find((type) => type.type === 'anthropic')!.scopes);
+	assert.deepEqual(byType('mysql').scopes, [{ field: 'database', kind: 'text', title: 'Database' }]);
+	assert.equal(byType('openai').scopes, undefined);
 });

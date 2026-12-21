@@ -21,37 +21,29 @@
 // SOFTWARE.
 
 // =============================================================================
-// AGENT CONNECTIONS — the settings group's state (pure, no React)
+// AGENT CONNECTIONS — the realm's connections (pure, no React)
 // =============================================================================
 //
-// One store per realm backs the "Agent Connections" nav group: what was
-// loaded through the seam, and the nav entries that follow from it. It loads
-// when the first settings page listens and again after every change made
-// through it, so every count and caption the screens show is the server's
-// answer, never a guess.
-//
-// THE NAV. One entry, "Agent Connections", whatever is loaded, so the settings
-// page always has a section to show. Its red count is how many uses need the
-// person (nothing to use, or a connection that has not allowed what the use
-// needs).
+// One store per realm holds what the connection screens read: the caller, the
+// connections they can see and the credential types. It loads when the first
+// screen listens, again after every change made through it, and again when
+// the window gets focus while anyone listens, so a change made elsewhere (the
+// Settings tab, another person) shows on the next look.
 //
 // WHOSE DATA. The data keeps the identity it was read for (the signed-in
-// person and their workspace). A page opening, a connect and an account
+// person and their workspace). A screen opening, a connect and an account
 // update each compare it with the host's identity now: another identity's
 // data is dropped before the reload; the same identity's stays on screen
-// while it reloads, so an open panel, and what is typed in it, survive a
+// while it reloads, so an open pane, and what is typed in it, survive a
 // reconnect. An identity the host does not know yet (a VS Code reconnect,
 // whose connect arrives before its account) is no one's: a connect then
 // changes nothing and loads nothing, and the account event that follows
 // decides. A sign-out (its own event) is the identity change to nobody: the
-// data goes at once and the group shows no server to ask.
+// data goes at once and the store shows no server to ask.
 // =============================================================================
 
-import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
-
 import { errorMessage } from './connectionForm';
-import type { AgentConnectionsApi, ConnectionTestTarget, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IOverview, IUpdateConnectionInput } from './api';
-import { attentionCount } from './view';
+import type { AgentConnectionsApi, ConnectionTestTarget, IAgentConnectionsContext, IConnectionRecord, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput } from './api';
 
 // =============================================================================
 // TYPES
@@ -61,12 +53,14 @@ import { attentionCount } from './view';
 export type Phase = 'loading' | 'ready' | 'error' | 'offline';
 
 /** Everything the screens read. */
-export interface IAgentConnectionsData {
-	/** The caller, the connections they see and every use, resolved for them. */
-	overview: IOverview;
+export interface IConnectionsData {
+	/** The caller. */
+	context: IAgentConnectionsContext;
+	/** Every connection the caller can see. */
+	connections: IConnectionRecord[];
 	/** The credential types the server serves. */
 	types: IConnectionType[];
-	/** Whom it was loaded for: the host's identity key when the load began (never null for a host that names identities), null when the host gives none. */
+	/** Whom it was loaded for: the host's identity key when the load began, null when the host gives none. */
 	identity: string | null;
 }
 
@@ -77,45 +71,26 @@ export interface IStoreState {
 	/** Why the last load failed. */
 	error: string | null;
 	/** The last loaded data (kept through a reload, dropped when the identity differs from its own). */
-	data: IAgentConnectionsData | null;
+	data: IConnectionsData | null;
 }
 
-/** The group's one nav entry. */
-export interface INavEntry {
-	/** The settings section id. */
-	id: string;
-	/** The nav label. */
-	title: string;
-	/** How many uses need the person, only when some do. */
-	count?: number;
-}
-
-/** The operations a page may run; each reloads the store when it is done. */
+/** The operations a screen may run; each change reloads the store when it is done. */
 export interface IStoreActions {
-	/** Sets what the person's runs use for one use: a connection of their own, or null (the ladder decides). */
-	setUse(agentKey: string, nodeId: string, choice: string | null): Promise<void>;
-	/** Makes a connection its owner's default for its type. */
-	setDefault(connectionId: string): Promise<void>;
 	/** Adds a connection. */
-	create(input: ICreateConnectionInput): Promise<IConnection>;
+	create(input: ICreateConnectionInput): Promise<IConnectionRecord>;
 	/** Changes a connection. */
-	update(connectionId: string, changes: IUpdateConnectionInput): Promise<IConnection>;
+	update(connectionId: string, changes: IUpdateConnectionInput): Promise<IConnectionRecord>;
 	/** Deletes a connection. */
 	remove(connectionId: string): Promise<void>;
 	/** Tests a connection. */
 	test(target: ConnectionTestTarget): Promise<IConnectionTestResult>;
 	/** Loads everything again, and answers one connection as the server now holds it (undefined when gone). */
-	refresh(connectionId: string): Promise<IConnection | undefined>;
-	/**
-	 * One connection with which secret fields it holds (`rrext_credentials` `get`),
-	 * read without reloading the store; undefined when the seam has no `getConnection`.
-	 */
-	held(connectionId: string): Promise<IConnection | undefined>;
-	/** Adds scopes to what a connection allows. */
-	allow(connectionId: string, scopes: string[]): Promise<void>;
+	refresh(connectionId: string): Promise<IConnectionRecord | undefined>;
+	/** One connection with which secret fields it holds (`rrext_credentials` `get`), read without reloading the store. */
+	held(connectionId: string): Promise<IConnectionRecord>;
 }
 
-/** The group's store. */
+/** The realm's connections store. */
 export interface AgentConnectionsStore {
 	/** The current state (stable between changes). */
 	getState(): IStoreState;
@@ -123,8 +98,6 @@ export interface AgentConnectionsStore {
 	subscribe(listener: () => void): () => void;
 	/** Loads everything again. */
 	reload(): Promise<void>;
-	/** The nav entries: the one page (stable between changes). */
-	entries(): readonly INavEntry[];
 	/** The operations. */
 	actions: IStoreActions;
 }
@@ -144,7 +117,7 @@ export interface IAgentConnectionsStoreOptions {
 	/**
 	 * Subscribes to the events after which the identity may differ (a connect,
 	 * an account update). The store then drops data of another identity and
-	 * reloads; for the same identity it reloads in place, so open panels stay.
+	 * reloads; for the same identity it reloads in place, so open panes stay.
 	 */
 	onSessionChange?: (listener: () => void) => () => void;
 	/**
@@ -153,53 +126,37 @@ export interface IAgentConnectionsStoreOptions {
 	 * flight cannot bring the data back.
 	 */
 	onSignOut?: (listener: () => void) => () => void;
+	/** Subscribes to the window getting focus: the store reloads while anyone listens. */
+	onFocus?: (listener: () => void) => () => void;
 }
 
 // =============================================================================
 // CONSTANTS
 // =============================================================================
 
-/** The nav entry's label. */
+/** The settings entry's label. */
 export const AGENT_CONNECTIONS_TITLE = 'Agent Connections';
 
-/** The group's nav position: after Account (10), before Integrations (30). */
+/** The settings entry's nav position: after Account (10), before Integrations (30). */
 export const AGENT_CONNECTIONS_ORDER = 25;
-
-// =============================================================================
-// ENTRIES
-// =============================================================================
-
-/**
- * The nav entries: the one page, with its count of uses needing the person.
- * Its id is the landing section the client SDK names
- * (CONNECTIONS_LANDING_SECTION), the one the server links to.
- *
- * @param state - The store's state.
- * @returns The entries.
- */
-export function entriesFor(state: IStoreState): INavEntry[] {
-	const count = state.data ? attentionCount(state.data.overview.uses) : 0;
-	return [{ id: CONNECTIONS_LANDING_SECTION, title: AGENT_CONNECTIONS_TITLE, ...(count > 0 ? { count } : {}) }];
-}
 
 // =============================================================================
 // FACTORY
 // =============================================================================
 
 /**
- * Creates the group's store.
+ * Creates a connections store.
  *
- * @param options - Where the seam comes from, and identity changes.
+ * @param options - Where the seam comes from, identity changes and focus.
  * @returns The store.
  */
 export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptions): AgentConnectionsStore {
-	// The state, the listeners, the load sequence and the entries built from the state
+	// The state, the listeners, and the load sequence
 	let state: IStoreState = { phase: 'loading', error: null, data: null };
 	const listeners = new Set<() => void>();
-	let stopSession: (() => void) | null = null;
+	let stopListening: (() => void) | null = null;
 	let loadSeq = 0;
 	let signOuts = 0;
-	let cached: { state: IStoreState; entries: INavEntry[] } | null = null;
 
 	/** Replaces the state and tells every listener. */
 	const set = (patch: Partial<IStoreState>): void => {
@@ -210,12 +167,10 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 
 	/**
 	 * Whether the host now names another known identity than the one a load
-	 * read for. A host with a session hook starts a newer load on the change,
-	 * which the sequence check already catches; a host without one changes
-	 * the identity silently, so the load's answer, success or failure, is
-	 * another person's and is read again for whom it is now. An
-	 * identity not known yet (null) is not a change: as at the start of a
-	 * load, the data read stays until the host names someone.
+	 * read for. A host without a session hook changes the identity silently,
+	 * so the load's answer, success or failure, is another person's and is
+	 * read again for whom it is now. An identity not known yet (null) is not a
+	 * change.
 	 *
 	 * @param identity - Whom the load read for.
 	 * @returns True when the answer must not be published.
@@ -228,8 +183,7 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 
 	/** Loads everything; a newer load wins over an older one still in flight. */
 	const reload = async (): Promise<void> => {
-		// Step 1: every reload supersedes the loads still in flight, an offline one included;
-		// no server to ask is a state of its own, not an error
+		// Step 1: every reload supersedes the loads still in flight; no server to ask is a state of its own
 		const seq = ++loadSeq;
 		const api = options.getApi();
 		if (!api) {
@@ -237,25 +191,23 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 			return;
 		}
 
-		// Whom it reads for. A host that names identities but does not know this one yet (a reconnect
-		// whose account has not arrived) is waited for: its account event reloads, so no data is ever
-		// stamped with nobody. Null is that host's "not known yet"; a sign-out is onSignOut's.
+		// Whom it reads for. A host that names identities but does not know this one yet is waited for: its
+		// account event reloads, so no data is ever stamped with nobody
 		const identity = options.identity ? options.identity() : null;
 		if (options.identity && identity === null) {
 			set({ phase: 'loading', error: null });
 			return;
 		}
-		// A known identity other than the data's (a Retry or an operation's reload after a switch, with or
-		// without a session event) drops that data first, so a failed read never leaves it on screen
+		// A known identity other than the data's drops that data first, so a failed read never leaves it on screen
 		const foreign = state.data !== null && state.data.identity !== identity;
 		set({ phase: 'loading', error: null, ...(foreign ? { data: null } : {}) });
 
-		// Step 2: the two reads together; the data stays on screen while they run, and keeps whom it was read for
+		// Step 2: the three reads together; the data stays on screen while they run
 		try {
-			const [overview, types] = await Promise.all([api.overview(), api.connectionTypes()]);
+			const [context, connections, types] = await Promise.all([api.context(), api.listConnections(), api.connectionTypes()]);
 			if (seq !== loadSeq) return;
 			if (movedFrom(identity)) return reload();
-			set({ phase: 'ready', error: null, data: { overview, types, identity } });
+			set({ phase: 'ready', error: null, data: { context, connections, types, identity } });
 		} catch (caught) {
 			if (seq !== loadSeq) return;
 			if (movedFrom(identity)) return reload();
@@ -263,24 +215,13 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 		}
 	};
 
-	/**
-	 * Drops data read for someone else: a sign-in as another person, or a
-	 * workspace switch, whether Settings was open or closed when it happened.
-	 * Data of the same identity stays, so a reconnect reloads in place. On a
-	 * page opening, an identity not known yet keeps no data either: nothing
-	 * is open to lose, and nothing would vouch for whose it is.
-	 */
+	/** Drops data read for someone else, whether a screen was open or not when the switch happened. */
 	const dropForeignData = (): void => {
 		if (!state.data || !options.identity) return;
 		if (state.data.identity !== options.identity()) set({ data: null });
 	};
 
-	/**
-	 * The person signed out: nobody's data is shown. No reload follows (the
-	 * session still open for a moment answers for the person leaving), the
-	 * sequence moves on so no load in flight lands afterwards, and the count
-	 * tells an operation still running that its reload is no longer wanted.
-	 */
+	/** The person signed out: nobody's data is shown, and no load in flight lands afterwards. */
 	const signedOut = (): void => {
 		++loadSeq;
 		++signOuts;
@@ -288,7 +229,7 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 	};
 
 	/**
-	 * Runs one operation through the seam, then reloads so every screen shows its effect.
+	 * Runs one change through the seam, then reloads so every screen shows its effect.
 	 *
 	 * @param operation - The call.
 	 * @returns Its result.
@@ -304,71 +245,63 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 		return result;
 	};
 
-	/** The entries, rebuilt only after a change. */
-	const entries = (): INavEntry[] => {
-		if (!cached || cached.state !== state) cached = { state, entries: entriesFor(state) };
-		return cached.entries;
-	};
-
 	return {
 		getState: () => state,
 
 		subscribe(listener) {
-			// The first listener (a page opening) loads, and reloads follow the session while anyone listens;
-			// each time, data read for another identity goes first, so no page lists its uses; a sign-out drops it at once
+			// The first listener loads; reloads follow the session and the window's focus while anyone listens
 			listeners.add(listener);
 			if (listeners.size === 1) {
 				dropForeignData();
 				void reload();
 				const stopChange = options.onSessionChange?.(() => {
-					// An identity not known yet (a VS Code reconnect: its connect arrives before its account)
-					// is no one's: nothing is dropped or reloaded, and the account event that follows decides
+					// An identity not known yet is no one's: the account event that follows decides
 					if (options.identity && options.identity() === null) return;
 					dropForeignData();
 					void reload();
 				});
 				const stopSignOut = options.onSignOut?.(signedOut);
-				stopSession = () => {
+				const stopFocus = options.onFocus?.(() => void reload());
+				stopListening = () => {
 					stopChange?.();
 					stopSignOut?.();
+					stopFocus?.();
 				};
 			}
 			return () => {
 				listeners.delete(listener);
 				if (listeners.size === 0) {
-					stopSession?.();
-					stopSession = null;
+					stopListening?.();
+					stopListening = null;
 				}
 			};
 		},
 
 		reload,
-		entries,
 
 		actions: {
-			setUse: (agentKey, nodeId, choice) => run((api) => api.setUse(agentKey, nodeId, choice)),
-			setDefault: (connectionId) => run((api) => api.setDefault(connectionId)),
 			create: (input) => run((api) => api.createConnection(input)),
 			update: (connectionId, changes) => run((api) => api.updateConnection(connectionId, changes)),
 			remove: (connectionId) => run((api) => api.deleteConnection(connectionId)),
-			test: (target) => run((api) => api.testConnection(target)),
-			held: async (connectionId) => {
-				// A read: no reload. A seam without getConnection answers nothing, and the form offers no Remove
+			// A test changes nothing the store holds: no reload
+			test: async (target) => {
 				const api = options.getApi();
 				if (!api) throw new Error('Not connected to a server');
-				return api.getConnection ? api.getConnection(connectionId) : undefined;
+				return api.testConnection(target);
+			},
+			held: async (connectionId) => {
+				// A read: no reload
+				const api = options.getApi();
+				if (!api) throw new Error('Not connected to a server');
+				return api.getConnection(connectionId);
 			},
 			refresh: async (connectionId) => {
-				// The whole store follows the server (the lists show the same), and the one asked for answers
+				// The whole store follows the server, and the one asked for answers
 				await reload();
-				// A reload that did not end ready (it failed, or was offline, superseded or waiting for whom it reads
-				// for) keeps the data it had: answering from that would show a connection as the server may no
-				// longer hold it, so the refresh fails and the caller falls back
+				// A reload that did not end ready keeps the data it had: answering from that would show a
+				// connection as the server may no longer hold it, so the refresh fails and the caller falls back
 				if (state.phase !== 'ready') throw new Error(state.error ?? 'The connections could not be read again');
-				return state.data?.overview.connections.find((connection) => connection.id === connectionId);
-			},
-			allow: async (connectionId, scopes) => {
-				await run((api) => api.allowAccess(connectionId, scopes));
+				return state.data?.connections.find((connection) => connection.id === connectionId);
 			},
 		},
 	};
