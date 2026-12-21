@@ -961,8 +961,9 @@ the first has stopped.
   over 1 MiB is refused without being compiled. Any other `.py` file (a
   helper, a fixture, a template) is not compiled and may pass 1 MiB; it is
   read for its imports (below). The upload
-  is also refused when the node's name (after `<developerId>.`) is empty or
-  does not start with a lowercase letter; when it takes the name of a node the
+  is also refused when the node's name (after `<developerId>.`) is empty,
+  does not start with a lowercase letter, or holds any character other than a
+  lowercase letter, a digit or `_`; when it takes the name of a node the
   platform provides, seeded or not (a node of the build, a type the engine
   defines itself such as `rocketride.null`, `rocketride.filesys` or
   `rocketride.zip`, and `rocketride.core`; a server whose seed manifest is

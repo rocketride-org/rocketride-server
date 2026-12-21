@@ -509,7 +509,7 @@ def _platform_provides(node_id: str) -> bool:
     """
     from rocketlib import getServiceDefinition
 
-    from .seed_nodes import load_manifest_entries
+    from . import seed_nodes
 
     if getServiceDefinition(node_id) is not None or node_id.partition('.')[2] in _SHARED_FOLDERS:
         return True
@@ -518,9 +518,12 @@ def _platform_provides(node_id: str) -> bool:
         'checked: an upload under the platform namespace waits until the manifest is repaired'
     )
     try:
-        entries = load_manifest_entries()
+        entries = seed_nodes.load_manifest_entries()
     except FileNotFoundError:
-        # A server with no seed manifest seeds nothing: the seeded versions' own check covers the rest
+        # The loader says "not found" also for a manifest in a folder it may not enter: only a manifest that is
+        # truly absent means the server seeds nothing (the seeded versions' own check covers the rest)
+        if not _absent(os.path.join(seed_nodes.seed_root(), 'nodes.json')):
+            raise unreadable from None
         entries = []
     except (OSError, ValueError, AttributeError):
         # Present but unreadable, as the seed step finds it too; a top level that is not an object has no .get
@@ -528,6 +531,17 @@ def _platform_provides(node_id: str) -> bool:
     if not isinstance(entries, list):
         raise unreadable
     return any(isinstance(entry, dict) and str(entry.get('id') or '').lower() == node_id for entry in entries)
+
+
+def _absent(path: str) -> bool:
+    """Whether nothing is at ``path``: False when a file is there or the path cannot be looked at."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
 
 
 # How tokenizing a source Python could not import ends (a bad encoding, an unclosed bracket or string, ...)

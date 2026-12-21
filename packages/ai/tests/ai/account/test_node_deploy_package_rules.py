@@ -13,6 +13,8 @@ keep the rule are accepted.
 """
 
 import io
+import os
+import sys
 import time
 import zipfile
 
@@ -58,13 +60,10 @@ def test_an_upload_may_not_take_the_name_of_a_node_the_build_ships_before_it_is_
         _inspect(_package(module='rocketride__qa_shipped'), developer_id='rocketride')
 
 
-def test_a_server_with_no_seed_manifest_still_refuses_the_engines_own_nodes_and_takes_any_other(monkeypatch):
+def test_a_server_with_no_seed_manifest_still_refuses_the_engines_own_nodes_and_takes_any_other(monkeypatch, tmp_path):
     from ai.account import seed_nodes
 
-    def missing():
-        raise FileNotFoundError('nodes.json not found')
-
-    monkeypatch.setattr(seed_nodes, 'load_manifest_entries', missing)
+    monkeypatch.setattr(seed_nodes, 'seed_root', lambda: str(tmp_path / 'no-seed'))
 
     with pytest.raises(node_deploy.NodePackageInvalid, match='is a node the platform provides'):
         _inspect(_package(module='rocketride__null'), developer_id='rocketride')
@@ -99,6 +98,28 @@ def test_a_seed_manifest_that_cannot_be_read_refuses_a_platform_name_and_no_othe
         _inspect(_package(module='rocketride__qa_own'), developer_id='rocketride')
     # Another developer's namespace is not checked against the manifest
     assert _inspect(_package(module='acme__qa_own'))['nodeId'] == 'acme.qa_own'
+
+
+@pytest.mark.skipif(
+    sys.platform == 'win32' or os.geteuid() == 0,
+    reason='a folder the owner may not enter needs POSIX modes and no root',
+)
+def test_a_seed_manifest_in_a_folder_the_server_may_not_enter_refuses_a_platform_name(monkeypatch, tmp_path):
+    from ai.account import seed_nodes
+
+    seed = tmp_path / 'seed'
+    seed.mkdir()
+    (seed / 'nodes.json').write_text('{"nodes": []}', encoding='utf-8')
+    monkeypatch.setattr(seed_nodes, 'seed_root', lambda: str(seed))
+    seed.chmod(0o600)
+    try:
+        # The loader reports this manifest as not found
+        with pytest.raises(FileNotFoundError):
+            seed_nodes.load_manifest_entries()
+        with pytest.raises(node_deploy.NodePackageInvalid, match='seed manifest cannot be read'):
+            _inspect(_package(module='rocketride__qa_own'), developer_id='rocketride')
+    finally:
+        seed.chmod(0o700)
 
 
 def test_a_readable_seed_manifest_on_disk_reserves_its_names(monkeypatch, tmp_path):
