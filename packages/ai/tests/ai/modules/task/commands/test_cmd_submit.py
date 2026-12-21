@@ -585,6 +585,32 @@ async def test_a_spec_call_creates_then_reuses_the_spec_control(catalog, engines
 
 
 @pytest.mark.asyncio
+async def test_a_submit_in_flight_when_its_creator_released_stops_the_control_when_it_ends(
+    catalog, engines, deployments, monkeypatch
+):
+    """A creator's release during a submit's round trip defers; the round trip's end stops the control."""
+    ts = _server()
+    conn = _conn(ts, _caller())
+    released: List[bool] = []
+
+    async def send(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        arguments = request['arguments']
+        if arguments['subcommand'] == 'process':
+            (control,) = list(ts._task_control.values())
+            released.append(await ts.release_task_attachment(control, conn.get_connection_id(), created=True))
+            tree = self.trace_ref(arguments['_caller']['traceId'])
+            return {'body': {'objects': 1, 'answer': 'ok', 'traceId': tree}}
+        return {'body': {}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+
+    body = await _submit(conn, pipeline=_pipeline(), data=b'a', ttl=0)
+
+    assert released == [False]
+    assert body['token'] not in ts._task_control
+
+
+@pytest.mark.asyncio
 async def test_inline_data_for_a_run_whose_source_drives_itself_is_refused_at_once(
     catalog, engines, deployments, data_path
 ):

@@ -936,6 +936,26 @@ async def test_a_close_retires_the_record_even_when_the_engine_fails(catalog, en
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('ttl', [0, 3600])
+async def test_a_close_through_the_handler_stops_a_control_its_creator_released_meanwhile(
+    catalog, engines, engine_log, ttl
+):
+    """The creator released while a pipe was open; the pipe's close stops the control, ttl=0 (no idle expiry) included."""
+    ts = _server()
+    control = await _start(ts, _pipeline(project_id='release-on-close'), ttl=ttl)
+    conn = _data_conn(ts, control)
+    slot = await _opened(ts, conn)
+
+    # The open pipe keeps the control running past its creator's release
+    assert await ts.release_task_attachment(control, None, created=True) is False
+    assert ts._task_control.get(control.key) is control and control.release_on_empty
+
+    await _frame(conn, subcommand='close', pipeId=slot)
+
+    assert control.key not in ts._task_control
+
+
+@pytest.mark.asyncio
 async def test_a_close_whose_object_failed_counts_a_failed_binding(catalog, engines, engine_log, monkeypatch):
     """The engine answers a close normally for an object the pipeline failed; the error on the body is the verdict."""
     ts = _server()

@@ -469,8 +469,10 @@ class DataCommands(DAPConn):
                 if claimed is not None and (not kept or _answered_trace(body) != claimed):
                     self._server.trace_owners.release(claimed)
                 # A request that ended may have been the last one open on an
-                # engine a restart moved the control off: that hold goes now
-                if control.draining:
+                # engine a restart moved the control off: that hold goes now.
+                # It may also have been the last one open on a control its
+                # creator released (rrext_release_task): that control stops now
+                if control.draining or control.release_on_empty:
                     await self._server.settle_drains(control)
 
             # Step 5: the answer is the principal's who sent the frame (R324),
@@ -977,7 +979,7 @@ class DataCommands(DAPConn):
             # Retiring ends the binding too, as a client's close does
             if frame.record is not None:
                 self._retire(control, frame.record, succeeded and not _object_failed(closed))
-            if control.draining:
+            if control.draining or control.release_on_empty:
                 await self._server.settle_drains(control)
 
     def _connection_closed(self) -> bool:

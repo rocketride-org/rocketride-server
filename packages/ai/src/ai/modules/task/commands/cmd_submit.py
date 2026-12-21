@@ -446,8 +446,9 @@ class SubmitCommands(DAPConn):
             task.end_binding(correlation_id)
             control.end_request()
             # The round trip may have been the last request open on an engine
-            # a restart moved the control off: that hold goes now
-            if control.draining:
+            # a restart moved the control off: that hold goes now; or the last
+            # one open on a control its creator released: that control stops now
+            if control.draining or control.release_on_empty:
                 await self._server.settle_drains(control)
 
     def _data_request(self, arguments: Dict[str, Any]) -> Dict[str, Any]:

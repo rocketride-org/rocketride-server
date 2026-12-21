@@ -4378,7 +4378,7 @@ class TaskServer(DAPBase):
             control: The control whose binding ended.
         """
         # Step 1: a control that drains nothing and has no deferred release has nothing to settle
-        if not control.draining and not getattr(control, 'release_on_empty', False):
+        if not control.draining and not control.release_on_empty:
             return
 
         # Step 2: the one drain rule, in the background
