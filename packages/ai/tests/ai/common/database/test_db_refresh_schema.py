@@ -58,6 +58,29 @@ def test_refresh_schema_matches_get_schema_shape(instance):
     ]
 
 
+def test_refresh_schema_names_the_schema_of_a_key_into_another_schema(instance, monkeypatch):
+    """A key whose target is in another schema carries referred_schema; a same-schema key (above) does not."""
+    instance.execute({'sql': 'CREATE TABLE makers (id INTEGER PRIMARY KEY)'})
+    instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, maker_id INTEGER REFERENCES makers (id))'})
+    real_inspect = db_global_base_module.inspect
+
+    class _OtherSchemaInspector:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def get_foreign_keys(self, name, *args, **kwargs):
+            return [{**fk, 'referred_schema': 'crm'} for fk in self._inner.get_foreign_keys(name, *args, **kwargs)]
+
+    monkeypatch.setattr(db_global_base_module, 'inspect', lambda engine: _OtherSchemaInspector(real_inspect(engine)))
+
+    assert instance.refresh_schema({})['tables']['widgets']['foreign_keys'] == [
+        {'columns': ['maker_id'], 'referred_table': 'makers', 'referred_columns': ['id'], 'referred_schema': 'crm'}
+    ]
+
+
 _LABEL = {'columns': [{'column': 'label', 'type': 'TEXT'}]}
 # id: (reflected table, formatted table)
 _FORMAT_CASES = {

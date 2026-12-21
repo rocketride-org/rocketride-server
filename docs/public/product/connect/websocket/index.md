@@ -200,7 +200,7 @@ own beside `message`, so a client never reads them out of the prose:
 | `TASK_PERMISSION_DENIED` | The address or control id resolved, or would, to something the caller may not reach: a control id that is not yours or no longer exists, a run you hold no permission on (or not the one the request needs), a team root you are not a member of (or, for a key scoped to endpoints, not its own team), another organization's root, an address outside the key's endpoints, or a `:<version>` you may not run. Asking again does not help until your permissions change. |
 | `TASK_AMBIGUOUS` | An unscoped lookup matched several running tasks; retry with a scope. |
 | `TASK_COMPLETED` | The task finished before the request could be served. A start (`execute`, a run-now, a scheduled fire) of a source that runs by itself (a scan or a listener) whose run finished cleanly before it was seen running is not refused: it counts as started. A request source that finished before it could take data still gets this code. |
-| `TASK_STOPPED` | The task was stopped or cancelled before the request, or is shutting down when a data request (open, write or close of a pipe) reaches it. |
+| `TASK_STOPPED` | The task was stopped or cancelled before the request, or is shutting down when a data request (open, write or close of a pipe) reaches it. A data request still waiting for its answer when a stop began fails with it too, unless the task's answer carries a code of its own; the task may have processed part of that one. |
 | `OUT_OF_CREDITS` | The org is out of credit, so the task refuses a new pipe; clears when it tops up. |
 
 These codes ride command replies. A task key rejected while the connection is

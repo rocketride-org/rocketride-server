@@ -38,6 +38,8 @@
 //     it is ticked a fixed number of times, and cools fully over those ticks.
 //     Then a few collision-only ticks push apart circles still overlapping
 //     (a large graph gets few main ticks). There is no clock and no deadline.
+//   - Collision cannot move a pinned node, so when some nodes are pinned a new
+//     node still on top of another steps out along a spiral to a free spot.
 //   - Pinned nodes are held with fx/fy and keep their exact coordinates. A start
 //     position that is not finite, or lies past MAX_COORDINATE, is ignored:
 //     d3's quadtree cannot cover a span that wide.
@@ -157,6 +159,32 @@ export const byCodePoint = (a: string, b: string): number => (a < b ? -1 : a > b
 // =============================================================================
 
 /**
+ * Move each unpinned node whose circle is over another out along a spiral from
+ * where it is, to the first spot clear of every other node. Pinned nodes stay.
+ * The spiral ends just past the farthest node, where every spot is clear.
+ *
+ * @param nodes - The simulation's nodes, in id order (moved in place).
+ * @param radius - The node radius.
+ */
+function moveToFreeSpots(nodes: ISimNode[], radius: number): void {
+	// Squared distances: this runs for every spiral step against every node.
+	const clear = (node: ISimNode, x: number, y: number, gap: number): boolean => nodes.every((other) => other === node || (x - (other.x as number)) ** 2 + (y - (other.y as number)) ** 2 >= gap * gap);
+	for (const node of nodes) {
+		const [x, y] = [node.x as number, node.y as number];
+		if (node.fx != null || clear(node, x, y, 2 * radius)) continue;
+		const reach = Math.max(...nodes.map((other) => Math.hypot(x - (other.x as number), y - (other.y as number)))) + 2 * (radius + 6);
+		for (let step = 1, r = radius; r <= reach + radius; r = radius * Math.sqrt(++step)) {
+			const [sx, sy] = [x + r * Math.cos(step * SPIRAL_ANGLE), y + r * Math.sin(step * SPIRAL_ANGLE)];
+			// The same spacing the collide force keeps.
+			if (!clear(node, sx, sy, 2 * (radius + 6))) continue;
+			node.x = sx;
+			node.y = sy;
+			break;
+		}
+	}
+}
+
+/**
  * Run a static force layout.
  *
  * @param request - What to place (never mutated).
@@ -208,6 +236,7 @@ export function runLayout(request: ILayoutRequest): Map<string, Point> {
 		simulation.force('charge', null).force('link', null).force('x', null).force('y', null);
 		(simulation.force('collide') as ForceCollide<ISimNode>).iterations(SEPARATE_ITERATIONS);
 		simulation.tick(SEPARATE_TICKS);
+		if (nodes.some((node) => node.fx != null)) moveToFreeSpots(nodes, radius);
 	}
 
 	const out = new Map<string, Point>();
