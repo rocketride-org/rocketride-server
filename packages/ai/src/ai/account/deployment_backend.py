@@ -174,8 +174,8 @@ async def upload_lease(
             pass
         try:
             await target_store.delete_file(lease_path)
-        except Exception:
-            pass
+        except Exception as exc:
+            error(f'deployments: could not remove upload lease {lease_path}: {exc}')
 
 
 # The restart-recovery scan's retries of an org whose tree could not be read:

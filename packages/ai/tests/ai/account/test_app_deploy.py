@@ -1367,6 +1367,53 @@ async def test_add_content_write_failure_without_review_ladder_lands_on_failed(r
 
 
 @pytest.mark.asyncio
+async def test_add_holds_the_upload_lease_across_the_content_write(content_store, monkeypatch):
+    """The app door keeps its upload lease open while the content is written.
+
+    A peer's restart scan that runs mid-upload (a rolling update on a shared
+    store) must leave the row 'private', leased and with its content. After
+    the write the row is 'ready' and the lease file is gone.
+    """
+    import asyncio
+
+    from ai.account.deployment_backend import FileDeploymentBackend
+    from ai.account.file_store import FileStore
+
+    monkeypatch.setattr(account_singleton, 'review_ladder', False, raising=False)
+    # The real file backend over the test store, not the in-memory registry fake
+    monkeypatch.setattr(account_singleton, '_deployments_backend', None, raising=False)
+    writing = asyncio.Event()
+    release = asyncio.Event()
+    real_write = FileStore.write
+
+    async def blocking_write(self, path, data):
+        if '/source/' in path and not release.is_set():
+            writing.set()
+            await release.wait()
+        return await real_write(self, path, data)
+
+    monkeypatch.setattr(FileStore, 'write', blocking_write)
+    door = asyncio.create_task(handle_app_add(_FakeConn(), _add_request(data=_app_zip())))
+    await asyncio.wait_for(writing.wait(), 5)
+
+    peer = FileDeploymentBackend(Store.instance().raw_store())
+    assert await peer.fail_incomplete_deploys('org1', {'userId': 'peer'}) == 0
+    rows = await peer.versions('org1', 'acme.brandy')
+    assert [r['state'] for r in rows] == ['private']
+    assert rows[0].get('uploadLeaseId')
+    leases = list((content_store / 'orgs/org1/files/.deployments').glob('.upload-*.lease'))
+    assert len(leases) == 1
+    assert any('/bundle/' in p for p in _written(content_store))
+
+    release.set()
+    result = await asyncio.wait_for(door, 5)
+    assert result['success'] is True
+    rows = await peer.versions('org1', 'acme.brandy')
+    assert [r['state'] for r in rows] == ['ready']
+    assert not list((content_store / 'orgs/org1/files/.deployments').glob('.upload-*.lease'))
+
+
+@pytest.mark.asyncio
 async def test_add_app_version_is_package_json_top_level_only(registry, content_store):
     """package.json is the CONTROL-PLANE truth: appVersion comes from its
     top-level ``version``, full stop. The appManifest block is a projection
