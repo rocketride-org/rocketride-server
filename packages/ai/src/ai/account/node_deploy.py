@@ -42,13 +42,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 import json5
 from rocketlib import warning
 
-from ai.common.node_packages import (
-    NodePackageInvalid,
-    content_digest,
-    is_requirement_file,
-    node_files,
-    requirements_digest,
-)
+from ai.common.node_packages import NodePackageInvalid, content_digest, is_requirement_file, node_files
 from ai.constants import CONST_NODES_CONTRACT
 
 from .app_deploy import _ZIP_MAX_ZIPPED, _zip_guard
@@ -243,13 +237,11 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
         elif name in _ENGINE_IMPORTED_MODULES:
             _check_compiles(archive, entry, name)
 
-    files = node_files(archive, module)
     return {
         'nodeId': node_id,
         'module': module,
         # The digest of the node's files, the one an unpacked copy records
-        'sha256': content_digest(files),
-        'requirementsSha256': requirements_digest(files),
+        'sha256': content_digest(node_files(archive, module)),
         'services': services,
         'icons': icons,
     }

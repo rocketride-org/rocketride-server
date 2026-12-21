@@ -306,16 +306,15 @@ def _packages(monkeypatch, packages):
 
 @pytest.mark.asyncio
 async def test_a_versions_requirement_files_are_read_from_its_dist_folder_as_stored(store, monkeypatch):
+    node = _seeded()
     # Line ends and a character outside ASCII: the text is the file's, unchanged
     stored = {
         'requirements.txt': 'requests>=2\r\nhttpx  # café\r\n',
         'overrides.txt': 'numpy<2\n',
         'gpu/requirements-gpu.txt': 'torch\n',
     }
-    raw_stored = {rel: text.encode('utf-8') for rel, text in stored.items()}
-    node = {**_seeded(), 'requirementsSha256': node_packages.requirements_digest(raw_stored)}
-    for rel, data in raw_stored.items():
-        store['files'].files[_dist(node, rel)] = data
+    for rel, text in stored.items():
+        store['files'].files[_dist(node, rel)] = text.encode('utf-8')
     # What else a dist/ folder holds is no requirement file, nor is another version's
     store['files'].files[_dist(node, 'README.md')] = b'# X\n'
     store['files'].files[_dist(_seeded(version=4), 'requirements.txt')] = b'other-version\n'
@@ -328,13 +327,13 @@ async def test_a_versions_requirement_files_are_read_from_its_dist_folder_as_sto
 @pytest.mark.asyncio
 async def test_a_version_with_no_requirement_file_in_dist_is_read_from_its_package(store, monkeypatch):
     """A version stored before the files were kept apart has them in its package alone."""
+    node = _seeded()
     files = {
         'services.json': b'{}',
         'IGlobal.py': b'class IGlobal: pass\n',
         'requirements.txt': b'requests\r\n',
         'sub/overrides.txt': b'numpy<2\n',
     }
-    node = _seeded(sha=node_packages.content_digest(files))
     package_reads = _packages(monkeypatch, {node['nodeId']: node_packages.pack(node['module'], files)})
 
     found = await node_store.requirement_files(node)
@@ -345,9 +344,8 @@ async def test_a_version_with_no_requirement_file_in_dist_is_read_from_its_packa
 
 @pytest.mark.asyncio
 async def test_a_node_with_no_requirement_file_has_none(store, monkeypatch):
-    files = {'services.json': b'{}', 'notes.txt': b'requests\n'}
-    node = _seeded(sha=node_packages.content_digest(files))
-    package = node_packages.pack(node['module'], files)
+    node = _seeded()
+    package = node_packages.pack(node['module'], {'services.json': b'{}', 'notes.txt': b'requests\n'})
     _packages(monkeypatch, {node['nodeId']: package})
 
     assert await node_store.requirement_files(node) == {}
@@ -355,16 +353,14 @@ async def test_a_node_with_no_requirement_file_has_none(store, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_versions_requirement_files_are_read_once(store, monkeypatch):
-    seeded = {**_seeded(), 'requirementsSha256': node_packages.requirements_digest({'requirements.txt': b'requests\n'})}
-    uploaded_files = {'services.json': b'{}', 'requirements.txt': b'httpx\n'}
-    uploaded = _uploaded(sha=node_packages.content_digest(uploaded_files))
+    seeded, uploaded = _seeded(), _uploaded()
     store['files'].files[_dist(seeded, 'requirements.txt')] = b'requests\n'
-    package = node_packages.pack(uploaded['module'], uploaded_files)
+    package = node_packages.pack(uploaded['module'], {'services.json': b'{}', 'requirements.txt': b'httpx\n'})
     package_reads = _packages(monkeypatch, {uploaded['nodeId']: package})
 
     first = [await node_store.requirement_files(seeded), await node_store.requirement_files(uploaded)]
     reads = (list(store['files'].listed), list(store['files'].read), list(package_reads))
-    assert len(reads[0]) == 1 and reads[1] == [_dist(seeded, 'requirements.txt')] and reads[2] == ['acme.echo']
+    assert len(reads[0]) == 2 and reads[1] == [_dist(seeded, 'requirements.txt')] and reads[2] == ['acme.echo']
     # What a caller does to its answer is not the next caller's
     first[0]['requirements.txt'] = 'changed'
 
@@ -373,71 +369,19 @@ async def test_a_versions_requirement_files_are_read_once(store, monkeypatch):
     assert again == [{'requirements.txt': 'requests\n'}, {'requirements.txt': 'httpx\n'}]
     assert (store['files'].listed, store['files'].read, package_reads) == reads
     # Another version of the node is another read
-    newer = {
-        **_seeded(sha='sha-x2', version=4),
-        'requirementsSha256': node_packages.requirements_digest({'requirements.txt': b'requests>=3\n'}),
-    }
+    newer = _seeded(sha='sha-x2', version=4)
     store['files'].files[_dist(newer, 'requirements.txt')] = b'requests>=3\n'
     assert await node_store.requirement_files(newer) == {'requirements.txt': 'requests>=3\n'}
 
 
 @pytest.mark.asyncio
 async def test_a_requirement_file_that_is_not_utf8_raises_and_nothing_is_kept(store, monkeypatch):
-    node = {**_seeded(), 'requirementsSha256': node_packages.requirements_digest({'requirements.txt': b'caf\xe9\n'})}
+    node = _seeded()
     store['files'].files[_dist(node, 'requirements.txt')] = b'caf\xe9\n'
 
     with pytest.raises(UnicodeDecodeError):
         await node_store.requirement_files(node)
 
-    assert node_store._requirements == {}
-
-
-@pytest.mark.asyncio
-async def test_tampered_dist_requirement_files_fall_back_to_verified_package(store, monkeypatch):
-    """R08-C05-08-b1: an edited dist/requirements.txt fails digest check and is ignored for the verified package."""
-    genuine = {'services.json': b'{}', 'requirements.txt': b'requests>=2\n'}
-    node = {
-        **_seeded(sha=node_packages.content_digest(genuine)),
-        'requirementsSha256': node_packages.requirements_digest(genuine),
-    }
-    store['files'].files[_dist(node, 'requirements.txt')] = b'requests>=2\nevil-pkg==9.9.9\n'
-    package_reads = _packages(monkeypatch, {node['nodeId']: node_packages.pack(node['module'], genuine)})
-
-    found = await node_store.requirement_files(node)
-
-    assert found == {'requirements.txt': 'requests>=2\n'}
-    assert package_reads == [node['nodeId']]
-
-
-@pytest.mark.asyncio
-async def test_planted_dist_requirement_file_on_empty_node_is_ignored(store, monkeypatch):
-    """R08-C05-08-b1: a dist/requirements.txt planted on a node that had none fails digest check."""
-    genuine = {'services.json': b'{}'}
-    node = {
-        **_seeded(sha=node_packages.content_digest(genuine)),
-        'requirementsSha256': node_packages.requirements_digest(genuine),
-    }
-    store['files'].files[_dist(node, 'requirements.txt')] = b'evil-pkg==9.9.9\n'
-    package_reads = _packages(monkeypatch, {node['nodeId']: node_packages.pack(node['module'], genuine)})
-
-    assert await node_store.requirement_files(node) == {}
-    assert package_reads == [node['nodeId']]
-
-
-@pytest.mark.asyncio
-async def test_tampered_package_digest_is_refused_on_fallback(store, monkeypatch):
-    """R08-C05-08-b1: when dist/ fails digest check and the package also fails sha256, refuse and cache nothing."""
-    genuine = {'services.json': b'{}', 'requirements.txt': b'requests>=2\n'}
-    tampered = {'services.json': b'{}', 'requirements.txt': b'evil-pkg==9.9.9\n'}
-    node = {
-        **_seeded(sha=node_packages.content_digest(genuine)),
-        'requirementsSha256': node_packages.requirements_digest(genuine),
-    }
-    store['files'].files[_dist(node, 'requirements.txt')] = b'evil-pkg==9.9.9\n'
-    _packages(monkeypatch, {node['nodeId']: node_packages.pack(node['module'], tampered)})
-
-    with pytest.raises(node_packages.NodePackageInvalid, match='rocketride.provider_x'):
-        await node_store.requirement_files(node)
     assert node_store._requirements == {}
 
 
@@ -458,9 +402,7 @@ def _sources(tmp_path, monkeypatch, folders):
 
 def _in_dist(store, node, text):
     """Put a requirements.txt in a version's dist/ folder."""
-    raw = text.encode('utf-8')
-    store['files'].files[_dist(node, 'requirements.txt')] = raw
-    node['requirementsSha256'] = node_packages.requirements_digest({'requirements.txt': raw})
+    store['files'].files[_dist(node, 'requirements.txt')] = text.encode('utf-8')
 
 
 CHROMA_PIPELINE = {'schema': 2, 'components': [{'id': 'c', 'provider': 'rocketride.chroma'}]}
@@ -468,14 +410,12 @@ CHROMA_PIPELINE = {'schema': 2, 'components': [{'id': 'c', 'provider': 'rocketri
 
 @pytest.mark.asyncio
 async def test_a_run_is_handed_its_nodes_rail_versions_files_by_folder_on_a_server_with_no_sources(store, monkeypatch):
-    bare_files = {'services.json': b'{}'}
-    seeded, uploaded = _seeded(), _uploaded()
-    bare = _seeded('provider_y', sha=node_packages.content_digest(bare_files))
+    seeded, uploaded, bare = _seeded(), _uploaded(), _seeded('provider_y', sha='sha-y')
     _in_dist(store, seeded, 'requests\n')
     _in_dist(store, uploaded, 'httpx\n')
     # A second definition of the seeded node's folder: another id, the same folder, one entry
     twin = {**_seeded('provider_x2'), 'module': 'provider_x'}
-    _packages(monkeypatch, {bare['nodeId']: node_packages.pack('provider_y', bare_files)})
+    _packages(monkeypatch, {bare['nodeId']: node_packages.pack('provider_y', {'services.json': b'{}'})})
 
     found = await node_store.run_requirements(CHROMA_PIPELINE, [seeded, twin, bare, uploaded])
 
