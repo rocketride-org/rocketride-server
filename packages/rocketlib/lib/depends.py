@@ -2907,6 +2907,14 @@ def _node_scope_current(requirements_path: str) -> bool:
     if not node_files:
         return False
     override_files = _find_override_files() + _find_node_override_files()
+    # Refuse the shortcut when any included target is opaque (remote URL or unreadable local file),
+    # matching _verdict_key(): _file_lines only hashes the directive text for those, not their contents.
+    if any(
+        not os.path.isfile(path)
+        for root in (*node_files, *override_files, installed)
+        for path in _requirements_closure(root)
+    ):
+        return False
     return stored == _compute_hash(node_files, override_files)
 
 

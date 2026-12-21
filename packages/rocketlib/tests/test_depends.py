@@ -3579,6 +3579,22 @@ class TestRunEnvironment:
         depends._install_file_closure(str(node_a), str(depends._get_constraints_path()), depends.target_dir())
         assert [install.lines for install in run.installs] == [['demo==1.0']]
 
+    def test_file_closure_does_not_skip_compile_when_a_node_file_has_a_remote_include(self, run, exe_dir):
+        """A remote include cannot be fingerprinted locally, so _node_scope_current refuses the skip shortcut."""
+        depends.use_environment(str(run.env))
+        node_a = self._node(run, 'node_a', 'alpha>=1.0\n-r https://example.com/extra.txt\n')
+        run.nodes_pins = 'alpha==1.0\n'
+        self._installed(run.site, 'alpha', '1.0')
+
+        depends.install_nodes()
+        assert (run.env / 'cache' / 'nodes.hash').exists()
+
+        assert not depends._node_scope_current(str(node_a))
+
+        run.file_pins = 'alpha==1.0\ndemo==1.0\n'
+        depends._install_file_closure(str(node_a), str(depends._get_constraints_path()), depends.target_dir())
+        assert [install.lines for install in run.installs] == [['demo==1.0']]
+
     def test_file_closure_does_not_skip_compile_when_nodes_hash_is_missing_or_stale(self, run, exe_dir):
         """_install_file_closure requires a matching nodes.hash before skipping the file compile."""
         depends.use_environment(str(run.env))
