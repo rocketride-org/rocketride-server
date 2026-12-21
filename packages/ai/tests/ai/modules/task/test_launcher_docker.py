@@ -69,6 +69,7 @@ from ai.modules.task.launcher.docker import (
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_home import CONST_MODEL_CACHE_NAMES, CONST_TASK_HOME_NAMES, CONST_TASK_HOME_PREFIXES
 from ai.modules.task.types import EngineState
+from tests.loop_sleep import instantly, patch_module_sleep
 
 from .test_launch_line import EGRESS, _secrets_in, _Stdin
 from .test_task_engine import _HeldCommand, _MadeLate, _stop_while_rolling_back, _stop_while_starting
@@ -1579,6 +1580,30 @@ async def test_the_late_look_logs_its_failed_tries_once(monkeypatch):
         f'[docker] container rr-x: {len(given)} looks for it after its create timed out failed, the last: '
         'docker rm failed (exit 1): daemon gone'
     ]
+
+
+# Clock readings at which (t + 0.1) - t rounds above 0.1
+@pytest.mark.parametrize('now', [1000.0, 8192.0])
+async def test_a_look_is_given_no_more_than_the_window_when_the_clock_has_not_moved(now, monkeypatch):
+    """With Python 3.12 the Windows loop clock ticks about every 15.6 ms, so the first look can read the very time the
+    deadline was set at, and deadline - now then rounds above the window at some readings (#4558).
+    """
+    monkeypatch.setattr(dk, 'CONST_LATE_CREATE_POLL', 0.01)
+    monkeypatch.setattr(dk, 'CONST_LATE_CREATE_WINDOW', 0.1)
+    clock = SimpleNamespace(time=lambda: now)
+    given = []
+
+    async def look(timeout):
+        given.append(timeout)
+        # The look took longer than the window
+        clock.time = lambda: now + 1.0
+        return False
+
+    # The runtime module's own view of asyncio, then its loop: patched in this order, the real asyncio is never touched
+    patch_module_sleep(monkeypatch, dk, instantly())
+    monkeypatch.setattr(dk.asyncio, 'get_running_loop', lambda: clock)
+    assert not await dk.remove_made_late('[docker] container rr-x', look)
+    assert given == [0.1]
 
 
 async def test_a_create_whose_cli_does_not_start_leaves_nothing_to_remove(monkeypatch):
