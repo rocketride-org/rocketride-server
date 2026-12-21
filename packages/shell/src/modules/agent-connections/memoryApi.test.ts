@@ -371,6 +371,9 @@ test('a map is refused as the server refuses it: a setting the type does not nar
 	await assert.rejects(api.createConnection({ type: 'mysql', level: { kind: 'user' }, name: 'Odd DB', fields: { host: 'h' }, secretFields: {}, scopes: { region: ['eu'] } }), /no mysql node lets a connection narrow "region"/);
 	await assert.rejects(api.updateConnection('c7', { scopes: { model: ['gpt-9'] } }), /"gpt-9" is no choice of Model/);
 	await assert.rejects(api.updateConnection('c7', { scopes: { size: { min: 0, max: 9 } } }), /Size runs from 1 to 5/);
+	// A range runs from its first number to its second, never backwards
+	await assert.rejects(api.updateConnection('c7', { scopes: { size: { min: 5, max: 1 } } }), /a range is \{"min": n, "max": m\}, two numbers, min not above max/);
+	await assert.rejects(api.updateConnection('c7', { scopes: { size: { min: 1, max: Number.NaN } } }), /a range is \{"min": n, "max": m\}, two numbers, min not above max/);
 	await assert.rejects(api.updateConnection('c7', { scopes: { database: '*' } }), /Database is text: a connection allows a list of values/);
 	assert.deepEqual((await listed(api, 'c7'))?.scopes, { database: ['sales'] });
 });

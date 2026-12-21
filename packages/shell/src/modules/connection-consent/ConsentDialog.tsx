@@ -172,6 +172,8 @@ export interface IConsentDialogOverProps extends Omit<IConsentDialogProps, 'ques
 	onRun?(): void;
 	/** The admin's form: an answer or a refusal was recorded (the list reads again). */
 	onDone?(): void;
+	/** A request to the admins is on its way: an admin's answer may arrive before its reply. */
+	onAsking?(): void;
 }
 
 // =============================================================================
@@ -189,16 +191,31 @@ export function ConsentDialog({ question, ...props }: IConsentDialogProps): Reac
 	// Once a request waits, an admin's answer refreshes the person's account (the server pushes it to the
 	// one who asked): the host starts the refused run again, and the server's start says whether it runs
 	const waiting = useRef(false);
+	// While a request is on its way: 'asking', or 'answered' once an answer came before its reply
+	const asking = useRef<'asking' | 'answered' | null>(null);
 	useShellEvent('shell:accountUpdate', () => {
+		if (asking.current) {
+			asking.current = 'answered';
+			return;
+		}
 		if (!waiting.current) return;
 		waiting.current = false;
 		props.onRun();
 	});
+	const onAsking = (): void => {
+		asking.current = 'asking';
+	};
 	const onWaiting = (words: string): void => {
+		const answered = asking.current === 'answered';
+		asking.current = null;
+		if (answered) {
+			props.onRun();
+			return;
+		}
 		waiting.current = true;
 		props.onWaiting?.(words);
 	};
-	return <ConsentDialogOver {...props} onWaiting={onWaiting} ask={{ question }} api={realmConsentApi()} reader={{ context, connections }} />;
+	return <ConsentDialogOver {...props} onAsking={onAsking} onWaiting={onWaiting} ask={{ question }} api={realmConsentApi()} reader={{ context, connections }} />;
 }
 
 /**
@@ -208,7 +225,7 @@ export function ConsentDialog({ question, ...props }: IConsentDialogProps): Reac
  * @param props - {@link IConsentDialogOverProps}.
  * @returns The dialog, or the connection pane while "Add my own…" is open in it.
  */
-export function ConsentDialogOver({ ask, api, reader, agentName, onRun, onClose, onDone, onWaiting }: IConsentDialogOverProps): ReactElement {
+export function ConsentDialogOver({ ask, api, reader, agentName, onRun, onClose, onDone, onWaiting, onAsking }: IConsentDialogOverProps): ReactElement {
 	const [busy, setBusy] = useState(false);
 	// Once a request was sent: what the dialog says about it
 	const [waiting, setWaiting] = useState<string | null>(null);
@@ -242,6 +259,7 @@ export function ConsentDialogOver({ ask, api, reader, agentName, onRun, onClose,
 			for (const call of consentCallsOf(ask, action)) {
 				if (call.method === 'answer') results.push(await api.answer(call.params));
 				else if (call.method === 'request') {
+					onAsking?.();
 					const reply = await api.request(call.params);
 					requested.push(...(reply.requests ?? []));
 					results.push(reply);
@@ -331,6 +349,8 @@ export function ConsentDialogOver({ ask, api, reader, agentName, onRun, onClose,
 		<Modal
 			title={view.title}
 			onClose={onClose}
+			// An answer on its way is waited for, as the buttons wait: a dialog closed under it would still run
+			closeOnEscape={!busy}
 			width={560}
 			footer={
 				<>

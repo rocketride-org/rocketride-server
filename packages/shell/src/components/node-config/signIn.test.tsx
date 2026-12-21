@@ -32,9 +32,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 
+import { Button } from '../button/Button';
+import { find, shallow } from '../../util/testShallow';
 import { OAuthEnvProvider } from './OAuthEnvContext';
+import type { ISignInResult } from './signIn';
 import { coveredAccesses, deliverSignInReturn, grantFromReturn, isReturnFor, onSignInReturn, requestedScopes, returnFromUrl, signInResult, signInState } from './signIn';
 import SignInControl, { signInUrl } from './widgets/SignInControl';
+import type { ISignInControlProps } from './widgets/SignInControl';
 
 const ROOT = 'https://oauth2.rocketride.ai';
 const G = 'https://www.googleapis.com/auth';
@@ -141,4 +145,24 @@ test('the control offers the sign-in, or the signed-in state with sign in again'
 	const signedIn = render(true);
 	assert.match(signedIn, /Signed in/);
 	assert.match(signedIn, /Sign in again/);
+});
+
+test('an access taken away while the sign-in waits stays away: the result covers what the connection allows when the return comes', () => {
+	// The host's environment, as its provider would give it: the system browser opens the sign-in
+	const context = (OAuthEnvProvider as unknown as { _context: { _currentValue: unknown } })._context;
+	const was = context._currentValue;
+	const opened: string[] = [];
+	context._currentValue = { oauth2RootUrl: ROOT, oauthReturnUrl: '', onOpenExternal: (url: string) => opened.push(url) };
+	try {
+		const results: ISignInResult[] = [];
+		const control = shallow(SignInControl, { type: 'google', allowed: { driveAccess: ['readonly', 'write'] }, signedIn: false, onSignedIn: (result: ISignInResult) => results.push(result) } as ISignInControlProps);
+		(find(control.render(), (element) => element.type === Button)!.props as { onClick: () => void }).onClick();
+		const state = new URL(opened[0]).searchParams.get('node_id') ?? '';
+		// Write is taken away while the browser is open, and the grant comes back with both
+		control.render({ allowed: { driveAccess: ['readonly'] } });
+		deliverSignInReturn({ tokens: JSON.stringify({ access_token: 'at', scope: `${G}/drive.readonly ${G}/drive` }), state: JSON.stringify({ node_id: state }) });
+		assert.deepEqual(results.map((result) => result.allowed), [{ driveAccess: ['readonly'] }]);
+	} finally {
+		context._currentValue = was;
+	}
 });

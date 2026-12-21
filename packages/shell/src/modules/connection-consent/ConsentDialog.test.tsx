@@ -146,6 +146,30 @@ test('Allow for this agent answers for the person\'s uses, then the host starts 
 	assert.equal(recorded.closes, 0);
 });
 
+test('while an answer is on its way, Escape does not close the dialog: the buttons wait, and so does it', async () => {
+	let settle: (value: { grants: []; refused: [] }) => void = () => undefined;
+	const pending = dialog({ question: { subject: SUBJECT, uses: [MINE] } }, { api: { answer: () => new Promise((resolve) => (settle = resolve)), request: async () => ({ requests: [], refused: [] }), list: async () => ({ grants: [], requests: [] }), revoke: async (id: string) => ({ id, revoked: true }), refuse: async () => undefined } as unknown as IConsentApi });
+	const modal = (): { closeOnEscape?: boolean } => find(pending.view.render(), (element) => element.type === Modal)!.props as { closeOnEscape?: boolean };
+	assert.notEqual(modal().closeOnEscape, false);
+	await press(pending.view, 'Allow for this agent');
+	assert.equal(modal().closeOnEscape, false);
+	settle({ grants: [], refused: [] });
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.notEqual(modal().closeOnEscape, false);
+});
+
+test('a request to the admins tells the host it is on its way before its reply comes: an answer may arrive first', async () => {
+	const order: string[] = [];
+	let reply: (value: { requests: []; refused: [] }) => void = () => undefined;
+	const api = { answer: async () => ({ grants: [], refused: [] }), request: () => new Promise((resolve) => (reply = resolve)), list: async () => ({ grants: [], requests: [] }), revoke: async (id: string) => ({ id, revoked: true }), refuse: async () => undefined } as unknown as IConsentApi;
+	const { view } = dialog({ question: { subject: SUBJECT, uses: [ORG] } }, { api, onAsking: () => void order.push('asking'), onWaiting: () => void order.push('waiting') });
+	await press(view, 'Ask an admin');
+	assert.deepEqual(order, ['asking']);
+	reply({ requests: [], refused: [] });
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(order, ['asking', 'waiting']);
+});
+
 test('Trust answers for the whole publisher, then the run starts again', async () => {
 	const { view, recorded } = dialog({ question: { subject: SUBJECT, uses: [MINE] } });
 	await press(view, 'Trust acme');
@@ -207,7 +231,7 @@ test('closed without saving, the pane gives the dialog back and nothing is answe
 });
 
 test('a use asked of an admin already says so; a widened use says what was granted', () => {
-	const asked = { ...ORG, requested: { at: '2026-12-19T09:00:00Z', of: 'org' } } as ConsentUse;
+	const asked = { ...ORG, requested: { at: new Date(2026, 11, 19, 9).toISOString(), of: 'org' } } as ConsentUse;
 	const asking = textOf(dialog({ question: { subject: SUBJECT, uses: [asked] } }).view.render());
 	assert.match(asking, /Asked on 19 Dec: waiting for a workspace admin/);
 	assert.match(asking, /Ask again/);

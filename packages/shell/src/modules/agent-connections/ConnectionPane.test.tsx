@@ -423,6 +423,26 @@ test('a disabled connection says so in Edit, and Enable makes it active at once'
 	assert.equal(banners(tree(), 'warning').includes('Disabled'), false);
 });
 
+test('Disable names the revision the screen opened with; refused as changed by someone else, the pane says so and offers Reload', async () => {
+	const sent: IUpdateConnectionInput[] = [];
+	const { store } = await loadedOver(sampleFor('member'), (base) => ({
+		listConnections: async () => (await base.listConnections()).map((row) => (row.id === 'c1' ? { ...row, revision: 'r1' } : row)),
+		updateConnection: async (_connectionId: string, changes: IUpdateConnectionInput) => {
+			sent.push(changes);
+			throw Object.assign(new Error('This connection was changed by someone else since it was opened: reload it and make the change again'), { code: 'TASK_INVALID_ARGUMENT', field: 'revision' });
+		},
+	}));
+	const { tree } = pane(store, { mode: 'edit', connectionId: 'c1' });
+	button(tree(), 'Disable')!.onClick();
+	const confirm = findAll(tree(), (element) => element.type === Button && (element.props as AnyProps).children === 'Disable');
+	(confirm[confirm.length - 1].props as AnyProps).onClick();
+	await settle();
+	await settle();
+	assert.deepEqual(sent, [{ status: 'disabled', revision: 'r1' }]);
+	assert.ok(wordsIn(tree()).includes('This connection was changed by someone else. Reload to see it.'), JSON.stringify(wordsIn(tree())));
+	assert.ok(button(tree(), 'Reload'));
+});
+
 test('someone who may only view a disabled connection reads who can enable it, and may override it with their own', async () => {
 	const { store } = await withStatus('member', { c5: 'disabled' });
 	const tree = pane(store, { mode: 'view', connectionId: 'c5' }).tree();
@@ -865,6 +885,33 @@ test('a key whose destination the server refuses: the pane loads the connection 
 	assert.deepEqual(sent[1], { secretFields: { apikey: 'new-key-0002' }, destination: { url: 'https://moved.example:6333' } });
 	assert.equal(banners(tree(), 'warning').includes('Where it sends its key now: Server https://moved.example:6333'), false);
 	assert.deepEqual(api.secretsOf('c5'), { apikey: 'new-key-0002' });
+});
+
+test('a refused destination loads what the connection allows again too: the key entered again sends no allowance the screen opened with', async () => {
+	const scoped = SENDING_TYPES.map((type) => (type.type === 'qdrant' ? { ...type, scopes: [{ field: 'collection', kind: 'text', title: 'Collection' }] } : type)) as IConnectionType[];
+	const { tree, sent, api, form } = await vectorsPane(scoped, refusal(ELSEWHERE_SENTENCE, 'destination.url', 'destination'));
+
+	// Another admin moves it and narrows what it allows after the pane loaded
+	await api.updateConnection('c5', { fields: { url: 'https://moved.example:6333' }, scopes: { collection: ['docs'] } });
+
+	// A new key (saved as it allows nothing yet), refused: the pane loads the connection again
+	const typed = { ...form().config, apikey: 'new-key-0001' };
+	form().onChange(typed);
+	form().onSubmit(typed);
+	await settle();
+	button(tree(), 'Save anyway')!.onClick();
+	await settle();
+	await settle();
+	assert.equal(sent.length, 1);
+	assert.deepEqual(allowedOf(tree())!.value, { collection: ['docs'] });
+
+	// Entered again: what it allows is not sent back as the screen first had it
+	const again = { ...form().config, apikey: 'new-key-0002' };
+	form().onChange(again);
+	form().onSubmit(again);
+	await settle();
+	await settle();
+	assert.equal('scopes' in sent[1], false, JSON.stringify(sent[1]));
 });
 
 test('a refused destination whose reload fails takes the typed key out of the form; every other edit and the sentence stay', async () => {
@@ -1422,11 +1469,14 @@ test('Add with a setting that allows nothing asks once, in the pane: Go back add
 	assert.equal(created.length, 0, 'nothing is added before the answer');
 	assert.ok(footerWords(tree()).includes('Save without allowing any database?'), JSON.stringify(footerWords(tree())));
 	assert.equal(find(tree(), (element) => element.type === ConfirmDialog), undefined, 'asked in the pane, not in a dialog');
+	// While it asks, what it would save cannot change under the answer
+	assert.deepEqual([formOf(tree()).disabled, allowedOf(tree())!.disabled], [true, true]);
 
-	// Go back: the question goes, nothing is added
+	// Go back: the question goes, nothing is added, and the fields are editable again
 	button(tree(), 'Go back')!.onClick();
 	assert.equal(footerWords(tree()).includes('Save without allowing any database?'), false);
 	assert.equal(created.length, 0);
+	assert.deepEqual([formOf(tree()).disabled, allowedOf(tree())!.disabled], [false, false]);
 
 	// Asked again on the next Add; Save anyway adds it as it is
 	formOf(tree()).onSubmit({ host: 'db.local' });

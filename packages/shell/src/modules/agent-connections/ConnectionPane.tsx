@@ -452,7 +452,8 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 	const [askingAll, setAskingAll] = useState<string | null>(null);
 	// A save was refused: someone else saved the connection since this form loaded it
 	const [stale, setStale] = useState(false);
-	const locked = viewing || busy !== null || added !== null;
+	// Nothing changes while a save waits for its question's answer: "Save anyway" saves what was asked about
+	const locked = viewing || busy !== null || added !== null || asking !== null;
 
 	// The fields render through the node-config form as a schema of their own
 	// A sign-in connection's grant is the sign-in control's, never an input of the form
@@ -562,6 +563,7 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 		resetDraft();
 		setName(fresh.name);
 		setConfig(freshConfig);
+		setAllowed(scopesCopy(fresh.scopes));
 		setRefused(null);
 		setPointsTo(pointsToWords(fresh, fields, type.sendingFields ?? []));
 	};
@@ -726,10 +728,16 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 		setBusy('saving');
 		setError(null);
 		try {
-			const saved = await actions.update(current.id, { status });
+			// The revision the screen loaded rides along, as a save's does
+			const saved = await actions.update(current.id, current.revision ? { status, revision: current.revision } : { status });
 			setBaseline((was) => ({ ...was, connection: saved }));
 			onSaved?.(saved, request);
 		} catch (caught) {
+			// Saved by someone else since the screen loaded: said, with Reload
+			if (changedElsewhere(caught)) {
+				setStale(true);
+				return;
+			}
 			setError(errorMessage(caught));
 		} finally {
 			setBusy(null);

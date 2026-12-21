@@ -221,6 +221,22 @@ test('nothing stored and a declared default the connection does not allow: the f
 	assert.equal(frameAt(draw([MODEL], { model: 'haiku-4-5' }, { model: allowing(['haiku-4-5', 'opus-4-6']) }), 'model')?.error, null);
 });
 
+test('nothing stored and no declared default: the field asks the person to choose, and a submit passes, as each call may name the value; a connection that allows nothing there refuses it', () => {
+	const submit = (allowed: IAllowedValues): string[] => {
+		const seen: string[] = [];
+		const handle: { current: INodeConfigFormHandle | null } = { current: null };
+		const form = shallow((given: INodeConfigFormProps) => renderForm(given, handle), { schema: { properties: [DATABASE] }, config: {}, nodeId: 'n1', onChange: () => undefined, onSubmit: () => seen.push('submitted'), onError: (problems) => seen.push(...problems.map((problem) => problem.message)), allowed } as INodeConfigFormProps);
+		const tree = form.render();
+		seen.push(String(frameAt(tree, 'database')?.error), String(selectAt(tree, 'database')?.required));
+		handle.current?.submit();
+		return seen;
+	};
+	// More than one allowed: asked, not required, and saved
+	assert.deepEqual(submit({ database: allowing(['sales', 'inventory'], 'Corp MySQL') }), ['Choose a database name: Corp MySQL allows more than one.', 'false', 'submitted']);
+	// Nothing allowed: the start would refuse it, so the submit is refused
+	assert.deepEqual(submit({ database: allowing([], 'Corp MySQL') }).slice(2), ['Choose a database name: Corp MySQL allows more than one.']);
+});
+
 test('a stored value that is not allowed stays, marked; a deprecated one that is allowed stays, marked deprecated', () => {
 	const notAllowed = choicesFor(MODEL, ['sonnet-4-6'], allowing(['haiku-4-5', 'opus-4-6']));
 	assert.deepEqual(notAllowed, [

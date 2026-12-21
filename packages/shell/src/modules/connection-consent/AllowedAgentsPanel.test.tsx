@@ -159,7 +159,7 @@ test('Revoke asks first, saying the runs it allowed are ended; confirming revoke
 	(revoke.props as { onClick: () => void }).onClick();
 	const confirm = find(view.render(), (element) => element.type === ConfirmDialog);
 	assert.ok(confirm, 'a confirmation shows');
-	assert.equal((confirm.props as { message: unknown }).message, 'Runs of acme.steak that are using your connections are ended. The next start will ask again.');
+	assert.equal((confirm.props as { message: unknown }).message, 'Runs of acme.steak that rely on this to use your connections are ended, and their next start will ask again.');
 	assert.equal((confirm.props as { title: unknown }).title, 'Revoke "acme.steak"?');
 	(confirm.props as { onConfirm: () => void }).onConfirm();
 	await settle();

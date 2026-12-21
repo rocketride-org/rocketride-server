@@ -40,7 +40,7 @@
 //
 //   // Either mount:
 //   const sql = typedToolChannel<SqlStateMap, SqlEventMap>(channel);
-//   sql.publishState('connections', list);          // key + payload checked
+//   sql.publishState('databases', list);            // key + payload checked
 //   const ready = useConnectionReady(sql);          // system topic, for free
 //
 // NAMESPACE RULE: keys prefixed `host:` are RESERVED for the base maps.

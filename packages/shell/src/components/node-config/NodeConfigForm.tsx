@@ -84,8 +84,10 @@
  * the connection allows exactly one value for is drawn fixed at that value,
  * "Set by <connection>". A setting with nothing stored whose declared default
  * the connection does not allow (or that declares none) shows no default: it
- * asks "Choose a <setting>" and refuses a submit until the person does, as
- * the server would refuse the run. A stored value that is not allowed is
+ * asks "Choose a <setting>". A submit is refused until the person chooses,
+ * as the server refuses the run, when the setting declares a default or the
+ * connection allows nothing there; a setting that declares none may take its
+ * value with each call, so it is only asked. A stored value that is not allowed is
  * kept and marked "not allowed by <connection>". The comparison is the one
  * every side makes (scopes.ts, `allows`).
  */
@@ -99,7 +101,7 @@ import { commonStyles } from '../../themes/styles';
 
 import { withoutCredentialFields } from './credentialFields';
 import { IAllowedValues, IConfigTree, INodeSchema, MORE_OPTIONS, arrayItem, chooseSentence, chooseWords, choicesFor, clearSecure, defaultOf, deleteAtPath, dottedNames, effectiveValue, flattenLeaves, getAtPath, holdsValue, isDeprecated, isFlagged, isGroup, isReachable, isStoredSecurely, leafKind, markDeprecated, mustChoose, notAllowedBy, paramDescriptor, selectorBranches, setAtPath, setByConnection, usesOnlyValue, withoutRetiredKeys } from './model';
-import { allows, exactValues, only, rangeOf } from './scopes';
+import { allows, allowsSome, exactValues, only, rangeOf } from './scopes';
 import { IConfigProblem, isStaleCredentialValue, validateConfig } from './validate';
 import ArrayWidget from './widgets/ArrayWidget';
 import BooleanWidget from './widgets/BooleanWidget';
@@ -322,10 +324,21 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 		}
 		return found;
 	}, [allowed, config, dotted, ownSchema.properties]);
+	// The settings left to choose that a start refuses: one whose declared default the connection does not
+	// allow, or one it allows nothing for. One that declares no default may take its value with each call
+	const refusing = useMemo(() => {
+		const byPath = new Map(flattenLeaves(ownSchema.properties).map((entry) => [entry.path, entry]));
+		return new Set(
+			[...unchosen.keys()].filter((path) => {
+				const own = defaultOf(byPath.get(path)?.property ?? {});
+				return (own !== undefined && own !== null && own !== '') || !allowsSome(allowed?.[path]?.entry);
+			})
+		);
+	}, [allowed, unchosen, ownSchema.properties]);
 	// What keeps a submit from passing: every problem but a value left under a
 	// credential's field, which has no field here to fix it in, and an empty
-	// setting the connection's one value fills; and every setting left to choose
-	const blocking = useMemo(() => [...problems.filter((problem) => !isStaleCredentialValue(schema, problem) && !(onlyPaths.has(problem.path) && problem.message === 'is required') && !unchosen.has(problem.path)), ...[...unchosen].map(([path, message]): IConfigProblem => ({ path, message }))], [schema, problems, onlyPaths, unchosen]);
+	// setting the connection's one value fills; and every setting left to choose that a start refuses
+	const blocking = useMemo(() => [...problems.filter((problem) => !isStaleCredentialValue(schema, problem) && !(onlyPaths.has(problem.path) && problem.message === 'is required') && !refusing.has(problem.path)), ...[...unchosen].filter(([path]) => refusing.has(path)).map(([path, message]): IConfigProblem => ({ path, message }))], [schema, problems, onlyPaths, unchosen, refusing]);
 	// Every path the schema declares a leaf at, whether or not a field renders
 	// for it. It decides which sentence a problem with no field gets: a path
 	// the schema does not declare is a key the node has no setting for, and one
@@ -494,7 +507,7 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 			const fallback = choose ? undefined : allowance ? defaultOf(property, allowance) : property.default;
 			const hasDefault = fallback !== undefined && fallback !== null;
 			const readonly = disabled || isFlagged(property, 'readonly');
-			const required = isFlagged(property, 'required') || choose !== null;
+			const required = isFlagged(property, 'required') || (choose !== null && refusing.has(path));
 			const description = typeof property.description === 'string' ? property.description : '';
 			// A setting the connection narrows: choices mark what it does not allow
 			// in their list; text it lists exactly is a dropdown; any other value it

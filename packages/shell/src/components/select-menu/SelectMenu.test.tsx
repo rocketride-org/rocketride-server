@@ -372,3 +372,15 @@ test('the divider shows only with both rows and footer rows', () => {
 	assert.equal(findAll(opened, isDivider).length, 0);
 	assert.equal(findAll(opened, (element) => element.type === PopupRow).length, 1);
 });
+
+test('a row of the list is reached with Tab and chosen with Enter or Space, as a click chooses it', () => {
+	const clicks: string[] = [];
+	const draw = (props: React.ComponentProps<typeof PopupRow>): React.ReactElement => shallow(PopupRow as (given: React.ComponentProps<typeof PopupRow>) => React.ReactElement, props).render();
+	const row = draw({ children: 'Sales DB', onClick: () => void clicks.push('click') });
+	const props = row.props as AnyProps;
+	assert.equal(props.tabIndex, 0);
+	for (const key of ['Enter', ' ', 'a']) props.onKeyDown({ key, preventDefault: () => undefined, currentTarget: { click: () => clicks.push(key) } });
+	assert.deepEqual(clicks, ['Enter', ' ']);
+	// A row with nothing to do is not a stop on the way
+	assert.equal((draw({ children: 'Label' }).props as AnyProps).tabIndex, undefined);
+});

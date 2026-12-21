@@ -250,7 +250,8 @@ function apartProblem(fields: Record<string, unknown>, secrets: Record<string, u
 /**
  * What is wrong with a map of what a connection allows, by the server's rule
  * for each setting: one the type declares; a choice allows `*` or a list of
- * its declared choices; a number a range within the declared one; text a
+ * its declared choices; a number a range of two numbers, min not above
+ * max, within the declared one; text a
  * list of values. The text rule's characters and patterns are the server's
  * alone.
  *
@@ -272,6 +273,7 @@ function scopesProblem(type: IConnectionType | undefined, kind: string, scopes: 
 			if (unknown !== undefined) return `"${unknown}" is no choice of ${setting.title}`;
 		} else if (setting.kind === 'number') {
 			if (allowed === null || typeof allowed !== 'object' || Array.isArray(allowed)) return `${setting.title} is a number: a connection allows a range {"min": n, "max": m}`;
+			if (!Number.isFinite(allowed.min) || !Number.isFinite(allowed.max) || allowed.min > allowed.max) return 'a range is {"min": n, "max": m}, two numbers, min not above max';
 			if ((setting.min !== undefined && allowed.min < setting.min) || (setting.max !== undefined && allowed.max > setting.max)) return `${setting.title} runs from ${setting.min} to ${setting.max}: a connection allows a range within it`;
 		} else {
 			if (!Array.isArray(allowed)) return `${setting.title} is text: a connection allows a list of values`;

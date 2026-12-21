@@ -562,8 +562,9 @@ function sameValue(a: unknown, b: unknown): boolean {
  * Whether the person must choose a setting's value: nothing is stored, the
  * connection allows more than one value (a setting it allows exactly one for
  * is {@link usesOnlyValue}), and what the node would take by itself is not
- * allowed (its declared default, or none). The server refuses such a node,
- * so the form shows no default for it. An array is not judged here.
+ * allowed (its declared default, or none). The form shows no default for
+ * it; the server refuses such a node when it declares a default, and warns
+ * when it declares none. An array is not judged here.
  *
  * @param stored - The value stored for the setting.
  * @param property - The setting's leaf.

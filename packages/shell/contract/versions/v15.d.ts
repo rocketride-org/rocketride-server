@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T09:20:07.032Z
-// Source commit: 6bfa5bfadadefd046d2d95cca794db574f982615
+// Generated:     2026-12-21T19:22:37.785Z
+// Source commit: 2857da695e56e816f9ef6d9cf7c45baebbbd2ef9
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -476,10 +476,8 @@ export interface ConsentUseAnswer {
     provider?: string;
     /** Whether the node is a platform node; one that is not receives the key itself. */
     platformNode?: boolean;
-    /** For a node that is not a platform node: the version of its code the node store served; null when it serves no row of it. */
-    nodeVersion?: number | null;
-    /** For a node that is not a platform node: the content digest of its code; an answer covers that code alone, so another upload asks again. Send it back as the question gave it. */
-    nodeSha256?: string;
+    /** For a node that is not a platform node: the node store's level that serves it (`=user/<uid>`, `=team/<tid>`, `=org/<oid>` or `@public`; empty when it serves no row of it). An answer covers the node from that level, its new uploads included; a copy served from another level asks again. Send it back as the question gave it. */
+    nodeLevel?: string;
     /** For an app: the pipeline file the node is in. */
     pipe?: string;
 }
@@ -17221,7 +17219,7 @@ export declare function enumChoices(property: ServiceProperty | Record<string, u
  */
 export declare function withAllowedDefaults(properties: ServiceProperty[] | undefined, config: IConfigTree, allowed: IAllowedValues, dotted?: ReadonlySet<string>): IConfigTree;
 /**
- * Whether a property is flagged (`secret`, `hidden`, `readonly`, `required`).
+ * Whether a property is flagged (`secret`, `hidden`, `readonly`, `required`, `advanced`).
  *
  * @param property - The resolved property.
  * @param flag - The flag name.

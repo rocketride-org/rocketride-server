@@ -205,19 +205,23 @@ export default function SignInControl({ type, allowed, signedIn, onSignedIn, dis
 	// Nothing of a sign-in outlives the control
 	useEffect(() => finish, [finish]);
 
+	// What the connection allows now: an access taken away while the sign-in waits is not handed back
+	const allowedNow = useRef(allowed);
+	allowedNow.current = allowed;
+
 	const receive = useCallback(
 		(params: SignInReturn) => {
 			// A return that does not echo this sign-in's state is not its own: dropped, and the sign-in waits on
 			if (!pending.current || !isReturnFor(params, pending.current.state)) return;
 			finish();
 			try {
-				onSignedIn(signInResult(params, type, allowed, oauth2RootUrl));
+				onSignedIn(signInResult(params, type, allowedNow.current, oauth2RootUrl));
 				setError(null);
 			} catch (failure) {
 				setError(failure instanceof Error ? failure.message : String(failure));
 			}
 		},
-		[allowed, finish, oauth2RootUrl, onSignedIn, type]
+		[finish, oauth2RootUrl, onSignedIn, type]
 	);
 
 	const signIn = useCallback(() => {
