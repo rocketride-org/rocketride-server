@@ -258,7 +258,7 @@ class CProfileCommands(DAPConn):
                     subprocess_response = await self._start_profile(task, control, fwd_request)
             elif action == 'stop' and control_key:
                 async with task.profiler_control_lock(control_key):
-                    stopped_gen = task._profile_claims.get(control_key)
+                    stopped_gen = task.profiler_generation(control_key)
                     subprocess_response = await task._send_data(fwd_request)
                     body = subprocess_response.get('body')
                     if isinstance(body, dict) and body.get('status') == 'completed':

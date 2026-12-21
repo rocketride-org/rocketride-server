@@ -3594,6 +3594,12 @@ class TaskEngine(DAPBase):
             self._profile_claims.pop(control_id, None)
             self._profile_confirmed.discard(control_id)
 
+    def profiler_generation(self, control_id: str) -> Optional[int]:
+        """Return the current profiler claim generation for ``control_id``, or None when it holds no claim."""
+        if not control_id:
+            return None
+        return self._profile_claims.get(control_id)
+
     def complete_profiler(self, control_id: str, *, generation: Optional[int] = None) -> bool:
         """Clear profiler ownership tracking after an explicit stop completes.
 

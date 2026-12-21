@@ -994,3 +994,16 @@ async def test_overlapping_starts_and_stop_start_serialize_cleanly_without_losin
     assert TARGET in engine._profile_claims
     assert TARGET in engine._profile_confirmed
     assert control.profile_engine is engine
+
+
+def test_profiler_generation_reports_the_current_claim():
+    """``profiler_generation`` is the public read of a control's claim generation (None when it holds none)."""
+    engine = _make_engine(engine_key='shared-key', shared=True, holds=['ctrl-a'])
+    assert engine.profiler_generation('ctrl-a') is None
+    assert engine.profiler_generation('') is None
+    first, _ = engine.claim_profiler('ctrl-a')
+    assert engine.profiler_generation('ctrl-a') == first
+    second, _ = engine.claim_profiler('ctrl-a')
+    assert engine.profiler_generation('ctrl-a') == second != first
+    assert engine.complete_profiler('ctrl-a', generation=second) is True
+    assert engine.profiler_generation('ctrl-a') is None
