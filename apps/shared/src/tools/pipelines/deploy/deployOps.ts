@@ -17,9 +17,9 @@
 //
 // Team identity: a row's `teamId` is its audience as the server composed it
 // (plan 2.5) and goes back to the server unchanged — the deploy verbs, the
-// run-log reader and the task monitor take it; the live-run list is matched
-// against it, and Stop takes the listed run's control id. Rows carry their
-// `rung` and `handle` too, so nothing here parses an audience.
+// run-log reader, the task monitor and the token lookup (which names the run
+// Stop acts on) take it, and the live-run list is matched against it. Rows
+// carry their `rung` and `handle` too, so nothing here parses an audience.
 //
 // Store review (plan 10.1): a pipe walks the app's review ladder, so its
 // review state and its submit/withdraw verbs are the App Builder's
@@ -193,9 +193,11 @@ export async function fetchDeployment(projectId: string, teamId: string, sourceI
 	}
 
 	// Step 5: which sources have a LIVE run right now — server task registry —
-	// and the control id of each run shown, the one Stop acts on (liveRunsOf).
+	// and, for the focused source, the run Stop acts on (stopTargetOf).
 	const tasks = await client.call<{ tasks?: LiveTaskRow[] }>('rrext_get_tasks');
-	const { runningSources, runningControls } = liveRunsOf(tasks.tasks ?? [], projectId, teamId);
+	const runningSources = liveRunsOf(tasks.tasks ?? [], projectId, teamId);
+	const stopTarget = sourceId && runningSources[sourceId] ? await stopTargetOf(client, projectId, teamId, sourceId) : undefined;
+	const runningControls: Record<string, string> = sourceId && stopTarget && 'controlId' in stopTarget ? { [sourceId]: stopTarget.controlId } : {};
 
 	// Step 6: resolve teams (names + control) and map into view models.
 	const info = currentAccountOf(bus);
@@ -225,10 +227,46 @@ export async function fetchDeployment(projectId: string, teamId: string, sourceI
 		...(nextRun ? { nextRun } : {}),
 		runningSources,
 		runningControls,
+		...(stopTarget && 'note' in stopTarget ? { stopNote: stopTarget.note } : {}),
 		// The caller's own space is always theirs to control; a team by its roster entry
 		canControl: dep.rung === 'me' || (teams.find((t) => t.id === teamId)?.canControl ?? false),
 		isConnected: bus.isConnected(),
 	};
+}
+
+// =============================================================================
+// THE RUN STOP ACTS ON
+// =============================================================================
+
+/** The drawer's sentence when the focused source's live run is not one Stop may act on. */
+export const STOP_OTHERS_RUN = "Running, started by another member's call: Stop here ends only your own run or the scheduled one.";
+
+/** The drawer's sentence when terminate refuses the run that was shown. */
+export const STOP_REFUSED = 'That run has already ended, or you may no longer stop it; nothing was stopped.';
+
+/**
+ * The run the drawer's Stop acts on for a live source: the server's own
+ * lookup (`rrext_get_token` for the row's `teamId`, the resolver's rule, G1),
+ * asked when the drawer loads. It answers with your own run on that place
+ * first, then the one a schedule or a Run now started, for who may stop it,
+ * and never with another member's call. Nothing on this side picks a run:
+ * the task rows say nothing of who started one.
+ *
+ * @param client - The connected client.
+ * @param projectId - The pipe's short id.
+ * @param teamId - The deployment row's audience.
+ * @param sourceId - The focused source, live per liveRunsOf.
+ * @returns The control id Stop takes, or the sentence the drawer shows instead of Stop.
+ */
+export async function stopTargetOf(client: Pick<RocketRideClient, 'getTaskToken'>, projectId: string, teamId: string, sourceId: string): Promise<{ controlId: string } | { note: string }> {
+	try {
+		return { controlId: await client.getTaskToken({ projectId, source: sourceId, teamId }) };
+	} catch (err) {
+		// No run of yours and none unattended that you may stop: the live one is another member's call
+		const code = (err as { code?: unknown }).code;
+		if (code === 'TASK_NOT_REGISTERED' || code === 'TASK_PERMISSION_DENIED') return { note: STOP_OTHERS_RUN };
+		return { note: `Stop is not offered: ${err instanceof Error ? err.message : String(err)}` };
+	}
 }
 
 // =============================================================================
@@ -253,13 +291,24 @@ export const deploymentActions = {
 	 *  cancel; the version is a draft again. */
 	withdrawReview: (projectId: string, version: number) => needClient().withdrawApp(needRegistryId(projectId), version),
 	runSource: (projectId: string, teamId: string, sourceId: string) => needClient().deploy.run(projectId, sourceId, teamId),
-	/** Stop the run the drawer showed, by the control id it listed
-	 *  (liveRunsOf), taken when Stop was pressed. Never a lookup at
+	/** Stop the run the drawer showed, by the control id it loaded with
+	 *  (stopTargetOf), taken when Stop was pressed. Never a lookup at
 	 *  confirmation time: that answers for whichever run is live by then, a
 	 *  scheduled or manual one started on the same source since included.
-	 *  terminate re-checks task.control on exactly this control, and refuses
-	 *  one that has ended meanwhile; nothing else is stopped. */
-	stopSource: (controlId: string) => needClient().terminate(controlId),
+	 *  terminate re-checks task.control on exactly this control and acts on
+	 *  nothing else. A run that ended meanwhile is not stopped again: for five
+	 *  minutes after its end (CONST_CLEANUP_DELAY_TIME), unless a new run on
+	 *  the source replaced it, the server answers success and only forgets
+	 *  the finished control; after that it refuses, and the refusal says so
+	 *  in plain words. */
+	stopSource: async (controlId: string) => {
+		try {
+			await needClient().terminate(controlId);
+		} catch (err) {
+			if ((err as { code?: unknown }).code === 'TASK_PERMISSION_DENIED') throw new Error(STOP_REFUSED);
+			throw err;
+		}
+	},
 	setSchedule: (projectId: string, teamId: string, sourceId: string, cron: string | null, ttl?: number | null) => needClient().deploy.setSchedule(projectId, sourceId, cron, teamId, { ...(ttl !== null && ttl !== undefined ? { ttl } : {}) }),
 	setSourceConfig: (projectId: string, teamId: string, sourceId: string, traceLevel: string | null, debugOut: boolean) => needClient().deploy.setSourceConfig(projectId, sourceId, teamId, { ...(traceLevel ? { traceLevel: traceLevel as 'none' | 'metadata' | 'summary' | 'full' } : {}), debugOut }),
 	setSchedulePaused: (projectId: string, teamId: string, sourceId: string, paused: boolean) => (paused ? needClient().deploy.pauseSchedule(projectId, sourceId, teamId) : needClient().deploy.resumeSchedule(projectId, sourceId, teamId)),

@@ -944,6 +944,7 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 									...(deploymentData.nextRun ? { nextRun: deploymentData.nextRun } : {}),
 									runningSources: deploymentData.runningSources,
 									runningControls: deploymentData.runningControls,
+									...(deploymentData.stopNote ? { stopNote: deploymentData.stopNote } : {}),
 									canControl: deploymentData.canControl,
 									isConnected,
 									openSession: (sourceId: string) => openLogSession(sourceId, openDeployment.teamId),
