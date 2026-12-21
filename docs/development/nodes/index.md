@@ -965,7 +965,9 @@ the first has stopped.
   does not start with a lowercase letter; when it takes the name of a node the
   platform provides, seeded or not (a node of the build, a type the engine
   defines itself such as `rocketride.null`, `rocketride.filesys` or
-  `rocketride.zip`, and `rocketride.core`); when a file or folder name in it
+  `rocketride.zip`, and `rocketride.core`; a server whose seed manifest is
+  there but cannot be read refuses every `rocketride.` name, since which names
+  the build reserves is unknown); when a file or folder name in it
   is over 255 bytes, which no file system takes, or a path over 512 bytes, which
   leaves room under the path limits (1,024 bytes on macOS) for the folder a run
   unpacks into;

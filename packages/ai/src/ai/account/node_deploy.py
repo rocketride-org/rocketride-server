@@ -502,6 +502,10 @@ def _platform_provides(node_id: str) -> bool:
 
     Returns:
         True when an upload may not take the name.
+
+    Raises:
+        NodePackageInvalid: The build's seed manifest is there but cannot be read (unreadable, not UTF-8, not
+            JSON, or not an object listing its nodes): which names it reserves is unknown, so none is taken.
     """
     from rocketlib import getServiceDefinition
 
@@ -509,11 +513,20 @@ def _platform_provides(node_id: str) -> bool:
 
     if getServiceDefinition(node_id) is not None or node_id.partition('.')[2] in _SHARED_FOLDERS:
         return True
+    unreadable = NodePackageInvalid(
+        f"The server's seed manifest cannot be read, so whether the platform provides {node_id} cannot be "
+        'checked: an upload under the platform namespace waits until the manifest is repaired'
+    )
     try:
         entries = load_manifest_entries()
-    except (OSError, ValueError):
+    except FileNotFoundError:
         # A server with no seed manifest seeds nothing: the seeded versions' own check covers the rest
         entries = []
+    except (OSError, ValueError, AttributeError):
+        # Present but unreadable, as the seed step finds it too; a top level that is not an object has no .get
+        raise unreadable from None
+    if not isinstance(entries, list):
+        raise unreadable
     return any(isinstance(entry, dict) and str(entry.get('id') or '').lower() == node_id for entry in entries)
 
 

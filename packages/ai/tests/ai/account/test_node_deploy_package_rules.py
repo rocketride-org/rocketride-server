@@ -71,6 +71,47 @@ def test_a_server_with_no_seed_manifest_still_refuses_the_engines_own_nodes_and_
     assert _inspect(_package(module='rocketride__qa_own'), developer_id='rocketride')['nodeId'] == 'rocketride.qa_own'
 
 
+@pytest.mark.parametrize(
+    'manifest',
+    [b'{"nodes": [', b'\xff\xfe', b'[]', b'"nodes"', b'{"nodes": {"id": "rocketride.qa_own"}}', None],
+    ids=['not-json', 'not-utf-8', 'a-list', 'a-string', 'nodes-not-a-list', 'unreadable'],
+)
+def test_a_seed_manifest_that_cannot_be_read_refuses_a_platform_name_and_no_other(monkeypatch, tmp_path, manifest):
+    from ai.account import seed_nodes
+
+    path = tmp_path / 'nodes.json'
+    path.write_bytes(manifest if manifest is not None else b'{"nodes": []}')
+    monkeypatch.setattr(seed_nodes, 'seed_root', lambda: str(tmp_path))
+    if manifest is None:
+        real_open = open
+
+        def denied(file, *args, **kwargs):
+            if str(file) == str(path):
+                raise PermissionError(13, 'Permission denied', str(file))
+            return real_open(file, *args, **kwargs)
+
+        monkeypatch.setattr('builtins.open', denied)
+
+    with pytest.raises(
+        node_deploy.NodePackageInvalid,
+        match='seed manifest cannot be read, so whether the platform provides rocketride.qa_own',
+    ):
+        _inspect(_package(module='rocketride__qa_own'), developer_id='rocketride')
+    # Another developer's namespace is not checked against the manifest
+    assert _inspect(_package(module='acme__qa_own'))['nodeId'] == 'acme.qa_own'
+
+
+def test_a_readable_seed_manifest_on_disk_reserves_its_names(monkeypatch, tmp_path):
+    from ai.account import seed_nodes
+
+    (tmp_path / 'nodes.json').write_text('{"nodes": [{"id": "rocketride.qa_shipped"}]}', encoding='utf-8')
+    monkeypatch.setattr(seed_nodes, 'seed_root', lambda: str(tmp_path))
+
+    with pytest.raises(node_deploy.NodePackageInvalid, match='rocketride.qa_shipped is a node the platform provides'):
+        _inspect(_package(module='rocketride__qa_shipped'), developer_id='rocketride')
+    assert _inspect(_package(module='rocketride__qa_own'), developer_id='rocketride')['nodeId'] == 'rocketride.qa_own'
+
+
 def test_a_name_the_platform_does_not_provide_is_accepted_in_its_namespace_and_a_platform_name_in_another():
     assert _inspect(_package(module='rocketride__qa_own'), developer_id='rocketride')['nodeId'] == 'rocketride.qa_own'
     # The rule guards the platform's namespace: another developer's acme.null is their own node
