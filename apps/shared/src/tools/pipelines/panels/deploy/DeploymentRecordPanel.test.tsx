@@ -44,6 +44,8 @@ shellStub.DetailPanel = (p: { footer?: React.ReactNode }) => {
 
 // step: the panel loads only after the stand-ins above are in place; a static import would load it first
 const { DeploymentRecordPanel } = load('./DeploymentRecordPanel') as typeof import('./DeploymentRecordPanel');
+const { fetchDeployment } = load('../../deploy/deployOps') as typeof import('../../deploy/deployOps');
+const { drawerStopProps } = load('../../deploy/drawerState') as typeof import('../../deploy/drawerState');
 
 function elementsUnder(node: FakeNode): FakeElement[] {
 	return node.childNodes.flatMap((c) => (c instanceof FakeElement ? [c, ...elementsUnder(c)] : []));
@@ -344,6 +346,36 @@ test("a live source whose run is another member's call offers no Stop and says w
 		assert.equal(stop(), undefined);
 		assert.match(m.text(), /another member's call/);
 	} finally {
+		await m.done();
+	}
+});
+
+test("the note of another member's call reaches the drawer from the server's answer", async () => {
+	// The organization row's source web is live, and the lookup finds no run of yours and none unattended
+	const connection = shellStub.ConnectionManager as { getInstance: () => unknown };
+	const original = connection.getInstance;
+	const client = {
+		deploy: {
+			get: async () => ({ teamId: '=org/o1', rung: 'org', state: 'enabled', schedules: {} }),
+			artifact: async () => ({ components: [] }),
+			history: async () => ({ rows: [] }),
+			versions: async () => ({ rows: [] }),
+			preview: async () => ({ valid: false }),
+		},
+		call: async () => ({ tasks: [{ source: 'web', audience: '=org/o1', runKind: 'deploy', pipeline: { project_id: 'docs' } }] }),
+		getTaskToken: async () => {
+			throw Object.assign(new Error('Your pipeline is not running'), { code: 'TASK_NOT_REGISTERED' });
+		},
+	};
+	connection.getInstance = () => ({ getClient: () => client, isConnected: () => true, getAccountInfo: () => undefined, getCachedServices: () => null });
+	const m = await mount();
+	try {
+		const loaded = await fetchDeployment('docs', '=org/o1', 'web');
+		await m.render({ ...(record(undefined, async () => {}) as object), ...drawerStopProps(loaded, async () => {}) } as never);
+		assert.equal(stop(), undefined);
+		assert.match(m.text(), /another member's call/);
+	} finally {
+		connection.getInstance = original;
 		await m.done();
 	}
 });

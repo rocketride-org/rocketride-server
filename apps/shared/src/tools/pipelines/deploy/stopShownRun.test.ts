@@ -18,6 +18,7 @@ import { ConnectionManager } from 'shell';
 
 import { STOP_OTHERS_RUN, STOP_REFUSED, deploymentActions, fetchDeployment, stopTargetOf } from './deployOps';
 import { liveRunsOf } from './deployMapping';
+import { drawerLoader } from './drawerState';
 
 /** The stub's connection, restored after each test. */
 const stubbed = ConnectionManager as unknown as { getInstance: () => unknown };
@@ -139,4 +140,94 @@ test('a source counts as live only for a deploy run of this deployment', () => {
 		{ source: 'hidden', audience: ORG, runKind: 'deploy', pipeline: null },
 	];
 	assert.deepEqual(liveRunsOf(tasks, 'docs', ORG), { web: true });
+});
+
+test("on a team's row the lookup asks for that row's run, by the row's teamId", async () => {
+	const TEAM = '=team/t1';
+	const lookups: unknown[] = [];
+	connect({
+		deploy: { ...deploy, get: async () => ({ teamId: TEAM, rung: 'team', state: 'enabled', schedules: {} }) },
+		call: async () => ({ tasks: [{ source: 'web', audience: TEAM, runKind: 'deploy', pipeline: PROJECT }] }),
+		getTaskToken: async (options: unknown) => (lookups.push(options), 'c-team'),
+	});
+	const loaded = await fetchDeployment('docs', TEAM, 'web');
+	assert.deepEqual(lookups, [{ projectId: 'docs', source: 'web', teamId: TEAM }]);
+	assert.deepEqual(loaded.runningControls, { web: 'c-team' });
+});
+
+test("a lookup refused for want of a right reads as another member's call too", async () => {
+	connect({
+		deploy,
+		call: async () => ({ tasks: [{ source: 'web', audience: ORG, runKind: 'deploy', pipeline: PROJECT }] }),
+		getTaskToken: async () => {
+			throw refusal('TASK_PERMISSION_DENIED', 'Access denied');
+		},
+	});
+	const loaded = await fetchDeployment('docs', ORG, 'web');
+	assert.deepEqual(loaded.runningControls, {});
+	assert.equal(loaded.stopNote, STOP_OTHERS_RUN);
+});
+
+test('a source that is not live asks no lookup and offers no Stop', async () => {
+	const lookups: unknown[] = [];
+	connect({
+		deploy,
+		// web has only a dev run, and another source is live
+		call: async () => ({
+			tasks: [
+				{ source: 'web', audience: ORG, runKind: 'dev', pipeline: PROJECT },
+				{ source: 'mail', audience: ORG, runKind: 'deploy', pipeline: PROJECT },
+			],
+		}),
+		getTaskToken: async (options: unknown) => (lookups.push(options), 'c-any'),
+	});
+	const loaded = await fetchDeployment('docs', ORG, 'web');
+	assert.deepEqual(lookups, []);
+	assert.deepEqual(loaded.runningControls, {});
+	assert.equal(loaded.stopNote, undefined);
+});
+
+/** A promise and the function that settles it. */
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+	let resolve!: (value: T) => void;
+	const promise = new Promise<T>((r) => (resolve = r));
+	return { promise, resolve };
+}
+
+test('a slow earlier load that lands last does not replace the newer one', async () => {
+	const answers = [deferred<string>(), deferred<string>()];
+	let calls = 0;
+	const applied: string[] = [];
+	const load = drawerLoader(
+		() => answers[calls++].promise,
+		() => true,
+		(payload) => applied.push(payload),
+		() => {}
+	);
+	load(ORG, 'web');
+	load(ORG, 'web');
+	answers[1].resolve('newer: c-sched');
+	await new Promise((r) => setImmediate(r));
+	answers[0].resolve('older: c-ended');
+	await new Promise((r) => setImmediate(r));
+	assert.deepEqual(applied, ['newer: c-sched']);
+});
+
+test('a load of a record that is no longer open is not applied', async () => {
+	const applied: string[] = [];
+	const failed: string[] = [];
+	const load = drawerLoader(
+		async (teamId) => (teamId === 'bad' ? Promise.reject(new Error('gone')) : `record of ${teamId}`),
+		(teamId) => teamId !== '=team/closed',
+		(payload) => applied.push(payload),
+		(message) => failed.push(message)
+	);
+	load('=team/closed', 'web');
+	await new Promise((r) => setImmediate(r));
+	load(ORG, 'web');
+	await new Promise((r) => setImmediate(r));
+	load('bad', 'web');
+	await new Promise((r) => setImmediate(r));
+	assert.deepEqual(applied, [`record of ${ORG}`]);
+	assert.deepEqual(failed, ['gone']);
 });

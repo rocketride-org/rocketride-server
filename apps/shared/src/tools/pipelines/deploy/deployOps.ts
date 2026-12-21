@@ -297,7 +297,8 @@ export const deploymentActions = {
 	 *  scheduled or manual one started on the same source since included.
 	 *  terminate re-checks task.control on exactly this control and acts on
 	 *  nothing else. A run that ended meanwhile is not stopped again: for five
-	 *  minutes after its end (CONST_CLEANUP_DELAY_TIME), unless a new run on
+	 *  to six minutes after its end (CONST_CLEANUP_DELAY_TIME, checked once a
+	 *  minute by CONST_CLEANUP_SLEEP_TIME), unless a new run on
 	 *  the source replaced it, the server answers success and only forgets
 	 *  the finished control; after that it refuses, and the refusal says so
 	 *  in plain words. */
