@@ -221,6 +221,17 @@ class _Clock:
 
 
 @pytest.fixture
+def members(monkeypatch):
+    """The account counts every person a member of every org: a personal publication's run with no person starts."""
+    import ai.account
+
+    async def is_org_member(org_id, user_id):
+        return True
+
+    monkeypatch.setattr(ai.account.account, 'is_org_member', is_org_member)
+
+
+@pytest.fixture
 def clock(monkeypatch):
     """Drive the idle clocks of controls, engines and the ttl pass by hand."""
     fake_clock = _Clock()
@@ -2180,7 +2191,9 @@ async def test_a_deployment_revoked_while_its_run_started_is_never_registered(ca
 
 
 @pytest.mark.asyncio
-async def test_a_hold_the_release_pass_could_not_drop_is_refused_on_its_next_request(catalog, engines, monkeypatch):
+async def test_a_hold_the_release_pass_could_not_drop_is_refused_on_its_next_request(
+    catalog, engines, members, monkeypatch
+):
     """One failed remove never leaves a disabled deployment serving: the pass goes on, reports, and the resolver refuses."""
     ts = _server()
     deployment = DeploymentRef(org_id='org-1', team_id='=user/user-a', project_id='docBrain')
@@ -2316,7 +2329,9 @@ async def test_a_restart_refuses_a_foreign_control_id(catalog, engines):
 
 
 @pytest.mark.asyncio
-async def test_a_deployment_revoked_while_a_restart_is_checked_releases_the_control(catalog, engines, monkeypatch):
+async def test_a_deployment_revoked_while_a_restart_is_checked_releases_the_control(
+    catalog, engines, members, monkeypatch
+):
     """A kill switch that lands during the restart's checks takes the control the way it takes every hold."""
     ts = _server()
     deployment = DeploymentRef(org_id='org-1', team_id='=user/user-a', project_id='docBrain')
@@ -2324,12 +2339,12 @@ async def test_a_deployment_revoked_while_a_restart_is_checked_releases_the_cont
     old_engine = run.task
     resolve = task_server.resolve_credentials
 
-    async def revoked_during_setup(control, told=None, *, record=True):
+    async def revoked_during_setup(control, told=None):
         """Resolve the credentials, the kill switch landing first."""
         # The kill switch lands while the new spec is checked
         await asyncio.sleep(0.05)  # a monotonic tick is 15 ms on Windows
         ts._deployment_revoked[deployment] = time.monotonic()
-        return await resolve(control, told, record=record)
+        return await resolve(control, told)
 
     monkeypatch.setattr(task_server, 'resolve_credentials', revoked_during_setup)
 
@@ -2392,13 +2407,13 @@ async def test_a_control_stays_registered_and_reachable_while_its_restart_is_che
     seen = {}
     resolve = task_server.resolve_credentials
 
-    async def during_setup(control, told=None, *, record=True):
+    async def during_setup(control, told=None):
         """Resolve the credentials, noting what the registry holds meanwhile."""
         # The new spec is being checked on a copy: the control itself is the
         # registered one of its id, untouched
         seen['registered'] = ts._task_control.get(dev.key) is dev
         seen['checked_on_a_copy'] = control is not dev
-        return await resolve(control, told, record=record)
+        return await resolve(control, told)
 
     monkeypatch.setattr(task_server, 'resolve_credentials', during_setup)
     conn = MagicMock()
@@ -2973,7 +2988,7 @@ async def test_a_dormant_control_stays_dormant_while_the_engine_of_its_key_is_le
 @pytest.mark.asyncio
 @pytest.mark.parametrize('reason', ['ttl', 'user'])
 async def test_the_last_stop_after_an_inactivity_stop_gave_up_leaves_no_control_dormant(
-    catalog, unkillable, clock, reason
+    catalog, unkillable, clock, members, reason
 ):
     """A deploy control whose engine's inactivity stop gave up is not left dormant by its own last stop."""
     ts = _server()
@@ -3300,6 +3315,10 @@ class _Deployments:
     async def concurrency_limit(self, org_id):
         """No plan in memory: no limit on the org's active controls."""
         return None
+
+    async def is_org_member(self, org_id, user_id):
+        """Every person is a member here: a personal publication's run with no person runs."""
+        return True
 
     def deploy(
         self,
@@ -3821,7 +3840,7 @@ async def test_a_request_that_restarts_a_dormant_engine_during_a_restart_keeps_i
     resolve = task_server.resolve_credentials
     moved = {}
 
-    async def during_setup(control, told=None, *, record=True):
+    async def during_setup(control, told=None):
         """Resolve the credentials, a request restarting the dormant engine first."""
         # An id-based request reaches the dormant control while its restart
         # is checked: ensure_engine starts the key again and the control's
@@ -3829,7 +3848,7 @@ async def test_a_request_that_restarts_a_dormant_engine_during_a_restart_keeps_i
         if not moved:
             moved['engine'] = await ts.ensure_engine(dev)
             assert dev.task is moved['engine'] and moved['engine'] is not stopped
-        return await resolve(control, told, record=record)
+        return await resolve(control, told)
 
     monkeypatch.setattr(task_server, 'resolve_credentials', during_setup)
     conn = MagicMock()

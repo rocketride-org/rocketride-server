@@ -164,18 +164,16 @@ class ServicesMixin(DAPClient):
 
         An app's own pipe validates by reference too (``app`` in place of
         ``pipeline``, as on ``use()``): the server loads it from the app's
-        version exactly as a run does, and checks its connections, and
-        records what its nodes need, under the app's agent key
-        (``app:<appId>/<project_id>``). A by-reference validate answers its
-        diagnostics only (no ``pipeline`` or ``component``):
-        the pipe is the publisher's, not the caller's; its text is the app's
-        own file (``pipe``), read from the app's source.
+        version exactly as a run does, and checks its connections. A
+        by-reference validate answers its diagnostics only (no ``pipeline``
+        or ``component``): the pipe is the publisher's, not the caller's;
+        its text is the app's own file (``pipe``), read from the app's source.
 
-        A ``pipeline``'s connections are checked, and what its nodes need is
-        recorded for the caller, under the key its run reads its choices
-        under: ``<namespace>.<project_id>``, the namespace the session's
-        developer id, or, with ``app_id``, the app's (the text before its
-        first dot), as a run of the same pipeline labelled for that app keys.
+        Each node that needs a connection now is looked up as a start would:
+        the name its config gives (``"connection": "<name>"``), found as the
+        caller's own, else their home team's, else the organization's. The
+        answer's ``credentials`` says, per node, whether it can run on that
+        connection and, if not, why. Validation writes nothing.
 
         Args:
             pipeline: Pipeline configuration to validate (XOR with ``app``).
@@ -187,9 +185,10 @@ class ServicesMixin(DAPClient):
         Returns:
             Validation result containing errors and warnings. Both keys
             are ALWAYS lists — a clean pipeline returns them empty, never
-            absent. ``credentials`` (when any node needs a credential) says,
-            per node, whether one is bound for the caller, and if not why
-            (a ``CREDENTIAL_BINDING`` each: a keyring lookup, no secret opened).
+            absent. ``credentials`` (when any node needs a connection) says,
+            per node, whether the connection it names serves it for the
+            caller, and if not why (a ``CREDENTIAL_BINDING`` each: a keyring
+            lookup, no secret opened).
 
         Raises:
             ValueError: Not exactly one of ``pipeline`` or ``app``, an

@@ -36,15 +36,16 @@ SUMMARY = {
     'name': 'prod-vectors',
     'origin': 'https://q.example.com',
     'status': 'active',
+    'canEdit': True,
+    'used': True,
+    'scopes': {'collection': ['docs']},
 }
 
 RECORD = {
     **SUMMARY,
     'fields': {'url': 'https://q.example.com'},
-    'scopes': [],
     'createdAt': '2026-11-30T18:04:05Z',
     'updatedAt': '2026-11-30T18:04:05Z',
-    'canEdit': True,
 }
 
 
@@ -76,8 +77,14 @@ async def test_context_sends_the_context_subcommand_and_returns_who_the_person_i
 
 
 @pytest.mark.asyncio
-async def test_types_sends_the_types_subcommand_and_unwraps_the_list():
-    kind = {'type': 'qdrant', 'label': 'Qdrant', 'description': 'A Qdrant cluster', 'fields': [{'name': 'apikey'}]}
+async def test_types_sends_the_types_subcommand_and_unwraps_the_list_each_type_with_its_standard_name():
+    kind = {
+        'type': 'qdrant',
+        'label': 'Qdrant',
+        'standardName': 'Qdrant',
+        'description': 'A Qdrant cluster',
+        'fields': [{'name': 'apikey'}],
+    }
     fake = FakeClient({'types': [kind]})
     assert await CredentialsApi(fake).types() == [kind]
     assert fake.calls == [('rrext_credentials', {'subcommand': 'types'})]
@@ -85,136 +92,11 @@ async def test_types_sends_the_types_subcommand_and_unwraps_the_list():
 
 
 @pytest.mark.asyncio
-async def test_overview_sends_the_overview_subcommand_and_returns_the_servers_answer_unchanged():
-    using = {
-        'credentialId': 'row-1',
-        'name': 'prod-vectors',
-        'scope': 'user',
-        'scopeId': 'user-1',
-        'scopeName': 'Ada Lovelace',
-    }
-    use = {
-        'agentKey': 'acme.docBrain',
-        'agentName': 'Doc brain',
-        'kind': 'agent',
-        'nodeId': 'qdrant_1',
-        'nodeTitle': 'Knowledge base',
-        'type': 'qdrant',
-        'scopes': ['invoices'],
-        'using': using,
-        'missing': [],
-        'choice': None,
-        'options': [
-            {**using, 'selectable': True, 'isDefault': True, 'canEdit': True},
-            {
-                'credentialId': 'row-9',
-                'name': 'team-vectors',
-                'scope': 'team',
-                'scopeId': 'team-1',
-                'scopeName': 'Builders',
-                'selectable': False,
-                'isDefault': True,
-                'note': 'your connection is used',
-                'canEdit': False,
-            },
-        ],
-    }
-    overview = {
-        'ctx': {
-            'user': {'id': 'user-1', 'name': 'Ada Lovelace'},
-            'homeTeam': {'id': 'team-1', 'name': 'Builders'},
-            'teamsAdministered': [],
-            'workspace': {'id': 'org-1', 'name': 'Acme'},
-            'workspaceAdmin': False,
-        },
-        'connections': [{**RECORD, 'isDefault': True, 'usedBy': 1}],
-        'uses': [use],
-    }
-    fake = FakeClient(overview)
-    answered = await CredentialsApi(fake).overview()
-    assert answered == overview
-    assert fake.calls == [('rrext_credentials', {'subcommand': 'overview'})]
-    # The server's own answer for the use, read as is: no ladder on the client
-    assert answered['uses'][0]['using']['credentialId'] == 'row-1'
-
-
-@pytest.mark.asyncio
-async def test_use_sends_the_agent_the_node_and_the_connection_and_returns_the_stored_choice():
-    fake = FakeClient({'agentKey': 'acme.docBrain', 'nodeId': 'qdrant_1', 'choice': 'row-2'})
-    assert await CredentialsApi(fake).use('acme.docBrain', 'qdrant_1', 'row-2') == {
-        'agentKey': 'acme.docBrain',
-        'nodeId': 'qdrant_1',
-        'choice': 'row-2',
-    }
-    assert fake.calls == [
-        (
-            'rrext_credentials',
-            {'subcommand': 'use', 'agentKey': 'acme.docBrain', 'nodeId': 'qdrant_1', 'credentialId': 'row-2'},
-        )
-    ]
-
-
-@pytest.mark.asyncio
-async def test_use_sends_a_none_connection_to_clear_the_choice():
-    fake = FakeClient({'agentKey': 'acme.docBrain', 'nodeId': 'qdrant_1', 'choice': None})
-    assert (await CredentialsApi(fake).use('acme.docBrain', 'qdrant_1', None))['choice'] is None
-    # The None is sent, not left out: it is what clears
-    assert fake.calls[0][1] == {
-        'subcommand': 'use',
-        'agentKey': 'acme.docBrain',
-        'nodeId': 'qdrant_1',
-        'credentialId': None,
-    }
-
-
-@pytest.mark.asyncio
-async def test_set_default_sends_the_credential_and_returns_the_record():
-    fake = FakeClient({**RECORD, 'isDefault': True})
-    made = await CredentialsApi(fake).set_default('row-1')
-    assert made['isDefault'] is True
-    assert fake.calls == [('rrext_credentials', {'subcommand': 'setDefault', 'credentialId': 'row-1'})]
-
-
-def test_agents_and_choose_are_gone_overview_and_use_replace_them():
-    assert not hasattr(CredentialsApi, 'agents')
-    assert not hasattr(CredentialsApi, 'choose')
-
-
-@pytest.mark.asyncio
-async def test_allow_sends_the_credential_and_the_scopes_and_returns_the_record():
-    fake = FakeClient({**RECORD, 'scopes': ['invoices']})
-    allowed = await CredentialsApi(fake).allow('row-1', ['invoices'])
-    assert allowed['scopes'] == ['invoices']
-    assert fake.calls == [
-        ('rrext_credentials', {'subcommand': 'allow', 'credentialId': 'row-1', 'scopes': ['invoices']})
-    ]
-
-
-@pytest.mark.asyncio
-async def test_allow_refuses_one_bare_scope_text_rather_than_granting_each_of_its_characters():
-    # A text is a sequence of its characters: 'logs-*' read as a list would grant 'l', 'o', 'g', 's', '-' and '*',
-    # and '*' admits every target. It is refused before anything is sent; a list of the one pattern is granted as is
-    fake = FakeClient({**RECORD, 'scopes': ['logs-*']})
-    with pytest.raises(TypeError, match='scopes'):
-        await CredentialsApi(fake).allow('row-1', 'logs-*')
-    assert fake.calls == []
-
-    await CredentialsApi(fake).allow('row-1', ['logs-*'])
-    assert fake.calls == [('rrext_credentials', {'subcommand': 'allow', 'credentialId': 'row-1', 'scopes': ['logs-*']})]
-
-
-@pytest.mark.asyncio
-async def test_every_list_of_names_refuses_one_bare_text():
-    # The same reading of a text as its characters, on every argument that takes a list of names
+async def test_a_list_of_secret_field_names_refuses_one_bare_text():
+    # A text is a sequence of its characters: each would be sent as a name
     fake = FakeClient(RECORD)
-    api = CredentialsApi(fake)
-    for call, argument in (
-        (lambda: api.test('row-1', scopes='logs-*'), 'scopes'),
-        (lambda: api.update('row-1', fields={'scopes': ['a']}, scopes_loaded='a*'), 'scopes_loaded'),
-        (lambda: api.update('row-1', clear_secret_fields='sslkey'), 'clear_secret_fields'),
-    ):
-        with pytest.raises(TypeError, match=argument):
-            await call()
+    with pytest.raises(TypeError, match='clear_secret_fields'):
+        await CredentialsApi(fake).update('row-1', clear_secret_fields='sslkey')
     assert fake.calls == []
 
 
@@ -242,18 +124,6 @@ async def test_create_sends_fields_and_secret_fields_apart_and_returns_the_summa
             },
         )
     ]
-
-
-@pytest.mark.asyncio
-async def test_create_answers_whether_the_new_connection_is_its_levels_default():
-    """The first connection a level adds is its default with nothing stored: the create answer says so."""
-    from rocketride.types.credentials import CredentialSummary
-
-    assert 'isDefault' in CredentialSummary.__optional_keys__
-    created = await CredentialsApi(FakeClient({**SUMMARY, 'isDefault': True})).create(
-        type='qdrant', scope='user', name='prod-vectors', secret_fields={'apikey': 'k'}
-    )
-    assert created['isDefault'] is True
 
 
 @pytest.mark.asyncio
@@ -320,21 +190,6 @@ async def test_test_sends_the_credential_and_returns_the_result():
 
 
 @pytest.mark.asyncio
-async def test_test_sends_the_targets_named_and_returns_each_targets_result():
-    result = {
-        'ok': False,
-        'available': True,
-        'message': 'failed: HTTP 404, NoSuchBucket',
-        'results': [
-            {'scope': 'docs', 'ok': False, 'status': 404, 'code': 'NoSuchBucket', 'message': 'HTTP 404, NoSuchBucket'}
-        ],
-    }
-    fake = FakeClient(result)
-    assert await CredentialsApi(fake).test('row-1', ('docs',)) == result
-    assert fake.calls == [('rrext_credentials', {'subcommand': 'test', 'credentialId': 'row-1', 'scopes': ['docs']})]
-
-
-@pytest.mark.asyncio
 async def test_list_sends_no_filter_by_default_and_unwraps_the_list():
     fake = FakeClient({'credentials': [RECORD]})
     assert await CredentialsApi(fake).list() == [RECORD]
@@ -352,6 +207,25 @@ async def test_list_answers_why_a_credential_is_not_served_as_it_was_saved_besid
     assert [row.get('problem') for row in listed] == [None, problem]
     # Optional in the type: a credential the proxy serves as it was saved answers none
     assert 'problem' in CredentialRecord.__optional_keys__
+
+
+@pytest.mark.asyncio
+async def test_list_answers_per_connection_whether_it_is_the_one_its_name_finds_and_whether_the_caller_may_change_it():
+    # A team's connection the caller has overridden with one of their own of the same name: not the one used
+    overridden = {
+        **RECORD,
+        'id': 'row-3',
+        'scope': 'team',
+        'scopeId': 'team-1',
+        'scopeName': 'Builders',
+        'canEdit': False,
+        'used': False,
+    }
+    listed = await CredentialsApi(FakeClient({'credentials': [RECORD, overridden]})).list()
+    assert [(row['id'], row['used'], row['canEdit']) for row in listed] == [
+        ('row-1', True, True),
+        ('row-3', False, False),
+    ]
 
 
 @pytest.mark.asyncio
@@ -399,17 +273,30 @@ async def test_update_sends_a_rename_new_fields_and_new_secret_fields_apart_with
 
 
 @pytest.mark.asyncio
-async def test_update_sends_the_scopes_a_form_loaded_beside_those_it_saves():
-    # R254: the server applies only this edit's removals and additions
+async def test_update_sends_what_the_connection_allows_from_now_beside_its_other_changes():
+    # The map replaces the stored one whole
     fake = FakeClient(RECORD)
     await CredentialsApi(fake).update(
-        'row-1', fields={'url': 'https://q2.example.com', 'scopes': ['docs', 'new']}, scopes_loaded=('docs', 'old')
+        'row-1', fields={'url': 'https://q2.example.com'}, scopes={'collection': ['docs', 'new']}
     )
     assert fake.calls[0][1] == {
         'subcommand': 'update',
         'credentialId': 'row-1',
-        'fields': {'url': 'https://q2.example.com', 'scopes': ['docs', 'new']},
-        'scopesLoaded': ['docs', 'old'],
+        'fields': {'url': 'https://q2.example.com'},
+        'scopes': {'collection': ['docs', 'new']},
+    }
+
+
+@pytest.mark.asyncio
+async def test_update_sends_the_revision_the_editor_loaded():
+    # The server refuses the save when the connection has been written since
+    fake = FakeClient(RECORD)
+    await CredentialsApi(fake).update('row-1', scopes={'collection': ['docs']}, revision='4')
+    assert fake.calls[0][1] == {
+        'subcommand': 'update',
+        'credentialId': 'row-1',
+        'scopes': {'collection': ['docs']},
+        'revision': '4',
     }
 
 
@@ -430,12 +317,9 @@ def test_a_not_required_member_is_optional_on_every_supported_python():
     """
     from rocketride.types.credentials import CredentialRecord, CredentialTargetResult
 
-    assert CredentialTargetResult.__optional_keys__ == {'scope', 'status', 'code', 'refusal', 'tier', 'pgvector'}
+    assert CredentialTargetResult.__optional_keys__ == {'scope', 'status', 'code', 'tier', 'pgvector'}
     assert CredentialTargetResult.__required_keys__ == {'ok', 'message'}
     assert CredentialRecord.__optional_keys__ == {
-        # Whether it is its level's default for its type: every answer that carries a connection sets it
-        'isDefault',
-        'usedBy',
         'problem',
         'sendingTo',
         'warnings',
@@ -458,4 +342,6 @@ def test_a_not_required_member_is_optional_on_every_supported_python():
         'createdAt',
         'updatedAt',
         'canEdit',
+        'used',
+        'revision',
     }

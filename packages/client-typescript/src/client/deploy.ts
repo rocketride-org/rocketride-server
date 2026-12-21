@@ -30,7 +30,8 @@
  *
  * - `rrext_deploy` — the GENERIC, kind-agnostic rail door: `add` deploys any
  *   kind (pipe|app|node) as an IMMUTABLE, sha256-locked registry version;
- *   `versions`/`artifact`/`history`/`failures` read the rail.
+ *   `versions`/`artifact`/`history`/`failures` read the rail; `uses` is the
+ *   check before a publish (an app version's is asked on `rrext_deploy_app`).
  * - `rrext_deploy_pipe` — PIPE-specific control: `deploy` points a TEAM at a
  *   published version (teams ARE the environments — Staging, Production, ...;
  *   promotion and rollback are the same pointer move; targets are always
@@ -42,7 +43,7 @@
  */
 
 import type { RocketRideClient } from './client.js';
-import type { DeployDeleteResult, DeployFailure, DeployHistoryEntry, DeployListEnvelope, DeployListParams, Deployment, DeployArtifact, PipelineConfig, PublishResult, SchedulePreview } from './types/deploy.js';
+import type { DeployDeleteResult, DeployFailure, DeployHistoryEntry, DeployListEnvelope, DeployListParams, Deployment, DeployArtifact, PipelineConfig, PublicationUses, PublishResult, SchedulePreview } from './types/deploy.js';
 import type { PipelineTraceLevel } from './types/pipeline.js';
 import { getRegisteredAppPack } from './app-pack-registry.js';
 import type { AppPackModule } from './app-pack-registry.js';
@@ -366,6 +367,34 @@ export class DeployApi {
 			version,
 			teamId,
 		});
+	}
+
+	/**
+	 * The check before a publish: what publishing to `target` would answer of the connections, changing
+	 * nothing. The answer is the publish's own: `uses`, what the version uses, and `unavailable`, the entries
+	 * of `uses` no connection at the target's levels provides, each with its `reason`.
+	 *
+	 * Asked of a pipeline version (`{ projectId, version }`, as {@link deploy} publishes it), of a pipeline
+	 * not yet a version (`{ pipeline }`, its body, as {@link add} with `deployTo` would record it), or of an
+	 * app version (`{ appId, version }`, as `publishApp` publishes it). A caller who could not publish there
+	 * is refused as that publish refuses them.
+	 *
+	 * @param target - The audience: `'@me'`, `'@<team>'`, `'=team/<tid>'`, `'@org'` or `'@public'`.
+	 * @param of - The version or the pipeline body asked about.
+	 * @returns `{ uses, unavailable }`: no `unavailable` when the server could not check; neither for a
+	 *   version that records nothing.
+	 * @throws Error naming the path of a `NaN` or `Infinity` in `of.pipeline`, before anything is sent
+	 */
+	async uses(target: string, of: { projectId: string; version: number } | { pipeline: PipelineConfig } | { appId: string; version: number }): Promise<PublicationUses> {
+		if ('appId' in of) {
+			return this.client.call<PublicationUses>('rrext_deploy_app', { subcommand: 'uses', target, appId: of.appId, version: of.version });
+		}
+		if ('pipeline' in of) {
+			// A non-finite setting would be sent as null: refused, by where it is, before the call
+			refuseNonFinite(of.pipeline, 'the pipeline');
+			return this.client.call<PublicationUses>('rrext_deploy', { subcommand: 'uses', teamId: target, pipeline: of.pipeline });
+		}
+		return this.client.call<PublicationUses>('rrext_deploy', { subcommand: 'uses', teamId: target, projectId: of.projectId, version: of.version });
 	}
 
 	// =========================================================================

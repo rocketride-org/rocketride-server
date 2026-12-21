@@ -23,6 +23,7 @@
  */
 
 import type { PipeStoreBlock } from '../pipe-store.js';
+import type { NodeConnection } from './credentials.js';
 
 /**
  * Data flow connection between pipeline components.
@@ -165,9 +166,9 @@ export type PipelineTraceLevel = 'none' | 'metadata' | 'summary' | 'full';
  * The server loads the pipe itself, from a version of the app it serves
  * the caller, and runs it only when it is one of the `.pipe` files that
  * version shipped, unchanged since deploy. The run is then verifiably the
- * app's: its connections are the ones your organization chose for the app
- * (agent key `app:<appId>/<project_id>`), and a body-sent run never shares
- * its control. A version deployed before apps recorded their pipes is
+ * app's, and a body-sent run never shares its control. Each of its nodes
+ * uses the connection its config names, found as the caller's own, else
+ * their home team's, else the organization's. A version deployed before apps recorded their pipes is
  * refused until it is redeployed.
  *
  * In an app on the shell loaded from a deployed version, pass only `pipe`:
@@ -232,8 +233,8 @@ export interface SUBMIT_RESULT {
 	/** The app the spec run was started for (absent for a name call and for a spec run started for no app) */
 	appId?: string;
 
-	/** The connection each node of the run resolved, by node id */
-	credentials?: Record<string, string>;
+	/** The connection each node of the run uses, by node id: the one its config names, found for the caller (on a run of the caller's own) */
+	credentials?: Record<string, NodeConnection>;
 
 	/** The close body's fields */
 	[key: string]: unknown;

@@ -1074,7 +1074,8 @@ async def test_an_engine_appends_through_another_engines_live_writer_of_the_stre
     other = _StreamWriter(control, 40)
     monkeypatch.setattr(run_log, 'WRITERS', {other.key: other})
 
-    assert await asyncio.wait_for(engine._shared_run_log(control.key), 5) is other
+    shared, _stream = await asyncio.wait_for(engine._shared_run_log(control.key), 5)
+    assert shared is other
     assert engine.build_event('apaevt_task', body={'action': 'x'}, id=engine.id)['body']['logSeq'] == 41
 
 

@@ -88,6 +88,8 @@ Usage:
 
 from typing import Any, Dict, List, Literal, TypedDict, Optional
 
+from .credentials import NodeConnection
+
 # Create TypedDict dynamically to avoid keyword conflict
 PipelineInputConnection = TypedDict(
     'PipelineInputConnection',
@@ -214,9 +216,9 @@ class AppPipeRef(TypedDict):
     The server loads the pipe itself, from a version of the app it serves
     the caller, and runs it only when it is one of the ``.pipe`` files that
     version shipped, unchanged since deploy. The run is then verifiably the
-    app's: its connections are the ones your organization chose for the app
-    (agent key ``app:<appId>/<project_id>``), and a body-sent run never shares
-    its control. A version deployed before apps recorded their pipes is
+    app's, and a body-sent run never shares its control. Each of its nodes
+    uses the connection its config names, found as the caller's own, else
+    their home team's, else the organization's. A version deployed before apps recorded their pipes is
     refused until it is redeployed. All three members are required (a
     TypeScript app on the shell loaded from a deployed version has its
     client fill ``appId`` and ``version``, and a dev preview, which has no
@@ -253,4 +255,6 @@ class SUBMIT_RESULT(TypedDict, total=False):
     # your Play run of that pipe), and env on any start that carried one
     ignored: List[str]
     appId: str  # The app the spec run was started for (absent for a name call and a spec run for no app)
-    credentials: Dict[str, str]  # The connection each node of the run resolved, by node id
+    # The connection each node of the run uses, by node id: the one its config names, found for the
+    # caller (on a run of the caller's own)
+    credentials: Dict[str, NodeConnection]

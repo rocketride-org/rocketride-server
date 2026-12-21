@@ -22,7 +22,7 @@
 
 """The start reply names the connection each credentialed node of the caller's own run resolved.
 
-The reply of ``use`` (``execute``) and of ``submit`` carries ``credentials``, ``{node id: connection id}``, whenever
+The reply of ``use`` (``execute``) and of ``submit`` carries ``credentials``, ``{node id: {id, name, level}}``, whenever
 the control that answers is the caller's own: a new control, one used as it is (identical, ``useExisting``), one
 restarted in place (named for its new pipeline), one moved from a publication, and the caller's isolated run
 answering a call that is not isolated. A run whose caller is someone else (or nobody) never carries it, and a run
@@ -31,6 +31,7 @@ with no credentialed node carries no field at all.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any, Dict
 from unittest.mock import MagicMock
@@ -39,6 +40,7 @@ import pytest
 
 from ai.modules.task import task_server
 from ai.modules.task.task_credentials import NodeCredential
+from ai.modules.task.task_engine import TaskEngine
 
 from . import test_request_rules as rules
 from .commands import test_cmd_submit as submit_tests
@@ -55,18 +57,18 @@ serving = rules.serving
 def credentialed(monkeypatch):
     """The prompt node is credentialed: it resolves a connection named after the instructions the pipeline writes."""
 
-    async def resolve_credentials(control, told=None, *, record=True):
+    async def resolve_credentials(control, told=None):
         prompt = next(c for c in control.pipeline['components'] if c['id'] == 'prompt_1')
         instructions = (prompt.get('config') or {}).get('instructions') or ['none']
-        account = SimpleNamespace(row_id=f'row-{instructions[0]}')
+        account = SimpleNamespace(row_id=f'row-{instructions[0]}', name=f'Docs {instructions[0]}', scope='team')
         control.credentials = {'prompt_1': NodeCredential(account, None, {})}
 
     monkeypatch.setattr(task_server, 'resolve_credentials', resolve_credentials)
 
 
 #: The connection the stand-in resolves for the test pipeline, and for it with the brief instructions
-PLAIN = {'prompt_1': 'row-none'}
-BRIEFED = {'prompt_1': f'row-{BRIEF[0]}'}
+PLAIN = {'prompt_1': {'id': 'row-none', 'name': 'Docs none', 'level': 'team'}}
+BRIEFED = {'prompt_1': {'id': f'row-{BRIEF[0]}', 'name': f'Docs {BRIEF[0]}', 'level': 'team'}}
 
 
 async def _submit_spec(ts, pipeline, *, user: str = 'user-a', **arguments) -> Dict[str, Any]:
@@ -84,7 +86,7 @@ async def _submit_spec(ts, pipeline, *, user: str = 'user-a', **arguments) -> Di
 async def test_a_new_control_names_its_connections(catalog, engines, deployments, credentialed):
     reply = await _send(ts := _server(), _pipeline())
     assert reply['converged'] == 'started' and reply.get('credentials') == PLAIN
-    assert rules._of(ts, reply).connection_ids() == PLAIN
+    assert rules._of(ts, reply).connections() == PLAIN
 
 
 @pytest.mark.asyncio
@@ -137,6 +139,46 @@ async def test_submit_by_spec_and_by_name_name_the_connections(catalog, engines,
     assert by_name['converged'] == 'started' and by_name.get('credentials') == PLAIN
 
 
+@pytest.mark.asyncio
+async def test_a_submit_names_the_connections_its_frame_ran_on_after_a_restart_in_place_while_it_waited(
+    catalog, engines, deployments, credentialed, monkeypatch
+):
+    """A submit resolves my control on PLAIN and waits for its engine; my restart in place puts BRIEFED on it,
+    on the same engine, meanwhile. The frame then runs on BRIEFED, and the reply names BRIEFED.
+    """
+    ts = _server()
+    control = rules._of(ts, await _send(ts, _pipeline()))
+    engine = control.task
+    waiting, release = asyncio.Event(), asyncio.Event()
+    frames = []
+
+    async def wait_for_running(self, *_args, **_kwargs) -> None:
+        # The submit's wait is held; every later one (the restart's own) passes
+        if not waiting.is_set():
+            waiting.set()
+            await release.wait()
+
+    async def send_data(self, request) -> Dict[str, Any]:
+        # The submit's frame, and the connections its config carries as it goes out
+        if request['arguments'].get('subcommand') == 'process':
+            frames.append(control.connections())
+        return {'body': {'objects': 1}}
+
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', wait_for_running)
+    monkeypatch.setattr(TaskEngine, '_send_data', send_data)
+
+    conn = submit_tests._conn(ts, rules._account('user-a'))
+    submit = asyncio.create_task(submit_tests._submit(conn, name=control.control_id, data=b'x'))
+    await asyncio.wait_for(waiting.wait(), 5)
+    restarted = await asyncio.wait_for(_send(ts, _pipeline(instructions=BRIEF)), 5)
+    assert restarted['token'] == control.control_id and control.task is engine and not control.moved
+    release.set()
+    reply = await asyncio.wait_for(submit, 5)
+
+    assert frames == [BRIEFED]
+    assert reply.get('credentials') == BRIEFED
+
+
 # =============================================================================
 # ANOTHER CALLER'S, OR NOBODY'S, RUN; A RUN WITH NO CREDENTIALED NODE
 # =============================================================================
@@ -161,7 +203,7 @@ async def test_a_run_with_no_caller_never_names_its_connections(catalog, engines
     )
     assert reply['converged'] == 'started' and 'credentials' not in reply
     control = rules._of(ts, reply)
-    assert control.connection_ids() == PLAIN
+    assert control.connections() == PLAIN
 
     by_id = await rules._call(ts, name=control.control_id)
     assert by_id['token'] == control.control_id and 'credentials' not in by_id

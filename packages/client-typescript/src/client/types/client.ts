@@ -30,6 +30,7 @@
  */
 
 import { ConnectionException } from '../exceptions/index.js';
+import type { ConnectionUse } from './deploy.js';
 
 /**
  * Stack trace information for errors.
@@ -594,6 +595,9 @@ export interface AppManifestEntry {
 	/** The publisher's developer id, derived by the server from the id's namespace (`acme` for `acme.reports`); never authored. */
 	publisher?: string;
 
+	/** The publishing organization's display name, how a person is shown who published it. Absent when the organization has no name on record or the server could not read it: show `publisher` then. */
+	publisherName?: string;
+
 	/** URL of the version's readme (`/apps/<id>/v<N>/...`, `/pipelines/<id>/v<N>/...` for an agent). Absent when the manifest declares none. */
 	readme?: string;
 
@@ -624,6 +628,13 @@ export interface AppManifestEntry {
 
 	/** The source an agent entry's address names when it names none. Absent on an app. */
 	defaultSource?: string;
+
+	/**
+	 * What the entry's version uses: one entry per node of its pipelines that
+	 * takes a connection (an app's carry `pipe`). Absent for a version that
+	 * records nothing: read that as "not recorded", never as "uses nothing".
+	 */
+	uses?: ConnectionUse[];
 }
 
 /**

@@ -31,6 +31,9 @@
  * the client does not check it, the server's refusal of a malformed one keeps
  * its code, and the stamp the server answers with (`appId`) reaches the caller.
  *
+ * `sentFrom` (the app whose code sent a run) rides `execute`, `rrext_submit`
+ * and `restart` the same way, apart from `appId`.
+ *
  * The last block covers how both calls read the pipeline they are given: a
  * wrapped object is unwrapped, and a missing file gets the Python message.
  */
@@ -141,6 +144,35 @@ describe('submit() names the app a spec is run for', () => {
 
 		expect(refused).toBeInstanceOf(PipeException);
 		expect((refused as PipeException).code).toBe('TASK_INVALID_ARGUMENT');
+	});
+});
+
+describe('use(), submit() and restart() say which app sent the run', () => {
+	it('sends sentFrom beside the call, apart from appId', async () => {
+		const { client, sent } = recordingClient();
+
+		await client.use({ pipeline: PIPELINE, sentFrom: APP });
+		await client.submit({ pipeline: PIPELINE, data: 'x', appId: 'store.other', sentFrom: APP });
+		await client.submit({ app: { appId: APP, pipe: 'p.pipe', version: 3 }, data: 'x', sentFrom: APP });
+		await client.restart({ token: CONTROL_ID, projectId: 'docBrain', source: 'webhook_1', pipeline: PIPELINE, sentFrom: APP });
+
+		expect(sent.map((request) => [request.command, request.arguments.sentFrom])).toEqual([
+			['execute', APP],
+			['rrext_submit', APP],
+			['rrext_submit', APP],
+			['restart', APP],
+		]);
+		expect(sent[1].arguments.appId).toBe('store.other');
+	});
+
+	it('sends no sentFrom when none is passed', async () => {
+		const { client, sent } = recordingClient();
+
+		await client.use({ pipeline: PIPELINE });
+		await client.submit({ pipeline: PIPELINE, data: 'x' });
+		await client.restart({ token: CONTROL_ID, projectId: 'docBrain', source: 'webhook_1', pipeline: PIPELINE });
+
+		for (const request of sent) expect(request.arguments).not.toHaveProperty('sentFrom');
 	});
 });
 

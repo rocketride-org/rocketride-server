@@ -201,6 +201,7 @@ class ExecutionMixin(DAPClient):
         pipeline_trace_level: Optional[PipelineTraceLevel] = None,
         app_id: str = None,
         app: Optional[AppPipeRef] = None,
+        sent_from: str = None,
     ) -> SUBMIT_RESULT:
         """
         Run ONE request through a named or inline pipeline: ``use()`` plus one ``send()``.
@@ -277,6 +278,9 @@ class ExecutionMixin(DAPClient):
                 calls only; sent as ``appId``).
             app: An app's own pipe, by reference (XOR):
                 ``{'appId', 'pipe', 'version'}``.
+            sent_from: The app whose code sent this run, ``developerId.slug``
+                (spec and ``app`` calls only; sent as ``sentFrom``), exactly
+                as on ``use()``. Leave it unset outside the shell.
 
         Returns:
             SUBMIT_RESULT: the pipe close body plus ``token`` (the control
@@ -349,6 +353,7 @@ class ExecutionMixin(DAPClient):
             'ttl': ttl,
             'pipelineTraceLevel': pipeline_trace_level,
             'appId': app_id,
+            'sentFrom': sent_from,
         }
         arguments.update({key: value for key, value in optional.items() if value is not None})
 
@@ -418,6 +423,7 @@ class ExecutionMixin(DAPClient):
         env: Dict[str, str] = None,
         app_id: str = None,
         app: Optional[AppPipeRef] = None,
+        sent_from: str = None,
     ) -> Dict[str, Any]:
         """
         Start an RocketRide pipeline for processing data.
@@ -505,13 +511,19 @@ class ExecutionMixin(DAPClient):
         ``use(app={'appId': 'store.viewer', 'pipe': 'pipelines/summarize.pipe', 'version': 3})``.
         The server loads the pipe from that version of the app, which must be
         one it serves you, and runs it only when it is one of the ``.pipe``
-        files the version shipped, unchanged since deploy. The run uses the
-        connections your organization chose for the app (agent key
-        ``app:<appId>/<project_id>``), and a body-sent run of the same app
-        never shares its control. A version deployed before apps recorded
-        their pipes is refused until it is redeployed. No ``token`` or
-        ``app_id`` goes with ``app``; this client fills nothing, so pass all
-        three members.
+        files the version shipped, unchanged since deploy. A body-sent run of
+        the same app never shares its control. A version deployed before apps
+        recorded their pipes is refused until it is redeployed. No ``token``
+        or ``app_id`` goes with ``app``; this client fills nothing, so pass
+        all three members.
+
+        Each node that takes a connection uses the one its config names
+        (``"connection": "<name>"``), found as your own, else your home
+        team's, else the organization's. A node that names none, a name that
+        finds no connection, and a connection that is disabled or does not
+        allow what the node asks for refuse the start with
+        ``TASK_AUTH_REQUIRED``, every such node listed in the exception's
+        ``missing``.
 
         Args:
             token: Overrides the pipeline-id segment of the task address (the
@@ -547,6 +559,15 @@ class ExecutionMixin(DAPClient):
                 ``developerId.slug`` (sent as ``appId``). Omit it outside an app
             app: An app's own pipe, by reference, in place of ``pipeline``/
                 ``filepath``: ``{'appId', 'pipe', 'version'}`` (see above)
+            sent_from: The app whose code sent this run, ``developerId.slug``
+                (sent as ``sentFrom``). The shell sets it on every run an
+                app's client sends; the server keeps it on the run, and a run
+                sent from an app published outside your organization asks for
+                consent before it uses your connections. The mark is a
+                convention, not a boundary: an app's code runs in the shell's
+                own page and can send a run without it, which is then yours,
+                so it labels the runs of honest apps and cannot stop a hostile
+                one. Leave it unset outside the shell
 
         Returns:
             Dict containing:
@@ -561,6 +582,8 @@ class ExecutionMixin(DAPClient):
             - reused, converged: whether a run of yours answered (``True``,
               ``'none'``) or this call started one (``False``, ``'started'``)
             - ignored: what of the call was not applied
+            - credentials: the connection each node uses, by node id
+              (a ``NodeConnection``: ``{id, name, level}``)
             - Additional pipeline startup information
 
         Raises:
@@ -570,7 +593,10 @@ class ExecutionMixin(DAPClient):
                 NaN, inf or -inf (named by its path, before anything is sent)
             RuntimeError: If pipeline execution fails to start. An
                 ``app_id`` that is not ``developerId.slug`` is refused with
-                the server's code ``TASK_INVALID_ARGUMENT``
+                the server's code ``TASK_INVALID_ARGUMENT``; a node that
+                cannot run on the connection it names, with
+                ``TASK_AUTH_REQUIRED`` (a ``CommandException``, each such
+                node in ``missing``)
             FileNotFoundError: If filepath doesn't exist
             json.JSONDecodeError: If configuration file has invalid JSON
 
@@ -687,6 +713,9 @@ class ExecutionMixin(DAPClient):
         # The app the spec is run for: the server stamps the run with it
         if app_id is not None:
             arguments['appId'] = app_id
+        # The app whose code sent the run: the server keeps it on the run
+        if sent_from is not None:
+            arguments['sentFrom'] = sent_from
 
         # Derive display name from filepath if not explicitly provided
         effective_name = name
@@ -785,6 +814,7 @@ class ExecutionMixin(DAPClient):
         pipeline: PipelineConfig,
         token: Optional[str] = None,
         team_id: str = '',
+        sent_from: Optional[str] = None,
     ) -> None:
         """
         Restart a running pipeline with a new configuration.
@@ -815,13 +845,19 @@ class ExecutionMixin(DAPClient):
                 first when you hold only project/source.
             team_id: Address the team's deploy run; empty for your own run of
                 a pipeline you sent.
+            sent_from: The app whose code sends the new pipeline,
+                ``developerId.slug`` (sent as ``sentFrom``), as on ``use()``.
+                A run is restarted only from where it was sent from. Leave it
+                unset outside the shell.
 
         Raises:
             ValueError: If ``token`` is missing or empty, or the pipeline
                 holds NaN, inf or -inf (named by its path, before anything
                 is sent).
             RuntimeError: If the restart fails (a foreign ``token`` is
-                ``permission_denied``); the control is then left as it was.
+                ``permission_denied``; a run sent from another app, or from
+                none, is ``invalid_argument`` naming ``sentFrom``); the
+                control is then left as it was.
         """
         # Step 1: the signature keeps ``token`` optional so code written for
         # SDK 1.x still calls; the server no longer resolves the run from
@@ -845,6 +881,8 @@ class ExecutionMixin(DAPClient):
         }
         if team_id:
             arguments['teamId'] = team_id
+        if sent_from is not None:
+            arguments['sentFrom'] = sent_from
 
         # Step 4: one round-trip; a refusal keeps the server's code. The
         # control keeps its id, so there is nothing to return

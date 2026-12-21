@@ -1693,13 +1693,16 @@ def _seed_running_task(ts):
         app_id='',
         # A sent pipeline, not an app's own pipe loaded by reference
         by_reference=None,
+        # Sent from no app (a run of an app's client records its origin)
+        sent_from=None,
         # Its parameters map (the pipeline declares none) and its engine's sharing
         parameters={},
         isolated=False,
         # No stop has begun ending it, and no node of it is credentialed
         stopping=0,
         caller_id='user-1',
-        connection_ids=lambda: {},
+        credentials={},
+        connections=lambda: {},
         # What a launch over it checks its spec on: a control with its identity, the dev launch's
         identity_copy=lambda: TaskControl(
             id=LAUNCH_ADDRESS,

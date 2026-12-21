@@ -38,7 +38,7 @@
  *   ROCKETRIDE_PG_DATABASE - Postgres database name (default: postgres)
  *
  * The db_postgres node holds no login of its own: the suite adds a `postgres`
- * keyring connection with these values, chooses it for the node, and deletes
+ * keyring connection with these values, which the node names, and deletes
  * it afterwards (./postgresConnection.ts).
  *
  * Run command (requires live engine + Postgres):
@@ -80,14 +80,14 @@ const TEST_TABLE = 'rr_sequelize_e2e_tx_smoke';
 /** Node ID for the db_postgres node in the pipeline below. */
 const DB_NODE_ID = 'db_postgres_1';
 
-/** The pipeline's project id: its run reads the node's connection choice under `<developerId>.<project id>`. */
+/** The pipeline's project id; a run passes its own token over it, so each run has an address of its own. */
 const PROJECT_ID = 'a1b2c3d4-seq-e2e-0000-000000000001';
 
 // ---------------------------------------------------------------------------
 // Pipeline definition — minimal webhook → db_postgres → response
 // ---------------------------------------------------------------------------
 
-function getPostgresPipeline(projectId = PROJECT_ID) {
+function getPostgresPipeline(connection: string, projectId = PROJECT_ID) {
 	return {
 		schema: 2,
 		components: [
@@ -99,9 +99,10 @@ function getPostgresPipeline(projectId = PROJECT_ID) {
 			{
 				id: DB_NODE_ID,
 				provider: 'rocketride.db_postgres',
-				// The node names its database (which its connection must allow) and
-				// table, by their short names; the login is the connection's
+				// The node names its connection, its database (which the connection must
+				// allow) and table, by their short names; the login is the connection's
 				config: {
+					connection,
 					database: PG_CONFIG.database,
 					table: TEST_TABLE,
 					allow_execute: true,
@@ -151,15 +152,14 @@ async function ensureCleanPipeline(client: RocketRideClient, token: string): Pro
 
 		// A unique token overrides the pipeline id, so this run has an
 		// address of its own and a leftover run never blocks the next one.
-		// The run reads its connection choice under this token, so the
-		// choice is made under the same value.
 		const runToken = `ts-sq-e2e-${randomUUID().slice(0, 8)}`;
 
-		// The node's keyring connection, chosen before the run that needs it
-		connectionId = await addPostgresConnection(client, runToken, DB_NODE_ID, 'ts-sq-e2e');
+		// The node's keyring connection, added before the run whose node names it
+		const connection = await addPostgresConnection(client, 'ts-sq-e2e');
+		connectionId = connection.id;
 
 		const result = await client.use({
-			pipeline: getPostgresPipeline(),
+			pipeline: getPostgresPipeline(connection.name),
 			token: runToken,
 		});
 		pipelineToken = result.token;

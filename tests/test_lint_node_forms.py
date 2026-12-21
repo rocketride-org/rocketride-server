@@ -207,6 +207,19 @@ def test_a_name_the_block_lists_but_the_file_does_not_define_is_refused(tmp_path
     assert 'undefined-property' in rules(root)
 
 
+def test_a_field_a_shared_definitions_file_defines_is_defined_for_every_form_that_lists_it(tmp_path):
+    """One kind of key is one type: its nodes list the fields a common file defines once, so their forms agree."""
+    shared = {'propertyDefinitions': {'shared.key': {'type': 'string', 'title': 'Key', 'secret': True}}}
+    first, second = form(properties=['shared.key']), form(properties=['shared.key'])
+    second['protocol'] = 'other_thing://'
+    root = write_tree(
+        tmp_path,
+        {'core/services.common.shared.json': shared, 'a_node/services.json': first, 'b_node/services.json': second},
+    )
+
+    assert rules(root) == []
+
+
 def test_a_form_field_that_is_a_group_or_a_selector_is_refused(tmp_path):
     """A form's fields are top-level values a person enters, never a group or a selector."""
     group = form()

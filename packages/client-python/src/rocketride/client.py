@@ -46,6 +46,7 @@ from functools import cached_property
 from .core import DAPClient, CommandException, RocketRideException, CONST_DEFAULT_WEB_CLOUD
 from .account import AccountApi
 from .billing import BillingApi
+from .consent import ConsentApi
 from .credentials import CredentialsApi
 from .database import DatabaseApi
 from .deploy import DeployApi
@@ -447,8 +448,13 @@ class RocketRideClient(
 
     @cached_property
     def credentials(self) -> CredentialsApi:
-        """The signed-in person's keyring: the screens (context, types, overview), choosing (use, set_default, allow, test) and managing (create, list, get, update, delete)."""
+        """The signed-in person's connections, which a node names in its config: context, types, test, and managing (create, list, get, update, delete)."""
         return CredentialsApi(self)
+
+    @cached_property
+    def consent(self) -> ConsentApi:
+        """A connection owner's answers to a refused start's question (``DAPException.consent``): answer, request, list, revoke, refuse."""
+        return ConsentApi(self)
 
     @cached_property
     def database(self) -> DatabaseApi:
