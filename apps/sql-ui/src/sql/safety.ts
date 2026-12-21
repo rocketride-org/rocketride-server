@@ -32,17 +32,23 @@
 //   default — the pattern hits of `patternCheck` only.
 //   off     — nothing.
 //
-// The level is stored per connection in the `sql.patternChecks` pref, where a
-// stored boolean `false` still reads as `off`. It only decides what is asked;
-// it never touches the execute gate.
+// The level is stored per connection in the `sql.patternChecks` pref, which
+// used to hold a boolean. It only decides what is asked; it never touches the
+// execute gate.
 // =============================================================================
 
+import { useCallback, useEffect, useRef } from 'react';
+import type { MutableRefObject } from 'react';
+import type { IPrefsApi } from 'shell';
 import type { SqlDialect } from '../connect';
 import { classifyStatement, patternCheck } from './classify';
 import { stripSqlComments } from './split';
 
 /** How much the editor confirms before a statement runs. */
 export type SafetyLevel = 'strict' | 'default' | 'off';
+
+/** Prefs key holding the per-connection safety level (once a boolean). */
+const PATTERN_CHECK_PREF = 'sql.patternChecks';
 
 /** Session statements strict lets through although they classify as `other`. */
 const SESSION_LEADERS = /^(?:set|use|reset)\b/i;
@@ -61,6 +67,62 @@ export function readSafetyLevel(stored: unknown): SafetyLevel {
 	if (stored === false || stored === 'off') return 'off';
 	if (stored === 'strict') return 'strict';
 	return 'default';
+}
+
+/**
+ * A connection's safety level, read from the prefs on every render: every
+ * query tab on the connection follows a change made in any of them.
+ *
+ * @param prefs - The workspace prefs accessor.
+ * @param key - The endpoint key.
+ * @returns The level, refs to it and to how often it has changed for code that outlives a render, and its setter.
+ */
+export function useSafetyLevel(prefs: IPrefsApi, key: string): { level: SafetyLevel; levelRef: MutableRefObject<SafetyLevel>; changesRef: MutableRefObject<number>; setLevel: (level: SafetyLevel) => void } {
+	const level = readSafetyLevel((prefs.getPref(PATTERN_CHECK_PREF) as Record<string, unknown> | undefined)?.[key]);
+	const levelRef = useRef(level);
+	const changesRef = useRef(0);
+	// The accessor of the latest render: a host may hand out one that reads the
+	// prefs as they were when it was built, and a running batch keeps its setter.
+	const prefsRef = useRef(prefs);
+	useEffect(() => {
+		if (levelRef.current !== level) changesRef.current += 1;
+		levelRef.current = level;
+		prefsRef.current = prefs;
+	}, [level, prefs]);
+	const setLevel = useCallback(
+		(next: SafetyLevel): void => {
+			const bag = (prefsRef.current.getPref(PATTERN_CHECK_PREF) as Record<string, unknown> | undefined) ?? {};
+			// The ref is NOT written here: it follows the stored level only, so a
+			// write the prefs drop (no provider, a user switch) cannot leave the
+			// run loop on a level the toggle does not show.
+			prefsRef.current.setPref(PATTERN_CHECK_PREF, { ...bag, [key]: next });
+		},
+		[key]
+	);
+	return { level, levelRef, changesRef, setLevel };
+}
+
+/**
+ * The level one batch runs at. "Run and stop asking" steps it down for the
+ * rest of the batch, because the loop resumes before React re-renders with
+ * the stored level and the write may be dropped. The step stands until the
+ * stored level changes at all, even back to what it was: the batch's own write
+ * landing, or another tab setting the level, puts it back on the stored one.
+ *
+ * @param stored - The refs `useSafetyLevel` returns.
+ * @returns `level`, the level in force now, and `stopAsking`, which steps down from it and returns the level to store.
+ */
+export function batchSafety(stored: { levelRef: MutableRefObject<SafetyLevel>; changesRef: MutableRefObject<number> }): { level: () => SafetyLevel; stopAsking: () => SafetyLevel } {
+	let held: { at: number; level: SafetyLevel } | undefined;
+	const level = (): SafetyLevel => (held && held.at === stored.changesRef.current ? held.level : stored.levelRef.current);
+	return {
+		level,
+		// From strict, stop asking about plain writes but keep the pattern checks.
+		stopAsking: (): SafetyLevel => {
+			held = { at: stored.changesRef.current, level: level() === 'strict' ? 'default' : 'off' };
+			return held.level;
+		},
+	};
 }
 
 /**

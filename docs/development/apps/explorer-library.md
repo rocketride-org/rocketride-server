@@ -14,7 +14,7 @@ it. Apps import from the barrel, `shared/explorer`.
 | Export | What it is |
 |---|---|
 | `ExplorerEndpoint` | One node of a pipe: `key` (`${address}:${nodeId}`), `address`, `pipelineName`, `nodeId`, `nodeName`, optional `provider`. |
-| `ExplorerClient` | `Pick<RocketRideClient, 'tool' \| 'interfaces' \| 'pipe'>`, the client slice an explorer calls. |
+| `ExplorerClient` | `Pick<RocketRideClient, 'tool' \| 'interfaces'>`, the client slice an explorer calls. |
 | `endpointKey`, `endpointFromChoice` | Build the key, or the endpoint of a `PipePicker` choice. |
 | `createExplorerSession(client, endpoint, options)` | `invoke(tool, input, { idempotent? })`: one tool borrow on the endpoint's address. |
 
@@ -64,8 +64,8 @@ Records extend `SavedConnectionBase` (`id`, `name`).
 
 - `createSidebarBridge(ctx)`: the controller. It publishes the retained
   `connections` state once the list is ready and on every change, follows
-  `active` and `openError`, serves the app's ops (saves among them), and has
-  `dispose()`. Open failures reach `subscribeError` as an
+  `active` and `openError`, and serves the app's ops (saves among them).
+  Open failures reach `subscribeError` as an
   `ExplorerOpenFailure` with `connId: null` and `chooseConnections: false`;
   in the shell the frame handles an authorization refusal itself.
 - `attachDocumentHost(ctx)`: the frame side, ref-counted per realm. It applies
@@ -95,11 +95,9 @@ Statement traffic never goes through the controller.
 `createActiveKeyStore()` holds which endpoint's document has focus.
 `activeEndpointKey(state, readKey)` derives that key from a Documents
 store's state: the active group's active editor, read with the app's URI
-reader, or null. `editorDocKey` and `parseEditorDocKey` handle the
-`edit:<id>` / `edit:*new*` docKey family. `createEndpointUriReader({
-verbatim, suffixed })` reads the endpoint key from `<scheme>:<key>` or
-`<scheme>:<key>:<segment>`; it strips exactly one trailing segment, so every
-suffix must be colon-free (percent-encode names).
+reader (SQL: `endpointKeyFromAnyUri` in `apps/sql-ui/src/docs.ts`), or null.
+`editorDocKey` and `parseEditorDocKey` handle the `edit:<id>` / `edit:*new*`
+docKey family.
 
 `routeDocKey(docKey, { parseEditor, parseNode })` routes a dev-tool frame's
 docKey to an `ExplorerDocRoute`: no key is `landing`; an editor key is
@@ -122,22 +120,53 @@ text, 1 KiB error) and `MAX_HISTORY_BAG_CHARS` (256 KiB).
   write.
 - Writes batch for 300 ms, except the recording switch, which writes through.
 - Runs that finish before the switch is read wait until hydrate.
-- `attachPrefs(api, owner)` names whose prefs `api` reads; under a new owner
-  the store drops what it holds instead of merging it into the new file. The
-  bridge passes the workspace's per-user `updatePrefs` and stays detached
-  while a new user's workspace loads. A VS Code dev-tool frame has no
-  workspace, so its store keeps the earlier user's entries until its next
-  write. That write drops the ones already saved; a run still in the 300 ms
-  batch when the new user's bag arrives is written to the new user's file.
 - When two realms write one key (a dev-tool frame and the full app), each
   write re-reads the stored bag and keeps the entries the other realm added
   or removed since this store last read or wrote it, including across a
   detach. Only a realm that flipped a switch writes the switch map.
+- The store is not cleared when the connection moves to another server or
+  user. Under the shell (`useOptionalWorkspace()` is there) the bridge
+  detaches while the workspace is read again, so nothing is written during
+  the read, and attaches when it has loaded: the hydrate reads the new file's
+  entries and switches, drops the entries the store had saved for the earlier
+  one, and a run that was waiting is written to the new file. In a VS Code
+  frame there is no workspace and the bridge stays attached: the list keeps
+  the earlier entries until the store's next write, which drops the saved
+  ones and merges in the new file's. The bag reads empty there while the new
+  file is being read, so a batch that fires then replaces the history saved
+  there. The switches in memory are kept until the bridge next attaches: one
+  absent from the new file stays as it was, and the next switch flipped
+  writes it there.
 - Before each write, `history/trim.ts` collapses repeats, bounds text and
   errors, caps the count (pins go last) and keeps the bag within budget.
 
 Runs reach the store through a bus from `createRunEvents()`: the runner calls
 `emitRun(endpointKey, entry)` and never knows whether history is on.
+
+## Saved queries
+
+`createSavedQueriesStore({ prefKey, textField, noun, comment, sizeAcross })`
+keeps named query text per connection in workspace prefs. SQL passes
+`sql.savedQueries`, the `sql` field, `statement`, `--` and `'all'`
+(`apps/sql-ui/src/sql/savedQueries.ts`).
+
+- Each edit re-reads the key, applies one change and writes it, then reads
+  it back: a write dropped where no prefs provider is mounted is refused
+  with "Not saved: preferences are not available here."
+- Bounds: 50 shown per connection, 16,384 characters of text, 120 of name,
+  256 KB. `'connection'` counts the size of what this connection's drawer
+  shows; `'all'` counts the whole key. Only a change that grows the counted
+  size is refused, so a full list can still be tidied.
+- Reads apply the same bounds; entries this build cannot read are kept.
+
+`SavedQueriesPanel` is the drawer over a store (`store`, `endpoint`,
+`editorText`, `onOpen`, `persistKey`, `privacyNotice`); the view decides
+whether opening one over unrun text asks first. `AskBar` takes
+`ask(question, current)`: the app calls its node and hands usable text on
+itself while `current()` holds, and returns any other reply
+(`refused`, `answer`, `failed`) for the bar to show with `wording`'s label.
+`refusal` disables the bar with its reason; a change of `scope`, or unmount
+when a `scope` is given, drops a pending answer.
 
 ## Announcer
 
@@ -146,15 +175,6 @@ re-announces it. Mount `LiveRegion` once per app. Errors belong in the
 shell's `Banner`, which announces assertively.
 
 `StatementStrip({ runs, selected, onSelect, formatLabel })` draws one button per statement of a multi-statement run (`index`, `outcome`, optional `startLine`/`endLine`); SQL passes `formatRunLabel`.
-
-## Send, sources, model and results
-
-`explorer/pipe/` holds what Playground (`apps/playground-ui`) uses to talk to
-an agent: `model.ts` (agent, source and chat-body shapes), `sources.ts` (what
-each source takes, from `interfaces()`), `send.ts` (`sendTyped`, `sendFile`,
-`runLimited`, `failureOf`) and `results.ts` (reading a close body into lanes).
-The send helpers take `Pick<ExplorerClient, 'pipe'>`. These modules are not
-in the barrel: import them by deep path, `shared/explorer/pipe/<file>`.
 
 ## Tests
 

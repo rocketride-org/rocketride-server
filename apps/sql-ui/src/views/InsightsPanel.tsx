@@ -142,7 +142,9 @@ export const InsightsPanel: React.FC<InsightsPanelProps> = ({ endpoint, snapshot
 		[snapshot.schema, snapshot.dialect],
 	);
 
-	// The tab badge counts warnings only (see ConnectionView).
+	// The tab badge counts WARNINGS only. An `info` finding is something to
+	// know, not something to do, and a badge that counts both would show a
+	// number on every healthy ClickHouse schema.
 	const warningCount = useMemo(
 		() => findings.filter((finding) => finding.severity === 'warning').length,
 		[findings],
