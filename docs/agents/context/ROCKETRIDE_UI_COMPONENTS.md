@@ -797,15 +797,24 @@ area, or from a focused row, Arrow Up/Down move one row, Page Up/Down
 move by the rows the viewport shows, and Home/End (also with Ctrl) go to the first/last displayed row (the
 current page when paginated). A click focuses its row, and tabbing back
 into the grid continues from the row focused last. Enter calls
-`onRowActivate` on the focused row. Keys pressed
+`onRowActivate` on the focused row, once per press (a held Enter does not
+repeat). Keys pressed
 on a control inside a row (an action button) are left alone. When a redraw drops
 the focused row (data replace, sort, filter, page turn, `deleteRow`), focus
-returns to the same row if its Tabulator index value (`id` unless
-`options.index` names another field) is still displayed, else to the row
-now in its place, else to the row before, without scrolling it into view
-(a row scrolled too far off to be drawn leaves focus on the row area). On a
-paginated grid that order runs across pages: removing the only row of the last page focuses the last
-row of the page the grid falls back to.
+returns to that row if it is still displayed; otherwise to the displayed
+row with the same Tabulator index value (`id` unless `options.index` names
+another field), which after a data replace is the same record. When several
+displayed rows repeat that value, it is the one in the same order among
+them (the second stays the second), so focus can land on another record
+when a row repeating the value is added or removed above it. With no such
+row, focus goes to the row now in its place, else to the row before. A
+refocus never scrolls the row into view
+(a row scrolled too far off to be drawn leaves focus on the row area).
+Scrolling the focused row out of the drawn rows also moves focus to the row
+area, and the keys continue from that row. The same happens when the row
+focused last is scrolled out while nothing on the page has focus (the user
+clicked blank page space after the row); focus is never taken from another
+element.
 Grids without this prop are unchanged.
 
 | Prop | Type | Dir | Note |
@@ -996,8 +1005,7 @@ import { DetailPanel, Section, LabelValue, Button } from 'shell';
 
 ### DropZone
 
-Dashed file-drop target — fires `onFiles` with the dropped FileList, or
-`onDroppedFiles` with dropped folders walked into their files.
+Dashed file-drop target — fires `onFiles` with the dropped FileList.
 Verified behavior: the whole zone is also a click-to-browse button backed by
 a hidden `<input type="file" multiple>`, keyboard-operable via Enter /
 Space, with a brand highlight during drag-over. **Multiple files** are
@@ -1005,22 +1013,12 @@ supported by drop and picker. There is **no accepted-types prop** — the
 component never filters by extension or MIME type; `hint` only COMMUNICATES
 the supported formats, and the host validates inside `onFiles`. The hidden
 input resets after each pick, so choosing the same file twice fires again.
-A dropped folder reaches `onFiles` as the browser gives it (one entry for the
-folder, not its contents). With `onDroppedFiles` set, the zone walks every
-dropped folder, nested ones included, and reports each file with its path
-relative to the drop (`docs/img/logo.png`); picked files arrive there too,
-and `onFiles` is not called. A file or folder the browser refuses to read
-is skipped, and a drop that yields no file (an empty folder, or nothing
-readable) fires neither callback. The picker selects files only: a folder
-can be dropped but not picked, so keyboard and touch users add a folder's
-files by picking them.
 
 | Prop | Type | Dir | Note |
 | --- | --- | --- | --- |
 | `title` | `string` | in (req) | Primary prompt, e.g. "Drop documents here to ingest". |
 | `hint` | `string` | in | Secondary hint (e.g. supported formats). Informational only. |
 | `onFiles` | `(files: FileList) => void` | out (req) | Dropped or picked files (may contain multiple). |
-| `onDroppedFiles` | `(files: IDroppedFile[]) => void` | out | Dropped or picked files, folders walked; each `{ file, path }`. Replaces `onFiles` when set. |
 
 ```tsx
 import { DropZone } from 'shell';
