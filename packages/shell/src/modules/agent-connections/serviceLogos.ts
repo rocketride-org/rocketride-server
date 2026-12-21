@@ -50,6 +50,8 @@ const NO_LOGO = new Set([
 	'aparavi', // a generic database drawing
 	'rime', // a microphone
 	'bland', // its icon file is broken: the viewBox is far narrower than the drawing
+	's3', // a generic object store drawing, for any S3-compatible store
+	'microsoft_users', // one Microsoft app's icon (OneDrive, Outlook), not the account's
 ]);
 
 /**
