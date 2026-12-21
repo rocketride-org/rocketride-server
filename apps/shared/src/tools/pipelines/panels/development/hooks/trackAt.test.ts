@@ -282,3 +282,74 @@ test("the task's begin is taken for its own marker only: the one it names by beg
 	const namesOutput = event('apaevt_task', { action: 'begin', eventTime: 16.5, logSeq: 12, beginSeq: 11 });
 	assert.deepEqual(trackAt([last], [lastBegin, lastEnd, output, namesOutput], 25)!.chapter, { beginTime: 16.5, beginSeq: 12, endTime: null, outcome: null });
 });
+
+/** `runs` short runs, then a long one: each a begin marker, requests that each raise it, and outputs. */
+function manyRuns(runs: number): { events: TaskEventMessage[]; chapters: { beginTime: number; beginSeq: number; endTime: number | null; outcome: string | null; traceLevel: string }[] } {
+	const events: TaskEventMessage[] = [];
+	const chapters = [];
+	for (let run = 0; run <= runs; run++) {
+		const long = run === runs;
+		const seq = events.length + 1;
+		const time = run * 10 + 1;
+		events.push(event('apaevt_log_lifecycle', { action: 'run-begin', eventTime: time, logSeq: seq, traceLevel: 'none', runId: `run ${run}`, payload: 'x'.repeat(200) }));
+		const request = (traceLevel: string, at: number) => event('apaevt_flow', { eventTime: at, logSeq: events.length + 1, traceId: `${run}.${at}`, traceLevel, payload: 'y'.repeat(200) });
+		if (!long) {
+			['metadata', 'summary', 'full'].forEach((traceLevel, i) => events.push(request(traceLevel, time + 1 + i)));
+			events.push(event('output', { eventTime: time + 5, logSeq: events.length + 1 }));
+		} else {
+			// The run under way: its begin and first request are trimmed, its outputs and a later request are held
+			events.push(request('metadata', time + 1));
+			for (let i = 0; i < 1500; i++) events.push(event('output', { eventTime: time + 2 + i / 1000, logSeq: events.length + 1 }));
+			events.push(request('summary', time + 4));
+		}
+		// The server's copy, taken when the run began: its level is raised by its requests since
+		chapters.push({ beginTime: time, beginSeq: seq, endTime: long ? null : time + 9, outcome: long ? null : 'ok', traceLevel: 'none' });
+	}
+	return { events, chapters };
+}
+
+test('what trimming keeps stays bounded across many runs, and the panes answer as with all of it kept', () => {
+	const { events, chapters } = manyRuns(4000);
+	// The panes' fold, trimmed by a fifth past its cap, as the hook does. The chapters held, by the runs begun so far:
+	// the server's newest 100 (refreshed at each trim), none yet, or a list fetched long ago
+	for (const [held, label] of [
+		[(begun: number) => chapters.slice(Math.max(0, begun - 100), begun), 'the newest 100'],
+		[() => [], 'none'],
+		[(begun: number) => chapters.slice(0, Math.min(40, begun)), 'stale'],
+	] as const) {
+		const fold: TaskEventMessage[] = [];
+		const every: TaskEventMessage[] = [];
+		const kept: Trimmed = { raises: [], rank: 0 };
+		const all: Trimmed = { raises: [], rank: 0 };
+		let begun = 0;
+		let most = 0;
+		for (const message of events) {
+			if (message.body.action === 'run-begin') begun++;
+			fold.push(message);
+			every.push(message);
+			if (fold.length > 1000) {
+				trimFold(fold, 200, kept, held(begun));
+				trimFold(every, 200, all);
+				most = Math.max(most, kept.raises.length);
+			}
+		}
+		// Bounded: with the chapters refreshed, or none held, it keeps only what a run the panes can show may ask for
+		if (label !== 'stale') assert.ok(most <= 4 * 100 + 4, `${label}: ${most} kept`);
+		assert.ok(all.raises.length > 10_000, `${label}: without the chapters, ${all.raises.length}`);
+		// Of each event kept, only what the panes read
+		for (const message of kept.raises)
+			assert.deepEqual(
+				Object.keys(message.body).filter((key) => key === 'payload' || key === 'runId'),
+				[]
+			);
+		// And every position answers as it did with all of it kept; in the run under way its trimmed begin and request count
+		const now = held(begun);
+		const open = chapters[chapters.length - 1];
+		assert.deepEqual(trackAt(now, fold, open.beginTime + 3, kept.raises)?.chapter.traceLevel, 'metadata', label);
+		for (const chapter of [...now, chapters[0], open]) {
+			for (const position of [chapter.beginTime, chapter.beginTime + 2.5, chapter.beginTime + 5, chapter.beginTime + 9.5]) {
+				assert.deepEqual(trackAt(now, fold, position, kept.raises), trackAt(now, fold, position, all.raises), `${label} at ${position}`);
+			}
+		}
+	}
+});

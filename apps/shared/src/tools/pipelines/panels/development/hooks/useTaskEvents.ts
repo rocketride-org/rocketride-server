@@ -370,7 +370,9 @@ function requestLevel(message: TaskEventMessage): string | null {
  * What trimming took out of the fold that raised a run's level: the events of
  * requests, oldest first, in each run only those higher than every earlier
  * one, so that a few stand for any number. Between the runs, the run-begin
- * marker of the later one, which ends the requests of the earlier.
+ * marker of the later one, which ends the requests of the earlier. Each is
+ * kept with only the fields the track reads (`slim`), and only while a run
+ * the panes can show may ask for it (`trimFold`).
  */
 export interface Trimmed {
 	raises: TaskEventMessage[];
@@ -378,28 +380,56 @@ export interface Trimmed {
 	rank: number;
 }
 
+/** An event as trimming keeps it: only the fields the track reads (`raisedLevel`, `keptBegin`, `openChapter`). */
+function slim(message: TaskEventMessage): TaskEventMessage {
+	const { eventTime, logSeq } = message.body;
+	const body: TaskEventBody = { eventTime, logSeq };
+	for (const key of ['action', 'traceId', 'traceLevel']) {
+		if (key in message.body) body[key] = message.body[key];
+	}
+	return { event: message.event, body };
+}
+
 /**
  * Take the oldest events out of the fold, keeping in `trimmed` those that raised their run's level.
+ *
+ * With the chapters held, what was kept and no run the panes can show may ask
+ * for any more goes: what is numbered before both the oldest chapter held and
+ * the newest begin kept. A chapter held asks only from its own begin, and the
+ * run under way not held yet from the newest begin kept, or from an event still
+ * held. A chapter fetched later is the server's, whose level counts its requests.
  *
  * @param fold - The events held (changed in place).
  * @param count - How many to take out.
  * @param trimmed - What earlier trims kept (changed in place).
+ * @param chapters - The chapters held; when not given, all that was kept stays.
  */
-export function trimFold(fold: TaskEventMessage[], count: number, trimmed: Trimmed): void {
+export function trimFold(fold: TaskEventMessage[], count: number, trimmed: Trimmed, chapters?: readonly TaskChapter[]): void {
 	for (const message of fold.splice(0, count)) {
 		if (isRunBegin(message)) trimmed.rank = 0;
 		if (isChapterBegin(message)) {
 			// Of the begins after the last request kept, the newest ends that request's run and begins the next one's
 			const last = trimmed.raises.length - 1;
-			if (last >= 0 && isChapterBegin(trimmed.raises[last])) trimmed.raises[last] = message;
-			else trimmed.raises.push(message);
+			if (last >= 0 && isChapterBegin(trimmed.raises[last])) trimmed.raises[last] = slim(message);
+			else trimmed.raises.push(slim(message));
 		}
 		const level = requestLevel(message);
 		if (level !== null && levelRank(level) > trimmed.rank) {
 			trimmed.rank = levelRank(level);
-			trimmed.raises.push(message);
+			trimmed.raises.push(slim(message));
 		}
 	}
+	if (chapters === undefined) return;
+	let floor = Number.POSITIVE_INFINITY;
+	for (const chapter of chapters) floor = Math.min(floor, chapter.beginSeq);
+	for (let i = trimmed.raises.length - 1; i >= 0; i--) {
+		if (isChapterBegin(trimmed.raises[i])) {
+			floor = Math.min(floor, trimmed.raises[i].body.logSeq);
+			break;
+		}
+	}
+	const asked = lowerSeq(trimmed.raises, floor);
+	if (asked > 0) trimmed.raises.splice(0, asked);
 }
 
 /**
@@ -665,7 +695,7 @@ export function useTaskEvents(options: UseTaskEventsOptions): UseTaskEventsResul
 			// Memory backstop: trim the oldest fifth in one splice (amortized;
 			// the session's segment cache makes any deep re-seek cheap).
 			if (fold.length > FOLD_CAP) {
-				trimFold(fold, FOLD_CAP / 5, trimmedRef.current);
+				trimFold(fold, FOLD_CAP / 5, trimmedRef.current, timelineRef.current?.chapters ?? []);
 				const floorSeq = fold[0].body.logSeq;
 				foldAnchorRef.current = fold[0].body.eventTime;
 				statusIndexRef.current = statusIndexRef.current.filter((snapshot) => snapshot.body.logSeq >= floorSeq);
