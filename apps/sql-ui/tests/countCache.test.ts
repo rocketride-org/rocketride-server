@@ -120,12 +120,15 @@ describe('data browser page fetch', () => {
 		assert.match(sent[0]!.sql, /LIMIT 50 OFFSET 0$/);
 	});
 
-	it('counts again when a short page does not end at the cached total, and when the table opens', async () => {
+	it('counts again when a page disagrees with the cached total, and when the table opens', async () => {
 		const size = { rows: 1200 };
 		const { session } = tableSession(size);
 		assert.equal((await fetch(session, req({ size: 100 }))).total, 1200);
 		size.rows = 1150;
 		assert.equal((await fetch(session, req({ page: 12, size: 100 }))).total, 1150);
+		// A full page with rows past the cached total counts again too.
+		size.rows = 1300;
+		assert.equal((await fetch(session, req({ page: 12, size: 100 }))).total, 1300);
 		await fetch(session, req({ filters: { code: 'a' } }));
 		// Opening the table again counts afresh, filtered totals included.
 		size.rows = 5000;
