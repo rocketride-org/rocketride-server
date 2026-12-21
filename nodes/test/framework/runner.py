@@ -24,7 +24,6 @@
 import json
 import os
 import re
-import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -54,6 +53,25 @@ def _from_env(fields: Dict[str, Any]) -> Dict[str, Any]:
         match = _ENV_VALUE.match(value) if isinstance(value, str) else None
         resolved[name] = os.environ.get(match.group(1), '') if match else value
     return resolved
+
+
+def connection_group(config: NodeTestConfig) -> Optional[str]:
+    """
+    The xdist group of a node's tests: one per connection type, so no two of them run at once.
+
+    The runner adds a connection under its type's standard name for the
+    test's person, and a person holds one connection of a type under one
+    name: two tests of one type on two workers at once would add the second
+    under a name the first holds.
+
+    Args:
+        config: The node's test configuration.
+
+    Returns:
+        ``connection-<type>`` for a node whose service declares a credential; None for one that declares none.
+    """
+    block = config.credentials
+    return f'connection-{block["type"]}' if block and block.get('type') else None
 
 
 class NodeTestRunner:
@@ -129,40 +147,57 @@ class NodeTestRunner:
 
     async def _connect_nodes(self, pipeline: Dict[str, Any]) -> None:
         """
-        Give each node whose service declares a credential a connection, chosen for the test's person.
+        Give each node that takes a connection one, named in its config.
 
-        A node's config names no connection: a run resolves one for its
-        person (their own choice for the node, else a default), and a run
-        with none is refused. So the test adds a connection of the node's
-        type to the keyring (its fields and secret fields are the node's
-        ``test.connection``, a ``${NAME}`` value read from the environment)
-        and makes it the person's own choice for the node (``use``), under
-        the key the pipeline's run reads it under (``<developerId>.<project_id>``,
-        the signed-in organization's developer id): an older connection of the
-        person's of the type (their default) is not the one used.
+        A node that takes a connection names it as the first key of its
+        config (``connection``), and a run looks the name up for its person.
+        Which nodes take one is the server's answer: a validation lists one
+        entry per node whose ``credentials`` declaration applies to its
+        config. For each type among them the test adds one connection of the
+        person's own, under the type's standard name (``types``), its fields,
+        secret fields and what it allows (``scopes``, a map by setting) from
+        the ``test.connection`` of the first node of that type (a ``${NAME}``
+        value read from the environment), and each such node names it. The
+        pipeline's components are changed in place.
 
         Args:
-            pipeline: The pipeline about to start (``project_id``, ``components``).
+            pipeline: The pipeline about to start (``components``).
         """
-        organization = (self.client.get_account_info() or {}).get('organization') or {}
-        key = f'{organization.get("developerId") or ""}.{pipeline["project_id"]}'
+        # Step 1: the nodes that take a connection, by id
+        checked = await self.client.validate(pipeline=pipeline)
+        needs = {entry['node']: entry['type'] for entry in checked.get('credentials') or []}
+        if not needs:
+            return
+
+        # Step 2: one connection of each type, under its standard name
+        names = {kind['type']: kind['standardName'] for kind in await self.client.credentials.types()}
+        added: Dict[str, str] = {}
         for component in pipeline.get('components', []):
-            provider = component.get('provider')
-            node = self.config if provider == self.config.provider else get_node_test_config(provider)
-            block = node.credentials if node else None
-            if not block:
+            kind = needs.get(component.get('id'))
+            if kind is None:
                 continue
-            connection = node.connection or {}
-            created = await self.client.credentials.create(
-                type=block['type'],
-                scope='user',
-                name=f'test-{uuid.uuid4().hex[:12]}',
-                fields=_from_env(connection.get('fields') or {}),
-                secret_fields=_from_env(connection.get('secretFields') or {}),
-            )
-            self._connections.append(created['id'])
-            await self.client.credentials.use(key, component['id'], created['id'])
-            print(f'[SETUP] Connection {created["name"]} ({block["type"]}) chosen for {component["id"]}')
+            if kind not in added:
+                provider = component.get('provider')
+                node = self.config if provider == self.config.provider else get_node_test_config(provider)
+                connection = (node.connection if node else None) or {}
+                # What the connection allows, as the test block's map names it (a model node's test allows every
+                # model); a setting the map leaves out, every one when the block names none, allows everything
+                allowed = {'scopes': connection['scopes']} if 'scopes' in connection else {}
+                created = await self.client.credentials.create(
+                    type=kind,
+                    scope='user',
+                    name=names[kind],
+                    fields=_from_env(connection.get('fields') or {}),
+                    secret_fields=_from_env(connection.get('secretFields') or {}),
+                    **allowed,
+                )
+                self._connections.append(created['id'])
+                added[kind] = created['name']
+                print(f'[SETUP] Connection {created["name"]} ({kind}) added')
+
+            # Step 3: the node names it, as the first key of its config
+            component['config'] = {'connection': added[kind], **(component.get('config') or {})}
+            print(f'[SETUP] {component["id"]} names connection {added[kind]}')
 
     async def teardown(self):
         """Tear down the test pipeline, and the connections it added."""
