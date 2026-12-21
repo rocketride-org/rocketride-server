@@ -753,6 +753,65 @@ def test_end_global_closes_and_clears(bridge, monkeypatch):
     glb.endGlobal()  # idempotent
 
 
+@pytest.mark.parametrize('starts', ['after the cleanup', 'during the cleanup'])
+def test_a_bridge_loop_that_does_not_start_in_time_fails_the_start(monkeypatch, starts):
+    """A loop whose thread has not started in time fails beginGlobal; the thread, however late, ends and the loop is closed."""
+    monkeypatch.setitem(sys.modules, 'depends', _depends_stub())
+    monkeypatch.setattr(IGlobalMod, '_START_TIMEOUT', 0.1)
+    monkeypatch.setattr(IGlobalMod, '_CLOSE_TIMEOUT', 0.1)
+    glb = IGlobal()
+    glb.glb = SimpleNamespace(
+        logicalType='rocketride.tool_laserdata_memory',
+        connConfig=_conn_config({'connection_string': 'iggy:laser@localhost:8090'}),
+    )
+    gate = threading.Event()
+    late = {}
+
+    def slow_thread(fn, *args, name=None, daemon=True):
+        # The thread is started, but its body runs only once the test opens the gate
+        def body():
+            gate.wait()
+            try:
+                late['returned'] = fn(*args)
+            except BaseException as exc:
+                late['raised'] = exc
+
+        started = threading.Thread(target=body, name=name, daemon=daemon)
+        started.start()
+        late['loop'] = glb._loop
+        return started
+
+    monkeypatch.setattr(type(glb.process), 'thread', lambda _self, fn, *a, **k: slow_thread(fn, *a, **k))
+    if starts == 'during the cleanup':
+        # The thread takes the loop after the wait gave up, before the cleanup decides who closes it
+        end = glb.endGlobal
+
+        def end_once_the_thread_took_the_loop():
+            gate.set()
+            deadline = time.monotonic() + 5
+            while not glb._loop_owner.locked() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            end()
+
+        monkeypatch.setattr(glb, 'endGlobal', end_once_the_thread_took_the_loop)
+    with pytest.raises(IGlobalMod.LaserdataError, match='did not start'):
+        glb.beginGlobal()
+    assert glb._loop is None and glb._loop_thread is None
+
+    async def noop():
+        return 1
+
+    with pytest.raises(RuntimeError, match='not open'):
+        glb.run(noop(), timeout=30)
+    gate.set()
+    deadline = time.monotonic() + 5
+    while 'returned' not in late and 'raised' not in late and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert late.get('raised') is None
+    assert 'returned' in late
+    assert late['loop'].is_closed()
+
+
 # ---------------------------------------------------------------------------
 # remember
 # ---------------------------------------------------------------------------

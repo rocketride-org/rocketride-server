@@ -1611,6 +1611,55 @@ def test_a_shared_engines_cpu_is_split_by_its_requests_thread_cpu(fake_psutil, m
     debit.assert_not_awaited()
 
 
+def test_a_long_steps_running_figure_weighs_in_every_window_and_its_close_adds_only_the_rest(fake_psutil, monkeypatch):
+    """A's one long step beside B's short ones: given running figures, each window is split by what each used in it.
+
+    The engine's snapshots carry A's open tree with the CPU its running step
+    used so far (12 s more each 15 s window), B's short requests closed (2.5 s
+    each). Each window charges A 15 * 12 / 14.5 s and B the rest; A's close,
+    3 s after its last running figure, adds those 3 s alone, never the whole
+    step again. The engine sends such running figures since its thread table
+    (rocketlib.process._THREADS); this pins the server's side of it.
+    """
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 10: 'b', 11: 'b', 12: 'b'})
+    per_window = []
+    for window, short in enumerate((10, 11, 12), start=1):
+        _window(
+            tm, 15000.0 * window, 0.0, t1=(12000.0 * window, 0.0, 0.0, False), **{f't{short}': (2500.0, 0.0, 0.0, True)}
+        )
+        _report(tm, monkeypatch)
+        per_window.append(_cpu_shares(posts))
+        posts.clear()
+    _window(tm, 48000.0, 0.0, t1=(39000.0, 0.0, 0.0, True))
+    _report(tm, monkeypatch)
+    last = _cpu_shares(posts)
+
+    for shares in per_window:
+        assert shares == pytest.approx({'a': 15.0 * 12.0 / 14.5, 'b': 15.0 * 2.5 / 14.5})
+    assert last == pytest.approx({'a': 3.0})
+    charged = sum(sum(shares.values()) for shares in per_window) + sum(last.values())
+    assert charged == pytest.approx(48.0)  # the engine's CPU once, nothing more
+
+
+def test_a_long_steps_running_figure_takes_what_a_short_caller_cannot_hold(fake_psutil, monkeypatch):
+    """A long step beside a short caller held to 1 s: given A's running figure, the excess goes to A, not to nobody.
+
+    A's step used 13 s of the 15 s window so far, B's short request 1 s. By
+    weight A pays 13.93 s and B 1.07 s, over its 1 s bound: the 0.07 s
+    over goes to A, the window's other control with weight and room. With
+    A's running step at 0, B's share would be the whole window, held to 1 s,
+    and the 14 s over would go to no one.
+    """
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 10: 'b'})
+    tm._window_room = lambda key, in_flight_ms: 1000.0 if key == 'b' else float('inf')
+    _window(tm, 15000.0, 0.0, t1=(13000.0, 0.0, 0.0, False), t10=(1000.0, 0.0, 0.0, True))
+    _report(tm, monkeypatch)
+
+    shares = _cpu_shares(posts)
+    assert shares == pytest.approx({'a': 14.0, 'b': 1.0})
+    assert sum(shares.values()) == pytest.approx(15.0)
+
+
 def test_a_window_whose_split_fails_is_split_by_the_same_thread_cpu_when_retried(fake_psutil, monkeypatch):
     """CodeRabbit (#3750, R516's AMWDU): the split fails once after each control's thread CPU was read; the retry splits 0.3 / 2.7.
 
