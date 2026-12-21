@@ -193,10 +193,11 @@ export function ConnectionCard({
 	return (
 		<div
 			style={styles.card(connected, onClick != null)}
-			// The outer div is a plain mouse target: role="button" would turn
-			// ALL descendants presentational and strip the Edit/Delete controls
-			// from the accessibility tree, so the button semantics live on the
-			// content wrapper below instead.
+			// The outer div is a plain mouse target. With role="button" on it,
+			// Edit and Delete were buttons nested inside a button and the
+			// card's accessible name, taken from its content, began
+			// "Edit Delete" (browsers still list both controls), so the button
+			// semantics live on the content wrapper below instead.
 			onClick={onClick}
 			onMouseEnter={() => setHovered(true)}
 			onMouseLeave={() => setHovered(false)}
@@ -210,9 +211,10 @@ export function ConnectionCard({
 				if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHovered(false);
 			}}
 		>
-			{/* Content wrapper carries the button semantics: its children are
-			    genuinely presentational, so role="button" is safe here (the
-			    Edit/Delete controls below keep their own roles). Focusable and
+			{/* Content wrapper carries the button semantics: it holds no
+			    control of its own, so its accessible name is the card's own
+			    text (name, address, status), and the Edit / Delete controls
+			    below are its siblings, not its descendants. Focusable and
 			    Enter / Space activate it, like a button. */}
 			<div
 				role={onClick ? 'button' : undefined}
