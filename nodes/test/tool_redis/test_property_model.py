@@ -121,7 +121,20 @@ def test_the_pool_is_built_from_the_connection_leaves(monkeypatch):
 
 def test_a_connection_value_the_node_refuses_fails_the_start(monkeypatch):
     with pytest.raises(RedisNodeError, match='not a URL'):
-        control_for(monkeypatch, {'host': 'redis://elsewhere'})
+        control_for(monkeypatch, {'host': ''})
+
+
+@pytest.mark.parametrize(
+    'host', ['redis://elsewhere', 'redis://user:pw@127.0.0.1', '127.0.0.1/x', 'rediss://user:secret@redis.example']
+)
+def test_a_host_the_node_refuses_fails_the_start_in_the_schemas_words(monkeypatch, host):
+    """A URL other than rediss://, a login or a path in the host is refused while the config resolves.
+
+    That is what validate, publish and a start run, so such a pipeline no longer starts and fails on its
+    first call; no pool is built.
+    """
+    with pytest.raises(ConfigError, match=r'"host" must be a hostname or IP address with no port'):
+        control_for(monkeypatch, {'host': host})
 
 
 def test_the_control_reads_its_namespace_and_write_gate(monkeypatch):
@@ -272,10 +285,11 @@ def validator_for(config):
 @pytest.mark.parametrize(
     'config,expected',
     [
-        # A value the node's own checks refuse, which would fail the start. key_prefix is not here:
-        # its form is in the leaf's schema, so the resolver refuses it before a warning can be made
-        # (the case below).
-        ({'host': 'rediss://user:secret@redis.example'}, 'rediss://host:port'),
+        # A value the node's own checks refuse, which would fail the start. key_prefix and a host
+        # that is a URL are not here: their form is in the leaf's schema, so the resolver refuses
+        # them before a warning can be made (the cases below). An empty host is absence to the
+        # resolver, so the node's own check is what answers it.
+        ({'host': ''}, 'host must be a nonempty hostname'),
     ],
 )
 def test_validator_warns_about_a_value_the_node_refuses(monkeypatch, config, expected):
@@ -306,16 +320,29 @@ def test_the_validator_refuses_a_key_prefix_the_schema_refuses(monkeypatch):
     assert warnings == [], 'it was refused while the config resolved, so nothing was warned about'
 
 
+def test_the_validator_refuses_a_host_the_schema_refuses(monkeypatch):
+    """Refused, not warned about, and the refusal never repeats the login it carries."""
+    warnings = []
+    monkeypatch.setattr(validator_module, 'warning', warnings.append)
+
+    with pytest.raises(ConfigError, match=r'"host" must be a hostname') as refused:
+        validator_for({'host': 'rediss://user:secret@redis.example'}).validateConfig()
+
+    assert 'secret' not in str(refused.value)
+    assert warnings == []
+
+
 def test_validator_checks_only_the_shape_when_asked(monkeypatch):
     """Shape mode drops the node's own judgements, not the schema's.
 
-    The example is the host, not the key prefix: a `pattern` IS the shape the schema asks for, so
-    the resolver checks it in this mode as it checks a type or a bound, and `key_prefix` would be
-    refused here rather than passed over.
+    The example is an empty host, which the node refuses and the schema reads as no value: a
+    `pattern` IS the shape the schema asks for, so the resolver checks it in this mode as it checks
+    a type or a bound, and a host that is a URL, or a bad `key_prefix`, would be refused here rather
+    than passed over.
     """
     warnings = []
     monkeypatch.setattr(validator_module, 'warning', warnings.append)
-    validator_for({'host': 'rediss://user:secret@redis.example'}).validateConfig(syntaxOnly=True)
+    validator_for({'host': ''}).validateConfig(syntaxOnly=True)
     assert warnings == []
     with pytest.raises(ConfigError):
         validator_for({'unknown_key': 1}).validateConfig(syntaxOnly=True)

@@ -3,6 +3,9 @@
 
 """Redis client contracts and regressions."""
 
+import json
+import re
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -25,6 +28,12 @@ from ._fixtures import tool_for
     [
         ('host', ''),
         ('host', 'redis://host'),
+        ('host', '127.0.0.1/x'),
+        ('host', 'user@127.0.0.1'),
+        ('host', 'redis host'),
+        ('host', 'host?db=1'),
+        ('host', 'localhost:6379'),
+        ('host', '[::1]'),
         ('port', True),
         ('port', 0),
         ('port', 65536),
@@ -287,6 +296,8 @@ def test_tls_url_and_prefix_rules():
         'rediss://redis.example?x=1',
         'rediss://redis.example:0',
         'rediss://redis.example:65536',
+        'rediss://redis.example?',
+        'rediss://redis.example#',
         'redis://redis.example',
     ]:
         with pytest.raises(RedisNodeError):
@@ -294,3 +305,143 @@ def test_tls_url_and_prefix_rules():
     for prefix in ['bad.dot:', 'bad*', '', 'x' * 129]:
         with pytest.raises(RedisNodeError):
             Settings.from_config({'key_prefix': prefix})
+
+
+# -- the Host setting's schema pattern says what the node accepts -------------------------------
+
+
+HOSTS = [
+    'localhost',
+    '127.0.0.1',
+    '::1',
+    'redis.example.com',
+    'rediss://redis.example',
+    'rediss://redis.example:6380',
+    'rediss://redis.example:',
+    'rediss://redis.example:00080',
+    'rediss://redis.example:65535',
+    'rediss://[::1]:6380',
+    'rediss://redis.example:0',
+    'rediss://redis.example:65536',
+    'rediss://redis.example:abc',
+    'rediss://',
+    'rediss://:6380',
+    'rediss://[::1',
+    'rediss://user:secret@redis.example',
+    'rediss://redis.example/0',
+    'rediss://redis.example?',
+    'rediss://redis.example#x',
+    'REDISS://redis.example',
+    'redis://redis.example',
+    'redis://user:pw@127.0.0.1',
+    'http://redis.example',
+    '127.0.0.1/x',
+    'x/',
+    'user@127.0.0.1',
+    'redis host',
+    ' redis.example',
+    'redis.example\t',
+    # Python's $ also matches before a final newline; the pattern must not take one the node refuses
+    'redis.example\n',
+    'rediss://redis.example:6380\n',
+    # urlsplit drops a tab or a line break inside a URL; the node refuses the URL instead
+    'rediss://\nredis.example',
+    'rediss://redis.example\t',
+    'host?',
+    'host#',
+    # A port belongs in the Port field: a colon is taken only inside an IPv6 address
+    'localhost:6379',
+    'redis.example.com:6379',
+    '10.0.0.1:6379',
+    'redis:x',
+    'beef:6379',
+    '[::1]',
+    '[::1]:6379',
+    '[h]',
+    'h[x]',
+    '2001:db8::1',
+    '2001:DB8::1',
+    '::',
+    '1:2:3:4:5:6:7:8',
+    '1:2:3:4:5:6:7:8:9',
+    '1:2:3',
+    ':::',
+    '1::2::3',
+    '12345::1',
+    '::ffff:10.0.0.1',
+    'fe80::1%en0',
+    'rediss://[1:2]',
+    'rediss://[2001:db8::1]:6380',
+    'rediss://[::ffff:1.2.3.4]',
+    'rediss://redis.example:6380:1',
+    # Python 3.12's urlsplit refuses text around a bracketed host (3.9's read the address out of it)
+    'rediss://h[::1]',
+    'rediss://[::1]h',
+    'rediss://[::1]1:2',
+    # Printable ASCII only: a Unicode space at either end, a control character, a full-width sign, a non-ASCII name
+    'localhost\u00a0',
+    '\x1clocalhost',
+    'h\x01x',
+    'rediss://\u00a0h',
+    'rediss://h\uff03x',
+    'rediss://h\uff0fx',
+    'rediss://h\uff20x',
+    'h\u00e9llo.example',
+    'rediss://h\u00e9llo.example',
+    'xn--hllo-bpa.example',
+]
+
+
+def test_a_non_ascii_host_is_refused_naming_the_xn_form():
+    with pytest.raises(RedisNodeError, match='xn-- form'):
+        Settings.from_config({'host': 'h\u00e9llo.example'})
+
+
+def test_a_host_with_a_port_is_refused_naming_the_port_field():
+    with pytest.raises(RedisNodeError, match='set the port in the Port field'):
+        Settings.from_config({'host': 'localhost:6379'})
+
+
+def test_the_ipv6_shape_takes_exactly_the_hex_addresses_python_reads():
+    """The node's IPv6 shape against ipaddress, on hex-only text (an IPv4 tail or a zone is refused, by design)."""
+    import ipaddress
+    import itertools
+
+    from nodes.tool_redis.redis_client import _IPV6
+
+    atoms = ['', '0', '1', 'ab', 'FFFF', '12345', ':', '::']
+    for parts in itertools.product(atoms, repeat=6):
+        text = ''.join(parts)
+        try:
+            ipaddress.IPv6Address(text)
+            valid = True
+        except ValueError:
+            valid = False
+        assert (_IPV6.fullmatch(text) is not None) is valid, text
+    for text in ['1:2:3:4:5:6:7:8', '1:2:3:4:5:6:7::', '::2:3:4:5:6:7:8', '1:2:3:4:5:6:7:8:9', '1::2:3:4:5:6:7:8']:
+        try:
+            ipaddress.IPv6Address(text)
+            valid = True
+        except ValueError:
+            valid = False
+        assert (_IPV6.fullmatch(text) is not None) is valid, text
+
+
+def _host_pattern() -> str:
+    text = (Path(__file__).parents[2] / 'src' / 'nodes' / 'tool_redis' / 'services.json').read_text(encoding='utf-8')
+    definition = json.loads('\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('//')))
+    return definition['propertyDefinitions']['tool_redis.host']['pattern']
+
+
+@pytest.mark.parametrize('host', HOSTS)
+def test_the_host_pattern_takes_exactly_the_hosts_the_node_takes(host):
+    """Validate, publish and a start refuse by the pattern, the first call by the node: they must agree on every host.
+
+    The one value they read differently is empty text, which the resolver reads as no value; the node refuses it.
+    """
+    try:
+        Settings.from_config({'host': host})
+        accepted = True
+    except RedisNodeError:
+        accepted = False
+    assert (re.search(_host_pattern(), host) is not None) is accepted

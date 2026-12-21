@@ -356,14 +356,34 @@ def test_a_failed_sign_in_on_the_connection_names_no_secret_and_releases_it(monk
 
 
 def test_the_save_time_check_leaves_the_connections_host_and_tls_to_the_start(monkeypatch):
-    """On a connection the node's own host and TLS are not judged: the connection's are, when the control starts."""
+    """On a connection the node's own checks of its host and TLS are not made: the connection's are, when the control starts.
+
+    The host's form is the leaf's schema, which the resolver holds in every mode; an empty host passes it and is the
+    case the node's own check would refuse.
+    """
     warnings: list = []
     monkeypatch.setattr(validator_module, 'warning', warnings.append)
     monkeypatch.setattr(validator_module, 'is_hosted', lambda: True)
     validator = IValidator()
     validator.glb = SimpleNamespace(
-        connConfig={**ON_CONNECTION, 'host': 'rediss://user:secret@redis.example', 'use_tls': False},
+        connConfig={**ON_CONNECTION, 'host': '', 'use_tls': False},
         logicalType='rocketride.tool_redis',
     )
     validator.validateConfig()
     assert warnings == []
+
+
+@pytest.mark.parametrize('host', ['rediss://user:secret@redis.example', 'redis://redis.example', 'localhost:6379'])
+def test_a_leftover_host_the_node_refuses_is_refused_on_a_connection_too(monkeypatch, host):
+    """A Host value left from before the connection still has to fit the leaf's schema, which holds in every mode.
+
+    It is refused in the schema's words, which never repeat the value (a login in the URL included).
+    """
+    from rocketlib import ConfigError
+
+    monkeypatch.setattr(validator_module, 'is_hosted', lambda: True)
+    validator = IValidator()
+    validator.glb = SimpleNamespace(connConfig={**ON_CONNECTION, 'host': host}, logicalType='rocketride.tool_redis')
+    with pytest.raises(ConfigError, match='"host" must be a hostname or IP address with no port') as refused:
+        validator.validateConfig()
+    assert 'secret' not in str(refused.value)

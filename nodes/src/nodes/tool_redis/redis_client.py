@@ -18,6 +18,15 @@ MAX_KEY_BYTES = 256
 MAX_TTL_SECONDS = 2**31 - 1
 MAX_DATABASE_INDEX = 2**31 - 1
 _MAX_REDIS_INTEGER = 2**63 - 1
+# The spaces the Host setting's schema pattern refuses anywhere in a host
+_SPACES = ' \t\n\r\f\v'
+# The characters no Redis host holds once a rediss:// URL is read: a URL's slashes, a query, a fragment, a login, spaces,
+# brackets; and a colon, outside an IPv6 address (a port belongs in the Port field)
+_NOT_IN_HOST = frozenset('/?#@[]' + _SPACES)
+# An IPv6 address in hexadecimal, the one host that holds colons (the Host setting's pattern holds the same text)
+_IPV6 = re.compile(
+    r'(([0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|([0-9A-Fa-f]{1,4}:){1,7}:|([0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}|([0-9A-Fa-f]{1,4}:){1,5}(:[0-9A-Fa-f]{1,4}){1,2}|([0-9A-Fa-f]{1,4}:){1,4}(:[0-9A-Fa-f]{1,4}){1,3}|([0-9A-Fa-f]{1,4}:){1,3}(:[0-9A-Fa-f]{1,4}){1,4}|([0-9A-Fa-f]{1,4}:){1,2}(:[0-9A-Fa-f]{1,4}){1,5}|[0-9A-Fa-f]{1,4}:(:[0-9A-Fa-f]{1,4}){1,6}|:((:[0-9A-Fa-f]{1,4}){1,7}|:))'
+)
 
 
 class RedisNodeError(ValueError):
@@ -72,6 +81,13 @@ class Settings:
             if name in cfg and type(cfg[name]) is not bool:
                 raise RedisNodeError('invalid_input', f'{name} must be a boolean.')
         host = cfg.get('host', 'localhost')
+        # A host is printable ASCII, as the Host setting's pattern holds it: a space or a control character is no
+        # part of one, and an international name is written in its xn-- form
+        if isinstance(host, str) and not all('!' <= character <= '~' for character in host):
+            raise RedisNodeError(
+                'invalid_input',
+                'host must be printable ASCII with no space: write an international name in its xn-- form.',
+            )
         if isinstance(host, str) and host.startswith('rediss://'):
             try:
                 parsed = urlsplit(host)
@@ -82,6 +98,10 @@ class Settings:
                     or parsed.path
                     or parsed.query
                     or parsed.fragment
+                    # An empty query or fragment ("rediss://host?") is still one (a tab or a line break, which
+                    # urlsplit drops, is refused above as no printable ASCII)
+                    or '?' in host
+                    or '#' in host
                 ):
                     raise ValueError()
                 cfg['host'] = parsed.hostname
@@ -92,13 +112,19 @@ class Settings:
                     'invalid_input', 'Use rediss://host:port without credentials, path or query.'
                 ) from None
         result = cls(**cfg)
+        # A host is a name or an address: a scheme (its "//"), a path, a query, a fragment, a login or a space in
+        # one would never reach Redis. The Host setting's schema pattern refuses the same characters.
         if (
             not isinstance(result.host, str)
             or not result.host.strip()
             or result.host != result.host.strip()
-            or '://' in result.host
+            or any(character in _NOT_IN_HOST for character in result.host)
         ):
             raise RedisNodeError('invalid_input', 'host must be a nonempty hostname or IP address, not a URL.')
+        if ':' in result.host and not _IPV6.fullmatch(result.host):
+            raise RedisNodeError(
+                'invalid_input', 'host must be a hostname or IP address with no port: set the port in the Port field.'
+            )
         integer(result.port, 'port', 1, 65535)
         integer(result.db, 'db', 0, MAX_DATABASE_INDEX)
         integer(result.default_ttl_seconds, 'default_ttl_seconds', 0, MAX_TTL_SECONDS)
