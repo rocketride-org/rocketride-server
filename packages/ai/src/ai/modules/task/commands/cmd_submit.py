@@ -343,8 +343,13 @@ class SubmitCommands(DAPConn):
         version = control.version if may_look_again else only_version
         if data is None:
             # The SDK opens on the id this answers, so the run is checked here, as an admission checks it, once a
-            # re-check reading whether its version was deleted has its answer
-            await self._server.wait_version_read(control)
+            # re-check reading whether its version was deleted has its answer. The run is held during the wait, so
+            # its idle time cannot end it; the wait is no activity (the SDK's open is)
+            control.begin_request(activity=False)
+            try:
+                await self._server.wait_version_read(control)
+            finally:
+                control.end_request(activity=False)
             require_session(self, epoch, _SESSION_CHANGED)
             self._server.refuse_lost(control, version)
             # The params are admitted on the version the reply names: no await since the wait, in which the run may
@@ -357,29 +362,35 @@ class SubmitCommands(DAPConn):
         # refused before a dormant engine is started for it
         refuse_data_to_self_driven(control)
 
-        # Step 3: the engine (started again if it stopped, after the team
-        # re-check), ready; the request is in flight through this control
-        # until it returns, so its ttl cannot expire it mid-flight, the wait
-        # for running included
-        task = await engine_for(
-            self,
-            control,
-            'task.data',
-            epoch=epoch,
-            refusal=_SESSION_CHANGED,
-            data=True,
-            recheck=lambda: self._server.refuse_lost(control, version),
-        )
+        # Step 3: the request is in flight through this control until it
+        # returns, so its ttl cannot expire it mid-flight, the waits for a
+        # history read and for running included. It is activity once it is
+        # admitted: one refused extends neither idle clock
+        control.begin_request(activity=False)
+        task: Optional['TaskEngine'] = None
         # One server-minted request id for the whole round trip: the open is
         # idempotent on it (ALB seam 7) and every frame's _caller carries it
         correlation_id = uuid.uuid4().hex
-        control.begin_request()
         admitted_now = False
         try:
+            # A re-check reading whether the run's version was deleted answers before a stopped engine is started
+            # for the request
+            deadline = await self._server.wait_version_read(control)
+            self._server.refuse_deleted(control)
+            # The engine (started again if it stopped, after the team re-check), ready
+            task = await engine_for(
+                self,
+                control,
+                'task.data',
+                epoch=epoch,
+                refusal=_SESSION_CHANGED,
+                data=True,
+                recheck=lambda: self._server.refuse_lost(control, version),
+            )
             await wait_running(task)
-            # A re-check reading whether the run's version was deleted answers first: a request on a deleted
-            # version is refused below, before its frame
-            await self._server.wait_version_read(control)
+            # And again for the version the run is on now: a request on a deleted version is refused below, before
+            # its frame
+            await self._server.wait_version_read(control, deadline)
             # Step 4: admitted with no await since those waits, so a
             # restart that moved the control meanwhile refuses it (send again)
             # instead of racing the drain of the engine it resolved. The
@@ -392,11 +403,16 @@ class SubmitCommands(DAPConn):
             dispatch = getattr(self, 'deploy_dispatch', False) is True
             self._server.admit_binding(control, task, correlation_id, caller, dispatch=dispatch, version=version)
             admitted_now = True
+            # The admitted request is activity from here, and again at its end (_end)
+            control.touch()
             return _Begun(control, stamps(), admitted, task, correlation_id)
         except BaseException:
-            # A request refused at its admission (its version deleted during the wait, its run moved) was no
+            # A request refused before or at its admission (its version deleted during a wait, its run moved) was no
             # activity: its end does not extend the run's ttl
-            await self._end(control, task, correlation_id, activity=admitted_now)
+            if task is None:
+                control.end_request(activity=False)
+            else:
+                await self._end(control, task, correlation_id, activity=admitted_now)
             raise
 
     async def _end(

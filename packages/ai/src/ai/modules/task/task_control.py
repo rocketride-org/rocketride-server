@@ -2001,16 +2001,22 @@ class TaskControl:
         """
         return now - self.subscription_allowed_at < CONST_SPEND_ALLOW_SECONDS
 
-    def begin_request(self) -> None:
+    def begin_request(self, *, activity: bool = True) -> None:
         """
         A request starts running through this control: activity, and the idle clock is held.
 
         The server's TTL pass never releases a control with a request in
         flight, whatever its idle time says: the request may outlive the ttl
         without touching the control (a long write, a slow pipeline).
+
+        Args:
+            activity: False for a request not admitted yet (it waits for its engine, or for a history read): the
+                control and its engine are held as for any request, and neither idle clock moves until its admission
+                (``touch``), so a request refused there extends neither the run's ttl nor its engine's.
         """
         self.inflight += 1
-        self.touch()
+        if activity:
+            self.touch()
 
     def end_request(self, *, activity: bool = True) -> None:
         """

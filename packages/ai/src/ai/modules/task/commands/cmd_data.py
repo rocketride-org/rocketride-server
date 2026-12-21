@@ -539,35 +539,41 @@ class DataCommands(DAPConn):
             require_session(self, epoch, _SESSION_CHANGED)
             # What _new_binding checks (payment, params) stands for this version; a name that gives one is held to it
             version = control.version if may_look_again else only_version
-            frame = await self._new_binding(control, arguments, account, epoch, version)
-            if may_look_again:
-                # The wait for a starting engine comes before the admission, not after it: a copy withdrawn or
-                # moved during it has not had the request, so the call may still go to another
-                control.begin_request()
-                try:
-                    await wait_running(frame.engine)
-                except Exception as error:
-                    # A one-frame request whose engine never ran is a failed request of the run, as by a rooted name
-                    # (whose wait is in _forward): counted once the call answers with this error, so never on a copy
-                    # the call leaves for another (on_rrext_process)
-                    if arguments.get('subcommand') == 'process':
-                        error.failed_process_on = control
-                    raise
-                finally:
-                    # The wait is no activity of its own: an admitted request is from its frame on (_forward), and
-                    # one refused at its admission (its version deleted during the wait) does not extend the ttl
-                    control.end_request(activity=False)
-            # A re-check reading whether the run's version was deleted answers first: a request on a deleted
-            # version is refused below, before its frame, and a call by name may look again
-            await self._server.wait_version_read(control)
-            require_session(self, epoch, _SESSION_CHANGED)
-            # The deploy dispatch is known by its connection (TaskConn.deploy_dispatch),
-            # never by the credential; a connection that does not say so is not it
-            dispatch = getattr(self, 'deploy_dispatch', False) is True
-            self._server.admit_binding(
-                control, frame.engine, frame.correlation_id, account, dispatch=dispatch, version=version
-            )
-            return control, frame
+            # The request holds the run until its admission, so the run's idle time cannot end it during the waits
+            # below. The waits are no activity: an admitted request is from its frame on (_forward), and one refused
+            # at its admission (its version deleted meanwhile) extends neither idle clock
+            control.begin_request(activity=False)
+            try:
+                # A re-check reading whether the run's version was deleted answers before a stopped engine is
+                # started for the request (_new_binding refuses a deleted version first)
+                deadline = await self._server.wait_version_read(control)
+                require_session(self, epoch, _SESSION_CHANGED)
+                frame = await self._new_binding(control, arguments, account, epoch, version)
+                if may_look_again:
+                    # The wait for a starting engine comes before the admission, not after it: a copy withdrawn or
+                    # moved during it has not had the request, so the call may still go to another
+                    try:
+                        await wait_running(frame.engine)
+                    except Exception as error:
+                        # A one-frame request whose engine never ran is a failed request of the run, as by a rooted
+                        # name (whose wait is in _forward): counted once the call answers with this error, so never
+                        # on a copy the call leaves for another (on_rrext_process)
+                        if arguments.get('subcommand') == 'process':
+                            error.failed_process_on = control
+                        raise
+                # And again for the version the run is on now: a request on a deleted version is refused below,
+                # before its frame, and a call by name may look again
+                await self._server.wait_version_read(control, deadline)
+                require_session(self, epoch, _SESSION_CHANGED)
+                # The deploy dispatch is known by its connection (TaskConn.deploy_dispatch),
+                # never by the credential; a connection that does not say so is not it
+                dispatch = getattr(self, 'deploy_dispatch', False) is True
+                self._server.admit_binding(
+                    control, frame.engine, frame.correlation_id, account, dispatch=dispatch, version=version
+                )
+                return control, frame
+            finally:
+                control.end_request(activity=False)
 
         if subcommand in ('open', 'tool', 'process'):
             # The retired team option is refused on every frame that starts a

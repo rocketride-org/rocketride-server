@@ -244,18 +244,18 @@ async def test_a_request_refused_after_its_wait_for_the_engine_does_not_keep_the
         # waits for its engine); version 2 is published and version 1 deleted during that wait
         rungs.publish(ME, 1)
         control, target, door = await _fire(rungs), LISTENER, 'tool'
-    engine, clocks = control.task, []
+    engine = control.task
 
     async def deleted():
         rungs.publish(ME, 2)
         await _delete(rungs, history)
-        clocks.append((control.last_activity, engine._last_activity))
 
     _once(monkeypatch, TaskEngine, 'wait_for_running', deleted)
+    clocks = (control.last_activity, engine._last_activity)
     with pytest.raises(TaskError) as refused:
         await _call(rungs, door, target)
     assert refused.value.code == TaskError.NOT_REGISTERED
-    assert clocks == [(control.last_activity, engine._last_activity)] and not control.inflight
+    assert (control.last_activity, engine._last_activity) == clocks and not control.inflight
 
 
 @pytest.mark.parametrize('door', ['submit', 'tool'])
@@ -931,6 +931,8 @@ async def test_a_request_during_the_history_read_after_a_gap_waits_for_its_answe
     await _turns()
     assert asked == [('org-1', NAME, 1)]
     other.sent.clear()
+    control = other.ts._task_control[token]
+    clocks = (control.last_activity, control.task._last_activity)
 
     if door == 'stream':
         request = asyncio.ensure_future(_call(other, name=token, data=None))
@@ -945,6 +947,8 @@ async def test_a_request_during_the_history_read_after_a_gap_waits_for_its_answe
             await request
         _refused_as_deleted(refused.value)
         assert other.sent == []
+        # The refused request moved neither idle clock
+        assert (control.last_activity, control.task._last_activity) == clocks and not control.inflight
         # Refused before any frame: the name finds the published version
         assert (await _call(other))['version'] == 2
     else:
@@ -952,6 +956,71 @@ async def test_a_request_during_the_history_read_after_a_gap_waits_for_its_answe
         await request
         assert other.ts._versions_deleted == frozenset()
         assert other.ts._versions_unread == (frozenset() if answer is False else {('org-1', NAME, 1)})
+    await _settle(other.ts)
+
+
+@pytest.mark.parametrize('door', ['submit', 'open', 'process', 'tool'])
+async def test_a_stopped_engine_is_not_started_again_before_the_history_read_after_a_gap_answers(
+    rungs, history, bus, monkeypatch, door
+):
+    """D7: before, the request started the engine of the deleted version, and was refused only at its admission."""
+    from ai.modules.task.types import EngineState
+
+    other = await _other_process(rungs)
+    token = await _run_on_1(other)
+    control = other.ts._task_control[token]
+    control.task.state, control.task.dormant_reason = EngineState.STOPPED, 'ttl'
+    other.ts._drop_engine(control.task)
+    build = MagicMock()
+    monkeypatch.setattr(other.ts, '_new_engine', build)
+    _forget(rungs, history)
+    asked, read = _history_held_back(monkeypatch)
+    bus._subscribers.gap()
+    await _turns()
+    assert asked == [('org-1', NAME, 1)]
+
+    request = asyncio.ensure_future(_call(other, door, token))
+    await _turns()
+    build.assert_not_called()
+    assert not request.done()
+    read(True)
+    with pytest.raises(TaskError) as refused:
+        await request
+    _refused_as_deleted(refused.value)
+    build.assert_not_called()
+    assert not control.inflight
+    await _settle(other.ts)
+
+
+@pytest.mark.parametrize('by', ['id', 'name'])
+@pytest.mark.parametrize('door', ['submit', 'stream', 'open', 'process', 'tool'])
+async def test_a_request_waiting_for_the_history_read_keeps_its_run_past_its_idle_time(
+    rungs, history, bus, monkeypatch, door, by
+):
+    """Before, a run whose idle time ran out during the wait was ended, and the request refused or sent to a new run."""
+    other = await _other_process(rungs)
+    other.publish(ME, 1)
+    token = (await _call(other))['token']
+    control = other.ts._task_control[token]
+    _, read = _history_held_back(monkeypatch)
+    bus._subscribers.gap()
+    await _turns()
+    other.sent.clear()
+
+    name = token if by == 'id' else ADDRESS
+    if door == 'stream':
+        request = asyncio.ensure_future(_call(other, name=name, data=None))
+    else:
+        request = asyncio.ensure_future(_call(other, door, name))
+    await _turns()
+    assert not request.done()
+
+    # The run's idle time runs out while the request waits: the run stays, and the request is taken on it
+    await other.ts._ttl_cycle(now=control.last_activity + control.ttl + 1)
+    read(False)
+    answer = await asyncio.wait_for(request, 5)
+    assert answer.get('token', token) == token and other.ts._task_control.get(token) is control and control.live
+    assert not control.inflight
     await _settle(other.ts)
 
 
@@ -1081,6 +1150,38 @@ async def test_a_request_waits_for_history_reads_no_longer_than_the_read_timeout
     finally:
         request.cancel()
         await going
+        read(None)
+        await _settle(other.ts)
+        if other.ts._versions_retry is not None:
+            other.ts._versions_retry.cancel()
+
+
+@pytest.mark.parametrize('door', ['submit', 'tool'])
+async def test_a_request_waits_for_history_reads_no_longer_than_the_read_timeout_over_both_its_waits(
+    rungs, history, bus, monkeypatch, door
+):
+    """The wait before the engine ran out; a read that begins before the wait at the admission does not begin a new one."""
+    from ai.modules.task import task_server as task_server_module
+    from ai.modules.task.task_server import TaskServer
+
+    monkeypatch.setattr(task_server_module, 'CONST_VERSION_READ_TIMEOUT', 0.05)
+    monkeypatch.setattr(task_server_module, 'warning', lambda *_: None)
+    other = await _other_process(rungs)
+    token = await _run_on_1(other)
+    _, read = _history_held_back(monkeypatch)
+    bus._subscribers.gap()
+    await _turns()
+
+    async def another_gap():
+        """The bus goes away again while the engine is looked up: its read would hold a new wait for a minute."""
+        monkeypatch.setattr(task_server_module, 'CONST_VERSION_READ_TIMEOUT', 60)
+        bus._subscribers.gap()
+        await _turns()
+
+    _once(monkeypatch, TaskServer, 'ensure_engine', another_gap)
+    try:
+        assert (await asyncio.wait_for(_call(other, door, token), 5)) is not None
+    finally:
         read(None)
         await _settle(other.ts)
         if other.ts._versions_retry is not None:

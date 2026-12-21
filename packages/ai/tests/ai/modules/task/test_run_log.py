@@ -1096,6 +1096,38 @@ async def test_an_event_the_disk_refused_partway_stays_ahead_of_the_move_marker_
 
 
 @pytest.mark.asyncio
+async def test_a_move_marker_that_fills_the_segment_is_in_the_log_once_when_closing_the_segment_fails(
+    istore, spool_root, monkeypatch
+):
+    """The marker is written whole and the move is done: the segment it filled closes with the next event."""
+    from types import SimpleNamespace
+
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append(stamp(output_event('x')))
+    monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', writer._active_bytes + 1)
+    move = {'user': 'user-1', 'controlId': '=control/1', 'fromVersion': 1, 'toVersion': 2}
+    control = SimpleNamespace(unlogged_moves=[move])
+    seal = writer._seal_active
+
+    def seal_refused_while_the_move_is_written():
+        if control.unlogged_moves:
+            raise OSError('closing the segment failed')
+        seal()
+
+    monkeypatch.setattr(writer, '_seal_active', seal_refused_while_the_move_is_written)
+
+    run_log.record_moves(control, writer)
+    assert control.unlogged_moves == []
+    run_log.record_moves(control, writer)
+    writer.append(stamp(output_event('y')))
+    assert len(writer._control.get('segments', [])) == 1
+
+    events = await read_stream_lines(istore, spool_root)
+    assert [e['body'].get('output') or e['body'].get('action') for e in events] == ['run-begin', 'x', 'restart', 'y']
+
+
+@pytest.mark.asyncio
 async def test_a_reader_never_takes_an_opening_writers_empty_catalog(istore, spool_root):
     """While a writer's open awaits storage, a reader of the stream reads the persisted history, not the
     writer's not-yet-loaded catalog.
