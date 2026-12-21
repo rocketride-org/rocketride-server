@@ -260,7 +260,9 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         return (
             'Outside a transaction (a standalone call, or a pipe without begin) the statement is committed when it '
             'succeeds and rolled back when it fails. After begin on an open pipe it runs in that transaction. BEGIN, '
-            'COMMIT and ROLLBACK sent here do what those tools do, and need an open pipe as they do. A '
+            'COMMIT and ROLLBACK sent here do what those tools do, and need an open pipe as they do; on PostgreSQL, '
+            'while a transaction is open, a text of several statements one of which starts or ends a transaction '
+            'is refused: send them one call each. A '
             'failed statement inside a transaction rolls nothing back and leaves the transaction open: recover '
             'with rollback, or rollback to savepoint <name>, before sending more work on that pipe. On PostgreSQL '
             'a statement the database refuses leaves the transaction aborted until you do, and commit is refused. '

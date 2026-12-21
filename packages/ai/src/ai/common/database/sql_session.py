@@ -56,7 +56,7 @@ from sqlalchemy import MetaData, Table as SQLTable, insert
 from sqlalchemy.exc import NoSuchTableError, SQLAlchemyError
 
 from .db_connection import PipeConnection, exec_as_written
-from .statements import StatementError, _block_comment, _skip_gap
+from .statements import _SEMI, _W, StatementError, _block_comment, _check_text, _lex, _skip_gap
 
 # ============================================================================
 # Transaction control sent as SQL
@@ -181,6 +181,85 @@ def transaction_control(sql: str, dialect: str) -> Optional[Tuple[str, bool]]:
         if match:
             return tool, not (match[1] or ran)
     return None
+
+
+# The first words of a statement that starts or ends a transaction on PostgreSQL; ROLLBACK and PREPARE are read on
+_CONTROL_WORDS = frozenset(('begin', 'start', 'commit', 'end', 'abort'))
+
+# CREATE FUNCTION or PROCEDURE, with OR REPLACE or without: a body of PostgreSQL 14 (BEGIN ATOMIC ... END) holds
+# statements of its own, so a ; inside it ends no statement of the text
+_ROUTINE_HEADS = (('create', 'function'), ('create', 'procedure'))
+_REPLACING_HEADS = (('create', 'or', 'replace', 'function'), ('create', 'or', 'replace', 'procedure'))
+
+# What a text of several statements that would end the pipe's transaction gets, before anything is sent
+_SEVERAL_WITH_AN_END = (
+    'This text holds several statements, and one of them starts or ends a transaction: inside the transaction open '
+    'on this pipe it would end that transaction, and the commit or rollback after it would keep or undo nothing. '
+    'Send them one call each (a plain BEGIN, COMMIT or ROLLBACK does what its tool does). Nothing was sent, and the '
+    'transaction is as it was.'
+)
+
+
+def _starts_or_ends(words: List[str]) -> bool:
+    """Whether a statement's first words start or end a transaction: savepoint statements and SET TRANSACTION do not."""
+    if words[:1] and words[0] in _CONTROL_WORDS:
+        return True
+    if words[:1] == ['rollback']:
+        rest = words[2:] if words[1:2] in (['work'], ['transaction']) else words[1:]
+        return rest[:1] != ['to']
+    return words[:2] == ['prepare', 'transaction']
+
+
+def several_with_an_end(sql: str) -> bool:
+    """Read a PostgreSQL text as the server splits it: several statements, one of which starts or ends a transaction?
+
+    Statements are split at a ; outside strings, comments, dollar quotes and parentheses, and outside the body of a
+    CREATE FUNCTION or PROCEDURE (BEGIN ATOMIC ... END, CASE ... END inside it), as psql splits them.
+
+    Args:
+        sql: What a caller sent with ``execute``.
+
+    Returns:
+        True for more than one statement with such a statement among them. False otherwise, and for a text the
+        scanner cannot read: PostgreSQL reads the whole of a text before it runs any of it, so one it cannot read
+        runs nothing.
+    """
+    heads: List[List[str]] = []
+    words: List[str] = []
+    began, routine, depth, parens = False, False, 0, 0
+    try:
+        _check_text(sql)
+        for kind, start, end in _lex(sql, True):
+            # A ; at the top of a statement ends it
+            if kind == _SEMI:
+                if began and not (depth or parens):
+                    heads.append(words)
+                    words, began, routine, depth, parens = [], False, False, 0, 0
+                continue
+            began = True
+            if kind != _W:
+                # Parentheses as psql counts them: a ) with none open closes nothing
+                if sql[start:end] == '(':
+                    parens += 1
+                elif sql[start:end] == ')' and parens:
+                    parens -= 1
+                continue
+            word = sql[start:end].lower()
+            # The first four words: the statement's head
+            if len(words) < 4:
+                words.append(word)
+                routine = routine or tuple(words[:2]) in _ROUTINE_HEADS or tuple(words) in _REPLACING_HEADS
+            # Inside a routine's head, BEGIN opens a body, CASE within it another level, and END closes one
+            if routine and not parens:
+                if word == 'begin' or (word == 'case' and depth):
+                    depth += 1
+                elif word == 'end' and depth:
+                    depth -= 1
+    except StatementError:
+        return False
+    if began:
+        heads.append(words)
+    return len(heads) > 1 and any(_starts_or_ends(head) for head in heads)
 
 
 # ============================================================================
@@ -497,10 +576,11 @@ class SqlSession(ABC):
         """Return the SQLAlchemy dialect name the database speaks (``postgresql``, ``sqlite``, ``mysql``, ...)."""
 
     def transaction_control(self, sql: str) -> Optional[Tuple[str, bool]]:
-        """Read ``sql`` as a transaction's start or end (:func:`transaction_control`), asking no server.
+        """Read ``sql`` as a transaction's start or end (:func:`transaction_control`), as the database reads it.
 
-        The default reads it as either of the database door's two dialects does: asking the door which one it
-        speaks would take a request.
+        The default serves the database door, whose database speaks PostgreSQL or SQLite. The text is read both ways
+        first, and the door is asked which it speaks (a request) only when the two readings differ, which takes a
+        comment PostgreSQL nests and SQLite does not, or a line SQLite's comment runs on past a carriage return.
 
         Args:
             sql: What a caller sent with ``execute``.
@@ -508,7 +588,10 @@ class SqlSession(ABC):
         Returns:
             The tool it stands for and whether it is the plain form; None for anything else.
         """
-        return transaction_control(sql, 'postgresql') or transaction_control(sql, 'sqlite')
+        as_postgres, as_sqlite = transaction_control(sql, 'postgresql'), transaction_control(sql, 'sqlite')
+        if as_postgres == as_sqlite:
+            return as_postgres
+        return transaction_control(sql, self.dialect())
 
     @abstractmethod
     def execute(self, sql: str, params: Optional[list], row_mode: str, max_rows: int) -> dict:
@@ -724,21 +807,28 @@ class EngineSqlSession(SqlSession):
 
         A BEGIN, COMMIT or ROLLBACK is the pipe's own begin or finish, as the database door reads it: sent as any
         other statement, BEGIN would be a unit of its own that ends at once, and what follows it would be saved
-        statement by statement with nothing left for ROLLBACK to undo.
+        statement by statement with nothing left for ROLLBACK to undo. On PostgreSQL, which runs every statement of
+        a text, a text of several that starts or ends a transaction is refused while one is open on the pipe: its
+        COMMIT would save the pipe's transaction, and the commit or rollback after it would answer for nothing.
 
         Raises:
-            ValueError: One of them with options, which begin and finish take none of; nothing is sent.
+            ValueError: One of them with options, which begin and finish take none of, or such a text of several
+                statements; nothing is sent.
         """
         control = self.transaction_control(sql) if self._transactional else None
         if control is None:
-            return self.pipe_connection.execute(sql, params, row_mode, max_rows)
+            # Read under the pipe's lock, so no begin on another call lands between the reading and the send
+            with self.pipe_connection.held():
+                if self.in_transaction and self.dialect() == 'postgresql' and several_with_an_end(sql):
+                    raise ValueError(_SEVERAL_WITH_AN_END)
+                return self.pipe_connection.execute(sql, params, row_mode, max_rows)
         tool, plain = control
         if not plain:
             raise ValueError(_PLAIN_BEGIN if tool == 'begin' else _PLAIN_END.format(verb=tool.upper(), tool=tool))
         if tool == 'begin':
             self.begin()
         else:
-            self.finish(commit=tool == 'commit')
+            self.pipe_connection.finish(commit=tool == 'commit', as_sql=True)
         return {'rows': [], 'affected_rows': 0}
 
     def read(self, sql: str, max_rows: Optional[int] = None) -> List[dict]:

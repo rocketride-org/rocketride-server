@@ -177,6 +177,7 @@ def test_mariadb_is_read_as_mysql_and_an_unknown_database_as_postgresql():
     assert transaction_control('END', 'cockroachdb') == ('commit', True)
 
 
+@pytest.mark.full
 @pytest.mark.parametrize('dialect', ALL)
 @pytest.mark.parametrize('shape', ['/*', '/* /* */', '-- \n', '/*!', '/**/', 'begin ', ' ', '#\n', ';'])
 def test_reading_a_long_text_takes_linear_time(shape, dialect):
@@ -316,6 +317,60 @@ def test_an_end_with_no_transaction_open_is_refused(glb, end):
     a.endInstance()
 
 
+@pytest.mark.parametrize('end', ['COMMIT', 'ROLLBACK'])
+def test_a_write_after_an_end_sent_as_sql_takes_the_code_away(glb, end):
+    """An SDK transaction handle's sequence: an end sent as SQL, an INSERT, then the commit tool.
+
+    The handle still takes statements after the end, and the INSERT is committed by itself, so no refusal after it
+    may carry the code an SDK reads as "nothing was committed".
+    """
+    a = pipe(glb)
+    _run(a, 'BEGIN')
+    _run(a, end)
+    # With nothing sent after it, a rollback ended a transaction that wrote nothing: the code stays
+    if end == 'ROLLBACK':
+        with pytest.raises(ValueError) as nothing:
+            a.commit({})
+        assert nothing.value.code == TRANSACTION_NOT_COMMITTED
+    _run(a, _insert('kept'))
+    assert committed(glb) == ['kept']
+    for finish in ('commit', 'rollback'):
+        with pytest.raises(ValueError, match='may be in the database') as refused:
+            getattr(a, finish)({})
+        assert getattr(refused.value, 'code', None) is None
+    # The next begin clears it: after a transaction that wrote nothing and was ended by the tool, which ends an SDK
+    # handle with it, the refusal carries the code again, as before
+    a.begin({})
+    a.rollback({})
+    _run(a, _insert('tool'))
+    with pytest.raises(ValueError) as again:
+        a.commit({})
+    assert again.value.code == TRANSACTION_NOT_COMMITTED
+    a.endInstance()
+
+
+@pytest.mark.parametrize('lost_at', ['rollback', 'statement'])
+def test_a_rollback_sent_as_sql_after_a_lost_connection_still_ends_the_transaction_as_sql(glb, lost_at):
+    """The connection went before the ROLLBACK, or under a statement before it: a write after it is a unit."""
+    a = pipe(glb)
+    _run(a, 'BEGIN')
+    a._sqlSession().pipe_connection._conn.invalidate()
+    if lost_at == 'rollback':
+        with pytest.raises(RuntimeError, match='lost'):
+            _run(a, 'ROLLBACK')
+    else:
+        # The statement meets the loss and sends nothing; the ROLLBACK acknowledges the transaction it ended
+        with pytest.raises(RuntimeError, match='lost'):
+            _run(a, 'SELECT 1')
+        assert _run(a, 'ROLLBACK') == NO_ROWS
+    _run(a, _insert('kept'))
+    assert committed(glb) == ['kept']
+    with pytest.raises(ValueError, match='may be in the database') as refused:
+        a.commit({})
+    assert getattr(refused.value, 'code', None) is None
+    a.endInstance()
+
+
 @pytest.mark.parametrize(
     ('sql', 'dialect', 'advice'),
     [
@@ -341,6 +396,150 @@ def test_a_form_with_options_is_refused_and_changes_nothing(glb, monkeypatch, sq
         assert committed(glb) == []
         _run(a, 'COMMIT')
         assert committed(glb) == ['a']
+    a.endInstance()
+
+
+#: Texts of several statements, one of which starts or ends a transaction as PostgreSQL reads them
+SEVERAL_WITH_AN_END = [
+    "INSERT INTO t (v) VALUES ('b'); COMMIT",
+    "INSERT INTO t (v) VALUES ('b'); ROLLBACK",
+    "COMMIT; INSERT INTO t (v) VALUES ('b')",
+    "BEGIN; INSERT INTO t (v) VALUES ('b'); COMMIT",
+    'SELECT 1; END',
+    'SELECT 1; abort work',
+    'SELECT 1; /* a comment */ commit AND CHAIN;',
+    'SELECT 1; START TRANSACTION',
+    "SELECT 1; PREPARE TRANSACTION 'x'",
+    'SELECT 1; ROLLBACK PREPARED $$x$$',
+    'SELECT 1;\nEND TRANSACTION -- last',
+    # A function body of PostgreSQL 14 holds its own statements: the END after it is a statement of its own
+    'CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END; COMMIT',
+    # A parameter named begin opens no body: only the BEGIN outside the parentheses does
+    'CREATE FUNCTION f(begin int) RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END; COMMIT',
+]
+
+#: Texts of several statements that start and end no transaction: each is sent as written, as before
+SEVERAL_WITHOUT_ONE = [
+    "INSERT INTO t (v) VALUES ('b'); SELECT 1",
+    "SAVEPOINT s; INSERT INTO t (v) VALUES ('b'); ROLLBACK TO SAVEPOINT s; RELEASE s",
+    'SELECT 1; ROLLBACK WORK TO s',
+    "SELECT 'x; COMMIT'; SELECT 2",
+    'SELECT 1; SELECT $$; COMMIT$$',
+    'SELECT 1; /* COMMIT */ SELECT 2 -- ; COMMIT',
+    'SET TRANSACTION READ ONLY; SELECT 1',
+    'SELECT 1; SELECT "end"',
+    'DO $$ BEGIN COMMIT; END $$; SELECT 1',
+    # A function body of PostgreSQL 14: the END inside it closes BEGIN ATOMIC (or a CASE), never a transaction
+    'CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END; SELECT 2',
+    'CREATE OR REPLACE PROCEDURE p() LANGUAGE sql BEGIN ATOMIC SELECT CASE WHEN true THEN 1 END; SELECT 2; END',
+    # One statement: a plain end is the tool's own, and anything else is the database's to answer
+    "INSERT INTO t (v) VALUES ('b');",
+    'COMMIT,',
+    # What the scanner cannot read is the database's to refuse, before it runs any of it
+    "SELECT 1; COMMIT; SELECT 'never closed",
+]
+
+
+def _postgres_pipe(glb, monkeypatch):
+    """A pipe whose session reads as PostgreSQL, and the texts its connection was sent."""
+    a = pipe(glb)
+    session = a._sqlSession()
+    monkeypatch.setattr(session, 'dialect', lambda: PG)
+    sent = []
+    send = session.pipe_connection.execute
+
+    def record(text, *rest):
+        sent.append(text)
+        # The file is SQLite, which runs one statement a call: only the test's own write runs there
+        return send(text, *rest) if text == _insert('a') else NO_ROWS
+
+    monkeypatch.setattr(session.pipe_connection, 'execute', record)
+    return a, sent
+
+
+@pytest.mark.parametrize('sql', SEVERAL_WITH_AN_END)
+def test_inside_a_transaction_a_text_that_would_end_it_is_refused_and_changes_nothing(glb, monkeypatch, sql):
+    """The bug: on PostgreSQL its COMMIT saved the pipe's whole transaction, and a rollback after it undid nothing."""
+    a, sent = _postgres_pipe(glb, monkeypatch)
+    _run(a, 'BEGIN')
+    _run(a, _insert('a'))
+    del sent[:]
+    with pytest.raises(ValueError, match='several statements') as refused:
+        _run(a, sql)
+    assert 'Nothing was sent' in str(refused.value)
+    assert sent == []
+    # The transaction is as it was: still open, and the rollback undoes its write
+    assert a._sqlSession().in_transaction
+    _run(a, 'ROLLBACK')
+    assert committed(glb) == []
+    a.endInstance()
+
+
+@pytest.mark.parametrize('sql', SEVERAL_WITHOUT_ONE)
+def test_inside_a_transaction_any_other_text_is_sent_as_written(glb, monkeypatch, sql):
+    """Savepoints, strings, comments, dollar quotes and function bodies hide no end."""
+    a, sent = _postgres_pipe(glb, monkeypatch)
+    _run(a, 'BEGIN')
+    del sent[:]
+    _run(a, sql)
+    assert sent == [sql]
+    a.endInstance()
+
+
+@pytest.mark.parametrize('sql', SEVERAL_WITH_AN_END)
+@pytest.mark.parametrize('opened', [True, False], ids=['open-pipe', 'no-pipe'])
+def test_outside_a_transaction_a_whole_text_is_sent_as_written(glb, monkeypatch, sql, opened):
+    """With no transaction open there is none to end: the text runs as it is written, as before."""
+    a = pipe(glb, opened=opened)
+    session = a._sqlSession()
+    monkeypatch.setattr(session, 'dialect', lambda: PG)
+    sent = []
+    monkeypatch.setattr(session.pipe_connection, 'execute', lambda text, *rest: sent.append(text) or NO_ROWS)
+    _run(a, sql)
+    assert sent == [sql]
+    a.endInstance()
+
+
+@pytest.mark.parametrize('dialect', [MYSQL, SQLITE])
+def test_on_other_databases_several_statements_are_the_databases_to_refuse(glb, monkeypatch, dialect):
+    """MySQL, MariaDB and SQLite run one statement a call: the text is sent, and the database refuses it."""
+    a = pipe(glb)
+    session = a._sqlSession()
+    monkeypatch.setattr(session, 'dialect', lambda: dialect)
+    _run(a, 'BEGIN')
+    sent = []
+    monkeypatch.setattr(session.pipe_connection, 'execute', lambda text, *rest: sent.append(text) or NO_ROWS)
+    _run(a, SEVERAL_WITH_AN_END[0])
+    assert sent == [SEVERAL_WITH_AN_END[0]]
+    a.endInstance()
+
+
+@pytest.mark.full
+@pytest.mark.parametrize('shape', ['SELECT 1;', 'BEGIN ATOMIC ', '/* ; */', "'x;'", 'CASE ', 'END; '])
+def test_reading_a_long_text_for_an_end_takes_linear_time(glb, monkeypatch, shape):
+    """Doubling the text three times at most doubles the time it takes each time (pairs, CI machines are busy)."""
+    import time
+
+    a, sent = _postgres_pipe(glb, monkeypatch)
+    _run(a, 'BEGIN')
+    session = a._sqlSession()
+
+    def timed(size):
+        text = 'CREATE FUNCTION f() ' + shape * (size // len(shape)) + ' SELECT 1'
+        started = time.perf_counter()
+        try:
+            session.execute(text, None, 'object', 10)
+        except ValueError:
+            pass
+        return time.perf_counter() - started
+
+    ratios = []
+    for size in (100_000, 200_000, 400_000, 800_000):
+        small, large = timed(size // 2), timed(size)
+        ratios.append(large / max(small, 1e-6))
+        if ratios[-1] < 3:
+            break
+    assert min(ratios) < 3, ratios
     a.endInstance()
 
 
@@ -390,14 +589,57 @@ def _door_pipe(tmp_path, opened):
 
 
 @pytest.mark.parametrize(
-    ('sql', 'tool'), [(sql, tool) for sql, dialects, tool, _plain in STARTS_AND_ENDS if {PG, SQLITE} & {*dialects}]
+    ('sql', 'dialect', 'tool'),
+    [
+        (sql, dialect, tool)
+        for sql, dialects, tool, _plain in STARTS_AND_ENDS
+        for dialect in (PG, SQLITE)
+        if dialect in dialects
+    ],
 )
-def test_through_the_door_a_call_with_no_pipe_is_refused_before_it_is_sent(tmp_path, sql, tool):
+def test_through_the_door_a_call_with_no_pipe_is_refused_before_it_is_sent(tmp_path, monkeypatch, sql, dialect, tool):
     """The door kept the transaction for the length of the call only, and answered BEGIN as a success."""
     with _door_pipe(tmp_path, opened=False) as (instance, door, _glb):
+        monkeypatch.setattr(door, 'dialect', lambda: dialect)
         with pytest.raises(ValueError, match=f'^{tool} needs an open pipe'):
             _run(instance, sql)
         assert door.calls == []
+
+
+# PostgreSQL's block comments nest and SQLite's do not, so each reads one of these as BEGIN and the other not
+ONE_DIALECTS_BEGIN = {PG: '/* /* */ SELECT 1 -- */ BEGIN', SQLITE: '/* /* */ BEGIN /* */'}
+
+
+@pytest.mark.parametrize('dialect', [PG, SQLITE])
+def test_through_the_door_a_text_is_read_in_the_doors_own_dialect(tmp_path, monkeypatch, dialect):
+    """On a SQLite door the first text is a SELECT, which ran; it was refused for PostgreSQL's reading of it."""
+    with _door_pipe(tmp_path, opened=False) as (instance, door, _glb):
+        asked = []
+        monkeypatch.setattr(door, 'dialect', lambda: asked.append(1) or dialect)
+        sent = []
+        monkeypatch.setattr(
+            door, 'execute', lambda text, *rest, **named: sent.append(text) or {'rows': [], 'affected_rows': 0}
+        )
+        # The door's own dialect's BEGIN is refused; the other's is sent, for the database to answer
+        with pytest.raises(ValueError, match='^begin needs an open pipe'):
+            _run(instance, ONE_DIALECTS_BEGIN[dialect])
+        other = ONE_DIALECTS_BEGIN[SQLITE if dialect == PG else PG]
+        _run(instance, other)
+        assert sent == [other]
+        # Only a text the two dialects read apart asks the door which it speaks
+        del asked[:]
+        with pytest.raises(ValueError, match='^commit needs an open pipe'):
+            _run(instance, 'COMMIT')
+        _run(instance, 'SELECT 1')
+        assert asked == []
+
+
+def test_through_a_sqlite_door_the_select_runs(tmp_path):
+    """The case as it was found: a valid SELECT behind nested-looking comments, refused before it reached SQLite."""
+    with _door_pipe(tmp_path, opened=False) as (instance, door, _glb):
+        (row,) = _run(instance, ONE_DIALECTS_BEGIN[PG])['rows']
+        assert list(row.values()) == [1]
+        assert [call[0] for call in door.calls] == ['execute']
 
 
 @pytest.mark.parametrize('sql', ['BEGIN', 'COMMIT AND CHAIN', 'BEGIN ISOLATION LEVEL SERIALIZABLE'])
@@ -553,5 +795,31 @@ def test_live_a_text_the_server_refuses_never_ends_the_transaction(env, tmp_path
                 with pytest.raises(Exception):
                     _run(a, sql)
                 assert db.rows() == []
+        finally:
+            a.endInstance()
+
+
+def test_live_inside_a_transaction_a_text_that_would_end_it_is_refused_on_postgres(tmp_path):
+    """The case as it was found: INSERT b; COMMIT saved the pipe's transaction, and the rollback after it undid nothing.
+
+    A text that ends nothing still runs whole, a function body of PostgreSQL 14 among them.
+    """
+    with _live('RR_TEST_PG_DSN', tmp_path) as db:
+        a = db.pipe()
+        routine = f'rr_tx_sql_{uuid4().hex[:12]}'
+        try:
+            _run(a, 'BEGIN')
+            _run(a, db.insert('a'))
+            with pytest.raises(ValueError, match='several statements'):
+                _run(a, f'{db.insert("b")}; COMMIT')
+            _run(a, f'{db.insert("c")}; SELECT 1')
+            _run(a, f'CREATE FUNCTION {routine}() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; SELECT 2; END')
+            assert _run(a, f'SELECT {routine}() AS v')['rows'] == [{'v': 2}]
+            assert db.rows() == []
+            _run(a, 'ROLLBACK')
+            assert db.rows() == []
+            # Outside one, the same text runs as it is written
+            _run(a, f'{db.insert("b")}; COMMIT')
+            assert db.rows() == ['b']
         finally:
             a.endInstance()
