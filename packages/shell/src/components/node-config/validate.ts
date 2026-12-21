@@ -36,7 +36,7 @@
 import type { ServiceProperty } from 'rocketride';
 
 import { credentialFieldPaths, credentialsDeclOf, withoutCredentialFields } from './credentialFields';
-import { EDITOR_OWNED_KEYS, IConfigTree, ILeafEntry, INodeSchema, RETIRED_ROOT_KEYS, UNCHECKED_TYPES, arrayItem, deleteAtPath, dottedNames, effectiveValue, enumValues, flattenLeaves, isFlagged, isGroup, isReachable, isSelector, splitPath } from './model';
+import { EDITOR_OWNED_KEYS, IConfigTree, ILeafEntry, INodeSchema, RETIRED_ROOT_KEYS, UNCHECKED_TYPES, arrayItem, deleteAtPath, dottedNames, effectiveValue, enumValues, flattenLeaves, getAtPath, isFlagged, isGroup, isReachable, isSelector, splitPath } from './model';
 
 // =============================================================================
 // Types
@@ -145,12 +145,48 @@ export function validateLeafValue(descriptor: Record<string, unknown>, value: un
 		const item = arrayItem(descriptor as ServiceProperty);
 		if (item && typeof item.type === 'string' && item.type !== 'array' && item.type !== 'object') {
 			for (let index = 0; index < list.length; index++) {
-				const problem = validateLeafValue(item, list[index]);
+				// A list of constants: each element is held to the constant, as the engine holds it
+				const problem = item.type === 'constant' ? constantProblem(item as Record<string, unknown>, list[index]) : validateLeafValue(item, list[index]);
 				if (problem) return `item ${index + 1} ${problem}`;
 			}
 		}
 	}
 	return null;
+}
+
+/**
+ * The problem with a value stored on a `constant` leaf — rocketlib's rule. The
+ * node reads the constant whatever is stored, so a stored value that is not
+ * the constant would be dropped without a word; nothing stored, or the
+ * constant itself, passes.
+ *
+ * @param descriptor - The constant leaf.
+ * @param stored - The value stored at its path.
+ * @returns The problem message, or null.
+ */
+function constantProblem(descriptor: Record<string, unknown>, stored: unknown): string | null {
+	if (stored === undefined || stored === null || stored === '') return null;
+	if (sameValue(stored, descriptor.default)) return null;
+	return `is fixed by the node at ${JSON.stringify(descriptor.default ?? null)} and cannot be set; remove it`;
+}
+
+/**
+ * Whether two values are the same JSON value (rocketlib's `_same_value`).
+ *
+ * @param one - A value.
+ * @param other - Another value.
+ * @returns True when they are equal, member by member.
+ */
+function sameValue(one: unknown, other: unknown): boolean {
+	if (Array.isArray(one) || Array.isArray(other)) {
+		return Array.isArray(one) && Array.isArray(other) && one.length === other.length && one.every((member, index) => sameValue(member, other[index]));
+	}
+	if (one !== null && other !== null && typeof one === 'object' && typeof other === 'object') {
+		const mine = Object.keys(one as object);
+		const theirs = other as Record<string, unknown>;
+		return mine.length === Object.keys(theirs).length && mine.every((key) => key in theirs && sameValue((one as Record<string, unknown>)[key], theirs[key]));
+	}
+	return one === other;
 }
 
 /**
@@ -225,9 +261,16 @@ export function validateConfig(schema: Partial<INodeSchema> | undefined, config:
 		}
 	}
 
-	// Step 3: reachable leaves (a stale selector is already reported)
+	// Step 3: reachable leaves (a stale selector is already reported). A constant resolves to its default
+	// whatever is stored, so its STORED value is what is checked (`constantProblem`), as the engine does
 	for (const entry of leaves) {
 		if (stale.has(entry.path) || !isReachable(config, entry, byPath, dotted)) continue;
+		if (entry.property.type === 'constant') {
+			// Not the root `type`: the engine's key, which the pipeline's own checks judge
+			const problem = entry.path === 'type' ? null : constantProblem(entry.property, getAtPath(config, entry.path, dotted));
+			if (problem) problems.push({ path: entry.path, message: problem });
+			continue;
+		}
 		const message = validateLeafValue(entry.property, effectiveValue(config, entry.property, dotted));
 		if (message) problems.push({ path: entry.path, message });
 	}

@@ -187,7 +187,11 @@ Each entry is one of:
   a repeatable list of a single field (the item can itself be a reference or
   an inline definition). `"type": "array"` is required.
 - **`type: "constant"`** — a fixed, non-editable value baked into the schema
-  (e.g. a discriminator field).
+  (e.g. a discriminator field). The node always reads the constant. A
+  pipeline may leave it out or store the constant itself; any other stored
+  value is refused at validate, start and publish, naming the key and the
+  constant, since the node would never read it. The root `type` is the
+  exception: it is the engine's key, judged by the checks of a source.
 - **`type: "oauth2"`** — an OAuth login action; the UI drives the flow and
   supplies the resulting credentials. `"options"` may carry hints such as
   `scopes`.

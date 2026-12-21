@@ -91,8 +91,9 @@ ENGINE_TYPE_KEY = 'type'
 #: is refused, since the server's value would land in it.
 CREDENTIAL_KEY = 'credential'
 
-#: Property types whose stored value is never validated: the resolved value of
-#: a constant is always its default, and the rest are credential- or
+#: Property types whose stored value is not validated against a type: the
+#: resolved value of a constant is always its default (a stored value is only
+#: compared with it, see _validate_value), and the rest are credential- or
 #: upload-shaped placeholders the Phase 2 gateway owns.
 UNCHECKED_TYPES = frozenset({'constant', 'oauth2', 'upload', 'secret', 'env', 'null', 'auto', 'semantic'})
 
@@ -356,6 +357,19 @@ def _enum_values(enum: Any) -> Optional[List[Any]]:
     return None
 
 
+def _same_value(one: Any, other: Any) -> bool:
+    """Whether two values are the same JSON value: 128000.0 is 128000, but 1 is not true and "1" is not 1."""
+    if isinstance(one, bool) or isinstance(other, bool):
+        return isinstance(one, bool) and isinstance(other, bool) and one == other
+    if isinstance(one, (int, float)) and isinstance(other, (int, float)):
+        return one == other
+    if isinstance(one, Mapping) and isinstance(other, Mapping):
+        return one.keys() == other.keys() and all(_same_value(one[name], other[name]) for name in one)
+    if isinstance(one, (list, tuple)) and isinstance(other, (list, tuple)):
+        return len(one) == len(other) and all(_same_value(a, b) for a, b in zip(one, other))
+    return type(one) is type(other) and one == other
+
+
 def coerce(value: Any, descriptor: Dict[str, Any]) -> Any:
     """
     Coerce a string to the leaf's declared scalar type.
@@ -436,6 +450,16 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
     if value is None or value == '' or (required and isinstance(value, str) and not value.strip()):
         if required:
             problems.append(f'"{key}" is required')
+        return
+    if kind == 'constant':
+        # The node reads the constant whatever is stored, so a stored value that is not the constant would be
+        # dropped without a word: the author believes a limit is set that is not. It is refused, naming the
+        # constant (the schema's) and never the stored value; the constant itself, as an editor may write it, passes
+        # (written as JSON.stringify writes it, so the node panel says the same words)
+        default = descriptor.get('default')
+        if not _same_value(value, default):
+            said = json.dumps(default, separators=(',', ':'), ensure_ascii=False)
+            problems.append(f'"{key}" is fixed by the node at {said} and cannot be set; remove it')
         return
     if kind in UNCHECKED_TYPES:
         return
@@ -1355,7 +1379,13 @@ def resolveConfig(
         if not reachable(path):
             continue
         value = value_of(path)
-        _validate_value(path, value, leaf.descriptor, problems)
+        # A constant resolves to its default whatever is stored, so the STORED value is what is checked. Not the
+        # root "type": that key is the engine's (it loads a source by it), and the pipeline's own checks judge it
+        # with a sentence of their own (a source's type that is not its node's full name)
+        checked = value
+        if leaf.descriptor.get('type') == 'constant':
+            checked = None if path == ENGINE_TYPE_KEY else stored.get(path)
+        _validate_value(path, checked, leaf.descriptor, problems)
         name = leaf.name
         if name in paths:
             problems.append(f'"{path}" and "{paths[name]}" both resolve to "{name}"; one of them must be renamed')

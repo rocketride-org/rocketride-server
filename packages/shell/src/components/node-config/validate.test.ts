@@ -249,3 +249,44 @@ test("a node that declares its own type keeps it as a setting, echo or not", () 
 		['type: is required']
 	);
 });
+
+test('a value stored on a constant is refused unless it is the constant, as the engine refuses it', () => {
+	// llm_openai's shape: a constant on a selector branch, and the root type constant
+	const llm = {
+		properties: [
+			{ name: 'type', type: 'constant', default: 'rocketride.llm_openai', path: 'type' },
+			{
+				name: 'model',
+				type: 'string',
+				default: 'gpt-4o',
+				path: 'model',
+				enum: {
+					'gpt-4o': { properties: [{ name: 'modelTotalTokens', type: 'constant', default: 128000, path: 'gpt-4o.modelTotalTokens' }, { name: 'reasoning', type: 'constant', default: true, path: 'gpt-4o.reasoning' }] },
+					custom: { properties: [{ name: 'tokens', type: 'integer', default: 1, path: 'custom.tokens' }] },
+				},
+			},
+			{ name: 'topics', type: 'constant', default: [], path: 'topics' },
+			{ name: 'shape', type: 'constant', default: { a: 1 }, path: 'shape' },
+		],
+	};
+	const problems = (config: Record<string, unknown>) => validateConfig(llm, config).map((problem) => `${problem.path}: ${problem.message}`);
+
+	// Nothing stored, or the constant itself, passes; so does any key under a branch not selected
+	for (const config of [{}, { 'gpt-4o': { modelTotalTokens: 128000 } }, { 'gpt-4o': { modelTotalTokens: null, reasoning: true } }, { type: 'rocketride.llm_openai', topics: [] }, { model: 'custom', 'gpt-4o': { modelTotalTokens: 5 } }]) {
+		assert.deepEqual(problems(config), [], JSON.stringify(config));
+	}
+	// Anything else is refused, naming the constant and never the stored value
+	assert.deepEqual(problems({ 'gpt-4o': { modelTotalTokens: 5 } }), ['gpt-4o.modelTotalTokens: is fixed by the node at 128000 and cannot be set; remove it']);
+	assert.deepEqual(problems({ 'gpt-4o': { modelTotalTokens: 'lots' } }), ['gpt-4o.modelTotalTokens: is fixed by the node at 128000 and cannot be set; remove it']);
+	assert.deepEqual(problems({ 'gpt-4o': { reasoning: 1 } }), ['gpt-4o.reasoning: is fixed by the node at true and cannot be set; remove it']);
+	// The root type is the engine's key, which the pipeline's own checks judge
+	assert.deepEqual(problems({ type: 'webhook' }), []);
+	assert.deepEqual(problems({ topics: ['x'] }), ['topics: is fixed by the node at [] and cannot be set; remove it']);
+	assert.deepEqual(problems({ shape: { a: 1 } }), []);
+	assert.deepEqual(problems({ shape: { a: 1, b: 2 } }), ['shape: is fixed by the node at {"a":1} and cannot be set; remove it']);
+	assert.deepEqual(problems({ shape: {} }), ['shape: is fixed by the node at {"a":1} and cannot be set; remove it']);
+	// A list of constants: each element is held to the constant, as the engine holds it
+	const listed = { type: 'array', item: { type: 'constant', default: 'v1' } };
+	assert.equal(validateLeafValue(listed, ['v1', null, 'v1']), null);
+	assert.equal(validateLeafValue(listed, ['v1', 'v2']), 'item 2 is fixed by the node at "v1" and cannot be set; remove it');
+});
