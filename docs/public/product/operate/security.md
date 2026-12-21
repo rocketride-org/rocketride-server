@@ -34,6 +34,22 @@ A `${...}` placeholder in a pipeline is never filled in from an environment
 at run time: it is text like any other in its setting (see the placeholder rule under
 [Pipeline process isolation](#pipeline-process-isolation)). See [Best Practices: Credential management](/guides/best-practices#credential-management).
 
+### Output and log credential masking
+
+Credential values handed to nodes on a control are registered in a per-control
+scrub registry and masked as `***` in pipeline answers, streamed node-to-UI
+messages, live events, status snapshots, and run-log reads (in stored run-log
+segments, registered values are sealed in place rather than written in clear).
+
+Each control keeps at most **256** distinct credential fetch groups
+(`MAX_GROUPS_PER_CONTROL = 256`), evicted least-recently-used (LRU): re-fetching
+an identical value set refreshes its position, while exceeding 256 distinct
+fetches on one control — for example by rotating credentials and rebuilding
+`IGlobal`s more than 256 times on a long-lived control, or serving more than 256
+distinct callers' credentials on one shared deployed control — evicts the oldest
+group. Once a group is evicted, its values are no longer masked in subsequent
+events or status snapshots and are no longer sealed when written to the run log.
+
 ## Pipeline process isolation
 
 Each running pipeline is a separate engine process (a task). A task does not
