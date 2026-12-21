@@ -158,6 +158,17 @@ def test_parse_keeps_plain_decimals_with_trailing_zeros_as_numbers():
     assert rows == [[19.99], [2.5]]
 
 
+def test_parse_keeps_a_decimal_the_float_would_round_as_text():
+    """9007199254740993.0 has no exact float (it would become ...992.0), so it stays text."""
+    md = """
+    | id |
+    | --- |
+    | 9007199254740993.0 |
+    """
+    _, rows = Table.parse_markdown_table(md)
+    assert rows == [['9007199254740993.0']]
+
+
 # ---------------------------------------------------------------------------
 # parse_markdown_table — column-count normalisation
 # ---------------------------------------------------------------------------
@@ -207,6 +218,18 @@ def test_parse_names_empty_header_cell_by_position():
     headers, rows = Table.parse_markdown_table(md)
     assert headers == ['A', 'Q1', 'Q2']
     assert rows == [['north', 1, 2]]
+
+
+def test_parse_names_empty_header_cell_apart_from_a_real_header_of_that_name():
+    """| |A| keeps two columns: the corner cell's position name does not reuse the real 'A'."""
+    md = """
+    |  | A |
+    | --- | --- |
+    | north | 7 |
+    """
+    headers, rows = Table.parse_markdown_table(md)
+    assert headers == ['A_2', 'A']
+    assert rows == [['north', 7]]
 
 
 def test_parse_long_whitespace_run_in_a_cell_is_linear():
