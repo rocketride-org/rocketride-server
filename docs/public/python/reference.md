@@ -197,7 +197,7 @@ a platform node, the connection's owner allows it.
 | `consent.answer` | `async def answer(self, subject, uses, *, scope='subject') -> ConsentAnswerResult` | `{grants, refused}`: allows each use you may answer for; `scope='publisher'` trusts the publisher (platform nodes only) |
 | `consent.request` | `async def request(self, subject, uses) -> ConsentRequestResult` | `{requests, refused}`: waiting requests for the admins of a team's or the workspace's connection |
 | `consent.list` | `async def list(self) -> ConsentListing` | `{grants, requests}`, each with an `id` |
-| `consent.revoke` | `async def revoke(self, id) -> ConsentRevokeResult` | `{id, revoked, ended}`: `ended` counts the live runs on the grant this server process ended; the next start it covered asks again |
+| `consent.revoke` | `async def revoke(self, id) -> ConsentRevokeResult` | `{id, revoked, ended}`: `ended` counts the live runs on the grant this server process is ending (a restart may replace one); the next start it covered asks again |
 | `consent.refuse` | `async def refuse(self, id) -> None` | `None`; the waiting request goes |
 | `ConsentApi.answer_for` | `ConsentApi.answer_for(question) -> tuple[ConsentSubject, list[ConsentUseAnswer]]` | The `(subject, uses)` to answer for a refusal's `consent` question |
 

@@ -567,7 +567,8 @@ exactly one exact value, else `None`. The start refuses such a node
 allows several, the start passes and validation warns that each call must name
 a value, so the node must check the value a call names (`require`) and refuse a
 call that names none before it uses the setting. A setting with a declared
-default is checked at start as that default. The model nodes check in their shared base class,
+default and no stored value is not checked at start: the node checks the value
+it actually uses, on each use. Only a stored value is judged at start. The model nodes check in their shared base class,
 `ai.common.chat.ChatBase`. The node test framework starts every node that
 declares a scoped setting on a connection that allows one value, asks for
 another, and fails the node if it is not refused.

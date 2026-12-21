@@ -218,7 +218,7 @@ a platform node, the connection's owner allows it.
 | `consent.answer({ subject, uses, scope? }): Promise<ConsentAnswerResult>` | `{ grants, refused }`: allows each use you may answer for; `scope: 'publisher'` trusts the publisher (platform nodes only). |
 | `consent.request({ subject, uses }): Promise<ConsentRequestResult>` | `{ requests, refused }`: waiting requests for the admins of a team's or the workspace's connection. |
 | `consent.list(): Promise<ConsentListing>` | `{ grants, requests }`, each a `ConsentRecord` with an `id`. |
-| `consent.revoke(id): Promise<ConsentRevokeResult>` | `{ id, revoked, ended }`: `ended` counts the live runs on the grant this server process ended. The next start it covered asks again. |
+| `consent.revoke(id): Promise<ConsentRevokeResult>` | `{ id, revoked, ended }`: `ended` counts the live runs on the grant this server process is ending (a restart may replace one). The next start it covered asks again. |
 | `consent.refuse(id): Promise<void>` | The waiting request goes. |
 | `ConsentApi.answerFor(question): ConsentAnswerParams` | The `answer` arguments for a refusal's `consent` question. |
 

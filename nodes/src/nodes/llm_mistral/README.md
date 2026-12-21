@@ -107,10 +107,8 @@ and reports it to nodes that ask for the model's output length.
 The node has no `apikey` field and holds no key. Its service declares a `mistral`
 credential, so the key is the one held by an **Agent Connections** connection of the
 Mistral AI type: add one in Settings → Agent Connections with your Mistral AI API key
-(created in the [Mistral AI console](https://console.mistral.ai/)), then choose it for
-the node (for yourself, your team or the workspace). The node fetches its key when the
-pipeline starts. A pipeline started with no connection chosen for the
-node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
+(created in the [Mistral AI console](https://console.mistral.ai/)), then name it in the node's settings (yours, your team's or the workspace's; when only one connection of the type is available, a new node names it without asking). The node fetches its key when the
+pipeline starts. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
 ## Notes
 

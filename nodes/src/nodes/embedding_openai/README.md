@@ -48,10 +48,8 @@ The model value is passed to `OpenAIEmbeddings`. Keep the same profile for inges
 
 The node has no `apikey` field and holds no key. Its service declares an `openai`
 credential, so the key is the one held by an **Agent Connections** connection of the
-OpenAI type: add one in Settings → Agent Connections with your OpenAI API key, then
-choose it for the node (for yourself, your team or the workspace). The node fetches its
-key when the pipeline starts. A pipeline started with no connection chosen for the
-node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"),
+OpenAI type: add one in Settings → Agent Connections with your OpenAI API key, then name it in the node's settings (yours, your team's or the workspace's; when only one connection of the type is available, a new node names it without asking). The node fetches its
+key when the pipeline starts. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one"),
 and a model's first use (its probe) fails when the connection's key is not usable.
 
 ## Upstream docs

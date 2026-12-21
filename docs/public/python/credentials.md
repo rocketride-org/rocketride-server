@@ -105,7 +105,9 @@ login in it. Such a value is a field of the node's connection.
   run, even when a level further up has a usable one.
 - A connection or override added is found at the next start. An edit to a
   connection a run is using reaches that run; disabling or deleting it ends its
-  use.
+  use. This holds on the server process that takes the change and on every
+  process its message reaches; a run on a process the message does not reach
+  continues until it ends, and the failure is logged.
 
 ## What a connection allows
 
@@ -144,14 +146,16 @@ whole range for a number, and `['*']` (every value) for each text setting. A
 an empty list allows nothing.
 
 - The node screen offers only what the selected connection allows. A model id
-  typed by hand is accepted only when the connection allows all. With exactly one
+  typed by hand is accepted when the connection lists it or a pattern admits it. With exactly one
   allowed value the field is not shown and the node uses that value.
 - The node checks every use. A scoped setting may be a parameter (a caller can
   pass a model with a request), and the node refuses what its connection does not
   allow. The server also checks the stored value at start and in validation, as
   an early warning.
-- A node with no value for a scoped setting runs when its connection allows
-  exactly one exact value, and is refused `not_allowed` otherwise.
+- A node with no stored value for a scoped setting is not checked at start
+  against the setting's default: it checks the value it actually uses, on each
+  use. Its start is refused `not_allowed` only when the connection allows nothing
+  for the setting.
 - The PostgreSQL, MySQL and MariaDB connections have a plain boolean field
   `mayWrite` ("May write", true for a new connection: one that must only read
   sets it to false). The node is handed the write login
@@ -396,7 +400,10 @@ their own connection. Consent is asked again when a later version uses another
 connection or asks for more (a wider setting), or when the name finds a different
 connection than the one allowed. Every grant and waiting request is listed in
 Settings ("Allowed agents and publishers"); revoking a grant ends the runs that
-rest on it, and their next start asks again.
+rest on it, and their next start asks again. A revoke ends the runs on the server
+process that takes it and on every process its message reaches; a run on a
+process the message does not reach continues until it ends, and the failure is
+logged.
 
 A run refused for consent is `TASK_AUTH_REQUIRED` with a `consent` object beside
 `missing`:

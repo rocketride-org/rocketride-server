@@ -1227,7 +1227,7 @@ A run of an agent or app published by another organization, or one in which a no
 - `answer({ subject, uses, scope? }): Promise<{ grants, refused }>` — allows each use the caller may answer for: `scope: 'subject'` (the default, "allow this agent") or `'publisher'` ("trust this publisher", never for a node that is not a platform node). The others come back in `refused`, each with `text`.
 - `request({ subject, uses }): Promise<{ requests, refused }>` — for a team's or the workspace's connection the caller may not answer for: a request that waits for that level's admins.
 - `list(): Promise<{ grants, requests }>` — the grants the caller may revoke and the waiting requests they may answer, each a `ConsentRecord` with an `id`.
-- `revoke(id)` — ends the live runs that rest on the grant, each stopped with reason `consent revoked` (a run another grant still covers goes on), and the next start it covered asks again. Resolves `{ id, revoked, ended }`. `refuse(id)` — turns a waiting request down.
+- `revoke(id)` — ends the live runs that rest on the grant, each stopped with reason `consent revoked` (a run another grant still covers goes on), and the next start it covered asks again. It ends the runs on the server process that takes it and on every process its message reaches; a run on a process the message does not reach continues until it ends, and the failure is logged. Resolves `{ id, revoked, ended }`. `refuse(id)` — turns a waiting request down.
 - `ConsentApi.answerFor(question)` — the `answer` arguments for every use in a question the person may answer and has not.
 
 ```typescript

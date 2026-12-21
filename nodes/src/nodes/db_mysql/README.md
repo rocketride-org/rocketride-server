@@ -229,8 +229,7 @@ The node has no host, user or password field. Its service declares a `mysql`
 credential (`db_mariadb` a `mariadb` one), so the password lives in an
 **Agent Connections** connection of that type, kept encrypted in the server's
 keyring: add one in Settings → Agent Connections with the server's host, port,
-user and password and the databases it may open, then choose it for the node
-(for yourself, your team or the workspace). The node fetches the connection when
+user and password and the databases it may open, then name it in the node's settings (yours, your team's or the workspace's; when only one connection of the type is available, a new node names it without asking). The node fetches the connection when
 the pipeline starts and logs in to the server with its user and password, and
 its TLS settings and certificates.
 
@@ -262,8 +261,8 @@ generated queries run as the read-only user, and its inserts and `execute`
 statements as the main user. With May write off the node refuses to insert
 rows, and `execute` refuses anything but one `SELECT`, before anything is sent.
 
-A pipeline started with no connection chosen for the node is refused with
-`TASK_AUTH_REQUIRED` naming the node ("no connection chosen"), and so is one
+A pipeline started while the node names no connection is refused with
+`TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one"), and so is one
 whose connection does not allow the node's database.
 
 ## Limitations

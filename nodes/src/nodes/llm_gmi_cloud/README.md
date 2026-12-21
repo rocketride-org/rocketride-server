@@ -99,8 +99,7 @@ endpoint host, like every model. Open-weight identifiers use `org/model-name`, s
 The node has no `apikey` or endpoint URL field and holds no key. Its service declares a
 `gmi` credential, so the key is the one held by an **Agent Connections** connection of
 the GMI Cloud type: add one in Settings → Agent Connections with your GMI Cloud API key
-and the endpoint host, then choose it for the node (for yourself, your team or the
-workspace).
+and the endpoint host, then name it in the node's settings (yours, your team's or the workspace's; when only one connection of the type is available, a new node names it without asking).
 
 **The connection's endpoint host picks where requests go.** It is the part of the
 endpoint URL before `.gmi-serving.com` (up to three labels); the type appends
@@ -118,9 +117,7 @@ serverless models and a dedicated deployment uses one node (and one connection) 
 the two connections hold the same GMI Cloud key, each with its own endpoint host. (Before
 connections, one node picked the host per call from the call's model; a connection pins one.)
 
-The node fetches its key when the pipeline starts. A pipeline started with no
-connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
-connection chosen"). The connection reaches `https://<endpoint host>.gmi-serving.com/v1`.
+The node fetches its key when the pipeline starts. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one"). The connection reaches `https://<endpoint host>.gmi-serving.com/v1`.
 GMI's documentation does not show a dedicated endpoint's URL (the console does); if yours
 has a path other than /v1, a port, or more than three labels before gmi-serving.com, the
 connection cannot reach it yet. The node reaches only GMI Cloud's API (a host under

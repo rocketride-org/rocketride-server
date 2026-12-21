@@ -356,7 +356,10 @@ refusal names each node and why, and opens this page.
    node gets only the read login.
 
 A connection added is found at the next start of a run. An edit reaches the runs
-using it; disabling or deleting it ends its use.
+using it; disabling or deleting it ends its use. This holds on the server process
+that takes the change and on every process its message reaches; a run on a
+process the message does not reach continues until it ends, and the failure is
+logged.
 
 ### Sharing and overriding
 
@@ -395,7 +398,9 @@ question is asked again when a later version uses another connection or asks for
 more, or when the name finds a different connection than the one allowed. Every
 grant and waiting request is listed in Settings, under "Allowed agents and
 publishers", where a grant can be revoked; revoking ends the runs that rest on it,
-and their next start asks again.
+and their next start asks again. A revoke ends the runs on the server process that
+takes it and on every process its message reaches; a run on a process the message
+does not reach continues until it ends, and the failure is logged.
 
 No question is asked for a pipeline you build and Play with your own key, one
 published inside your organization, or one published by RocketRide, when every

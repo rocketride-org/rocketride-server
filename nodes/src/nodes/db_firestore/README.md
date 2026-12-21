@@ -61,9 +61,8 @@ kept encrypted in the server's keyring, which the Cloud Storage, Vertex AI Vecto
 Search and Google Workspace (app) nodes take too. Choose the connection for the node (for
 yourself, your team or the workspace). The node fetches the key when the
 pipeline starts and signs in with it, with the
-`https://www.googleapis.com/auth/datastore` scope. A pipeline started with no
-connection chosen for the node is refused by the server before the engine
-starts (`TASK_AUTH_REQUIRED`, "no connection chosen"), naming the node.
+`https://www.googleapis.com/auth/datastore` scope. A pipeline started while the node names no connection is refused by the server before the engine
+starts (`TASK_AUTH_REQUIRED`, "has no connection yet: pick one in its settings, or add one"), naming the node.
 
 The node makes only these calls: the start's collection listing, a document
 written or added, and a document read. The service account's IAM is what
@@ -88,7 +87,7 @@ right, check that the server host's clock is synchronised.
 **Application Default Credentials are no longer supported**: the engine host's
 own Google identity is not a connection, and a node no longer holds
 credentials: create a Google Cloud connection with a service account key instead.
-A run with no connection chosen for the node is refused by the server before
+A run while the node names no connection is refused by the server before
 the engine starts, naming the node: choose a Google Cloud connection for it. Once
 one is chosen, the node's own start fetches the connection and settles the
 project before it opens a client: an empty Project ID takes the project the key

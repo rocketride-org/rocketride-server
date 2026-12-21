@@ -66,8 +66,7 @@ custom defaults are 32,768 total tokens and 4,096 output tokens.
 The node has no `apikey` or base URL field and holds no key. Its service declares a
 `qianfan` credential, so the key is the one held by an **Agent Connections** connection
 of the Baidu Qianfan type: add one in Settings → Agent Connections with your Qianfan API
-key and the region that issued it, then choose it for the node (for yourself, your team
-or the workspace). The key must have access to the selected model.
+key and the region that issued it, then name it in the node's settings (yours, your team's or the workspace's; when only one connection of the type is available, a new node names it without asking). The key must have access to the selected model.
 
 **The connection's region picks the API.** Each region's API version is part of its
 address, so the region alone says where requests go:
@@ -79,9 +78,7 @@ address, so the region alone says where requests go:
 
 The key and the region in one connection must belong to the same Qianfan environment.
 
-The node fetches its key when the pipeline starts. A pipeline started with no
-connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
-connection chosen"). The node reaches only Baidu Qianfan's API; for your own server use
+The node fetches its key when the pipeline starts. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one"). The node reaches only Baidu Qianfan's API; for your own server use
 the OpenAI-compatible node (`llm_openai_api`) with an OpenAI-compatible connection.
 
 ## Notes

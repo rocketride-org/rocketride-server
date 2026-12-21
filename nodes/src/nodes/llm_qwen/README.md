@@ -89,8 +89,7 @@ output token limit (at least 1,024). The custom defaults are 131,072 total token
 The node has no `apikey`, `region` or `base_url` field and holds no key. Its service
 declares a `dashscope` credential, so the key is the one held by an **Agent Connections**
 connection of the Alibaba DashScope type: add one in Settings → Agent Connections with
-your DashScope API key and the URL of the region that issued it, then choose it for the
-node (for yourself, your team or the workspace).
+your DashScope API key and the URL of the region that issued it, then name it in the node's settings (yours, your team's or the workspace's; when only one connection of the type is available, a new node names it without asking).
 
 **The connection's URL picks the region.** Enter the region's host, without the
 `/compatible-mode/v1` path (the type adds it):
@@ -106,9 +105,7 @@ come from the same region. Another DashScope host that serves `/compatible-mode/
 (another Alibaba Cloud region, for instance) is reached the same way, with its host as the
 connection's URL.
 
-The node fetches its key when the pipeline starts. A pipeline started with no
-connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
-connection chosen").
+The node fetches its key when the pipeline starts. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
 ## Notes
 

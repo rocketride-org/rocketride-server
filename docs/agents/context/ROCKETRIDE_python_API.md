@@ -1241,7 +1241,7 @@ A run of an agent or app published by another organization, or one in which a no
 - `async answer(subject, uses, *, scope='subject') -> ConsentAnswerResult` — allows each use the caller may answer for: `scope='subject'` ("allow this agent") or `'publisher'` ("trust this publisher", never for a node that is not a platform node). Answers `{'grants', 'refused'}`; each refused use has its `text`.
 - `async request(subject, uses) -> ConsentRequestResult` — for a team's or the workspace's connection the caller may not answer for: a request that waits for that level's admins. Answers `{'requests', 'refused'}`.
 - `async list() -> ConsentListing` — `{'grants', 'requests'}`: the grants the caller may revoke and the waiting requests they may answer, each with an `id`.
-- `async revoke(id)` — ends the live runs that rest on the grant, each stopped with reason `consent revoked` (a run another grant still covers goes on), and the next start it covered asks again. Returns `{id, revoked, ended}`. `async refuse(id)` — turns a waiting request down.
+- `async revoke(id)` — ends the live runs that rest on the grant, each stopped with reason `consent revoked` (a run another grant still covers goes on), and the next start it covered asks again. It ends the runs on the server process that takes it and on every process its message reaches; a run on a process the message does not reach continues until it ends, and the failure is logged. Returns `{id, revoked, ended}`. `async refuse(id)` — turns a waiting request down.
 - `ConsentApi.answer_for(question)` (`from rocketride.consent import ConsentApi`) — the `(subject, uses)` to answer for every use in a question the person may answer and has not.
 
 ```python

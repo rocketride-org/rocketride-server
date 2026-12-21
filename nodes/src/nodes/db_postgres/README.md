@@ -6,7 +6,7 @@ A RocketRide database node that answers natural-language questions against a Pos
 
 Plays two roles in a pipeline. As a pipeline node, it receives natural-language questions on the `questions` lane, asks a connected LLM to translate them into SQL, executes the query, and emits the results; it also accepts structured data on the `answers` lane and inserts it into the configured table. As a tool node, agents call it directly through nine functions: five that are always available (`get_data`, `get_schema`, `refresh_schema`, `get_sql`, `dialect`) and four raw-SQL ones gated behind `allow_execute` (`execute`, `begin`, `commit`, `rollback`).
 
-Uses SQLAlchemy with the psycopg2 driver (`psycopg2-binary`). The node holds no host, user or password: it reaches PostgreSQL with the connection chosen for it in Agent Connections, fetched when the pipeline starts (see Authentication).
+Uses SQLAlchemy with the psycopg2 driver (`psycopg2-binary`). The node holds no host, user or password: it reaches PostgreSQL with the connection it names in Agent Connections, fetched when the pipeline starts (see Authentication).
 
 Safety defaults: generated SQL must be shaped like a `SELECT` (see Notes), is validated with `EXPLAIN` against the live database, and runs in a read-only transaction with a 60-second statement timeout; raw SQL execution is disabled by default via `allow_execute`.
 
@@ -143,8 +143,7 @@ The node has no host, user or password field. Its service declares a
 `postgres` credential, so the password lives in an **Agent Connections**
 connection of the PostgreSQL type, kept encrypted in the server's keyring: add
 one in Settings → Agent Connections with the server's host, port, user and
-password and the databases it may open, then choose it for the node (for
-yourself, your team or the workspace). The node fetches the connection when the
+password and the databases it may open, then name it in the node's settings (yours, your team's or the workspace's; when only one connection of the type is available, a new node names it without asking). The node fetches the connection when the
 pipeline starts and logs in to PostgreSQL with its user and password, and its
 TLS settings and certificates.
 
@@ -168,8 +167,8 @@ told`. The check reads only what the node already holds, and it is a check the
 node makes, not a wall: grant each database user what the node should be able
 to do and no more, since its grants are what PostgreSQL enforces.
 
-A pipeline started with no connection chosen for the node is refused with
-`TASK_AUTH_REQUIRED` naming the node ("no connection chosen"), and so is one
+A pipeline started while the node names no connection is refused with
+`TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one"), and so is one
 whose connection does not allow the node's database.
 
 ## Limitations

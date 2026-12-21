@@ -86,12 +86,9 @@ For **Custom model**, enter an OpenAI model id and a positive context limit. The
 
 The node has no `apikey` field and holds no key. Its service declares an `openai`
 credential, so the key is the one held by an **Agent Connections** connection of the
-OpenAI type: add one in Settings → Agent Connections with your OpenAI API key, then
-choose it for the node (for yourself, your team or the workspace). The node reaches
+OpenAI type: add one in Settings → Agent Connections with your OpenAI API key, then name it in the node's settings (yours, your team's or the workspace's; when only one connection of the type is available, a new node names it without asking). The node reaches
 OpenAI through the egress proxy, which writes the connection's key into each request;
-the node's clients carry only a placeholder key. A pipeline started with no connection
-chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
-connection chosen").
+the node's clients carry only a placeholder key. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
 ## Notes
 

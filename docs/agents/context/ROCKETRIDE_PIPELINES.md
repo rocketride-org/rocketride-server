@@ -534,7 +534,10 @@ Standard names you will write often: `OpenAI`, `Anthropic`, `Google Gemini`, `Mi
 - A connection added or overridden is found at the next start. An edit to a connection a run is
   using reaches that run's next request; work already running keeps the old secret until it ends,
   and a source that drives itself (a listener, a scan) keeps it for its whole run, so restart such
-  a run to use the edit. Disabling or deleting the connection ends the runs using it.
+  a run to use the edit. Disabling or deleting the connection ends the runs using it. This
+  holds on the server process that takes the change and on every process its message reaches;
+  a run on a process the message does not reach continues until it ends, and the failure is
+  logged.
 
 ### What a connection allows
 
@@ -566,15 +569,18 @@ what the connection stores for it:
 - The pipeline file holds only the connection's name and the node's own choice
   (`"model": "claude-haiku-5-5"`).
 - The canvas offers only what the connection allows. A model id typed by hand (the Custom choice)
-  is accepted only when the connection allows every model. With exactly one allowed value the
+  is accepted when the connection lists it or a pattern admits it. With exactly one allowed value the
   field is not shown, and the node uses that value.
 - The server checks the stored value at start and in validation. The node checks every use, so a
   narrowed setting may be a pipeline parameter: a caller can pass a model with a request, and the
   node refuses one its connection does not allow (`<name> (<whose>) does not allow <value>`).
-- A node that stores no value for a narrowed setting is checked at start with the setting's
-  declared default. With no default, it uses the one value when its connection allows exactly
-  one; when the connection allows several, the start passes and validation warns that each call
-  must name one the connection allows; when it allows none, the start is refused `not_allowed`.
+- A start judges only a stored value. A node that stores no value for a narrowed setting is not
+  checked at start against the setting's declared default: the node checks the value it actually
+  uses, on each use, and refuses one its connection does not allow. Such a node is refused
+  `not_allowed` at start only when its connection allows nothing for the setting. With no
+  default, it uses the one value when its connection allows exactly one; when the connection
+  allows several, the start passes and validation warns that each call must name one the
+  connection allows.
 - **May write.** PostgreSQL, MySQL and MariaDB connections have a plain field `mayWrite` ("May
   write", on for a new connection: one that must only read sets it to false). A connection with a read-only login hands the node that login always
   and its main login only when May write is on. A connection with no read-only login hands its
@@ -616,7 +622,9 @@ level's. A member who is not an admin can send the request to the admins, where 
 override with a connection of their own. Consent is asked again when a later version uses another
 connection or asks for more, or when the name finds a different connection than the one allowed.
 Grants and waiting requests are listed in Settings, where a grant can be revoked; revoking ends
-the runs that rest on it, and their next start asks again. Until consent is given the start is refused with `TASK_AUTH_REQUIRED`, reasons
+the runs that rest on it, and their next start asks again. A revoke ends the runs on the server
+process that takes it and on every process its message reaches; a run on a process the message
+does not reach continues until it ends, and the failure is logged. Until consent is given the start is refused with `TASK_AUTH_REQUIRED`, reasons
 `consent_needed` or `admin_consent_needed`.
 
 ### What an agent uses

@@ -98,11 +98,8 @@ limits of the model you select.
 The node has no `apikey` field and holds no key. Its service declares a `gemini`
 credential, so the key is the one held by an **Agent Connections** connection of the
 Google Gemini type: add one in Settings → Agent Connections with your Google AI
-Developer API key (create it in Google AI Studio), then choose it for the node (for
-yourself, your team or the workspace). The node fetches its key when the pipeline starts.
-A pipeline started with no connection
-chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
-connection chosen").
+Developer API key (create it in Google AI Studio), then name it in the node's settings (yours, your team's or the workspace's; when only one connection of the type is available, a new node names it without asking). The node fetches its key when the pipeline starts.
+A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
 Vertex AI is not used by this node; it targets the Gemini Developer API only.
 

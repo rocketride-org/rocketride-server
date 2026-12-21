@@ -239,7 +239,7 @@ The node tile shows the reply mode; whether the bot connected is the task's stat
 
 ### Agent Connections
 
-The node holds no bot token of its own: it uses the one a **Discord** connection holds (its **Bot Token**; Settings → Agent Connections → Add connection → Discord, then choose it for the node, for yourself, your team or the workspace). The node fetches the connection as the pipeline starts and keeps it until the pipeline ends, and sends the token only to Discord's API and Gateway (`discord.com`, over https and wss; the node takes no address of its own). A pipeline whose node has no connection chosen, or whose connection's token is empty, fails to start with the server's reason and what to do. Every other setting (`guildIds`, `channelIds`, the mention allowlists and the rest) stays on the node.
+The node holds no bot token of its own: it uses the one a **Discord** connection holds (its **Bot Token**; Settings → Agent Connections → Add connection → Discord, then name it in the node's settings, for yourself, your team or the workspace). The node fetches the connection as the pipeline starts and keeps it until the pipeline ends, and sends the token only to Discord's API and Gateway (`discord.com`, over https and wss; the node takes no address of its own). A pipeline whose node has no connection chosen, or whose connection's token is empty, fails to start with the server's reason and what to do. Every other setting (`guildIds`, `channelIds`, the mention allowlists and the rest) stays on the node.
 
 ## Notes
 

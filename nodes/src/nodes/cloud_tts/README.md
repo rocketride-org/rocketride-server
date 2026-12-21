@@ -78,9 +78,8 @@ The Rime registration offers the `coda`, `mistv3`, `arcana`, and `mistv2` profil
 The node has no `apikey` field and holds no key. Each registration's service declares
 its vendor's credential (`openai`, `elevenlabs` or `rime`), so the key is the one held by
 an **Agent Connections** connection of that type: add one in Settings → Agent Connections
-with the vendor's API key, then choose it for the node (for yourself, your team or the
-workspace). The node fetches its key when the pipeline starts. A pipeline started with no connection chosen for the node is refused with
-`TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
+with the vendor's API key, then name it in the node's settings (yours, your team's or the workspace's; when only one connection of the type is available, a new node names it without asking). The node fetches its key when the pipeline starts. A pipeline started while the node names no connection is refused with
+`TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
 The built-in live test cases run only when `ROCKETRIDE_TTS_OPENAI_KEY`,
 `ROCKETRIDE_TTS_ELEVENLABS_KEY` or `ROCKETRIDE_TTS_RIME_KEY` is set: each test's
