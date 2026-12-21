@@ -405,14 +405,28 @@ import { EmptyState } from './components/empty-state/EmptyState';
 import { Banner } from './components/banner/Banner';
 import { ConnectionTestView } from './modules/agent-connections/ConnectionTestView';
 import { AgentConnections } from './modules/agent-connections/AgentConnections';
-import { NeedsAttention } from './modules/agent-connections/NeedsAttention';
+import { ConnectionPane } from './modules/agent-connections/ConnectionPane';
+import { ConnectionField } from './modules/agent-connections/ConnectionField';
+import { useConnections } from './modules/agent-connections/useConnections';
+import { takesConnection, findConnection, connectionProblem, initialConnection, allowedValuesOf, availableOfType, connectionLabel, connectionWithType } from './modules/agent-connections/connections';
+import { keyFieldOf, addKeyConnection } from './modules/agent-connections/keyConnection';
+import { allows, only } from './components/node-config/scopes';
+import { ConsentDialog } from './modules/connection-consent/ConsentDialog';
+import { AllowedAgentsPanel } from './modules/connection-consent/AllowedAgentsPanel';
+import { useWaitingConsentCount } from './modules/connection-consent/store';
+import { consentSettingWords } from './modules/connection-consent/words';
+import { SelectMenu } from './components/select-menu/SelectMenu';
+import SignInControl from './components/node-config/widgets/SignInControl';
+import { deliverSignInReturn, onSignInReturn } from './components/node-config/signIn';
 import { InputField } from './components/input-field/InputField';
 import { ToggleGroup } from './components/toggle-group/ToggleGroup';
 import { Chip, ChipAdd } from './components/chip/Chip';
+import { Checkbox } from './components/checkbox/Checkbox';
 import { DropZone } from './components/drop-zone/DropZone';
 import { Card } from './components/card/Card';
 import { MiniCard, MiniContainer } from './components/mini-card/MiniCard';
 import { Section, LabelValue } from './components/section/Section';
+import { Disclosure } from './components/disclosure/Disclosure';
 import { ContentHeader } from './components/content-header/ContentHeader';
 import { RocketRideMark } from './components/RocketRideMark';
 import { DetailPanel } from './components/detail-panel/DetailPanel';
@@ -486,7 +500,7 @@ import { awaitsSubscription, checkoutAppOf } from './util/appServing';
 // a container that draws a field of its own beside the form.
 import NodeConfigForm from './components/node-config/NodeConfigForm';
 import { OAuthEnvProvider } from './components/node-config/OAuthEnvContext';
-import { getAtPath, setAtPath, deleteAtPath, dottedNames, flattenLeaves, effectiveValue, hasConfigurableSchema, constantMarkers, isFlagged, selectorBranches, isReachable } from './components/node-config/model';
+import { getAtPath, setAtPath, deleteAtPath, dottedNames, flattenLeaves, effectiveValue, hasConfigurableSchema, constantMarkers, isFlagged, selectorBranches, isReachable, CONNECTION_KEY, isDeprecated, enumChoices, withAllowedDefaults } from './components/node-config/model';
 import { validateConfig, withoutStaleCredentialValues } from './components/node-config/validate';
 import { credentialsDeclOf, withoutCredentialFields } from './components/node-config/credentialFields';
 import { PIPELINE_SCHEMA_VERSION, validationProblemFromResponse } from './components/node-config/pipelineSchema';
@@ -496,7 +510,7 @@ import EnumWidget from './components/node-config/widgets/EnumWidget';
 
 export {
 	Button, StatusBadge, StatusDot, EmptyState, Banner, InputField,
-	ToggleGroup, Chip, ChipAdd, DropZone, Card, MiniCard, MiniContainer,
+	ToggleGroup, Chip, ChipAdd, Checkbox, DropZone, Card, MiniCard, MiniContainer,
 	Section, LabelValue, ContentHeader, RocketRideMark,
 	DetailPanel, PanelTabBody, TabControl, TabPanel, Modal, CLOSE_GLYPH,
 	// The overlay-layer stack (Escape/scroll coordination across stacked
@@ -537,8 +551,25 @@ export {
 	PUBLIC_NAME_PATTERN, publicNameProblem,
 	// A Test's result: a connection's Test (Agent Connections) and a door's probe (the canvas)
 	ConnectionTestView,
-	// Agent Connections: the whole content, and the uses that need the person on their own
-	AgentConnections, NeedsAttention,
+	// Connections: the Settings list, the one connection screen, the node's
+	// Connection field, the realm's connections, and what a node's connection
+	// is as the client can tell it
+	AgentConnections, ConnectionPane, ConnectionField, useConnections,
+	takesConnection, findConnection, connectionProblem, initialConnection,
+	// Consent: the question before an agent uses a connection, the allowed
+	// agents and publishers with their waiting requests, the count of requests
+	// waiting, and a use's settings in words
+	ConsentDialog, AllowedAgentsPanel, useWaitingConsentCount, consentSettingWords,
+	// The select-style trigger whose list rows each carry an action
+	SelectMenu,
+	// The node config's connection key, the deprecated flag and enum choices
+	CONNECTION_KEY, isDeprecated, enumChoices,
+	// What a node's connection allows: the one comparison, the one value it
+	// allows, the form's allowed values for a node, and a node's untouched
+	// defaults moved into what its connection allows
+	allows, only, allowedValuesOf, withAllowedDefaults,
+	// A sign-in connection's sign-in, and a host's hand-over of the provider's return
+	SignInControl, deliverSignInReturn, onSignInReturn,
 };
 
 // Prop/config types for the kept components, plus platform data types —
@@ -557,19 +588,23 @@ export type { IEmptyStateProps } from './components/empty-state/EmptyState';
 export type { IBannerProps, BannerVariant } from './components/banner/Banner';
 export type { IConnectionTestViewProps } from './modules/agent-connections/ConnectionTestView';
 export type { IConnectionTestResult, IConnectionTestRow } from './modules/agent-connections/api';
-export type { IAgentConnectionsProps, IAgentConnectionsActions } from './modules/agent-connections/AgentConnections';
-export type { INeedsAttentionProps } from './modules/agent-connections/NeedsAttention';
-export type { IUseRowHandlers } from './modules/agent-connections/UseRow';
-export type { IConnectionActions } from './modules/agent-connections/ConnectionPanel';
-export type { ViewMode as AgentConnectionsViewMode } from './modules/agent-connections/view';
-export type { AgentConnectionsApi, IOverview, IUse, IUseOption, IUsing, UseKind, IConnection, IConnectionType, IAgentConnectionsContext, ICreateConnectionInput, IUpdateConnectionInput, ConnectionTestTarget, LevelRef, LevelKind, ITeamRef } from './modules/agent-connections/api';
+export type { IConnection, IConnectionType, ConnectionReason, IConnectionProblem, ConnectionPaneRequest, IAgentConnectionsContext, LevelRef, LevelKind, ITeamRef } from './modules/agent-connections/api';
+export type { IConnectionPaneProps } from './modules/agent-connections/ConnectionPane';
+export type { IConsentDialogProps } from './modules/connection-consent/ConsentDialog';
+export type { IConnectionFieldProps } from './modules/agent-connections/ConnectionField';
+export type { IUseConnections } from './modules/agent-connections/useConnections';
+export type { ISelectMenuAction, ISelectMenuOption, ISelectMenuProps } from './components/select-menu/SelectMenu';
+export type { ISignInControlProps } from './components/node-config/widgets/SignInControl';
+export type { ISignInResult, SignInAllowed, SignInReturn, SignInType } from './components/node-config/signIn';
 export type { IInputFieldProps } from './components/input-field/InputField';
 export type { IToggleGroupProps, IToggleGroupOption } from './components/toggle-group/ToggleGroup';
 export type { IChipProps, IChipAddProps } from './components/chip/Chip';
+export type { ICheckboxProps } from './components/checkbox/Checkbox';
 export type { IDropZoneProps } from './components/drop-zone/DropZone';
 export type { ICardProps } from './components/card/Card';
 export type { IMiniCardProps, IMiniContainerProps } from './components/mini-card/MiniCard';
 export type { ISectionProps, ILabelValueProps } from './components/section/Section';
+export type { IDisclosureProps } from './components/disclosure/Disclosure';
 export type { IContentHeaderProps } from './components/content-header/ContentHeader';
 export type { IRocketRideMarkProps } from './components/RocketRideMark';
 export type { IDetailPanelProps } from './components/detail-panel/DetailPanel';
@@ -599,8 +634,9 @@ export type { Announcement } from './hooks/useAnnouncements';
 // widget's props.
 export type { INodeConfigFormHandle, INodeConfigExposure } from './components/node-config/NodeConfigForm';
 export type { IOAuthEnv } from './components/node-config/OAuthEnvContext';
-export type { IConfigTree, INodeSchema } from './components/node-config/model';
-export type { IConfigProblem } from './components/node-config/validate';
+export type { IConfigTree, INodeSchema, IEnumChoice, IAllowance, IAllowedValues } from './components/node-config/model';
+export type { IScopeReading } from './components/node-config/scopes';
+export type { IConfigProblem, IConfigProblems, IConfigWarning } from './components/node-config/validate';
 // =============================================================================
 // PLATFORM VIEW MODULES — the shared partition's shell half, now in-package
 // =============================================================================
@@ -686,6 +722,7 @@ export const shellApi = {
 	get ToggleGroup() { return ToggleGroup; },
 	get Chip() { return Chip; },
 	get ChipAdd() { return ChipAdd; },
+	get Checkbox() { return Checkbox; },
 	get DropZone() { return DropZone; },
 	get Card() { return Card; },
 	get MiniCard() { return MiniCard; },
@@ -919,11 +956,54 @@ export const shellApi = {
 	get readmeImageAllowed() { return readmeImageAllowed; },
 	// A Test's result: a connection's Test (Agent Connections) and a door's probe (the canvas)
 	get ConnectionTestView() { return ConnectionTestView; },
-	// Agent Connections: the whole content, and the uses that need the person on their own
+	// Connections: the Settings list, the one connection screen, the node's
+	// Connection field, the realm's connections, and what a node's connection
+	// is as the client can tell it
 	get AgentConnections() { return AgentConnections; },
-	get NeedsAttention() { return NeedsAttention; },
+	get ConnectionPane() { return ConnectionPane; },
+	get ConnectionField() { return ConnectionField; },
+	get useConnections() { return useConnections; },
+	get takesConnection() { return takesConnection; },
+	get findConnection() { return findConnection; },
+	get connectionProblem() { return connectionProblem; },
+	get initialConnection() { return initialConnection; },
+	// Consent: the question before an agent uses a connection, the allowed
+	// agents and publishers with their waiting requests, the count of requests
+	// waiting, and a use's settings in words
+	get ConsentDialog() { return ConsentDialog; },
+	get AllowedAgentsPanel() { return AllowedAgentsPanel; },
+	get useWaitingConsentCount() { return useWaitingConsentCount; },
+	get consentSettingWords() { return consentSettingWords; },
+	// The select-style trigger whose list rows each carry an action
+	get SelectMenu() { return SelectMenu; },
+	// The node config's connection key, the deprecated flag and enum choices
+	get CONNECTION_KEY() { return CONNECTION_KEY; },
+	get isDeprecated() { return isDeprecated; },
+	get enumChoices() { return enumChoices; },
+	// What a node's connection allows: the one comparison, the one value it
+	// allows, the form's allowed values for a node, and a node's untouched
+	// defaults moved into what its connection allows
+	get allows() { return allows; },
+	get only() { return only; },
+	get allowedValuesOf() { return allowedValuesOf; },
+	get withAllowedDefaults() { return withAllowedDefaults; },
+	// A sign-in connection's sign-in, and a host's hand-over of the provider's return
+	get SignInControl() { return SignInControl; },
+	get deliverSignInReturn() { return deliverSignInReturn; },
+	get onSignInReturn() { return onSignInReturn; },
 	// The app whose checkout serves a withheld entry (the platform plan's for a dev tool)
 	get checkoutAppOf() { return checkoutAppOf; },
+	// A connection by name and type, as every line shows it; the connections a
+	// name finds of a type, and a row's words, as the Connection field lists them
+	get connectionWithType() { return connectionWithType; },
+	get availableOfType() { return availableOfType; },
+	get connectionLabel() { return connectionLabel; },
+	// One line that opens and closes what is under it
+	get Disclosure() { return Disclosure; },
+	// A connection that is nothing but its key: whether a type takes a key
+	// alone, and adding the person's own from the key
+	get keyFieldOf() { return keyFieldOf; },
+	get addKeyConnection() { return addKeyConnection; },
 } as const;
 
 // =============================================================================
@@ -982,6 +1062,14 @@ export {
 	readmeImageAllowed,
 	// The app whose checkout serves a withheld entry (the platform plan's for a dev tool)
 	checkoutAppOf,
+	// A connection by name and type, as every line shows it; the connections a
+	// name finds of a type, and a row's words, as the Connection field lists them
+	connectionWithType, availableOfType, connectionLabel,
+	// One line that opens and closes what is under it
+	Disclosure,
+	// A connection that is nothing but its key: whether a type takes a key
+	// alone, and adding the person's own from the key
+	keyFieldOf, addKeyConnection,
 };
 
 /**

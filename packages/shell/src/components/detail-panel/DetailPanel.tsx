@@ -276,7 +276,8 @@ const styles = {
 	// entering along Y. Shadow always falls toward the dimmed host content.
 	panel: (size: number, entered: boolean, bottom: boolean): CSSProperties => ({
 		position: 'absolute',
-		...(bottom ? { left: 0, right: 0, bottom: 0, height: size } : { top: 0, right: 0, bottom: 0, width: size }),
+		// A right drawer never grows past its container (a narrow sidebar holds it whole)
+		...(bottom ? { left: 0, right: 0, bottom: 0, height: size } : { top: 0, right: 0, bottom: 0, width: size, maxWidth: '100%' }),
 		background: 'var(--rr-bg-default)',
 		boxShadow: bottom ? '0 -10px 30px color-mix(in srgb, var(--rr-text-primary) 20%, transparent)' : '-10px 0 30px color-mix(in srgb, var(--rr-text-primary) 20%, transparent)',
 		// The drawer box always captures pointer events, so a MODELESS overlay

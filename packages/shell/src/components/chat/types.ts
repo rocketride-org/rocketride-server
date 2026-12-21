@@ -108,6 +108,8 @@ export interface IChatViewProps {
 	turn?: ChatTurnView;
 	/** Handles a press on a row's card. Without it the card's links and buttons show disabled. */
 	onCardAction?: (messageId: number, action: ChatCardAction) => void;
+	/** Draws a row's host `body` inside its bubble (see {@link ChatMessage.body}); without it every row shows its text. */
+	renderBody?: ChatMessageBodyRenderer;
 }
 
 // =============================================================================

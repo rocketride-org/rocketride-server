@@ -21,30 +21,26 @@
 // SOFTWARE.
 
 /**
- * node:test suite for the Agent Connections group's store: its one nav entry
- * (the landing section, with the count of uses needing the person), what it
- * loads (the overview and the types), whose data is shown (identity, a
- * reconnect, a switch, a sign-out), the order of reloads, and the operations,
- * each reloading after it. Run via `./builder shell:test`.
+ * node:test suite for the Agent Connections store: what it loads (the caller,
+ * the connections and the types, read together), whose data is shown
+ * (identity, a reconnect, a switch, a sign-out), the order of reloads, the
+ * operations (each change reloads; a test and a held read do not), refresh,
+ * and the reload on window focus. Run via `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
 
 import type { AgentConnectionsApi } from './api';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
 import type { MemoryAgentConnectionsApi } from './memoryApi';
 import { sampleFor } from './sampleWorkspace';
-import { AGENT_CONNECTIONS_ORDER, AGENT_CONNECTIONS_TITLE, createAgentConnectionsStore, entriesFor } from './store';
+import { AGENT_CONNECTIONS_ORDER, AGENT_CONNECTIONS_TITLE, createAgentConnectionsStore } from './store';
 import type { IStoreState } from './store';
 
 // =============================================================================
 // HELPERS
 // =============================================================================
-
-/** trace_test › Embed: OpenAI, which nothing in the sample workspace provides. */
-const EMBED = { agentKey: 'acme.trace_test', nodeId: 'n7' };
 
 /**
  * A store over the sample workspace, seen by its workspace admin.
@@ -57,7 +53,7 @@ function adminStore() {
 }
 
 /**
- * A seam whose overview waits until released.
+ * A seam whose connection list waits until released.
  *
  * @param seeded - The seam it answers from.
  * @returns The seam and its release.
@@ -70,9 +66,9 @@ function gated(seeded: MemoryAgentConnectionsApi): { api: AgentConnectionsApi; r
 	return {
 		api: {
 			...seeded,
-			overview: async () => {
+			listConnections: async () => {
 				await gate;
-				return seeded.overview();
+				return seeded.listConnections();
 			},
 		},
 		release,
@@ -80,7 +76,7 @@ function gated(seeded: MemoryAgentConnectionsApi): { api: AgentConnectionsApi; r
 }
 
 /**
- * A seam whose overview fails.
+ * A seam whose connection list fails.
  *
  * @param seeded - The seam it answers the rest from.
  * @returns The seam.
@@ -88,9 +84,29 @@ function gated(seeded: MemoryAgentConnectionsApi): { api: AgentConnectionsApi; r
 function failing(seeded: MemoryAgentConnectionsApi): AgentConnectionsApi {
 	return {
 		...seeded,
-		overview: async () => {
+		listConnections: async () => {
 			throw new Error('Session expired');
 		},
+	};
+}
+
+/**
+ * A seam that counts its reads of the connection list.
+ *
+ * @param seeded - The seam it answers from.
+ * @returns The seam and the count so far.
+ */
+function counted(seeded: MemoryAgentConnectionsApi): { api: AgentConnectionsApi; reads: () => number } {
+	let reads = 0;
+	return {
+		api: {
+			...seeded,
+			listConnections: async () => {
+				reads += 1;
+				return seeded.listConnections();
+			},
+		},
+		reads: () => reads,
 	};
 }
 
@@ -124,84 +140,61 @@ function hostedStore(api: AgentConnectionsApi | null) {
 /** Lets every pending read of the in-memory seam finish. */
 const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
-/** The one entry with no count: what the nav shows with nothing loaded. */
-const BARE = [{ id: CONNECTIONS_LANDING_SECTION, title: AGENT_CONNECTIONS_TITLE }];
-
-// =============================================================================
-// THE NAV
-// =============================================================================
-
-test('the nav is one entry, the landing section, with the count of uses needing the person', async () => {
-	const { store } = adminStore();
-	await store.reload();
-	// The sample workspace: Embed needs Setup, Write sheet needs Allow
-	assert.deepEqual(store.entries(), [{ id: CONNECTIONS_LANDING_SECTION, title: 'Agent Connections', count: 2 }]);
-	// The id the server's links name, and the order after Account, before Integrations
-	assert.equal(CONNECTIONS_LANDING_SECTION, 'agent-connections:agents');
-	assert.equal(AGENT_CONNECTIONS_ORDER, 25);
-});
-
-test('the entry is always there, with no count: before a load, with no server, with nothing to attend to', async () => {
-	// Before the first load
-	const { store } = adminStore();
-	assert.deepEqual(store.entries(), BARE);
-	assert.equal(store.getState().phase, 'loading');
-	// No server to ask
-	const offline = createAgentConnectionsStore({ getApi: () => null });
-	await offline.reload();
-	assert.equal(offline.getState().phase, 'offline');
-	assert.deepEqual(offline.entries(), BARE);
-	// A workspace with no uses
-	const empty = createAgentConnectionsStore({ getApi: () => createMemoryAgentConnectionsApi() });
-	await empty.reload();
-	assert.equal(empty.getState().phase, 'ready');
-	assert.deepEqual(empty.entries(), BARE);
-});
-
-test('entriesFor reads the count from the loaded uses, and no count when none needs the person', async () => {
-	const api = createMemoryAgentConnectionsApi(sampleFor('member'));
-	const overview = await api.overview();
-	const state = (uses: typeof overview.uses): IStoreState => ({ phase: 'ready', error: null, data: { overview: { ...overview, uses }, types: [], identity: null } });
-	assert.deepEqual(entriesFor(state(overview.uses)), [{ id: CONNECTIONS_LANDING_SECTION, title: AGENT_CONNECTIONS_TITLE, count: 2 }]);
-	assert.deepEqual(entriesFor(state(overview.uses.filter((use) => use.nodeId !== 'n7'))), [{ id: CONNECTIONS_LANDING_SECTION, title: AGENT_CONNECTIONS_TITLE, count: 1 }]);
-	assert.deepEqual(entriesFor(state(overview.uses.filter((use) => use.using && use.missing.length === 0))), BARE);
-	assert.deepEqual(entriesFor({ phase: 'error', error: 'down', data: null }), BARE);
-});
-
-test('the entries are the same object between changes, and new after one', async () => {
-	const { store } = adminStore();
-	await store.reload();
-	const entries = store.entries();
-	assert.equal(store.entries(), entries);
-	await store.reload();
-	assert.notEqual(store.entries(), entries);
-});
+/**
+ * The names of the connections a store holds.
+ *
+ * @param state - The store's state.
+ * @returns The names, or undefined with no data.
+ */
+const namesOf = (state: IStoreState): string[] | undefined => state.data?.connections.map((connection) => connection.name);
 
 // =============================================================================
 // WHAT IS LOADED
 // =============================================================================
 
-test('a load reads the overview and the types together, and keeps whom they were read for', async () => {
+test('the settings entry is titled Agent Connections, at order 25: after Account, before Integrations', () => {
+	assert.equal(AGENT_CONNECTIONS_TITLE, 'Agent Connections');
+	assert.equal(AGENT_CONNECTIONS_ORDER, 25);
+});
+
+test('a load reads the caller, the connections and the types together, and keeps whom they were read for', async () => {
 	const { store, api } = adminStore();
+	assert.equal(store.getState().phase, 'loading');
+	assert.equal(store.getState().data, null);
 	await store.reload();
 	const state = store.getState();
 	assert.equal(state.phase, 'ready');
 	assert.equal(state.error, null);
-	assert.deepEqual(state.data?.overview, await api.overview());
+	assert.deepEqual(state.data?.context, await api.context());
+	assert.deepEqual(state.data?.connections, await api.listConnections());
 	assert.deepEqual(
 		state.data?.types.map((type) => type.type),
-		['anthropic', 'google', 'openai', 'qdrant', 'tavily'],
+		['anthropic', 'google', 'openai', 'qdrant', 'mysql', 'tavily'],
 	);
 	// A host that names no identity: nobody's
 	assert.equal(state.data?.identity, null);
 });
 
-test('a first load that fails says why, with no data', async () => {
+test('a first load that fails says why, with no data; with no server the store says so, with no data', async () => {
 	const store = createAgentConnectionsStore({ getApi: () => failing(createMemoryAgentConnectionsApi(sampleFor('member'))) });
 	await store.reload();
 	assert.equal(store.getState().phase, 'error');
 	assert.equal(store.getState().error, 'Session expired');
 	assert.equal(store.getState().data, null);
+
+	const offline = createAgentConnectionsStore({ getApi: () => null });
+	await offline.reload();
+	assert.equal(offline.getState().phase, 'offline');
+	assert.equal(offline.getState().data, null);
+});
+
+test('the state is the same object between changes, and a new one after a reload', async () => {
+	const { store } = adminStore();
+	await store.reload();
+	const state = store.getState();
+	assert.equal(store.getState(), state);
+	await store.reload();
+	assert.notEqual(store.getState(), state);
 });
 
 test('a reload with no server supersedes a load still in flight', async () => {
@@ -229,10 +222,12 @@ test('a newer load wins over an older one that answers after it', async () => {
 	api = seeded;
 	await seeded.createConnection({ type: 'openai', level: { kind: 'user' }, name: 'my-openai', fields: {}, secretFields: { apikey: 'sk-0001' } });
 	await store.reload();
-	assert.equal(store.entries()[0].count, 1);
+	assert.ok(namesOf(store.getState())?.includes('my-openai'));
+	const newer = store.getState().data;
+	// The older answer lands afterwards (it, too, holds the change: what counts is that it is not published)
 	release();
 	await older;
-	assert.equal(store.entries()[0].count, 1);
+	assert.equal(store.getState().data, newer);
 });
 
 // =============================================================================
@@ -256,7 +251,6 @@ test('a sign-out while the page is open drops the data at once and shows no serv
 	host.signedOut();
 	assert.equal(store.getState().data, null);
 	assert.equal(store.getState().phase, 'offline');
-	assert.deepEqual(store.entries(), BARE);
 
 	// The read that was in flight lands after it: it is not shown
 	release();
@@ -299,7 +293,6 @@ test('an operation still running at a sign-out answers its caller, and loads not
 	assert.equal(created.name, 'late-vectors');
 	assert.equal(store.getState().phase, 'offline');
 	assert.equal(store.getState().data, null);
-	assert.deepEqual(store.entries(), BARE);
 });
 
 test('a reload drops data of another known identity before it reads, even with no session event', async () => {
@@ -316,12 +309,11 @@ test('a reload drops data of another known identity before it reads, even with n
 	await store.reload();
 	assert.equal(store.getState().phase, 'error');
 	assert.equal(store.getState().data, loaded);
-	assert.equal(store.entries()[0].count, 2);
 
 	// Not known yet (a reconnect without its account): nothing dropped, nothing read
 	host.identity = null;
 	await store.reload();
-	assert.equal(store.getState().data?.identity, 'rod/acme');
+	assert.equal(store.getState().data, loaded);
 
 	// Another workspace, reads failing: the old one's data is gone before the read, and stays gone
 	host.identity = 'rod/globex';
@@ -329,10 +321,10 @@ test('a reload drops data of another known identity before it reads, even with n
 	assert.equal(store.getState().data, null);
 	await reloading;
 	assert.equal(store.getState().phase, 'error');
-	assert.deepEqual(store.entries(), BARE);
+	assert.equal(store.getState().data, null);
 });
 
-test('an answer read for someone the host has since left is never published: it is read again for whom it is now (R225)', async () => {
+test('an answer read for someone the host has since left is never published: it is read again for whom it is now', async () => {
 	// A host that names identities but gives the store no session events: nothing starts a newer load
 	// when the person changes, so only the load itself can notice
 	const seeded = createMemoryAgentConnectionsApi(sampleFor('workspaceAdmin'));
@@ -340,11 +332,11 @@ test('an answer read for someone the host has since left is never published: it 
 	let reads = 0;
 	const switching: AgentConnectionsApi = {
 		...seeded,
-		overview: async () => {
+		listConnections: async () => {
 			reads += 1;
 			// The first read answers after the host has moved to another workspace
 			if (reads === 1) host.identity = 'rod/globex';
-			return seeded.overview();
+			return seeded.listConnections();
 		},
 	};
 	const store = createAgentConnectionsStore({ getApi: () => switching, identity: () => host.identity });
@@ -356,15 +348,15 @@ test('an answer read for someone the host has since left is never published: it 
 	assert.equal(store.getState().data?.identity, 'rod/globex');
 });
 
-test('a failure read for someone the host has since left is read again too, not shown (R225)', async () => {
+test('a failure read for someone the host has since left is read again too, not shown', async () => {
 	const seeded = createMemoryAgentConnectionsApi(sampleFor('workspaceAdmin'));
 	const host = { identity: 'rod/acme' as string | null };
 	let reads = 0;
 	const switching: AgentConnectionsApi = {
 		...seeded,
-		overview: async () => {
+		listConnections: async () => {
 			reads += 1;
-			if (reads > 1) return seeded.overview();
+			if (reads > 1) return seeded.listConnections();
 			// rod/acme's session fails as the host moves to another workspace
 			host.identity = 'rod/globex';
 			throw new Error('Session expired');
@@ -379,17 +371,17 @@ test('a failure read for someone the host has since left is read again too, not 
 	assert.equal(store.getState().data?.identity, 'rod/globex');
 });
 
-test('an identity not known yet when a read answers is no change: the answer is published as before', async () => {
+test('an identity not known yet when a read answers is no change: the answer is published', async () => {
 	// A reconnect whose account has not arrived: as at the start of a load, null names nobody new
 	const seeded = createMemoryAgentConnectionsApi(sampleFor('workspaceAdmin'));
 	const host = { identity: 'rod/acme' as string | null };
 	let reads = 0;
 	const reconnecting: AgentConnectionsApi = {
 		...seeded,
-		overview: async () => {
+		listConnections: async () => {
 			reads += 1;
 			host.identity = null;
-			return seeded.overview();
+			return seeded.listConnections();
 		},
 	};
 	const store = createAgentConnectionsStore({ getApi: () => reconnecting, identity: () => host.identity });
@@ -480,14 +472,12 @@ test('another person or workspace drops the last one’s data before the reload;
 	await settle();
 	const loaded = store.getState().data;
 	assert.ok(loaded);
-	assert.equal(store.entries()[0].count, 2);
 
 	// An ordinary reload that fails keeps what is on screen, with why
 	host.api = failing(seeded);
 	await store.reload();
 	assert.equal(store.getState().phase, 'error');
 	assert.equal(store.getState().data, loaded);
-	assert.equal(store.entries()[0].count, 2);
 
 	// A workspace switch whose load fails lists nothing of the last workspace
 	host.identity = 'rod/globex';
@@ -496,7 +486,7 @@ test('another person or workspace drops the last one’s data before the reload;
 	assert.equal(store.getState().data, null);
 	await settle();
 	assert.equal(store.getState().phase, 'error');
-	assert.deepEqual(store.entries(), BARE);
+	assert.equal(store.getState().data, null);
 });
 
 test('reopened after a workspace switch made while closed, the page never shows the old workspace', async () => {
@@ -520,105 +510,132 @@ test('reopened after a workspace switch made while closed, the page never shows 
 	await settle();
 	assert.ok(drawn.every((data) => data === null || data.identity === 'rod/globex'));
 	assert.equal(store.getState().data?.identity, 'rod/globex');
-	assert.equal(store.getState().data?.overview.ctx.workspaceAdmin, false);
+	assert.equal(store.getState().data?.context.workspaceAdmin, false);
 });
 
 // =============================================================================
 // OPERATIONS
 // =============================================================================
 
-test('a change through the store reloads it, so the count follows; a refused one rejects and leaves the data', async () => {
-	const { store } = adminStore();
+test('create, update and remove each run through the seam and reload the store', async () => {
+	const seeded = createMemoryAgentConnectionsApi(sampleFor('workspaceAdmin'));
+	const { api, reads } = counted(seeded);
+	const store = createAgentConnectionsStore({ getApi: () => api });
 	await store.reload();
-	assert.equal(store.entries()[0].count, 2);
-	// An OpenAI key of their own: Embed resolves, one use left needing them
+	assert.equal(reads(), 1);
+
+	// create: the seam holds it, and the store read it again
+	let before = store.getState().data;
 	const created = await store.actions.create({ type: 'openai', level: { kind: 'user' }, name: 'my-openai', fields: {}, secretFields: { apikey: 'sk-0001' } });
-	assert.equal(store.entries()[0].count, 1);
-	assert.equal(store.getState().data?.overview.uses.find((use) => use.nodeId === EMBED.nodeId)?.using?.connectionId, created.id);
-	// Write sheet allowed: nothing left
-	await store.actions.allow('c4', ['sheets.edit']);
-	assert.deepEqual(store.entries(), BARE);
-	// A refused change rejects and leaves the data as it was
-	const before = store.getState().data;
-	await assert.rejects(store.actions.setUse(EMBED.agentKey, EMBED.nodeId, 'c3'), /cannot be chosen/);
-	assert.equal(store.getState().phase, 'ready');
-	assert.equal(store.getState().data, before);
-});
-
-test('setUse, setDefault, update, remove and test each run through the seam and reload', async () => {
-	const { store, api } = adminStore();
-	await store.reload();
-	const loads = (): IStoreState['data'] => store.getState().data;
-
-	// setUse: the Researcher back to the ladder (their own default)
-	let before = loads();
-	await store.actions.setUse('acme.company_research', 'n4', null);
-	assert.notEqual(loads(), before);
-	assert.equal(loads()?.overview.uses.find((use) => use.nodeId === 'n4')?.using?.connectionId, 'c1');
-
-	// setDefault: a second key of their own made the default
-	const work = await store.actions.create({ type: 'anthropic', level: { kind: 'user' }, name: 'work-claude', fields: {}, secretFields: { apikey: 'work-key-1234' } });
-	before = loads();
-	await store.actions.setDefault(work.id);
-	assert.notEqual(loads(), before);
-	assert.equal(loads()?.overview.connections.find((connection) => connection.id === work.id)?.isDefault, true);
+	assert.equal(reads(), 2);
+	assert.notEqual(store.getState().data, before);
+	assert.ok((await seeded.listConnections()).some((connection) => connection.id === created.id));
+	assert.equal(store.getState().data?.connections.find((connection) => connection.id === created.id)?.name, 'my-openai');
 
 	// update: the answer is the seam's, and the list shows it
-	const renamed = await store.actions.update(work.id, { name: 'work-claude-2' });
-	assert.equal(renamed.name, 'work-claude-2');
-	assert.equal(loads()?.overview.connections.find((connection) => connection.id === work.id)?.name, 'work-claude-2');
-
-	// test: the result, and the list's last test
-	assert.equal((await store.actions.test({ connectionId: work.id })).ok, true);
-	assert.equal(loads()?.overview.connections.find((connection) => connection.id === work.id)?.lastTest?.ok, true);
+	before = store.getState().data;
+	const renamed = await store.actions.update(created.id, { name: 'my-openai-2' });
+	assert.equal(renamed.name, 'my-openai-2');
+	assert.equal(reads(), 3);
+	assert.notEqual(store.getState().data, before);
+	assert.equal(store.getState().data?.connections.find((connection) => connection.id === created.id)?.name, 'my-openai-2');
 
 	// remove: gone from the seam and the list
-	await store.actions.remove(work.id);
-	assert.equal(loads()?.overview.connections.some((connection) => connection.id === work.id), false);
-	assert.equal((await api.overview()).connections.some((connection) => connection.id === work.id), false);
+	await store.actions.remove(created.id);
+	assert.equal(reads(), 4);
+	assert.equal((await seeded.listConnections()).some((connection) => connection.id === created.id), false);
+	assert.equal(store.getState().data?.connections.some((connection) => connection.id === created.id), false);
+	assert.equal(store.getState().phase, 'ready');
 });
 
-test('held reads one connection without a reload; a seam without get answers nothing', async () => {
-	const { store } = adminStore();
+test('a refused change rejects before any reload and leaves the data as it was', async () => {
+	const seeded = createMemoryAgentConnectionsApi(sampleFor('workspaceAdmin'));
+	const { api, reads } = counted(seeded);
+	const store = createAgentConnectionsStore({ getApi: () => api });
 	await store.reload();
 	const before = store.getState();
-	assert.deepEqual((await store.actions.held('c5'))?.secretFieldsHeld, ['apikey']);
-	assert.equal(store.getState(), before);
 
-	// A seam with no get
-	const seeded = createMemoryAgentConnectionsApi(sampleFor('member'));
-	const { getConnection: _get, ...withoutGet } = seeded;
-	const plain = createAgentConnectionsStore({ getApi: () => withoutGet });
-	assert.equal(await plain.actions.held('c1'), undefined);
+	// The person already holds a Claude of their own: a second one of that name is refused
+	await assert.rejects(store.actions.create({ type: 'anthropic', level: { kind: 'user' }, name: 'claude', fields: {}, secretFields: { apikey: 'sk-0002' } }), /already exists/);
+	assert.equal(reads(), 1);
+	assert.equal(store.getState(), before);
+	assert.equal(store.getState().phase, 'ready');
 });
 
-test('with no server an operation is refused, and nothing is read', async () => {
+test('a test and a held read answer through the seam without reloading the store', async () => {
+	const seeded = createMemoryAgentConnectionsApi(sampleFor('workspaceAdmin'));
+	const { api, reads } = counted(seeded);
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	const before = store.getState();
+
+	// test: the seam's result, nothing read again
+	assert.equal((await store.actions.test({ connectionId: 'c5' })).ok, true);
+	// held: which secret fields the connection holds, nothing read again
+	assert.deepEqual((await store.actions.held('c5')).secretFieldsHeld, ['apikey']);
+	await settle();
+	assert.equal(reads(), 1);
+	assert.equal(store.getState(), before);
+});
+
+test('with no server every operation is refused, and nothing is read', async () => {
 	const store = createAgentConnectionsStore({ getApi: () => null });
-	await assert.rejects(store.actions.setUse(EMBED.agentKey, EMBED.nodeId, null), /Not connected to a server/);
-	await assert.rejects(store.actions.setDefault('c1'), /Not connected to a server/);
+	await assert.rejects(store.actions.create({ type: 'openai', level: { kind: 'user' }, name: 'my-openai', fields: {}, secretFields: { apikey: 'sk-0001' } }), /Not connected to a server/);
+	await assert.rejects(store.actions.update('c1', { name: 'other' }), /Not connected to a server/);
+	await assert.rejects(store.actions.remove('c1'), /Not connected to a server/);
+	await assert.rejects(store.actions.test({ connectionId: 'c1' }), /Not connected to a server/);
 	await assert.rejects(store.actions.held('c1'), /Not connected to a server/);
 	assert.equal(store.getState().phase, 'loading');
+	assert.equal(store.getState().data, null);
 });
 
-test('a refresh answers the connection as now read, undefined when gone', async () => {
+test('a refresh reloads the store and answers the connection as now read, undefined when gone', async () => {
 	const { store, api } = adminStore();
 	await store.reload();
+	// Changed behind the store's back: the refresh reads it again
 	await api.updateConnection('c5', { name: 'moved-vectors' });
 	assert.equal((await store.actions.refresh('c5'))?.name, 'moved-vectors');
+	assert.ok(namesOf(store.getState())?.includes('moved-vectors'));
 	await api.deleteConnection('c5');
 	assert.equal(await store.actions.refresh('c5'), undefined);
+	assert.equal(store.getState().data?.connections.some((connection) => connection.id === 'c5'), false);
 });
 
 test('a refresh whose reload fails rejects instead of answering from the data it kept', async () => {
-	// Before (CodeRabbit, #3745): the reload's failure was caught inside it, and the refresh answered the old
-	// connection as if it had been read again, so the panel said it pointed where it might no longer
+	// The reload keeps the data it had; answering from it would show a connection as the server may no longer hold it
 	const api = createMemoryAgentConnectionsApi(sampleFor('workspaceAdmin'));
 	const store = createAgentConnectionsStore({ getApi: () => api });
 	await store.reload();
 	assert.ok(await store.actions.refresh('c5'), 'a reload that ends ready answers the connection');
-	api.overview = async () => {
+	api.listConnections = async () => {
 		throw new Error('down');
 	};
 	await assert.rejects(store.actions.refresh('c5'), /down/);
 	assert.equal(store.getState().phase, 'error');
+});
+
+test('the store loads when the first listener comes, and again when the window gets focus while anyone listens', async () => {
+	const seeded = createMemoryAgentConnectionsApi(sampleFor('workspaceAdmin'));
+	let reads = 0;
+	const counting: AgentConnectionsApi = { ...seeded, connectionTypes: async () => (reads++, seeded.connectionTypes()) };
+	const focus = { listener: null as (() => void) | null };
+	const store = createAgentConnectionsStore({
+		getApi: () => counting,
+		onFocus: (listener) => {
+			focus.listener = listener;
+			return () => {
+				focus.listener = null;
+			};
+		},
+	});
+	const stop = store.subscribe(() => undefined);
+	await settle();
+	assert.equal(reads, 1);
+	// The window gets focus: everything is read again
+	focus.listener?.();
+	await settle();
+	assert.equal(reads, 2);
+	// The last listener leaves: focus reads nothing
+	stop();
+	assert.equal(focus.listener, null);
 });

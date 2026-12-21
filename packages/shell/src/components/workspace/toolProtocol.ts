@@ -32,10 +32,10 @@
 //
 //   // The tool's protocol module — private to the tool:
 //   interface SqlStateMap extends ToolStateMap {
-//       connections: SavedSqlConnection[];
+//       databases: SavedDatabase[];
 //   }
 //   interface SqlEventMap extends ToolEventMap {
-//       saveConnection: SavedSqlConnection;
+//       saveDatabase: SavedDatabase;
 //   }
 //
 //   // Either mount:

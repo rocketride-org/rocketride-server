@@ -24,22 +24,30 @@
 // AGENT CONNECTIONS — the sample workspace
 // =============================================================================
 //
-// The workspace "acme" of the accepted mockup: the Development team, five
-// services, two apps and three agents, and connections at the three levels.
-// Only the module's tests use it (never product code, so no person ever sees it).
+// The workspace "acme" of the mockups: the Development team, five types, and
+// connections at the three levels. Only the module's tests use it (never
+// product code, so no person ever sees it).
 //
 // What it holds on purpose:
-//   - Anthropic at every level (the person's, the team's, the workspace's),
-//     so the picker shows all three lines, of which only the person's own
-//     can be chosen;
-//   - Qdrant only at the team, Tavily only at the workspace: uses that
-//     resolve with nothing of the person's own;
-//   - OpenAI nowhere: a use that needs Setup;
-//   - a Google sign-in that allows two scopes of three: a use that needs Allow.
+//   - Claude (Anthropic) at every level: the person's own overrides the
+//     team's, which overrides the workspace's; they allow every model, two
+//     models and one model;
+//   - team-vectors (Qdrant) only at the team, acme-tavily only at the
+//     workspace: names the person gets from above;
+//   - OpenAI nowhere: a type with nothing to use;
+//   - a Google sign-in of the person's own that is signed out;
+//   - Sales DB (MySQL) at the workspace, allowing one database.
+//
+// What a connection of each type may narrow (`scopes`): Anthropic's model (a
+// choice, one of them deprecated), Google's two accesses (choices, one
+// service each), MySQL's database (text). OpenAI, Qdrant and Tavily narrow
+// nothing.
 // =============================================================================
 
+import type { CredentialScopeChoice, CredentialTypeScope } from 'rocketride';
+
 import type { IAgentConnectionsContext, IConnectionType } from './api';
-import type { IMemoryAgentConnectionsOptions, IMemoryConnectionSeed, IMemoryUseSeed } from './memoryApi';
+import type { IMemoryAgentConnectionsOptions, IMemoryConnectionSeed } from './memoryApi';
 
 /** The person's home team. */
 export const DEV = { id: 'team-dev', name: 'Development' };
@@ -51,65 +59,93 @@ export const CALLERS: Record<'workspaceAdmin' | 'teamAdmin' | 'member', IAgentCo
 	member: { user: { id: 'rod', name: 'Rod' }, homeTeam: DEV, teamsAdministered: [], workspace: { id: 'acme', name: 'acme' }, workspaceAdmin: false },
 };
 
-/** A service whose connection is one key. */
-const keyOnly = (type: string, label: string): IConnectionType => ({ type, label, fields: [{ name: 'apikey', path: 'apikey', title: 'API key', type: 'string', secret: true, required: true }] });
+/**
+ * A type whose connection is one key.
+ *
+ * @param type - The type id.
+ * @param label - Its label, also its standard name.
+ * @param standardName - Its standard name.
+ * @returns The type.
+ */
+const keyOnly = (type: string, label: string, standardName: string): IConnectionType => ({ type, label, standardName, fields: [{ name: 'apikey', path: 'apikey', title: 'API key', type: 'string', secret: true, required: true }] });
 
-/** The services, with their credential fields. */
+/**
+ * Choices of one service.
+ *
+ * @param service - The service.
+ * @param serviceTitle - Its title.
+ * @param choices - Each choice's value and title, and whether it is deprecated.
+ * @returns The choices.
+ */
+const choicesOf = (service: string, serviceTitle: string, choices: Array<[string, string, boolean?]>): CredentialScopeChoice[] => choices.map(([value, title, deprecated]) => ({ value, title, service, serviceTitle, ...(deprecated ? { deprecated: true } : {}) }));
+
+/** Anthropic's model: four choices, the last deprecated. */
+export const ANTHROPIC_SCOPES: CredentialTypeScope[] = [
+	{
+		field: 'model',
+		kind: 'choice',
+		title: 'Model',
+		choices: choicesOf('llm_anthropic', 'Anthropic', [
+			['claude-haiku-4-5', 'Claude Haiku 4.5'],
+			['claude-sonnet-4-6', 'Claude Sonnet 4.6'],
+			['claude-opus-4-6', 'Claude Opus 4.6'],
+			['claude-3-opus', 'Claude 3 Opus', true],
+		]),
+	},
+];
+
+/** Google's accesses: one setting per service. */
+export const GOOGLE_SCOPES: CredentialTypeScope[] = [
+	{ field: 'driveAccess', kind: 'choice', title: 'Drive access', choices: choicesOf('tool_google_drive', 'Google Drive', [['readonly', 'Read only'], ['write', 'Read and write']]) },
+	{ field: 'gmailAccess', kind: 'choice', title: 'Gmail access', choices: choicesOf('tool_gmail', 'Gmail', [['readonly', 'Read only'], ['send', 'Send']]) },
+];
+
+/** MySQL's database: text values and patterns. */
+export const MYSQL_SCOPES: CredentialTypeScope[] = [{ field: 'database', kind: 'text', title: 'Database' }];
+
+/** The types, with their credential fields. */
 export const TYPES: IConnectionType[] = [
-	keyOnly('anthropic', 'Anthropic'),
+	{ ...keyOnly('anthropic', 'Anthropic', 'Claude'), scopes: ANTHROPIC_SCOPES },
 	{
 		type: 'google',
 		label: 'Google',
-		scopeLabels: { 'gmail.send': 'Gmail: send', 'gmail.read': 'Gmail: read', 'sheets.edit': 'Sheets: edit' },
-		fields: [
-			{
-				name: 'authType',
-				path: 'authType',
-				title: 'Authentication type',
-				type: 'string',
-				default: 'service',
-				enum: {
-					service: { title: 'Service account', properties: [{ name: 'adminEmail', path: 'service.adminEmail', title: 'Administrator e-mail', type: 'string' }] },
-					user: { title: 'User sign-in', properties: [{ name: 'userAuth', path: 'user.userAuth', title: 'Login with Google', type: 'oauth2' }] },
-				},
-			},
-		],
+		standardName: 'Google',
+		// A sign-in connection: its grant is the one field, filled by the sign-in
+		fields: [{ name: 'grant', path: 'grant', title: 'Sign-in', type: 'oauth2', secret: true, required: true }],
+		scopes: GOOGLE_SCOPES,
 	},
-	keyOnly('openai', 'OpenAI'),
+	keyOnly('openai', 'OpenAI', 'OpenAI'),
 	{
 		type: 'qdrant',
 		label: 'Qdrant',
+		standardName: 'Qdrant',
 		fields: [
 			{ name: 'url', path: 'url', title: 'Server', type: 'string', required: true, placeholder: 'https://qdrant.example.com:6333', description: 'Your Qdrant server, with its port.' },
 			{ name: 'apikey', path: 'apikey', title: 'API key', type: 'string', secret: true, required: true },
 		],
 	},
-	keyOnly('tavily', 'Tavily'),
+	{
+		type: 'mysql',
+		label: 'MySQL',
+		standardName: 'MySQL',
+		fields: [
+			{ name: 'host', path: 'host', title: 'Host', type: 'string', required: true },
+			{ name: 'password', path: 'password', title: 'Password', type: 'string', secret: true },
+		],
+		scopes: MYSQL_SCOPES,
+	},
+	keyOnly('tavily', 'Tavily', 'Tavily'),
 ];
 
 /** The connections at the three levels (secrets kept apart). */
 export const CONNECTIONS: IMemoryConnectionSeed[] = [
-	{ id: 'c1', name: 'MyClaude', type: 'anthropic', level: { kind: 'user' }, ownerName: 'Rod', origin: '', fields: {}, secretsSet: ['apikey'], secretHint: '4f2a', status: 'active', secrets: { apikey: 'sample-key-4f2a' } },
-	{ id: 'c2', name: 'dev-claude', type: 'anthropic', level: { kind: 'team', teamId: DEV.id }, ownerName: 'Development', origin: '', fields: {}, secretsSet: ['apikey'], secretHint: '9f2c', status: 'active', secrets: { apikey: 'sample-key-9f2c' } },
-	{ id: 'c3', name: 'acme-claude', type: 'anthropic', level: { kind: 'org' }, ownerName: 'acme', origin: '', fields: {}, secretsSet: ['apikey'], secretHint: '77e1', status: 'active', secrets: { apikey: 'sample-key-77e1' } },
-	{ id: 'c4', name: 'rod-gmail', type: 'google', level: { kind: 'user' }, ownerName: 'Rod', origin: '', account: 'rod@gmail.com', grants: ['gmail.send', 'gmail.read'], fields: { authType: 'user' }, secretsSet: ['user.userAuth'], status: 'active' },
-	{ id: 'c5', name: 'team-vectors', type: 'qdrant', level: { kind: 'team', teamId: DEV.id }, ownerName: 'Development', origin: 'https://qdrant.dev.acme.io:6333', fields: { url: 'https://qdrant.dev.acme.io:6333' }, secretsSet: ['apikey'], secretHint: '41aa', status: 'active', secrets: { apikey: 'sample-key-41aa' } },
-	{ id: 'c6', name: 'acme-tavily', type: 'tavily', level: { kind: 'org' }, ownerName: 'acme', origin: '', fields: {}, secretsSet: ['apikey'], secretHint: '90bd', status: 'active', secrets: { apikey: 'sample-key-90bd' } },
-];
-
-/** The uses: every node of an app or agent that reaches a service. */
-export const USES: IMemoryUseSeed[] = [
-	{ agentKey: 'app:acme.stockresearch/main', agentName: 'Stock Research', kind: 'app', nodeId: 'n2', nodeTitle: 'Analyst', type: 'anthropic', scopes: [] },
-	{ agentKey: 'app:acme.stockresearch/main', agentName: 'Stock Research', kind: 'app', nodeId: 'n3', nodeTitle: 'Filings', type: 'qdrant', scopes: [] },
-	{ agentKey: 'app:acme.stockresearch/main', agentName: 'Stock Research', kind: 'app', nodeId: 'n8', nodeTitle: 'Email report', type: 'google', scopes: ['gmail.send'] },
-	{ agentKey: 'app:acme.maildigest/main', agentName: 'Mail Digest', kind: 'app', nodeId: 'n9', nodeTitle: 'Summarize', type: 'anthropic', scopes: [] },
-	{ agentKey: 'app:acme.maildigest/main', agentName: 'Mail Digest', kind: 'app', nodeId: 'n10', nodeTitle: 'Read inbox', type: 'google', scopes: ['gmail.read'] },
-	{ agentKey: 'acme.anthropic', agentName: 'Anthropic', kind: 'agent', nodeId: 'n1', nodeTitle: 'Anthropic', type: 'anthropic', scopes: [] },
-	{ agentKey: 'acme.company_research', agentName: 'company_research', kind: 'agent', nodeId: 'n4', nodeTitle: 'Researcher', type: 'anthropic', scopes: [] },
-	{ agentKey: 'acme.company_research', agentName: 'company_research', kind: 'agent', nodeId: 'n5', nodeTitle: 'Web search', type: 'tavily', scopes: [] },
-	{ agentKey: 'acme.company_research', agentName: 'company_research', kind: 'agent', nodeId: 'n11', nodeTitle: 'Write sheet', type: 'google', scopes: ['sheets.edit'] },
-	{ agentKey: 'acme.trace_test', agentName: 'trace_test', kind: 'agent', nodeId: 'n6', nodeTitle: 'Summarize', type: 'anthropic', scopes: [] },
-	{ agentKey: 'acme.trace_test', agentName: 'trace_test', kind: 'agent', nodeId: 'n7', nodeTitle: 'Embed', type: 'openai', scopes: [] },
+	{ id: 'c1', name: 'Claude', type: 'anthropic', level: { kind: 'user' }, ownerName: 'Rod', fields: {}, scopes: { model: '*' }, status: 'active', secrets: { apikey: 'sample-key-4f2a' } },
+	{ id: 'c2', name: 'Claude', type: 'anthropic', level: { kind: 'team', teamId: DEV.id }, ownerName: 'Development', fields: {}, scopes: { model: ['claude-haiku-4-5', 'claude-sonnet-4-6'] }, status: 'active', secrets: { apikey: 'sample-key-9f2c' } },
+	{ id: 'c3', name: 'Claude', type: 'anthropic', level: { kind: 'org' }, ownerName: 'acme', fields: {}, scopes: { model: ['claude-haiku-4-5'] }, status: 'active', secrets: { apikey: 'sample-key-77e1' } },
+	{ id: 'c4', name: 'Google', type: 'google', level: { kind: 'user' }, ownerName: 'Rod', fields: {}, scopes: { driveAccess: ['readonly'] }, status: 'auth_required', secrets: { grant: '{"refresh_token":"sample-refresh-7c1d"}' } },
+	{ id: 'c5', name: 'team-vectors', type: 'qdrant', level: { kind: 'team', teamId: DEV.id }, ownerName: 'Development', fields: { url: 'https://qdrant.dev.acme.io:6333' }, scopes: {}, status: 'active', secrets: { apikey: 'sample-key-41aa' } },
+	{ id: 'c6', name: 'acme-tavily', type: 'tavily', level: { kind: 'org' }, ownerName: 'acme', fields: {}, scopes: {}, status: 'active', secrets: { apikey: 'sample-key-90bd' } },
+	{ id: 'c7', name: 'Sales DB', type: 'mysql', level: { kind: 'org' }, ownerName: 'acme', fields: { host: 'db.corp.com' }, scopes: { database: ['sales'] }, status: 'active', secrets: { password: 'sample-pass-1234' } },
 ];
 
 /**
@@ -119,5 +155,5 @@ export const USES: IMemoryUseSeed[] = [
  * @returns The options.
  */
 export function sampleFor(caller: keyof typeof CALLERS): IMemoryAgentConnectionsOptions {
-	return { context: CALLERS[caller], types: TYPES, uses: USES, connections: CONNECTIONS };
+	return { context: CALLERS[caller], types: TYPES, connections: CONNECTIONS };
 }

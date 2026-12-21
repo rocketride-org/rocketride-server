@@ -27,27 +27,28 @@
 // Everything the screens decide, kept here so it is testable without a
 // renderer:
 //   - levels: their keys, names and headings, and who may write them;
-//   - the scopes a use needs that a connection does not allow, and their
-//     words;
-//   - the connection panel's title, footer verbs, field config, test
-//     verdict, delete confirmation and the create / update it sends;
-//   - a storage connection's reach: named buckets, or every bucket in the
-//     account ("*", an on/off control), with the words its label and
-//     help read in.
+//   - what a connection allows: what a new one starts with, the choice
+//     list's ticks, a summary in words, and why a value cannot be saved;
+//   - the connection pane's title, field config, test verdict, delete
+//     confirmation, rename warning, the sentence an admin reads, and the
+//     create / update it sends.
 // =============================================================================
 
-import type { ServiceProperty } from 'rocketride';
+import type { CredentialScopeChoice, CredentialScopes, CredentialScopeValue, CredentialTypeScope, ServiceProperty } from 'rocketride';
 import { deleteAtPath, dottedNames, flattenLeaves, getAtPath, isFlagged, isReachable, setAtPath } from '../../components/node-config/model';
 import type { IConfigTree } from '../../components/node-config/model';
+import { ALL, allows, isScopePattern, rangeOf, scopePatternProblem, textValueOk } from '../../components/node-config/scopes';
+import { SIGN_IN_ACCESSES } from '../../components/node-config/signIn';
+import type { SignInType } from '../../components/node-config/signIn';
 
-import { buildCreateInput } from './connectionForm';
-import type { IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, LevelRef } from './api';
+import { buildCreateInput, storedName } from './connectionForm';
+import type { ConnectionPaneRequest, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, LevelRef } from './api';
 
 // =============================================================================
 // TYPES
 // =============================================================================
 
-/** A connection test as the connection panel keeps it: the result, and the form it ran against. */
+/** A connection test as the connection pane keeps it: the result, and the form it ran against. */
 export interface ITestRun {
 	/** What the test found. */
 	result: IConnectionTestResult;
@@ -57,7 +58,7 @@ export interface ITestRun {
 	baseline: object;
 }
 
-/** The connection panel's Test verb. */
+/** The connection pane's Test verb. */
 export interface ITestVerb {
 	/** Whether Test may run. */
 	enabled: boolean;
@@ -73,20 +74,28 @@ export interface IKeyAgainRefusal {
 	sentence: string;
 }
 
-/** The connection panel's footer verbs. */
-export interface IFooterVerbs {
-	/** Delete, left (edit only). */
-	del: boolean;
-	/** The primary verb on the first change (`Save` / `Add connection`), or null while clean. */
-	primary: string | null;
-}
-
 // =============================================================================
 // CONSTANTS
 // =============================================================================
 
 /** Beside a disabled Test while a saved connection has unsaved edits: Test checks what is saved. */
 export const SAVE_BEFORE_TEST_HINT = 'Save your changes first: Test checks the saved connection.';
+
+/** The secret field a sign-in connection keeps its grant in. */
+export const GRANT_FIELD = 'grant';
+
+/**
+ * The sign-in a type holds: a sign-in type whose form has the `grant` field
+ * of type `oauth2`, else null.
+ *
+ * @param type - The connection's type.
+ * @returns The sign-in type, or null.
+ */
+export function signInTypeOf(type: IConnectionType): SignInType | null {
+	if (!(type.type in SIGN_IN_ACCESSES)) return null;
+	const grantField = flattenLeaves(type.fields ?? []).some((entry) => entry.path === GRANT_FIELD && entry.property.type === 'oauth2');
+	return grantField ? (type.type as SignInType) : null;
+}
 
 /**
  * The words of the form's own note on a key field when a sending field moves
@@ -176,16 +185,130 @@ export function canWriteLevel(level: LevelRef, ctx: IAgentConnectionsContext): b
 // =============================================================================
 
 /**
- * The Delete confirmation's message.
+ * The Delete confirmation's message: what goes, and, for one that overrides
+ * another of its name, what the person's runs find instead.
  *
  * @param connection - The connection.
- * @returns `<name> will be deleted.` and, when uses resolve to it, what happens to them.
+ * @param below - The connection its name finds once it is gone (the next level's), if any.
+ * @returns The message.
  */
-export function deleteConfirmMessage(connection: IConnection): string {
-	// An unused (or uncounted) connection leaves nothing to say; a used one says how many uses move on, and to what
-	const used = connection.usedBy ?? 0;
-	if (used === 0) return `${connection.name} will be deleted.`;
-	return `${connection.name} will be deleted. ${used === 1 ? 'The 1 use that resolves to it goes' : `The ${used} uses that resolve to it go`} to the next connection in line, or will need setting up.`;
+export function deleteConfirmMessage(connection: IConnection, below?: IConnection): string {
+	if (!below) return `${connection.name} will be deleted. Pipelines that name it will not find it.`;
+	return `${connection.name} will be deleted. Pipelines that name it will use ${below.name} (${below.level.kind === 'team' ? `team ${below.ownerName}` : `workspace ${below.ownerName}`}) instead.`;
+}
+
+/**
+ * The warning a rename gives: a node names its connection, so the old name
+ * no longer finds this one.
+ *
+ * @param oldName - The name the connection had.
+ * @returns The sentence.
+ */
+export function renameWarning(oldName: string): string {
+	return `Pipelines that name ${oldName} will no longer find this connection.`;
+}
+
+/**
+ * The sentence shown to an admin providing a connection for a team or the
+ * workspace: providing it is sharing it with every member.
+ *
+ * @param level - The level it is for.
+ * @param ctx - The caller.
+ * @returns The sentence, or null for the person's own.
+ */
+export function sharedSentence(level: LevelRef, ctx: IAgentConnectionsContext): string | null {
+	if (level.kind === 'user') return null;
+	const who = level.kind === 'team' ? teamName(ctx, level.teamId) : ctx.workspace.name;
+	return `Everyone in ${who} can use this connection in any pipeline they run.`;
+}
+
+/**
+ * The levels the person may add a connection for: themselves, each team they
+ * administer, and the workspace as its admin.
+ *
+ * @param ctx - The caller.
+ * @returns The levels, their own first.
+ */
+export function addLevels(ctx: IAgentConnectionsContext): LevelRef[] {
+	return [{ kind: 'user' }, ...ctx.teamsAdministered.map((team): LevelRef => ({ kind: 'team', teamId: team.id })), ...(ctx.workspaceAdmin ? [{ kind: 'org' } as LevelRef] : [])];
+}
+
+/**
+ * Whom an add starts providing for: the request's level when the person may
+ * create there, else themselves.
+ *
+ * @param request - The pane's request.
+ * @param ctx - The caller.
+ * @returns The level.
+ */
+export function startingLevel(request: ConnectionPaneRequest, ctx: IAgentConnectionsContext): LevelRef {
+	const wanted = request.mode === 'add' ? request.level : undefined;
+	return wanted && addLevels(ctx).some((level) => levelKey(level) === levelKey(wanted)) ? wanted : { kind: 'user' };
+}
+
+/**
+ * A connection's status in words, when it is not active: `Disabled`, or
+ * `Signed out: sign in again` for a sign-in connection.
+ *
+ * @param connection - The connection.
+ * @returns The words, or null for an active one.
+ */
+export function connectionStatusWords(connection: Pick<IConnection, 'status'>): string | null {
+	if (connection.status === 'disabled') return 'Disabled';
+	if (connection.status === 'auth_required') return 'Signed out: sign in again';
+	return null;
+}
+
+/**
+ * What someone who may only view a disabled connection reads: who can enable
+ * it, its level's admins.
+ *
+ * @param connection - The connection.
+ * @returns `Disabled. An admin of <team> can enable it.`, or `Disabled. A workspace admin can enable it.`
+ */
+export function disabledForViewer(connection: Pick<IConnection, 'level' | 'ownerName'>): string {
+	return connection.level.kind === 'team' ? `Disabled. An admin of ${connection.ownerName} can enable it.` : connection.level.kind === 'org' ? 'Disabled. A workspace admin can enable it.' : 'Disabled. Its owner can enable it.';
+}
+
+/**
+ * The question Disable asks, in the pane, before it is sent: what it does.
+ *
+ * @param name - The connection's name.
+ * @returns The sentence.
+ */
+export function disableQuestion(name: string): string {
+	return `Runs using ${name} are ended, and nodes that name it are refused until it is enabled.`;
+}
+
+/**
+ * A level as the "Provided for" choice names it.
+ *
+ * @param level - The level.
+ * @param ctx - The caller.
+ * @returns `Me`, the team's name, or `Workspace`.
+ */
+export function providedForLabel(level: LevelRef, ctx: IAgentConnectionsContext): string {
+	if (level.kind === 'user') return 'Me';
+	return level.kind === 'team' ? teamName(ctx, level.teamId) : 'Workspace';
+}
+
+/** What a new connection's screen says to a person who may provide one only for themselves. */
+export const ONLY_YOURS = 'Only you can use it.';
+
+/**
+ * The fields a person must give to add a connection of a type, by path:
+ * each required one with no declared default, and the type's first secret
+ * field (its key, even when a server may take none). The others (a CA
+ * certificate, a read-only login, a port with its default) are rarely
+ * changed.
+ *
+ * @param fields - The type's fields, as the form draws them.
+ * @returns The paths.
+ */
+export function keyFieldPaths(fields: readonly ServiceProperty[] | null | undefined): Set<string> {
+	const leaves = flattenLeaves(fields ? [...fields] : undefined);
+	const key = leaves.find(({ property }) => isFlagged(property, 'secret'));
+	return new Set(leaves.filter((leaf) => leaf === key || (isFlagged(leaf.property, 'required') && leaf.property.default === undefined)).map(({ path }) => path));
 }
 
 // =============================================================================
@@ -193,67 +316,484 @@ export function deleteConfirmMessage(connection: IConnection): string {
 // =============================================================================
 
 /**
- * The mark the server lists for a per-call node in place of its targets: "any
- * target its connection lists" (the server's `PER_CALL_SCOPE`). Never a target.
+ * What a new connection of a type allows before its owner narrows it, as the
+ * server starts one: everything. Every choice of a choice setting (including
+ * ones added later), the whole declared range of a number, and every value of
+ * a text setting (`['*']`, {@link allowsEveryValue}).
+ *
+ * @param scopes - The settings the type narrows.
+ * @returns The map.
  */
-export const PER_CALL_SCOPE = '/per-call';
+export function startingScopes(scopes: readonly CredentialTypeScope[]): CredentialScopes {
+	const map: CredentialScopes = {};
+	for (const scope of scopes) {
+		if (scope.kind === 'choice') map[scope.field] = ALL;
+		else if (scope.kind === 'number') map[scope.field] = { min: scope.min ?? 0, max: scope.max ?? 0 };
+		else map[scope.field] = [ALL];
+	}
+	return map;
+}
 
 /**
- * The scopes a node needs that a connection does not allow: the server's
- * rule for a run (`needs additional access`). The server always says what a
- * connection allows, and one that lists nothing allows nothing; only a
- * connection with no `grants` at all (a stand-in's) is taken to allow anything.
- * On every type, an entry holding a pattern character is a pattern (`*`
- * covers every bucket) and any other entry admits only its own name
- * ({@link scopeAdmitted}). A per-call node's mark is missing only when the
- * connection lists nothing beyond the names the node asks for.
+ * Whether a text setting's entry allows every value: the list holding the
+ * one pattern `*`, which admits every value the setting's text rule keeps.
  *
- * @param connection - The connection.
- * @param node - The node.
- * @param type - The connection's type, when known.
- * @returns The missing scopes, in the node's order.
+ * @param entry - The connection's entry for the setting.
+ * @returns True when it does.
  */
-export function missingScopes(connection: IConnection, node: { scopes: readonly string[] }, type: IConnectionType | undefined): string[] {
-	const grants = connection.grants;
-	if (!grants) return [];
-	// A per-call node asks for the mark and its fixed names only: every other entry of its list is a name
-	const names = node.scopes.filter((scope) => scope !== PER_CALL_SCOPE);
-	return node.scopes.filter((scope) => {
-		// The mark is no target (it holds a '/', which no target may): the server's rule for it is that the
-		// connection lists at least one target beyond the names the node asks for (lists_no_target)
-		if (scope === PER_CALL_SCOPE) return !grants.some((grant) => !names.includes(grant));
-		return !scopeAdmitted(grants, scope, type?.scopePatterns === true);
+export function allowsEveryValue(entry: CredentialScopeValue | undefined): boolean {
+	return Array.isArray(entry) && entry.length === 1 && entry[0] === ALL;
+}
+
+/**
+ * The distinct values of a choice setting, in the order the type declares
+ * them: a choice two services list is one value.
+ *
+ * @param scope - The setting.
+ * @returns The values.
+ */
+export function choiceValues(scope: CredentialTypeScope): string[] {
+	return [...new Set((scope.choices ?? []).map((choice) => choice.value))];
+}
+
+/**
+ * A choice setting's entry with one value ticked or unticked, its list kept
+ * in the type's declaration order; a value no service declares now stays,
+ * after them, until it is unticked itself ({@link unknownChoices}).
+ *
+ * @param scope - The setting.
+ * @param entry - The entry now (a list; anything else reads as none).
+ * @param value - The choice's value.
+ * @param ticked - Whether it is ticked.
+ * @returns The entry.
+ */
+export function choiceEntryWith(scope: CredentialTypeScope, entry: CredentialScopeValue | undefined, value: string, ticked: boolean): string[] {
+	const held = new Set(Array.isArray(entry) ? entry : []);
+	if (ticked) held.add(value);
+	else held.delete(value);
+	const known = choiceValues(scope);
+	return [...known.filter((candidate) => held.has(candidate)), ...[...held].filter((candidate) => !known.includes(candidate))];
+}
+
+/**
+ * The values a choice setting's entry lists that no service of the type
+ * declares now: shown as no longer available, to be removed; the server
+ * drops them on the next save.
+ *
+ * @param scope - The setting.
+ * @param entry - The entry.
+ * @returns The values, in the entry's order.
+ */
+export function unknownChoices(scope: CredentialTypeScope, entry: CredentialScopeValue | undefined): string[] {
+	const known = choiceValues(scope);
+	return Array.isArray(entry) ? entry.filter((value) => !known.includes(value)) : [];
+}
+
+/**
+ * The settings a connection's map holds that no setting of its type is now:
+ * shown as no longer available, to be removed; the server drops them on the
+ * next save.
+ *
+ * @param scopes - The settings the type narrows.
+ * @param allowed - What the connection allows.
+ * @returns The settings' names, in the map's order.
+ */
+export function unknownSettings(scopes: readonly CredentialTypeScope[], allowed: CredentialScopes): string[] {
+	return Object.keys(allowed).filter((field) => !scopes.some((scope) => scope.field === field));
+}
+
+/**
+ * The word a choice group is named by, by the kind of node its service is
+ * (the first word of the service's catalog `classType`, `serviceKind`).
+ */
+export const SERVICE_KIND_WORDS: Readonly<Record<string, string>> = { llm: 'Chat', image: 'Vision', embedding: 'Embedding', audio: 'Speech', rerank: 'Rerank', video: 'Video', text: 'Text' };
+
+/** The choices one service of a type declares for a setting: one group on the connection screen. */
+export interface IChoiceGroup {
+	/** The service. */
+	service: string;
+	/** The group's name: its kind's word, else the service's title. */
+	name: string;
+	/** The name as a sentence uses it: a kind's word in lower case, a title as written. */
+	noun: string;
+	/** Its choices, in the type's order. */
+	choices: CredentialScopeChoice[];
+}
+
+/**
+ * A setting's choices grouped by the service that declares them. A group is
+ * named by its service's kind ({@link SERVICE_KIND_WORDS}); by the service's
+ * title when its kind is not in the table, it has none, or another service
+ * of the setting is of the same kind.
+ *
+ * The groups come in their kinds' order in that table (the most used kind,
+ * Chat, first), a kind outside it after them in the order first met.
+ *
+ * @param choices - The choices, in the type's order.
+ * @param from - The service the screen was opened from: its group first.
+ * @returns The groups: that service's first, the others by kind.
+ */
+export function choiceGroups(choices: readonly CredentialScopeChoice[], from?: string): IChoiceGroup[] {
+	const byService = new Map<string, CredentialScopeChoice[]>();
+	for (const choice of choices) byService.set(choice.service, [...(byService.get(choice.service) ?? []), choice]);
+	const kindOf = (service: string): string | undefined => byService.get(service)?.[0]?.serviceKind;
+	// A kind's place in the table's declared order; a kind outside it after every one in it (the sort is stable)
+	const kinds = Object.keys(SERVICE_KIND_WORDS);
+	const rank = (service: string): number => {
+		const at = kinds.indexOf(kindOf(service) ?? '');
+		return at < 0 ? kinds.length : at;
+	};
+	const ordered = [...byService].sort(([a], [b]) => rank(a) - rank(b));
+	const groups = ordered.map(([service, held]): IChoiceGroup => {
+		const kind = kindOf(service);
+		const word = kind ? SERVICE_KIND_WORDS[kind] : undefined;
+		const shared = [...byService.keys()].some((other) => other !== service && kindOf(other) === kind);
+		const title = held[0].serviceTitle || service;
+		return word && !shared ? { service, name: word, noun: word.toLowerCase(), choices: held } : { service, name: title, noun: title, choices: held };
+	});
+	const first = groups.find((group) => group.service === from);
+	return first ? [first, ...groups.filter((group) => group !== first)] : groups;
+}
+
+/**
+ * Words joined as a list: `a`, `a and b`, `a, b and c`.
+ *
+ * @param words - The words.
+ * @returns The list.
+ */
+function listed(words: readonly string[]): string {
+	return words.length <= 1 ? (words[0] ?? '') : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
+}
+
+/**
+ * The line above a setting's groups, saying why there are several: the other
+ * groups when the screen was opened from one of them, every group otherwise.
+ *
+ * @param groups - The groups ({@link choiceGroups}).
+ * @param from - The service the screen was opened from.
+ * @returns `This key is also used by <others> nodes.`, `This key is used by <all> nodes.`, or null for one group.
+ */
+export function groupsLine(groups: readonly IChoiceGroup[], from?: string): string | null {
+	if (groups.length < 2) return null;
+	const others = groups.filter((group) => group.service !== from);
+	if (others.length < groups.length) return `This key is also used by ${listed(others.map((group) => group.noun))} nodes.`;
+	return `This key is used by ${listed(groups.map((group) => group.noun))} nodes.`;
+}
+
+/**
+ * A group's one line: its name, how many choices it offers, how many of them
+ * are allowed, and how many it shares with which other groups, so a collapsed
+ * group says what it allows and why a tick elsewhere changed it.
+ *
+ * @param group - The group, its choices as offered.
+ * @param entry - What the connection allows for the setting.
+ * @param groups - Every group of the setting, their choices as offered.
+ * @returns `Embedding · 9 · 2 allowed`, `Chat · 50 · none allowed`, or `Vision · 4 · none allowed · 4 shared with Chat`.
+ */
+export function groupLine(group: IChoiceGroup, entry: CredentialScopeValue | undefined, groups: readonly IChoiceGroup[]): string {
+	const values = [...new Set(group.choices.map((choice) => choice.value))];
+	const allowed = values.filter((value) => Array.isArray(entry) && entry.includes(value)).length;
+	const line = `${group.name} · ${values.length} · ${allowed > 0 ? `${allowed} allowed` : 'none allowed'}`;
+	const others = groups.filter((other) => other !== group && other.choices.some((choice) => values.includes(choice.value)));
+	const shared = values.filter((value) => others.some((other) => other.choices.some((choice) => choice.value === value))).length;
+	return shared > 0 ? `${line} · ${shared} shared with ${listed(others.map((other) => other.name))}` : line;
+}
+
+/**
+ * A choice setting's entry once "All" is unticked: the group of the service
+ * the screen was opened from allows nothing, so its choices are ticked one by
+ * one; every other group keeps each of its choices offered but those it
+ * shares with that group: a value two services list is one value, so it goes
+ * from both, and the other group's line says it shares them ({@link groupLine}).
+ * Opened from no group of the setting (Settings), every choice offered stays
+ * ticked. One service: nothing ticked.
+ *
+ * @param scope - The setting.
+ * @param groups - Its groups, their choices as offered.
+ * @param from - The service the screen was opened from.
+ * @returns The list, in the type's declaration order.
+ */
+export function entryUntickedAll(scope: CredentialTypeScope, groups: readonly IChoiceGroup[], from?: string): string[] {
+	if (groups.length <= 1) return [];
+	const emptied = new Set(groups.filter((group) => group.service === from).flatMap((group) => group.choices.map((choice) => choice.value)));
+	const kept = new Set(groups.filter((group) => group.service !== from).flatMap((group) => group.choices.map((choice) => choice.value)));
+	return choiceValues(scope).filter((value) => kept.has(value) && !emptied.has(value));
+}
+
+/**
+ * A choice setting's entry with every choice of one group ticked or unticked,
+ * the others kept, its list in the type's declaration order.
+ *
+ * @param scope - The setting.
+ * @param entry - The entry now (a list; anything else reads as none).
+ * @param group - The group.
+ * @param ticked - Whether its choices are ticked.
+ * @returns The entry.
+ */
+export function groupEntryWith(scope: CredentialTypeScope, entry: CredentialScopeValue | undefined, group: IChoiceGroup, ticked: boolean): string[] {
+	const held = new Set(Array.isArray(entry) ? entry : []);
+	for (const choice of group.choices) {
+		if (ticked) held.add(choice.value);
+		else held.delete(choice.value);
+	}
+	return [...choiceValues(scope).filter((candidate) => held.has(candidate)), ...unknownChoices(scope, entry)];
+}
+
+/** How many characters a summary line holds before a grouped choice's is shortened. */
+export const SUMMARY_LINE_MAX = 48;
+
+/** How many groups a shortened summary names before it counts the rest. */
+export const SUMMARY_GROUPS_SHOWN = 2;
+
+/**
+ * What a connection allows for a choice setting whose choices come from
+ * several services, per group: `Chat 12 of 50 · Embedding all · Speech none`;
+ * past {@link SUMMARY_LINE_MAX} characters, the first groups then `+N more`.
+ *
+ * @param groups - The groups, in the type's order.
+ * @param entry - What the connection allows (a list).
+ * @returns The words.
+ */
+function groupedSummary(groups: readonly IChoiceGroup[], entry: CredentialScopeValue | undefined): string {
+	const parts = groups.map((group) => {
+		const values = [...new Set(group.choices.map((choice) => choice.value))];
+		const count = values.filter((value) => allows(entry, value)).length;
+		return `${group.name} ${count === 0 ? 'none' : count === values.length ? 'all' : `${count} of ${values.length}`}`;
+	});
+	const whole = parts.join(' · ');
+	if (whole.length <= SUMMARY_LINE_MAX || parts.length <= SUMMARY_GROUPS_SHOWN) return whole;
+	return `${parts.slice(0, SUMMARY_GROUPS_SHOWN).join(' · ')} +${parts.length - SUMMARY_GROUPS_SHOWN} more`;
+}
+
+/** How many text values a summary names before it counts the rest. */
+export const SUMMARY_TEXT_SHOWN = 2;
+
+/**
+ * What a connection allows for one setting, in a few words: `All`, `3 of 12`
+ * choices (per group, `Chat 12 of 50 · Embedding all`, for choices of several
+ * services), the first text values then `+2`, a range `1 to 8`; `allows no
+ * model yet` when it allows nothing.
+ *
+ * @param scope - The setting, as the type describes it.
+ * @param entry - The connection's entry for it, or undefined when it has none.
+ * @returns The words.
+ */
+export function allowedSummary(scope: CredentialTypeScope, entry: CredentialScopeValue | undefined): string {
+	if (entry === ALL || (scope.kind === 'text' && allowsEveryValue(entry))) return 'All';
+	const nothing = `allows no ${valuesNoun(scope)} yet`;
+	if (scope.kind === 'choice') {
+		const values = choiceValues(scope);
+		const count = values.filter((value) => allows(entry, value)).length;
+		if (count === 0) return nothing;
+		// Choices of several services: per group
+		const groups = choiceGroups(scope.choices ?? []);
+		return groups.length > 1 ? groupedSummary(groups, entry) : `${count} of ${values.length}`;
+	}
+	if (scope.kind === 'number') {
+		const bounds = rangeOf(entry);
+		return bounds ? `${bounds[0]} to ${bounds[1]}` : nothing;
+	}
+	const values = Array.isArray(entry) ? entry : [];
+	if (values.length === 0) return nothing;
+	const rest = values.length - SUMMARY_TEXT_SHOWN;
+	return `${values.slice(0, SUMMARY_TEXT_SHOWN).join(', ')}${rest > 0 ? ` +${rest}` : ''}`;
+}
+
+/**
+ * What a connection allows, one entry per setting its type narrows, in the
+ * type's order: the setting's title before it when the type narrows more
+ * than one (`Database: sales, inventory +2`), else the words alone.
+ *
+ * @param scopes - The settings the type narrows (none: nothing to say).
+ * @param allowed - What the connection allows, by setting.
+ * @returns The entries.
+ */
+export function allowedSummaries(scopes: readonly CredentialTypeScope[] | undefined, allowed: CredentialScopes): string[] {
+	const settings = scopes ?? [];
+	return settings.map((scope) => {
+		const words = allowedSummary(scope, allowed[scope.field]);
+		return settings.length > 1 ? `${scope.title}: ${words}` : words;
 	});
 }
 
 /**
- * Scopes in words (`Sheets: edit`), joined.
+ * The plural a setting's declaration gives for its values, when it gives one.
  *
- * @param scopes - The scopes.
- * @param type - Their type, for its scope words.
+ * @param scope - The setting.
+ * @returns The plural (`Databases`), or undefined.
+ */
+function pluralOf(scope: CredentialTypeScope): string | undefined {
+	const plural = (scope as { plural?: unknown }).plural;
+	return typeof plural === 'string' && plural.trim() ? plural.trim() : undefined;
+}
+
+/**
+ * The heading of a setting's block in what a connection allows: `Allowed
+ * <plural>` when the setting declares its plural, else `Allowed: <title>`.
+ *
+ * @param scope - The setting.
+ * @returns The heading.
+ */
+export function allowedHeading(scope: CredentialTypeScope): string {
+	const plural = pluralOf(scope);
+	return plural ? `Allowed ${plural.toLowerCase()}` : `Allowed: ${scope.title}`;
+}
+
+/**
+ * What a setting's values are called in a sentence: its plural when declared, else its title, in lower case.
+ *
+ * @param scope - The setting.
  * @returns The words.
  */
-export function scopeWords(scopes: readonly string[], type?: IConnectionType): string {
-	return scopes.map((scope) => type?.scopeLabels?.[scope] ?? scope).join(', ');
+function valuesNoun(scope: CredentialTypeScope): string {
+	return (pluralOf(scope) ?? scope.title).toLowerCase();
 }
 
-// =============================================================================
-// THE CONNECTION PANEL
-// =============================================================================
-
 /**
- * The connection panel's title.
+ * The one line a choice setting shows while "All" is ticked, in place of its choices.
  *
- * @param typeLabel - The type's display name.
- * @param connection - The connection being edited, or undefined when adding.
- * @returns `New <Type> connection` or the connection's name.
+ * @param count - How many distinct choices are offered.
+ * @returns `<n> choices, and any added later`.
  */
-export function connectionPanelTitle(typeLabel: string, connection?: IConnection): string {
-	return connection ? connection.name : `New ${typeLabel} connection`;
+export function allChoicesLine(count: number): string {
+	return `${count} ${count === 1 ? 'choice' : 'choices'}, and any added later`;
 }
 
 /**
- * What the panel says once a save stood with warnings: that it was saved (or
+ * Whether a connection allows nothing for a setting: a choice with nothing
+ * ticked, or text with no value.
+ *
+ * @param scope - The setting.
+ * @param entry - The connection's entry for it.
+ * @returns True when nothing is allowed.
+ */
+export function allowsNothing(scope: CredentialTypeScope, entry: CredentialScopeValue | undefined): boolean {
+	if (scope.kind === 'number' || entry === ALL) return false;
+	return !Array.isArray(entry) || entry.length === 0;
+}
+
+/**
+ * The warning a text setting's block shows while it allows nothing.
+ *
+ * @param scope - The setting.
+ * @returns The sentence.
+ */
+export function allowsNoneWarning(scope: CredentialTypeScope): string {
+	return `This connection allows no ${valuesNoun(scope)} yet. Add one, or nodes that use it will be refused.`;
+}
+
+/**
+ * The question Add or Save asks when a setting allows nothing.
+ *
+ * @param scopes - The settings the type narrows.
+ * @param allowed - What the connection will allow.
+ * @returns `Save without allowing any <values>?`, or null when every setting allows something.
+ */
+export function allowsNothingQuestion(scopes: readonly CredentialTypeScope[] | undefined, allowed: CredentialScopes): string | null {
+	const nouns = [...new Set((scopes ?? []).filter((scope) => allowsNothing(scope, allowed[scope.field])).map(valuesNoun))];
+	if (nouns.length === 0) return null;
+	const listed = nouns.length === 1 ? nouns[0] : `${nouns.slice(0, -1).join(', ')} or ${nouns[nouns.length - 1]}`;
+	return `Save without allowing any ${listed}?`;
+}
+
+/**
+ * The question asked, in the footer, before "All" is ticked again over a text
+ * setting's listed values: the list is discarded.
+ *
+ * @param scope - The setting.
+ * @param count - How many values are listed.
+ * @returns `Allow any <values>? The <n> listed are removed.`
+ */
+export function allValuesQuestion(scope: CredentialTypeScope, count: number): string {
+	return `Allow any ${valuesNoun(scope)}? The ${count} listed ${count === 1 ? 'is' : 'are'} removed.`;
+}
+
+/**
+ * Whether two maps of what a connection allows say the same, whatever order
+ * their settings are in.
+ *
+ * @param a - One map.
+ * @param b - The other.
+ * @returns True when equal.
+ */
+export function scopesEqual(a: CredentialScopes, b: CredentialScopes): boolean {
+	const keys = Object.keys(a);
+	if (keys.length !== Object.keys(b).length) return false;
+	return keys.every((key) => key in b && JSON.stringify(a[key]) === JSON.stringify(b[key]));
+}
+
+/**
+ * A map of what a connection allows, copied to the last list, so nothing the
+ * caller holds shares it.
+ *
+ * @param scopes - The map, or undefined.
+ * @returns Its copy; an empty map for none.
+ */
+export function scopesCopy(scopes: CredentialScopes | undefined): CredentialScopes {
+	const copied: CredentialScopes = {};
+	for (const [setting, allowed] of Object.entries(scopes ?? {})) copied[setting] = allowed === ALL ? ALL : Array.isArray(allowed) ? [...allowed] : { min: allowed.min, max: allowed.max };
+	return copied;
+}
+
+/**
+ * Why the text values of a setting cannot be saved, one sentence per value
+ * that cannot: an empty row, a value the setting's text rule refuses (the
+ * server's: a path segment holds no `/`, any other setting may, as a model
+ * id does), or a pattern that is not one.
+ *
+ * @param values - The values, in their order.
+ * @param reading - Whether the setting's value is one URL path segment; absent: it is.
+ * @returns The sentences; none when every value can be saved.
+ */
+export function textValueProblems(values: readonly string[], reading: { segment?: boolean } = {}): string[] {
+	const segment = reading.segment !== false;
+	const problems: string[] = [];
+	values.forEach((value, index) => {
+		if (value.length === 0) problems.push(`Row ${index + 1} is empty: enter a name or remove the row.`);
+		else if (!textValueOk(value, { segment })) problems.push(segment ? `"${value}" cannot be listed: a name is not . or .. and holds no /, \\, % or control character.` : `"${value}" cannot be listed: a value is not . or .. and holds no \\, % or control character.`);
+		else if (isScopePattern(value)) {
+			const reason = scopePatternProblem(value);
+			if (reason) problems.push(`"${value}" is not a pattern: ${reason}.`);
+		}
+	});
+	return problems;
+}
+
+/**
+ * Why a range of a number setting cannot be saved: an end missing, the ends
+ * the wrong way round, or outside the setting's declared range.
+ *
+ * @param scope - The setting.
+ * @param entry - The entry.
+ * @returns The sentence, or null when it can be saved.
+ */
+export function rangeProblem(scope: CredentialTypeScope, entry: CredentialScopeValue | undefined): string | null {
+	if (entry === undefined || entry === ALL || Array.isArray(entry)) return null;
+	if (!Number.isFinite(entry.min) || !Number.isFinite(entry.max)) return 'Enter both ends of the range.';
+	if (entry.min > entry.max) return `From is more than to: ${entry.min} to ${entry.max}.`;
+	if ((scope.min !== undefined && entry.min < scope.min) || (scope.max !== undefined && entry.max > scope.max)) return `${scope.title} runs from ${scope.min ?? entry.min} to ${scope.max ?? entry.max}.`;
+	return null;
+}
+
+// =============================================================================
+// THE CONNECTION PANE
+// =============================================================================
+
+/**
+ * The connection pane's title for its mode.
+ *
+ * @param mode - The pane's mode.
+ * @param typeLabel - The type's display name.
+ * @param connection - The connection viewed, edited or overridden; undefined when adding.
+ * @returns `New <Type> connection`, `My own <name>`, or the connection's name.
+ */
+export function connectionPaneTitle(mode: ConnectionPaneRequest['mode'], typeLabel: string, connection?: IConnection): string {
+	if (mode === 'add' || !connection) return `New ${typeLabel} connection`;
+	return mode === 'override' ? `My own ${connection.name}` : connection.name;
+}
+
+/**
+ * What the pane says once a save stood with warnings: that it was saved (or
  * added), then each warning in the server's words.
  *
  * @param added - Whether the save added the connection.
@@ -265,21 +805,9 @@ export function savedWithWarnings(added: boolean, warnings: readonly string[]): 
 }
 
 /**
- * The connection panel's footer: Delete left when editing, the primary verb
- * only once something changed, beside a stationary Cancel.
- *
- * @param editing - Whether an existing connection is open.
- * @param dirty - Whether the form changed.
- * @returns The verbs.
- */
-export function footerVerbs(editing: boolean, dirty: boolean): IFooterVerbs {
-	return { del: editing, primary: dirty ? (editing ? 'Save' : 'Add connection') : null };
-}
-
-/**
  * The form config for a connection: its non-secret fields at their paths.
- * The secrets it holds are not in the config: the panel hands their paths
- * (`secretsSet`) to the form as `heldSecrets`, which masks them (with Replace).
+ * What it allows is kept beside its fields, never in the form. The secrets it holds are not in the config: the pane hands their paths to
+ * the form as `heldSecrets`, which masks them (with Replace).
  *
  * @param connection - The connection, or undefined for a new one.
  * @param fields - The type's fields.
@@ -295,6 +823,18 @@ export function configOfConnection(connection: IConnection | undefined, fields: 
 }
 
 /**
+ * The secret (and sign-in) fields a type declares, by path.
+ *
+ * @param fields - The type's fields, or null when unknown.
+ * @returns The paths.
+ */
+export function declaredSecrets(fields: readonly ServiceProperty[] | null): string[] {
+	return flattenLeaves([...(fields ?? [])])
+		.filter((entry) => isFlagged(entry.property, 'secret') || entry.property.type === 'oauth2')
+		.map((entry) => entry.path);
+}
+
+/**
  * Whether the connection form changed: its name, any field (a Replace
  * that typed nothing changes nothing), or the secrets it holds (removing a
  * held secret or signing a held sign-in out changes the held list, not the
@@ -305,7 +845,7 @@ export function configOfConnection(connection: IConnection | undefined, fields: 
  * @param initialName - The name it opened with.
  * @param initialConfig - The config it opened with.
  * @param held - The secret paths the form holds now; omitted: the same as it opened with.
- * @param initialHeld - The secret paths the connection held when it opened (`secretsSet`); none by default.
+ * @param initialHeld - The secret paths the connection held when it opened; none by default.
  * @returns True when there is something to save.
  */
 export function connectionDraftDirty(name: string, config: IConfigTree, initialName: string, initialConfig: IConfigTree, held?: readonly string[], initialHeld: readonly string[] = []): boolean {
@@ -318,7 +858,7 @@ export function connectionDraftDirty(name: string, config: IConfigTree, initialN
 }
 
 /**
- * The test verdict the connection panel shows: a run's result only while the
+ * The test verdict the connection pane shows: a run's result only while the
  * form is the one it ran against. Every edit to the fields is a new config
  * and every save a new baseline, so either retires the verdict, and a key
  * typed or saved after a passing test never sits beside that pass.
@@ -333,7 +873,7 @@ export function shownVerdict(run: ITestRun | null, config: IConfigTree, baseline
 }
 
 /**
- * The connection panel's Test verb. A saved connection is tested as saved
+ * The connection pane's Test verb. A saved connection is tested as saved
  * (the keyring tests a stored connection by its id), so while its form holds
  * unsaved edits a verdict would describe values the person no longer sees:
  * Test waits for the save. One not added yet is tested by what is typed.
@@ -348,7 +888,10 @@ export function testVerb(editing: boolean, dirty: boolean): ITestVerb {
 
 /**
  * The create input from the form: the type's fields split into secret and
- * non-secret, at the level the panel adds to.
+ * non-secret, at the level the pane adds to. What it allows is not the
+ * form's: the caller adds `scopes` (the pane sends what its allowed part
+ * holds); without them the server starts it with every choice and no text
+ * value.
  *
  * @param type - The credential type.
  * @param level - The owner level.
@@ -365,8 +908,7 @@ export function buildConnectionCreate(type: string, level: LevelRef, name: strin
 
 /**
  * Whether two sets of non-secret fields hold the same values, whatever order
- * their keys are in (the server answers a type's `scopes` after its other
- * fields, wherever the form lists it).
+ * their keys are in.
  *
  * @param a - One set, keyed by path.
  * @param b - The other.
@@ -452,6 +994,44 @@ export function destinationRefusal(error: unknown): string | null {
 	return code === INVALID_ARGUMENT && requires === DESTINATION_REQUIRES ? error.message : null;
 }
 
+/** What the connection screen says when a save is refused because someone else saved the connection since it opened. */
+export const CHANGED_ELSEWHERE = 'This connection was changed by someone else. Reload to see it.';
+
+/**
+ * Whether a save was refused because the connection was written since the
+ * screen loaded it (the server names the `revision` it was sent).
+ *
+ * @param error - What the save threw.
+ * @returns True for that refusal.
+ */
+export function changedElsewhere(error: unknown): boolean {
+	if (!(error instanceof Error)) return false;
+	const { code, field } = error as Error & { code?: unknown; field?: unknown };
+	return code === INVALID_ARGUMENT && field === 'revision';
+}
+
+/**
+ * A draft carried onto a connection someone else saved: each key the person
+ * changed from what the screen loaded keeps their value (or stays removed);
+ * every other key takes the new saved value.
+ *
+ * @param loaded - What the screen loaded.
+ * @param draft - What the person has now.
+ * @param fresh - What is saved now.
+ * @returns The draft over the fresh values.
+ */
+export function keptEdits<T extends object>(loaded: T, draft: T, fresh: T): T {
+	const was = loaded as Record<string, unknown>;
+	const now = draft as Record<string, unknown>;
+	const merged: Record<string, unknown> = { ...(fresh as Record<string, unknown>) };
+	for (const key of new Set([...Object.keys(was), ...Object.keys(now)])) {
+		if (JSON.stringify(was[key]) === JSON.stringify(now[key])) continue;
+		if (key in now) merged[key] = now[key];
+		else delete merged[key];
+	}
+	return merged as T;
+}
+
 /** What the save takes off either end of a text value: spaces, tabs, CR and LF. */
 const KEPT_TEXT_BLANKS = /^[ \t\r\n]+|[ \t\r\n]+$/g;
 
@@ -490,7 +1070,7 @@ function keptText(property: ServiceProperty | undefined, value: unknown): unknow
  */
 export function sendingChanges(connection: IConnection, fields: ServiceProperty[] | null, config: IConfigTree, sending: readonly string[]): string[] {
 	// A connection holding no secret has no key to move; unknown fields or sending fields change nothing known
-	if (!fields || sending.length === 0 || connection.secretsSet.length === 0) return [];
+	if (!fields || sending.length === 0 || declaredSecrets(fields).length === 0) return [];
 	const input = buildCreateInput({ type: connection.type, level: connection.level, name: connection.name, properties: fields, config });
 	const leaves = flattenLeaves(fields);
 	const defaults = new Map(leaves.map((entry) => [entry.path, entry.property.default]));
@@ -605,8 +1185,8 @@ export function keyAgainRefusal(error: unknown): IKeyAgainRefusal | null {
 
 /**
  * The update from the form: only what changed. A secret kept (not replaced)
- * is never sent; a replaced one is. For a type with scopes, the `scopes`
- * field (what the connection allows) travels among the fields. An edit that
+ * is never sent; a replaced one is. What the connection allows is not the
+ * form's: the caller adds `scopes` when it changed. An edit that
  * changes a sending field of a connection holding a secret carries the key
  * again: the secret fields typed go with it, and one its type requires, not
  * typed, holds the save with the note the form shows. One its type does not
@@ -630,17 +1210,13 @@ export function keyAgainRefusal(error: unknown): IKeyAgainRefusal | null {
  */
 export function buildConnectionUpdate(connection: IConnection, name: string, fields: ServiceProperty[] | null, config: IConfigTree, sending: readonly string[] = [], removed: readonly string[] = []): IUpdateConnectionInput | null {
 	const changes: IUpdateConnectionInput = {};
-	// Step 1: the name, trimmed as the keyring keeps it
-	if (name.trim() !== connection.name) changes.name = name.trim();
+	// Step 1: the name, as the keyring keeps it
+	if (storedName(name) !== connection.name) changes.name = storedName(name);
 
 	// Step 2: the fields as a create would send them, compared with what is saved
 	if (fields) {
 		const input = buildCreateInput({ type: connection.type, level: connection.level, name, properties: fields, config });
-		if (!sameFields(input.fields, connection.fields)) {
-			changes.fields = input.fields;
-			// What it allowed as loaded rides beside what is saved: the server applies only this save's scope changes
-			if (Array.isArray(input.fields.scopes)) changes.scopesLoaded = [...(connection.grants ?? [])];
-		}
+		if (!sameFields(input.fields, connection.fields)) changes.fields = input.fields;
 		// Only a secret typed this time is in the config as text: the kept ones are not
 		const replaced = Object.fromEntries(Object.entries(input.secretFields).filter(([path]) => typeof getAtPath(config, path, dottedNames(fields)) === 'string'));
 		if (Object.keys(replaced).length > 0) changes.secretFields = replaced;
@@ -658,304 +1234,4 @@ export function buildConnectionUpdate(connection: IConnection, name: string, fie
 		if (changes.secretFields !== undefined && sending.length > 0) changes.destination = sendingDestination(changes.fields ?? connection.fields, fields, sending);
 	}
 	return Object.keys(changes).length > 0 ? changes : null;
-}
-
-// =============================================================================
-// A STORAGE CONNECTION'S REACH
-// =============================================================================
-
-/** The connection's reach on a type that takes patterns: the buckets it names, or every one in the account. */
-export type ScopeChoice = 'named' | 'every';
-
-/** What the reach's label and help call one scope and several: `bucket` / `buckets`, `container` / `containers`. */
-export interface IScopeWords {
-	/** One (`bucket`). */
-	one: string;
-	/** Several (`buckets`). */
-	many: string;
-}
-
-/** The scopes field's path: what a connection allows (the server reads it as the connection's scopes). */
-const SCOPES_PATH = 'scopes';
-
-/** The scope that names every bucket in the account. */
-export const EVERY_SCOPE = '*';
-
-/**
- * What a type's scopes are called, from its scopes field: its title for
- * several (`Buckets`) and its item's for one (`Bucket`), in lower case.
- *
- * @param fields - The type's fields.
- * @returns The words, or null when the type has no scopes field with both titles.
- */
-export function scopeWordsOf(fields: readonly ServiceProperty[] | null): IScopeWords | null {
-	const field = (fields ?? []).find((candidate) => candidate.path === SCOPES_PATH) as (ServiceProperty & { title?: string; item?: { title?: string } }) | undefined;
-	const many = field?.title?.trim().toLowerCase();
-	const one = field?.item?.title?.trim().toLowerCase();
-	return many && one ? { one, many } : null;
-}
-
-/**
- * The reach a form holds, on a type that takes patterns: every bucket when
- * its scopes hold `*` (it names every one, whatever else is listed), else
- * the buckets it names.
- *
- * @param type - The connection's type.
- * @param config - The form's config.
- * @returns The choice, or null when the type takes no patterns or has no scopes field.
- */
-export function scopeChoiceOf(type: IConnectionType | undefined, config: IConfigTree): ScopeChoice | null {
-	if (!type?.scopePatterns || !scopeWordsOf(type.fields)) return null;
-	const scopes = config[SCOPES_PATH];
-	return Array.isArray(scopes) && scopes.includes(EVERY_SCOPE) ? 'every' : 'named';
-}
-
-/**
- * The reach's on/off control's label, in the type's words: on is every
- * bucket in the account, off the buckets the list names.
- *
- * @param words - What a scope is called.
- * @returns `Every bucket in the account` (`Every container in the account`).
- */
-export function everyScopeLabel(words: IScopeWords): string {
-	return `Every ${words.one} in the account`;
-}
-
-/**
- * The control's help line, in the type's words: what on reaches, and that off lists them.
- *
- * @param words - What a scope is called.
- * @returns `This connection may reach any bucket the key can. Leave off to list buckets.`
- */
-export function everyScopeHelp(words: IScopeWords): string {
-	return `This connection may reach any ${words.one} the key can. Leave off to list ${words.many}.`;
-}
-
-/**
- * The form's config with a reach chosen: every bucket is `["*"]`; the named
- * buckets are the ones it named before every bucket was chosen (none for a
- * connection that held only `*`).
- *
- * @param config - The config now.
- * @param choice - The reach chosen.
- * @param named - The buckets it named before (kept by the panel while every bucket is chosen).
- * @returns The new config.
- */
-export function withScopeChoice(config: IConfigTree, choice: ScopeChoice, named: readonly unknown[]): IConfigTree {
-	return { ...config, [SCOPES_PATH]: choice === 'every' ? [EVERY_SCOPE] : named.filter((scope) => scope !== EVERY_SCOPE) };
-}
-
-/**
- * The fields the form draws: all of them, or, while every bucket is chosen,
- * all but the scopes list (the control, on, stands in its place).
- *
- * @param fields - The type's fields.
- * @param choice - The reach, or null when the type takes no patterns.
- * @returns The fields.
- */
-export function formFieldsFor(fields: readonly ServiceProperty[], choice: ScopeChoice | null): ServiceProperty[] {
-	return choice === 'every' ? fields.filter((field) => field.path !== SCOPES_PATH) : [...fields];
-}
-
-/**
- * The named buckets the panel keeps aside while every bucket is chosen: the
- * ones it kept, then each other one the scopes name (never `*`), once. A
- * saved connection opens with the ones it names beside `*`, and a save that
- * comes back with one added meanwhile (an Allow elsewhere) keeps that too,
- * so turning every bucket off drops nothing the person did not see.
- *
- * @param kept - The ones kept so far.
- * @param scopes - The scopes a config holds (any value; only a list names any).
- * @returns The ones to keep.
- */
-export function keptScopes(kept: readonly unknown[], scopes: unknown): unknown[] {
-	const next = kept.filter((scope) => scope !== EVERY_SCOPE);
-	if (Array.isArray(scopes)) for (const scope of scopes) if (scope !== EVERY_SCOPE && !next.includes(scope)) next.push(scope);
-	return next;
-}
-
-/** The characters reserved for patterns on every type: an entry holding one is a pattern, a target holding one is admitted by nothing. */
-const PATTERN_CHARS = '*?[]';
-
-/** What a pattern's class may list: the characters a bucket's, a container's or a GCS bucket's name holds. */
-const CLASS_MEMBERS = new Set(Array.from('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._$'));
-
-/** The kinds a class's range stays within: `a-z`, `A-Z`, `0-9`. */
-const RANGE_KINDS = ['abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', '0123456789'];
-
-/** One part of a pattern: a literal character, `*` (any run), `?` (one character), or a class (`[a-z]`, `[!x]`). */
-type PatternToken = { kind: 'lit'; char: string } | { kind: 'any' } | { kind: 'one' } | { kind: 'class'; negated: boolean; members: ReadonlySet<string> };
-
-/**
- * Whether a target is a name a connection may list: the server's
- * `usable_target`. Not empty, not `.` or `..`, and no `/`, `\`, `%` or
- * control character, any of which would reach another path than its own
- * where a node puts it in a URL.
- *
- * @param target - The scope a node needs.
- * @returns True when it can be admitted.
- */
-function usableTarget(target: string): boolean {
-	// A dot segment or nothing names no bucket, collection or database
-	if (!target || target === '.' || target === '..') return false;
-	// A path separator, an escape or a control character is never matched, whatever the list holds
-	return !Array.from(target).some((char) => {
-		const code = char.codePointAt(0) ?? 0;
-		return '/\\%'.includes(char) || code < 0x20 || code === 0x7f;
-	});
-}
-
-/**
- * Whether a text holds `*`, `?`, `[` or `]`: a pattern as a connection's
- * entry, admitted by nothing as a target. The server's `is_scope_pattern`.
- *
- * @param text - An entry or a target.
- * @returns True when it holds a pattern character.
- */
-function isScopePattern(text: string): boolean {
-	return Array.from(text).some((char) => PATTERN_CHARS.includes(char));
-}
-
-/**
- * A pattern read into its parts, the server's `_pattern_tokens`: `*` any
- * run of characters (runs of `*` are one), `?` one character, `[abc]` /
- * `[a-z]` one of those listed and `[!x]` one not listed. A class lists
- * letters, digits, `-`, `.`, `_` and `$`; a `-` first or last in it is
- * itself; a range runs forward between two letters of one case or two digits.
- *
- * @param pattern - The entry.
- * @returns The parts in order, or null when it is not a well-formed pattern (it then admits nothing).
- */
-function patternTokens(pattern: string): PatternToken[] | null {
-	const chars = Array.from(pattern);
-	const tokens: PatternToken[] = [];
-	let at = 0;
-	while (at < chars.length) {
-		const char = chars[at];
-		// A star: a run of stars is one
-		if (char === '*') {
-			if (tokens[tokens.length - 1]?.kind !== 'any') tokens.push({ kind: 'any' });
-			at += 1;
-			continue;
-		}
-		// A question mark: one character
-		if (char === '?') {
-			tokens.push({ kind: 'one' });
-			at += 1;
-			continue;
-		}
-		// A "]" that closes no class makes it no pattern
-		if (char === ']') return null;
-		// Any other character but "[" is itself
-		if (char !== '[') {
-			tokens.push({ kind: 'lit', char });
-			at += 1;
-			continue;
-		}
-
-		// A class: closed, listing something, no "[" inside, only characters a name holds
-		const end = chars.indexOf(']', at + 1);
-		if (end < 0) return null;
-		let body = chars.slice(at + 1, end);
-		const negated = body[0] === '!';
-		if (negated) body = body.slice(1);
-		if (body.length === 0 || body.includes('[') || !body.every((member) => CLASS_MEMBERS.has(member))) return null;
-
-		// Its members: each listed character, and every one a range runs over
-		const members = new Set<string>();
-		let index = 0;
-		while (index < body.length) {
-			if (index + 2 < body.length && body[index + 1] === '-') {
-				const low = body[index];
-				const high = body[index + 2];
-				const kind = RANGE_KINDS.find((candidate) => candidate.includes(low));
-				if (kind === undefined || !kind.includes(high) || kind.indexOf(low) > kind.indexOf(high)) return null;
-				for (const member of kind.slice(kind.indexOf(low), kind.indexOf(high) + 1)) members.add(member);
-				index += 3;
-			} else {
-				members.add(body[index]);
-				index += 1;
-			}
-		}
-		tokens.push({ kind: 'class', negated, members });
-		at = end + 1;
-	}
-	return tokens;
-}
-
-/**
- * Whether a pattern names a whole target, the server's `pattern_matches`.
- * The target reaching here is usable (not empty, no `/`), so the server's
- * `*` that never crosses a `/` and lone `*` that needs one character give
- * the same answer as this.
- *
- * The match keeps only the last `*` to fall back to, so its time is the
- * target's length times the pattern's, never the backtracking a regular
- * expression of many stars (`*a*a*a*b`) would spend on a long name.
- *
- * @param pattern - The entry (`logs-*`).
- * @param target - A usable target.
- * @returns True when the pattern is well formed and matches the whole target.
- */
-function patternMatches(pattern: string, target: string): boolean {
-	const tokens = patternTokens(pattern);
-	if (!tokens) return false;
-	const chars = Array.from(target);
-
-	// Whether one single-character part takes this character
-	const takes = (token: PatternToken, char: string): boolean => {
-		if (token.kind === 'lit') return token.char === char;
-		if (token.kind === 'class') return token.members.has(char) !== token.negated;
-		return token.kind === 'one';
-	};
-
-	// Walk the target; on a miss, let the last star take one more character and try again from after it
-	let part = 0;
-	let at = 0;
-	let star = -1;
-	let resume = 0;
-	while (at < chars.length) {
-		const token = tokens[part];
-		if (token && token.kind !== 'any' && takes(token, chars[at])) {
-			part += 1;
-			at += 1;
-		} else if (token?.kind === 'any') {
-			star = part;
-			resume = at;
-			part += 1;
-		} else if (star >= 0) {
-			resume += 1;
-			at = resume;
-			part = star + 1;
-		} else {
-			return false;
-		}
-	}
-
-	// The target is used up: only a trailing star may remain
-	while (tokens[part]?.kind === 'any') part += 1;
-	return part === tokens.length;
-}
-
-/**
- * Whether what a connection allows admits one scope: the server's
- * `ai.common.scopes.scopes_admit`, the one rule for every type. An entry
- * holding `*`, `?`, `[` or `]` is a pattern and admits the names it matches
- * (`*`, `logs-*`), never the text it spells; an entry holding none admits
- * exactly its own name. A target holding a pattern character, or one no
- * connection may list (`.`, `..`, a `/`, `\`, `%` or control character),
- * is admitted by nothing.
- *
- * @param allowed - What the connection allows.
- * @param target - The scope a node needs.
- * @param _patterns - Not read: every type reads an entry holding a pattern character as a pattern.
- * @returns True when admitted.
- */
-export function scopeAdmitted(allowed: readonly string[], target: string, _patterns: boolean): boolean {
-	// A target no connection may list, or one holding a pattern character, is admitted by nothing
-	if (!usableTarget(target) || isScopePattern(target)) return false;
-	// The target holds no pattern character, so an entry equal to it is a name
-	if (allowed.includes(target)) return true;
-	// Otherwise only a pattern among the entries admits it
-	return allowed.some((entry) => isScopePattern(entry) && patternMatches(entry, target));
 }

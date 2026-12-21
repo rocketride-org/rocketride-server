@@ -24,21 +24,20 @@
  * node:test suite for the Agent Connections seam over the client SDK
  * (sdkApi.ts): every seam operation served by one `client.credentials` call
  * (`rrext_credentials`) with the arguments it was given; the server's
- * answers copied as the seam names them (the overview's caller, connections
- * with `isDefault`, uses with what they resolve to, what is missing, the
- * choice and the picker's lines; a keyring owner as a level; types; a create's
- * summary; an update's, allow's and get's record; a test's rows); what the
- * server does not answer left blank; the types read once and read again after
- * a failure; and a refusal passed on as an Error with its words. The fake
- * client is typed by the seam's own `IAgentConnectionsClient`. Run via
- * `./builder shell:test`.
+ * answers copied field by field as the seam names them (the caller; a keyring
+ * record as a connection, its owner as a level, `scopes`, `canEdit`, `used`,
+ * `problem`, `secretFieldsHeld`; the types with their standard names; a
+ * create's summary; an update's and get's record; a test's rows); a create
+ * and an update sending what a connection allows as a `scopes` map on its own; the
+ * types read once and read again after a failure; and a refusal passed on as
+ * an Error with its words. The fake client is typed by the seam's own
+ * `IAgentConnectionsClient`. Run via `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import type { IConnectionType } from './api';
-import { connectionFromRecord, contextFromServer, overviewFromServer, sdkAgentConnectionsApi, typesFromServer } from './sdkApi';
+import { connectionFromRecord, contextFromServer, sdkAgentConnectionsApi, typesFromServer } from './sdkApi';
 import type { IAgentConnectionsClient } from './sdkApi';
 
 // =============================================================================
@@ -48,10 +47,10 @@ import type { IAgentConnectionsClient } from './sdkApi';
 /** The SDK's credentials namespace, as the seam calls it. */
 type Credentials = IAgentConnectionsClient['credentials'];
 
-/** What `overview` answers. */
-type WireOverview = Awaited<ReturnType<Credentials['overview']>>;
+/** What `context` answers. */
+type WireContext = Awaited<ReturnType<Credentials['context']>>;
 
-/** A keyring record, as `get`, `update`, `allow` and `setDefault` answer it. */
+/** A keyring record, as `list`, `get` and `update` answer it. */
 type WireRecord = Awaited<ReturnType<Credentials['get']>>;
 
 /** The summary `create` answers. */
@@ -64,11 +63,11 @@ type WireType = Awaited<ReturnType<Credentials['types']>>[number];
 type WireTest = Awaited<ReturnType<Credentials['test']>>;
 
 /**
- * A wire answer with fields the SDK's types may not name yet (`isDefault`), or
- * malformed ones a test feeds on purpose: merged without an excess-property check.
+ * A wire answer with malformed fields a test feeds on purpose: merged without
+ * an excess-property or type check.
  *
  * @param base - The answer.
- * @param extra - The fields added.
+ * @param extra - The fields added or replaced.
  * @returns The answer with them.
  */
 function wire<T>(base: T, extra: Record<string, unknown>): T {
@@ -79,8 +78,8 @@ function wire<T>(base: T, extra: Record<string, unknown>): T {
 // FIXTURES
 // =============================================================================
 
-/** The caller, as `overview`'s `ctx` answers: a team admin of Development, home there. */
-const CTX = {
+/** The caller, as `context` answers: a team admin of Development, home there. */
+const CTX: WireContext = {
 	user: { id: 'u1', name: 'Rod' },
 	homeTeam: { id: 'dev', name: 'Development' },
 	teamsAdministered: [{ id: 'dev', name: 'Development' }],
@@ -88,101 +87,60 @@ const CTX = {
 	workspaceAdmin: false,
 };
 
-/** The types, as `types` answers: OpenAI with a key alone, Qdrant with its scopes field, Google with a sign-in. */
+/** The types, as `types` answers: OpenAI with a key alone, Qdrant with its server and key, Google with a sign-in. */
 const TYPES: WireType[] = [
-	{ type: 'openai', label: 'OpenAI', description: 'The OpenAI API, with an API key.', fields: [{ name: 'apikey', path: 'apikey', type: 'string', secret: true }] },
+	{ type: 'openai', label: 'OpenAI', standardName: 'OpenAI', description: 'The OpenAI API, with an API key.', fields: [{ name: 'apikey', path: 'apikey', type: 'string', secret: true }] },
 	{
 		type: 'qdrant',
 		label: 'Qdrant',
+		standardName: 'Qdrant',
 		description: 'A Qdrant cluster.',
 		fields: [
 			{ name: 'url', path: 'url', type: 'string' },
 			{ name: 'apikey', path: 'apikey', type: 'string', secret: true },
-			{ name: 'scopes', path: 'scopes', type: 'array', item: { name: 'collection', type: 'string' }, default: [] },
 		],
 		sendingFields: ['url'],
 	},
 	{
 		type: 'google',
 		label: 'Google',
+		standardName: 'Google',
 		description: 'Google, by a sign-in.',
 		fields: [{ name: 'authType', path: 'authType', type: 'string', enum: { user: { title: 'User sign-in', properties: [{ name: 'userAuth', path: 'user.userAuth', type: 'oauth2' }] } } }],
 	},
 ];
 
-/** A keyring record: the team's Qdrant, allowing one collection, its level's default, used by one use. */
-const TEAM_RECORD: WireRecord = wire(
-	{
-		id: 'k1',
-		scope: 'team',
-		scopeId: 'dev',
-		scopeName: 'Development',
-		type: 'qdrant',
-		name: 'team-vectors',
-		origin: 'https://q:6333',
-		status: 'active',
-		fields: { url: 'https://q:6333', scopes: ['other'] },
-		scopes: ['other'],
-		createdAt: '2026-12-01T00:00:00Z',
-		updatedAt: null,
-		canEdit: true,
-		usedBy: 1,
-	} as WireRecord,
-	{ isDefault: true },
-);
+/** A keyring record: the team's Qdrant, allowing one collection and every model, the one the person's lookup finds. */
+const TEAM_RECORD = {
+	id: 'k1',
+	scope: 'team',
+	scopeId: 'dev',
+	scopeName: 'Development',
+	type: 'qdrant',
+	name: 'team-vectors',
+	origin: 'https://q:6333',
+	status: 'active',
+	fields: { url: 'https://q:6333' },
+	scopes: { collection: ['other'], model: '*' },
+	createdAt: '2026-12-01T00:00:00Z',
+	updatedAt: null,
+	canEdit: true,
+	used: true,
+	revision: 'r1',
+} as WireRecord;
 
-/** The person's own OpenAI key: not their default, not counted, which the caller may change. */
-const OWN_RECORD: WireRecord = wire(
-	{ id: 'k2', scope: 'user', scopeId: 'u1', scopeName: 'Rod', type: 'openai', name: 'work-openai', origin: 'https://api.openai.com', status: 'active', fields: {}, scopes: [], createdAt: null, updatedAt: null, canEdit: true } as WireRecord,
-	{ isDefault: false },
-);
+/** The person's own OpenAI key, which overrides nothing and is not found (another of the same name wins). */
+const OWN_RECORD = { id: 'k2', scope: 'user', scopeId: 'u1', scopeName: 'Rod', type: 'openai', name: 'work-openai', origin: 'https://api.openai.com', status: 'active', fields: {}, scopes: {}, createdAt: null, updatedAt: null, canEdit: true, used: false, revision: 'r2' } as WireRecord;
 
-/** The workspace's Google sign-in, which says nothing of being a default. */
-const ORG_RECORD: WireRecord = { id: 'k3', scope: 'org', scopeId: 'acme', scopeName: 'acme', type: 'google', name: 'acme-google', origin: '', status: 'auth_required', fields: { authType: 'user' }, scopes: ['gmail.send'], createdAt: null, updatedAt: null, canEdit: false } as WireRecord;
-
-/** The overview: the three connections, and three uses (resolved by the team, unresolved, chosen by the person). */
-const OVERVIEW: WireOverview = {
-	ctx: CTX,
-	connections: [TEAM_RECORD, OWN_RECORD, ORG_RECORD],
-	uses: [
-		{
-			agentKey: 'app:acme.docs/main',
-			agentName: 'Docs',
-			kind: 'app',
-			nodeId: 'n1',
-			nodeTitle: 'Knowledge base',
-			type: 'qdrant',
-			scopes: ['docs'],
-			using: { credentialId: 'k1', name: 'team-vectors', scope: 'team', scopeId: 'dev', scopeName: 'Development' },
-			missing: ['docs'],
-			choice: null,
-			options: [{ credentialId: 'k1', name: 'team-vectors', scope: 'team', scopeId: 'dev', scopeName: 'Development', selectable: false, isDefault: true, canEdit: true }],
-		},
-		{ agentKey: 'acme.trace', agentName: 'trace', kind: 'agent', nodeId: 'n2', nodeTitle: 'Post', type: 'slack', scopes: [], using: null, missing: [], choice: null, options: [] },
-		{
-			agentKey: 'acme.writer',
-			agentName: 'Writer',
-			kind: 'agent',
-			nodeId: 'n3',
-			nodeTitle: 'Draft',
-			type: 'openai',
-			scopes: [],
-			using: { credentialId: 'k2', name: 'work-openai', scope: 'user', scopeId: 'u1', scopeName: 'Rod' },
-			missing: [],
-			choice: 'k2',
-			options: [
-				{ credentialId: 'k9', name: 'acme-openai', scope: 'org', scopeId: 'acme', scopeName: 'acme', selectable: false, isDefault: true, note: 'your connection is used', canEdit: false },
-				{ credentialId: 'k2', name: 'work-openai', scope: 'user', scopeId: 'u1', scopeName: 'Rod', selectable: true, isDefault: false, note: '', canEdit: true },
-			],
-		},
-	],
-} as WireOverview;
+/** The workspace's Google sign-in, signed out, which the caller may not change. */
+const ORG_RECORD = { id: 'k3', scope: 'org', scopeId: 'acme', scopeName: 'acme', type: 'google', name: 'acme-google', origin: '', status: 'auth_required', fields: { authType: 'user' }, scopes: { size: { min: 1, max: 5 } }, createdAt: null, updatedAt: null, canEdit: false, used: true, revision: 'r3' } as WireRecord;
 
 /** One call the fake client was sent: its method and arguments. */
 type Sent = [string, ...unknown[]];
 
 /**
- * A fake client over the fixtures, recording every call it was sent.
+ * A fake client over the fixtures, recording every call it was sent with
+ * every argument it was given.
  *
  * @param overrides - Calls to answer differently.
  * @returns The client and its record of calls.
@@ -190,141 +148,187 @@ type Sent = [string, ...unknown[]];
 function fakeClient(overrides: Partial<Credentials> = {}) {
 	const sent: Sent[] = [];
 	const credentials: Credentials = {
-		overview: async () => (sent.push(['overview']), OVERVIEW),
-		types: async () => (sent.push(['types']), TYPES),
-		use: async (agentKey, nodeId, credentialId) => (sent.push(['use', agentKey, nodeId, credentialId]), { agentKey, nodeId, choice: credentialId } as Awaited<ReturnType<Credentials['use']>>),
-		setDefault: async (credentialId) => (sent.push(['setDefault', credentialId]), wire(OWN_RECORD, { isDefault: true })),
-		allow: async (credentialId, scopes) => (sent.push(['allow', credentialId, scopes]), { ...TEAM_RECORD, scopes: [...TEAM_RECORD.scopes, ...scopes], fields: { ...TEAM_RECORD.fields, scopes: [...TEAM_RECORD.scopes, ...scopes] } }),
-		get: async (credentialId) => (sent.push(['get', credentialId]), { ...TEAM_RECORD, secretFieldsHeld: ['apikey'] }),
-		create: async (params) => (sent.push(['create', params]), wire({ id: 'k5', scope: params.scope, scopeId: params.teamId ?? 'u1', scopeName: params.teamId ? 'Data Science' : 'Rod', type: params.type, name: params.name, origin: 'https://q2:6333', status: 'active' } as WireSummary, { isDefault: true })),
-		update: async (credentialId, changes) => (sent.push(['update', credentialId, changes]), { ...TEAM_RECORD, ...(changes.name ? { name: changes.name } : {}) }),
-		delete: async (credentialId) => {
-			sent.push(['delete', credentialId]);
+		context: async (...args: unknown[]) => (sent.push(['context', ...args]), CTX),
+		types: async (...args: unknown[]) => (sent.push(['types', ...args]), TYPES),
+		list: async (...args: unknown[]) => (sent.push(['list', ...args]), [TEAM_RECORD, OWN_RECORD, ORG_RECORD]),
+		get: async (...args: unknown[]) => (sent.push(['get', ...args]), { ...TEAM_RECORD, secretFieldsHeld: ['apikey'] }),
+		create: async (...args: unknown[]) => {
+			sent.push(['create', ...args]);
+			const params = args[0] as Parameters<Credentials['create']>[0];
+			return { id: 'k5', scope: params.scope, scopeId: params.teamId ?? 'u1', scopeName: params.teamId ? 'Data Science' : 'Rod', type: params.type, name: params.name, origin: 'https://q2:6333', status: 'active', canEdit: true, used: true, scopes: params.scopes ?? {}, revision: 'r5' } as WireSummary;
 		},
-		test: async (credentialId, scopes, node) => (sent.push(['test', credentialId, scopes, node]), { ok: false, available: false, message: 'Testing is not available for qdrant yet' } as WireTest),
+		update: async (...args: unknown[]) => {
+			sent.push(['update', ...args]);
+			const changes = args[1] as Parameters<Credentials['update']>[1];
+			return { ...TEAM_RECORD, ...(changes.name ? { name: changes.name } : {}), ...(changes.scopes ? { scopes: changes.scopes } : {}) };
+		},
+		delete: async (...args: unknown[]) => {
+			sent.push(['delete', ...args]);
+		},
+		test: async (...args: unknown[]) => (sent.push(['test', ...args]), { ok: false, available: false, message: 'Testing is not available for qdrant yet' } as WireTest),
 		...overrides,
 	};
 	return { client: { credentials } as IAgentConnectionsClient, sent };
 }
 
-/** The types as the seam names them. */
-const SEAM_TYPES: IConnectionType[] = typesFromServer(TYPES);
-
 // =============================================================================
-// THE OVERVIEW
+// THE CALLER
 // =============================================================================
 
-test('the overview’s caller is copied as the seam names it', async () => {
-	const { ctx } = await sdkAgentConnectionsApi(fakeClient().client).overview();
+test('the caller is copied as the seam names it', async () => {
+	const { client, sent } = fakeClient();
+	const ctx = await sdkAgentConnectionsApi(client).context();
+	assert.deepEqual(sent, [['context']]);
 	assert.deepEqual(ctx, CTX);
 	assert.notEqual(ctx.homeTeam, CTX.homeTeam);
+	assert.notEqual(ctx.teamsAdministered, CTX.teamsAdministered);
+	// Copied field by field: nothing the seam does not name
+	const extra = contextFromServer(wire(CTX, { orgRole: 'admin', user: { id: 'u1', name: 'Rod', email: 'rod@acme.io' } }));
+	assert.deepEqual(extra, CTX);
 	// No home team, and a workspace admin flag that is anything but true: none, and not an admin
-	const homeless = contextFromServer({ ...CTX, homeTeam: null, workspaceAdmin: undefined } as unknown as typeof CTX);
+	const homeless = contextFromServer(wire(CTX, { homeTeam: null, workspaceAdmin: undefined }));
 	assert.equal(homeless.homeTeam, null);
 	assert.equal(homeless.workspaceAdmin, false);
 	assert.equal(contextFromServer({ ...CTX, workspaceAdmin: true }).workspaceAdmin, true);
 });
 
-test('the overview’s connections: each owner as a level, whether it is its level’s default, what it allows and its count', async () => {
-	const { connections } = await sdkAgentConnectionsApi(fakeClient().client).overview();
+test('the caller on the open-source server is marked so, from the account the client signed in with', async () => {
+	const { client } = fakeClient();
+	const on = (capabilities: string[]) => ({ ...client, getAccountInfo: () => ({ capabilities }) }) as IAgentConnectionsClient;
+	assert.equal((await sdkAgentConnectionsApi(on(['oss'])).context()).openSource, true);
+	assert.equal((await sdkAgentConnectionsApi(on(['saas'])).context()).openSource, undefined);
+	assert.equal((await sdkAgentConnectionsApi(client).context()).openSource, undefined);
+});
+
+// =============================================================================
+// THE CONNECTIONS
+// =============================================================================
+
+test('the list maps each record: its owner as a level and name, what it allows, whether the person may change it and whether it is the one found', async () => {
+	const { client, sent } = fakeClient();
+	const connections = await sdkAgentConnectionsApi(client).listConnections();
+	assert.deepEqual(sent, [['list']]);
 	assert.deepEqual(
-		connections.map((connection) => [connection.id, connection.level, connection.ownerName, connection.isDefault, connection.grants, connection.usedBy, connection.status, connection.canEdit]),
+		connections.map((connection) => [connection.id, connection.level, connection.ownerName, connection.status, connection.scopes, connection.canEdit, connection.used]),
 		[
-			['k1', { kind: 'team', teamId: 'dev' }, 'Development', true, ['other'], 1, 'active', true],
-			['k2', { kind: 'user' }, 'Rod', false, [], undefined, 'active', true],
-			['k3', { kind: 'org' }, 'acme', undefined, ['gmail.send'], undefined, 'auth_required', false],
+			['k1', { kind: 'team', teamId: 'dev' }, 'Development', 'active', { collection: ['other'], model: '*' }, true, true],
+			['k2', { kind: 'user' }, 'Rod', 'active', {}, true, false],
+			['k3', { kind: 'org' }, 'acme', 'auth_required', { size: { min: 1, max: 5 } }, false, true],
 		],
 	);
-	// What the server does not say is absent, never a guess
-	assert.equal('isDefault' in connections[2], false);
-	assert.equal('usedBy' in connections[1], false);
-	// The server does not say which secrets are held: the type's declared ones (a sign-in's grant among them)
-	assert.deepEqual(
-		connections.map((connection) => connection.secretsSet),
-		[['apikey'], ['apikey'], ['user.userAuth']],
-	);
-	// Nor a key's hint, the account signed in as, or a last test
-	assert.deepEqual([connections[0].secretHint, connections[0].account, connections[0].lastTest], [undefined, undefined, undefined]);
-	// Fields and origin as answered, copied
-	assert.deepEqual(connections[0].fields, { url: 'https://q:6333', scopes: ['other'] });
+	// Copied: changing the answer changes nothing the server sent
 	assert.notEqual(connections[0].fields, TEAM_RECORD.fields);
-	assert.equal(connections[0].origin, 'https://q:6333');
+	assert.notEqual(connections[0].scopes, TEAM_RECORD.scopes);
+	// A listing says nothing of which secret fields are held
+	assert.deepEqual(['secretFieldsHeld' in connections[0], 'heldUnknown' in connections[0]], [false, false]);
 });
 
-test('the overview’s uses: what each resolves to, what is missing, the choice and the picker’s lines, owners as levels', async () => {
-	const { uses } = await sdkAgentConnectionsApi(fakeClient().client).overview();
-	assert.deepEqual(uses, [
-		{
-			agentKey: 'app:acme.docs/main',
-			agentName: 'Docs',
-			kind: 'app',
-			nodeId: 'n1',
-			nodeTitle: 'Knowledge base',
-			type: 'qdrant',
-			scopes: ['docs'],
-			using: { connectionId: 'k1', name: 'team-vectors', level: { kind: 'team', teamId: 'dev' }, ownerName: 'Development' },
-			missing: ['docs'],
-			choice: null,
-			options: [{ connectionId: 'k1', name: 'team-vectors', level: { kind: 'team', teamId: 'dev' }, ownerName: 'Development', selectable: false, isDefault: true, canEdit: true }],
-		},
-		{ agentKey: 'acme.trace', agentName: 'trace', kind: 'agent', nodeId: 'n2', nodeTitle: 'Post', type: 'slack', scopes: [], using: null, missing: [], choice: null, options: [] },
-		{
-			agentKey: 'acme.writer',
-			agentName: 'Writer',
-			kind: 'agent',
-			nodeId: 'n3',
-			nodeTitle: 'Draft',
-			type: 'openai',
-			scopes: [],
-			using: { connectionId: 'k2', name: 'work-openai', level: { kind: 'user' }, ownerName: 'Rod' },
-			missing: [],
-			choice: 'k2',
-			// A note only when it says something: the empty one is dropped
-			options: [
-				{ connectionId: 'k9', name: 'acme-openai', level: { kind: 'org' }, ownerName: 'acme', selectable: false, isDefault: true, note: 'your connection is used', canEdit: false },
-				{ connectionId: 'k2', name: 'work-openai', level: { kind: 'user' }, ownerName: 'Rod', selectable: true, isDefault: false, canEdit: true },
-			],
-		},
-	]);
-});
-
-test('a use’s missing parts read as none, its kind as an agent unless it is an app, and a line’s flags as true only when true', () => {
-	const sparse = wire(OVERVIEW, {
-		connections: [],
-		uses: [
-			{ agentKey: 'x', agentName: 'X', kind: 'pipeline', nodeId: 'n', nodeTitle: 'N', type: 'openai', using: null, options: [{ credentialId: 'k2', name: 'work-openai', scope: 'user', scopeId: 'u1', scopeName: 'Rod', selectable: 'yes', isDefault: 1 }] },
-		],
+test('a keyring record is a connection, copied field by field: nothing the seam does not name', () => {
+	const connection = connectionFromRecord(wire(TEAM_RECORD, { sendingTo: { url: 'https://q:6333' }, unnamed: true }));
+	assert.deepEqual(connection, {
+		id: 'k1',
+		type: 'qdrant',
+		name: 'team-vectors',
+		level: { kind: 'team', teamId: 'dev' },
+		ownerName: 'Development',
+		status: 'active',
+		fields: { url: 'https://q:6333' },
+		scopes: { collection: ['other'], model: '*' },
+		canEdit: true,
+		used: true,
+		revision: 'r1',
 	});
-	const [use] = overviewFromServer(sparse, SEAM_TYPES).uses;
-	assert.equal(use.kind, 'agent');
-	assert.deepEqual([use.scopes, use.missing, use.choice], [[], [], null]);
-	assert.deepEqual(use.options, [{ connectionId: 'k2', name: 'work-openai', level: { kind: 'user' }, ownerName: 'Rod', selectable: false, isDefault: false, canEdit: false }]);
+	// Scopes absent: an empty map; canEdit and used true only when true
+	assert.deepEqual(connectionFromRecord(wire(TEAM_RECORD, { scopes: undefined })).scopes, {});
+	const loose = connectionFromRecord(wire(TEAM_RECORD, { canEdit: 'yes', used: 1 }));
+	assert.deepEqual([loose.canEdit, loose.used], [false, false]);
+	assert.deepEqual([connectionFromRecord(OWN_RECORD).used, connectionFromRecord(ORG_RECORD).canEdit], [false, false]);
+});
+
+test('a listed record’s map of what it allows is copied: a change to the answer does not reach the connection', async () => {
+	const answer = structuredClone(TEAM_RECORD);
+	const [connection] = await sdkAgentConnectionsApi(fakeClient({ list: async () => [answer] }).client).listConnections();
+	assert.deepEqual(connection.scopes, { collection: ['other'], model: '*' });
+	// A setting replaced, added, and a list grown in the answer after the fact
+	answer.scopes.model = ['gpt-4o'];
+	answer.scopes.size = { min: 1, max: 2 };
+	(answer.scopes.collection as string[]).push('more');
+	assert.deepEqual(connection.scopes, { collection: ['other'], model: '*' });
+});
+
+test('a record’s problem and warnings are carried as text only', () => {
+	const problem = 'Saved before its type: its address is no longer one the type takes. Delete it and add it again.';
+	assert.equal(connectionFromRecord({ ...TEAM_RECORD, problem }).problem, problem);
+	// None, an empty one, or anything but text: no problem
+	for (const value of [undefined, '', '  ', 42]) assert.equal('problem' in connectionFromRecord(wire(TEAM_RECORD, { problem: value })), false, JSON.stringify(value));
+	// Warnings: the text ones; none, an empty list, or anything but text, none
+	const warning = 'The custom endpoint is used and the region "eu" is not.';
+	assert.deepEqual(connectionFromRecord(wire(TEAM_RECORD, { warnings: [warning, '', 7] })).warnings, [warning]);
+	for (const value of [undefined, [], [''], [7], 'one']) assert.equal('warnings' in connectionFromRecord(wire(TEAM_RECORD, { warnings: value })), false, JSON.stringify(value));
+});
+
+test('get answers which secret fields are held, or that it is not known and why', async () => {
+	const { client, sent } = fakeClient();
+	const read = await sdkAgentConnectionsApi(client).getConnection('k1');
+	assert.deepEqual(sent, [['get', 'k1']]);
+	assert.deepEqual(read.secretFieldsHeld, ['apikey']);
+	assert.equal(read.heldUnknown, undefined);
+	assert.equal(read.used, true);
+
+	// Not known: carried as such, never as an empty list; its reason when given
+	const off = sdkAgentConnectionsApi(fakeClient({ get: async () => ({ ...TEAM_RECORD, heldUnknown: true, heldUnknownReason: 'not active' }) }).client);
+	const unknown = await off.getConnection('k1');
+	assert.deepEqual([unknown.heldUnknown, unknown.secretFieldsHeld, unknown.heldUnknownReason], [true, undefined, 'not active']);
+	const bare = await sdkAgentConnectionsApi(fakeClient({ get: async () => ({ ...TEAM_RECORD, heldUnknown: true }) }).client).getConnection('k1');
+	assert.deepEqual([bare.heldUnknown, 'heldUnknownReason' in bare], [true, false]);
 });
 
 // =============================================================================
 // TYPES
 // =============================================================================
 
-test('the types are the server’s, with their resolved fields, sending fields and pattern flag', () => {
-	const types = typesFromServer([...TYPES, { type: 's3', label: '', description: '', fields: [], scopePatterns: true }, { type: 'gcs', label: 'GCS', description: '', fields: [], scopePatterns: false }]);
+test('the types are the server’s, with their standard names, resolved fields and sending fields', () => {
+	const types = typesFromServer([
+		...TYPES,
+		{ type: 's3', label: '', standardName: null, description: '', fields: [] },
+		{ type: 'gcs', label: 'GCS', standardName: '', description: '', fields: [] },
+		wire<WireType>({ type: 'old', label: 'Old', standardName: null, description: '', fields: [] }, { standardName: undefined }),
+	]);
 	assert.deepEqual(
-		types.map((type) => [type.type, type.label, type.fields?.map((field) => field.path)]),
+		types.map((type) => [type.type, type.label, type.standardName, type.fields?.map((field) => field.path)]),
 		[
-			['openai', 'OpenAI', ['apikey']],
-			['qdrant', 'Qdrant', ['url', 'apikey', 'scopes']],
-			['google', 'Google', ['authType']],
-			// A type the server labels with nothing is named by itself
-			['s3', 's3', []],
-			['gcs', 'GCS', []],
+			['openai', 'OpenAI', 'OpenAI', ['apikey']],
+			['qdrant', 'Qdrant', 'Qdrant', ['url', 'apikey']],
+			['google', 'Google', 'Google', ['authType']],
+			// A type the server labels with nothing is named by itself; a standard name null, empty or missing is null
+			['s3', 's3', null, []],
+			['gcs', 'GCS', null, []],
+			['old', 'Old', null, []],
 		],
 	);
-	// Sending fields when answered (copied), none otherwise; the pattern flag only when true
+	// Sending fields when answered (copied), none otherwise
 	assert.deepEqual(types[1].sendingFields, ['url']);
 	assert.notEqual(types[1].sendingFields, TYPES[1].sendingFields);
 	assert.equal('sendingFields' in types[0], false);
-	assert.equal(types[3].scopePatterns, true);
-	assert.equal('scopePatterns' in types[4], false);
-	assert.equal('scopePatterns' in types[0], false);
+	// Nothing the seam does not name: no description
+	assert.equal('description' in types[0], false);
+});
+
+test('the types carry what a connection of each may narrow, copied to the last choice; a type that narrows nothing has none', () => {
+	const scopes: NonNullable<WireType['scopes']> = [
+		// A choice carries its service's kind, which names its group on the connection screen
+		{ field: 'model', kind: 'choice', title: 'Model', choices: [{ value: 'gpt-5', title: 'GPT-5', service: 'llm_openai', serviceTitle: 'OpenAI', serviceKind: 'llm', deprecated: true }] },
+		{ field: 'size', kind: 'number', title: 'Size', min: 1, max: 8 },
+		{ field: 'database', kind: 'text', title: 'Database' },
+	];
+	const types = typesFromServer([{ ...TYPES[0], scopes }, TYPES[1]]);
+	assert.deepEqual(types[0].scopes, scopes);
+	// A copy: a change to the answer does not reach the type
+	scopes[0].choices![0].title = 'changed';
+	scopes[1].max = 99;
+	assert.equal(types[0].scopes?.[0].choices?.[0].title, 'GPT-5');
+	assert.equal(types[0].scopes?.[1].max, 8);
+	assert.equal('scopes' in types[1], false);
 });
 
 test('the types are read once per seam, and read again after a read that failed', async () => {
@@ -340,188 +344,132 @@ test('the types are read once per seam, and read again after a read that failed'
 	await assert.rejects(api.connectionTypes(), /The engine is starting/);
 	fail = false;
 	assert.equal((await api.connectionTypes()).length, 3);
-	// Cached from here on: another read, an overview, a get, an update and an allow ask no more
+	// Cached from here on: another read, a list, a get and an update ask no more
 	await api.connectionTypes();
-	await api.overview();
-	await api.getConnection!('k1');
+	await api.listConnections();
+	await api.getConnection('k1');
 	await api.updateConnection('k1', { name: 'renamed' });
-	await api.allowAccess('k1', ['docs']);
 	assert.equal(sent.filter(([call]) => call === 'types').length, 2);
-});
-
-// =============================================================================
-// RECORDS
-// =============================================================================
-
-test('a keyring record is a connection: its own team’s, its default flag, what it allows; nothing the seam does not name', () => {
-	const connection = connectionFromRecord(wire(TEAM_RECORD, { sendingTo: { url: 'https://q:6333' }, createdAt: '2026-12-01T00:00:00Z' }), SEAM_TYPES);
-	assert.deepEqual(connection, {
-		id: 'k1',
-		type: 'qdrant',
-		name: 'team-vectors',
-		level: { kind: 'team', teamId: 'dev' },
-		ownerName: 'Development',
-		origin: 'https://q:6333',
-		fields: { url: 'https://q:6333', scopes: ['other'] },
-		secretsSet: ['apikey'],
-		grants: ['other'],
-		status: 'active',
-		usedBy: 1,
-		canEdit: true,
-		isDefault: true,
-	});
-	// A type the server serves none of declares no secrets
-	assert.deepEqual(connectionFromRecord({ ...TEAM_RECORD, type: 'slack' }, SEAM_TYPES).secretsSet, []);
-	// A connection that lists nothing allows nothing; one whose scopes are absent too
-	assert.deepEqual(connectionFromRecord({ ...TEAM_RECORD, scopes: [] }, SEAM_TYPES).grants, []);
-	assert.deepEqual(connectionFromRecord(wire(TEAM_RECORD, { scopes: undefined }), SEAM_TYPES).grants, []);
-});
-
-test('a record’s problem and warnings are carried as text only', () => {
-	const problem = 'Saved before its type: its address is no longer one the type takes. Delete it and add it again.';
-	assert.equal(connectionFromRecord({ ...TEAM_RECORD, problem }, SEAM_TYPES).problem, problem);
-	// None, an empty one, or anything but text: no problem
-	for (const value of [undefined, '', '  ', 42]) assert.equal('problem' in connectionFromRecord(wire(TEAM_RECORD, { problem: value }), SEAM_TYPES), false, JSON.stringify(value));
-	// Warnings: the text ones; none, an empty list, or anything but text, none
-	const warning = 'The custom endpoint is used and the region "eu" is not.';
-	assert.deepEqual(connectionFromRecord(wire(TEAM_RECORD, { warnings: [warning, '', 7] }), SEAM_TYPES).warnings, [warning]);
-	for (const value of [undefined, [], [''], [7], 'one']) assert.equal('warnings' in connectionFromRecord(wire(TEAM_RECORD, { warnings: value }), SEAM_TYPES), false, JSON.stringify(value));
-});
-
-test('get answers which secret fields are held, or that it is not known and why', async () => {
-	const { client, sent } = fakeClient();
-	const read = await sdkAgentConnectionsApi(client).getConnection!('k1');
-	assert.deepEqual(sent.find(([call]) => call === 'get'), ['get', 'k1']);
-	assert.deepEqual(read.secretFieldsHeld, ['apikey']);
-	assert.equal(read.heldUnknown, undefined);
-
-	// Not known: carried as such, never as an empty list; its reason when given
-	const off = sdkAgentConnectionsApi(fakeClient({ get: async () => ({ ...TEAM_RECORD, heldUnknown: true, heldUnknownReason: 'not active' }) }).client);
-	const unknown = await off.getConnection!('k1');
-	assert.deepEqual([unknown.heldUnknown, unknown.secretFieldsHeld, unknown.heldUnknownReason], [true, undefined, 'not active']);
-	const bare = await sdkAgentConnectionsApi(fakeClient({ get: async () => ({ ...TEAM_RECORD, heldUnknown: true }) }).client).getConnection!('k1');
-	assert.deepEqual([bare.heldUnknown, 'heldUnknownReason' in bare], [true, false]);
-	// A listing says neither
-	const [listed] = (await sdkAgentConnectionsApi(fakeClient().client).overview()).connections;
-	assert.deepEqual(['secretFieldsHeld' in listed, 'heldUnknown' in listed], [false, false]);
 });
 
 // =============================================================================
 // OPERATIONS
 // =============================================================================
 
-test('setUse and setDefault call the server’s use and setDefault with what the seam was given', async () => {
+test('a create names its level (a team by its id), sends its map of what it allows top level, and its summary is the connection', async () => {
 	const { client, sent } = fakeClient();
 	const api = sdkAgentConnectionsApi(client);
-	assert.equal(await api.setUse('acme.writer', 'n3', 'k2'), undefined);
-	await api.setUse('acme.writer', 'n3', null);
-	assert.equal(await api.setDefault('k2'), undefined);
-	assert.deepEqual(sent, [
-		['use', 'acme.writer', 'n3', 'k2'],
-		['use', 'acme.writer', 'n3', null],
-		['setDefault', 'k2'],
-	]);
-});
-
-test('a create names its level (a team by its id) and its summary is the connection: its default flag, its secrets, what it allows', async () => {
-	const { client, sent } = fakeClient();
-	const api = sdkAgentConnectionsApi(client);
-	// A team's: any team, the server judges
-	const created = await api.createConnection({ type: 'qdrant', level: { kind: 'team', teamId: 'ds' }, name: 'x', fields: { url: 'u', scopes: ['docs'] }, secretFields: { apikey: 'k' } });
-	assert.deepEqual(sent[0], ['create', { type: 'qdrant', scope: 'team', teamId: 'ds', name: 'x', fields: { url: 'u', scopes: ['docs'] }, secretFields: { apikey: 'k' } }]);
+	// A team's: any team, the server judges; the map beside the fields, never among them
+	const scopes = { collection: ['docs'], model: '*' as const };
+	const created = await api.createConnection({ type: 'qdrant', level: { kind: 'team', teamId: 'ds' }, name: 'x', fields: { url: 'u' }, secretFields: { apikey: 'k' }, scopes });
+	assert.deepEqual(sent[0], ['create', { type: 'qdrant', scope: 'team', teamId: 'ds', name: 'x', fields: { url: 'u' }, secretFields: { apikey: 'k' }, scopes: { collection: ['docs'], model: '*' } }]);
+	assert.notEqual((sent[0][1] as { scopes: unknown }).scopes, scopes);
 	assert.deepEqual(created, {
 		id: 'k5',
 		type: 'qdrant',
 		name: 'x',
 		level: { kind: 'team', teamId: 'ds' },
 		ownerName: 'Data Science',
-		origin: 'https://q2:6333',
-		fields: { url: 'u', scopes: ['docs'] },
-		secretsSet: ['apikey'],
-		grants: ['docs'],
 		status: 'active',
+		fields: { url: 'u' },
+		scopes: { collection: ['docs'], model: '*' },
 		canEdit: true,
-		isDefault: true,
+		used: true,
+		revision: 'r5',
 	});
-	// A person's own and the workspace's name no team
+	// A person's own and the workspace's name no team; none given sends none
 	await api.createConnection({ type: 'openai', level: { kind: 'user' }, name: 'y', fields: {}, secretFields: { apikey: 'k' } });
 	await api.createConnection({ type: 'openai', level: { kind: 'org' }, name: 'z', fields: {}, secretFields: { apikey: 'k' } });
 	assert.deepEqual(sent.slice(1), [
 		['create', { type: 'openai', scope: 'user', name: 'y', fields: {}, secretFields: { apikey: 'k' } }],
 		['create', { type: 'openai', scope: 'org', name: 'z', fields: {}, secretFields: { apikey: 'k' } }],
 	]);
+	// An empty map is sent as one
+	await api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'w', fields: { url: 'u' }, secretFields: { apikey: 'k' }, scopes: {} });
+	assert.deepEqual((sent[3][1] as { scopes?: unknown }).scopes, {});
 
-	// Not the default, or a summary that does not say: so carried, or absent
-	const second = sdkAgentConnectionsApi(fakeClient({ create: async (params) => wire({ id: 'k6', scope: params.scope, scopeId: 'u1', scopeName: 'Rod', type: params.type, name: params.name, origin: '', status: 'active' } as WireSummary, { isDefault: false }) }).client);
-	assert.equal((await second.createConnection({ type: 'openai', level: { kind: 'user' }, name: 'w', fields: {}, secretFields: { apikey: 'k' } })).isDefault, false);
-	const unsaid = sdkAgentConnectionsApi(fakeClient({ create: async (params) => ({ id: 'k7', scope: params.scope, scopeId: 'u1', scopeName: 'Rod', type: params.type, name: params.name, origin: '', status: 'active' }) as WireSummary }).client);
+	// A summary that does not say it may be changed or is the one found: false
+	const unsaid = sdkAgentConnectionsApi(fakeClient({ create: async (params) => wire({ id: 'k7', scope: params.scope, scopeId: 'u1', scopeName: 'Rod', type: params.type, name: params.name, origin: '', status: 'active', scopes: {} } as WireSummary, {}) }).client);
 	const plain = await unsaid.createConnection({ type: 'openai', level: { kind: 'user' }, name: 'v', fields: {}, secretFields: { apikey: 'k' } });
-	assert.equal('isDefault' in plain, false);
-	// Nothing listed as scopes allows nothing
-	assert.deepEqual(plain.grants, []);
+	assert.deepEqual([plain.canEdit, plain.used, plain.scopes], [false, false, {}]);
+});
+
+test('a create’s connection allows what the summary says, not what was sent', async () => {
+	// The server starts a create without a map with every choice: the summary says so
+	const every = { model: '*' as const };
+	const { client } = fakeClient({ create: async (params) => ({ id: 'k8', scope: params.scope, scopeId: 'u1', scopeName: 'Rod', type: params.type, name: params.name, origin: '', status: 'active', canEdit: true, used: true, scopes: every, revision: 'r8' }) as WireSummary });
+	const api = sdkAgentConnectionsApi(client);
+	const created = await api.createConnection({ type: 'openai', level: { kind: 'user' }, name: 'v', fields: {}, secretFields: { apikey: 'k' } });
+	assert.deepEqual(created.scopes, { model: '*' });
+	assert.notEqual(created.scopes, every);
+	// A map sent and another answered: the answer's
+	const narrowed = await api.createConnection({ type: 'openai', level: { kind: 'user' }, name: 'u', fields: {}, secretFields: { apikey: 'k' }, scopes: { model: ['gpt-4o'] } });
+	assert.deepEqual(narrowed.scopes, { model: '*' });
 });
 
 test('a create’s or update’s warnings ride on the connection it answers', async () => {
 	const warning = 'The custom endpoint is used and the region "eu" is not: requests go to the custom endpoint.';
 	const { client } = fakeClient({
-		create: async (params) => ({ id: 'k2', scope: params.scope, scopeId: 'u1', scopeName: 'Rod', type: params.type, name: params.name, origin: '', status: 'active', warnings: [warning] }) as WireSummary,
+		create: async (params) => ({ id: 'k2', scope: params.scope, scopeId: 'u1', scopeName: 'Rod', type: params.type, name: params.name, origin: '', status: 'active', canEdit: true, used: true, warnings: [warning] }) as WireSummary,
 		update: async () => wire(TEAM_RECORD, { warnings: [warning] }),
 	});
 	const api = sdkAgentConnectionsApi(client);
 	assert.deepEqual((await api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'x', fields: { url: 'u' }, secretFields: { apikey: 'k' } })).warnings, [warning]);
 	assert.deepEqual((await api.updateConnection('k1', { name: 'y' })).warnings, [warning]);
 	// A listed connection carries none
-	assert.equal('warnings' in (await sdkAgentConnectionsApi(fakeClient().client).overview()).connections[0], false);
+	assert.equal('warnings' in (await sdkAgentConnectionsApi(fakeClient().client).listConnections())[0], false);
 });
 
-test('an update sends only the changes named, each as given, and answers the record as it now is', async () => {
+test('an update sends only the changes named, its map of what it allows among them, and answers the record as it now is', async () => {
 	const { client, sent } = fakeClient();
 	const api = sdkAgentConnectionsApi(client);
 	const renamed = await api.updateConnection('k1', { name: 'renamed' });
 	assert.equal(renamed.name, 'renamed');
 	assert.deepEqual(renamed.level, { kind: 'team', teamId: 'dev' });
-	assert.equal(renamed.isDefault, true);
-	await api.updateConnection('k1', { fields: { url: 'u', scopes: ['docs', 'more'] }, scopesLoaded: ['docs'] });
+	assert.equal(renamed.used, true);
+	const map = { collection: ['docs', 'more'], size: { min: 1, max: 5 } };
+	const rescoped = await api.updateConnection('k1', { fields: { url: 'u' }, scopes: map });
+	assert.deepEqual(rescoped.scopes, { collection: ['docs', 'more'], size: { min: 1, max: 5 } });
+	assert.notEqual((sent[1][2] as { scopes: unknown }).scopes, map);
+	await api.updateConnection('k1', { scopes: {} });
 	await api.updateConnection('k1', { secretFields: { apikey: 'k' }, destination: { url: 'u' } });
 	await api.updateConnection('k1', { clearSecretFields: ['signing'] });
-	assert.deepEqual(
-		sent.filter(([call]) => call === 'update'),
-		[
-			['update', 'k1', { name: 'renamed' }],
-			['update', 'k1', { fields: { url: 'u', scopes: ['docs', 'more'] }, scopesLoaded: ['docs'] }],
-			['update', 'k1', { secretFields: { apikey: 'k' }, destination: { url: 'u' } }],
-			['update', 'k1', { clearSecretFields: ['signing'] }],
-		],
-	);
+	assert.deepEqual(sent, [
+		['update', 'k1', { name: 'renamed' }],
+		['update', 'k1', { fields: { url: 'u' }, scopes: { collection: ['docs', 'more'], size: { min: 1, max: 5 } } }],
+		['update', 'k1', { scopes: {} }],
+		['update', 'k1', { secretFields: { apikey: 'k' }, destination: { url: 'u' } }],
+		['update', 'k1', { clearSecretFields: ['signing'] }],
+	]);
 });
 
-test('delete and allow call the server with the connection, and allow answers what it now allows', async () => {
+test('Enable and Disable send the status alone', async () => {
 	const { client, sent } = fakeClient();
 	const api = sdkAgentConnectionsApi(client);
-	assert.equal(await api.deleteConnection('k1'), undefined);
-	const allowed = await api.allowAccess('k1', ['docs']);
-	assert.deepEqual(allowed.grants, ['other', 'docs']);
-	assert.deepEqual(allowed.fields.scopes, ['other', 'docs']);
-	assert.deepEqual(
-		sent.filter(([call]) => call !== 'types'),
-		[
-			['delete', 'k1'],
-			['allow', 'k1', ['docs']],
-		],
-	);
+	await api.updateConnection('k1', { status: 'disabled' });
+	await api.updateConnection('k1', { status: 'active' });
+	assert.deepEqual(sent, [
+		['update', 'k1', { status: 'disabled' }],
+		['update', 'k1', { status: 'active' }],
+	]);
 });
 
-test('a saved connection’s test is the server’s, for a node’s targets and component, each target and tier kept', async () => {
+test('delete calls the server with the connection and answers nothing', async () => {
+	const { client, sent } = fakeClient();
+	assert.equal(await sdkAgentConnectionsApi(client).deleteConnection('k1'), undefined);
+	assert.deepEqual(sent, [['delete', 'k1']]);
+});
+
+test('a saved connection’s test sends only its id, and keeps each target and tier', async () => {
 	const rows = [
 		{ scope: 'sales', tier: 'write' as const, ok: true, message: 'logged in', pgvector: false },
-		{ scope: 'sales', tier: 'read' as const, ok: false, message: 'refused', code: 'login_refused', status: 401, refusal: 'login' },
+		{ scope: 'sales', tier: 'read' as const, ok: false, message: 'refused', code: 'login_refused', status: 401 },
 		{ ok: true, message: 'HTTP 200' },
 	];
-	const { client, sent } = fakeClient({ test: async (credentialId, scopes, node) => (sent.push(['test', credentialId, scopes, node]), { ok: false, available: true, message: 'failed: refused', results: rows } as WireTest) });
-	const api = sdkAgentConnectionsApi(client);
-	const result = await api.testConnection({ connectionId: 'k1', scopes: ['write', 'sales'], node: 'store_postgres' });
-	assert.deepEqual(sent, [['test', 'k1', ['write', 'sales'], 'store_postgres']]);
-	// Only the fields a person reads: no code, status or refusal
+	const { client, sent } = fakeClient({ test: async (...args: unknown[]) => (sent.push(['test', ...args]), { ok: false, available: true, message: 'failed: refused', results: rows, untested: ['more'] } as WireTest) });
+	const result = await sdkAgentConnectionsApi(client).testConnection({ connectionId: 'k1' });
+	assert.deepEqual(sent, [['test', 'k1']]);
+	// Only the fields a person reads: no code, status or untested
 	assert.deepEqual(result, {
 		ok: false,
 		available: true,
@@ -532,10 +480,9 @@ test('a saved connection’s test is the server’s, for a node’s targets and 
 			{ ok: true, message: 'HTTP 200' },
 		],
 	});
-	// A connection's own test: no targets or component; an answer with nothing beside its verdict carries nothing else
-	const { client: bare, sent: bareSent } = fakeClient({ test: async (credentialId, scopes, node) => (bareSent.push(['test', credentialId, scopes, node]), { ok: true, results: [] } as WireTest) });
-	assert.deepEqual(await sdkAgentConnectionsApi(bare).testConnection({ connectionId: 'k1' }), { ok: true });
-	assert.deepEqual(bareSent, [['test', 'k1', undefined, undefined]]);
+	// An answer with nothing beside its verdict carries nothing else
+	const bare = sdkAgentConnectionsApi(fakeClient({ test: async () => ({ ok: true, available: true, results: [] }) as WireTest }).client);
+	assert.deepEqual(await bare.testConnection({ connectionId: 'k1' }), { ok: true, available: true });
 });
 
 test('a connection not added yet has no test, which is never a failure, and asks the server nothing', async () => {
@@ -551,30 +498,46 @@ test('a connection not added yet has no test, which is never a failure, and asks
 
 test('a refusal is the server’s answer, passed on as an Error with its words, whatever was thrown', async () => {
 	// An Error passes as it is, its code readable to a caller that classifies on it
-	const refusal = Object.assign(new Error('dev-vectors cannot be chosen for this node'), { code: 'TASK_INVALID_ARGUMENT' });
+	const refusal = Object.assign(new Error('A qdrant connection named x already exists there'), { code: 'TASK_INVALID_ARGUMENT' });
 	const { client } = fakeClient({
-		use: async () => {
+		update: async () => {
 			throw refusal;
 		},
-		overview: async () => {
+		list: async () => {
 			throw { message: 'This server has no keyring, so it holds no credentials' };
 		},
-		setDefault: async () => {
-			throw 'Only a team admin changes the team connections';
+		context: async () => {
+			throw 'Sign in to see your connections';
 		},
 		create: async () => {
 			throw {};
+		},
+		delete: async () => {
+			throw 42;
 		},
 		get: async () => {
 			throw new Error('No credential with that id is yours to use');
 		},
 	});
 	const api = sdkAgentConnectionsApi(client);
-	await assert.rejects(api.setUse('a', 'n', 'k1'), (caught: unknown) => caught === refusal && (caught as { code?: string }).code === 'TASK_INVALID_ARGUMENT');
+	await assert.rejects(api.updateConnection('k1', { name: 'x' }), (caught: unknown) => caught === refusal && (caught as { code?: string }).code === 'TASK_INVALID_ARGUMENT');
 	// Anything thrown that is no Error still reads as words, never as an object
-	await assert.rejects(api.overview(), (caught: unknown) => caught instanceof Error && caught.message === 'This server has no keyring, so it holds no credentials');
-	await assert.rejects(api.setDefault('k1'), (caught: unknown) => caught instanceof Error && caught.message === 'Only a team admin changes the team connections');
+	await assert.rejects(api.listConnections(), (caught: unknown) => caught instanceof Error && caught.message === 'This server has no keyring, so it holds no credentials');
+	await assert.rejects(api.context(), (caught: unknown) => caught instanceof Error && caught.message === 'Sign in to see your connections');
 	// Nothing to read: the seam says so
 	await assert.rejects(api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'x', fields: {}, secretFields: {} }), (caught: unknown) => caught instanceof Error && caught.message === 'The keyring did not say why');
-	await assert.rejects(api.getConnection!('nope'), /No credential with that id is yours to use/);
+	await assert.rejects(api.deleteConnection('k1'), (caught: unknown) => caught instanceof Error && caught.message === 'The keyring did not say why');
+	await assert.rejects(api.getConnection('nope'), /No credential with that id is yours to use/);
+});
+
+// =============================================================================
+// TWO EDITORS: THE REVISION
+// =============================================================================
+
+test('a record carries its revision, and an update sends the revision the screen loaded', async () => {
+	const { client, sent } = fakeClient({ list: async () => [{ ...TEAM_RECORD, revision: 'r1' } as WireRecord] });
+	const api = sdkAgentConnectionsApi(client);
+	assert.equal((await api.listConnections())[0].revision, 'r1');
+	await api.updateConnection('k1', { name: 'renamed', revision: 'r1' });
+	assert.deepEqual(sent.at(-1), ['update', 'k1', { name: 'renamed', revision: 'r1' }]);
 });

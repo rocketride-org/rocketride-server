@@ -21,348 +21,418 @@
 // SOFTWARE.
 
 /**
- * AgentConnections — the whole Agent Connections content: the title with the
- * view switch (By service | By app or agent), the uses that need the person
- * on top ({@link NeedsAttention}), a line, then every service (or every app
- * and agent) as a group that opens to its uses.
+ * AgentConnections — Settings › Agent Connections: the list of the
+ * connections the person can see, grouped by type. Each row names the
+ * connection, a line of its plain fields and what it allows, who provides it,
+ * whether it is the one the person's runs get ("you use this") or one that
+ * a connection of theirs overrides ("overridden by yours"), and View
+ * (someone else's) or Edit (one they may change). "Add connection…" opens a
+ * type picker; every verb opens the connection pane over the page.
  *
- * It is data in, operations out: an overview the server resolved, the
- * credential types, and the operations. It holds only what is on screen
- * (the view, which groups are open, which panel is up). A choice in a row's
- * picker is saved at once. Adding and editing a connection happen in the
- * connection record panel; a connection of the person's own added from a
- * use that already has a default is chosen for that use when it comes back.
+ * It reads the realm's connections itself, and draws what there is to say
+ * while nothing is loaded: loading, not connected, or why a load failed with
+ * Retry. A reload that fails while the list stays says so above it.
+ *
+ * Two tabs: "Connections" (the list) and "Allowed agents and publishers"
+ * (the consent module's panel), whose label counts the requests waiting for
+ * the person's answer. While requests wait, the page opens on them. The
+ * open-source server has one person: the list alone, with no owner beside a
+ * row. Every verb opens the whole connection screen (`full`).
  */
 
-import { CSSProperties, KeyboardEvent, ReactElement, useState } from 'react';
+import { CSSProperties, ReactElement, ReactNode, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { AnchoredPopup } from '../../components/AnchoredPopup';
 import { Banner } from '../../components/banner/Banner';
-import { BxChevronDown, BxChevronRight } from '../../components/BoxIcon';
+import { Button } from '../../components/button/Button';
+import { Chip } from '../../components/chip/Chip';
 import { ContentHeader } from '../../components/content-header/ContentHeader';
 import { EmptyState } from '../../components/empty-state/EmptyState';
-import { ConfirmDialog } from '../../components/modal/ConfirmDialog';
-import { ToggleGroup } from '../../components/toggle-group/ToggleGroup';
+import { InputField } from '../../components/input-field/InputField';
+import { OAuthEnvProvider, useOAuthEnv } from '../../components/node-config/OAuthEnvContext';
+import type { IOAuthEnv } from '../../components/node-config/OAuthEnvContext';
+import { PopupRow } from '../../components/PopupRow';
+import { TabControl } from '../../components/tab-control/TabControl';
+import type { ViewMenu } from '../../types/viewMenu';
+import { OAUTH_ROOT_URL } from '../../auth/oauth';
+import { AllowedAgentsPanel } from '../connection-consent/AllowedAgentsPanel';
+import { useWaitingConsentCount } from '../connection-consent/store';
+import { isInVSCode } from '../../themes/vscode';
 import { commonStyles } from '../../themes/styles';
 
-import type { IConnection, IConnectionType, IOverview, IUse, LevelRef } from './api';
-import { ConnectionPanel } from './ConnectionPanel';
-import type { IConnectionActions } from './ConnectionPanel';
-import { credentialTypeLabel, errorMessage } from './connectionForm';
-import { scopeWords } from './model';
-import { NeedsAttention } from './NeedsAttention';
+import type { ConnectionPaneRequest, IConnection, IConnectionType } from './api';
+import { credentialTypeLabel } from './connectionForm';
+import { allowedSummaries, connectionStatusWords } from './model';
+import { nameKey, ownerWords } from './connections';
+import { ConnectionPaneOver } from './ConnectionPane';
+import type { AgentConnectionsStore } from './store';
+import { AGENT_CONNECTIONS_TITLE } from './store';
 import { TypeTile } from './TypeTile';
-import { UseRow } from './UseRow';
-import type { IUseRowHandlers } from './UseRow';
-import { VIEW_MODES, addLevels, addNote, attentionCount, groupUses, keyForUse, needsTarget, suggestedName, typeLabelOf } from './view';
-import type { IUseGroup, ViewMode } from './view';
+import { realmConnectionsStore } from './useConnections';
+
+// =============================================================================
+// CONSTANTS
+// =============================================================================
+
+/** Beside the connection a person's runs get for its type and name. */
+export const YOU_USE_THIS = 'you use this';
+
+/** The words on a connection the person's runs do not get, for the one that is used in its place. */
+export const OVERRIDDEN_BY_YOURS = 'overridden by yours';
+
+/** The same, when the home team's is used in its place. */
+export const OVERRIDDEN_BY_TEAM = "overridden by your team's";
+
+/** The page's Add verb. */
+export const ADD_CONNECTION_VERB = 'Add connection…';
+
+/** The page's two tabs. */
+export type AgentConnectionsTab = 'connections' | 'allowed';
+
+/**
+ * The page's tab strip: the connections, and the allowed agents and
+ * publishers with how many requests wait for the person's answer.
+ *
+ * @param waiting - The requests waiting; the label shows the count when above zero.
+ * @returns The menu the strip draws.
+ */
+export function agentConnectionsTabs(waiting: number): ViewMenu {
+	return {
+		entries: [
+			{ id: 'connections', label: 'Connections' },
+			{ id: 'allowed', label: 'Allowed agents and publishers', ...(waiting > 0 ? { count: waiting } : {}) },
+		],
+	};
+}
 
 // =============================================================================
 // STYLES
 // =============================================================================
 
 const styles = {
-	// The page's content gutter under the header.
 	content: {
 		...commonStyles.tabContent,
 	} as CSSProperties,
 
-	// A failed operation, above everything.
+	muted: {
+		...commonStyles.textMuted,
+	} as CSSProperties,
+
+	// A failure above what stays on screen.
 	error: {
 		marginBottom: 14,
 	} as CSSProperties,
 
-	// The one line between what needs the person and everything else.
-	separator: {
-		...commonStyles.divider,
-		margin: '14px 0',
-	} as CSSProperties,
-
-	// A group; an opened one keeps clear of the next.
-	group: (open: boolean): CSSProperties => ({
-		marginBottom: open ? 22 : 0,
-	}),
-
-	// The group's header: the whole of it opens the group.
-	header: {
+	// Text and Retry inside a banner.
+	bannerRow: {
 		display: 'flex',
 		alignItems: 'center',
-		gap: 12,
-		padding: '13px 8px',
-		margin: '0 -8px',
-		borderRadius: 6,
-		cursor: 'pointer',
+		gap: 8,
 	} as CSSProperties,
 
-	headerText: {
+	bannerText: {
 		flex: 1,
 		minWidth: 0,
 	} as CSSProperties,
 
-	title: {
-		fontSize: 14.5,
+	// A type's heading over its rows.
+	group: {
+		display: 'flex',
+		alignItems: 'center',
+		gap: 8,
+		margin: '18px 0 6px',
+		fontSize: 12,
 		fontWeight: 700,
-		color: 'var(--rr-text-primary)',
+		textTransform: 'uppercase',
+		letterSpacing: '0.04em',
+		color: 'var(--rr-text-secondary)',
 	} as CSSProperties,
 
-	kind: {
-		marginLeft: 6,
-		fontSize: 11.5,
-		fontWeight: 500,
-		color: 'var(--rr-text-secondary)',
+	// One connection: its words, who provides it, whether it is used, and its verb.
+	row: (used: boolean): CSSProperties => ({
+		display: 'flex',
+		alignItems: 'center',
+		flexWrap: 'wrap',
+		gap: 10,
+		padding: '9px 0',
+		borderBottom: '1px solid var(--rr-border)',
+		opacity: used ? 1 : 0.75,
+	}),
+
+	rowText: {
+		flex: 1,
+		minWidth: 160,
+	} as CSSProperties,
+
+	name: {
+		fontSize: 13.5,
+		fontWeight: 600,
+		color: 'var(--rr-text-primary)',
 	} as CSSProperties,
 
 	summary: {
 		...commonStyles.textEllipsis,
-		marginTop: 1,
 		fontSize: 12,
 		color: 'var(--rr-text-secondary)',
 	} as CSSProperties,
 
-	chevron: {
-		display: 'inline-flex',
-		color: 'var(--rr-text-secondary)',
+	// A summary that says the connection cannot be used now.
+	bad: {
+		fontSize: 12,
+		color: 'var(--rr-color-error)',
 	} as CSSProperties,
 
-	// The group's uses, indented under its header.
-	rows: {
-		padding: '0 0 4px 25px',
+	use: {
+		fontSize: 12,
+		color: 'var(--rr-color-success)',
+	} as CSSProperties,
+
+	// The type picker's box.
+	picker: {
+		...commonStyles.popupMenu,
+		width: 280,
+		maxHeight: 360,
+		overflowY: 'auto',
+		padding: 6,
+	} as CSSProperties,
+
+	pickerSearch: {
+		marginBottom: 6,
 	} as CSSProperties,
 };
 
 // =============================================================================
-// PROPS
+// WHAT A ROW SAYS
 // =============================================================================
 
-/** The operations the content runs (a page binds them to its store). */
-export interface IAgentConnectionsActions extends IConnectionActions {
-	/** Sets what the person's runs use for one use: a connection of their own, or null (the ladder decides). */
-	setUse(agentKey: string, nodeId: string, choice: string | null): Promise<void>;
-	/** Makes a connection its owner's default for its type. */
-	setDefault(connectionId: string): Promise<void>;
-	/** Adds scopes to what a connection allows. */
-	allow(connectionId: string, scopes: string[]): Promise<void>;
+/**
+ * Whether a connection the person's runs do not get is overridden, and by
+ * whose: the one of its type and name they do get.
+ *
+ * @param connection - The connection.
+ * @param connections - Every connection the person can see.
+ * @returns The words, or null when it is used or nothing of its name is.
+ */
+export function overriddenWords(connection: IConnection, connections: readonly IConnection[]): string | null {
+	if (connection.used) return null;
+	const key = nameKey(connection.name);
+	const winner = connections.find((candidate) => candidate.used && candidate.type === connection.type && nameKey(candidate.name) === key);
+	if (!winner) return null;
+	return winner.level.kind === 'user' ? OVERRIDDEN_BY_YOURS : winner.level.kind === 'team' ? OVERRIDDEN_BY_TEAM : null;
 }
 
-/** Props for {@link AgentConnections}. */
-export interface IAgentConnectionsProps {
-	/** The caller, the connections they see and every use, resolved for them. */
-	overview: IOverview;
-	/** The credential types the server serves. */
-	types: readonly IConnectionType[];
-	/** The operations. */
-	actions: IAgentConnectionsActions;
+/**
+ * A row's line under its name: why it cannot be used, else its plain text
+ * fields and what it allows of each setting its type narrows.
+ *
+ * @param connection - The connection.
+ * @param type - Its type, or undefined when the server serves none of that name (nothing is said of what it allows).
+ * @returns The line, and whether it says something is wrong.
+ */
+export function rowSummary(connection: IConnection, type: IConnectionType | undefined): { text: string; bad: boolean } {
+	const status = connectionStatusWords(connection);
+	if (status) return { text: status, bad: true };
+	const plain = Object.entries(connection.fields)
+		.filter(([, value]) => (typeof value === 'string' || typeof value === 'number') && String(value).trim().length > 0)
+		.map(([, value]) => String(value));
+	return { text: [...plain, ...allowedSummaries(type?.scopes, connection.scopes)].join(' · '), bad: false };
 }
 
-/** Which panel is up: the add form for a service (opened from a use), or a connection's record. */
-type Panel = { kind: 'add'; type: string; forUse: IUse } | { kind: 'edit'; connectionId: string } | null;
+/**
+ * The connections by type, each group by name then owner (the person's
+ * first), groups by the type's label.
+ *
+ * @param connections - Every connection the person can see.
+ * @param types - The types the server serves.
+ * @returns The groups.
+ */
+export function groupsOf(connections: readonly IConnection[], types: readonly IConnectionType[]): Array<{ type: string; label: string; rows: IConnection[] }> {
+	const order = { user: 0, team: 1, org: 2 } as const;
+	const labelOf = (type: string): string => types.find((candidate) => candidate.type === type)?.label ?? credentialTypeLabel(type);
+	const groups = new Map<string, IConnection[]>();
+	for (const connection of connections) groups.set(connection.type, [...(groups.get(connection.type) ?? []), connection]);
+	return [...groups.entries()]
+		.map(([type, rows]) => ({ type, label: labelOf(type), rows: [...rows].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || order[a.level.kind] - order[b.level.kind]) }))
+		.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }));
+}
+
+/**
+ * The OAuth environment the page gives the pane: the host's own when it gives
+ * one (VS Code's Settings tab: its broker, its deep-link return address, and
+ * the system browser); else, on the web, the broker and this page's own
+ * address; else none (VS Code without one: the sign-in renders disabled).
+ *
+ * @param host - The OAuth environment around the page.
+ * @returns The environment.
+ */
+export function settingsOAuthEnv(host: IOAuthEnv): IOAuthEnv {
+	if (host.oauth2RootUrl) return host;
+	return isInVSCode() ? { oauth2RootUrl: '', oauthReturnUrl: '' } : { oauth2RootUrl: OAUTH_ROOT_URL, oauthReturnUrl: '' };
+}
 
 // =============================================================================
 // COMPONENT
 // =============================================================================
 
 /**
- * Renders the Agent Connections content.
+ * Settings › Agent Connections, over the realm's connections.
  *
- * @param props - {@link IAgentConnectionsProps}.
- * @returns The content.
+ * @returns The page.
  */
-export function AgentConnections({ overview, types, actions }: IAgentConnectionsProps): ReactElement {
-	const { ctx, connections, uses } = overview;
-	const [mode, setMode] = useState<ViewMode>('service');
-	const [open, setOpen] = useState<Record<string, boolean>>({});
-	const [panel, setPanel] = useState<Panel>(null);
-	const [allowing, setAllowing] = useState<IUse | null>(null);
-	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState<string | null>(null);
+export function AgentConnections(): ReactElement {
+	return <AgentConnectionsOver store={realmConnectionsStore()} waiting={useWaitingConsentCount()} allowedAgents={<AllowedAgentsPanel />} />;
+}
+
+/** Props for {@link AgentConnectionsOver}. */
+export interface IAgentConnectionsOverProps {
+	/** The store it reads. */
+	store: AgentConnectionsStore;
+	/** How many consent requests wait for the person's answer. */
+	waiting: number;
+	/** What the second tab shows: the allowed agents and publishers. */
+	allowedAgents: ReactNode;
+}
+
+/**
+ * The page over a given store: the connections on its first tab, the allowed
+ * agents and publishers on its second.
+ *
+ * @param props - {@link IAgentConnectionsOverProps}.
+ * @returns The page.
+ */
+export function AgentConnectionsOver({ store, waiting, allowedAgents }: IAgentConnectionsOverProps): ReactElement {
+	const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
+	// The tab the person picked; until they pick one, requests waiting for them are shown first
+	const [picked, setTab] = useState<AgentConnectionsTab | null>(null);
+	const tab: AgentConnectionsTab = picked ?? (waiting > 0 ? 'allowed' : 'connections');
+	const [pane, setPane] = useState<ConnectionPaneRequest | null>(null);
+	const [picking, setPicking] = useState(false);
+	const [search, setSearch] = useState('');
+	const addRef = useRef<HTMLSpanElement | null>(null);
+	// The OAuth environment the host puts around the page, if any
+	const hostOAuthEnv = useOAuthEnv();
+	const data = state.data;
+	// The open-source server has one person: no one else provides a connection, and no agent asks to use one
+	const openSource = data?.context.openSource === true;
+	const groups = useMemo(() => (data ? groupsOf(data.connections, data.types) : []), [data]);
+	const types = useMemo(() => {
+		const words = search.trim().toLowerCase();
+		return [...(data?.types ?? [])].filter((type) => !words || type.label.toLowerCase().includes(words)).sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }));
+	}, [data, search]);
 
 	/**
-	 * The type of a name, with its fields; one the server serves none of is still named.
+	 * A type chosen in the picker: the pane opens to add one of it.
 	 *
-	 * @param type - The credential type.
-	 * @returns The type.
+	 * @param type - The type.
 	 */
-	const typeOf = (type: string): IConnectionType => types.find((candidate) => candidate.type === type) ?? { type, label: credentialTypeLabel(type), fields: null };
-
-	/**
-	 * Runs one operation; a refusal shows above the content.
-	 *
-	 * @param operation - The call.
-	 */
-	const run = async (operation: () => Promise<unknown>): Promise<void> => {
-		if (busy) return;
-		setBusy(true);
-		setError(null);
-		try {
-			await operation();
-		} catch (caught) {
-			setError(errorMessage(caught));
-		} finally {
-			setBusy(false);
-		}
+	const handlePick = (type: string): void => {
+		setPicking(false);
+		setSearch('');
+		setPane({ mode: 'add', type, full: true });
 	};
 
-	/**
-	 * Allow asked for a use: a concrete scope is confirmed and then allowed; a
-	 * per-call use whose connection lists no target opens that connection's
-	 * record, where a target is named, when the caller may change it.
-	 *
-	 * @param use - The use.
-	 */
-	const handleAllowAsked = (use: IUse): void => {
-		if (!needsTarget(use)) {
-			setAllowing(use);
-			return;
-		}
-		const connectionId = use.using?.connectionId;
-		if (connectionId && connections.some((connection) => connection.id === connectionId && connection.canEdit)) setPanel({ kind: 'edit', connectionId });
-	};
-
-	// --- What a row asks ---------------------------------------------------------
-	const handlers: IUseRowHandlers = {
-		onPick: (use, connectionId) => void run(() => actions.setUse(use.agentKey, use.nodeId, connectionId)),
-		onAdd: (use) => setPanel({ kind: 'add', type: use.type, forUse: use }),
-		onAllow: handleAllowAsked,
-		onEdit: (connectionId) => setPanel({ kind: 'edit', connectionId }),
-	};
-
-	/**
-	 * A connection came back from the add form: one of the person's own that
-	 * did not come back as their default (they had one already) is chosen for
-	 * the use it was added from; a default, and a team's or the workspace's, resolve by the ladder.
-	 *
-	 * @param created - The new connection.
-	 * @param forUse - The use the form was opened from.
-	 */
-	const handleCreated = (created: IConnection, forUse: IUse): void => {
-		setPanel(null);
-		if (created.level.kind === 'user' && created.isDefault !== true) void run(() => actions.setUse(forUse.agentKey, forUse.nodeId, created.id));
-	};
-
-	/** Allow, confirmed: the connection in use is allowed what the use is missing. */
-	const handleAllow = (): void => {
-		const use = allowing;
-		setAllowing(null);
-		if (use?.using) void run(() => actions.allow(use.using!.connectionId, use.missing));
-	};
-
-	/**
-	 * Enter / Space on a focused group header open it, as its click does.
-	 *
-	 * @param event - The key.
-	 * @param key - The group's key.
-	 */
-	const handleHeaderKey = (event: KeyboardEvent<HTMLDivElement>, key: string): void => {
-		if (event.key !== 'Enter' && event.key !== ' ') return;
-		event.preventDefault();
-		setOpen((was) => ({ ...was, [key]: !was[key] }));
-	};
-
-	/**
-	 * One group: its header, and its uses when open.
-	 *
-	 * @param group - The group.
-	 * @returns The group.
-	 */
-	const renderGroup = (group: IUseGroup): ReactElement => {
-		const isOpen = !!open[group.key];
-		return (
-			<div key={group.key} style={styles.group(isOpen)}>
-				{/* Raw clickable header: the shell has no disclosure (open / close) row control */}
-				<div style={styles.header} role="button" tabIndex={0} aria-expanded={isOpen} onClick={() => setOpen((was) => ({ ...was, [group.key]: !was[group.key] }))} onKeyDown={(event) => handleHeaderKey(event, group.key)}>
-					<TypeTile label={group.title} size={30} />
-					<div style={styles.headerText}>
-						<div style={styles.title}>
-							{group.title}
-							{group.kind && <span style={styles.kind}>{group.kind}</span>}
-						</div>
-						<div style={styles.summary}>{group.summary}</div>
-					</div>
-					<span style={styles.chevron}>{isOpen ? <BxChevronDown size={16} /> : <BxChevronRight size={16} />}</span>
-				</div>
-				{isOpen && (
-					<div style={styles.rows}>
-						{group.uses.map((use) => (
-							<UseRow key={keyForUse(use)} use={use} mode={mode} types={types} busy={busy} handlers={handlers} />
-						))}
-					</div>
-				)}
+	/** The Retry line inside a failure's banner. */
+	const retryBanner = (words: string): ReactElement => (
+		<Banner variant="error">
+			<div style={styles.bannerRow}>
+				<span style={styles.bannerText}>{words}</span>
+				<Button variant="secondary" small onClick={() => void store.reload()}>
+					Retry
+				</Button>
 			</div>
-		);
-	};
+		</Banner>
+	);
 
-	// --- The panel that is up ------------------------------------------------------
-	const editing = panel?.kind === 'edit' ? connections.find((connection) => connection.id === panel.connectionId) : undefined;
-	const usedByNames = editing ? uses.filter((use) => use.using?.connectionId === editing.id).map((use) => `${use.agentName} › ${use.nodeTitle}`) : [];
-	const allowType = allowing ? typeOf(allowing.type) : undefined;
-	const groups = groupUses(uses, mode, types);
+	// The strip over both tabs
+	const strip = openSource ? null : <TabControl menu={agentConnectionsTabs(waiting)} activeId={tab} onSelect={(id) => setTab(id as AgentConnectionsTab)} />;
+
+	// The second tab: the allowed agents and publishers, read from their own store
+	if (tab === 'allowed' && !openSource) {
+		return (
+			<>
+				<ContentHeader title={AGENT_CONNECTIONS_TITLE} subtitle="The agents and publishers allowed to use your connections, and the requests waiting for you." />
+				{strip}
+				<div style={styles.content}>{allowedAgents}</div>
+			</>
+		);
+	}
+
+	// Nothing read yet: why
+	if (!data) {
+		let body: ReactElement;
+		if (state.phase === 'offline') body = <EmptyState title="Not connected" description="Connect to a RocketRide server to see and add your connections." />;
+		else if (state.phase === 'error') body = retryBanner(`Could not load the connections: ${state.error ?? ''}`);
+		else body = <span style={styles.muted}>Loading…</span>;
+		return (
+			<>
+				<ContentHeader title={AGENT_CONNECTIONS_TITLE} subtitle="The connections you can use in any pipeline you run." />
+				{strip}
+				<div style={styles.content}>{body}</div>
+			</>
+		);
+	}
+
+	// Add: a type picker under the verb
+	const addControl = (
+		<span ref={addRef}>
+			<Button variant="primary" small ariaExpanded={picking} onClick={() => setPicking((was) => !was)}>
+				{ADD_CONNECTION_VERB}
+			</Button>
+			<AnchoredPopup anchorRef={addRef} open={picking} onClose={() => setPicking(false)} align="end" style={styles.picker}>
+				<div style={styles.pickerSearch}>
+					<InputField value={search} placeholder="Search types…" aria-label="Search types" onChange={(event) => setSearch(event.target.value)} />
+				</div>
+				{types.map((type) => (
+					<PopupRow key={type.type} onClick={() => handlePick(type.type)}>
+						{type.label}
+					</PopupRow>
+				))}
+				{types.length === 0 && <span style={styles.muted}>No type matches.</span>}
+			</AnchoredPopup>
+		</span>
+	);
 
 	return (
 		<>
-			<ContentHeader
-				title="Agent Connections"
-				subtitle={mode === 'service' ? 'The services your apps and agents sign in to, and the connection each one uses.' : 'Your apps and agents, and the connection each uses for every service it signs in to.'}
-				actions={<ToggleGroup options={[...VIEW_MODES]} value={mode} onChange={setMode} aria-label="Group by" />}
-			/>
+			<ContentHeader title={AGENT_CONNECTIONS_TITLE} subtitle={openSource ? 'The connections you can use in any pipeline you run.' : 'The connections you can use in any pipeline you run, and who provides each.'} actions={addControl} />
+			{strip}
 			<div style={styles.content}>
-				{error && (
-					<div style={styles.error}>
-						<Banner variant="error">{error}</Banner>
-					</div>
-				)}
+				{state.phase === 'error' && <div style={styles.error}>{retryBanner(`Could not refresh the connections: ${state.error ?? ''}`)}</div>}
 
-				{uses.length === 0 ? (
-					<EmptyState title="Nothing to connect yet" description="An app or agent is listed here once it has a node that signs in to a service (Qdrant, OpenAI, Google…)." />
+				{groups.length === 0 ? (
+					<EmptyState title="No connections yet" description="Add one to give your pipelines a key, a login or an account to use." />
 				) : (
-					<>
-						{/* What needs the person, on its own, above everything else */}
-						<NeedsAttention uses={uses} mode={mode} types={types} busy={busy} handlers={handlers} />
-						{attentionCount(uses) > 0 && <div style={styles.separator} />}
-						{groups.map(renderGroup)}
-					</>
+					groups.map((group) => (
+						<div key={group.type}>
+							<div style={styles.group}>
+								<TypeTile label={group.label} size={18} />
+								<span>{group.label}</span>
+							</div>
+							{group.rows.map((connection) => {
+								const summary = rowSummary(connection, data.types.find((type) => type.type === connection.type));
+								const overridden = overriddenWords(connection, data.connections);
+								return (
+									<div key={connection.id} style={styles.row(connection.used)}>
+										<div style={styles.rowText}>
+											<div style={styles.name}>{connection.name}</div>
+											<div style={summary.bad ? styles.bad : styles.summary}>{[summary.text, overridden].filter(Boolean).join(' · ')}</div>
+										</div>
+										{!openSource && <Chip label={ownerWords(connection)} />}
+										{connection.used && <span style={styles.use}>{YOU_USE_THIS}</span>}
+										<Button variant="secondary" small onClick={() => setPane({ mode: connection.canEdit ? 'edit' : 'view', connectionId: connection.id, full: true })}>
+											{connection.canEdit ? 'Edit' : 'View'}
+										</Button>
+									</div>
+								);
+							})}
+						</div>
+					))
 				)}
 			</div>
 
-			{/* Add: the service's form, for the person or, as its admin, their team or workspace */}
-			{panel?.kind === 'add' && (
-				<ConnectionPanel
-					key={`add-${panel.type}`}
-					type={typeOf(panel.type)}
-					level={{ kind: 'user' }}
-					levels={addLevels(ctx)}
-					ctx={ctx}
-					note={(level: LevelRef) => addNote(panel.type, typeLabelOf(panel.type, types), level, ctx, connections, panel.forUse)}
-					suggestName={(level: LevelRef) => suggestedName(panel.type, level, connections)}
-					actions={actions}
-					onCreated={(created) => handleCreated(created, panel.forUse)}
-					onClose={() => setPanel(null)}
-				/>
-			)}
-
-			{/* Edit: a connection's record, with what uses it and whether it is its owner's default */}
-			{panel?.kind === 'edit' && editing && (
-				<ConnectionPanel
-					key={`edit-${editing.id}`}
-					type={typeOf(editing.type)}
-					level={editing.level}
-					connection={editing}
-					ctx={ctx}
-					usedByNames={usedByNames}
-					onSetDefault={() => actions.setDefault(editing.id)}
-					actions={actions}
-					onDeleted={() => setPanel(null)}
-					onClose={() => setPanel(null)}
-				/>
-			)}
-
-			{/* Allow: one more permission on the connection in use; nothing it already allows changes */}
-			{allowing?.using && (
-				<ConfirmDialog
-					title={`Allow ${scopeWords(allowing.missing, allowType)}?`}
-					message={`${allowing.using.name} will be allowed ${scopeWords(allowing.missing, allowType)} for ${allowing.agentName} › ${allowing.nodeTitle}. What it already allows stays as it is.`}
-					confirmLabel="Allow"
-					onConfirm={handleAllow}
-					onCancel={() => setAllowing(null)}
-				/>
-			)}
+			{/* A sign-in in the pane runs in a window of its own on the web; VS Code's Settings tab gives its own environment and hands the return over */}
+			<OAuthEnvProvider value={settingsOAuthEnv(hostOAuthEnv)}>
+				<ConnectionPaneOver store={store} request={pane} onClose={() => setPane(null)} />
+			</OAuthEnvProvider>
 		</>
 	);
 }
