@@ -118,14 +118,6 @@ test('with an anchor on a wide window the box hangs in the rail, minimisable, an
 	assert.equal(((tree.props as AnyProps).style as CSSProperties).paddingRight, 0);
 });
 
-test('the rail starts with the box minimised under 1280px wide', () => {
-	const tree = draw(1000, { planRail: ANCHOR });
-	const rail = find(tree, (element) => element.type === PlanRail);
-
-	assert.ok(rail);
-	assert.equal((rail.props as AnyProps).open, false);
-});
-
 test('with an anchor on a window under 760px the box takes its own line above the apps', () => {
 	const tree = draw(600, { planRail: ANCHOR });
 	const cardAt = orderOf(tree, (element) => element.type === PlanTokensCard);

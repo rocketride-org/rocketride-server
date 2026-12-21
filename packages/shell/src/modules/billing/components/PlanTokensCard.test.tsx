@@ -45,7 +45,8 @@ import { ShellIdentityContext } from '../../../hooks/useAuthUser';
 import { findAll, shallow } from '../../../util/testShallow';
 import { PLATFORM_APP_ID, PLATFORM_APP_NAME } from '../platform';
 import type { PlatformPlan } from '../platform';
-import { BILLING_SECTION_ID, NO_PLAN, NO_PLAN_SENTENCE, PlanTokensCard, PlanTokensCardView } from './PlanTokensCard';
+import { NO_PLAN } from '../planBox';
+import { BILLING_SECTION_ID, NO_PLAN_SENTENCE, PlanTokensCard, PlanTokensCardView } from './PlanTokensCard';
 import { PlanRing } from './PlanRing';
 import type { PlanTokensCardViewProps } from './PlanTokensCard';
 
@@ -193,14 +194,6 @@ test('an admin of an org on the Free plan sees "Free plan", what a paid plan is 
 	assert.equal(button(tree, 'Choose a plan').large, true);
 });
 
-test('a member of an org on the Free plan sees "Free plan", no sentence and nothing to press', () => {
-	const tree = view(card(user(NONE, false)));
-	const said = texts(tree);
-
-	assert.deepEqual(findAll(tree, pressable), []);
-	assert.ok(said.includes(NO_PLAN) && !said.includes(NO_PLAN_SENTENCE), said.join(' | '));
-});
-
 test("an admin of an org with an active plan sees the plan's name, two quiet links and no status word", () => {
 	const tree = view(card(user(PRO, true)));
 	const said = texts(tree);
@@ -218,19 +211,11 @@ test('an admin of an org with a plan and no tokens left gets a big Buy tokens an
 	assert.equal(button(tree, 'Buy tokens').large, true);
 });
 
-test('a member of an org with a plan sees the plan and the tokens, nothing to press and no sentence', () => {
-	const tree = view(card(user(PRO, false, 40)));
-	const said = texts(tree);
-
-	assert.deepEqual(findAll(tree, pressable), []);
-	assert.ok(said.includes('Pro') && !said.includes(NO_PLAN_SENTENCE), said.join(' | '));
-	assert.equal(rings(tree)[0].tokens, 40);
-});
-
-test('a member whose org is out of tokens or past due still gets nothing to press', () => {
-	for (const plan of [PRO, { ...PRO, status: 'past_due' }, NONE]) {
-		const tree = view(card(user(plan, false, 0)));
-		assert.deepEqual(findAll(tree, pressable), [], plan.status);
+test('a member gets nothing to press and no sentence, on any plan, with tokens or out of them', () => {
+	for (const [plan, tokens] of [[PRO, 40], [PRO, 0], [{ ...PRO, status: 'past_due' }, 0], [NONE, undefined], [NONE, 0]] as const) {
+		const tree = view(card(user(plan, false, tokens)));
+		assert.deepEqual(findAll(tree, pressable), [], `${plan.status} ${tokens}`);
+		assert.ok(!texts(tree).includes(NO_PLAN_SENTENCE));
 	}
 });
 

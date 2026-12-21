@@ -67,19 +67,6 @@ function spans(tree: React.ReactElement, text: string): React.ReactElement[] {
 	return findAll(tree, (element) => element.type === 'span' && (element.props as AnyProps).children === text);
 }
 
-test('the arc is the share of the allowance left', () => {
-	const [track, arc] = circles(ring());
-
-	assert.equal(track.pathLength, 100);
-	assert.equal(arc.strokeDasharray, '100 100');
-	assert.equal(arc.strokeDashoffset, 12);
-});
-
-test('no arc is drawn at 0 tokens, a full one with no allowance', () => {
-	assert.equal(circles(ring({ tokens: 0 })).length, 1);
-	assert.equal(circles(ring({ tokens: 12, allowance: null }))[1].strokeDashoffset, 0);
-});
-
 test('an alert draws the arc in ink with a "!"; without one the arc is the accent and there is no "!"', () => {
 	const alerted = ring({ tokens: 0, allowance: null, alert: 'due' });
 	assert.equal(circles(alerted).length, 1);

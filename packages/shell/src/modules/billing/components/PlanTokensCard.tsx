@@ -48,7 +48,7 @@ import { ConnectionManager } from '../../../connection/connection';
 import { useShellConnection } from '../../../connection/ConnectionContext';
 import { Minus } from 'lucide-react';
 import { useAuthUser } from '../../../hooks/useAuthUser';
-import { formatCount, TOKEN_RESOURCE } from '../../account/components/billingReads';
+import { TOKEN_RESOURCE } from '../../account/components/billingReads';
 import { alertWords, allowanceCaption, isMinimised, MINIMISED_BELOW, PLAN_ACTION_LABEL, PLAN_RING_MINIMISED, PLAN_RING_OPEN, planActions, planAlert, planName, planSummary } from '../planBox';
 import type { PlanAction } from '../planBox';
 import { usePlanBoxMinimised } from '../usePlanBoxMinimised';
@@ -65,7 +65,6 @@ import { TopUpModal } from './TopUpModal';
 // =============================================================================
 
 /** What the plan part says when the org holds no plan. */
-export { NO_PLAN } from '../planBox';
 
 /** What a paid plan is for, said to an admin of an org on the Free plan. */
 export const NO_PLAN_SENTENCE = 'A paid plan adds tokens every month and unlocks the developer tools.';
@@ -222,17 +221,6 @@ export function tokenBalance(credits: CreditBalance | null | undefined): number 
 	return credits?.balances?.[TOKEN_RESOURCE] ?? 0;
 }
 
-/**
- * The org's token balance as the card shows it: a grouped whole number,
- * which is how the Billing panel writes a token count (`formatCount`).
- *
- * @param credits - The sign-in reply's credits, when it carries them.
- * @returns The balance text; '0' when the reply carries no token balance.
- */
-export function tokenBalanceText(credits: CreditBalance | null | undefined): string {
-	return formatCount(tokenBalance(credits));
-}
-
 // =============================================================================
 // THE VIEW
 // =============================================================================
@@ -302,7 +290,7 @@ export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpen
 							{name}
 							{status && <StatusBadge variant={status.variant}>{status.word}</StatusBadge>}
 						</span>
-						<span style={styles.caption}>{allowanceCaption(held, plan.allowance)}</span>
+						<span style={styles.caption}>{allowanceCaption(plan.allowance)}</span>
 					</div>
 					{minimisable && (
 						<button type="button" data-rr-plan-minimise="" style={styles.minimise} aria-label="Minimise plan" aria-expanded={true} onClick={() => onMinimise?.(true)}>

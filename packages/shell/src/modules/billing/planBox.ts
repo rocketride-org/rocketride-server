@@ -170,16 +170,14 @@ export function planName(plan: PlatformPlan): string {
 }
 
 /**
- * The words under the plan's name: what the ring measures against.
+ * The words under the plan's name: what the ring measures against. Only the
+ * Free plan carries an allowance.
  *
- * @param held - Whether the org holds a plan.
  * @param allowance - The plan's allowance, when the server sends one.
  * @returns The caption.
  */
-export function allowanceCaption(held: boolean, allowance: PlanAllowance | null | undefined): string {
-	if (!allowance) return 'tokens left';
-	if (held) return `left of ${formatCount(allowance.tokens)} a month`;
-	return `left of ${formatCount(allowance.tokens)} every ${allowance.periodDays} days`;
+export function allowanceCaption(allowance: PlanAllowance | null | undefined): string {
+	return allowance ? `left of ${formatCount(allowance.tokens)} every ${allowance.periodDays} days` : 'tokens left';
 }
 
 /**

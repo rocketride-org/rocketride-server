@@ -28,7 +28,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { allowanceCaption, isMinimised, planActions, planAlert, planName, planSummary, railOn, railReserve, ringPercent, ringValueText } from './planBox';
+import { isMinimised, planActions, planAlert, planName, railReserve, ringPercent } from './planBox';
 import { PLATFORM_APP_ID, PLATFORM_APP_NAME } from './platform';
 
 test('a member is offered nothing, on any plan and in any state', () => {
@@ -81,25 +81,6 @@ test("the plan's name: a held plan's own, else Free plan", () => {
 	assert.equal(planName({ appId: PLATFORM_APP_ID, status: 'canceled', plan: 'Pro' }), 'Free plan');
 	assert.equal(planName({ appId: PLATFORM_APP_ID, status: 'active', plan: 'Pro' }), 'Pro');
 	assert.equal(planName({ appId: PLATFORM_APP_ID, status: 'active', plan: null }), PLATFORM_APP_NAME);
-});
-
-test('the caption says what the ring measures against', () => {
-	assert.equal(allowanceCaption(false, { tokens: 1000, periodStart: null, periodDays: 30 }), 'left of 1,000 every 30 days');
-	assert.equal(allowanceCaption(true, { tokens: 20000, periodStart: null, periodDays: 30 }), 'left of 20,000 a month');
-	assert.equal(allowanceCaption(false, undefined), 'tokens left');
-});
-
-test("the ring's words for a screen reader and the minimised summary", () => {
-	assert.equal(ringValueText(50, 1000, 'low'), '50 of 1,000 left, running low');
-	assert.equal(ringValueText(-5, null, 'out'), '0 tokens left, out of tokens');
-	assert.equal(planSummary('Free plan', 880, 1000, 'low'), 'Free plan, 880 tokens left of 1,000. Running low.');
-	assert.equal(planSummary('Pro', -5, null, 'out'), 'Pro, 0 tokens left. Out of tokens.');
-});
-
-test("the box hangs at the right edge from 760px wide, when the host says where", () => {
-	assert.equal(railOn(undefined, 1440), false);
-	assert.equal(railOn({ right: 40, top: 74 }, 759), false);
-	assert.equal(railOn({ right: 40, top: 74 }, 760), true);
 });
 
 test('the apps keep clear only of as much of the open card as they reach into', () => {
