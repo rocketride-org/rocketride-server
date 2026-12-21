@@ -4,14 +4,15 @@
 // =============================================================================
 
 /**
- * When a connection's row is written, where a connection moves once its
+ * When an agent's row is written, where an agent moves once its
  * agent is read, and when the row it moved from may go
- * (core/connectionRules.ts).
+ * (core/recentAgentRules.ts).
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { movedKey, placeholderRemovable, rowWanted } from '../src/core/connectionRules';
+import * as rulesModule from '../src/core/recentAgentRules';
+import { movedKey, placeholderRemovable, rowWanted } from '../src/core/recentAgentRules';
 import type { AgentSessionMeta } from '../src/core/history';
 import { describeSources, pickSource } from '../src/core/sources';
 
@@ -71,4 +72,19 @@ test('placeholderRemovable: a read tree that does not hold the row leaves it alo
 test('placeholderRemovable: a row holding a conversation stays; only a read, empty row goes', () => {
 	assert.equal(placeholderRemovable(treeWith([kept]), true, 'acme.desk'), false);
 	assert.equal(placeholderRemovable(treeWith([]), true, 'acme.desk'), true);
+});
+
+test('openedFromRow: clicking the row of the agent that is shown opens it again in a new pane, so its opening asks again', () => {
+	// Read loosely, so a missing function fails this assertion rather than the import
+	const openedFromRow = (rulesModule as Record<string, unknown>).openedFromRow as ((cur: { agentId: string | null; sessionId: string | null; fresh: number }, agentId: string, sessionId: string | null) => { agentId: string | null; sessionId: string | null; fresh: number }) | undefined;
+	// The pane's key, as the app draws it
+	const paneKey = (s: { agentId: string | null; sessionId: string | null; fresh: number }) => `${s.agentId}|${s.sessionId ?? 'new'}|${s.fresh}`;
+	// "Steak locations" shown on a New conversation after its opening's screen was cancelled; its row has no conversation yet
+	const shown = { agentId: 'connlive_b.steak_loc.chat_1', sessionId: null, fresh: 1 };
+	const next = openedFromRow?.(shown, 'connlive_b.steak_loc.chat_1', null);
+	assert.ok(next && paneKey(next) !== paneKey(shown), 'the shown agent is opened again in a new pane');
+	assert.equal(next.agentId, 'connlive_b.steak_loc.chat_1');
+	assert.equal(next.sessionId, null);
+	// Another agent's row with a conversation opens on that conversation
+	assert.deepEqual(openedFromRow?.(shown, 'acme.desk', 's-9'), { agentId: 'acme.desk', sessionId: 's-9', fresh: 2 });
 });

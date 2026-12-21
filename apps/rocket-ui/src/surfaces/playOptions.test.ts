@@ -26,6 +26,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import * as play from './playOptions';
 import { playOptions } from './playOptions';
 
 /** The settings key of each pipeline-builder setting a Play reads. */
@@ -51,4 +52,12 @@ test('a Play sends the task arguments, the debug output and the ttl the settings
 	assert.deepEqual(playOptions({ [KEY.args]: '--trace=all', [KEY.debug]: true }).args, ['--trace=all', '--isolated'], 'a trace the task arguments name wins over the debug output');
 	assert.equal(playOptions({ [KEY.ttl]: 0 }).ttl, 0, 'a ttl of 0 (run until stopped) is sent');
 	assert.equal('ttl' in playOptions({ [KEY.ttl]: 'soon' }), false, 'a ttl that is not a number is not sent');
+});
+
+test('a Play of unsaved changes saves and runs, asking nothing; a pipeline never saved asks where, then runs', () => {
+	const saveOf = (play as { playSaveOf?: (isDirty: boolean, isNew: boolean) => string }).playSaveOf;
+	assert.equal(saveOf?.(false, false), 'run', 'saved: it runs');
+	assert.equal(saveOf?.(true, false), 'save', 'changed: it saves, then runs');
+	assert.equal(saveOf?.(true, true), 'saveAs', 'never saved: Save and run asks where');
+	assert.equal(saveOf?.(false, true), 'run', 'nothing changed: it runs what it holds');
 });

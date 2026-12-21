@@ -26,7 +26,7 @@ import { resolveDefaultPipelineDir } from '../shared/util/pipelineSave';
 import { SHORT_ID_PATTERN } from '../shared/util/pipeFileDecision';
 import type { TaskStatus } from 'shared/tools/pipelines/types';
 import { ConnectionManager } from '../connection/connection';
-import { CloudAuthProvider } from '../auth/CloudAuthProvider';
+import { providerSignInReturnUrl, startProviderSignIn } from '../auth/providerSignIn';
 import { ConfigManager } from '../config';
 import { PIPELINE_FORMAT_SCHEMA } from 'rocketride';
 import type { PipelineConfig } from 'rocketride';
@@ -43,7 +43,9 @@ import { openToolDocKey, openToolTitle, pipelineNameOfText } from 'shared/tools/
 import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
 import type { TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
 import { isDeployRunBody } from 'shared/tools/pipelines/runKind';
-import { offerConnectionsOnAuthRequired } from '../shared/util/authRequiredOffer';
+import { answerOutlivesWait, playRefusalOf } from '../shared/util/runRefusal';
+import { offerOpenPipelineOnAuthRequired } from '../shared/util/authRequiredOffer';
+import type { IPlayRefused } from '../shared/util/runRefusal';
 import { NOTHING_TO_RESTART, restartSource } from 'shared/tools/pipelines/restartSource';
 import type { IRestartClient } from 'shared/tools/pipelines/restartSource';
 import { withIsolation } from 'shared/tools/pipelines/playClient';
@@ -646,11 +648,14 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	 *
 	 * @returns Whether the action went through: a run started, or a restart
 	 *   reached a running control. False when the connection, the save
-	 *   (cancelled or failed), the start or the restart stopped it. The
-	 *   canvas's Open in Playground stops waiting on a false.
+	 *   (cancelled or failed), the start or the restart stopped it. A run
+	 *   refused for its nodes' connections answers with the refusal, for the
+	 *   editor's dialog. The canvas's Open in Playground stops waiting on
+	 *   anything but true.
 	 */
-	private async runFromRealm(editorState: EditorState, action: 'run' | 'restart', source?: string): Promise<boolean> {
+	private async runFromRealm(editorState: EditorState, action: 'run' | 'restart', source?: string): Promise<boolean | IPlayRefused> {
 		// Step 1: the connection both a run and a restart go through
+		const askedAt = Date.now();
 		const { document, webviewPanel } = editorState;
 		const runClient = this.connectionManager.getClient();
 		if (!runClient) {
@@ -662,7 +667,7 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 		// restart-on-save, so the document's URI is marked for the window
 		const uriKey = document.uri.toString();
 		let savedKey: string | undefined;
-		let started = false;
+		let started: boolean | IPlayRefused = false;
 		this.savesForRun.add(uriKey);
 		try {
 			// Capture the text up front: the untitled save flow below closes
@@ -691,6 +696,9 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 				const pipeline = { ...parsed, source: source ?? parsed.source };
 				// A Restart goes on the running control (restart()); only a Run is Play (use())
 				started = action === 'restart' ? await this.restartFromRealm(runClient, pipeline) : await this.runPipeline({ pipeline }, pipeName);
+				// The untitled save closed the editor that asked, or the editor stopped waiting for the answer: its
+				// refusal is said here, with the saved file's editor to open
+				if ((runTarget.toString() !== uriKey || answerOutlivesWait(askedAt, Date.now())) && typeof started === 'object' && offerOpenPipelineOnAuthRequired(started.refusal, pipeName, runTarget)) started = false;
 			}
 		} catch (error: unknown) {
 			// Step 3: a failed save, parse or restart is said in the action's own words
@@ -773,56 +781,19 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			statuses: editorState.cachedStatuses,
 			isDirty: document.isDirty,
 			isNew: document.isUntitled,
-			// The OAuth broker only allows https://*.rocketride.ai redirect URLs,
-			// so tokens bounce off the CLOUD SERVER's hosted page, which forwards
-			// them to the `<uriScheme>://rocketride.rocketride/auth/google` deep
-			// link. The bounce host is the effective cloud target (a setting,
-			// never a bake) — a custom server hosts its own bounce endpoint.
-			oauthReturnUrl: `${ConfigManager.getInstance().getEffectiveCloudUrl()}/auth/vscode/google?scheme=${vscode.env.uriScheme}`,
+			// Where the broker returns a sign-in: the cloud server's bounce page, forwarding to this window's deep link
+			oauthReturnUrl: providerSignInReturnUrl(),
 		};
 	}
 
 	/**
-	 * OAuth login: open the broker URL in the system browser (Google's
-	 * consent screen refuses to render in a webview iframe) and arm a
-	 * one-shot callback — the deep-link return publishes the tokens on the
+	 * OAuth login: open the broker URL in the system browser and arm a
+	 * one-shot callback; the deep-link return publishes the tokens on the
 	 * doc's retained oauth topic.
 	 */
 	private async startOAuth(document: vscode.TextDocument, url: string): Promise<void> {
-		if (!url) return;
-		// Realm-supplied URL: require a parseable https target before arming
-		// any OAuth state (OAuth brokers are https-only).
-		let parsedUrl: URL;
-		try {
-			parsedUrl = new URL(url);
-		} catch {
-			this.logger.error('[PipelineProvider] Blocked unparseable OAuth URL');
-			return;
-		}
-		if (parsedUrl.protocol !== 'https:') {
-			this.logger.error(`[PipelineProvider] Blocked OAuth URL scheme: ${parsedUrl.protocol}`);
-			vscode.window.showErrorMessage(`Sign-in blocked: the OAuth broker URL must use https (got "${parsedUrl.protocol}//"). Rebuild the extension without a non-https REACT_APP_OAUTH_ROOT_URL override.`);
-			return;
-		}
-		// Key the waiter by the node that started the login so the deep-link
-		// return routes to the right document's topic.
-		const nodeId = parsedUrl.searchParams.get('node_id') || url;
 		const docKey = document.uri.toString();
-		const unregister = CloudAuthProvider.getInstance().setPendingGoogleOAuth(nodeId, (tokens, state) => {
-			this.deliverOAuthTokens(docKey, tokens, state);
-		});
-		// Pass the raw string: Uri.parse re-encodes the query and un-escapes
-		// %3B/%3A, and Zitadel's Go parser rejects raw semicolons in queries
-		// (microsoft/vscode#85930). openExternal accepts a string at runtime.
-		try {
-			const opened = await vscode.env.openExternal(url as unknown as vscode.Uri);
-			if (!opened) throw new Error('the system browser refused to open');
-		} catch (error) {
-			// A dead waiter would swallow a later unrelated deep link.
-			unregister();
-			this.logger.error(`[PipelineProvider] Failed to open OAuth URL: ${error}`);
-			vscode.window.showErrorMessage('Could not open the browser for sign-in. Check your default browser and try again.');
-		}
+		await startProviderSignIn(url, (tokens, state) => this.deliverOAuthTokens(docKey, tokens, state));
 	}
 
 	/**
@@ -1094,9 +1065,11 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	/**
 	 * Starts the pipeline from its source with the workspace's run settings.
 	 *
-	 * @returns Whether the server started it; a refusal is shown here and answers false.
+	 * @returns Whether the server started it. A refusal for the nodes'
+	 *   connections answers with the refusal, which the editor's webview shows
+	 *   in its dialog; any other refusal is shown here and answers false.
 	 */
-	private async runPipeline(document: { pipeline: PipelineConfig }, name?: string): Promise<boolean> {
+	private async runPipeline(document: { pipeline: PipelineConfig }, name?: string): Promise<boolean | IPlayRefused> {
 		// Step 1: the connection; without one there is nothing to start
 		const client = this.connectionManager.getClient();
 		if (!client) {
@@ -1123,9 +1096,10 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			});
 			return true;
 		} catch (error: unknown) {
-			// Step 4: nodes with no connection to use offer Settings where the
-			// connections are chosen; the run did not start
-			if (offerConnectionsOnAuthRequired(error, name ?? '')) return false;
+			// Step 4: nodes that cannot run on the connection they name: the
+			// editor's webview shows the refusal in its dialog; the run did not start
+			const refused = playRefusalOf(error);
+			if (refused) return refused;
 
 			// Step 5: any other refusal is reported as it always was
 			const message = error instanceof Error ? error.message : String(error);

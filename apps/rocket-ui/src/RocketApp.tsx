@@ -416,9 +416,9 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	// the tool's devToolSidebar behind its id); one it cannot load this
 	// session waits in the list and draws nothing.
 	const { pinnedTools, list: moduleList, save: saveModules, offer: offerModuleOnce } = useDevToolPins();
-	// Builder mode changes the SIDEBAR only: it declares the one Agent
-	// container, whatever Coder mode's module list holds (the Agent removed
-	// from it included). The document area is the same in both modes, so
+	// Builder mode changes the SIDEBAR only: it declares the Agent and
+	// Pipelines containers, whatever Coder mode's module list holds (either
+	// removed from it included). The document area is the same in both modes, so
 	// switching closes nothing and remounts nothing, and it writes nothing:
 	// the stored list, its order and the stored selection are untouched, so
 	// Coder mode returns with every module in place.
@@ -438,7 +438,6 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	}, [modeReady, builder, manualCommit, offerModuleOnce]);
 	const sidebarViews = useMemo<SidebarViewContainer[]>(() => {
 		const agentView: SidebarViewContainer = { id: 'agent', title: 'Agent', icon: <AgentIcon size={20} />, isDefault: true };
-		if (builder) return [agentView];
 		const containers = new Map<string, SidebarViewContainer>([
 			['explorer', { id: 'explorer', title: 'Explorer', icon: <CodiconFiles size={20} />, content: explorerNode }],
 			['scm', { id: 'scm', title: 'Source Control', icon: <CodiconSourceControl size={20} />, content: scmNode, ...(pendingCount > 0 ? { badge: pendingCount } : {}) }],
@@ -449,9 +448,10 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 			['toolStore', { id: 'toolStore', title: 'Modules', icon: <CodiconExtensions size={20} /> }],
 			...pinnedTools.map((t): [string, SidebarViewContainer] => [`tool:${t.id}`, { id: `tool:${t.id}`, title: t.name, icon: <ToolGlyph iconUrl={t.iconUrl} size={20} /> }]),
 		]);
-		// The listed modules a setting does not hide, in the list's order; an
-		// entry with no container here (another host's) draws nothing
-		return railModules(moduleList, { manualCommit })
+		// The listed modules a setting does not hide, in the list's order (Builder
+		// mode: the Agent and Pipelines); an entry with no container here
+		// (another host's) draws nothing
+		return railModules(moduleList, { manualCommit, builder })
 			.map((pinId) => containers.get(containerIdOf(pinId)))
 			.filter((view): view is SidebarViewContainer => view !== undefined);
 	}, [explorerNode, scmNode, pendingCount, pinnedTools, builder, moduleList, manualCommit]);

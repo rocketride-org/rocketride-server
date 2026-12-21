@@ -21,7 +21,7 @@
 // SOFTWARE.
 
 // =============================================================================
-// PLAY OPTIONS — what a Play of a saved pipeline sends, from the builder settings
+// PLAY OPTIONS — what a Play saves first, and what it sends from the builder settings
 // =============================================================================
 
 import type { PipelineTraceLevel } from 'rocketride';
@@ -57,4 +57,21 @@ export function playOptions(settings: Readonly<Record<string, unknown>>): PlayOp
 	if (settings['rocketride.pipeBuilder.pipelineDebugOutput'] === true && !taskArguments.includes('--trace=')) taskArgs.push('--trace=debugOut');
 	const ttl = Number(settings['rocketride.pipeBuilder.pipelineTTL'] ?? NaN);
 	return { pipelineTraceLevel, args: withIsolation(taskArgs), ...(Number.isFinite(ttl) ? { ttl } : {}) };
+}
+
+/** What a Play does with the document first: run it, save then run it, or ask where to save it then run it. */
+export type PlaySave = 'run' | 'save' | 'saveAs';
+
+/**
+ * What a Play does with the document before it runs. Unsaved changes are
+ * saved and run, asking nothing (the Play is the person's word); a pipeline
+ * never saved opens "Save and run", which asks where, then runs.
+ *
+ * @param isDirty - Whether the document holds unsaved changes.
+ * @param isNew - Whether it has never been saved.
+ * @returns What the Play does first.
+ */
+export function playSaveOf(isDirty: boolean, isNew: boolean): PlaySave {
+	if (!isDirty) return 'run';
+	return isNew ? 'saveAs' : 'save';
 }
