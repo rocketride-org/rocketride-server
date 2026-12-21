@@ -1057,8 +1057,6 @@ import type { DesktopFirstUse as Frozen_DesktopFirstUse } from '../contract/vers
 import type { DesktopFirstUse as Current_DesktopFirstUse } from './api';
 import type { PlatformPlan as Frozen_PlatformPlan } from '../contract/versions/v15';
 import type { PlatformPlan as Current_PlatformPlan } from './api';
-import type { IDroppedFile as Frozen_IDroppedFile } from '../contract/versions/v16';
-import type { IDroppedFile as Current_IDroppedFile } from './api';
 
 // VALUE floors — the live surface must still satisfy every frozen version.
 const _floor_v0: ShellApiV0 = {} as ShellApiShape;
@@ -2125,5 +2123,3 @@ const _t_DesktopFirstUse: Frozen_DesktopFirstUse = {} as Current_DesktopFirstUse
 void _t_DesktopFirstUse;
 const _t_PlatformPlan: Frozen_PlatformPlan = {} as Current_PlatformPlan;
 void _t_PlatformPlan;
-const _t_IDroppedFile: Frozen_IDroppedFile = {} as Current_IDroppedFile;
-void _t_IDroppedFile;

@@ -98,12 +98,13 @@ const styles = {
 
 /**
  * The connection workbench's Overview page: schema metrics as MiniCards and
- * the tables list as a LOCAL CardDataGrid. A row click (or an Insights click
- * routed through the table-record request store) opens the table's record
- * drawer.
+ * the tables list as a LOCAL CardDataGrid. A row click (or a sidebar tree
+ * click routed through the table-record request store) opens the table's
+ * record drawer.
  */
 export const OverviewPanel: React.FC<OverviewPanelProps> = ({ endpoint, snapshot }) => {
 	const env = useSqlEnv();
+	// In-workbench page navigation.
 	const pageNav = useSqlPageNav();
 
 	// Open record drawers, outermost first. A drawer opened FROM a drawer
@@ -111,7 +112,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({ endpoint, snapshot
 	// shell's DetailPanel renders the back arrow and the peel-away sliver.
 	const [stack, setStack] = useState<string[]>([]);
 
-	// An Insights click arrives as a table-record request for this connection.
+	// Sidebar tree clicks arrive as table-record requests for this connection.
 	const request = useTableRecordRequest();
 	useEffect(() => {
 		if (request && request.key === endpoint.key) {
@@ -119,6 +120,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({ endpoint, snapshot
 		}
 	}, [request, endpoint.key]);
 
+	// Derive metric values + grid rows from the snapshot.
 	const tables = snapshot.schema?.tables ?? {};
 	const rows = useMemo<TableRow[]>(
 		() =>
@@ -226,6 +228,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({ endpoint, snapshot
 
 	return (
 		<div style={styles.panel}>
+			{/* Schema metrics. */}
 			<div style={styles.staticRow}>
 				<MiniContainer columns={4}>
 					<MiniCard value={String(rows.length)} label="Tables" />
@@ -264,7 +267,9 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({ endpoint, snapshot
 				</Card>
 			</div>
 
-			{/* Record drawers, outermost first (see `stack`). */}
+			{/* Record drawers, outermost first. Following an inbound foreign
+			    key pushes another drawer on top rather than swapping this
+			    one, so the way back is the shell's own back arrow. */}
 			{stack.map((name, depth) => (
 				<TableRecordPanel
 					key={`${name}-${depth}`}
