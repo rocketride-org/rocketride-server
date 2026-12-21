@@ -149,15 +149,6 @@ shell's `Banner`, which announces assertively.
 
 `StatementStrip({ runs, selected, onSelect, formatLabel })` draws one button per statement of a multi-statement run (`index`, `outcome`, optional `startLine`/`endLine`); SQL passes `formatRunLabel`.
 
-## Send, sources, model and results
-
-`explorer/pipe/` holds what Playground (`apps/playground-ui`) uses to talk to
-an agent: `model.ts` (agent, source and chat-body shapes), `sources.ts` (what
-each source takes, from `interfaces()`), `send.ts` (`sendTyped`, `sendFile`,
-`runLimited`, `failureOf`) and `results.ts` (reading a close body into lanes).
-The send helpers take `Pick<ExplorerClient, 'pipe'>`. These modules are not
-in the barrel: import them by deep path, `shared/explorer/pipe/<file>`.
-
 ## Tests
 
 The suites sit next to their source and run under `./builder shared:test`,
