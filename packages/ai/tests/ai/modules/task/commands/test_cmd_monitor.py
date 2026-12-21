@@ -56,6 +56,7 @@ def _make_conn(*, account_info=None, server=None, monitors=None, connection_id=1
     conn._server = server or MagicMock()
     conn._connection_id = connection_id
     conn._monitors = monitors if monitors is not None else {}
+    conn._continuum_monitors = set()
     conn._client_info = {'name': 'test', 'version': '1.0'}
     conn.send_event = AsyncMock()
     conn.build_response = MagicMock(side_effect=lambda req, body=None: {'type': 'response', 'body': body})
@@ -1179,11 +1180,12 @@ async def test_set_monitor_own_team_scope_allowed_before_a_run_exists():
 
 
 def test_monitor_commands_init_creates_empty_monitor_registry():
-    """The constructor seeds _monitors as an empty dict."""
+    """The constructor seeds _monitors as an empty dict and _continuum_monitors as an empty set."""
     conn = MonitorCommands.__new__(MonitorCommands)
     conn._task_order = asyncio.Lock()
     MonitorCommands.__init__(conn, connection_id=1, server=None, transport=None)
     assert conn._monitors == {}
+    assert conn._continuum_monitors == set()
 
 
 @pytest.mark.asyncio
