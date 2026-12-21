@@ -569,7 +569,9 @@ what the connection stores for it:
 - The pipeline file holds only the connection's name and the node's own choice
   (`"model": "claude-haiku-5-5"`).
 - The canvas offers only what the connection allows. A model id typed by hand (the Custom choice)
-  is accepted when the connection lists it or a pattern admits it. With exactly one allowed value the
+  is accepted when the connection allows every choice (`"*"`) or lists that id among its choices; a
+  choice list holds only declared choices, never patterns. A value of a text setting is accepted when
+  the connection lists it or a pattern admits it. With exactly one allowed value the
   field is not shown, and the node uses that value.
 - The server checks the stored value at start and in validation. The node checks every use, so a
   narrowed setting may be a pipeline parameter: a caller can pass a model with a request, and the
@@ -1525,8 +1527,8 @@ Two Postgres providers, two different jobs; mixing them up fails validation:
 
 Neither node holds a host, user or password: each logs in with the `postgres` connection its
 config names, which holds the server's address and logins and allows the node's `database`
-(see "Connections"). Its "May write" field (`mayWrite`) decides whether the node gets the write
-login. A node that writes no `database` uses the one database its connection allows, when it
+(see "Connections"). Its "May write" field (`mayWrite`) decides whether the node may write.
+A node that writes no `database` uses the one database its connection allows, when it
 allows exactly one. A run whose name finds no `postgres` connection (yours, your home team's or
 the workspace's) is refused (`TASK_AUTH_REQUIRED`, `name_not_found`), and a
 pipeline that still writes the old `host`/`port`/`user`/`password` is refused at validate, start

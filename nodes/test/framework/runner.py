@@ -154,8 +154,9 @@ class NodeTestRunner:
         Which nodes take one is the server's answer: a validation lists one
         entry per node whose ``credentials`` declaration applies to its
         config. For each type among them the test adds one connection of the
-        person's own, under the type's standard name (``types``) and a suffix
-        of this run's own (`` test <6 hex digits>``), its fields,
+        person's own, under the type's standard name (``types``; its id for a
+        type with none) and a suffix of this run's own
+        (`` test <6 hex digits>``), its fields,
         secret fields and what it allows (``scopes``, a map by setting) from
         the ``test.connection`` of the first node of that type (a ``${NAME}``
         value read from the environment), and each such node names it. The
@@ -173,10 +174,13 @@ class NodeTestRunner:
         # Step 2: one connection of each type, under its standard name and this run's own suffix, so a connection
         # the test account already holds under the standard name is never met (a name is at most 64 characters)
         suffix = f' test {uuid.uuid4().hex[:6]}'
-        names = {
-            kind['type']: kind['standardName'][: 64 - len(suffix)].rstrip() + suffix
-            for kind in await self.client.credentials.types()
-        }
+        wanted = set(needs.values())
+        names: Dict[str, str] = {}
+        for kind in await self.client.credentials.types():
+            if kind['type'] in wanted:
+                # A type whose label makes no valid name has no standard name: its id is one
+                base = kind.get('standardName') or kind['type']
+                names[kind['type']] = base[: 64 - len(suffix)].rstrip() + suffix
         added: Dict[str, str] = {}
         for component in pipeline.get('components', []):
             kind = needs.get(component.get('id'))

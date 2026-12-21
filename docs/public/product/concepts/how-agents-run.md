@@ -352,11 +352,17 @@ refusal names each node and why, and opens this page.
    including ones added later" allows every choice, or every value). A new
    connection starts allowing everything: every choice, and any collection or
    database, until you untick "All" and list the ones it may use. The PostgreSQL, MySQL and
-   MariaDB connections also have **May write**, on for a new connection: off, the
-   node gets only the read login.
+   MariaDB connections also have **May write**, on for a new connection. With May
+   write off, the node reads with the connection's read-only user when it has
+   one, else its main user, and refuses its own writes before anything is sent.
+   With May write on, the node uses the main user for its reads too, a vector
+   store's searches and the SQL a database node is given included; only the
+   queries a database node generates (SQL a model wrote) run as the read-only
+   user when the connection has one. Writes use the main user and need May write.
 
 A connection added is found at the next start of a run. An edit reaches the runs
-using it; disabling or deleting it ends its use. This holds on the server process
+using it; disabling or deleting it ends its use. A process that hears of a disable
+after the connection was turned on again treats it as an edit. This holds on the server process
 that takes the change and on every process its message reaches; a run on a
 process the message does not reach continues until it ends, and the failure is
 logged.

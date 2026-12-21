@@ -128,7 +128,7 @@ import type { ConnectionPaneRequest, ConnectionTestTarget, IAgentConnectionsCont
 import { ConnectionTestView } from './ConnectionTestView';
 import { CREDENTIAL_NAME_HINT, credentialNameProblem, credentialTypeLabel, errorMessage } from './connectionForm';
 import { nameKey, ownerWords } from './connections';
-import { CHANGED_ELSEWHERE, GRANT_FIELD, ONLY_YOURS, addLevels, allValuesQuestion, allowsNothingQuestion, buildConnectionCreate, buildConnectionUpdate, changedElsewhere, configOfConnection, connectionDraftDirty, connectionPaneTitle, connectionStatusWords, declaredSecrets, deleteConfirmMessage, destinationRefusal, disableQuestion, disabledForViewer, keyAgainNotes, keyAgainRefusal, keptEdits, keyFieldPaths, levelHeading, levelKey, pointsToWords, providedForLabel, removableSecretPaths, renameWarning, savedWithWarnings, scopesCopy, scopesEqual, sharedSentence, shownVerdict, signInTypeOf, startingLevel, startingScopes, testVerb, withoutTypedSecrets } from './model';
+import { CHANGED_ELSEWHERE, GRANT_FIELD, ONLY_YOURS, addLevels, allValuesQuestion, allowsNothingQuestion, buildConnectionCreate, buildConnectionUpdate, changedElsewhere, configOfConnection, connectionDraftDirty, connectionPaneTitle, connectionStatusWords, declaredSecrets, deleteConfirmMessage, destinationRefusal, disableQuestion, disabledForViewer, keyAgainNotes, keyAgainRefusal, keptEdits, keyFieldPaths, levelHeading, levelKey, pointsToWords, providedForLabel, rangeProblem, removableSecretPaths, renameWarning, savedWithWarnings, scopesCopy, scopesEqual, sharedSentence, shownVerdict, signInTypeOf, startingLevel, startingScopes, testVerb, withoutTypedSecrets } from './model';
 import type { IKeyAgainRefusal, ITestRun } from './model';
 import type { AgentConnectionsStore, IStoreActions } from './store';
 import { TypeTile } from './TypeTile';
@@ -473,6 +473,8 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 	const [grant, setGrant] = useState<string | undefined>(undefined);
 	const [allowed, setAllowed] = useState<CredentialScopes>(() => scopesCopy(baseline.allowed));
 	const allowedChanged = !scopesEqual(allowed, baseline.allowed);
+	// Closed under More options, the allowed editor is not drawn and holds no draft: the ranges kept are what a save sends
+	const allowedSavable = short && !more ? (type.scopes ?? []).every((scope) => scope.kind !== 'number' || rangeProblem(scope, allowed[scope.field]) === null) : allowedValid;
 	// What it holds as the form shows it: nothing for a new one, the server's answer once read, else the type's declared secrets
 	const declared = useMemo(() => declaredSecrets(fields), [fields]);
 	const baseHeld = useMemo(() => {
@@ -884,7 +886,7 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 				</span>
 			)}
 			{primary && (
-				<Button variant="primary" small disabled={busy !== null || needsSignIn || (adding && !fields) || !allowedValid} onClick={handleSave}>
+				<Button variant="primary" small disabled={busy !== null || needsSignIn || (adding && !fields) || !allowedSavable} onClick={handleSave}>
 					{busy === 'saving' ? 'Saving…' : primary}
 				</Button>
 			)}

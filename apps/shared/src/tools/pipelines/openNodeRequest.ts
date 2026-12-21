@@ -66,11 +66,11 @@ export function takeOpenNode(projectId: string | undefined): string | undefined 
  * that the pipeline open now lacks is in the published version only, and a
  * request for it would open nothing.
  *
- * @param project - The pipeline document, as the editor holds it.
+ * @param project - The pipeline document, as the editor holds it, or a group's `config.pipeline`.
  * @param nodeId - The node's id.
- * @returns True when one of its components has that id.
+ * @returns True when one of its components has that id, a group's components included.
  */
 export function pipelineHasNode(project: unknown, nodeId: string): boolean {
 	const components = (project as { components?: unknown } | null)?.components;
-	return Array.isArray(components) && components.some((component) => (component as { id?: unknown } | null)?.id === nodeId);
+	return Array.isArray(components) && components.some((component) => (component as { id?: unknown } | null)?.id === nodeId || pipelineHasNode((component as { config?: { pipeline?: unknown } } | null)?.config?.pipeline, nodeId));
 }

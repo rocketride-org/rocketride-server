@@ -146,7 +146,10 @@ whole range for a number, and `['*']` (every value) for each text setting. A
 an empty list allows nothing.
 
 - The node screen offers only what the selected connection allows. A model id
-  typed by hand is accepted when the connection lists it or a pattern admits it. With exactly one
+  typed by hand (the Custom choice) is accepted when the connection allows every
+  choice (`"*"`) or lists that id among its choices; a choice list holds only
+  declared choices, never patterns. A value of a text setting is accepted when
+  the connection lists it or a pattern admits it. With exactly one
   allowed value the field is not shown and the node uses that value.
 - The node checks every use. A scoped setting may be a parameter (a caller can
   pass a model with a request), and the node refuses what its connection does not
@@ -158,8 +161,13 @@ an empty list allows nothing.
   for the setting.
 - The PostgreSQL, MySQL and MariaDB connections have a plain boolean field
   `mayWrite` ("May write", true for a new connection: one that must only read
-  sets it to false). The node is handed the write login
-  only when it is true; the read login always.
+  sets it to false). With it false the node reads with the read-only login when
+  the connection has one, else the main login, and refuses its own writes before
+  anything is sent. With it true the node uses the main login for its reads too,
+  a vector store's searches and the SQL a database node is given included; only
+  the queries a database node generates (SQL a model wrote) run on the read-only
+  login when the connection has one. Writes use the main login and need
+  `mayWrite`.
 
 ## Sharing and overriding
 
@@ -504,13 +512,15 @@ then the workspace; a workspace or public publication: the workspace; a personal
 publication: the publisher's own three levels). Each entry carries `reason`. On a
 server that keeps consents, a use that is provided but whose node is not a platform
 node is listed too, with `reason` `admin_consent_needed`, until the connection's
-owner allows that node for the pipeline. It warns; it never blocks.
+owner allows that node for the pipeline. Consent alone does not make the node
+run: at start the connection must still be found, turned on, signed in and allow
+the node's settings. It warns; it never blocks.
 
 ```python
 deployment = await client.deploy.deploy(project_id, version, team_id)
 for use in deployment.get('unavailable', []):
     if use['reason'] == 'admin_consent_needed':
-        print(f'{use["node"]} runs once the owner of its {use["label"]} connection "{use["name"]}" allows it')
+        print(f'{use["node"]} needs the owner of its {use["label"]} connection "{use["name"]}" to allow it')
     else:
         print(f'{use["node"]}: its {use["label"]} connection is not available to this audience ({use["reason"]})')
 ```

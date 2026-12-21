@@ -49,7 +49,7 @@ The node has no API key, org id or base URL field and holds none of them. Its se
 declares an `xtrace` credential, so they are held by an **Agent Connections** connection
 of the xTrace type: add one in Settings → Agent Connections with your xTrace API key
 (`xtk_...`) and the org id it belongs to (`org_...`), both from the Developer Portal at
-[app.xtrace.ai](https://app.xtrace.ai) → Settings → API Keys, then name it in the node's settings (yours, your team's or the workspace's; when only one connection of the type is available, a new node names it without asking). The connection's **Region** picks the API:
+[app.xtrace.ai](https://app.xtrace.ai) → Settings → API Keys, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The connection's **Region** picks the API:
 **Production** (`https://api.production.xtrace.ai`, the default) or **Staging**
 (`https://api.staging.xtrace.ai`); its **Custom endpoint**, when filled, names another
 deployment and is used in place of the region. A deployment behind a private CA, or with a

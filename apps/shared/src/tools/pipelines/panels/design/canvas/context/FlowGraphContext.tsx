@@ -331,7 +331,7 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 
 	const [nodes, setNodes, onNodesChangeInternal] = useNodesState<FlowNode>([]);
 	const [edges, setEdges, onEdgesChangeInternal] = useEdgesState<Edge>([]);
-	const { screenToFlowPosition, getNode, setCenter, setViewport, fitView, getIntersectingNodes, deleteElements } = useReactFlow();
+	const { screenToFlowPosition, getInternalNode, setCenter, setViewport, fitView, getIntersectingNodes, deleteElements } = useReactFlow();
 	const updateNodeInternals = useUpdateNodeInternals();
 
 	// --- Refs --------------------------------------------------------------
@@ -944,17 +944,18 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 	// Viewport
 	// =====================================================================
 
+	// Centres on the node's canvas position: a node in a group stores its position relative to the group
 	const focusOnNode = useCallback(
 		(nodeId: string) => {
-			const node = getNode(nodeId);
-			if (node?.position) {
-				setCenter(node.position.x + 200, node.position.y, {
+			const position = getInternalNode(nodeId)?.internals.positionAbsolute;
+			if (position) {
+				setCenter(position.x + 200, position.y, {
 					zoom: 2,
 					duration: 800,
 				});
 			}
 		},
-		[getNode, setCenter]
+		[getInternalNode, setCenter]
 	);
 
 	// A node another screen asked to open (the Publish dialog's "Choose another…"): taken for this

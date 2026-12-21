@@ -310,6 +310,19 @@ test('choosing a row calls onSelect with its id and closes the list', () => {
 	assert.equal(isOpen(view.render()), false);
 });
 
+test('a row chosen from the keyboard leaves focus on the trigger, not on the page, as the list closes', () => {
+	// The focus and the choice each record themselves as they happen
+	const order: string[] = [];
+	const { view, tree } = draw({ onSelect: (id: string) => order.push(id) });
+	const trigger = find(tree, isTrigger)!;
+	const ref = ((trigger as unknown as { ref?: unknown }).ref ?? (trigger.props as AnyProps).ref) as { current: unknown };
+	ref.current = { focus: () => order.push('focus') };
+	const opened = clickTrigger(view, tree);
+	propsOf(find(findAll(opened, isOption)[1], (element) => element.type === PopupRow), 'claude row').onClick();
+	// Focus goes back to the trigger before the choice is handed on
+	assert.deepEqual(order, ['focus', 'claude']);
+});
+
 test("a row's action runs its own onClick, closes the list and never chooses the row", () => {
 	const { view, tree, calls } = draw();
 	const opened = clickTrigger(view, tree);

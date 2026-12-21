@@ -26,12 +26,16 @@ The node test framework's connection: a node under test names it in its config.
 
 The runner asks the server which nodes of the test pipeline take a connection (a validation lists one entry per
 node whose ``credentials`` declaration applies), adds one connection of each such type under the type's standard
-name (``types`` gives it), and writes that name as the first key of each such node's config. A node the
-validation does not list gets no connection. A stand-in client records each call, so these run without a server.
+name (``types`` gives it) and a suffix of the run's own, and writes that name as the first key of each such node's
+config. A node the validation does not list gets no connection. A stand-in client records each call, so these run
+without a server.
 """
 
 import asyncio
+import uuid
 from typing import Any, Dict, List
+
+import pytest
 
 from .framework import runner as runner_module
 from .framework.discovery import NodeTestConfig
@@ -46,19 +50,29 @@ ANTHROPIC = NodeTestConfig(
     connection={'secretFields': {'apikey': 'key-under-test'}},
 )
 
+#: The name the runner gives the Anthropic connection when its run's suffix is ``abc123``
+NAME = 'Anthropic test abc123'
+
+
+@pytest.fixture
+def fixed_suffix(monkeypatch):
+    """Make the run's suffix ``abc123``, so a connection's name is known."""
+    monkeypatch.setattr(runner_module.uuid, 'uuid4', lambda: uuid.UUID('abc12300000000000000000000000000'))
+
 
 class _Credentials:
     """The ``client.credentials`` stand-in: answers ``types`` and records every call."""
 
     def __init__(self, calls: List[tuple]) -> None:
         self._calls = calls
-
-    async def types(self) -> List[Dict[str, Any]]:
-        self._calls.append(('types',))
-        return [
+        self.kinds: List[Dict[str, Any]] = [
             {'type': 'anthropic', 'label': 'Anthropic', 'standardName': 'Anthropic'},
             {'type': 'sharepoint', 'label': 'SharePoint (app)', 'standardName': 'SharePoint app'},
         ]
+
+    async def types(self) -> List[Dict[str, Any]]:
+        self._calls.append(('types',))
+        return self.kinds
 
     async def create(self, **kwargs: Any) -> Dict[str, Any]:
         self._calls.append(('create', kwargs))
@@ -118,18 +132,20 @@ def _called(client: _Client, name: str) -> List[tuple]:
     return [call for call in client.calls if call[0] == name]
 
 
-def test_the_node_under_test_names_its_connection_first_in_its_config_and_nothing_calls_use():
+def test_the_node_under_test_names_its_connection_first_in_its_config_and_nothing_calls_use(fixed_suffix):
     llm = _node('llm_1', {'model': 'claude-opus-4-5'})
     client = _Client([_entry('llm_1')])
 
     _connect(client, _pipeline({'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}}, llm))
 
     assert list(llm['config']) == ['connection', 'model']
-    assert llm['config']['connection'] == 'Anthropic'
+    assert llm['config']['connection'] == NAME
     assert _called(client, 'use') == []
 
 
-def test_the_connection_is_created_under_the_standard_name_from_the_test_connection():
+def test_the_connection_is_created_under_the_standard_name_and_the_runs_suffix_from_the_test_connection(
+    fixed_suffix,
+):
     client = _Client([_entry('llm_1')])
 
     _connect(client, _pipeline(_node('llm_1', {})))
@@ -139,11 +155,39 @@ def test_the_connection_is_created_under_the_standard_name_from_the_test_connect
         {
             'type': 'anthropic',
             'scope': 'user',
-            'name': 'Anthropic',
+            'name': NAME,
             'fields': {},
             'secret_fields': {'apikey': 'key-under-test'},
         }
     ]
+
+
+def test_each_run_names_its_connection_with_a_suffix_of_its_own():
+    """A connection the test account already holds under the standard name, or another run's, is never met."""
+    names = []
+    for _run in range(2):
+        llm = _node('llm_1', {})
+        _connect(_Client([_entry('llm_1')]), _pipeline(llm))
+        names.append(llm['config']['connection'])
+
+    assert names[0] != names[1] and all(name.startswith('Anthropic test ') for name in names)
+
+
+def test_a_type_with_no_standard_name_is_named_by_its_id_and_another_such_type_is_never_read(fixed_suffix):
+    """The server answers ``standardName: None`` for a type whose label makes no valid name."""
+    client = _Client([_entry('llm_1')])
+    client.credentials.kinds = [
+        {'type': 'anthropic', 'label': '***', 'standardName': None},
+        {'type': 'sharepoint', 'label': '???', 'standardName': None},
+    ]
+    llm = _node('llm_1', {})
+
+    try:
+        _connect(client, _pipeline(llm))
+    except TypeError as error:
+        pytest.fail(f'a type with no standard name stopped the run: {error}')
+
+    assert llm['config'] == {'connection': 'anthropic test abc123'}
 
 
 def test_a_node_the_validation_does_not_list_gets_no_connection():
@@ -158,15 +202,16 @@ def test_a_node_the_validation_does_not_list_gets_no_connection():
     assert _called(client, 'use') == []
 
 
-def test_two_nodes_of_one_type_share_one_connection():
+def test_two_nodes_of_one_type_share_one_connection(fixed_suffix):
     first, second = _node('llm_1', {}), _node('llm_2', {})
     client = _Client([_entry('llm_1'), _entry('llm_2')])
 
     _connect(client, _pipeline(first, second))
 
-    assert len(_called(client, 'create')) == 1
-    assert first['config'] == {'connection': 'Anthropic'}
-    assert second['config'] == {'connection': 'Anthropic'}
+    [(_, created)] = _called(client, 'create')
+    assert created['name'] == NAME
+    assert first['config'] == {'connection': NAME}
+    assert second['config'] == {'connection': NAME}
 
 
 def test_teardown_deletes_the_connection_it_added():
@@ -179,8 +224,8 @@ def test_teardown_deletes_the_connection_it_added():
 
 
 def test_tests_of_one_connection_type_share_one_xdist_group():
-    # Every test of one type adds a connection under one name for one person, and a person holds one
-    # connection of a type under a name: such tests run one at a time, on one worker
+    # Every test of one type adds a connection of that type for one person: such tests run one at a time, on one
+    # worker
     group = getattr(runner_module, 'connection_group', None)
     assert callable(group), 'the framework has no connection_group'
 

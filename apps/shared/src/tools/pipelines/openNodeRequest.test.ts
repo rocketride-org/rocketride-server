@@ -27,6 +27,9 @@ test('whether the pipeline open now has a node: by its id among the components; 
 	assert.equal(has(project, 'db_1'), true);
 	assert.equal(has(project, 'db_2'), false, 'a node only a published version has');
 	assert.equal(has({ project_id: 'docs' }, 'db_1'), false);
+	// A node moved into a group: the group's own pipeline holds it
+	const grouped = { project_id: 'docs', components: [{ id: 'group_1', provider: 'group', config: { pipeline: { components: [{ id: 'db_1', provider: 'mysql' }] } } }] };
+	assert.equal(has(grouped, 'db_1'), true, 'a node inside a group');
 	assert.equal(has(null, 'db_1'), false);
 });
 

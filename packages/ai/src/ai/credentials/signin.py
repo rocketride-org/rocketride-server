@@ -63,7 +63,7 @@ from ai.common import server_env
 from ai.common.utils import outbound
 
 from . import credential_types
-from .keyring import SecretChanged, SecretEdit, is_internal_type, keyring_backend, secret_fields
+from .keyring import RevisionStale, SecretChanged, SecretEdit, is_internal_type, keyring_backend, secret_fields
 
 #: The connection's field that holds the grant
 GRANT_FIELD = 'grant'
@@ -326,7 +326,7 @@ def _while_held(held_text: Optional[str], given: Optional[str] = None) -> Secret
     return SecretEdit.of({}, clear=(GRANT_FIELD,), expect=expect)
 
 
-def mark_if_signed_out(backend: Any, row_id: str, org_id: str) -> Any:
+def mark_if_signed_out(backend: Any, row_id: str, org_id: str, revision: str) -> Any:
     """
     Store ``auth_required`` on an active sign-in row that holds no grant it can be served from: none, an unreadable
     one, or one marked :data:`SIGNED_OUT`.
@@ -337,20 +337,29 @@ def mark_if_signed_out(backend: Any, row_id: str, org_id: str) -> Any:
         backend: The keyring.
         row_id: The connection's keyring row, active.
         org_id: The org the row lives in.
+        revision: The row's revision as the write that made it active left it: a write since (a disable, a delete)
+            stands, and nothing is written.
 
     Returns:
-        The row as the write left it; None when its grant can be served, or a new sign-in landed meanwhile.
+        The row as the write left it; None when its grant can be served, the row is no longer active or was written
+        since ``revision``, or a new sign-in landed meanwhile.
     """
-    held_text = _held(backend, row_id)
+    try:
+        held_text = _held(backend, row_id)
+    except KeyError:
+        # Disabled, signed out or deleted since it was made active: that write stands
+        return None
     if _parse(held_text) is not None:
         return None
     try:
-        return _mark_signed_out(backend, row_id, org_id, held_text)
-    except SecretChanged:
+        return _mark_signed_out(backend, row_id, org_id, held_text, revision)
+    except (SecretChanged, RevisionStale):
         return None
 
 
-def _mark_signed_out(backend: Any, row_id: str, org_id: str, held_text: Optional[str]) -> Any:
+def _mark_signed_out(
+    backend: Any, row_id: str, org_id: str, held_text: Optional[str], revision: Optional[str] = None
+) -> Any:
     """
     Store ``auth_required`` on the row while it still holds the grant that was refused: a run on it is refused until someone signs in again.
 
@@ -362,19 +371,27 @@ def _mark_signed_out(backend: Any, row_id: str, org_id: str, held_text: Optional
         row_id: The connection's keyring row.
         org_id: The org the row lives in.
         held_text: The grant's text the row held when it was read; None when it held none.
+        revision: The row's revision the write is held to; None writes whatever revision the row holds.
 
     Returns:
         The row as the write left it.
 
     Raises:
         SecretChanged: The row holds another grant now (a new sign-in): nothing was written.
+        RevisionStale: The row was written since ``revision``: nothing was written.
     """
     try:
         held = json.loads(str(held_text or ''))
     except ValueError:
         held = None
     marked = json.dumps({**held, SIGNED_OUT: True}) if isinstance(held, dict) else None
-    return backend.update(row_id, org_id=org_id, status=AUTH_REQUIRED, secret_edit=_while_held(held_text, marked))
+    return backend.update(
+        row_id,
+        org_id=org_id,
+        status=AUTH_REQUIRED,
+        secret_edit=_while_held(held_text, marked),
+        revision=revision,
+    )
 
 
 def _renewed(backend: Any, row_id: str, org_id: str) -> Dict[str, Any]:

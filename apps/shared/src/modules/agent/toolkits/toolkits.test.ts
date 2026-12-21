@@ -2895,8 +2895,8 @@ test('connections: list, types, context, get and test run free; create, update a
 test('consent: list runs free; answer, request, revoke and refuse always ask the user, in Auto and with every grant on too, each card saying what it does', async () => {
 	const subject = { kind: 'pipeline', publisherOrgId: 'o-acme', publisher: 'acme', name: 'acme.steak', version: 4 };
 	const uses = [
-		{ type: 'mysql', name: 'Sales DB', connectionId: 'c-sales' },
-		{ type: 'anthropic', name: 'Claude', connectionId: 'c-claude' },
+		{ type: 'mysql', name: 'Sales DB', connectionId: 'c-sales', platformNode: true },
+		{ type: 'anthropic', name: 'Claude', connectionId: 'c-claude', platformNode: true },
 	];
 	const answers = {
 		'consent.list': { grants: [], requests: [] },
@@ -2919,6 +2919,10 @@ test('consent: list runs free; answer, request, revoke and refuse always ask the
 	const changes: Array<[method: string, params: unknown[], card: { title: string; detail?: string }]> = [
 		['consent.answer', [{ subject, uses }], { title: 'Allow acme.steak to use Sales DB and Claude', detail: 'It is not asked again for these uses until the answer is revoked.' }],
 		['consent.answer', [{ subject, uses, scope: 'publisher' }], { title: 'Allow every agent of acme to use Sales DB and Claude', detail: 'It is not asked again for these uses until the answer is revoked.' }],
+		// A node that is not a platform node is handed the connection's key: the card says so before the user answers
+		['consent.answer', [{ subject, uses: [uses[0], { ...uses[1], provider: 'acme_chat', platformNode: false }] }], { title: 'Allow acme.steak to use Sales DB and Claude', detail: 'acme_chat is not a platform node: it receives the key of Claude itself. It is not asked again for these uses until the answer is revoked.' }],
+		// The server stores a use that does not say it is a platform node as one that is not: the card says so too
+		['consent.answer', [{ subject, uses: [uses[0], { type: 'anthropic', name: 'Claude', connectionId: 'c-claude', provider: 'acme_chat' }] }], { title: 'Allow acme.steak to use Sales DB and Claude', detail: 'acme_chat is not a platform node: it receives the key of Claude itself. It is not asked again for these uses until the answer is revoked.' }],
 		['consent.request', [{ subject, uses }], { title: 'Ask an admin to allow acme.steak to use Sales DB and Claude', detail: 'Nothing runs until an admin answers.' }],
 		['consent.revoke', ['g-1'], { title: 'Revoke the consent answer g-1', detail: 'What it allowed is asked again before its next run.' }],
 		['consent.refuse', ['r-1'], { title: 'Refuse the consent request r-1', detail: 'Nothing it asked for is allowed.' }],

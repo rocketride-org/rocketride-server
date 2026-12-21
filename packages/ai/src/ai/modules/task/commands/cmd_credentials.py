@@ -2390,9 +2390,17 @@ class CredentialsCommands(DAPConn):
             # A new name the store refuses or another connection has, among others
             raise _keyring_refusal(error) from None
         # A disabled row's secret is not read (the keyrings open an active row's alone): enabled, a sign-in
-        # connection whose grant is gone or marked signed out goes back to needing a sign-in
+        # connection whose grant is gone or marked signed out goes back to needing a sign-in. The enable has
+        # committed: a grant that cannot be read leaves the row active (a run on it is refused when its secret does
+        # not open), and the receipt and the live controls below still run
         if enabled_sign_in:
-            updated = await asyncio.to_thread(signin.mark_if_signed_out, backend, row.id, caller.org_id) or updated
+            try:
+                updated = (
+                    await asyncio.to_thread(signin.mark_if_signed_out, backend, row.id, caller.org_id, updated.revision)
+                    or updated
+                )
+            except Exception as error:  # noqa: BLE001 - the enable stands; the unread grant is reported in the log
+                warning(f'The sign-in of an enabled connection could not be read ({type(error).__name__})')
 
         # Step 6: the receipt, as soon as the change stands (before anything
         # after it can fail): what was changed, by name, and what the
