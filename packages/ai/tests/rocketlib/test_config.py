@@ -1097,8 +1097,50 @@ class TestPattern:
 
 
 def test_array_over_max_items_short_circuits_without_validating_elements():
-    """Regression for R09-C07-04-b1: exceeding maxItems fails in O(1) without scanning all elements."""
-    import time
+    """Regression for R09-C07-04-b1: exceeding maxItems fails in O(1) without scanning all elements.
+
+    Counts reads of the elements instead of timing the call: over the cap no element and no
+    iteration of the array is touched; at the cap the same counters see the elements validated.
+    """
+    touched = [0]
+
+    class CountedElement(dict):
+        """An object element that counts every read of its fields."""
+
+        def __getitem__(self, key):
+            touched[0] += 1
+            return super().__getitem__(key)
+
+        def get(self, *args):
+            touched[0] += 1
+            return super().get(*args)
+
+        def items(self):
+            touched[0] += 1
+            return super().items()
+
+        def keys(self):
+            touched[0] += 1
+            return super().keys()
+
+        def __iter__(self):
+            touched[0] += 1
+            return super().__iter__()
+
+        def __contains__(self, key):
+            touched[0] += 1
+            return super().__contains__(key)
+
+    class CountedList(list):
+        """An array that counts every iteration and indexed read of it."""
+
+        def __iter__(self):
+            touched[0] += 1
+            return super().__iter__()
+
+        def __getitem__(self, index):
+            touched[0] += 1
+            return super().__getitem__(index)
 
     object_array_schema = {
         'properties': [
@@ -1129,25 +1171,28 @@ def test_array_over_max_items_short_circuits_without_validating_elements():
         ]
     }
 
-    bad_objects = [{'column': 'a', 'type': 'bad', 'extra': 1}] * 100_000
-    bad_scalars = ['not-an-int'] * 100_000
+    bad_objects = CountedList(CountedElement({'column': 'a', 'type': 'bad', 'extra': 1}) for _ in range(100_000))
+    bad_scalars = CountedList(['not-an-int'] * 100_000)
 
-    start = time.perf_counter()
     with pytest.raises(ConfigError) as obj_refused:
         resolveConfig(object_array_schema, {'fields': bad_objects})
     with pytest.raises(ConfigError) as scalar_refused:
         resolveConfig(scalar_array_schema, {'frames': bad_scalars})
-    elapsed = time.perf_counter() - start
 
     assert str(obj_refused.value) == '"fields" must have at most 32 items'
     assert str(scalar_refused.value) == '"frames" must have at most 10 items'
-    assert elapsed < 0.5
+    assert touched[0] == 0, f'{touched[0]} element reads before the maxItems refusal'
 
-    # At maxItems, element validation still runs as before
+    # At maxItems, element validation still runs as before, and the counters see it
     with pytest.raises(ConfigError, match=r'"fields\[0\]\.column"'):
-        resolveConfig(object_array_schema, {'fields': [{'column': 'a', 'type': 'text'}] * 32})
+        resolveConfig(
+            object_array_schema, {'fields': [CountedElement({'column': 'a', 'type': 'text'}) for _ in range(32)]}
+        )
+    assert touched[0] > 0
+    touched[0] = 0
     with pytest.raises(ConfigError, match=r'"frames\[0\]"'):
-        resolveConfig(scalar_array_schema, {'frames': ['bad'] * 10})
+        resolveConfig(scalar_array_schema, {'frames': CountedList(['bad'] * 10)})
+    assert touched[0] > 0
 
 
 def test_array_without_max_items_enforces_default_cap_and_overlay_cap():

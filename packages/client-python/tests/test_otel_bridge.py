@@ -1061,17 +1061,47 @@ class TestOtelLogRedaction:
         assert 'keep=1' in other_buf.getvalue()
 
     def test_replace_query_handles_long_trailing_delimiters_in_linear_time(self):
-        """Long runs of trailing unbalanced closing delimiters are redacted in linear time while preserving balance."""
-        import time
+        """Long runs of trailing unbalanced closing delimiters are redacted in linear time while preserving balance.
 
-        from rocketride.otelbridge.setup import scrub_urls
+        Counts the reads of the query text instead of timing the call: one pass of character reads and
+        a fixed number of ``count`` scans, whatever the length of the run.
+        """
+        from rocketride.otelbridge.setup import _URL_QUERY_RE, _replace_query, scrub_urls
 
         many_parens = '/v1/traces?sig=demo' + (')' * 20000)
-        t0 = time.monotonic()
-        redacted = scrub_urls(many_parens)
-        elapsed = time.monotonic() - t0
-        assert redacted == '/v1/traces?<redacted>' + (')' * 20000)
-        assert elapsed < 0.5
+        assert scrub_urls(many_parens) == '/v1/traces?<redacted>' + (')' * 20000)
+
+        reads = {'index': 0, 'count': 0}
+
+        class CountedText(str):
+            """Query text that counts each character read and each ``count`` scan."""
+
+            def __getitem__(self, key):
+                if isinstance(key, slice):
+                    return CountedText(super().__getitem__(key))
+                reads['index'] += 1
+                return super().__getitem__(key)
+
+            def count(self, *args):
+                reads['count'] += 1
+                return super().count(*args)
+
+        class CountedMatch:
+            """A match whose text is ``CountedText``, as ``_URL_QUERY_RE.sub`` hands ``_replace_query`` one."""
+
+            def __init__(self, text):
+                self._text = CountedText(text)
+
+            def group(self, index=0):
+                return self._text
+
+        for run in (2_000, 20_000):
+            reads.update(index=0, count=0)
+            query = _URL_QUERY_RE.search('/v1/traces?sig=demo' + (')' * run)).group(0)
+            assert _replace_query(CountedMatch(query)) == '?<redacted>' + (')' * run)
+            # One read per trailing delimiter (plus the one that stops the walk), four scans in all
+            assert reads['index'] <= run + 2, reads
+            assert reads['count'] == 4, reads
 
         # Balanced query delimiters stay inside the redacted span; unbalanced trailing ones stay outside
         assert scrub_urls('see (/v1/traces?f=(a)&k=[1])') == 'see (/v1/traces?<redacted>)'
