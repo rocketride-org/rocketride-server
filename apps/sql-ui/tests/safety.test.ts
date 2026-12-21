@@ -105,6 +105,12 @@ describe('useSafetyLevel', () => {
 		assert.equal(tabs.b.level, 'strict');
 		assert.notEqual(confirmMessage(tabs.b.levelRef.current, 'INSERT INTO t VALUES (1)', 'postgres'), null);
 		assert.equal(tabs.other.level, 'default');
+
+		// A write the prefs drop moves neither the toggle nor what the run loop asks.
+		const dropped = { getPref: (): unknown => undefined, setPref: (): void => undefined };
+		await React.act(async () => root.render(React.createElement(Tab, { id: 'lone', conn: 'c1', prefs: dropped })));
+		await React.act(async () => tabs.lone.setLevel('off'));
+		assert.equal(tabs.lone.levelRef.current, tabs.lone.level);
 		await React.act(async () => root.unmount());
 	});
 });

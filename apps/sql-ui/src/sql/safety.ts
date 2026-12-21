@@ -86,13 +86,10 @@ export function useSafetyLevel(prefs: IPrefsApi, key: string): { level: SafetyLe
 	const setLevel = useCallback(
 		(next: SafetyLevel): void => {
 			const bag = (prefs.getPref(PATTERN_CHECK_PREF) as Record<string, unknown> | undefined) ?? {};
+			// The ref is NOT written here: it follows the stored level only, so a
+			// write the prefs drop (no provider, a user switch) cannot leave the
+			// run loop on a level the toggle does not show.
 			prefs.setPref(PATTERN_CHECK_PREF, { ...bag, [key]: next });
-			// Written HERE, not only by the effect above: the run loop resumes
-			// from `await askPatternConfirm(...)` in a microtask and reads this
-			// ref for the NEXT statement, which happens before React runs that
-			// passive effect. Leaving it to the effect made "Run and stop
-			// asking" ask again for every further match in the batch.
-			levelRef.current = next;
 		},
 		[prefs, key]
 	);

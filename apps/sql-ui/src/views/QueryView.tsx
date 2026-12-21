@@ -649,11 +649,16 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 		const results = [...list];
 		let failedAt = -1;
 
+		// The level "Run and stop asking" chose, for the rest of THIS batch: the
+		// loop resumes before React re-renders with the stored level.
+		let chosen: SafetyLevel | undefined;
+
 		for (let i = 0; i < results.length; i++) {
 			if (runSeqRef.current !== seq) return;
 
 			// One confirmation per statement the level asks about, before it is sent.
-			const message = confirmMessage(safetyLevelRef.current, results[i].sql, dialect);
+			const level = chosen ?? safetyLevelRef.current;
+			const message = confirmMessage(level, results[i].sql, dialect);
 			if (message) {
 				const answer = await askPatternConfirm(results[i], message);
 				if (runSeqRef.current !== seq) return;
@@ -663,7 +668,10 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 					break;
 				}
 				// From strict, stop asking about plain writes but keep the pattern checks.
-				if (answer === 'always') setSafetyLevel(safetyLevelRef.current === 'strict' ? 'default' : 'off');
+				if (answer === 'always') {
+					chosen = level === 'strict' ? 'default' : 'off';
+					setSafetyLevel(chosen);
+				}
 			}
 
 			const prepared = applyRowLimit(results[i].sql, limit, dialect);
