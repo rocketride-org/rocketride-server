@@ -35,9 +35,12 @@
 // MySQL and MariaDB run the text inside `/*! ... */` and `/*M! ... */`, so
 // only their markers are comment.
 //
-// Not supported, deliberately: MySQL's `DELIMITER` directive is a client-side
-// command. `DELIMITER $$` scans as ordinary code, so routine bodies holding `;`
-// split wrongly; run those through the MySQL client.
+// NOT SUPPORTED — and deliberately so: MySQL's `DELIMITER` directive. A buffer
+// that changes the statement terminator mid-file would need the scanner to
+// interpret a client-side command, and a half-working implementation is worse
+// than an honest gap: `DELIMITER $$` is scanned as ordinary code, so routines
+// whose bodies contain `;` will split wrongly. Run those through the MySQL
+// client instead.
 // =============================================================================
 
 import type { SqlDialect } from '../connect';
@@ -156,14 +159,22 @@ function traitsFor(dialect: SqlDialect): ScanTraits {
 // =============================================================================
 
 /**
- * A character that may appear inside an unquoted PostgreSQL identifier:
- * letters, digits, `_`, `$`, and any non-ASCII character (the backend treats
- * every byte >= 0x80 as one; U+0080-U+FFFF is that rule in UTF-16, without
- * the `u` flag so astral characters match through their surrogates). The
- * bounds are escapes because the raw code points are invisible.
+ * A character that may appear inside an unquoted PostgreSQL identifier.
  *
- * Kept as a string so the keyword search builds its boundaries from the same
- * class.
+ * Per "Lexical Structure": identifiers "must begin with a letter (a-z, but
+ * also letters with diacritical marks and non-Latin letters) or an underscore
+ * (_)", and may continue with "letters, underscores, digits (0-9), or dollar
+ * signs ($)". Which non-ASCII characters count as letters depends on the
+ * server's encoding and locale, and the backend simply treats any byte >= 0x80
+ * as an identifier character; U+0080 through U+FFFF is that rule in UTF-16,
+ * with no `u` flag so an astral character still matches through its
+ * surrogates. Both bounds are written as escapes: the raw code points are
+ * a C1 control character and a noncharacter, invisible in an editor and
+ * easy for a copy or a diff tool to mangle.
+ *
+ * The class body is kept as a string because the keyword search builds its own
+ * boundaries from it: where an identifier ends is one rule, and the two places
+ * that care must not drift apart.
  */
 const IDENTIFIER_CLASS = 'A-Za-z0-9_$\\u0080-\\uffff';
 
@@ -355,15 +366,18 @@ function skipDollarQuoted(sql: string, open: number, needsClose = false): number
  *
  * @param sql - The buffer.
  * @param traits - The dialect's lexical traits.
+ * @param asComment - Bit k set reads the k-th executable comment as a plain comment.
  * @returns The regions, in order, covering the whole buffer.
  */
-function scanRegions(sql: string, traits: ScanTraits): Region[] {
+function scanRegions(sql: string, traits: ScanTraits, asComment = 0): Region[] {
 	const regions: Region[] = [];
 	const n = sql.length;
 	let codeStart = 0;
 	let i = 0;
 	/** Inside an executable comment, whose closing `*\/` is a marker. */
 	let executable = false;
+	/** Executable comment openers seen so far. */
+	let ordinal = 0;
 
 	while (i < n) {
 		const ch = sql[i];
@@ -394,7 +408,7 @@ function scanRegions(sql: string, traits: ScanTraits): Region[] {
 			executable = false;
 		} else if (ch === '/' && sql[i + 1] === '*') {
 			const marker = traits.executableComments && !executable ? EXECUTABLE_COMMENT_OPEN.exec(sql.slice(i, i + 10)) : null;
-			if (marker) {
+			if (marker && !((asComment >> ordinal++) & 1)) {
 				end = i + marker[0].length;
 				executable = true;
 			} else {
@@ -502,15 +516,29 @@ export function codeWithOperands(sql: string, dialect: SqlDialect = 'unknown'): 
  *
  * @param sql - The buffer.
  * @param dialect - The engine dialect (decides `#` comments and nesting).
+ * @param asComment - Bit k set blanks the k-th `/*! *\/` or `/*M! *\/` too, as a server that skips it does; -1 blanks all.
  * @returns The buffer with comments blanked out.
  */
-export function stripSqlComments(sql: string, dialect: SqlDialect = 'unknown'): string {
-	const regions = scanRegions(sql, traitsFor(dialect));
+export function stripSqlComments(sql: string, dialect: SqlDialect = 'unknown', asComment = 0): string {
+	const regions = scanRegions(sql, traitsFor(dialect), asComment);
 	let out = '';
 	for (const region of regions) {
 		out += region.kind === 'comment' ? ' ' : sql.slice(region.start, region.end);
 	}
 	return out;
+}
+
+/**
+ * How many `/*! *\/` and `/*M! *\/` comments a statement opens.
+ *
+ * @param sql - The statement.
+ * @param dialect - The engine dialect.
+ * @returns The count; 0 where the dialect has no executable comments.
+ */
+export function executableCommentCount(sql: string, dialect: SqlDialect = 'unknown'): number {
+	const traits = traitsFor(dialect);
+	if (!traits.executableComments) return 0;
+	return scanRegions(sql, traits).filter((region) => region.kind === 'comment' && EXECUTABLE_COMMENT_OPEN.test(sql.slice(region.start, region.end))).length;
 }
 
 /** One whole-word keyword occurrence in code. */
@@ -527,18 +555,26 @@ interface KeywordHit {
  * Every whole-word occurrence of `keyword` in masked code, with its depth and
  * the parenthesis that encloses it.
  *
- * One left-to-right pass carries a stack of open parentheses; the offset on
- * top identifies the GROUP, which depth alone cannot (`WITH a AS (SELECT 1),
- * b AS (DELETE FROM t)` holds two bodies at depth 1).
+ * The one place that pairs a keyword with its place in the parenthesis
+ * structure, so the searches built on it cannot drift apart. A stack of open
+ * parentheses is carried along a single left-to-right pass rather than
+ * recounted per match, and the offset on top of that stack identifies the
+ * GROUP — which depth alone cannot do, since `WITH a AS (SELECT 1), b AS
+ * (DELETE FROM t)` holds two different bodies at depth 1. The mask has already
+ * blanked literals, quoted identifiers and comments, so a `(` in quoted text
+ * cannot move any of it.
  *
  * @param masked - Code-only text from {@link maskNonCode}.
  * @param keyword - The keyword to look for (case-insensitive).
  * @returns The occurrences, in text order.
  */
 function keywordHits(masked: string, keyword: string): KeywordHit[] {
-	// The boundary is the identifier class, not the ASCII-only `\b` (which would
-	// split `whereé`). The leading boundary is consumed, not looked behind, for
-	// Safari 13.
+	// The boundary is the IDENTIFIER class, not `\b`: `\b` is ASCII-only, so it
+	// would end the word between `where` and the `é` of the legal alias
+	// `whereé` and read that alias as a WHERE clause. The leading boundary is
+	// CONSUMED rather than looked behind — lookbehind reached Safari only in
+	// 16.4, and this app supports Safari 13 — so the keyword starts after
+	// whatever group 1 matched.
 	const needle = new RegExp(`(^|[^${IDENTIFIER_CLASS}])(${keyword})(?![${IDENTIFIER_CLASS}])`, 'gi');
 	const hits: KeywordHit[] = [];
 	const open: number[] = [];
@@ -561,9 +597,11 @@ function keywordHits(masked: string, keyword: string): KeywordHit[] {
  * The statement with every string literal, quoted identifier and comment
  * blanked to spaces, offsets preserved.
  *
- * Offsets are preserved, so an index from {@link keywordSites} points at the
- * same character here and in the original, for callers that read the grammar
- * around a keyword.
+ * Offsets are preserved deliberately: an index from {@link keywordSites} points
+ * at the same character in this string and in the original, so a caller can
+ * look at what FOLLOWS a keyword without a `(` inside a literal misleading it.
+ * Callers that only need to find keywords should use the searches below; this
+ * is for the ones that need to read the grammar around one.
  *
  * @param sql - The statement.
  * @param dialect - The engine dialect.
@@ -592,10 +630,13 @@ export function hasTopLevelKeyword(sql: string, keyword: string, dialect: SqlDia
 /**
  * Every occurrence of any of `keywords` in CODE, in text order.
  *
- * Where each keyword sits, not what it means: the caller applies the meaning
- * (the pattern check reads the first site of a {@link KeywordSite.group} as
- * that group's verb). Order is decided on masked text, so quoted or commented
- * occurrences neither appear nor displace a real one.
+ * The lexical half of the question "what is this statement doing": WHERE each
+ * keyword sits, not what that means. The caller applies the meaning — the
+ * pattern check reads the first site of a {@link KeywordSite.group} as that
+ * group's verb, whether the group is the statement itself or one CTE body.
+ *
+ * Text order is decided on masked text, so an occurrence inside a literal, a
+ * comment or a quoted identifier neither appears nor displaces a real one.
  *
  * @param sql - The statement.
  * @param keywords - The keywords to look for (case-insensitive).
@@ -671,11 +712,17 @@ export function splitStatements(sql: string, dialect: SqlDialect = 'unknown'): I
 /**
  * Split a SLICE of a buffer, reporting offsets and lines in the WHOLE buffer.
  *
- * A selection may hold several statements (`SELECT 1; DELETE FROM t`);
- * running it as one call would classify it by its first keyword alone and
- * skip the per-statement guards. Splitting the slice and rebasing offsets
- * keeps those guards while decorations still point at the editor text. A
- * partial statement yields one statement, the fragment.
+ * This is what a selection needs. A selection is not necessarily one statement
+ * — `SELECT 1; DELETE FROM t` can be dragged in one gesture — and running it as
+ * a single call would misclassify it by its first keyword alone: the pattern
+ * check would never see the DELETE, the transaction refusal would never see a
+ * trailing ROLLBACK, and the whole thing would be marked read-only and so
+ * eligible for the session's retry. Splitting the slice and rebasing the
+ * offsets keeps every per-statement guard working while decorations and line
+ * numbers still point at the real text in the editor.
+ *
+ * A slice that holds only part of a statement yields exactly one statement (the
+ * fragment), which is the behaviour a partial selection wants.
  *
  * @param buffer - The whole editor buffer.
  * @param start - Start offset of the slice (inclusive).
