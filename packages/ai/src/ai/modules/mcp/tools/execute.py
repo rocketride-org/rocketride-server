@@ -74,6 +74,9 @@ _ADDRESS_ARGS = {
     'restart': ('token',),
 }
 
+# The functions that start an inline pipeline (``pipeline``): each is checked as a pipe run is, by its nodes.
+_INLINE_STARTS = frozenset({'submit', 'use', 'restart'})
+
 # The function that sends store files into an inline run, through the runner as a pipe run's files.
 _STORE_FILES = 'send_files'
 
@@ -205,7 +208,8 @@ def _executor(tool: str, table: Dict[str, Function]):
             raise unknown_function(args.name)
         call.function = fn.name
         right = TOOL_FOR_KIND[fn.kind]
-        if right != tool and not fn.starts_pipe:
+        inline = fn.name in _INLINE_STARTS and args.args.get('pipeline') is not None
+        if right != tool and not fn.starts_pipe and not inline:
             raise wrong_tool(fn.name, right)
         if APP_PIPE_PARAM in args.args:
             raise _no_app_pipes(fn.name, f"{APP_PIPE_PARAM}, an app's own pipe")
@@ -220,6 +224,8 @@ def _executor(tool: str, table: Dict[str, Function]):
             deployed = await _deployed_pipe(fn, tool, kwargs, call.engine) if fn.starts_pipe else None
             if deployed:
                 asked, question = f'{fn.name} {deployed.target}', deployed.question or question
+            elif inline:
+                question = await _inline_pipe(fn, tool, kwargs, call.engine) or question
             elif right != tool:
                 raise wrong_tool(fn.name, right)
             if question:
@@ -502,8 +508,6 @@ async def _permission(fn: Function, engine: Any, target: str, project: str, vers
     registry is then judged by the same rule (``pipe_permission``) over the components the engine
     lists to the caller. A caller the registry won't show it gets None.
     """
-    from ai.modules.task.interfaces import pipe_permission
-
     try:
         return (await engine.with_sdk(lambda sdk: sdk.interfaces(target))).get('permission')
     except CommandException:
@@ -513,12 +517,39 @@ async def _permission(fn: Function, engine: Any, target: str, project: str, vers
         pipeline = await engine.with_sdk(lambda sdk: sdk.deploy.artifact(project, version))
     except CommandException:
         return None
+    return await _spec_permission(engine, pipeline or {})
+
+
+async def _spec_permission(engine: Any, pipeline: Dict[str, Any]) -> str:
+    """A pipeline spec's permission (``pipe_permission``) over the components the engine lists to the caller."""
+    from ai.modules.task.interfaces import pipe_permission
+
     services = (await engine.with_sdk(lambda sdk: sdk.get_services())).get('services') or {}
 
     async def lookup(provider: str) -> Optional[Dict[str, Any]]:
         return services.get(provider)
 
-    return await pipe_permission(pipeline or {}, lookup)
+    return await pipe_permission(pipeline, lookup)
+
+
+async def _inline_pipe(fn: Function, tool: str, kwargs: Dict[str, Any], engine: Any) -> str:
+    """Check an inline pipeline a call starts as ``{kind: "pipe"}`` checks a pipe; its question if destructive.
+
+    The pipeline's nodes name its permission, as a published pipe's do. The call runs through the
+    more permissive of that permission's tool and the call's kind's, and the wrong tool is refused,
+    naming the right one. A destructive pipeline asks first.
+    """
+    permission = await _spec_permission(engine, kwargs.get('pipeline') or {})
+    pipe = TOOL_FOR_PERMISSION.get(permission, 'execute_destructive')
+    right = max(pipe, TOOL_FOR_KIND[fn.kind], key=_TOOL_RANK.index)
+    if right != tool:
+        raise wrong_tool(f'{fn.name} of this pipeline', right)
+    if pipe != 'execute_destructive':
+        return ''
+    return (
+        f'Allow RocketRide to run {fn.name} with this inline pipeline? One of its nodes can delete or change '
+        f'things that cannot be undone. Arguments: {_shown(kwargs)}'
+    )
 
 
 async def _armed_as_checked(

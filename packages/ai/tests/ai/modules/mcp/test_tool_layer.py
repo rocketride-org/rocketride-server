@@ -430,6 +430,75 @@ async def test_a_destructive_pipe_asks_first(action, ran):
         assert _payload(result)['error_type'] == 'Declined'
 
 
+class InlineSDK(PipeSDK):
+    """A caller whose engine lists one node of each permission, and one published under another namespace."""
+
+    SERVICES = {
+        'rocketride.reader': {'permission': 'read'},
+        'rocketride.writer': {'permission': 'write'},
+        'rocketride.tool_python': {'permission': 'destructive'},
+        'acme.reader': {'permission': 'read'},
+    }
+
+    async def get_services(self):
+        return {'services': self.SERVICES}
+
+    async def use(self, **kwargs):
+        self.ran.append(('use', None))
+        return {'token': INLINE}
+
+    async def restart(self, **kwargs):
+        self.ran.append(('restart', kwargs.get('token')))
+        return {'token': kwargs.get('token')}
+
+
+def _inline(*providers):
+    return {'components': [{'id': f'n{i}', 'provider': p, 'config': {}} for i, p in enumerate(providers)]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('providers', 'right'),
+    [
+        (['rocketride.reader'], 'execute_write'),
+        (['rocketride.reader', 'rocketride.writer'], 'execute_write'),
+        (['rocketride.reader', 'rocketride.tool_python'], 'execute_destructive'),
+        # a node outside rocketride.*, or one the engine does not list, counts as destructive
+        (['acme.reader'], 'execute_destructive'),
+        (['rocketride.unknown'], 'execute_destructive'),
+    ],
+)
+@pytest.mark.parametrize('name', ['submit', 'use', 'restart'])
+async def test_an_inline_pipeline_runs_only_through_the_tool_for_its_nodes(name, providers, right):
+    sdk = InlineSDK()
+    restart = {'token': INLINE, 'project_id': 'p', 'source': 'webhook_1'}
+    args = {'pipeline': _inline(*providers), **(restart if name == 'restart' else {})}
+    async with Client(_server(sdk), mode='legacy') as client:
+        answers = {tool: await client.call_tool(tool, _function(name, args)) for tool in sorted(set(TOOL_FOR.values()))}
+
+    for tool, result in answers.items():
+        payload = _payload(result)
+        if tool == right:
+            assert not result.is_error, payload
+        else:
+            assert payload['error_type'] == 'WrongTool' and payload['tool'] == right, (tool, payload)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('action', 'ran'), [('decline', False), ('accept', True)])
+async def test_a_destructive_inline_pipeline_asks_first(action, ran):
+    sdk = InlineSDK()
+    answer = _Answer(action)
+    args = {'pipeline': _inline('rocketride.tool_python')}
+    async with Client(_server(sdk), mode=MODERN, elicitation_callback=answer) as client:
+        result = await client.call_tool('execute_destructive', _function('use', args))
+
+    assert len(answer.asked) == 1 and 'use with this inline pipeline' in answer.asked[0]
+    assert (('use', None) in sdk.ran) is ran and result.is_error is not ran
+    if not ran:
+        assert _payload(result)['error_type'] == 'Declined'
+
+
 @pytest.mark.asyncio
 async def test_a_pipe_runs_by_address_with_text_store_files_and_the_params_a_model_may_set():
     sdk = PipeSDK(files={'in/a.txt': b'from the store'})

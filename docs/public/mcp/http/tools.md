@@ -153,8 +153,13 @@ Each tool runs only its own kind:
   directly, and messages to store reviewers. It also runs pipes with a node that can delete.
 
 A function sent to the wrong execute tool returns `WrongTool`, with the right tool in `tool`.
-Two exceptions follow a deployed pipe's permission. Search names `execute_write` for both, and the
-wrong tool names the right one:
+Three exceptions follow a pipe's permission. Search names `execute_write` for each, and the wrong
+tool names the right one:
+
+- `submit`, `use` and `restart` with an inline `pipeline` run through `execute_write`, or through
+  `execute_destructive` when one of the pipeline's nodes can delete, and then ask first. The nodes
+  are judged as a published pipe's are: a node outside `rocketride.*`, or one the engine doesn't
+  list to you, counts as destructive.
 
 - `deploy.run` starts a deployed pipe now, so it runs through the tool for that pipe's permission,
   like a [published pipe](#run-a-published-pipe), and asks first when the pipe is destructive.
