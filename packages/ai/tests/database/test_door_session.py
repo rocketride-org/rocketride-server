@@ -53,7 +53,6 @@ from ai.common.database.db_connection import (
     GeneratedQueryInTransactionError,
     NoTransactionOpenError,
     PipeConnection,
-    RowLimitExceededError,
     TransactionAbortedError,
     TransactionLostError,
     TransactionNotCommittedError,
@@ -412,14 +411,14 @@ def test_a_memory_refusal_whose_kind_r10_names_keeps_r10s_meaning(kind, expected
 
 
 def test_an_execute_over_its_row_cap_fails_in_r10s_words_naming_the_cap():
-    """The door's overflow on execute is R10's own error (a RuntimeError with its code), worded as R10 words it.
+    """The door's overflow on execute is R10's own RuntimeError, worded as R10 words it, with the call's cap.
 
     Fails before this change: the gateway's sentence was raised as it came.
     """
     session = DoorSqlSession(RecordingDoor(execute=_query_error('overflow', 'the gateway sentence')), name='@org')
     with pytest.raises(RuntimeError) as raised:
         session.execute('SELECT 1', None, 'object', 10)
-    assert type(raised.value) is RowLimitExceededError and raised.value.code == 'ROW_LIMIT_EXCEEDED'
+    assert type(raised.value) is RuntimeError
     assert str(raised.value) == EXECUTE_OVERFLOW.format(max_rows=10)
 
 
@@ -555,6 +554,12 @@ def test_the_schema_is_shaped_as_the_schema_tools_read_it():
     }
     assert recording.calls == [('schema', (None,), {'refresh': True})]
     assert map_schema({}) == {} and session.database == '@team'
+
+
+def test_a_key_into_another_schema_keeps_its_schema():
+    """The door's referred_schema reaches the schema tools, so a caller can tell the key from a same-named local table."""
+    key = {'columns': ['w_id'], 'referred_table': 'w', 'referred_columns': ['id'], 'referred_schema': 'crm'}
+    assert map_schema({'tables': {'v': []}, 'foreign_keys': {'v': [key]}})['v']['foreign_keys'] == [key]
 
 
 def test_a_table_the_key_maps_leave_out_has_no_keys():

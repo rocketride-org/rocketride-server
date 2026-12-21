@@ -123,6 +123,7 @@ def _install_stubs() -> None:
     utils.parse_bool = config_utils.parse_bool
     utils.config_int = config_utils.config_int
     utils.json_number = _load_from_path('ai.common.json_numbers', _UTILS_DIR / 'json_numbers.py').json_number
+    _load_from_path('ai.common.utils.open_tool', _UTILS_DIR / 'open_tool.py')
 
     falkordb = types.ModuleType('falkordb')
     falkordb.FalkorDB = object
@@ -531,6 +532,18 @@ def test_a_failed_property_sample_fails_the_refresh_and_keeps_the_schema_it_had(
     with pytest.raises(RuntimeError, match='Schema refresh failed: connection reset'):
         inst.refresh_schema({})
     assert inst.get_schema({})['nodes'] == {'Person': [{'property': 'name', 'type': 'STRING'}]}
+
+
+def test_a_read_only_refresh_of_a_missing_default_graph_fails_and_keeps_the_schema_it_had():
+    graph = _FakeGraph()
+    glb = _FakeGlobal(graph, graph_schema={'nodes': {'Person': []}, 'relationships': []})
+    glb.graph_known = False  # the fake server lists g1 and g2, never the default 'agent'
+    inst = _instance(glb)
+
+    with pytest.raises(RuntimeError, match='Schema refresh failed: FalkorDB graph "agent" does not exist'):
+        inst.refresh_schema({})
+    assert graph.calls == []
+    assert inst.get_schema({})['labels'] == ['Person']
 
 
 def test_dialect_identifies_falkordb():
