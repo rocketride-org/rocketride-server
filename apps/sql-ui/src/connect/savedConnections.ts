@@ -55,8 +55,8 @@ export type { SavedConnectionsStatus };
 // =============================================================================
 
 /**
- * A connection bound to a database node of a pipe the caller can reach: the
- * ADDRESS the tool call is made on and the NODE to call.
+ * A connection bound to a database node of a pipe the caller can reach
+ * (plan 3.6): the ADDRESS the tool call is made on and the NODE to call.
  */
 export interface PipelineBoundConnection extends SavedConnectionBase {
 	mode: 'pipeline';
