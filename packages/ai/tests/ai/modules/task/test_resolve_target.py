@@ -47,7 +47,7 @@ from ai.modules.task.address import (
     parse_target,
     refuse_team_option,
 )
-from ai.modules.task import task_server
+from ai.modules.task import task_engine, task_server
 from ai.modules.task.task_control import RESOLVE_ATTACH, RESOLVE_READ, RESOLVE_START, DeploymentRef
 from ai.modules.task.task_server import LeftCopy
 from ai.modules.task.types import SessionChanged, TaskError, TaskPermissionDenied
@@ -1713,6 +1713,8 @@ async def _call(world, door='submit', name=ADDRESS, account=None, **arguments):
     """One request by ``name`` through ``door``: a submit, or a data frame that starts a binding."""
     from .commands.test_cmd_submit import _conn
 
+    # On the server each message runs in a task of its own, with a wait of its own (END_WAITED); a test's calls share one
+    task_engine.END_WAITED.set(0.0)
     conn = _conn(world.ts, account or _caller())
     if door == 'submit':
         arguments = {'name': name, 'data': b'ping', **arguments}

@@ -809,15 +809,20 @@ async def test_a_run_whose_stop_gave_up_on_a_stuck_crash_is_not_started_again(wo
 
 @pytest.mark.parametrize('door', DOORS)
 async def test_a_request_a_terminate_cuts_starts_nothing(world, door):
-    """E6. As today: the request ends with its run, and no engine is started for it."""
+    """E6. The request ends with its run, and no engine is started for it.
+
+    E1: its connection closed before the engine said that the stop cut it, and it is told as if the engine had said
+    so. Before: the uncoded "Connection lost".
+    """
     control, name = await _started(world, 'run id')
     old = world.engine
     world.process[old].gate = asyncio.Event()
     call = asyncio.ensure_future(_call(world.rungs, door, name))
     await _until(lambda: world.ran, 'the request runs')
     await world.ts.stop_task(control.key)
-    with pytest.raises(ConnectionError, match='^Connection lost$'):
+    with pytest.raises(TaskError) as told:
         await asyncio.wait_for(call, 5)
+    assert _cut(told.value, 'The engine stopped') and told.value.__cause__ is not None
     assert world.made == [old] and len(world.ran) == 1
 
 
@@ -1209,20 +1214,28 @@ async def test_a_terminated_run_keeps_todays_answer(world):
     assert told.value.code == TaskError.STOPPED and not told.value.wire_fields() and not world.ts._cut_pipes
 
 
+@pytest.mark.parametrize('first', ['the engine says so', 'the connection closes'])
 @pytest.mark.parametrize('stop', ['terminate', 'operator', 'unpublished'])
 @pytest.mark.parametrize('door', DOORS)
-async def test_a_request_a_stop_somebody_asked_for_cut_is_told_so_with_the_code(world, monkeypatch, door, stop):
-    """E1. The engine said that the stop cut it. Before: the uncoded "The engine stopped"; before that, TASK_CANCELLED."""
+async def test_a_request_a_stop_somebody_asked_for_cut_is_told_so_with_the_code(world, monkeypatch, door, stop, first):
+    """E1. The engine said that the stop cut it, or its connection closed first: the same answer in either order.
+
+    Before: the uncoded "The engine stopped", or "Connection lost" when the connection closed first; before that,
+    TASK_CANCELLED.
+    """
     control, _ = await _started(world)
     engine, asked = world.engine, TaskEngine.stop_task
     world.told.clear()
+    says = first == 'the engine says so'
 
     async def cutting(self, reason='user', **kwargs):
-        # As the engine's data door does while it is told to stop: what runs is answered as cut, then the process leaves
+        # As the engine's data door does while it is told to stop: what runs is answered as cut, then the process
+        # leaves; or the process leaves before it answers
         self._stop_reason = reason
-        world.process[self].cut_running()
-        world.process[self].gate.set()
-        await asyncio.sleep(0.05)
+        if says:
+            world.process[self].cut_running()
+            world.process[self].gate.set()
+            await asyncio.sleep(0.05)
         await asked(self, reason, **kwargs)
 
     monkeypatch.setattr(TaskEngine, 'stop_task', cutting)
@@ -1237,7 +1250,7 @@ async def test_a_request_a_stop_somebody_asked_for_cut_is_told_so_with_the_code(
         await _withdraw(world, stop)
     with pytest.raises(TaskError) as told:
         await asyncio.wait_for(call, 5)
-    assert world.told == ['cut'] and len(world.ran) == 1
+    assert world.told == (['cut'] if says else []) and len(world.ran) == 1
     # An unpublish gives its reason, as for a request its connection's end cut
     assert _withdrawn(told.value, ran=True) if stop == 'unpublished' else _cut(told.value, 'The engine stopped')
 

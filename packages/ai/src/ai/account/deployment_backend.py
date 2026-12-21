@@ -70,6 +70,10 @@ class DeploymentMoved(StorageError):
     """A state write named the version it judged, and the deployment points at another one now."""
 
 
+class VersionDeletedFilesLeft(StorageError):
+    """The registry let a version go (its delete committed), and some of its files could not be removed: a retry does."""
+
+
 # How many CAS retries a meta.json read-modify-write attempts before failing.
 # Mirrors the store's own retry posture for read-modify-write records.
 _CAS_ATTEMPTS = 5
@@ -624,6 +628,7 @@ class FileDeploymentBackend:
             ``{'projectId', 'version', 'kind', 'sha256', 'deleted': True}``.
 
         Raises:
+            VersionDeletedFilesLeft: The delete committed, and some of the version's files remain.
             StorageError: The project or version is not in the registry.
             ValueError: The version is pinned, in review, or building.
         """
@@ -726,7 +731,7 @@ class FileDeploymentBackend:
                     f'deployments: {project_id} v{version} left the registry but its storage remains at '
                     f'{leftover}: {exc} — run deploy delete again'
                 )
-                raise StorageError(
+                raise VersionDeletedFilesLeft(
                     f'{project_id} v{version} was removed from the registry but its storage could not be '
                     f'deleted ({leftover}): {exc}; run deploy delete again'
                 ) from exc
