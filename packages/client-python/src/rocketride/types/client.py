@@ -399,6 +399,8 @@ class AppManifestEntry(TypedDict, total=False):
             block, label to URL. Absent on an app.
         defaultSource (str): The source an agent entry's address names
             when it names none. Absent on an app.
+        teamId (str): The answering team's id on a team-rung entry (the
+            Desktop says 'In <team>'); may be ''. Absent otherwise.
         uses (list[ConnectionUse]): What the entry's version uses: one
             entry per node of its pipelines that takes a connection (an
             app's carry ``pipe``). Absent for a version that records
@@ -439,6 +441,7 @@ class AppManifestEntry(TypedDict, total=False):
     tags: list[str]
     links: dict[str, str]
     defaultSource: str
+    teamId: str
     uses: list[ConnectionUse]
 
 
@@ -496,6 +499,10 @@ class ConnectResult(TypedDict, total=False):
     # status or '' when the org has no plan, 'plan': the plan's name or None}. Absent from a server
     # that sells no plans (open source): nothing is gated on a plan there.
     platformPlan: dict
+    # The person's Desktop groups in the active org: {'version': 1, 'rev': int, 'groups': [{'id', 'name',
+    # 'collapsed', 'apps': [{'id', 'by': [...]}]}], 'push': True when team and workspace apps arrive by push}.
+    # Absent from a server that does not store groups (open source).
+    desktopLayout: dict
     apps: list[AppManifestEntry]
     waitlisted: bool
     endpoints: list[str] | None
