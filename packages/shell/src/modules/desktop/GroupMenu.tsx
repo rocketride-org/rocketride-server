@@ -13,8 +13,8 @@
  * back to the three dots.
  */
 
-import React, { useRef, type CSSProperties, type ReactNode } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, Pencil, Trash2 } from 'lucide-react';
+import React, { useRef, type CSSProperties } from 'react';
+import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, Pencil, Trash2, type LucideIcon } from 'lucide-react';
 import { AnchoredPopup } from '../../components/AnchoredPopup';
 import { moveMenuFocus, useMenuFocus } from './menuKeys';
 
@@ -54,7 +54,7 @@ export interface GroupMenuProps {
 // =============================================================================
 
 /** The row's surface under the pointer or focus. */
-export const MENU_ITEM_HOVER = 'var(--rr-bg-list-hover, var(--rr-bg-surface-alt))';
+const MENU_ITEM_HOVER = 'var(--rr-bg-list-hover, var(--rr-bg-surface-alt))';
 
 /** The look of the Desktop's small menus. */
 export const MENU_S: Record<string, CSSProperties> = {
@@ -128,16 +128,8 @@ export function GroupMenu({ anchorRef, open, onClose, name, mine, canCollapse, c
 	const listRef = useRef<HTMLDivElement>(null);
 	useMenuFocus(open, listRef, anchorRef);
 
-	/**
-	 * One item.
-	 *
-	 * @param act - What it asks for.
-	 * @param label - Its words.
-	 * @param icon - Its icon.
-	 * @param disabled - Whether it cannot be used now.
-	 * @returns The item.
-	 */
-	const item = (act: GroupAct, label: string, icon: ReactNode, disabled = false): React.ReactElement => (
+	/** One menu item. */
+	const item = (act: GroupAct, label: string, Icon: LucideIcon, disabled = false): React.ReactElement => (
 		<button
 			key={act}
 			type="button"
@@ -150,7 +142,7 @@ export function GroupMenu({ anchorRef, open, onClose, name, mine, canCollapse, c
 				onAct(act);
 			}}
 		>
-			{icon}
+			<Icon size={14} style={MENU_S.icon} aria-hidden="true" />
 			<span style={MENU_S.name}>{label}</span>
 		</button>
 	);
@@ -161,19 +153,14 @@ export function GroupMenu({ anchorRef, open, onClose, name, mine, canCollapse, c
 				<div style={MENU_S.header} aria-hidden="true">
 					{name}
 				</div>
-				{item('rename', 'Rename', <Pencil size={14} style={MENU_S.icon} aria-hidden="true" />)}
-				{canCollapse &&
-					item(
-						'collapse',
-						collapsed ? 'Expand' : 'Collapse',
-						collapsed ? <ChevronDown size={14} style={MENU_S.icon} aria-hidden="true" /> : <ChevronUp size={14} style={MENU_S.icon} aria-hidden="true" />,
-					)}
+				{item('rename', 'Rename', Pencil)}
+				{canCollapse && item('collapse', collapsed ? 'Expand' : 'Collapse', collapsed ? ChevronDown : ChevronUp)}
 				{!mine && (
 					<>
-						{item('up', 'Move up', <ArrowUp size={14} style={MENU_S.icon} aria-hidden="true" />, !canUp)}
-						{item('down', 'Move down', <ArrowDown size={14} style={MENU_S.icon} aria-hidden="true" />, !canDown)}
+						{item('up', 'Move up', ArrowUp, !canUp)}
+						{item('down', 'Move down', ArrowDown, !canDown)}
 						<div role="separator" style={MENU_S.separator} />
-						{item('delete', 'Delete group', <Trash2 size={14} style={MENU_S.icon} aria-hidden="true" />)}
+						{item('delete', 'Delete group', Trash2)}
 					</>
 				)}
 			</div>

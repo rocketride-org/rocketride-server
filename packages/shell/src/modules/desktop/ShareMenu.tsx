@@ -13,10 +13,10 @@
  * back to the button.
  */
 
-import React, { useRef, type CSSProperties } from 'react';
+import React, { useRef } from 'react';
 import { Users } from 'lucide-react';
 import { AnchoredPopup } from '../../components/AnchoredPopup';
-import { MENU_ITEM_HOVER } from './GroupMenu';
+import { ITEM_PAINT, MENU_S } from './GroupMenu';
 import { moveMenuFocus, useMenuFocus } from './menuKeys';
 import { SHARE_COPY, type ShareTeam } from './teamShare';
 
@@ -41,49 +41,6 @@ export interface ShareMenuProps {
 }
 
 // =============================================================================
-// STYLES
-// =============================================================================
-
-const S: Record<string, CSSProperties> = {
-	menu: {
-		minWidth: 200,
-		maxWidth: 320,
-		padding: '6px 0',
-		borderRadius: 10,
-		backgroundColor: 'var(--rr-bg-paper)',
-		border: '1px solid var(--rr-border)',
-		boxShadow: '0 8px 24px var(--rr-shadow-widget)',
-		fontFamily: 'var(--rr-font-family)',
-	},
-	header: {
-		padding: '6px 14px 4px',
-		fontSize: 11,
-		fontWeight: 600,
-		color: 'var(--rr-text-secondary)',
-		whiteSpace: 'nowrap',
-		overflow: 'hidden',
-		textOverflow: 'ellipsis',
-	},
-	item: {
-		display: 'flex',
-		alignItems: 'center',
-		width: '100%',
-		padding: '7px 14px',
-		border: 'none',
-		backgroundColor: 'transparent',
-		color: 'var(--rr-text-primary)',
-		fontSize: 13,
-		fontWeight: 600,
-		fontFamily: 'inherit',
-		textAlign: 'left',
-		cursor: 'pointer',
-		boxSizing: 'border-box',
-	},
-	icon: { flexShrink: 0, marginRight: 8, color: 'var(--rr-text-secondary)' },
-	name: { minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
-};
-
-// =============================================================================
 // COMPONENT
 // =============================================================================
 
@@ -101,23 +58,20 @@ export function ShareMenu({ anchorRef, open, onClose, appName, teams, onShare }:
 
 	const header = SHARE_COPY.header(appName);
 	return (
-		<AnchoredPopup anchorRef={anchorRef} open={open} onClose={onClose} align="end" style={S.menu}>
+		<AnchoredPopup anchorRef={anchorRef} open={open} onClose={onClose} align="end" style={MENU_S.menu}>
 			<div ref={listRef} role="menu" aria-label={header} onKeyDown={moveMenuFocus}>
-				<div style={S.header} aria-hidden="true">{header}</div>
+				<div style={MENU_S.header} aria-hidden="true">{header}</div>
 				{teams.map((team) => (
 					<button
 						key={team.id}
 						type="button"
 						role="menuitem"
-						style={S.item}
-						onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = MENU_ITEM_HOVER; }}
-						onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
-						onFocus={(e) => { e.currentTarget.style.backgroundColor = MENU_ITEM_HOVER; }}
-						onBlur={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+						style={MENU_S.item}
+						{...ITEM_PAINT}
 						onClick={() => onShare(team)}
 					>
-						<Users size={14} style={S.icon} aria-hidden="true" />
-						<span style={S.name}>{team.name}</span>
+						<Users size={14} style={MENU_S.icon} aria-hidden="true" />
+						<span style={MENU_S.name}>{team.name}</span>
 					</button>
 				))}
 			</div>

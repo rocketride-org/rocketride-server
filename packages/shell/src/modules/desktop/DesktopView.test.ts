@@ -470,24 +470,6 @@ test('a layout that cannot be read leaves the one grid', () => {
 	assert.equal(grids(tree).length, 1);
 });
 
-test('a collapsed group keeps its heading, says how many apps it holds, and hides its grid', () => {
-	const group = { id: 'g_reading', name: 'Reading', collapsed: true, mine: false, apps: GROUP_APPS };
-	const tree = shallow(DesktopGroup, { group, heading: true, collapsed: true, gridStyle: { display: 'grid' }, children: null }).render();
-	assert.equal((tree.props as AnyProps)['aria-labelledby'], 'rr-group-g_reading-h');
-	const name = find(tree, (element) => element.type === 'h2');
-	assert.equal((name?.props as AnyProps).children, 'Reading');
-	const count = find(tree, (element) => element.type === 'span');
-	assert.equal((count?.props as AnyProps).children, '2 apps');
-	const grid = find(tree, (element) => (element.props as AnyProps).id === 'rr-group-g_reading-g');
-	assert.equal((grid?.props as AnyProps).hidden, true);
-	assert.equal(((grid?.props as AnyProps).style as CSSProperties).display, 'none');
-
-	// with no heading, the section is named for the reader and has no h2
-	const lone = shallow(DesktopGroup, { group: { ...group, collapsed: false }, heading: false, collapsed: false, gridStyle: { display: 'grid' }, children: null }).render();
-	assert.equal((lone.props as AnyProps)['aria-label'], 'Reading');
-	assert.equal(find(lone, (element) => element.type === 'h2'), undefined);
-});
-
 /** The pencil in a tree: the button that turns editing on and off. */
 const pencilOf = (tree: React.ReactElement): React.ReactElement | undefined => find(tree, (element) => element.type === 'button' && (element.props as AnyProps)['aria-pressed'] !== undefined);
 

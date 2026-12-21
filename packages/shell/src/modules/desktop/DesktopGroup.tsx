@@ -12,9 +12,8 @@
 // grid. The tiles are drawn by DesktopView, which passes them as children so
 // every card's props stay in one place.
 //
-// With controls (a Desktop whose groups can be changed), the name opens and
-// folds the group, three dots open its menu, and the name turns into a field
-// while it is being renamed. An empty group drawn while editing is one slim
+// The name opens and folds the group, three dots open its menu, and the name
+// turns into a field while it is being renamed. An empty group drawn while editing is one slim
 // dashed line.
 
 import React, { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
@@ -28,10 +27,6 @@ import type { DesktopApp } from './types';
 // =============================================================================
 
 const S = {
-	section: {
-		width: '100%',
-	} as CSSProperties,
-
 	/** The heading row: the name, then the count while collapsed. */
 	headingRow: {
 		display: 'flex',
@@ -171,15 +166,12 @@ export interface IDesktopGroupControls {
 	/** An item of the group's menu. */
 	onMenu: (act: GroupAct) => void;
 	/** During a tile drag: a drop anywhere on the group puts the tile at its end. */
-	drop?: IDesktopGroupDrop;
-}
-
-/** A group's part in a tile drag. */
-export interface IDesktopGroupDrop {
-	onDragOver: (e: React.DragEvent) => void;
-	onDrop: (e: React.DragEvent) => void;
-	/** Whether the dragged tile is over the group now. */
-	over: boolean;
+	drop?: {
+		onDragOver: (e: React.DragEvent) => void;
+		onDrop: (e: React.DragEvent) => void;
+		/** Whether the dragged tile is over the group now. */
+		over: boolean;
+	};
 }
 
 /** Props for {@link DesktopGroup}. */
@@ -194,8 +186,8 @@ export interface IDesktopGroupProps {
 	gridStyle: CSSProperties;
 	/** Extra style for the section (its spacing from the group above). */
 	style?: CSSProperties;
-	/** The controls, where the groups can be changed; absent, the group is read only. */
-	controls?: IDesktopGroupControls;
+	/** The group's controls. */
+	controls: IDesktopGroupControls;
 	/** The tiles. */
 	children: ReactNode;
 }
@@ -271,7 +263,6 @@ export function DesktopGroup({ group, heading, collapsed, gridStyle, style, cont
 	// The grid's own display would win over the hidden attribute, so a folded grid sets it too
 	const grid = collapsed ? { ...gridStyle, display: 'none' } : gridStyle;
 	const label = heading ? { 'aria-labelledby': headingId } : { 'aria-label': group.name };
-	const sectionStyle = style ? { ...S.section, ...style } : S.section;
 
 	// The three dots show while the heading is pointed at or focused, while its menu is open, and always while editing
 	const [hover, setHover] = useState(false);
@@ -282,29 +273,10 @@ export function DesktopGroup({ group, heading, collapsed, gridStyle, style, cont
 	const hasApps = group.apps.length > 0;
 	const canCollapse = hasApps || collapsed;
 
-	// Read only: the name, and the count while collapsed
-	if (!controls) {
-		return (
-			<section {...label} style={sectionStyle}>
-				{heading && (
-					<div style={S.headingRow}>
-						<h2 id={headingId} style={S.name}>
-							{group.name}
-						</h2>
-						{collapsed && <span style={S.count}>{appCount(group.apps.length)}</span>}
-					</div>
-				)}
-				<div id={gridId} hidden={collapsed} style={grid}>
-					{children}
-				</div>
-			</section>
-		);
-	}
-
 	const { editing, renaming, moves, onToggle, onRename, onMenu, drop } = controls;
 	// During a drag the whole section takes the drop (heading, grid gaps, slim line): the end of this group
 	const dropProps = drop ? { onDragOver: drop.onDragOver, onDrop: drop.onDrop } : null;
-	const groupStyle = drop?.over ? { ...sectionStyle, ...S.over } : sectionStyle;
+	const groupStyle = drop?.over ? { ...style, ...S.over } : style;
 	const dots = !renaming && (
 		<>
 			<button
