@@ -333,7 +333,7 @@ runs nothing and is never asked about.
 Each MySQL `/*! … */` or MariaDB `/*M! … */` executable comment is read both
 ways here, as code and as a comment, because which one runs depends on the
 server and its version, and the app asks if any mix of readings calls for it
-(past eight such comments in one statement, only all-code and all-comment):
+(past four such comments in one statement, only all-code and all-comment):
 `DELETE FROM orders /*M!100100 WHERE id = 1 */` is asked about, since MySQL
 skips that comment and deletes every row. The price is one extra
 confirmation for a bounded statement such as `DELETE FROM t /*!50000 WHERE

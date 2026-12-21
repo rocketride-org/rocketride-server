@@ -166,7 +166,7 @@ const CTE_BODY = /^\s*as\s*(?:(?:not\s+)?materialized\s*)?\(/i;
 const CTE_MUTATIONS = ['update', 'delete'];
 
 /** Executable comments judged in every mix of code and comment (2^n readings). */
-const MAX_MIXED_COMMENTS = 8;
+const MAX_MIXED_COMMENTS = 4;
 
 // =============================================================================
 // HELPERS
