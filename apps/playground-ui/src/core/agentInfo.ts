@@ -119,9 +119,23 @@ export async function loadAgent(client: RocketRideClient, address: string): Prom
 		listing: listing ? { ...listing, ...(ownName ? { name: ownName } : {}) } : { name: ownName || nameFromAddress(answer.address) },
 		rung: answer.rung,
 		version: answer.version,
-		teamId: answer.teamId,
+		// An older server sends the team's id and no handle
+		team: (answer as { handle?: string }).handle || answer.teamId,
 		sources,
 		source: pickSource(sources, address, listing?.defaultSource),
 		parameters: (answer.parameters ?? []) as AgentParameter[],
 	};
+}
+
+/**
+ * The developer line: publisher, version, rung and team.
+ *
+ * @param agent - The agent.
+ * @returns The line.
+ */
+export function factsLine(agent: AgentInfo): string {
+	const parts = [agent.listing.publisher ?? agent.pipe.split('.')[0]];
+	parts.push(agent.version === null ? 'your Play run' : `v${agent.version}`);
+	if (agent.rung !== 'spec') parts.push(agent.rung === 'team' && agent.team ? agent.team : agent.rung);
+	return parts.join(' · ');
 }

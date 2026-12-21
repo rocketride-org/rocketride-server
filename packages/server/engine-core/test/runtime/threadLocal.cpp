@@ -21,32 +21,34 @@
 // SOFTWARE.
 // =============================================================================
 
-//
-//	Older libc abi fix
-//
-#include <apLib/ap.h>
+#include "test.h"
 
-extern "C" {
+// On Linux the C++ runtime asks glibc's __cxa_thread_atexit_impl to run these
+// destructors; a do-nothing definition of that name in the engine would take
+// over glibc's for the whole process, and none would run
+static Atomic<int> g_threadLocalsDestroyed;
 
-typedef void (*dtor_func)(void *);
+struct ThreadLocalDestroyCounter {
+    ~ThreadLocalDestroyCounter() noexcept { g_threadLocalsDestroyed++; }
+};
 
-// This function defines a weak symbol which will be bound if the
-// libc on the target system does not contain a 2.18 GLIBC export
-// for it. We define it as weak so on newer libc's it gets out of the way.
-// This function is what gets called when a thread exits, and there
-// are thread local storage items which need to be destructed. For
-// our engine app its not critical that we really destruct things
-// when threads exit as it is typical for the engine to fully exit
-// when that occurs (it just lives long enough to run some commands etc.).
-[[gnu::weak]] int __cxa_thread_atexit_impl(dtor_func func, void *obj,
-                                           void *dso_symbol) {
-    return 0;
+static void useThreadLocal() noexcept {
+    [[maybe_unused]] _thread_local ThreadLocalDestroyCounter counter;
 }
 
-// This is another problematic function which has an easy implementation
-// this was introduced in glibc-2.2 or somewhere abouts:
-// https://lwn.net/Articles/711013/
-ssize_t getrandom(void *buffer, size_t length, unsigned int flags) {
-    return syscall(SYS_getrandom, buffer, length, flags);
-}
+TEST_CASE("runtime::thread_local") {
+    g_threadLocalsDestroyed = 0;
+
+    SECTION("A std::thread's object is destroyed when the thread ends") {
+        std::thread thread(useThreadLocal);
+        thread.join();
+        REQUIRE(g_threadLocalsDestroyed == 1);
+    }
+
+    SECTION("An async::Thread's object is destroyed when the thread ends") {
+        async::Thread thread{_location, "threadLocal"};
+        REQUIRE(!thread.start([]() noexcept { useThreadLocal(); }));
+        REQUIRE(!thread.join());
+        REQUIRE(g_threadLocalsDestroyed == 1);
+    }
 }
