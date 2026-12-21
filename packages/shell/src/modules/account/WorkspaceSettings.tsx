@@ -28,10 +28,10 @@ import { AccountPaneContext, type AccountPane } from './accountPane';
 // =============================================================================
 
 /** The group, after Account. */
-export const WORKSPACE_GROUP = { id: 'workspace', label: 'Workspace' };
+const WORKSPACE_GROUP = { id: 'workspace', label: 'Workspace' };
 
 /** The group's place in the nav: after Account (10), before Agent Connections (25). */
-export const WORKSPACE_ORDER = 15;
+const WORKSPACE_ORDER = 15;
 
 /** The account provider, loaded when a pane first opens. */
 const AccountProvider = React.lazy(() => import('../../providers/AccountProvider'));
@@ -100,7 +100,7 @@ const NONE: readonly SettingsRichSection[] = [];
  * @param onChange - Subscribes to the events after which it may differ.
  * @returns The source.
  */
-export function workspaceSource(getIdentity: () => unknown, onChange: (listener: () => void) => () => void): SettingsSectionSource {
+function workspaceSource(getIdentity: () => unknown, onChange: (listener: () => void) => () => void): SettingsSectionSource {
 	return {
 		id: 'workspace',
 		getSections: () => (((getIdentity() as { capabilities?: readonly string[] } | null | undefined)?.capabilities ?? []).includes('saas') ? SECTIONS : NONE),

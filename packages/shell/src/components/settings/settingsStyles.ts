@@ -60,7 +60,7 @@ const C = {
 };
 
 /** The sheet's text. */
-export const SETTINGS_CSS = [
+const SETTINGS_CSS = [
 	// The dialog (cloud overlay only). The Desktop's: the scrim fades in, the panel rises, a phone gets the whole screen
 	`.rr-ovl-scrim{position:absolute;top:0;right:0;bottom:0;left:0;z-index:200;display:flex;align-items:center;justify-content:center}`,
 	`.rr-ovl-scrim::before{content:'';position:absolute;top:0;right:0;bottom:0;left:0;background:rgba(0,0,0,.45)}`,
@@ -227,7 +227,6 @@ export const SETTINGS_CSS = [
 	`.rr-set-secret{display:flex;align-items:center;margin-bottom:14px;padding:8px 8px 8px 12px;border-radius:${C.r};background:${C.soft}}`,
 	`.rr-set .rr-set-secret > * + *{margin-left:8px}`,
 	`.rr-set-secret code{flex:1;min-width:0;word-break:break-all;font:${T.small};font-family:var(--rr-font-mono, monospace)}`,
-	`.rr-set-mono{font-family:var(--rr-font-mono, monospace)}`,
 
 	// People and teams
 	`.rr-set-person{display:flex;align-items:center;padding:12px 0;border-top:1px solid ${C.line}}`,

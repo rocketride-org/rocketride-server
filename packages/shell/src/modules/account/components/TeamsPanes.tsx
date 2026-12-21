@@ -41,7 +41,7 @@ import { initials, PERMS } from './shared';
 // =============================================================================
 
 /** The id of the whole workspace's own page. */
-export const EVERYONE = '@org';
+const EVERYONE = '@org';
 
 /** The permissions a person gets on a team they are added to or invited into. */
 const TEAM_PERMS = ['task.control', 'task.monitor'];
@@ -52,7 +52,7 @@ const TEAM_PERMS = ['task.control', 'task.monitor'];
  * @param names - The names.
  * @returns The sentence.
  */
-export function nameList(names: readonly string[]): string {
+function nameList(names: readonly string[]): string {
 	if (names.length < 2) return names.join('');
 	return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
@@ -63,7 +63,7 @@ export function nameList(names: readonly string[]): string {
  * @param names - Full names.
  * @returns The line, or "No one yet".
  */
-export function shortNames(names: readonly string[]): string {
+function shortNames(names: readonly string[]): string {
 	const first = names.map((n) => n.trim().split(/\s+/)[0] ?? n);
 	if (!first.length) return 'No one yet';
 	return first.length <= 4 ? nameList(first) : `${first.slice(0, 3).join(', ')} and ${first.length - 3} more`;
@@ -76,7 +76,7 @@ export function shortNames(names: readonly string[]): string {
  * @param teamId - The team.
  * @returns Them, by name.
  */
-export function peopleOn(members: readonly MemberRecord[], teamId: string): MemberRecord[] {
+function peopleOn(members: readonly MemberRecord[], teamId: string): MemberRecord[] {
 	return members.filter((m) => m.status !== 'pending' && (m.teams ?? []).some((t) => t.id === teamId)).sort((a, b) => a.displayName.localeCompare(b.displayName));
 }
 
@@ -101,7 +101,7 @@ export function onlyOn(member: MemberRecord, teamId: string): boolean {
  * @param defaultId - The default team's id.
  * @returns The reason.
  */
-export function whyKeepTeam(teamId: string, teams: readonly TeamRecord[], defaultId: string | null | undefined): string {
+function whyKeepTeam(teamId: string, teams: readonly TeamRecord[], defaultId: string | null | undefined): string {
 	if (teams.length < 2) return 'A workspace needs at least one team.';
 	if (teamId === defaultId) return 'This is the default team. New people join it.';
 	return '';
@@ -321,7 +321,7 @@ export const TeamsPane: React.FC<ITeamsPaneProps> = (props) => {
  * @param props - Whether the reader is an admin, whether the layout pushes team apps, the default team's name, and the way to Workspaces.
  * @returns The lines.
  */
-export const TeamsHowList: React.FC<{ admin: boolean; pushes: boolean; defaultName: string; onWorkspaces?: (() => void) | undefined }> = ({ admin, pushes, defaultName, onWorkspaces }) => (
+const TeamsHowList: React.FC<{ admin: boolean; pushes: boolean; defaultName: string; onWorkspaces?: (() => void) | undefined }> = ({ admin, pushes, defaultName, onWorkspaces }) => (
 	<section className="rr-set-how" aria-label="How teams work">
 		<h5>How teams work</h5>
 		<ul>
@@ -572,7 +572,7 @@ interface IListApp {
  * @param listId - A team's id, or {@link EVERYONE}.
  * @returns The apps.
  */
-export function appsOfList(authUser: ConnectResult | null, listId: string): IListApp[] {
+function appsOfList(authUser: ConnectResult | null, listId: string): IListApp[] {
 	const mark = listId === EVERYONE ? 'org' : `team:${listId}`;
 	const ids = new Set<string>();
 	for (const g of authUser?.desktopLayout?.groups ?? []) for (const a of g.apps) if (a.by.includes(mark)) ids.add(a.id);

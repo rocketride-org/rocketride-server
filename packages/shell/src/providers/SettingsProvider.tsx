@@ -906,7 +906,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 				<ContentHeader
 					title="Settings"
 					subtitle={lockedAppId() ? "Only the values you change are saved. Everything else uses the app's default." : "Preferences for RocketRide and your installed apps. Only the values you change are saved. Everything else uses each app's default."}
-					actions={closeButton('')}
+					actions={closeButton()}
 				/>
 				<div className="rr-set-bar">
 					<input type="text" className="rr-set-input" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search settings" aria-label="Search settings" />
@@ -946,7 +946,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 				<header className="rr-set-head">
 					{backButton}
 					<h3 tabIndex={-1}>{shownTitle}</h3>
-					{closeButton('rr-set-x')}
+					{closeButton()}
 				</header>
 				{section}
 				{footer}

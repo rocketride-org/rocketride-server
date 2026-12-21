@@ -41,7 +41,7 @@ import { injectSettingsStyles } from '../components/settings/settingsStyles';
 import { useAuthUser } from '../hooks/useAuthUser';
 
 /** Where a request for a copy of your data goes. */
-export const DATA_REQUEST_ADDRESS = 'support@rocketride.ai';
+const DATA_REQUEST_ADDRESS = 'support@rocketride.ai';
 
 /**
  * The address of a data request: an email with its subject and body filled
@@ -50,7 +50,7 @@ export const DATA_REQUEST_ADDRESS = 'support@rocketride.ai';
  * @param email - The account's email.
  * @returns The mailto address.
  */
-export function dataRequestHref(email: string): string {
+function dataRequestHref(email: string): string {
 	return `mailto:${DATA_REQUEST_ADDRESS}?subject=${encodeURIComponent('Data request')}&body=${encodeURIComponent(`Please send me a copy of my RocketRide data.\n\nAccount: ${email}\n`)}`;
 }
 

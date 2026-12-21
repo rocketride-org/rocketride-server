@@ -57,7 +57,7 @@ export function planLine(held: boolean, admin: boolean, workspace: string, statu
  * @param plan - The platform plan.
  * @returns E.g. "1 January", or '' when the period is not known.
  */
-export function nextPeriodDay(plan: PlatformPlan): string {
+function nextPeriodDay(plan: PlatformPlan): string {
 	const a = plan.allowance;
 	if (!a?.periodStart) return '';
 	const start = new Date(a.periodStart);
@@ -75,7 +75,7 @@ export function nextPeriodDay(plan: PlatformPlan): string {
  * @param tokens - The workspace's balance.
  * @returns Its parts: the left count, then the rest of the sentence.
  */
-export function tokensLine(plan: PlatformPlan, tokens: number): { left: string; rest: string } {
+function tokensLine(plan: PlatformPlan, tokens: number): { left: string; rest: string } {
 	const left = formatCount(Math.max(0, tokens));
 	const allowance = plan.allowance?.tokens ?? null;
 	if (!allowance) return { left, rest: ' tokens left.' };
@@ -176,7 +176,7 @@ export const TokensCard: React.FC<ITokensCardProps> = ({ plan, tokens, onBuy }) 
  * @param item - The line.
  * @returns The month ("November 2026") and the words under it ("$140.00, paid").
  */
-export function invoiceWords(item: HistoryItem): { month: string; sub: string } {
+function invoiceWords(item: HistoryItem): { month: string; sub: string } {
 	const d = item.date ? new Date(item.date) : null;
 	const month = d && !Number.isNaN(d.getTime()) ? `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}` : item.description;
 	const amount = item.amountCents != null ? `$${(item.amountCents / 100).toFixed(2)}` : '';

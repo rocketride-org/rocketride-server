@@ -62,11 +62,6 @@ import { holdsPlatformPlan, isPlatformAppId, type PlatformPlan } from '../../bil
 // =============================================================================
 
 const styles = {
-	/** Vertical stack of the panel's cards (standard 16px rhythm). */
-	stack: {
-		display: 'block',
-	} as CSSProperties,
-
 	/** Error banner text above the cards. */
 	error: {
 		color: 'var(--rr-color-error)',
@@ -622,14 +617,14 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 
 	if (showEarnings && reads && earningsOpen) {
 		return (
-			<section style={styles.stack} className="rr-set-stack">
+			<section className="rr-set-stack">
 				<EarningsPanel reads={reads} refreshKey={creditBalance} />
 			</section>
 		);
 	}
 
 	return (
-		<section style={styles.stack} className="rr-set-stack">
+		<section className="rr-set-stack">
 			{/* Error banner */}
 			{error && <p style={styles.error}>{error}</p>}
 
