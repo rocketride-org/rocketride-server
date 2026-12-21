@@ -1466,6 +1466,29 @@ async def test_publish_requires_registry_version_int(registry, version):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('version', [True, False])
+@pytest.mark.parametrize(
+    ('sub', 'extra', 'refusal'),
+    [
+        ('submit', {}, 'version (registry version number) is required'),
+        ('withdraw', {}, 'version (registry version number) is required'),
+        ('build_log', {}, 'version (registry version number) is required'),
+        ('reply', {'message': 'hello'}, 'version must be a registry version integer when given'),
+    ],
+)
+async def test_review_verbs_refuse_a_bool_version(registry, quiet_push, sub, extra, refusal, version):
+    """Submit, withdraw, reply and build_log refuse a bool version: True would read as version 1."""
+    registry.add_version(1, '1.0.0', publisher_id='u1', state='submit')
+    # The developer org calls, so the refusal can only come from the version check
+    dev = _FakeConn(teams=_TEAMS, developer_id='acme')
+    result = await handle_deploy_app(dev, _request(sub, version=version, **extra))
+    assert result['success'] is False
+    assert refusal in result['message']
+    assert registry.versions[0]['state'] == 'submit'
+    assert registry.history == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'target', ['@nope', '=team/ghost', '@org', '=org/org1', 'Development', 't1', '@spec', '=user/someone-else', '']
 )
