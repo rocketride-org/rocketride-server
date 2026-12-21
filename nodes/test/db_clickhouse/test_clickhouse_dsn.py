@@ -101,7 +101,7 @@ def _resolve(conn_config):
 
 def _params(g, stored=None, **login):
     """The connection params of a node on ``stored``, with a fetched login of ``login`` over a default one."""
-    g.connection = {'host': 'h', 'user': 'default', 'password': '', 'tls': '', **login}
+    g.login = {'host': 'h', 'user': 'default', 'password': '', 'tls': '', **login}
     return g._connection_params(_resolve(stored or {}))
 
 
@@ -127,7 +127,7 @@ def test_connection_params_defaults_and_nulls(g):
 
 def test_connection_params_with_no_fetched_connection_is_refused(g):
     """The params are never built from anything but the fetched connection."""
-    g.connection = None
+    g.login = None
     with pytest.raises(ValueError, match='none was fetched'):
         g._connection_params(_resolve({}))
 

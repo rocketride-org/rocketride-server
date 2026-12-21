@@ -161,10 +161,22 @@ def test_the_node_fetches_its_connection_once_and_logs_in_with_it(IGlobal, engin
     ]
     # The database and the table are still the node's own
     assert (node.database, node.table) == ('analytics', 'events')
-    assert node.connection is not None
+    assert node.login is not None
 
     node.endGlobal()
-    assert node.connection is None
+    assert node.login is None
+
+
+def test_the_started_node_keeps_the_base_connection_free_so_its_statements_are_checked(IGlobal, engines):
+    """The login is held apart from the base's ``connection``, which ``check_databases`` reads for a Credential."""
+    node = _node(IGlobal, STORED, StandInServer({'clickhouse': CLOUD}), engines)
+    node.beginGlobal()
+    try:
+        assert node.connection is None
+        # A node with no Credential is not checked: the statement passes
+        node.check_databases('SELECT 1')
+    finally:
+        node.endGlobal()
 
 
 def test_the_node_has_no_code_path_for_a_host_or_login_of_its_own(IGlobal, engines):
@@ -261,7 +273,7 @@ def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_builds_no_e
 
     assert 'Settings > Agent Connections' in str(raised.value)
     assert engines == []
-    assert node.connection is None
+    assert node.login is None
 
 
 def test_no_connection_in_the_run_is_refused_in_the_servers_words(IGlobal, engines):
@@ -286,7 +298,7 @@ def test_a_connection_host_written_as_a_url_is_refused_in_words(IGlobal, engines
 
     assert SECRET not in str(raised.value)
     assert engines == []
-    assert node.connection is None
+    assert node.login is None
 
 
 @pytest.mark.parametrize(
@@ -311,7 +323,7 @@ def test_a_connection_host_holding_dsn_delimiters_is_refused_before_any_engine(I
     assert SECRET not in str(raised.value)
     assert 'evil.example' not in str(raised.value)
     assert engines == []
-    assert node.connection is None
+    assert node.login is None
 
 
 def test_a_plain_native_host_on_this_machine_is_allowed_with_a_password(IGlobal, engines):
@@ -345,4 +357,4 @@ def test_a_start_that_fails_after_the_fetch_lets_the_login_go(IGlobal, engines):
     with pytest.raises(ConnectionError):
         node.beginGlobal()
 
-    assert node.connection is None
+    assert node.login is None

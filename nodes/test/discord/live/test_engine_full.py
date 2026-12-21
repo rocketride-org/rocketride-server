@@ -308,9 +308,10 @@ def _with_capture(
                 'host': address.hostname,
                 'port': address.port or 5432,
                 'user': user or PG_USER,
+                'mayWrite': True,
             },
             secret_fields={'password': PG_PASSWORD},
-            scopes=['write', PG_DATABASE],
+            scopes={'database': [PG_DATABASE]},
         ),
         timeout=60,
     )
