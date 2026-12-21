@@ -52,11 +52,10 @@ test('runRowKey: focuses or activates the row and prevents the default only for 
 	assert.deepEqual(calls, ['focus:2', 'activate:3']);
 });
 
-test('rowFocusOf remembers position on the page, key and order among all rows', () => {
-	const all = fakeRows('x', 'y', 'a', 'b', 'c');
-	const page = all.slice(2);
-	assert.deepEqual(rowFocusOf(page[1].el, page, all), { el: page[1].el, index: 1, key: 'b', order: 3 });
-	assert.equal(rowFocusOf(holder, page, all), null);
+test('rowFocusOf remembers position on the page and key', () => {
+	const page = fakeRows('a', 'b', 'c');
+	assert.deepEqual(rowFocusOf(page[1].el, page), { el: page[1].el, index: 1, key: 'b' });
+	assert.equal(rowFocusOf(holder, page), null);
 });
 
 test('focusRow scrolls in then focuses (no tab stop); with scroll off it focuses in place', async () => {

@@ -803,9 +803,7 @@ the focused row (data replace, sort, filter, page turn, `deleteRow`), focus
 returns to the same row if its Tabulator index value (`id` unless
 `options.index` names another field) is still displayed, else to the row
 now in its place, else to the row before, without scrolling it into view
-(a row scrolled too far off to be drawn leaves focus on the row area). On a
-paginated grid that order runs across pages: removing the only row of the last page focuses the last
-row of the page the grid falls back to.
+(a row scrolled too far off to be drawn leaves focus on the row area).
 Grids without this prop are unchanged.
 
 | Prop | Type | Dir | Note |

@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyRowKey, keyboardGridAttributes, nextRowIndex, pageStep, resolveFocusIndex, resolveRefocus } from './rowKeyboard';
+import { classifyRowKey, keyboardGridAttributes, nextRowIndex, pageStep, resolveFocusIndex } from './rowKeyboard';
 
 const on = { activatable: true };
 
@@ -60,19 +60,4 @@ test('resolveFocusIndex: same row by key, else the neighbour by position; a miss
 	assert.equal(resolveFocusIndex({ index: 0, key: undefined }, ['a', undefined]), 0);
 	assert.equal(resolveFocusIndex({ index: -1, key: 'z' }, ['a', 'b']), 0);
 	assert.equal(resolveFocusIndex({ index: 0, key: 'a' }, []), -1);
-});
-
-/** Keys from..to inclusive. */
-function range(from: number, to: number): number[] {
-	return Array.from({ length: to - from + 1 }, (_, i) => from + i);
-}
-
-test('resolveRefocus: the neighbour in the whole row order across pages, waiting while the page shown is empty', () => {
-	// 21 rows, 10 a page: row 21 (order 20) removed, page 2 now shows 11-20.
-	assert.equal(resolveRefocus({ index: 0, key: 21, order: 20 }, range(11, 20), range(1, 20)), 9);
-	assert.equal(resolveRefocus({ index: 4, key: 15, order: 14 }, [...range(11, 14), ...range(16, 21)], [...range(1, 14), ...range(16, 21)]), 4);
-	assert.equal(resolveRefocus({ index: 0, key: 21, order: 20 }, [], range(1, 20)), 'wait');
-	assert.equal(resolveRefocus({ index: 0, key: 1, order: 0 }, [], []), -1);
-	assert.equal(resolveRefocus({ index: 3, key: 4, order: 3 }, [9, 4, 7], range(1, 9)), 1);
-	assert.equal(resolveRefocus({ index: 2, key: undefined, order: 12 }, [undefined, undefined], [undefined, undefined]), 1);
 });

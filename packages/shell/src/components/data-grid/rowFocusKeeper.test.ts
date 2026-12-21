@@ -10,13 +10,12 @@ import type { RememberedRowFocus } from './rowKeyboardWiring';
 import { fakeElement, fakeRows } from './testRowFakes';
 import type { FakeRow } from './testRowFakes';
 
-/** A grid showing `initial` (of `all`) with the row at `focusedIndex` focused. */
-function keeperHost(initial: FakeRow[], focusedIndex: number, all: FakeRow[] = initial) {
+/** A grid showing `initial` with the row at `focusedIndex` focused. */
+function keeperHost(initial: FakeRow[], focusedIndex: number) {
 	const focused = initial[focusedIndex];
 	const state = {
 		rows: initial,
-		all,
-		remembered: { el: focused.el, index: focusedIndex, key: focused.key, order: all.indexOf(focused) } as RememberedRowFocus,
+		remembered: { el: focused.el, index: focusedIndex, key: focused.key } as RememberedRowFocus,
 		active: focused.el as unknown,
 		calls: [] as string[],
 		focusOptions: [] as unknown[],
@@ -27,7 +26,6 @@ function keeperHost(initial: FakeRow[], focusedIndex: number, all: FakeRow[] = i
 		hasFocus: (el: unknown) => state.active === el,
 		focusIsFree: () => state.active === null,
 		rows: () => state.rows,
-		activeRows: () => state.all,
 		focusRow: (row: FakeRow, options?: { scroll?: boolean }) => {
 			state.calls.push(`row:${String(row.key)}`);
 			state.focusOptions.push(options);
@@ -43,7 +41,6 @@ function redraw(h: ReturnType<typeof keeperHost>, rows: FakeRow[]): void {
 	h.keeper.capture();
 	h.keeper.renderStarted();
 	h.state.rows = rows;
-	h.state.all = rows;
 	h.state.active = null;
 	h.keeper.renderComplete();
 }
@@ -62,24 +59,6 @@ test('the keeper refocuses the neighbour of a removed row, unscrolled, or the ho
 	const only = keeperHost(fakeRows(1), 0);
 	redraw(only, []);
 	assert.deepEqual(only.state.calls, ['holder']);
-});
-
-test("deleting the last page's only row waits one render for the page fallback, then the holder if it stays empty", () => {
-	for (const fallsBack of [true, false]) {
-		// 21 rows, 10 a page, page 3 shown: row 21 alone, focused.
-		const all = fakeRows(...Array.from({ length: 21 }, (_, i) => i + 1));
-		const h = keeperHost([all[20]], 0, all);
-		h.state.all = all.slice(0, 20);
-		h.keeper.renderStarted();
-		h.state.rows = [];
-		h.state.active = null;
-		h.keeper.renderComplete();
-		assert.deepEqual(h.state.calls, []);
-		h.keeper.renderStarted();
-		if (fallsBack) h.state.rows = all.slice(10, 20);
-		h.keeper.renderComplete();
-		assert.deepEqual(h.state.calls, [fallsBack ? 'row:20' : 'holder']);
-	}
 });
 
 test('nested renders refocus once, when the outermost completes', () => {
