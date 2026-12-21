@@ -66,9 +66,10 @@ MAX_PACKAGE_PYTHON_BYTES = 4 * 1024 * 1024
 # longest line of the repo's own Python is under 1 KiB
 MAX_PYTHON_LINE_BYTES = 16 * 1024
 
-# The most f-string replacement fields (``{...}`` inside an f-string) a .py file may hold: a limit on what the
-# compile check works through, which bounds the time it takes (a module at the 1 MiB limit compiles in under a
-# second at the cap). The most any .py file of the build's nodes holds is 108
+# The most braces inside f-strings a .py file may hold: each replacement field (``{...}``) opens one, and so does a
+# dict or set written inside a field. A limit on what the compile check works through, which bounds the time it
+# takes (a module at the 1 MiB limit compiles in under a second at the cap). The most any .py file of the build's
+# nodes holds is 108
 MAX_PYTHON_FSTRING_FIELDS = 2000
 
 # The node's IInstance, as a module or as a package: the engine imports nodes.<module>.IInstance for every instance
@@ -525,7 +526,7 @@ class _UnreadableSource(Exception):
 
 
 class _TooManyFields(Exception):
-    """A source with more than ``MAX_PYTHON_FSTRING_FIELDS`` f-string replacement fields; the message is the count."""
+    """A source with more than ``MAX_PYTHON_FSTRING_FIELDS`` braces inside f-strings; the message is the count."""
 
 
 # The tokens that open and close an f-string (Python 3.12 on); none before
@@ -558,7 +559,7 @@ class _Tokens:
     The kind is ``NAME`` (the text normalised as Python normalises an identifier), ``OP``, or ``''`` for any
     other token (a string, a number, the end of a statement); comments and line breaks inside brackets are
     dropped. A source Python cannot tokenize ends where its tokens stop, and ``failure`` says why. ``fields``
-    counts the f-string replacement fields of every token read.
+    counts the braces inside f-strings of every token read (a field's and those of a literal in it).
     """
 
     _DROPPED = (tokenize.COMMENT, tokenize.NL, tokenize.ENCODING)
@@ -661,7 +662,7 @@ def _imports_of(source: bytes, depth: int) -> Tuple[List[str], bool]:
 
     Raises:
         _UnreadableSource: Python cannot tokenize the source.
-        _TooManyFields: The source holds more than ``MAX_PYTHON_FSTRING_FIELDS`` f-string replacement fields.
+        _TooManyFields: The source holds more than ``MAX_PYTHON_FSTRING_FIELDS`` braces inside f-strings.
     """
     found: List[str] = []
     above = False
@@ -728,7 +729,7 @@ def _foreign_import(archive: zipfile.ZipFile, files: Dict[str, zipfile.ZipInfo],
     package whose ``.py`` files hold more than ``MAX_PACKAGE_PYTHON_BYTES`` together is refused before any is
     read, and a ``.py`` file with a line over ``MAX_PYTHON_LINE_BYTES`` or that Python cannot tokenize is
     refused: its imports could not be read. A ``.py`` file with more than ``MAX_PYTHON_FSTRING_FIELDS``
-    f-string replacement fields is refused; this runs before the compile check of any module.
+    braces inside f-strings is refused; this runs before the compile check of any module.
 
     Args:
         archive: The package.
@@ -757,8 +758,9 @@ def _foreign_import(archive: zipfile.ZipFile, files: Dict[str, zipfile.ZipInfo],
             return f'{name} does not compile ({e}): the upload reads every .py file of a node for its imports'
         except _TooManyFields as e:
             return (
-                f'{name} holds {e} f-string replacement fields, over the {MAX_PYTHON_FSTRING_FIELDS} a .py file of '
-                'a node may hold: a limit that bounds the time the upload check takes'
+                f'{name} holds {e} braces inside f-strings (each replacement field opens one, as does a dict or set in '
+                f'a field), over the {MAX_PYTHON_FSTRING_FIELDS} a .py file of a node may hold: a limit that bounds '
+                'the time the upload check takes'
             )
         if above:
             return f'{name} imports from above the nodes folder: a node may import only its own folder and nodes.core'

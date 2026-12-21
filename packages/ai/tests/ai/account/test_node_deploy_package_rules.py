@@ -255,10 +255,15 @@ def _with_fields(count):
 def test_a_file_at_the_fstring_field_limit_is_accepted_and_one_over_refused():
     limit = node_deploy.MAX_PYTHON_FSTRING_FIELDS
     assert _inspect(_package(files={'helper.py': _with_fields(limit)}))['nodeId'] == 'acme.echo'
-    with pytest.raises(
-        node_deploy.NodePackageInvalid, match=f'helper.py holds {limit + 1} f-string replacement fields'
-    ):
+    with pytest.raises(node_deploy.NodePackageInvalid, match=f'helper.py holds {limit + 1} braces inside f-strings'):
         _inspect(_package(files={'helper.py': _with_fields(limit + 1)}))
+
+
+def test_the_fstring_limit_counts_the_braces_of_a_literal_inside_a_field():
+    # One replacement field holding a list of 2,000 dicts: 2,001 braces inside the f-string
+    source = 'x = f"{[' + '{},' * node_deploy.MAX_PYTHON_FSTRING_FIELDS + ']}"\n'
+    with pytest.raises(node_deploy.NodePackageInvalid, match='helper.py holds 2001 braces inside f-strings'):
+        _inspect(_package(files={'helper.py': source}))
 
 
 def test_a_module_over_the_fstring_field_limit_is_refused_before_it_is_compiled(monkeypatch):
@@ -266,7 +271,7 @@ def test_a_module_over_the_fstring_field_limit_is_refused_before_it_is_compiled(
     real_compile = compile
     monkeypatch.setattr('builtins.compile', lambda *a, **k: compiled.append(a[1]) or real_compile(*a, **k))
     package = _package(files={'IInstance.py': _with_fields(node_deploy.MAX_PYTHON_FSTRING_FIELDS + 1)})
-    with pytest.raises(node_deploy.NodePackageInvalid, match='IInstance.py holds .* f-string replacement fields'):
+    with pytest.raises(node_deploy.NodePackageInvalid, match='IInstance.py holds .* braces inside f-strings'):
         _inspect(package)
     assert compiled == []
 
@@ -420,6 +425,7 @@ def _assert_grows_linearly(work_on):
         'one-f-string-field-a-line',
     ],
 )
+@pytest.mark.full
 def test_reading_a_source_for_its_imports_takes_time_in_its_size(head, unit, tail):
     def read(times):
         # The whole source is read before a count over the f-string field limit is refused
@@ -432,6 +438,7 @@ def test_reading_a_source_for_its_imports_takes_time_in_its_size(head, unit, tai
     _assert_grows_linearly(read)
 
 
+@pytest.mark.full
 def test_checking_entry_names_takes_time_in_their_number():
     names = [f'acme__echo/{"d" * 200}/{i}.txt' for i in range(250)]
     _assert_grows_linearly(lambda times: node_deploy._unwritable_entry(names * times))

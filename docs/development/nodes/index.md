@@ -975,9 +975,9 @@ the first has stopped.
   The upload reads every `.py` file for its import statements, so a package
   may hold at most 4 MiB of Python source in all (the largest node the build
   ships holds under 0.4 MiB), a `.py` line at most 16 KiB (the longest in the
-  repo is under 1 KiB), and a `.py` file at most 2,000 f-string replacement
-  fields (`{...}` inside an f-string; the most in any file of the build's
-  nodes is 108), limits that bound the time the upload check takes. A `.py`
+  repo is under 1 KiB), and a `.py` file at most 2,000 braces inside
+  f-strings (each replacement field `{...}` opens one, as does a dict or set
+  written in a field; the most in any file of the build's nodes is 108), limits that bound the time the upload check takes. A `.py`
   file Python cannot tokenize (an unclosed bracket or string, a bad encoding)
   is refused as not compiling.
 - **Publish.** `--deploy-to @me` or a team on the upload, or
