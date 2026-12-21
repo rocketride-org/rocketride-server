@@ -1141,9 +1141,12 @@ def test_the_start_up_phase_ends_whatever_the_install_did(monkeypatch, tmp_path)
     monkeypatch.setattr(node, '_install_nodes', refused)
     # What the run unpacked before the refusal is taken away again: its requirements were never compiled with
     # the nodes already there, and every later engine start compiles from the whole folder
+    from ai.common import node_packages
+
     unpacked = tmp_path / 'acme__first'
     unpacked.mkdir()
-    monkeypatch.setattr(node, '_installed_now', [str(unpacked)])
+    (unpacked / node_packages.DIGEST_FILE).write_text('sha-first')
+    monkeypatch.setattr(node, '_installed_now', [(str(unpacked), 'sha-first')])
     with pytest.raises(node.TaskNodesError):
         node._open_channel_and_install(listening)
     assert signals == [('1',), 'install', ('2',)]
@@ -1239,6 +1242,8 @@ def test_a_run_whose_nodes_cannot_be_installed_takes_away_the_folders_it_unpacke
     """Left there, the folder would fail the compile of every later engine start, the server's too."""
     import depends
 
+    from ai.common import node_packages
+
     def conflict(*args, **kwargs):
         raise depends.RequirementsConflict('acme__b cannot be installed with the engine: Because shared==1')
 
@@ -1248,7 +1253,8 @@ def test_a_run_whose_nodes_cannot_be_installed_takes_away_the_folders_it_unpacke
     for folder in (before, brought):
         folder.mkdir()
         (folder / 'requirements.txt').write_text('shared==1\n')
-    monkeypatch.setattr(node, '_installed_now', [str(brought)])
+    (brought / node_packages.DIGEST_FILE).write_text('sha-b')
+    monkeypatch.setattr(node, '_installed_now', [(str(brought), 'sha-b')])
 
     with pytest.raises(node.TaskRequirementsError):
         node._compile_requirements(None)

@@ -8,7 +8,7 @@ import sys
 import asyncio
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple
 
 # Remove auto-added script directory to avoid import conflicts with the ai package
 if sys.path and (sys.path[0].endswith('ai') or sys.path[0].endswith('ai\\') or sys.path[0].endswith('ai/')):
@@ -753,7 +753,7 @@ def _install_nodes() -> Optional[List[str]]:
 
 
 #: The node folders (and their installed digests) this run unpacked (``_install_nodes``), for ``_remove_installed``
-_installed_now: List[Union[Tuple[str, str], str]] = []
+_installed_now: List[Tuple[str, str]] = []
 
 
 def _remove_installed() -> None:
@@ -767,11 +767,7 @@ def _remove_installed() -> None:
     from ai.common import node_packages
 
     while _installed_now:
-        entry = _installed_now.pop()
-        if isinstance(entry, tuple):
-            folder, expected_sha = entry
-        else:
-            folder, expected_sha = entry, None
+        folder, expected_sha = _installed_now.pop()
         parent = os.path.dirname(folder)
         module = os.path.basename(folder)
         if not parent or not module or not os.path.exists(folder):
@@ -783,14 +779,13 @@ def _remove_installed() -> None:
             debug(f'skipped removing {folder}: could not lock shared folder ({e})')
             continue
         try:
-            if expected_sha is not None:
-                try:
-                    current = node_packages.digest_of(folder)
-                except (OSError, UnicodeDecodeError):
-                    current = None
-                if current != expected_sha:
-                    debug(f'kept {folder}: replaced by another run since this run installed it')
-                    continue
+            try:
+                current = node_packages.digest_of(folder)
+            except (OSError, UnicodeDecodeError):
+                current = None
+            if current != expected_sha:
+                debug(f'kept {folder}: replaced by another run since this run installed it')
+                continue
             shutil.rmtree(folder, ignore_errors=True)
             debug(f'removed {folder}: its requirements could not be compiled with the nodes already here')
         finally:
