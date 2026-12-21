@@ -45,7 +45,7 @@ interface PrefsHostOpMap extends ShellOpMap {
  * @param store - The manager.
  * @returns The `shell.setPref` and `shell.updateSetting` implementations.
  */
-export function prefsWriteOps(store: WorkspaceStore): Pick<OpImplTable<PrefsHostOpMap>, 'shell.setPref' | 'shell.updateSetting'> {
+export function prefsWriteOps(store: WorkspaceStore): Required<Pick<OpImplTable<PrefsHostOpMap>, 'shell.setPref' | 'shell.updateSetting'>> {
 	return {
 		'shell.setPref': async (p) => {
 			void store.ensurePartition(p.partition);
