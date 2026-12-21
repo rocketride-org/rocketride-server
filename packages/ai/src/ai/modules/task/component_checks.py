@@ -473,6 +473,13 @@ def source_endpoint_problems(pipeline: Dict[str, Any], sources: Iterable[str]) -
     ``nodes.tool_pipe.IEndpoint`` import. Refusing it here keeps validate, publish, and start in agreement with a
     clear explanation.
 
+    This rule covers ``tool_pipe`` only, on purpose. Nothing in a node's definition says whether it ships an
+    ``IEndpoint``: ``register: filter`` does not (the ``store_*`` vector stores, ``reducto`` and
+    ``rocketride_vector`` register as filters and do ship one), and the C++ sources (``filesys``, the object stores)
+    have no Python ``IEndpoint`` at all. Telling would mean importing the node's code, which validate and publish do
+    not do, and a published node's code may not be on this server. Other filter-only nodes named as the source
+    still fail at start, with the engine's import error.
+
     Args:
         pipeline: The whole pipeline (``components``).
         sources: The entry source component ids to check.

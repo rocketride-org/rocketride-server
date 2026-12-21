@@ -6839,7 +6839,9 @@ class TaskServer(DAPBase):
         # Step 0b: the parameters map against the nodes it targets, now that their definitions are known
         _require_valid_parameters(control.pipeline)
 
-        # Step 0c: a top-level source must be an endpoint, not a filter-only node (such as tool_pipe)
+        # Step 0c: tool_pipe, an inline tool filter with no endpoint, cannot be the top-level source.
+        # Only tool_pipe: a node's definition does not say whether it ships an IEndpoint
+        # (source_endpoint_problems says why); another filter-only source fails at start
         source_problems = source_endpoint_problems(control.pipeline, [control.source])
         if source_problems:
             raise TaskError(TaskError.INVALID_ARGUMENT, source_problems[0]['message'], field='source')
