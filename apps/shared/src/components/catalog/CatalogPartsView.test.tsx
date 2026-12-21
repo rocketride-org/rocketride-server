@@ -11,7 +11,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { AppManifestEntry } from 'shell';
 
-import { CatalogParts, nothingToAddLine, partsLabel, resultsLine, type ICatalogPartsProps } from './CatalogPartsView';
+import { CatalogParts, nothingToAddLine, partsLabel, resultsLine, showsPrice, type ICatalogPartsProps } from './CatalogPartsView';
 import { catalogActionLabel } from './catalogAction';
 import type { Shelf } from './catalogParts';
 import { SHELL_PALETTE } from './palette';
@@ -137,4 +137,24 @@ test('nothing found: the line, Clear search and a start', () => {
 	assert.equal(resultsLine(0), 'Nothing matches');
 	assert.equal(resultsLine(1), '1 result');
 	assert.equal(resultsLine(3), '3 results');
+});
+
+test("a paid row's button is its price, never Subscribe or Request permission", () => {
+	const prices = [{ amountCents: 1200, currency: 'usd', interval: 'month' }];
+	const app = entry('zeta.pro', { mode: 'subscription', appStatus: 'unsubscribed', appPrices: prices });
+	// An admin would subscribe
+	assert.ok(showsPrice(app, admin));
+	const html = render([app]);
+	assert.match(html, />\$12 a month<\/button>/);
+	assert.doesNotMatch(html, /Subscribe|Request permission/);
+	// A member would ask the workspace, even with a request already open
+	const member = { organization: { name: 'Acme Tools', permissions: [] }, desktopLayout: { push: true }, apps: [] };
+	assert.ok(showsPrice(app, member));
+	const asMember = render([app], { identity: member, getCtaLabel: (a) => catalogActionLabel(a, member, '2026-12-01T00:00:00Z') });
+	assert.match(asMember, />\$12 a month<\/button>/);
+	assert.doesNotMatch(asMember, /Subscribe|Request permission|Requested/);
+	// No prices sent: Paid
+	assert.match(render([entry('zeta.pro', { mode: 'subscription', appStatus: 'unsubscribed' })]), />Paid<\/button>/);
+	// A free row keeps its action
+	assert.ok(!showsPrice(entry('zeta.alpha'), admin));
 });

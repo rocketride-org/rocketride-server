@@ -27,6 +27,8 @@ import type { AppManifestEntry } from 'shell';
 export type ListingEntry = AppManifestEntry & {
 	/** The publishing workspace's public name; absent = show the developer id. */
 	publisherName?: string;
+	/** The entry's active prices, sent for a subscription or paywall entry. */
+	appPrices?: { amountCents: number; currency: string; interval: string; nickname?: string }[];
 };
 
 /** The publisher as the line draws it. */

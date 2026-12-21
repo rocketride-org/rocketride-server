@@ -16,8 +16,11 @@
 
 import React, { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { Search, X } from 'lucide-react';
+import { checkoutAppOf } from 'shell';
 import type { AppManifestEntry } from 'shell';
 import { AppListRow } from './AppListRow';
+import { catalogActionRoute } from './catalogAction';
+import { priceWords } from './catalogPrice';
 import { catalogParts, searchResults, START_HERE_MAX, type PartsEntry, type Shelf } from './catalogParts';
 import { iconOf, type ICatalogPalette } from './palette';
 
@@ -89,6 +92,22 @@ export interface ICatalogPartsProps {
  */
 export function partsLabel(label: string): string {
 	return label === 'Get App' || label === 'Get Agent' ? 'Add' : label;
+}
+
+/**
+ * Whether an entry's row shows its price: a paid app the viewer would
+ * subscribe to (its own subscription, not a dev tool locked by the plan) or
+ * ask the workspace for. The row's button then opens the listing, where the
+ * choice is made. Read with no open request, so a member's row never reads
+ * "Requested".
+ *
+ * @param app - The catalog entry.
+ * @param identity - The signed-in viewer.
+ * @returns True when the row's button is the price.
+ */
+export function showsPrice(app: AppManifestEntry, identity: unknown): boolean {
+	const route = catalogActionRoute(app, identity);
+	return route === 'request' || (route === 'checkout' && checkoutAppOf(app).id === app.id);
 }
 
 /**
@@ -250,7 +269,12 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = ({ t, entries, identit
 		searchRef.current?.focus();
 	};
 
-	const labelOf = useCallback((app: AppManifestEntry) => partsLabel(getCtaLabel(app)), [getCtaLabel]);
+	// A paid row's button is its price and opens the listing; any other is the picker's action
+	const labelOf = useCallback(
+		(app: AppManifestEntry) => (showsPrice(app, identity) ? (priceWords(app) ?? 'Paid') : partsLabel(getCtaLabel(app))),
+		[getCtaLabel, identity],
+	);
+	const ctaOf = useCallback((app: AppManifestEntry) => (showsPrice(app, identity) ? onOpen(app) : onCta(app)), [identity, onOpen, onCta]);
 
 	// Left and Right move along the switch, as a tab list does
 	const onSwitchKey = (e: React.KeyboardEvent) => {
@@ -350,13 +374,13 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = ({ t, entries, identit
 							{results.desk.length > 0 && (
 								<div style={{ margin: '0 0 32px' }}>
 									<PartHeading t={t} title="On your Desktop" />
-									<RowBox t={t} entries={results.desk} onOpen={onOpen} labelOf={labelOf} onCta={onCta} />
+									<RowBox t={t} entries={results.desk} onOpen={onOpen} labelOf={labelOf} onCta={ctaOf} />
 								</div>
 							)}
 							{results.cat.length > 0 && (
 								<div style={{ margin: '0 0 32px' }}>
 									<PartHeading t={t} title="In the Catalog" />
-									<RowBox t={t} entries={results.cat} onOpen={onOpen} labelOf={labelOf} onCta={onCta} />
+									<RowBox t={t} entries={results.cat} onOpen={onOpen} labelOf={labelOf} onCta={ctaOf} />
 								</div>
 							)}
 						</>
@@ -378,7 +402,7 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = ({ t, entries, identit
 								entries={parts.start.length > 0 ? parts.start : parts.rest.slice(0, START_HERE_MAX)}
 								labelOf={labelOf}
 								onOpen={onOpen}
-								onCta={onCta}
+								onCta={ctaOf}
 							/>
 						</div>
 					)
@@ -388,7 +412,7 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = ({ t, entries, identit
 					{parts.made.length > 0 && (
 						<div style={{ margin: '0 0 32px' }}>
 							<PartHeading t={t} title="Made here" line={workspaceName} />
-							<RowBox t={t} entries={parts.made} onOpen={onOpen} labelOf={labelOf} onCta={onCta} />
+							<RowBox t={t} entries={parts.made} onOpen={onOpen} labelOf={labelOf} onCta={ctaOf} />
 						</div>
 					)}
 
@@ -396,14 +420,14 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = ({ t, entries, identit
 					{parts.start.length > 0 && (
 						<div style={{ margin: '0 0 32px' }}>
 							<PartHeading t={t} title="Start here" line="Ready to use. Nothing to connect." />
-							<TileGrid t={t} isMobile={isMobile} entries={parts.start} labelOf={labelOf} onOpen={onOpen} onCta={onCta} />
+							<TileGrid t={t} isMobile={isMobile} entries={parts.start} labelOf={labelOf} onOpen={onOpen} onCta={ctaOf} />
 						</div>
 					)}
 
 					{/* The plain list, A to Z as the catalog sends it */}
 					{parts.rest.length > 0 && (
 						<div style={{ margin: '0 0 32px' }}>
-							<RowBox t={t} entries={parts.rest} onOpen={onOpen} labelOf={labelOf} onCta={onCta} />
+							<RowBox t={t} entries={parts.rest} onOpen={onOpen} labelOf={labelOf} onCta={ctaOf} />
 						</div>
 					)}
 
@@ -430,7 +454,7 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = ({ t, entries, identit
 							</p>
 							{ownedOpen && (
 								<div style={{ margin: '12px 0 0' }}>
-									<RowBox t={t} id={ownedId} entries={parts.owned} onOpen={onOpen} labelOf={labelOf} onCta={onCta} />
+									<RowBox t={t} id={ownedId} entries={parts.owned} onOpen={onOpen} labelOf={labelOf} onCta={ctaOf} />
 								</div>
 							)}
 						</div>

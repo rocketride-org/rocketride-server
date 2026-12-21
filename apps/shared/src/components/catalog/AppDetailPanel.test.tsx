@@ -135,3 +135,14 @@ test('a listing address the catalog does not hold says so and leads back to the 
 	assert.match(html, /Nothing you can open lives at this address\./);
 	assert.match(html, /Go to the Catalog/);
 });
+
+test('the price line draws each part unbroken, with a dot between parts', () => {
+	const appPrices = [{ amountCents: 1200, currency: 'usd', interval: 'month' }];
+	const html = variantHtml('drawer', { mode: 'subscription', appStatus: 'unsubscribed', appPrices } as Partial<AppManifestEntry>, { workspaceName: 'Acme Tools' });
+	assert.match(html, /<span style="white-space:nowrap;[^"]*font-weight:600">\$12 a month<\/span><span aria-hidden="true"> · <\/span><span style="white-space:nowrap">Billed to Acme Tools<\/span>/);
+	assert.match(html, /Sold by RocketRide on behalf of acme\./);
+	assert.doesNotMatch(html, />Subscription</);
+	const free = variantHtml('drawer');
+	assert.match(free, /<span style="white-space:nowrap;[^"]*">Free<\/span>/);
+	assert.doesNotMatch(free, /Sold by/);
+});

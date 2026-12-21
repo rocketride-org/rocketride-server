@@ -384,6 +384,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 						onCancelRequest={requests.has(listingShown.entry.id) ? () => void cancel(listingShown.entry.id).catch((err: unknown) => console.log('[CatalogPicker] cancel failed:', err)) : undefined}
 						notice={!canLaunchEntry(shellApi, listingShown.entry) ? AGENT_HOST_NOTICE : undefined}
 						isMobile={isMobile}
+						workspaceName={viewerWorkspace?.name}
 					/>
 				) : listingShown.kind === 'loading' ? (
 					<div style={{ paddingTop: 20 }}>
@@ -492,6 +493,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 				onCancelRequest={detailApp && requests.has(detailApp.id) ? () => void cancel(detailApp.id).catch((err: unknown) => console.log('[CatalogPicker] cancel failed:', err)) : undefined}
 				notice={detailApp && !canLaunchEntry(shellApi, detailApp) ? AGENT_HOST_NOTICE : undefined}
 				isMobile={isMobile}
+				workspaceName={viewerWorkspace?.name}
 			/>
 		</div>
 	);

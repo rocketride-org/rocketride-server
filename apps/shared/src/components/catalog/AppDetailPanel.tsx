@@ -19,6 +19,7 @@ import { iconOf, type ICatalogPalette } from './palette';
 import { canLaunchEntry, entryLabel, isAgentEntry, type LaunchSurface } from './agentEntry';
 import { agentApi, type AgentApi, type ApiRow } from './agentApi';
 import { costStatOf } from './costPer1k';
+import { priceLine, soldByLine } from './catalogPrice';
 import type { ListingEntry } from './listingPublisher';
 import { PublisherByline } from './PublisherByline';
 import EndpointInfoModal from '../../tools/pipelines/components/pipeline-actions/EndpointInfoModal';
@@ -73,6 +74,8 @@ interface AppDetailPanelProps {
 	 * no scroll lock, no public counts).
 	 */
 	variant?: 'drawer' | 'page';
+	/** The viewer's workspace, which a subscription is billed to (the price line's "Billed to"). */
+	workspaceName?: string;
 }
 
 // =============================================================================
@@ -178,7 +181,7 @@ const ApiGroup: React.FC<ApiGroupProps> = ({ s, title, hint, rows, idOf, onEndpo
  * an agent's panel ends with its API (its address, its sources, its other nodes).
  */
 export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
-	app, t, open, onClose, ctaLabel, onCta, onCancelRequest, notice, isMobile = false, justAdded = false, variant = 'drawer',
+	app, t, open, onClose, ctaLabel, onCta, onCancelRequest, notice, isMobile = false, justAdded = false, variant = 'drawer', workspaceName,
 }) => {
 	const apiS = useMemo(() => apiStyles(t), [t]);
 	const page = variant === 'page';
@@ -294,9 +297,9 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 
 	const icon = iconOf(t, app);
 
-	// Determine pricing label from app mode
-	const mode = app.mode;
-	const pricingLabel = (mode ?? 'free') === 'free' ? 'Free' : mode === 'paywall' ? 'Free · Premium Features' : 'Subscription';
+	// The price line's parts, and who sells a paid third-party app
+	const priceParts = priceLine(app as ListingEntry, workspaceName);
+	const soldBy = soldByLine(app as ListingEntry);
 
 	// Stats bar items
 	const stats: { label: string; value: string; caption?: string; title?: string }[] = [
@@ -406,9 +409,20 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 							{app.description}
 						</p>
 						<PublisherByline t={t} entry={app as ListingEntry} />
-						<p style={{ margin: '6px 0 0', fontSize: 12, color: t.textMuted }}>
-							{pricingLabel}
+						{/* The price line wraps between its parts, never inside one */}
+						<p style={{ margin: '6px 0 0', fontSize: 13, color: t.textSec }}>
+							{priceParts.map((part, i) => (
+								<React.Fragment key={part}>
+									{i > 0 && <span aria-hidden="true"> · </span>}
+									<span style={i === 0 ? { whiteSpace: 'nowrap', color: t.textPri, fontWeight: 600 } : { whiteSpace: 'nowrap' }}>{part}</span>
+								</React.Fragment>
+							))}
 						</p>
+						{soldBy && (
+							<p style={{ margin: '4px 0 0', fontSize: 12, color: t.textMuted }}>
+								{soldBy}
+							</p>
+						)}
 
 						{/* CTA button */}
 						<button
