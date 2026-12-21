@@ -41,7 +41,7 @@ Use **Webhook** when another system can send an HTTP request, **Chat** when peop
 
 ## Authentication
 
-No URL carries a credential, and the published endpoint information holds none. A caller of the Webhook endpoint sends a RocketRide API key (`rr_...`) in the `Authorization` header: `Authorization: Bearer rr_...`. The key is an account key, or a key scoped to this pipeline's endpoint, minted from its Endpoint Info panel. On a self-hosted engine the key is the value the engine was started with (`RR_APIKEY`). A request without a valid key is refused with 401.
+No URL carries a credential, and the published endpoint information holds none. A caller of the Webhook endpoint sends a RocketRide API key (`rr_...`) in the `Authorization` header: `Authorization: Bearer rr_...`. The key is an account key, or a key scoped to this pipeline's endpoint, minted from its Endpoint Info panel. On a self-hosted engine the key is the value the engine was started with (`RR_APIKEY`). A request without a valid key is refused with 401. The one exception is the local developer mode: an engine started on a loopback address without `RR_APIKEY` accepts any key, and it refuses to listen on any other address without one. Set `RR_APIKEY` to make it check the key.
 
 The query string never carries a credential or an address: a request that names `auth`, `token`, `teamId` or `runKind` in its query string is refused with HTTP 400 and a message such as `'auth' is not a parameter on this door: the address rides the path and the credential the Authorization header`. Other query-string names are per-call parameters; a name the pipeline does not declare comes back as an item error with `code` `TASK_PARAM_REJECTED`, under HTTP 200.
 

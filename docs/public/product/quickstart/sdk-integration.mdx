@@ -48,7 +48,7 @@ Pick the engine by where your app runs:
 
 ## Start an engine and check it
 
-Not sure whether you need Cloud or your own engine? See [Cloud or self-hosted](/quickstart/cloud-or-self-hosted).
+Not sure whether you need Cloud or your own engine? See [Operate](/operate), which compares them.
 
 Skip this section on RocketRide Cloud. For a local engine, start the pinned image
 and give it a key (`RR_APIKEY`). The client sends the same value as
@@ -57,6 +57,7 @@ and give it a key (`RR_APIKEY`). The client sends the same value as
 ```bash
 docker run -d --name rocketride-engine --platform linux/amd64 \
   -p 127.0.0.1:5565:5565 -v rocketride-data:/opt/data \
+  -v rocketride-home:/home/rocketride \
   -e RR_APIKEY=rr_local \
   ghcr.io/rocketride-org/rocketride-engine:4.0.0
 
@@ -241,8 +242,7 @@ and a tool-using agent.
 
 ## More recipes
 
-Two longer recipes, a support agent that delegates to two read-only specialist agents and a research crew,
-are on [SDK agent recipes](/examples/sdk-agent-recipes), in Python and TypeScript.
+A longer recipe, a support agent that delegates to two read-only specialist agents, is on [SDK agent recipes](/examples/sdk-agent-recipes), in Python and TypeScript.
 
 To call a pipeline over HTTP without an SDK, see [Webhook Pipeline](/examples/webhook-pipeline): a webhook call is one request and one answer, RocketRide does not retry it, and an error inside the pipeline comes back in that answer.
 

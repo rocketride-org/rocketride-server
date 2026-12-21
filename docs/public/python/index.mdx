@@ -52,27 +52,6 @@ asyncio.run(main())
 [`client.chat()`](/clients/python/chat). No pipeline yet? The
 [IDE walkthrough](/quickstart/ide-walkthrough) builds one in minutes.
 
-## Chat: request and response
-
-`chat()` takes keyword arguments: `token`, the control id from `use()` (or the
-pipeline's address), and `question`, a `Question` object. It returns a dict whose
-`answers` key is a list with one entry per answer (a string for a plain question):
-
-```python
-from rocketride import Question
-
-question = Question()
-question.addQuestion('What is the capital of France?')
-result = await client.chat(token=token, question=question)
-print(result['answers'][0])  # the model's answer, a string
-```
-
-The result also carries `result_types`, `objectId` and, when the model reports
-them, `tokens`. A node that fails adds an `error` key. See [Chat](/clients/python/chat)
-for structured answers and multi-turn questions, and the
-[support agent recipe](/examples/sdk-agent-recipes#recipe-a-support-agent-with-two-read-only-specialists)
-for a complete multi-agent program.
-
 ## Explore the SDK
 
 <div className="rr-card-grid">

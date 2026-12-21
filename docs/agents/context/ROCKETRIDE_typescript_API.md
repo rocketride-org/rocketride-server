@@ -675,7 +675,7 @@ Ask a question to RocketRide's AI and get an intelligent response.
 chat(options: { token: string; question: Question; onSSE?: (type: string, data: Record<string, unknown>) => Promise<void> })
 ```
 
-One options object, never positional arguments: `token` is the control id a `use()`/`submit()` result returns as `token`, or the pipeline's address; `question` is a `Question`, never a plain string. The answers are under `answers` by default (a response node's `laneName` can rename the key; `result_types` maps each key to its lane type): a list with one entry per answer (a string, or parsed JSON for an `expectJson` question); a node failure adds an `error` key.
+One options object, never positional arguments: `token` is the control id a `use()`/`submit()` result returns as `token`, or the pipeline's address; `question` is a `Question`, never a plain string. The answers are under `answers` by default (a response node's `laneName` can rename the key; `result_types` maps each key to its lane type): a list with one entry per answer (a string, or parsed JSON for an `expectJson` question). A node failure found when the object closes adds an `error` key; a node that raises while the question is written, or a request the server refuses, rejects the call with `PipeException`. Check `error` on the result and catch `PipeException` around the call.
 
 **Important:** use this with pipelines that have `chat` as the source component — for ALL conversational interfaces (web, console, API, mobile). For document processing/uploads, use `send()`/`sendFiles()` with a `webhook` source instead.
 
