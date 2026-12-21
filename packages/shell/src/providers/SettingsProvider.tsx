@@ -81,7 +81,7 @@ import { PLATFORM_APP_ID, PLATFORM_APP_NAME } from '../modules/billing/platform'
 import { ThemeCard } from '../components/settings/AppearanceCards';
 import { labelFromKey, settingStoreOf } from '../components/workspace/settingsRegistry';
 import type { RegistryEntry, RegistrySection, SettingsRegistry } from '../components/workspace/settingsRegistry';
-import type { SettingValue } from '../components/workspace/types';
+import type { SettingValue, ShellLook } from '../components/workspace/types';
 import { SettingsNav } from '../components/settings/SettingsNav';
 import { SettingsCloseContext } from '../components/settings/SettingsCloseContext';
 import { RowMenu, SettingsButton, SettingsCard } from '../components/settings/SettingsParts';
@@ -399,6 +399,8 @@ export interface SettingsPageProps {
 	/** Host notice rendered under the page heading (the cloud passes its
 	 *  signed-out warning here; absent = no banner row). */
 	banner?: React.ReactNode;
+	/** @deprecated Not read: the look comes from the active app (useShellLook). Kept so the published contract is unchanged. */
+	look?: ShellLook;
 }
 
 /**
@@ -907,6 +909,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 export interface ISettingsProviderProps {
 	/** The nav section to open at (from shell:openOverlay's `section`). */
 	initialSectionId?: string;
+	/** @deprecated Not read: the look comes from the active app (useShellLook). Kept so the published contract is unchanged. */
+	look?: ShellLook;
 }
 
 /**
