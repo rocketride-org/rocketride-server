@@ -305,6 +305,90 @@ def test_redacted_fails_at_start_naming_the_entry_and_the_setting(raw):
     assert message == f'tool_github: {where} {HOLDS}'
 
 
+@pytest.mark.parametrize('held', ['<REDACTED>', 'ghp_sentinel_<REDACTED>'])
+@pytest.mark.parametrize(
+    ('cfg', 'what', 'setting'),
+    [
+        ({'token': None, 'credentialMap': {'acme/*': 'tok'}}, 'token', 'Personal Access Token (with a credential map)'),
+        ({'authType': 'app', 'appId': None, 'privateKey': 'key'}, 'App ID', 'App ID'),
+        ({'authType': 'app', 'appId': '111', 'privateKey': None}, 'private key', 'App Private Key (.pem)'),
+    ],
+)
+def test_redacted_in_the_nodes_own_credential_fails_at_start_naming_the_setting(cfg, what, setting, held):
+    # Before, the token and the App ID were sent to GitHub, and the key was only a file that does not load
+    message = _begin_error({name: held if value is None else value for name, value in cfg.items()})
+    assert message == (
+        f'tool_github: {what} holds <REDACTED> in place of a credential; write the credential itself in the '
+        f"node's {setting} setting"
+    )
+
+
+def _uploaded(text: str) -> str:
+    """A key file as the canvas stores an upload: a data URL of its bytes."""
+    return 'data:application/x-pem-file;base64,' + base64.b64encode(text.encode()).decode()
+
+
+def test_redacted_inside_an_uploaded_key_file_fails_at_start_like_text():
+    pem = _uploaded('-----BEGIN RSA PRIVATE KEY-----\n<REDACTED>\n-----END RSA PRIVATE KEY-----\n')
+    own = _begin_error({'authType': 'app', 'appId': '111', 'privateKey': pem})
+    assert own.startswith('tool_github: private key holds <REDACTED>')
+    in_map = _begin_error({'credentialMap': {'acme/*': {'appId': '111', 'privateKey': pem}}})
+    assert in_map == f'tool_github: the credentialMap entry for owner acme: privateKey {HOLDS}'
+
+
+@pytest.mark.parametrize('body', ['<REDACTED>', 'QUJD<REDACTED>'])
+def test_redacted_in_place_of_an_uploads_bytes_is_named_not_read_as_a_bad_upload(body):
+    message = _begin_error(
+        {'authType': 'app', 'appId': '1', 'privateKey': f'data:application/x-pem-file;base64,{body}'}
+    )
+    assert message.startswith('tool_github: private key holds <REDACTED>')
+
+
+def test_redacted_in_a_stored_token_the_node_does_not_read_is_no_error(github):
+    # Without a map the node uses its connection's token, with App auth its App's
+    with real_node({'token': '<REDACTED>'}) as inst:
+        assert inst.IGlobal.get_token('a/b') == CONNECTION_TOKEN
+
+
+def _start_on_connection(token: str):
+    """Start a node whose GitHub connection holds ``token``."""
+    from rocketlib.testing.credentials import StandInServer
+
+    with scoped_stubs({}):
+        from tool_github.IGlobal import IGlobal
+
+        glb = IGlobal()
+        glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(openMode='open'))
+        glb.glb = types.SimpleNamespace(logicalType='rocketride.tool_github', connConfig=conn_config())
+        with patch.object(IGlobal, 'server', StandInServer({'github': {'pat': token}}), create=True):
+            glb.beginGlobal()
+        return glb
+
+
+@pytest.mark.parametrize('held', ['<REDACTED>', f'{SENTINEL}<REDACTED>'])
+def test_redacted_in_the_connections_token_fails_at_start_before_any_request(github, held):
+    with pytest.raises(ValueError) as error:
+        _start_on_connection(held)
+    assert str(error.value) == (
+        "tool_github: the GitHub connection's token holds REDACTED in place of a credential; write the credential "
+        'itself in the GitHub connection'
+    )
+    assert github.calls == []
+
+
+def test_a_connection_changed_to_redacted_is_refused_at_the_next_start(github):
+    # The engine starts a caller's node again once its connection was changed
+    assert _start_on_connection('ghp_good').get_token('a/b') == 'ghp_good'
+    with pytest.raises(ValueError, match='holds REDACTED'):
+        _start_on_connection('<REDACTED>')
+    assert _start_on_connection('ghp_good').get_token('a/b') == 'ghp_good'
+
+
+@pytest.mark.parametrize('token', ['REDACTED', '<redacted>', 'ghp_REDACTED'])
+def test_a_token_that_is_not_the_mark_itself_is_used_as_written(github, token):
+    assert _start_on_connection(token).get_token('a/b') == token
+
+
 @pytest.mark.parametrize('form', ['object', 'json-text'])
 @pytest.mark.parametrize('token', ['${ROCKETRIDE_ACME_TOKEN}', 'pre-${ROCKETRIDE_TOKEN}', '${ROCKETRIDE_A', '${}'])
 def test_a_token_holding_dollar_brace_is_a_token_as_written(form, token):
