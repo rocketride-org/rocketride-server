@@ -1978,6 +1978,37 @@ class TestDelete:
         assert conn._server.mark_version_deleted.call_count == gone
 
     @pytest.mark.asyncio
+    async def test_delete_whose_files_stay_refuses_the_version_when_its_history_cannot_be_read(
+        self, account_stub, monkeypatch, tmp_path
+    ):
+        # The registry's own delete: it lets the version go, then the files cannot be removed, and the history
+        # cannot be read at that moment. Before, nothing told the command that the delete had committed
+        from ai.account.deployment_backend import FileDeploymentBackend
+        from ai.account.store_providers.filesystem import FilesystemStore
+
+        store = FilesystemStore(f'filesystem://{tmp_path}')
+        backend = FileDeploymentBackend(store)
+        await backend.publish(
+            'org-1',
+            'acme.proj-1',
+            {'kind': 'app', 'appId': 'acme.proj-1', 'name': 'P', 'appVersion': '1.0.0'},
+            {'userId': 'user-1'},
+        )
+
+        async def failing_tree(prefix):
+            raise StorageError('disk went away')
+
+        monkeypatch.setattr(store, 'delete_tree', failing_tree)
+        account_stub.deployments_delete_version = backend.delete_version
+        account_stub.deployments_history = AsyncMock(side_effect=StorageError('disk went away'))
+        monkeypatch.setattr('ai.account.account', account_stub)
+        conn = _make_conn(_account_info())
+        with pytest.raises(StorageError, match='run deploy delete again'):
+            await conn._deploy_delete({}, {'projectId': 'proj-1', 'version': 1})
+        assert await backend.versions('org-1', 'acme.proj-1') == []
+        conn._server.mark_version_deleted.assert_called_once_with('org-1', 'acme.proj-1', 1)
+
+    @pytest.mark.asyncio
     async def test_delete_needs_the_deploy_permission(self, account_stub):
         account_stub.deployments_delete_version = AsyncMock(return_value={'version': 2, 'deleted': True})
         # task.control nowhere (the add gate): refused before the account layer.

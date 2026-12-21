@@ -1064,6 +1064,10 @@ CONST_EVENT_SEND_TIMEOUT = 5.0
 # engine stops with when a restart lets it go.
 CONST_MOVED_END_REASON = 'restart'
 
+# How long after a re-check after a bus gap could not read a held version's history it is read again (seconds).
+# Until it is read, the runs of that version here take new requests, as they did before the gap.
+CONST_VERSION_RECHECK_RETRY = 30.0
+
 
 class TaskServer(DAPBase):
     """
@@ -1147,6 +1151,10 @@ class TaskServer(DAPBase):
     # When the bus last came back from a gap (monotonic): a start that began before it may be of a version whose
     # delete this process never heard of
     _versions_gap_at: float = 0.0
+    # Versions held here whose history could not be read by a re-check after a gap, and the timer that reads
+    # them again (CONST_VERSION_RECHECK_RETRY): until then their runs here take new requests, as before the gap
+    _versions_unread: FrozenSet[Tuple[str, str, int]] = frozenset()
+    _versions_retry: Optional[asyncio.TimerHandle] = None
 
     # This process's id on the server bus, carried in each envelope it sends
     # so its own subscription skips it: minted on first use, one
@@ -1677,6 +1685,10 @@ class TaskServer(DAPBase):
         for task in bg_tasks:
             if not task.done():
                 task.cancel()
+        # Nor does a later read of a history a re-check after a gap could not read
+        if self._versions_retry is not None:
+            self._versions_retry.cancel()
+            self._versions_retry = None
         await asyncio.gather(*bg_tasks, return_exceptions=True)
         await self._stop_doors()
 
@@ -3565,7 +3577,11 @@ class TaskServer(DAPBase):
             # Deleted since the call read the publication, by this process or another; what was heard here comes
             # first, as the history may not be readable now
             version = (deployment.org_id, deployment.project_id, pin.version)
-            if version in self._versions_deleted or await version_was_deleted(*version):
+            if version in self._versions_deleted:
+                raise self._deleted_refusal(pin) from e
+            if await version_was_deleted(*version):
+                # Known here now, as the bus would have told it: the runs this process holds of it are refused too
+                self.mark_version_deleted(*version)
                 raise self._deleted_refusal(pin) from e
             raise
         # The store serves callers of every org, so a pipeline that declares
@@ -3663,6 +3679,10 @@ class TaskServer(DAPBase):
                         return await self._available(self._verify_control(repointed, account_info, require)), False
                     until = 'once that run stops or idles out'
                 else:
+                    if was_self_driven:
+                        # A run that drives itself on a deleted version is refused by name as by its id: with the
+                        # deleted version's code, and the advice to stop it first
+                        self.refuse_deleted(superseded)
                     until = (
                         'once that run is stopped: it drives itself (a listener, a poller or a scan), so a call '
                         'does not move it; stop it and call it again to run the new version'
@@ -5396,7 +5416,7 @@ class TaskServer(DAPBase):
             raise self._deleted_refusal(control)
 
     def _deleted_refusal(self, copy: Union[TaskControl, Pin]) -> TaskError:
-        """The refusal of a request on a deleted version; a call by name that gets it looks again (``call_by_name``)."""
+        """The refusal of a request on a deleted version; a call by name looks again (``call_by_name``) past a run not in its way."""
         # A run's address names its source too; neither names a version
         running = isinstance(copy, TaskControl)
         name = copy.address if running else copy.deployment.project_id
@@ -5406,15 +5426,19 @@ class TaskServer(DAPBase):
         # (or on a one-user server's @public, where the next call by name is refused with the advice to stop it)
         drives_itself = running and copy.task is not None and copy.task.self_driven is True
         in_the_way = drives_itself and not copy.pinned and bool(copy.caller_id or copy.rung == 'me')
+        # The call to make names the run's place: a bare name may be answered by another place, and never move it
+        root = f'=team/{copy.deployment.team}' if copy.rung == 'team' else f'@{copy.rung}'
         refused = TaskError(
             TaskError.NOT_REGISTERED,
             f'Version {version} of {copy.deployment.project_id} was deleted and takes no new requests; '
             + ('stop this run, then ' if in_the_way else '')
-            + f'call {name!r} by name, without a version',
+            + f'call {root + "/" + name!r} by name, without a version',
             address=name,
             version=version,
         )
-        refused.left_copy = self._left_on_its_rung(copy, 'its version was deleted')
+        # A call by name looks again, unless the run is in its way: it would find the same run each time
+        if not in_the_way:
+            refused.left_copy = self._left_on_its_rung(copy, 'its version was deleted')
         return refused
 
     async def release_deployment_holds(self, deployment: DeploymentRef) -> int:
@@ -6207,12 +6231,40 @@ class TaskServer(DAPBase):
         self._in_background(self._recheck_versions_after_gap(held), 'Re-checking the held versions after a gap')
 
     async def _recheck_versions_after_gap(self, held: Set[Tuple[str, str, int]]) -> None:
-        """Mark each of ``held`` that was deleted while the bus was away, as its message would have."""
-        from .deploy_events import version_was_deleted
+        """
+        Mark each of ``held`` that was deleted while the bus was away, as its message would have.
 
+        A history that cannot be read is no evidence of a delete: that version's runs go on taking requests, and
+        its history is read again ``CONST_VERSION_RECHECK_RETRY`` later, for as long as a run here is on it, until
+        it is read (or the bus tells of the delete).
+        """
+        from .deploy_events import read_version_deleted
+
+        unread = set()
         for version in held - self._versions_deleted:
-            if await version_was_deleted(*version):
+            deleted = await read_version_deleted(*version)
+            if deleted is None:
+                unread.add(version)
+            elif deleted:
                 self.mark_version_deleted(*version)
+        if unread:
+            self._versions_unread = self._versions_unread | unread
+            if self._versions_retry is None:
+                self._versions_retry = asyncio.get_running_loop().call_later(
+                    CONST_VERSION_RECHECK_RETRY, self._recheck_unread_versions
+                )
+
+    def _recheck_unread_versions(self) -> None:
+        """On the server's loop, when the retry is due: read again the histories a re-check could not read."""
+        self._versions_retry = None
+        held = {
+            (c.deployment.org_id, c.deployment.project_id, c.registry_version)
+            for c in self._task_control.values()
+            if c.deployment is not None and c.registry_version is not None
+        }
+        unread, self._versions_unread = self._versions_unread & held, frozenset()
+        if unread:
+            self._in_background(self._recheck_versions_after_gap(unread), 'Re-reading the held versions after a gap')
 
     async def _recheck_deployments_after_gap(self) -> int:
         """
@@ -7858,6 +7910,8 @@ class TaskServer(DAPBase):
             nonlocal built
             # Step 1: the pair captured before the gate must still be the control's
             _require_captured()
+            # Step 1a: a version deleted while this request waited in the gate starts no engine
+            self.refuse_deleted(control)
             # Step 2: the engine of that shape, for this control
             built = True
             return self._new_engine(control, shape)

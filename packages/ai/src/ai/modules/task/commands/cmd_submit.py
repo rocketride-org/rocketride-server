@@ -368,6 +368,7 @@ class SubmitCommands(DAPConn):
         # idempotent on it (ALB seam 7) and every frame's _caller carries it
         correlation_id = uuid.uuid4().hex
         control.begin_request()
+        admitted_now = False
         try:
             await wait_running(task)
             # Step 4: admitted with no await since the wait for running, so a
@@ -381,15 +382,28 @@ class SubmitCommands(DAPConn):
             # never by the credential; a connection that does not say so is not it
             dispatch = getattr(self, 'deploy_dispatch', False) is True
             self._server.admit_binding(control, task, correlation_id, caller, dispatch=dispatch, version=version)
+            admitted_now = True
             return _Begun(control, stamps(), admitted, task, correlation_id)
         except BaseException:
-            await self._end(control, task, correlation_id)
+            # A request refused at its admission (its version deleted during the wait, its run moved) was no
+            # activity: its end does not extend the run's ttl
+            await self._end(control, task, correlation_id, activity=admitted_now)
             raise
 
-    async def _end(self, control: 'TaskControl', task: 'TaskEngine', correlation_id: str) -> None:
-        """End a request begun on ``control``: its binding, its place in flight, and a hold it was the last to need."""
+    async def _end(
+        self, control: 'TaskControl', task: 'TaskEngine', correlation_id: str, *, activity: bool = True
+    ) -> None:
+        """
+        End a request begun on ``control``: its binding, its place in flight, and a hold it was the last to need.
+
+        Args:
+            control: The control the request began on.
+            task: Its engine.
+            correlation_id: The request's id.
+            activity: False for a request that was never admitted: its end leaves the idle clocks as they were.
+        """
         task.end_binding(correlation_id)
-        control.end_request()
+        control.end_request(activity=activity)
         # The round trip may have been the last request open on an engine
         # a restart moved the control off: that hold goes now
         if control.draining:
