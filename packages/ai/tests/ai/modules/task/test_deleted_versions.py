@@ -992,6 +992,33 @@ async def test_the_first_request_on_a_run_that_registers_after_a_gap_waits_for_i
     await _settle(other.ts)
 
 
+async def test_a_streamed_submit_has_its_params_checked_on_the_version_it_is_told(rungs, history, bus, monkeypatch):
+    """
+    Before, the params were checked before the wait for a history read: a run moved to another version during the
+    wait was told it had begun there, with params that version does not take.
+    """
+    other = await _other_process(rungs)
+    other.publish(ME, 1, pipeline={**sharing._pipeline(), 'parameters': {'tone': 'prompt_1.instructions'}})
+    await _call(other)
+    _, read = _history_held_back(monkeypatch)
+    bus._subscribers.gap()
+    await _turns()
+
+    request = asyncio.ensure_future(_call(other, name=f'@me/{ADDRESS}', data=None, params={'tone': ['Be brief.']}))
+    await _turns()
+    assert not request.done()
+    # Meanwhile a call by name moves the run onto version 2, which has no parameter
+    other.publish(ME, 2)
+    assert (await asyncio.wait_for(_call(other), 5))['version'] == 2
+    read(False)
+
+    with pytest.raises(TaskError) as refused:
+        await request
+    assert refused.value.code == TaskError.PARAM_REJECTED
+    assert str(refused.value) == f"params rejected on '{ADDRESS}' (@me, version 2): tone"
+    await _settle(other.ts)
+
+
 async def test_a_history_read_under_way_holds_up_no_other_version(rungs, history, bus, monkeypatch):
     """A read of version 1 that has not answered: a call by name on version 2 is served at once."""
     other = await _other_process(rungs)
@@ -1025,6 +1052,39 @@ async def test_a_history_read_that_does_not_answer_in_time_takes_the_request(run
     assert other.ts._versions_unread == {('org-1', NAME, 1)}
     assert f'[DEPLOY] {NAME} v1: whether it was deleted was not read in time' in said
     other.ts._versions_retry.cancel()
+
+
+async def test_a_request_waits_for_history_reads_no_longer_than_the_read_timeout_in_all(
+    rungs, history, bus, monkeypatch
+):
+    """Before, each gap that read the version again began a new wait: gaps that kept coming held the request for ever."""
+    from ai.modules.task import task_server as task_server_module
+
+    monkeypatch.setattr(task_server_module, 'CONST_VERSION_READ_TIMEOUT', 0.1)
+    monkeypatch.setattr(task_server_module, 'warning', lambda *_: None)
+    other = await _other_process(rungs)
+    token = await _run_on_1(other)
+    _, read = _history_held_back(monkeypatch)
+    bus._subscribers.gap()
+    await _turns()
+    request = asyncio.ensure_future(_call(other, name=token))
+
+    async def gaps():
+        """The bus goes away again and again: each gap reads the version again before the last read gives up."""
+        while not request.done():
+            bus._subscribers.gap()
+            await asyncio.sleep(0.04)
+
+    going = asyncio.ensure_future(gaps())
+    try:
+        assert (await asyncio.wait_for(asyncio.shield(request), 5))['version'] == 1
+    finally:
+        request.cancel()
+        await going
+        read(None)
+        await _settle(other.ts)
+        if other.ts._versions_retry is not None:
+            other.ts._versions_retry.cancel()
 
 
 async def test_a_message_the_bus_does_not_carry_is_said_and_the_delete_goes_on(rungs, history, monkeypatch):

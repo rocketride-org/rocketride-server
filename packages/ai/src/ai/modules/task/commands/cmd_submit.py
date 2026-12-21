@@ -358,14 +358,17 @@ class SubmitCommands(DAPConn):
         # node by the stamp against the control as it is then; the streaming
         # fallback carries them on the SDK's own open.
         version = control.version if may_look_again else only_version
-        admitted = caller_stamp.admit_params(control, args.get('params'))
         if data is None:
             # The SDK opens on the id this answers, so the run is checked here, as an admission checks it, once a
             # re-check reading whether its version was deleted has its answer
             await self._server.wait_version_read(control)
             require_session(self, epoch, _SESSION_CHANGED)
             self._server.refuse_lost(control, version)
+            # The params are admitted on the version the reply names: no await since the wait, in which the run may
+            # have moved to another
+            admitted = caller_stamp.admit_params(control, args.get('params'))
             return _Begun(control, stamps(), admitted)
+        admitted = caller_stamp.admit_params(control, args.get('params'))
 
         # Step 2: data for a source that takes none (a listener, a scan) is
         # refused before a dormant engine is started for it

@@ -6430,11 +6430,14 @@ class TaskServer(DAPBase):
         version was deleted while the bus was away. A new request on that version waits for the answer, so one on
         a deleted version is refused at its admission (``refuse_deleted``), never taken before the mark. A history
         that cannot be read, or not within ``CONST_VERSION_READ_TIMEOUT``, refuses nothing: the request is taken.
-        No await when no read is under way. Asked last before the admission, with no await between the two.
+        The request waits that long in all, however many reads begin meanwhile (a later gap, a start registering on
+        the version, the run moving to a version being read). No await when no read is under way. Asked last
+        before the admission, with no await between the two.
 
         Args:
             control: The run the request would begin on.
         """
+        deadline: Optional[float] = None
         while True:
             # The run may move to another version during a wait: the version it is on now
             deployment, number = control.deployment, control.version
@@ -6444,7 +6447,13 @@ class TaskServer(DAPBase):
             reading = self._versions_reading.get(version)
             if reading is None or version in self._versions_deleted:
                 return
-            await reading.wait()
+            loop = asyncio.get_running_loop()
+            if deadline is None:
+                deadline = loop.time() + CONST_VERSION_READ_TIMEOUT
+            try:
+                await asyncio.wait_for(reading.wait(), max(deadline - loop.time(), 0.0))
+            except asyncio.TimeoutError:
+                return
 
     def _version_read(
         self, reading: Mapping[Tuple[str, str, int], asyncio.Event], version: Tuple[str, str, int]
