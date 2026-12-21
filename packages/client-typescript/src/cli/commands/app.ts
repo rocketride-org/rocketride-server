@@ -315,12 +315,6 @@ export async function executeAppVersions(ref: string | undefined, options: AppVe
 	return 0;
 }
 
-type WherePin = Awaited<ReturnType<RocketRideClient['whereApp']>>[number] & {
-	enabled?: boolean;
-	serving?: boolean;
-	reason?: string;
-};
-
 /**
  * `app where`: which audiences serve which version.
  *
@@ -333,7 +327,7 @@ export async function executeAppWhere(ref: string | undefined, options: AppVerbO
 	const { appId } = await resolveApp(ref, options);
 	const client = await connectDeploy(options, out);
 	if (!client) return 1;
-	const pins = (await client.whereApp(appId)) as WherePin[];
+	const pins = await client.whereApp(appId);
 	if (pins.length === 0) out.line(`${appId} is not published anywhere`);
 	for (const pin of pins) {
 		const status = pin.enabled === false ? 'disabled' : pin.serving === false ? (pin.reason ? `not serving (${pin.reason})` : 'not serving') : '';

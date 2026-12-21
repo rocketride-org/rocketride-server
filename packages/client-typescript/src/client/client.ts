@@ -4670,9 +4670,11 @@ export class RocketRideClient extends DAPClient {
 	 *
 	 * @param appId - App id
 	 * @returns Pin rows ({rung, handle, audience, version, appVersion, state, deployedAt}): show `handle`,
-	 *          pass `audience` back unchanged as the publish/remove target
+	 *          pass `audience` back unchanged as the publish/remove target. A server that reports
+	 *          serving adds `enabled` (the binding is not disabled), `serving` plus `reason` ('' when
+	 *          serving, else why not) and `servesYou` (the one pin the caller's own resolution picks)
 	 */
-	async whereApp(appId: string): Promise<Array<{ rung: string; handle: string; audience: string; version: number; appVersion: string; state: string; deployedAt?: number }>> {
+	async whereApp(appId: string): Promise<Array<{ rung: string; handle: string; audience: string; version: number; appVersion: string; state: string; deployedAt?: number; enabled?: boolean; serving?: boolean; reason?: string; servesYou?: boolean }>> {
 		const body = await this.call('rrext_deploy_app', { subcommand: 'where', appId });
 		return (body as any)?.pins ?? [];
 	}
