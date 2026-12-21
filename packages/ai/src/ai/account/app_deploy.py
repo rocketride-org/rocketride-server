@@ -91,6 +91,7 @@ from ai.account.models import (
     resolve_org_permissions,
     resolve_task_permissions,
     team_id_of_name,
+    team_order,
 )
 from ai.account.pipe_bundle import listing_text_problems
 from ai.account.pipe_deploy import build_incomplete, pipe_serving_block_of
@@ -1943,6 +1944,38 @@ def _audience_handle(conn: Any, audience: Dict[str, str]) -> str:
     )
 
 
+def _scope_winner_of(conn: Any, rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """
+    The serving row the caller's own resolution picks, or None when no row serves.
+
+    An app's rows rank as ``resolve_app_pins`` ranks them (precedence_sorted). A
+    pipe's ``@team`` pin is instead the FIRST team in the caller's team order
+    holding a serving row (pipe_deploy.resolve_pins), not whichever team row was
+    published last, so a pipe's team rows are put in that order first: the
+    caller's first team lands last among them, where precedence_sorted's winner
+    lands. A team outside the order (never probed) ranks below every team in it.
+
+    Args:
+        conn: The request's connection (the caller's account).
+        rows: Serving publish rows of one name, all of one kind.
+
+    Returns:
+        The winning row, or None.
+    """
+    if not rows:
+        return None
+    if rows[0].get('kind') == 'pipe':
+        rank = {team_id: i for i, team_id in enumerate(team_order(conn._account_info))}
+        unprobed = len(rank)
+
+        def _probe_rank(row: Dict[str, Any]) -> int:
+            audience = row.get('audience') or {}
+            return rank.get(str(audience.get('id') or ''), unprobed) if audience.get('type') == 'team' else unprobed
+
+        rows = sorted(rows, key=_probe_rank, reverse=True)
+    return precedence_sorted(rows)[-1]
+
+
 async def _where_of(
     conn: Any, account: Any, org_id: str, home: str, developer: bool, app_id: str
 ) -> List[Dict[str, Any]]:
@@ -1961,7 +1994,8 @@ async def _where_of(
     when serving, else why not: see _row_block_of; a pipe's rows take the
     pipe gate), and ``servesYou`` —
     the one pin the caller's own published resolution picks: the scope-walk
-    WINNER among serving pins, dropped (no fallback to a less specific pin,
+    WINNER among serving pins (_scope_winner_of: a pipe's team pins in the
+    caller's team order), dropped (no fallback to a less specific pin,
     exactly as the catalog drops it) when serving enforces requiredPermissions
     (SaaS) and the caller lacks them. The App Builder dev-preview overlay is
     deliberately not part of it.
@@ -1974,7 +2008,7 @@ async def _where_of(
 
     blocks = [_row_block_of(row, account.review_ladder) for row in rows]
     serving_rows = [row for row, block in zip(rows, blocks) if not block]
-    winner = precedence_sorted(serving_rows)[-1] if serving_rows else None
+    winner = _scope_winner_of(conn, serving_rows)
     # Only SaaS enforces requiredPermissions (the catalog + the serve
     # route); OSS serving is open, so a gated app still reaches the caller.
     if winner is not None and 'saas' in getattr(account, 'capabilities', ()):

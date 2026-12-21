@@ -427,13 +427,21 @@ class TaskScheduler:
                 await self._mark_errored(org_id, team_id, project_id, dep.get('version'))
                 return
             # Nor a seeded version whose files were not all stored, left on the rung from before the door
-            # refused it: refused the same way, and it stops retrying. A failed build stays failed (a repaired
-            # seed is a new version, which the rung must be moved to); a seed still running when the rung was
-            # pointed at it may yet end 'ok', and re-enabling the deployment then runs it
-            refusal = incomplete_build_refusal(project_id, dep['version'], incomplete_build_of(entries, dep['version']))
+            # refused it: the firing is refused and recorded. Only a FAILED build marks the deployment
+            # errored, so it stops retrying: no writer moves a failed build again (a repaired seed is a new
+            # version, which the rung must be moved to), so the mark is never older than what it judged. A
+            # build still 'seeding' may end 'ok' while this tick awaits, and the deployment be re-enabled
+            # on the same version; an errored mark written after that would stop every schedule on a
+            # complete version (the mark checks only the version). So that firing is only refused, and the
+            # next tick reads the build again
+            build = incomplete_build_of(entries, dep['version'])
+            refusal = incomplete_build_refusal(project_id, dep['version'], build)
             if refusal:
-                error(f'[SCHEDULER] {entry.key}: {refusal}; marking errored')
                 await self._record_refusal(entry.key, org_id, dep, refusal)
+                if build != 'failed':
+                    warning(f'[SCHEDULER] {entry.key}: {refusal}; not run this time')
+                    return
+                error(f'[SCHEDULER] {entry.key}: {refusal}; marking errored')
                 await self._mark_errored(org_id, team_id, project_id, dep.get('version'))
                 return
 
