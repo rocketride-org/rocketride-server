@@ -516,3 +516,181 @@ async def test_stream_write_frames_queue_instead_of_dropping_under_work_overload
     assert ('event', 3, 'rrext_write_stream') in handled
     assert any(r.get('request_seq') == 4 and r.get('success') is False for r in sent_responses)
     assert not any(seq == 4 for _t, seq, _e in handled)
+
+
+@pytest.mark.asyncio
+async def test_terminate_frame_dispatches_while_work_permits_and_pending_queue_are_full(monkeypatch):
+    """The ``terminate`` command both SDKs send takes the control lane, so it is neither refused nor queued behind work."""
+    work_entered = asyncio.Event()
+    work_gate = asyncio.Event()
+    terminate_seen = asyncio.Event()
+    sent_responses = []
+
+    def work(seq):
+        return json.dumps(
+            {'type': 'request', 'seq': seq, 'command': 'rrext_process', 'arguments': {'subcommand': 'write'}}
+        )
+
+    terminate_frame = json.dumps({'type': 'request', 'seq': 9, 'command': 'terminate', 'arguments': {'token': 't'}})
+    frames = [
+        {'type': 'websocket.receive', 'text': work(1)},  # takes the only work permit
+        {'type': 'websocket.receive', 'text': work(2)},  # fills the only pending place
+        {'type': 'websocket.receive', 'text': work(3)},  # refused: work lane is full
+        {'type': 'websocket.receive', 'text': terminate_frame},
+    ]
+
+    class _FakeServerWS:
+        async def receive(self):
+            await asyncio.sleep(0)
+            if frames:
+                return frames.pop(0)
+            await work_gate.wait()
+            return {'type': 'websocket.disconnect'}
+
+        async def send_json(self, msg):
+            sent_responses.append(msg)
+
+    async def on_receive(msg):
+        if msg.get('command') == 'terminate':
+            terminate_seen.set()
+            return
+        if msg.get('seq') == 1:
+            work_entered.set()
+            await work_gate.wait()
+
+    transport = transport_module.TransportWebSocket(
+        'ws://localhost:1',
+        max_concurrent_messages=1,
+        max_pending_messages=1,
+    )
+    transport.bind(on_receive=on_receive)
+    transport._websocket = _FakeServerWS()
+    transport._connected = True
+    monkeypatch.setattr(transport, '_is_fastapi_websocket', lambda: True)
+    monkeypatch.setattr(transport, 'is_connected', lambda: True)
+
+    loop_task = asyncio.create_task(transport._receive_loop())
+    await asyncio.wait_for(work_entered.wait(), 2)
+    # The work permit and the pending place are both taken, yet terminate still runs
+    await asyncio.wait_for(terminate_seen.wait(), 2)
+    await asyncio.sleep(0.02)
+    assert not any(r.get('request_seq') == 9 for r in sent_responses)
+    assert any(r.get('request_seq') == 3 and r.get('success') is False for r in sent_responses)
+
+    work_gate.set()
+    with pytest.raises(Exception):
+        await asyncio.wait_for(loop_task, 2)
+    await asyncio.wait_for(transport._drain_message_tasks(), 2)
+
+
+def test_only_terminate_and_pipe_cancel_are_priority_control_frames():
+    """``terminate`` and the ``rrext_process`` cancel are control frames; other commands are not."""
+    is_ctrl = transport_module._is_priority_control_frame
+    assert is_ctrl(json.dumps({'type': 'request', 'seq': 1, 'command': 'terminate'}))
+    assert is_ctrl(
+        json.dumps({'type': 'request', 'seq': 1, 'command': 'rrext_process', 'arguments': {'subcommand': 'cancel'}})
+    )
+    assert not is_ctrl(
+        json.dumps({'type': 'request', 'seq': 1, 'command': 'rrext_process', 'arguments': {'subcommand': 'write'}})
+    )
+    assert not is_ctrl(json.dumps({'type': 'event', 'seq': 1, 'command': 'terminate'}))
+    assert not is_ctrl(json.dumps({'type': 'request', 'seq': 1, 'command': 'rrext_terminate_all'}))
+
+
+async def _run_stream_flood(monkeypatch, frame_count, **limits):
+    """
+    Saturate the work lane, then send ``frame_count`` stream frames.
+
+    Returns:
+        (handled_stream_seqs, close_calls, transport)
+    """
+    work_entered = asyncio.Event()
+    work_gate = asyncio.Event()
+    handled = []
+    close_calls = []
+
+    def stream(seq):
+        header = json.dumps({'type': 'event', 'seq': seq, 'event': 'rrext_write_stream', 'body': {'streamSeq': seq}})
+        return header.encode() + b'\n' + b'x' * 100
+
+    frames = [
+        {'type': 'websocket.receive', 'text': json.dumps({'type': 'request', 'seq': 1, 'command': 'rrext_process'})},
+        {'type': 'websocket.receive', 'text': json.dumps({'type': 'request', 'seq': 2, 'command': 'rrext_process'})},
+    ] + [{'type': 'websocket.receive', 'bytes': stream(10 + i)} for i in range(frame_count)]
+
+    class _FakeServerWS:
+        async def receive(self):
+            if len(frames) == frame_count + 1:
+                await work_entered.wait()
+            if frames:
+                return frames.pop(0)
+            await work_gate.wait()
+            return {'type': 'websocket.disconnect'}
+
+        async def send_json(self, msg):
+            pass
+
+        async def close(self, code=1000, reason=None):
+            close_calls.append((code, reason))
+
+    async def on_receive(msg):
+        if msg.get('seq') == 1:
+            work_entered.set()
+            await work_gate.wait()
+        elif msg.get('event') == 'rrext_write_stream':
+            handled.append(msg.get('seq'))
+
+    transport = transport_module.TransportWebSocket(
+        'ws://localhost:1', max_concurrent_messages=1, max_pending_messages=1, **limits
+    )
+    transport.bind(on_receive=on_receive)
+    transport._websocket = _FakeServerWS()
+    transport._connected = True
+    monkeypatch.setattr(transport, '_is_fastapi_websocket', lambda: True)
+
+    loop_task = asyncio.create_task(transport._receive_loop())
+    await asyncio.wait_for(work_entered.wait(), 2)
+    try:
+        await asyncio.wait_for(asyncio.shield(loop_task), 0.2)
+    except (asyncio.TimeoutError, Exception):
+        pass
+    work_gate.set()
+    try:
+        await asyncio.wait_for(loop_task, 2)
+    except Exception:
+        pass
+    await asyncio.sleep(0.02)
+    await asyncio.wait_for(transport._drain_message_tasks(), 2)
+    return handled, close_calls, transport
+
+
+@pytest.mark.asyncio
+async def test_stream_frames_past_their_pending_count_close_the_connection(monkeypatch):
+    """Stream frames queued past the pending work cap have their own count bound; over it the connection closes (1008)."""
+    handled, close_calls, transport = await _run_stream_flood(monkeypatch, 4, max_pending_stream_frames=2)
+    assert close_calls == [(1008, 'Too many queued stream frames on connection')]
+    assert transport._aborted
+    # The frame over the bound and those after it are never queued
+    assert 12 not in handled and 13 not in handled
+
+
+@pytest.mark.asyncio
+async def test_stream_frames_past_their_byte_budget_close_the_connection(monkeypatch):
+    """Queued stream frames have a per-connection byte budget; over it the connection closes (1008)."""
+    frame_size = (
+        len(json.dumps({'type': 'event', 'seq': 10, 'event': 'rrext_write_stream', 'body': {'streamSeq': 10}})) + 101
+    )
+    handled, close_calls, transport = await _run_stream_flood(
+        monkeypatch, 3, max_pending_stream_bytes=frame_size * 2 + 1
+    )
+    assert close_calls == [(1008, 'Too many queued stream frames on connection')]
+    assert 12 not in handled
+
+
+@pytest.mark.asyncio
+async def test_stream_frames_within_their_bound_all_arrive(monkeypatch):
+    """Under the stream bound, every stream frame queued past the pending work cap is delivered in order."""
+    handled, close_calls, transport = await _run_stream_flood(monkeypatch, 3, max_pending_stream_frames=3)
+    assert close_calls == []
+    assert handled == [10, 11, 12]
+    assert not transport._aborted

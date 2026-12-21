@@ -204,6 +204,16 @@ CONST_WS_LARGE_FRAME_BYTES = 4 * 1024 * 1024  # 4 MiB
 CONST_WS_MAX_PENDING_MESSAGES = 64
 CONST_WS_MAX_PENDING_LARGE_FRAMES = 4
 CONST_WS_MAX_PENDING_CONTROL_MESSAGES = 16
+# Stream frames (``rrext_write_stream``) are not refused when the pending caps
+# above are full, since a dropped frame fails the whole streamed write. They have
+# a bound of their own instead: an SDK client keeps at most
+# (STREAM_ACKS_OUTSTANDING + 1) * STREAM_WINDOW = 96 frames of 255 KB (~24 MB)
+# unacknowledged per pipe, so these allow several busy pipes on one connection.
+# A connection over either bound is closed (code 1008) with a reason.
+CONST_WS_MAX_PENDING_STREAM_FRAMES = 1024
+CONST_WS_MAX_PENDING_STREAM_BYTES = 256 * 1024 * 1024  # 256 MiB
+_STREAM_OVERLOAD_CLOSE_CODE = 1008
+_STREAM_OVERLOAD_REASON = 'Too many queued stream frames on connection'
 _CONTROL_FRAME_MAX_CHARS = 16 * 1024
 _OVERLOADED_MESSAGE = 'Too many concurrent requests on connection'
 _MAX_OVERLOAD_REJECT_TASKS = 16
@@ -219,7 +229,7 @@ def _is_priority_control_frame(data: Union[str, bytes]) -> bool:
     """
     if not isinstance(data, str) or len(data) > _CONTROL_FRAME_MAX_CHARS:
         return False
-    if 'rrext_process' not in data and 'rrext_terminate' not in data:
+    if 'rrext_process' not in data and 'terminate' not in data:
         return False
     try:
         parsed = json.loads(data)
@@ -228,7 +238,8 @@ def _is_priority_control_frame(data: Union[str, bytes]) -> bool:
     if not isinstance(parsed, dict) or parsed.get('type') != 'request':
         return False
     command = parsed.get('command')
-    if command == 'rrext_terminate':
+    # The stop command both SDKs send; the server handles it in ``on_terminate``
+    if command == 'terminate':
         return True
     if command == 'rrext_process':
         arguments = parsed.get('arguments')
@@ -240,10 +251,11 @@ def _is_stream_write_frame(data: Union[str, bytes]) -> bool:
     """
     Whether an incoming frame is a ``rrext_write_stream`` event.
 
-    Inspects only the JSON header without copying binary payloads. Stream frames
-    are bounded per pipe by the ack window, so letting them queue for a work
-    permit instead of dropping them prevents 30 s stream-gap failures when
-    concurrent streamed writes saturate the per-connection work lanes.
+    Inspects only the JSON header without copying binary payloads. A stream
+    frame queues for a work permit instead of being dropped when the pending
+    caps are full (a dropped frame fails the streamed write with a 30 s gap);
+    the queued stream frames have their own per-connection bound,
+    ``CONST_WS_MAX_PENDING_STREAM_FRAMES`` and ``CONST_WS_MAX_PENDING_STREAM_BYTES``.
     """
     if isinstance(data, bytes):
         nl = data.find(b'\n')
@@ -323,6 +335,8 @@ class TransportWebSocket(TransportBase):
         max_pending_messages: Optional[int] = None,
         max_pending_large_frames: Optional[int] = None,
         max_pending_control_messages: Optional[int] = None,
+        max_pending_stream_frames: Optional[int] = None,
+        max_pending_stream_bytes: Optional[int] = None,
         **kwargs,
     ) -> None:
         """
@@ -341,6 +355,14 @@ class TransportWebSocket(TransportBase):
                 dispatchable when all work permits are occupied. Defaults to
                 ``CONST_WS_MAX_CONCURRENT_CONTROL_MESSAGES`` when ``max_concurrent_messages``
                 is enabled.
+            max_pending_stream_frames: Optional per-connection limit on queued
+                ``rrext_write_stream`` frames. Defaults to
+                ``CONST_WS_MAX_PENDING_STREAM_FRAMES`` when ``max_concurrent_messages``
+                is enabled. Over it the connection is closed.
+            max_pending_stream_bytes: Optional per-connection limit on the bytes of
+                queued ``rrext_write_stream`` frames. Defaults to
+                ``CONST_WS_MAX_PENDING_STREAM_BYTES`` when ``max_concurrent_messages``
+                is enabled. Over it the connection is closed.
             **kwargs: Additional configuration including authentication
         """
         super().__init__()
@@ -382,6 +404,17 @@ class TransportWebSocket(TransportBase):
             self._max_pending_control_messages = self._max_concurrent_control_messages
         else:
             self._max_pending_control_messages = None
+        limited = max_concurrent_messages is not None and max_concurrent_messages > 0
+        if max_pending_stream_frames is not None:
+            self._max_pending_stream_frames: Optional[int] = max_pending_stream_frames
+        else:
+            self._max_pending_stream_frames = CONST_WS_MAX_PENDING_STREAM_FRAMES if limited else None
+        if max_pending_stream_bytes is not None:
+            self._max_pending_stream_bytes: Optional[int] = max_pending_stream_bytes
+        else:
+            self._max_pending_stream_bytes = CONST_WS_MAX_PENDING_STREAM_BYTES if limited else None
+        self._close_code: Optional[int] = None
+        self._close_reason: Optional[str] = None
         self._msg_sem: Optional[asyncio.Semaphore] = None
         self._ctrl_sem: Optional[asyncio.Semaphore] = None
         self._large_frame_sem: Optional[asyncio.Semaphore] = None
@@ -418,7 +451,10 @@ class TransportWebSocket(TransportBase):
         """
         if self._websocket:
             try:
-                await self._websocket.close()
+                if self._close_code is not None:
+                    await self._websocket.close(code=self._close_code, reason=self._close_reason or '')
+                else:
+                    await self._websocket.close()
             except Exception:
                 pass
             self._websocket = None
@@ -781,6 +817,8 @@ class TransportWebSocket(TransportBase):
         work_wake = asyncio.Event()
         work_waiting = False
         pending_large = 0
+        pending_stream_frames = 0
+        pending_stream_bytes = 0
 
         ctrl_queue: deque = deque()
         ctrl_wake = asyncio.Event()
@@ -799,7 +837,7 @@ class TransportWebSocket(TransportBase):
                 await asyncio.gather(w_task, s_task, e_task, return_exceptions=True)
 
         async def _work_dispatcher() -> None:
-            nonlocal work_waiting, pending_large
+            nonlocal work_waiting, pending_large, pending_stream_frames, pending_stream_bytes
             try:
                 while not stop_event.is_set() and not abort_event.is_set():
                     if not work_queue:
@@ -811,7 +849,10 @@ class TransportWebSocket(TransportBase):
                         await _wait_lane_wakeup(work_wake)
                         continue
 
-                    item_data, item_large = work_queue.popleft()
+                    item_data, item_large, item_stream = work_queue.popleft()
+                    if item_stream:
+                        pending_stream_frames -= 1
+                        pending_stream_bytes -= item_stream
                     work_waiting = True
                     held_large = False
                     held_work = False
@@ -848,9 +889,12 @@ class TransportWebSocket(TransportBase):
                             msg_sem.release()
             finally:
                 while work_queue:
-                    _d, was_large = work_queue.popleft()
+                    _d, was_large, was_stream = work_queue.popleft()
                     if was_large:
                         pending_large -= 1
+                    if was_stream:
+                        pending_stream_frames -= 1
+                        pending_stream_bytes -= was_stream
 
         async def _ctrl_dispatcher() -> None:
             nonlocal ctrl_waiting
@@ -1016,14 +1060,34 @@ class TransportWebSocket(TransportBase):
                         and self._max_pending_large_frames is not None
                         and pending_large >= self._max_pending_large_frames
                     )
-                    if (work_full or large_full) and not _is_stream_write_frame(data):
+                    is_stream = _is_stream_write_frame(data)
+                    if (work_full or large_full) and not is_stream:
                         self._reject_overloaded_frame(data, 'large' if large_full else 'work')
                         data = None
                         continue
 
-                    work_queue.append((data, is_large))
+                    # Stream frames are not refused by the caps above; they have a bound of their own
+                    stream_bytes = max(1, len(data)) if is_stream else 0
+                    if is_stream and (
+                        (
+                            self._max_pending_stream_frames is not None
+                            and pending_stream_frames >= self._max_pending_stream_frames
+                        )
+                        or (
+                            self._max_pending_stream_bytes is not None
+                            and pending_stream_bytes + stream_bytes > self._max_pending_stream_bytes
+                        )
+                    ):
+                        data = None
+                        self._abort_stream_overload(pending_stream_frames, pending_stream_bytes)
+                        break
+
+                    work_queue.append((data, is_large, stream_bytes))
                     if is_large:
                         pending_large += 1
+                    if is_stream:
+                        pending_stream_frames += 1
+                        pending_stream_bytes += stream_bytes
                     data = None
                     _ensure_work_dispatcher()
                     work_wake.set()
@@ -1189,6 +1253,8 @@ class TransportWebSocket(TransportBase):
             self._aborted = False
             self._abort_event = None
             self._dispatch_stop_event = None
+            self._close_code = None
+            self._close_reason = None
 
             client_info = (
                 f'ws://{websocket.client.host}:{websocket.client.port}' if websocket.client else 'ws://unknown'
@@ -1197,6 +1263,9 @@ class TransportWebSocket(TransportBase):
 
             # Block in receive loop — propagates exceptions for us to handle below
             await self._receive_loop()
+            if self._close_reason:
+                reason = self._close_reason
+                has_error = True
 
         except Exception as e:
             if fastapi and WebSocketDisconnect and isinstance(e, WebSocketDisconnect):
@@ -1263,6 +1332,21 @@ class TransportWebSocket(TransportBase):
             await self._close_websocket()
 
         self._debug_message('WebSocket disconnected successfully')
+
+    def _abort_stream_overload(self, frames: int, size: int) -> None:
+        """
+        Close a connection whose queued stream frames are over their per-connection bound.
+
+        An SDK client that keeps its ack window never gets here, so the client is
+        told why (close code 1008 with ``_STREAM_OVERLOAD_REASON``) and the
+        connection is torn down without waiting for its handlers.
+        """
+        self._debug_message(
+            f'{_STREAM_OVERLOAD_REASON} ({frames} frames, {size} bytes queued); closing WebSocket connection'
+        )
+        self._close_code = _STREAM_OVERLOAD_CLOSE_CODE
+        self._close_reason = _STREAM_OVERLOAD_REASON
+        self.abort()
 
     def abort(self) -> None:
         """
