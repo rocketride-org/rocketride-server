@@ -46,7 +46,9 @@ connection is authenticated (the initial `auth` handshake described on the
 
 `token: "*"` subscribes to every task your API token owns: the recommended scope
 for an ingestion service. Subscriptions are per-connection and not durable: on
-reconnect, resubscribe.
+reconnect, resubscribe. If a monitor or opener connection does not consume
+pushed events within 5 seconds, the server closes that connection so a slow
+subscriber cannot stall other clients; reconnect and resubscribe to resume.
 
 ### Event types
 

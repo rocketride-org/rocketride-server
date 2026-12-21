@@ -85,8 +85,8 @@ async def test_disconnect_reports_disconnected_by_request():
     assert heard == [('Disconnected by request', False)]
 
 
-async def test_send_cancellation_marks_transport_disconnected():
-    """R14-C07-04-b1: cancelling a blocked send aborts and closes the wedged socket."""
+async def test_client_send_cancellation_keeps_transport_connected():
+    """Cancelling a blocked client send leaves the client connection up for sibling pipes."""
     closed = asyncio.Event()
 
     class _BlockedSocket:
@@ -103,6 +103,6 @@ async def test_send_cancellation_marks_transport_disconnected():
     with pytest.raises(asyncio.TimeoutError):
         await asyncio.wait_for(transport.send({'type': 'event', 'event': 'x'}), timeout=0.02)
 
-    assert transport._connected is False
-    assert transport._draining is True
-    await asyncio.wait_for(closed.wait(), 1)
+    assert transport.is_connected() is True
+    assert transport._draining is False
+    assert not closed.is_set()

@@ -236,6 +236,34 @@ def _is_priority_control_frame(data: Union[str, bytes]) -> bool:
     return False
 
 
+def _is_stream_write_frame(data: Union[str, bytes]) -> bool:
+    """
+    Whether an incoming frame is a ``rrext_write_stream`` event.
+
+    Inspects only the JSON header without copying binary payloads. Stream frames
+    are bounded per pipe by the ack window, so letting them queue for a work
+    permit instead of dropping them prevents 30 s stream-gap failures when
+    concurrent streamed writes saturate the per-connection work lanes.
+    """
+    if isinstance(data, bytes):
+        nl = data.find(b'\n')
+        header_bytes = data[:nl] if nl != -1 else data
+        if b'rrext_write_stream' not in header_bytes:
+            return False
+        try:
+            text = header_bytes.decode('utf-8')
+        except UnicodeDecodeError:
+            return False
+    elif isinstance(data, str):
+        if 'rrext_write_stream' not in data:
+            return False
+        text = data
+    else:
+        return False
+    header = _top_level_fields(text, ('type', 'event'))
+    return header.get('type') == 'event' and header.get('event') == 'rrext_write_stream'
+
+
 # Binary commands whose handlers accept a zero-copy memoryview slice of the
 # frame payload, eliminating the 2x payload copy before size-cap checks.
 _ZERO_COPY_BINARY_COMMANDS = frozenset({'rrext_deploy', 'rrext_submit'})
@@ -988,7 +1016,7 @@ class TransportWebSocket(TransportBase):
                         and self._max_pending_large_frames is not None
                         and pending_large >= self._max_pending_large_frames
                     )
-                    if work_full or large_full:
+                    if (work_full or large_full) and not _is_stream_write_frame(data):
                         self._reject_overloaded_frame(data, 'large' if large_full else 'work')
                         data = None
                         continue
@@ -1363,13 +1391,6 @@ class TransportWebSocket(TransportBase):
                     text = json.dumps(message)
                     self._refuse_over_limit(len(text))
                     await self._websocket.send(text)
-
-        except asyncio.CancelledError:
-            # A timed-out send (e.g. asyncio.wait_for) cancels mid-write; abort the
-            # wedged socket immediately so it neither accepts further writes nor
-            # remains parked in recv() as a half-open zombie connection.
-            self.abort()
-            raise
 
         except asyncio.TimeoutError:
             self._connected = False

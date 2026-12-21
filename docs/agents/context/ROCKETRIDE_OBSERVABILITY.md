@@ -807,3 +807,7 @@ your backfill and crash-recovery source.
   long runs.
 - Monitor subscriptions are per-connection, not durable server-side. Reconnect
   → resubscribe.
+- A monitor or opener connection that fails to consume pushed events within 5 s
+  is closed by the server so a backlogged subscriber cannot stall other
+  clients; reconnect and resubscribe (the SDKs replay active monitors on
+  reconnect automatically).

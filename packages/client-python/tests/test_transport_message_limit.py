@@ -446,3 +446,73 @@ async def test_overload_binary_frame_rejection_does_not_copy_payload():
     assert resp['request_seq'] == 99
     assert resp['command'] == 'rrext_process'
     assert resp['success'] is False
+
+
+@pytest.mark.asyncio
+async def test_stream_write_frames_queue_instead_of_dropping_under_work_overload(monkeypatch):
+    """When work lanes and pending queue are full, rrext_write_stream events wait for a permit instead of being dropped."""
+    import json
+
+    sent_responses = []
+    handled = []
+    first_entered = asyncio.Event()
+    release_first = asyncio.Event()
+
+    req1 = json.dumps({'type': 'request', 'seq': 1, 'command': 'rrext_process'})
+    req2 = json.dumps({'type': 'request', 'seq': 2, 'command': 'rrext_process'})
+    stream_evt = b'{"type":"event","seq":3,"event":"rrext_write_stream","body":{"streamSeq":1}}\nCHUNK1'
+    req4 = json.dumps({'type': 'request', 'seq': 4, 'command': 'rrext_process'})
+
+    frames = [
+        {'type': 'websocket.receive', 'text': req1},
+        {'type': 'websocket.receive', 'text': req2},
+        {'type': 'websocket.receive', 'bytes': stream_evt},
+        {'type': 'websocket.receive', 'text': req4},
+    ]
+
+    class _FakeServerWS:
+        def __init__(self):
+            self._idx = 0
+
+        async def receive(self):
+            if self._idx < len(frames):
+                frame = frames[self._idx]
+                self._idx += 1
+                if self._idx == 2:
+                    await first_entered.wait()
+                return frame
+            await release_first.wait()
+            return {'type': 'websocket.disconnect'}
+
+        async def send_json(self, msg):
+            sent_responses.append(msg)
+
+    async def on_receive(msg):
+        seq = msg.get('seq')
+        handled.append((msg.get('type'), seq, msg.get('event')))
+        if seq == 1:
+            first_entered.set()
+            await release_first.wait()
+
+    transport = transport_module.TransportWebSocket(
+        'ws://localhost:1',
+        max_concurrent_messages=1,
+        max_pending_messages=1,
+    )
+    transport.bind(on_receive=on_receive)
+    transport._websocket = _FakeServerWS()
+    transport._connected = True
+    monkeypatch.setattr(transport, '_is_fastapi_websocket', lambda: True)
+
+    loop_task = asyncio.create_task(transport._receive_loop())
+    await asyncio.wait_for(first_entered.wait(), 2)
+    await asyncio.sleep(0.05)
+    release_first.set()
+    with pytest.raises(Exception):
+        await asyncio.wait_for(loop_task, 2)
+    await asyncio.wait_for(transport._drain_message_tasks(), 2)
+
+    # Stream frame (seq 3) was delivered rather than dropped; overloaded normal request (seq 4) got an error response.
+    assert ('event', 3, 'rrext_write_stream') in handled
+    assert any(r.get('request_seq') == 4 and r.get('success') is False for r in sent_responses)
+    assert not any(seq == 4 for _t, seq, _e in handled)
