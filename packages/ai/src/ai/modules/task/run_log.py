@@ -62,7 +62,7 @@ import tempfile
 import weakref
 from collections import OrderedDict, deque
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
 
 from ai.constants import (
     CONST_LOG_SEGMENT_BYTES,
@@ -86,7 +86,7 @@ from ai.constants import (
 
 from ai.account.audience import parse_owner
 from ai.account.roots import format_root
-from ai.account.store import StorageNotFoundError
+from ai.account.store import StorageError, StorageNotFoundError
 from .run_log_seal import ESCAPE, SEAL_STAMP, SEAL_VERSION, TOKEN_END, TOKEN_START, escape_record, is_sealed_record
 from .task_home import _is_link_status, _server_running
 
@@ -350,6 +350,60 @@ def writer_key(scope_id: str, stream: str) -> str:
 # and kept only while a writer or a delete in flight refers to it, so a stream
 # with no writer keeps no lock.
 _STREAM_LOCKS: 'weakref.WeakValueDictionary[Tuple[Any, str], asyncio.Lock]' = weakref.WeakValueDictionary()
+
+# Per-(loop, stream_key) set of in-flight backend write tasks so a cancelled
+# storage write whose backend ignores cancellation cannot race a successor open
+# or delete on the same stream.
+_STREAM_STORAGE_WRITES: Dict[Tuple[Any, str], Set[asyncio.Task]] = {}
+
+# In-process unpersisted final catalogs keyed by stream_key: when end_run seals
+# the final segment to local spool on this host but the store write fails or
+# times out, a same-process successor whose spool still holds that sealed file
+# adopts this catalog instead of losing the restart close and final tail.
+# Value: (catalog_copy, sealed_seg_id, spool_root).
+_UNPERSISTED_CONTROLS: Dict[str, Tuple[Dict[str, Any], int, str]] = {}
+
+
+class StreamStorageFencedError(StorageError):
+    """Raised when a stream still has an in-flight backend write from a retired writer."""
+
+
+def has_inflight_storage_writes(key: str) -> bool:
+    """Return True when ``key`` has an unfinished backend write task on the running loop."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    bucket = _STREAM_STORAGE_WRITES.get((loop, key))
+    return bool(bucket and any(not t.done() for t in bucket))
+
+
+async def _fenced_put_bytes(stream_key: str, store: Any, path: str, data: bytes) -> None:
+    """Run ``store.put_bytes`` tracked under ``stream_key``'s storage fence."""
+    loop = asyncio.get_running_loop()
+    slot = (loop, stream_key)
+    task = asyncio.create_task(store.put_bytes(path, data))
+    _STREAM_STORAGE_WRITES.setdefault(slot, set()).add(task)
+
+    def _on_done(t: asyncio.Task) -> None:
+        if not t.cancelled():
+            try:
+                t.exception()
+            except Exception:
+                pass
+        bucket = _STREAM_STORAGE_WRITES.get(slot)
+        if bucket is not None:
+            bucket.discard(t)
+            if not bucket:
+                _STREAM_STORAGE_WRITES.pop(slot, None)
+
+    task.add_done_callback(_on_done)
+    try:
+        await task
+    except BaseException:
+        if not task.done():
+            task.cancel()
+        raise
 
 
 def stream_lock(key: str) -> asyncio.Lock:
@@ -1023,6 +1077,8 @@ class RunLogWriter:
         self._ended = asyncio.Event()
         # Whether the run that ended is durable: its tail and final catalog in the store
         self._durable = False
+        self._closed_sealed_seg_id: Optional[int] = None
+        self._cleanup_spool_after_catalog: List[str] = []
 
         # Identity-derived names/paths. STORAGE scope is the OWNER's tree,
         # NOT the ledger team's: a team-owned deploy lives in the team tree
@@ -1258,6 +1314,8 @@ class RunLogWriter:
     async def _open_stream(self, trigger: str, user: str, pipeline_hash: str, trace_level: str) -> None:
         """The body of ``open``: storage recovery, the floor, the run-begin marker, the worker."""
         async with self._lock:
+            if has_inflight_storage_writes(self.key):
+                raise StreamStorageFencedError(f'run-log {self._stream}: previous storage write is still in flight')
             # Ensure the spool root exists (a custom RR_LOG_SPOOL_ROOT may
             # not; the default system temp dir always does).
             os.makedirs(self._spool_root, exist_ok=True)
@@ -1399,6 +1457,23 @@ class RunLogWriter:
                 'completed': True,
             }
 
+        # Same-process handoff recovery: if a retired writer in this process
+        # sealed its final segment to the same spool root and completed its
+        # chapter in memory, but the store catalog write failed or timed out,
+        # adopt that catalog while its sealed spool file still exists on disk.
+        pending = _UNPERSISTED_CONTROLS.get(self.key)
+        if pending is not None:
+            pending_ctrl, pending_seg_id, pending_spool_root = pending
+            if (
+                pending_spool_root == self._spool_root
+                and os.path.exists(self._spool_path(pending_seg_id))
+                and int(pending_ctrl.get('lastSeq', 0)) >= int(control.get('lastSeq', 0))
+                and int(pending_ctrl.get('nextSegmentId', 0)) >= int(control.get('nextSegmentId', 0))
+            ):
+                control = copy.deepcopy(pending_ctrl)
+            else:
+                _UNPERSISTED_CONTROLS.pop(self.key, None)
+
         # One rule for same-process reopen AND cross-container recovery:
         # trust the filesystem. 'uploaded' entries are always kept (the
         # ordering invariant guarantees the object landed). 'spooled'
@@ -1409,10 +1484,12 @@ class RunLogWriter:
         kept: List[Dict[str, Any]] = []
         lost = 0
         for seg in control.get('segments', []):
+            seg_spool = self._spool_path(int(seg['id']))
             if seg.get('state') == 'uploaded':
                 kept.append(seg)
+                if os.path.exists(seg_spool):
+                    self._cleanup_spool_after_catalog.append(seg_spool)
                 continue
-            seg_spool = self._spool_path(int(seg['id']))
             if os.path.exists(seg_spool):
                 kept.append(seg)
                 self._upload_queue.append(int(seg['id']))
@@ -1977,7 +2054,7 @@ class RunLogWriter:
                     with open(path, 'rb') as f:
                         data = f.read()
                     # One request: whole or not at all (FileStore.put_bytes)
-                    await self._store.put_bytes(self._segment_path(seg_id), data)
+                    await _fenced_put_bytes(self.key, self._store, self._segment_path(seg_id), data)
                 except Exception as e:
                     # Leave it queued — reads still serve from the spool copy.
                     self._debug(f'run-log {self._stream}: upload of segment {seg_id} failed (will retry): {e}')
@@ -2095,6 +2172,12 @@ class RunLogWriter:
                 if self._open:
                     self._open = False
                     self._close_spool_handle()
+                if not self._durable and self._closed_sealed_seg_id is not None:
+                    _UNPERSISTED_CONTROLS[self.key] = (
+                        copy.deepcopy(self._control),
+                        self._closed_sealed_seg_id,
+                        self._spool_root,
+                    )
                 await self._tear_down()
         return self._durable
 
@@ -2134,6 +2217,9 @@ class RunLogWriter:
         # queues the upload) and push it to the store NOW — the reader
         # serves the finished run from durable segments, no active tail.
         self._seal_active()
+        segments = self._control.get('segments', [])
+        if segments:
+            self._closed_sealed_seg_id = int(segments[-1]['id'])
         drained = await self._drain_uploads()
         published = await self._write_control()
         # A drain stopped by a catalog write that failed: the final catalog,
@@ -2201,10 +2287,17 @@ class RunLogWriter:
 
         try:
             # One request: cancelled (a bounded stop), it leaves the stored control as it was
-            await self._store.put_bytes(
+            await _fenced_put_bytes(
+                self.key,
+                self._store,
                 self._control_path(),
                 json.dumps(self._control, separators=(',', ':'), default=str).encode('utf-8'),
             )
+            _UNPERSISTED_CONTROLS.pop(self.key, None)
+            if self._cleanup_spool_after_catalog:
+                for spool_file in self._cleanup_spool_after_catalog:
+                    LEASES.delete(spool_file)
+                self._cleanup_spool_after_catalog.clear()
             return True
         except Exception as e:
             self._debug(f'run-log {self._stream}: control write failed: {e}')
@@ -3439,6 +3532,7 @@ class RunLogReader:
             control['horizonSeq'] = max(int(control.get('horizonSeq', 0)), first_held)
 
         if delete_all:
+            _UNPERSISTED_CONTROLS.pop(writer_key(self._scope_id, self._stream), None)
             _READ_CACHE.invalidate_stream(self._scope_id, self._stream)
             control['chapters'] = []
             control['startTime'] = None

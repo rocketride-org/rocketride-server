@@ -2070,3 +2070,101 @@ async def test_a_keyframe_after_an_oversized_status_carries_that_statuss_counts(
     assert (status.get('completedCount'), status.get('failedCount'), status.get('state')) == (7, 2, 3)
     assert status.get('errors') == ['the one real error']
     await writer.end_run('ok')
+
+
+@pytest.mark.asyncio
+async def test_cancelled_filesystem_catalog_write_cannot_overwrite_successor_catalog(tmp_path, spool_root, monkeypatch):
+    """A cancelled FilesystemStore catalog write worker thread cannot overwrite a successor's newer catalog."""
+    import threading
+    from ai.account.store_providers.filesystem import filesystem as fs_module
+    from ai.account.store_providers.filesystem.filesystem import FilesystemStore
+
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, '_UNPERSISTED_CONTROLS', {})
+    fs_store = FilesystemStore(f'filesystem://{tmp_path / "store"}')
+
+    stamp1, floor1, _ = make_stamp()
+    writer1 = await open_writer(fs_store, spool_root, stamp1, floor1)
+    writer1.append(stamp1(output_event('predecessor-line')))
+
+    orig_replace_whole = fs_module._replace_whole
+    control_name = os.path.basename(control_store_path(PROJECT, SOURCE, KIND))
+    catalog_entered = threading.Event()
+    release_old_worker = threading.Event()
+    old_worker_exited = threading.Event()
+    blocked_once = {'done': False}
+
+    def gated_replace_whole(target, data, *args, **kwargs):
+        if target.name == control_name and not blocked_once['done']:
+            blocked_once['done'] = True
+            catalog_entered.set()
+            try:
+                release_old_worker.wait(timeout=5.0)
+                return orig_replace_whole(target, data, *args, **kwargs)
+            finally:
+                old_worker_exited.set()
+        return orig_replace_whole(target, data, *args, **kwargs)
+
+    monkeypatch.setattr(fs_module, '_replace_whole', gated_replace_whole)
+
+    # Time out writer1's end_run while its FilesystemStore catalog worker thread is still running
+    end_task = asyncio.create_task(writer1.end_run('cancelled', '', reason='restart'))
+    assert await asyncio.to_thread(catalog_entered.wait, 5.0)
+    end_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await end_task
+    assert writer1.is_live is False
+
+    # Successor opens and persists its own chapter 2 catalog while old worker thread is still blocked
+    stamp2, floor2, _ = make_stamp(start=writer1.last_offered_seq + 1)
+    writer2 = await open_writer(fs_store, spool_root, stamp2, floor2)
+    writer2.append(stamp2(output_event('successor-line')))
+
+    # Release the old cancelled worker thread and wait for it to finish
+    release_old_worker.set()
+    assert await asyncio.to_thread(old_worker_exited.wait, 5.0)
+
+    # The catalog on disk must still belong to writer2 (2 chapters), never clobbered by writer1
+    stored = json.loads(await fs_store.read_file(STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)))
+    assert len(stored['chapters']) == 2
+    assert stored['chapters'][0]['outcome'] == 'cancelled'
+    assert stored['chapters'][0].get('reason') == 'restart'
+    assert stored['chapters'][1]['endTime'] is None
+    await writer2.end_run('ok')
+
+
+@pytest.mark.asyncio
+async def test_same_process_successor_recovers_non_durable_restart_close_and_spooled_tail(
+    istore, spool_root, monkeypatch
+):
+    """When restart end_run fails to persist its catalog, a same-process successor recovers the chapter and tail."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, '_UNPERSISTED_CONTROLS', {})
+    stamp1, floor1, _ = make_stamp()
+    writer1 = await open_writer(istore, spool_root, stamp1, floor1)
+    writer1.append(stamp1(output_event('final-tail-before-restart')))
+
+    # Simulate transient storage outage during restart close
+    async def store_down(path, data):
+        raise StorageError('transient outage')
+
+    monkeypatch.setattr(writer1._store, 'put_bytes', store_down)
+    durable = await writer1.end_run('cancelled', '', reason='restart')
+    assert durable is False
+
+    # Storage recovers; same-process successor opens with spool intact and recovers both chapter outcome and tail
+    stamp2, floor2, _ = make_stamp(start=writer1.last_offered_seq + 1)
+    writer2 = await open_writer(istore, spool_root, stamp2, floor2)
+    writer2.append(stamp2(output_event('successor-line')))
+    assert await writer2.end_run('ok') is True
+
+    stored = json.loads(await istore.read_file(STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)))
+    assert len(stored['chapters']) == 2
+    assert (stored['chapters'][0]['outcome'], stored['chapters'][0].get('reason')) == ('cancelled', 'restart')
+    assert stored['chapters'][1]['outcome'] == 'ok'
+
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    result = await reader.read(from_seq=0, types=['output'])
+    outputs = [e['body']['output'] for e in result['events']]
+    assert 'final-tail-before-restart' in outputs
+    assert 'successor-line' in outputs

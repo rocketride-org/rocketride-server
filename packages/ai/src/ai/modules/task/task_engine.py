@@ -5338,6 +5338,14 @@ class TaskEngine(DAPBase):
         except (TypeError, ValueError):
             return None
 
+    def _transfer_writer_seq_floor(self, writer: Any) -> None:
+        """Raise this engine's logSeq floor above every seq offered to or recorded by ``writer``."""
+        offered = getattr(writer, 'last_offered_seq', 0)
+        last = getattr(writer, 'last_seq', 0)
+        floor = max(offered if isinstance(offered, int) else 0, last if isinstance(last, int) else 0)
+        if floor > 0:
+            self.raise_log_seq_floor(floor + 1)
+
     async def _handoff_draining_writers(self, key: str, stream: str, failed_writers: set) -> List[RunLogWriter]:
         """
         Close any purely-draining engine's writer on ``stream`` before a new engine opens its chapter.
@@ -5451,12 +5459,20 @@ class TaskEngine(DAPBase):
                                 target_writer.is_ending = False
                     else:
                         # end_run closed and tore down the writer before failing/timing out;
-                        # drop the retired writer from old_logs so teardown does not retry it.
+                        # preserve its sequence floor on this successor, drop the retired
+                        # writer from old_logs, and record the handoff so old_engine cannot
+                        # reopen a rival chapter if our open later fails.
+                        self._transfer_writer_seq_floor(target_writer)
                         old_logs = getattr(old_engine, '_run_logs', None)
                         if isinstance(old_logs, dict):
                             for owner_key in target_owners:
                                 if old_logs.get(owner_key) is target_writer:
                                     old_logs.pop(owner_key, None)
+                        handed_off = getattr(old_engine, '_run_log_handed_off', None)
+                        if handed_off is None:
+                            handed_off = set()
+                            old_engine._run_log_handed_off = handed_off
+                        handed_off.update(target_owners)
                     if not isinstance(exc, Exception):
                         raise
                     if isinstance(exc, asyncio.TimeoutError):
@@ -5471,10 +5487,12 @@ class TaskEngine(DAPBase):
                     if durable is False:
                         self.debug_message(
                             f'Draining run-log handoff retired writer for {key} without durable '
-                            'tail/catalog upload; successor recovery may record the prior chapter as interrupted'
+                            'tail/catalog upload; same-process recovery retains the spooled chapter '
+                            'until storage accepts it'
                         )
                     # Only transfer ownership once the writer is actually retired.
                     if not getattr(target_writer, 'is_live', False):
+                        self._transfer_writer_seq_floor(target_writer)
                         async with old_lock:
                             old_logs = getattr(old_engine, '_run_logs', None)
                             if isinstance(old_logs, dict):
@@ -5589,6 +5607,8 @@ class TaskEngine(DAPBase):
                         await asyncio.wait_for(wait_ended(), CONST_CANCEL_WAIT_TIMEOUT_SECONDS)
                     except (asyncio.TimeoutError, Exception):
                         failed_writers.add(id(ext_writer))
+                    if not getattr(ext_writer, 'is_live', False):
+                        self._transfer_writer_seq_floor(ext_writer)
         return None
 
     async def _shared_run_log(self, key: str) -> Optional[RunLogWriter]:
@@ -5704,6 +5724,9 @@ class TaskEngine(DAPBase):
                 # starter's level, and the starter may be another run
                 trace_level=control.trace_level or 'none',
             )
+        except run_log.StreamStorageFencedError as e:
+            self.debug_message(f'Run-log open deferred for {key} while previous storage write finishes: {e}')
+            return None
         except Exception as e:
             self._run_log_failed.add(key)
             self.debug_message(f'Run-log setup failed for {key} (its run continues unlogged): {e}')

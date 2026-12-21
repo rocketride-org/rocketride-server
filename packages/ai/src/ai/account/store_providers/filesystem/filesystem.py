@@ -538,6 +538,8 @@ def _replace_whole(
     prepare: Optional[Callable[[str], None]] = None,
     in_place: bool = True,
     keep_mode: bool = False,
+    commit_lock: Optional[threading.Lock] = None,
+    should_commit: Optional[Callable[[], bool]] = None,
 ) -> None:
     """
     Store ``data`` as the whole file: written to a temporary beside the target, which then takes its name.
@@ -584,7 +586,13 @@ def _replace_whole(
                 os.chmod(temporary, _NEW_FILE_MODE)
         if prepare is not None:
             prepare(temporary)
-        if _replace_or_write_in_place(temporary, target, in_place):
+        if commit_lock is not None:
+            with commit_lock:
+                if should_commit is not None and not should_commit():
+                    return
+                if _replace_or_write_in_place(temporary, target, in_place):
+                    temporary = None
+        elif _replace_or_write_in_place(temporary, target, in_place):
             temporary = None
     except _KeptTemporary:
         # Named in the error: it holds the whole new content, so it is not removed
@@ -593,6 +601,54 @@ def _replace_whole(
     finally:
         if temporary is not None:
             _remove_temporary(temporary)
+
+
+# Per-path write serialization & stale-write fence for ``write_object``.
+# When a caller cancels ``write_object`` mid-flight (e.g., a bounded handoff
+# timeout), ``asyncio.to_thread`` cannot stop the worker thread; fencing the
+# final replace step with a per-path lock and monotonic generation guarantees
+# the cancelled worker can never overwrite a successor's write or resurrect a
+# deleted file.
+class _PathWriteFence:
+    __slots__ = ('lock', 'gen', 'active')
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.gen = 0
+        self.active = 0
+
+
+_PATH_WRITE_FENCES: dict[Path, _PathWriteFence] = {}
+_PATH_WRITE_FENCES_LOCK = threading.Lock()
+
+
+def _enter_path_write_fence(target: Path) -> tuple[_PathWriteFence, int]:
+    """Claim a new write generation for ``target`` and increment its active refcount."""
+    with _PATH_WRITE_FENCES_LOCK:
+        fence = _PATH_WRITE_FENCES.get(target)
+        if fence is None:
+            fence = _PathWriteFence()
+            _PATH_WRITE_FENCES[target] = fence
+        fence.gen += 1
+        fence.active += 1
+        return fence, fence.gen
+
+
+def _exit_path_write_fence(target: Path, fence: _PathWriteFence) -> None:
+    """Release an active write reference, pruning the table entry once idle."""
+    with _PATH_WRITE_FENCES_LOCK:
+        fence.active -= 1
+        if fence.active <= 0 and _PATH_WRITE_FENCES.get(target) is fence:
+            _PATH_WRITE_FENCES.pop(target, None)
+
+
+def _invalidate_path_write_fence(target: Path) -> Optional[_PathWriteFence]:
+    """Bump any active write fence for ``target`` so older workers cannot commit over a delete/mutation."""
+    with _PATH_WRITE_FENCES_LOCK:
+        fence = _PATH_WRITE_FENCES.get(target)
+        if fence is not None:
+            fence.gen += 1
+        return fence
 
 
 def _replace_at_new_version(
@@ -1195,8 +1251,14 @@ class FilesystemStore(IStore):
                             actual_version=current_mtime,
                         )
 
-                # Delete file while holding lock
-                full_path.unlink()
+                # Delete file while holding lock, fencing out any in-flight write_object worker
+                fence = _invalidate_path_write_fence(full_path)
+                if fence is not None:
+                    with fence.lock:
+                        _invalidate_path_write_fence(full_path)
+                        full_path.unlink()
+                else:
+                    full_path.unlink()
 
             finally:
                 # Release lock and close file descriptor. The lock file itself stays: another caller may be
@@ -1309,8 +1371,22 @@ class FilesystemStore(IStore):
         Raises:
             StorageError: If the write fails.
         """
+        full_path = self._get_full_path(filename)
+        fence, my_gen = _enter_path_write_fence(full_path)
+
+        def _fenced_replace() -> None:
+            try:
+                _replace_whole(
+                    full_path,
+                    data,
+                    commit_lock=fence.lock,
+                    should_commit=lambda: fence.gen == my_gen,
+                )
+            finally:
+                _exit_path_write_fence(full_path, fence)
+
         try:
-            await asyncio.to_thread(_replace_whole, self._get_full_path(filename), data)
+            await asyncio.to_thread(_fenced_replace)
         except Exception as e:
             raise StorageError(f'Failed to write file {filename}: {e}') from e
 

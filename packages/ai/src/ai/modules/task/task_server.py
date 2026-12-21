@@ -4316,11 +4316,19 @@ class TaskServer(DAPBase):
         # unregister the SDK's requestSeq callback, even when the drainer is busy.
         opener_conn = self._connections.get(opener) if opener is not None else None
         if opener_conn is not None:
+            opener_cancelled = False
+            opener_deliver_inner = _make_deliver(opener_conn, self._for_opener(event, opener), True)
+
+            async def _opener_deliver() -> None:
+                if opener_cancelled:
+                    return
+                await opener_deliver_inner()
+
             opener_done = self._enqueue_delivery(
                 opener,
                 opener_conn,
                 what=what,
-                deliver=_make_deliver(opener_conn, self._for_opener(event, opener), True),
+                deliver=_opener_deliver,
                 is_lifecycle=is_lifecycle,
                 is_critical=True,
                 wait_done=True,
@@ -4330,7 +4338,15 @@ class TaskServer(DAPBase):
                 try:
                     await asyncio.wait_for(opener_done.wait(), CONST_EVENT_SEND_TIMEOUT)
                 except asyncio.TimeoutError:
-                    pass
+                    opener_cancelled = True
+                    self.debug_message(
+                        f'Dropped {what} for opener connection {opener}: '
+                        f'queued delivery did not complete within {CONST_EVENT_SEND_TIMEOUT:g}s'
+                    )
+                    state = self._delivery_queues().get(opener)
+                    if state is not None and state.conn is opener_conn:
+                        self._disconnect_backlogged_conn(opener, state, 'opener delivery timeout')
+                        self._cancel_conn_delivery(opener)
 
         # Step 2: everyone else, by subscription. Snapshot to list() so a
         # connection joining or dropping mid-broadcast does not raise

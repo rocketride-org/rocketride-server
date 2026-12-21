@@ -218,10 +218,11 @@ async def test_server_receive_loop_bounds_concurrent_messages_and_large_frames(m
 
 
 async def test_abort_wakes_receive_loop_blocked_on_semaphore(monkeypatch):
-    """R09-C07-05-b2: abort() unblocks a server _receive_loop parked on _msg_sem so accept() tears down cleanly."""
+    """R09-C07-05-b2: abort() unblocks a parked work dispatcher and receive loop so accept() tears down cleanly."""
     monkeypatch.setattr(transport_module, 'CONST_WS_LARGE_FRAME_BYTES', 128)
     gate = asyncio.Event()
     entered = asyncio.Event()
+    closed = asyncio.Event()
     frames = [
         {'type': 'websocket.receive', 'text': json.dumps({'type': 'request', 'seq': 1, 'command': 'x'})},
         {'type': 'websocket.receive', 'text': json.dumps({'type': 'request', 'seq': 2, 'command': 'y'})},
@@ -230,10 +231,13 @@ async def test_abort_wakes_receive_loop_blocked_on_semaphore(monkeypatch):
     class _FakeServerWS:
         async def receive(self):
             await asyncio.sleep(0)
-            return frames.pop(0)
+            if frames:
+                return frames.pop(0)
+            await closed.wait()
+            return {'type': 'websocket.disconnect'}
 
         async def close(self):
-            pass
+            closed.set()
 
     async def blocked_handler(msg):
         entered.set()
@@ -249,7 +253,7 @@ async def test_abort_wakes_receive_loop_blocked_on_semaphore(monkeypatch):
     await asyncio.wait_for(entered.wait(), 2)
     for _ in range(5):
         await asyncio.sleep(0)
-    # _receive_loop is now blocked waiting for the 1 message permit; abort() must wake it promptly
+    # Frame 2 is now parked in the work dispatcher waiting for the 1 message permit; abort() must wake both cleanly
     transport.abort()
     await asyncio.wait_for(loop_task, 2)
     gate.set()
@@ -266,17 +270,22 @@ async def test_cancel_frame_dispatches_while_work_permits_are_saturated(monkeypa
     cancel_active = 0
     cancel_peak = 0
 
-    work_frame = json.dumps(
+    work_frame_1 = json.dumps(
         {'type': 'request', 'seq': 1, 'command': 'rrext_process', 'arguments': {'subcommand': 'write'}}
     )
-    cancel_frame_1 = json.dumps(
-        {'type': 'request', 'seq': 2, 'command': 'rrext_process', 'arguments': {'subcommand': 'cancel'}}
+    work_frame_2 = json.dumps(
+        {'type': 'request', 'seq': 2, 'command': 'rrext_process', 'arguments': {'subcommand': 'write'}}
     )
-    cancel_frame_2 = json.dumps(
+    cancel_frame_1 = json.dumps(
         {'type': 'request', 'seq': 3, 'command': 'rrext_process', 'arguments': {'subcommand': 'cancel'}}
     )
+    cancel_frame_2 = json.dumps(
+        {'type': 'request', 'seq': 4, 'command': 'rrext_process', 'arguments': {'subcommand': 'cancel'}}
+    )
     frames = [
-        {'type': 'websocket.receive', 'text': work_frame},
+        {'type': 'websocket.receive', 'text': work_frame_1},
+        # Extra normal frame queued while work permit (1/1) is saturated must NOT block reading cancel_frame_1
+        {'type': 'websocket.receive', 'text': work_frame_2},
         {'type': 'websocket.receive', 'text': cancel_frame_1},
         {'type': 'websocket.receive', 'text': cancel_frame_2},
         {'type': 'websocket.disconnect'},
@@ -327,3 +336,75 @@ async def test_cancel_frame_dispatches_while_work_permits_are_saturated(monkeypa
     await asyncio.wait_for(transport._drain_message_tasks(), 2)
     assert transport._msg_sem._value == 1
     assert transport._ctrl_sem._value == 1
+
+
+async def test_large_frame_wait_and_pending_overflow_still_allow_cancel_and_reject_excess(monkeypatch):
+    """Large-frame waits do not block cancel frames, and excess pending frames are rejected with a DAP error response."""
+    monkeypatch.setattr(transport_module, 'CONST_WS_LARGE_FRAME_BYTES', 128)
+    large_entered = asyncio.Event()
+    large_gate = asyncio.Event()
+    cancel_seen = asyncio.Event()
+    sent_responses = []
+
+    large_1 = json.dumps({'type': 'request', 'seq': 1, 'command': 'rrext_ping', 'arguments': {'pad': 'A' * 256}})
+    large_2 = json.dumps({'type': 'request', 'seq': 2, 'command': 'rrext_ping', 'arguments': {'pad': 'B' * 256}})
+    large_3 = json.dumps({'type': 'request', 'seq': 3, 'command': 'rrext_ping', 'arguments': {'pad': 'C' * 256}})
+    cancel_frame = json.dumps(
+        {'type': 'request', 'seq': 4, 'command': 'rrext_process', 'arguments': {'subcommand': 'cancel'}}
+    )
+    frames = [
+        {'type': 'websocket.receive', 'text': large_1},
+        # large_2 fills the single pending large-frame slot (waiting on large_sem=1)
+        {'type': 'websocket.receive', 'text': large_2},
+        # large_3 overflows max_pending_large_frames=1 and must receive an immediate DAP error response
+        {'type': 'websocket.receive', 'text': large_3},
+        # cancel_frame arrives AFTER the waiting and overflowing large frames and must still dispatch immediately
+        {'type': 'websocket.receive', 'text': cancel_frame},
+        {'type': 'websocket.disconnect'},
+    ]
+    handled_seqs = []
+
+    class _FakeServerWS:
+        async def receive(self):
+            await asyncio.sleep(0)
+            return frames.pop(0)
+
+        async def send_json(self, payload):
+            sent_responses.append(payload)
+
+    async def on_receive(msg):
+        seq = msg.get('seq')
+        handled_seqs.append(seq)
+        if seq == 1:
+            large_entered.set()
+            await large_gate.wait()
+        elif seq == 4:
+            cancel_seen.set()
+
+    transport = transport_module.TransportWebSocket(
+        'ws://localhost:1',
+        max_concurrent_messages=4,
+        max_concurrent_large_frames=1,
+        max_pending_large_frames=1,
+        max_concurrent_control_messages=2,
+    )
+    transport.bind(on_receive=on_receive)
+    transport._websocket = _FakeServerWS()
+    transport._connected = True
+    monkeypatch.setattr(transport, '_is_fastapi_websocket', lambda: True)
+
+    loop_task = asyncio.create_task(transport._receive_loop())
+    await asyncio.wait_for(large_entered.wait(), 2)
+    await asyncio.wait_for(cancel_seen.wait(), 2)
+
+    large_gate.set()
+    with pytest.raises(Exception):
+        await asyncio.wait_for(loop_task, 2)
+    await asyncio.wait_for(transport._drain_message_tasks(), 2)
+
+    assert 4 in handled_seqs
+    assert 3 not in handled_seqs
+    assert any(r.get('request_seq') == 3 and r.get('success') is False for r in sent_responses)
+    assert transport._large_frame_sem._value == 1
+    assert transport._msg_sem._value == 4
+    assert transport._ctrl_sem._value == 2

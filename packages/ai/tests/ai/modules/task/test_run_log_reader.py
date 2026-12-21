@@ -603,12 +603,17 @@ class TestReadCacheAndConcurrency:
         release.set()
         assert await asyncio.to_thread(exited.wait, 5.0)
         # Wait briefly for the outer finally in _read_and_parse_spool_sync to drop the lease
-        for _ in range(50):
-            if not run_log.LEASES._leases:
-                break
-            await asyncio.sleep(0.002)
-
+        # and for the event-loop callback to restore load semaphore capacity and drop the load lock.
         loop = asyncio.get_running_loop()
+        for _ in range(200):
+            if (
+                not run_log.LEASES._leases
+                and run_log._read_load_semaphore()._value == run_log.CONST_LOG_READ_MAX_CONCURRENT_LOADS
+                and not run_log._SEGMENT_LOAD_LOCKS.get(loop)
+            ):
+                break
+            await asyncio.sleep(0.005)
+
         assert run_log.LEASES._leases == {}
         assert run_log._read_load_semaphore()._value == run_log.CONST_LOG_READ_MAX_CONCURRENT_LOADS
         assert not run_log._SEGMENT_LOAD_LOCKS.get(loop)

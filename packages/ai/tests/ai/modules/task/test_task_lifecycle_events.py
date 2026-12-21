@@ -2180,3 +2180,192 @@ async def test_queued_begin_survives_forget_control_and_explicit_monitor_change_
     gate.set()
     await asyncio.wait_for(state2.task, 2.0)
     assert ('apaevt_task', 'end') not in received
+
+
+@pytest.mark.asyncio
+async def test_handoff_transfers_seq_floor_and_records_handed_off_on_exceptional_and_non_durable_retire(
+    catalog, engines, monkeypatch
+):
+    """Retired writers transfer last_offered_seq and record _run_log_handed_off on timeout/error and non-durable close."""
+    from ai.modules.task import run_log, task_engine as task_engine_module
+    from ai.modules.task.task_control import Drain
+
+    monkeypatch.setattr(task_engine_module, 'CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 0.05)
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine_a = control.task
+    control2 = await _start(ts, _rewired())
+    engine_b = control2.task
+    control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
+    control.task = engine_b
+    engine_b._holds[control.key] = engine_a._holds[control.key]
+
+    # Case 1: end_run closes writer (is_live=False) and then times out -> seq floor transferred AND handed_off recorded
+    writer_a = _HandoffWriter(control, chapter=2)
+    writer_a.last_seq = 10
+    writer_a.last_offered_seq = 42
+    hang = asyncio.Event()
+
+    async def close_then_timeout(*args, **kwargs):
+        writer_a.is_live = False
+        run_log.WRITERS.pop(writer_a.key, None)
+        await hang.wait()
+
+    writer_a.end_run = close_then_timeout
+    engine_a._run_logs[control.key] = writer_a
+    engine_a._run_log_handed_off.clear()
+    monkeypatch.setattr(run_log, 'WRITERS', {writer_a.key: writer_a})
+    # Successor open fails; engine_a must NOT reopen a rival chapter because handed_off was recorded
+    engine_b._open_run_log = AsyncMock(return_value=None)
+    engine_a_opened = []
+    engine_a._open_run_log = AsyncMock(side_effect=lambda k: engine_a_opened.append(k))
+
+    assert await asyncio.wait_for(engine_b._run_log_for(control.key), 1.0) is None
+    assert control.key not in engine_a._run_logs
+    assert control.key in engine_a._run_log_handed_off
+    stamped = engine_b.stamp_log_event({'event': 'output', 'body': {'output': 'next'}})
+    assert stamped['body']['logSeq'] >= 43
+    assert await asyncio.wait_for(engine_a._run_log_for(control.key), 1.0) is None
+    assert engine_a_opened == []
+
+    # Case 2: non-durable normal return (durable=False) also lifts successor's seq floor above last_offered_seq
+    writer_b = _HandoffWriter(control, chapter=50)
+    writer_b.last_seq = 60
+    writer_b.last_offered_seq = 95
+
+    async def non_durable_close(*args, **kwargs):
+        writer_b.is_live = False
+        run_log.WRITERS.pop(writer_b.key, None)
+        return False
+
+    writer_b.end_run = non_durable_close
+    engine_a._run_logs[control.key] = writer_b
+    engine_a._run_log_handed_off.clear()
+    monkeypatch.setattr(run_log, 'WRITERS', {writer_b.key: writer_b})
+    writer_c = _HandoffWriter(control, chapter=100)
+    engine_b._run_log_failed.clear()
+    engine_b._open_run_log = AsyncMock(return_value=writer_c)
+
+    assert await asyncio.wait_for(engine_b._run_log_for(control.key), 1.0) is writer_c
+    stamped2 = engine_b.stamp_log_event({'event': 'output', 'body': {'output': 'after-non-durable'}})
+    assert stamped2['body']['logSeq'] >= 96
+
+
+@pytest.mark.asyncio
+async def test_opener_delivery_timeout_aborts_and_cancels_stale_queued_sse(catalog, engines, monkeypatch):
+    """When opener direct SSE exceeds CONST_EVENT_SEND_TIMEOUT behind slow sends, abort and suppress the stale SSE."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 0.08)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 0.005)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    opener = _task_listener(ts)
+    opener._monitors = {'*': EVENT_TYPE.FLOW | EVENT_TYPE.SSE}
+    aborted = []
+    opener._transport = SimpleNamespace(abort=lambda: aborted.append('aborted'))
+
+    flow_started = asyncio.Event()
+    release_flows = asyncio.Event()
+    delivered = []
+
+    async def slow_send(evt_name, id='', body=None):
+        if evt_name == 'apaevt_flow':
+            flow_started.set()
+            await release_flows.wait()
+        delivered.append(evt_name)
+
+    opener.send_event = AsyncMock(side_effect=slow_send)
+
+    # Occupy opener's drainer with slow predecessor flow deliveries
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'seq': 1}})
+    await asyncio.wait_for(flow_started.wait(), 1.0)
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'seq': 2}})
+
+    # Opener direct SSE waits up to CONST_EVENT_SEND_TIMEOUT, times out, aborts conn, and cancels queued SSE
+    await asyncio.wait_for(
+        ts.broadcast_task_event(
+            EVENT_TYPE.SSE, control.key, {'event': 'apaevt_sse', 'body': {'text': 'stale'}}, opener=1
+        ),
+        1.0,
+    )
+    assert aborted == ['aborted']
+    assert 1 not in ts._delivery_queues()
+
+    # Even after releasing the blocked sends, the stale queued opener SSE must never be delivered
+    release_flows.set()
+    await asyncio.sleep(0.02)
+    assert 'apaevt_sse' not in delivered
+
+
+@pytest.mark.asyncio
+async def test_queued_running_snapshot_rechecks_subscription_before_sending(catalog, engines, monkeypatch):
+    """A deferred TASK running snapshot is suppressed if the caller unsubscribed while queued behind a slow FLOW."""
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 2.0)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 0.005)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    sub = _task_listener(ts)
+    sub._connection_id = 1
+    sub._monitors = {'*': EVENT_TYPE.FLOW}
+    sub._monitor_revisions = {'*': 1}
+    sub._may_monitor = lambda *_a, **_kw: True
+
+    flow_entered = asyncio.Event()
+    flow_gate = asyncio.Event()
+    received = []
+
+    async def gated_send(event='', id='', body=None):
+        if event == 'apaevt_flow' and not flow_entered.is_set():
+            flow_entered.set()
+            await flow_gate.wait()
+        received.append((event, (body or {}).get('action')))
+
+    sub.send_event = AsyncMock(side_effect=gated_send)
+
+    # Block the connection's FIFO drainer on a FLOW event
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'seq': 0}})
+    await asyncio.wait_for(flow_entered.wait(), 1.0)
+
+    # Subscribe to TASK: queues _deliver_snapshot on the active drainer and returns before it runs
+    sub._monitors['*'] = EVENT_TYPE.FLOW | EVENT_TYPE.TASK
+    sub._monitor_revisions['*'] = 2
+    await sub._send_updates(
+        None,
+        EVENT_TYPE.FLOW,
+        EVENT_TYPE.FLOW | EVENT_TYPE.TASK,
+        monitor_key='*',
+        monitor_rev=2,
+    )
+
+    # Caller explicitly unsubscribes before the drainer resumes
+    sub._monitors.pop('*', None)
+    sub._monitor_revisions['*'] = 3
+
+    state = ts._delivery_queues()[1]
+    flow_gate.set()
+    await asyncio.wait_for(state.task, 2.0)
+    assert ('apaevt_task', 'running') not in received
+
+    # Repeat while keeping the subscription active -> catch-up snapshot IS delivered
+    received.clear()
+    flow_entered.clear()
+    flow_gate.clear()
+    sub._monitors['*'] = EVENT_TYPE.FLOW
+    sub._monitor_revisions['*'] = 4
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'seq': 1}})
+    await asyncio.wait_for(flow_entered.wait(), 1.0)
+    sub._monitors['*'] = EVENT_TYPE.FLOW | EVENT_TYPE.TASK
+    sub._monitor_revisions['*'] = 5
+    await sub._send_updates(
+        None,
+        EVENT_TYPE.FLOW,
+        EVENT_TYPE.FLOW | EVENT_TYPE.TASK,
+        monitor_key='*',
+        monitor_rev=5,
+    )
+    state2 = ts._delivery_queues()[1]
+    flow_gate.set()
+    await asyncio.wait_for(state2.task, 2.0)
+    assert ('apaevt_task', 'running') in received

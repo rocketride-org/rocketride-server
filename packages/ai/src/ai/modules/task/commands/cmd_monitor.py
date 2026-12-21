@@ -576,6 +576,8 @@ class MonitorCommands(DAPConn):
         project_id: str = None,
         source: str = None,
         epoch: Optional[int] = None,
+        monitor_key: Optional[str] = None,
+        monitor_rev: Optional[int] = None,
     ) -> None:
         """
         Send immediate catch-up events for newly enabled subscription bits.
@@ -675,14 +677,24 @@ class MonitorCommands(DAPConn):
         if new & EVENT_TYPE.TASK and self._may_monitor():
             from ..task_server import CONST_EVENT_SEND_TIMEOUT
 
+            def _snapshot_still_subscribed() -> bool:
+                """Verify the subscription that scheduled this catch-up is still current and includes TASK."""
+                if monitor_key is None:
+                    return True
+                revs = getattr(self, '_monitor_revisions', None)
+                if monitor_rev is not None and isinstance(revs, dict) and revs.get(monitor_key) != monitor_rev:
+                    return False
+                return bool(self._monitors.get(monitor_key, EVENT_TYPE.NONE) & EVENT_TYPE.TASK)
+
             async def _deliver_snapshot() -> None:
                 async with self._task_order:
                     # A re-authentication while this waited judges it again:
                     # the snapshot goes only to the session that set the
                     # subscription (R314: a replaced one is refused, its
                     # subscription already cleared), and only if it may monitor
+                    # and the originating subscription still includes TASK.
                     still_the_session()
-                    if self._may_monitor():
+                    if self._may_monitor() and _snapshot_still_subscribed():
                         await asyncio.wait_for(self._send_running_snapshot(), CONST_EVENT_SEND_TIMEOUT)
 
             try:
@@ -1047,7 +1059,16 @@ class MonitorCommands(DAPConn):
                 # broadcast's await had the subscription cleared with it, and
                 # is sent nothing of the previous session's run
                 require_session(self, epoch, session_changed)
-                await self._send_updates(control, prev, type, project_id=project_id, source=source, epoch=epoch)
+                await self._send_updates(
+                    control,
+                    prev,
+                    type,
+                    project_id=project_id,
+                    source=source,
+                    epoch=epoch,
+                    monitor_key=event_key,
+                    monitor_rev=revs[event_key],
+                )
 
             # The change is done (a removal stays removed), but its completion
             # (the event id, the success reply) goes only to the session that
