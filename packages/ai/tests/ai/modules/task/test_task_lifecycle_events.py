@@ -412,8 +412,12 @@ async def test_a_restart_of_a_control_whose_run_ended_is_told_nothing(catalog, e
 
 
 @pytest.mark.asyncio
-async def test_a_controls_lifecycle_events_reach_every_connection_in_the_order_they_were_sent(catalog, engines):
+async def test_a_controls_lifecycle_events_reach_every_connection_in_the_order_they_were_sent(
+    catalog, engines, monkeypatch
+):
     """The second waits for the first's whole fan-out: no connection hears them the other way round."""
+    # Hold the inline window long enough that mid-grace assertions never flake under CPU load
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 1.0)
     # A control, and two listeners; the first one's first delivery is held
     ts = _server()
     control = await _start(ts, _pipeline())
@@ -436,10 +440,13 @@ async def test_a_controls_lifecycle_events_reach_every_connection_in_the_order_t
     for _ in range(5):
         await asyncio.sleep(0)
 
-    # Nothing of the begin went out while the end was on its way
-    assert _bodies(second) == []
+    # Nothing of the begin went out while the end was on its way (second already received end without waiting on first)
+    assert [body['action'] for body in _bodies(second)] == ['end']
     release.set()
     await asyncio.wait_for(asyncio.gather(ended, began), 5)
+    drainers = [s.task for s in ts._delivery_queues().values() if s.task is not None]
+    if drainers:
+        await asyncio.wait_for(asyncio.gather(*drainers), 5)
 
     # Both listeners heard the end, then the begin
     assert [body['action'] for body in _bodies(first)] == ['end', 'begin']
@@ -593,9 +600,13 @@ async def test_a_subscriber_that_never_answers_holds_back_no_removal_and_no_next
     await asyncio.wait_for(ts.stop_task(leaving.key, reason='ttl'), 2)
     await asyncio.wait_for(ts._task_lifecycle(staying, 'restart'), 2)
 
-    # Both went out to the healthy subscriber; the hung one lost them, each named in the log
+    # Both went out to the healthy subscriber immediately without waiting for the hung subscriber;
+    # the hung one's background drainer times out and logs each dropped event
     assert _task_events(healthy) == [('end', leaving.key, None), ('restart', staying.key, None)]
     assert leaving.key not in ts._task_control
+    drainers = [s.task for s in ts._delivery_queues().values() if s.task is not None]
+    if drainers:
+        await asyncio.wait_for(asyncio.gather(*drainers), 2)
     dropped = [call.args[0] for call in ts.debug_message.call_args_list if str(call.args[0]).startswith('Dropped')]
     assert len(dropped) == 3 and all('connection 1' in line for line in dropped)
 
@@ -615,7 +626,305 @@ async def test_a_server_event_goes_on_past_a_connection_that_never_answers(monke
     await asyncio.wait_for(TaskServer.broadcast_server_event(ts, EVENT_TYPE.DASHBOARD, event), 2)
 
     healthy.send_server_event.assert_awaited_once()
+    drainers = [s.task for s in ts._delivery_queues().values() if s.task is not None]
+    if drainers:
+        await asyncio.wait_for(asyncio.gather(*drainers), 2)
     assert any('connection 7' in str(call.args[0]) for call in ts.debug_message.call_args_list)
+
+
+@pytest.mark.asyncio
+async def test_slow_subscriber_does_not_stall_healthy_subscribers_or_terminate(catalog, engines, monkeypatch):
+    """R14-C07-04-b1: one stalled subscriber must not hold back healthy subscribers or stop_task()."""
+    import time as _time
+
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 2.0)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 0.01)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    hung = _task_listener(ts)
+    hung._monitors = {'*': EVENT_TYPE.FLOW | EVENT_TYPE.TASK}
+    hung.send_event = AsyncMock(side_effect=_never)
+    healthy = _second_listener(ts)
+    healthy._monitors = {'*': EVENT_TYPE.FLOW | EVENT_TYPE.TASK}
+
+    t0 = _time.monotonic()
+    for i in range(40):
+        await ts.broadcast_task_event(
+            EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'seq': i}}
+        )
+    await ts.stop_task(control.key, reason='user')
+    elapsed = _time.monotonic() - t0
+
+    # Must complete well under one CONST_EVENT_SEND_TIMEOUT (2.0s)
+    assert elapsed < 0.5, f'Slow subscriber stalled fan-out/terminate: {elapsed:.3f}s'
+    flow_seqs = [
+        call.kwargs['body']['seq']
+        for call in healthy.send_event.await_args_list
+        if call.args[0] == 'apaevt_flow'
+    ]
+    assert flow_seqs == list(range(40))
+    assert _task_events(healthy) == [('end', control.key, None)]
+    ts._cancel_conn_delivery(1)
+
+
+@pytest.mark.asyncio
+async def test_slow_subscriber_bounded_queue_preserves_lifecycle_order(catalog, engines, monkeypatch):
+    """R14-C07-04-b1: per-connection queue stays bounded and preserves EVENT_TYPE.TASK events over flow overflow."""
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 2.0)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 0.005)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_QUEUE_MAX', 4)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    slow = _task_listener(ts)
+    slow._monitors = {'*': EVENT_TYPE.FLOW | EVENT_TYPE.TASK}
+
+    gate = asyncio.Event()
+    first_entered = asyncio.Event()
+    received = []
+
+    async def gated_send(evt_name, id='', body=None):
+        if not first_entered.is_set():
+            first_entered.set()
+            await gate.wait()
+        received.append((evt_name, body))
+
+    slow.send_event = AsyncMock(side_effect=gated_send)
+
+    # First flow blocks inside gated_send; next 10 flows overflow the 4-item queue; then lifecycle end arrives
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'seq': 0}})
+    await asyncio.wait_for(first_entered.wait(), 2)
+    for i in range(1, 11):
+        await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'seq': i}})
+    await ts.broadcast_task_event(
+        EVENT_TYPE.TASK, control.key, {'event': 'apaevt_task', 'body': {'action': 'end', 'reason': 'user'}}
+    )
+
+    state = ts._delivery_queues()[1]
+    assert len(state.queue) <= 4
+    gate.set()
+    await asyncio.wait_for(state.task, 2)
+
+    # Lifecycle end survived overflow and arrived after earlier events in FIFO order
+    assert received[-1][0] == 'apaevt_task'
+    assert received[-1][1]['action'] == 'end'
+    assert len(received) <= 5  # 1 in-flight + at most 4 queued
+
+
+@pytest.mark.asyncio
+async def test_queued_slow_subscriber_events_recheck_session_epoch_and_permissions_at_dequeue(
+    catalog, engines, monkeypatch
+):
+    """R14-C07-04-b1 (B31/R314): queued events drop on _session_epoch change or mid-session permission revoke."""
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 2.0)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 0.005)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+
+    # --- Case 1: _session_epoch changes (logout / re-auth) while event is queued ---
+    slow_a = _task_listener(ts)
+    slow_a._session_epoch = 1
+    slow_a._monitors = {'*': EVENT_TYPE.FLOW | EVENT_TYPE.DASHBOARD}
+    slow_a._is_platform_operator = lambda: True
+
+    gate_a, entered_a = asyncio.Event(), asyncio.Event()
+    delivered_a = []
+
+    async def gated_a(evt_name, id='', body=None):
+        if not entered_a.is_set():
+            entered_a.set()
+            await gate_a.wait()
+        delivered_a.append((evt_name, body))
+
+    slow_a.send_event = AsyncMock(side_effect=gated_a)
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'n': 1}})
+    await asyncio.wait_for(entered_a.wait(), 2)
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'n': 2}})
+    # Simulate session change (bump _session_epoch) BEFORE event 2 dequeues
+    slow_a._session_epoch = 2
+    gate_a.set()
+    await asyncio.wait_for(ts._delivery_queues()[1].task, 2)
+    assert delivered_a == [('apaevt_flow', {'n': 1})]
+
+    # --- Case 2: permission revoked in-place (same _session_epoch, like _refresh_identity) ---
+    slow_b = _second_listener(ts)
+    slow_b._session_epoch = 5
+    slow_b._monitors = {'*': EVENT_TYPE.FLOW | EVENT_TYPE.OPS}
+    is_op = [True]
+    slow_b._is_platform_operator = lambda: is_op[0]
+
+    gate_b, entered_b = asyncio.Event(), asyncio.Event()
+    delivered_b = []
+
+    async def gated_b(evt_name, id='', body=None):
+        if not entered_b.is_set():
+            entered_b.set()
+            await gate_b.wait()
+        delivered_b.append((evt_name, body))
+
+    slow_b.send_event = AsyncMock(side_effect=gated_b)
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'n': 1}})
+    await asyncio.wait_for(entered_b.wait(), 2)
+    # Queue a task event AND an OPS server event while permissions are still valid
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'n': 2}})
+    await TaskServer.broadcast_server_event(ts, EVENT_TYPE.OPS, {'event': 'apaevt_ops', 'body': {'secret': True}})
+    # Revoke permissions in-place without changing _session_epoch (simulating _refresh_identity)
+    slow_b.verify_permission = MagicMock(side_effect=PermissionError('revoked'))
+    is_op[0] = False
+    gate_b.set()
+    await asyncio.wait_for(ts._delivery_queues()[2].task, 2)
+    # Neither the queued flow nor the queued OPS event is delivered after permission revoke
+    assert delivered_b == [('apaevt_flow', {'n': 1})]
+
+
+@pytest.mark.asyncio
+async def test_wedged_transport_is_disconnected_on_send_timeout(monkeypatch):
+    """R14-C07-04-b1: a real transport that times out on send is aborted and its backlog cleared."""
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 0.05)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 0.005)
+    ts = _server()
+    conn = _task_listener(ts)
+    conn._monitors = {'*': EVENT_TYPE.DASHBOARD}
+    conn._is_platform_operator = lambda: True
+    conn.send_event = AsyncMock(side_effect=_never)
+    fake_transport = MagicMock()
+    conn._transport = fake_transport
+
+    await TaskServer.broadcast_server_event(ts, EVENT_TYPE.DASHBOARD, {'event': 'apaevt_dashboard', 'body': {'n': 1}})
+    await TaskServer.broadcast_server_event(ts, EVENT_TYPE.DASHBOARD, {'event': 'apaevt_dashboard', 'body': {'n': 2}})
+    drainer = ts._delivery_queues()[1].task
+    await asyncio.wait_for(drainer, 2)
+
+    fake_transport.abort.assert_called_once()
+    assert 1 not in ts._delivery_queues()
+
+
+@pytest.mark.asyncio
+async def test_non_wildcard_slow_subscriber_receives_queued_end_after_forget_control(catalog, engines, monkeypatch):
+    """R14-C07-04-b1: a project-scoped subscriber still receives queued lifecycle end after remove_task strips its key."""
+    from ai.modules.task.commands.cmd_monitor import owner_key
+
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 2.0)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 0.005)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    project_key = owner_key(
+        control.run_kind, control.owner_id, control.project_id, control.source, control.pinned_version
+    )
+    slow = _task_listener(ts)
+    slow._session_epoch = 1
+    slow._monitors = {project_key: EVENT_TYPE.FLOW | EVENT_TYPE.TASK}
+
+    gate, entered = asyncio.Event(), asyncio.Event()
+    received = []
+
+    async def gated(evt_name, id='', body=None):
+        if not entered.is_set():
+            entered.set()
+            await gate.wait()
+        received.append((evt_name, body))
+
+    slow.send_event = AsyncMock(side_effect=gated)
+
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'n': 1}})
+    await asyncio.wait_for(entered.wait(), 2)
+    # remove_task announces end (queued behind flow) and immediately calls _forget_control (stripping project_key)
+    await ts.remove_task(control.key, reason='user')
+    assert project_key not in slow._monitors
+    assert control.key not in ts._task_control
+
+    gate.set()
+    await asyncio.wait_for(ts._delivery_queues()[1].task, 2)
+    assert [name for name, _ in received] == ['apaevt_flow', 'apaevt_task']
+    assert received[1][1]['action'] == 'end'
+
+
+@pytest.mark.asyncio
+async def test_non_wildcard_forgotten_sub_respects_bitmask_and_mixed_wildcards(catalog, engines, monkeypatch):
+    """R14-C07-04-b1: FLOW-only subscriber does not receive forgotten TASK end; project_key:TASK + *:DASHBOARD does."""
+    from ai.modules.task.commands.cmd_monitor import owner_key
+
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 2.0)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 0.005)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    project_key = owner_key(
+        control.run_kind, control.owner_id, control.project_id, control.source, control.pinned_version
+    )
+
+    # conn 1: subscribed ONLY to FLOW on project_key (NOT TASK) -> must NOT receive end
+    flow_only = _task_listener(ts)
+    flow_only._session_epoch = 1
+    flow_only._monitors = {project_key: EVENT_TYPE.FLOW}
+    gate1, entered1 = asyncio.Event(), asyncio.Event()
+    got1 = []
+
+    async def gated1(evt_name, id='', body=None):
+        if not entered1.is_set():
+            entered1.set()
+            await gate1.wait()
+        got1.append((evt_name, body))
+
+    flow_only.send_event = AsyncMock(side_effect=gated1)
+
+    # conn 2: subscribed to project_key: FLOW|TASK AND *: DASHBOARD -> MUST receive end after _forget_control
+    mixed = _second_listener(ts)
+    mixed._session_epoch = 1
+    mixed._monitors = {project_key: EVENT_TYPE.FLOW | EVENT_TYPE.TASK, '*': EVENT_TYPE.DASHBOARD}
+    gate2, entered2 = asyncio.Event(), asyncio.Event()
+    got2 = []
+
+    async def gated2(evt_name, id='', body=None):
+        if not entered2.is_set():
+            entered2.set()
+            await gate2.wait()
+        got2.append((evt_name, body))
+
+    mixed.send_event = AsyncMock(side_effect=gated2)
+
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'n': 1}})
+    await asyncio.wait_for(asyncio.gather(entered1.wait(), entered2.wait()), 2)
+    await ts.remove_task(control.key, reason='user')
+
+    gate1.set()
+    gate2.set()
+    drainers = [s.task for s in ts._delivery_queues().values() if s.task is not None]
+    if drainers:
+        await asyncio.wait_for(asyncio.gather(*drainers), 2)
+
+    assert [name for name, _ in got1] == ['apaevt_flow']
+    assert [name for name, _ in got2] == ['apaevt_flow', 'apaevt_task']
+    assert got2[1][1]['action'] == 'end'
+
+
+@pytest.mark.asyncio
+async def test_session_transition_blocks_queued_delivery(catalog, engines, monkeypatch):
+    """R14-C07-04-b1: events are neither enqueued nor dequeued while _session_transition is active."""
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 2.0)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 0.005)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    slow = _task_listener(ts)
+    slow._session_epoch = 1
+    slow._monitors = {'*': EVENT_TYPE.FLOW}
+
+    gate, entered = asyncio.Event(), asyncio.Event()
+    received = []
+
+    async def gated(evt_name, id='', body=None):
+        if not entered.is_set():
+            entered.set()
+            await gate.wait()
+        received.append(body)
+
+    slow.send_event = AsyncMock(side_effect=gated)
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'n': 1}})
+    await asyncio.wait_for(entered.wait(), 2)
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'n': 2}})
+    # Mark session in transition before event 2 dequeues
+    slow._session_transition = True
+    gate.set()
+    await asyncio.wait_for(ts._delivery_queues()[1].task, 2)
+    assert received == [{'n': 1}]
 
 
 # =============================================================================
@@ -681,6 +990,9 @@ async def test_an_end_sent_while_a_snapshot_goes_out_reaches_the_connection_afte
         await asyncio.sleep(0)
     release.set()
     await asyncio.wait_for(asyncio.gather(snapshot, ended), 5)
+    drainers = [s.task for s in ts._delivery_queues().values() if s.task is not None]
+    if drainers:
+        await asyncio.wait_for(asyncio.gather(*drainers), 5)
 
     # The snapshot first, then the end
     assert delivered == ['running', 'end']

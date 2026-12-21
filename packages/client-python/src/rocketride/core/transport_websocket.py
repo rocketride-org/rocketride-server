@@ -746,6 +746,29 @@ class TransportWebSocket(TransportBase):
 
         self._debug_message('WebSocket disconnected successfully')
 
+    def abort(self) -> None:
+        """
+        Immediately tear down a wedged socket without awaiting in-flight message tasks.
+
+        Used when a timed-out send is cancelled mid-write: waiting on
+        ``_drain_message_tasks()`` could deadlock if another handler on the
+        same socket is also blocked in ``send()``, and leaving the socket open
+        with ``_connected = False`` would orphan ``_receive_loop`` as a zombie.
+        """
+        self._connected = False
+        self._draining = True
+        if self._receive_task and not self._receive_task.done():
+            self._receive_task.cancel()
+        existing = getattr(self, '_abort_task', None)
+        if self._websocket is not None and (existing is None or existing.done()):
+            try:
+                loop = asyncio.get_running_loop()
+                task = loop.create_task(self._close_websocket())
+                self._abort_task = task
+                task.add_done_callback(lambda t: setattr(self, '_abort_task', None) if getattr(self, '_abort_task', None) is t else None)
+            except RuntimeError:
+                pass
+
     def disconnect(self) -> asyncio.Task:
         """
         Initiate a graceful disconnect and return the Task.
@@ -841,6 +864,13 @@ class TransportWebSocket(TransportBase):
                     text = json.dumps(message)
                     self._refuse_over_limit(len(text))
                     await self._websocket.send(text)
+
+        except asyncio.CancelledError:
+            # A timed-out send (e.g. asyncio.wait_for) cancels mid-write; abort the
+            # wedged socket immediately so it neither accepts further writes nor
+            # remains parked in recv() as a half-open zombie connection.
+            self.abort()
+            raise
 
         except asyncio.TimeoutError:
             self._connected = False

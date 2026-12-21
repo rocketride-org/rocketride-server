@@ -72,6 +72,7 @@ Central orchestration server managing:
 - Multi-tenant security (API key isolation and access control)
 """
 
+import inspect
 import itertools
 import json
 import time
@@ -962,6 +963,74 @@ IDENTITY_PUSH_SEND_TIMEOUT = 1.0
 # dead peer.
 CONST_EVENT_SEND_TIMEOUT = 5.0
 
+# How long a broadcast waits inline for idle connections to finish sending
+# before handing off any still-pending slow subscriber to its per-connection
+# background drainer. Healthy sockets complete in sub-millisecond time; a slow
+# subscriber only pays this tiny grace once on the first blocking event and
+# never stalls subsequent events, unrelated runs, run-log writes, or terminate().
+CONST_EVENT_INLINE_WAIT = 0.02
+
+# Maximum queued events buffered per slow connection before non-lifecycle events
+# are dropped to keep memory bounded while preserving EVENT_TYPE.TASK ordering.
+CONST_EVENT_QUEUE_MAX = 256
+
+
+@dataclass
+class _QueuedDelivery:
+    """One deferred broadcast delivery queued for a single connection."""
+
+    epoch: Optional[int]
+    had_account: bool
+    is_lifecycle: bool
+    what: str
+    deliver: Callable[[], Awaitable[None]]
+    error_prefix: str
+    done: Optional[asyncio.Event] = None
+
+
+@dataclass
+class _ConnDeliveryState:
+    """Per-connection bounded FIFO delivery queue and single drainer task."""
+
+    conn: Any
+    queue: Deque[_QueuedDelivery] = field(default_factory=deque)
+    task: Optional[asyncio.Task] = None
+    dropped_overflow: int = 0
+
+
+def _conn_session_epoch(conn: Any) -> Optional[int]:
+    """Read a connection's integer ``_session_epoch`` without auto-vivifying mocks."""
+    attrs = getattr(conn, '__dict__', None)
+    if not isinstance(attrs, dict):
+        return None
+    val = attrs.get('_session_epoch')
+    return val if type(val) is int else None
+
+
+def _conn_has_account(conn: Any) -> bool:
+    """Whether a connection currently carries an installed ``_account_info``."""
+    attrs = getattr(conn, '__dict__', None)
+    if not isinstance(attrs, dict):
+        return False
+    return attrs.get('_account_info') is not None
+
+
+def _conn_in_transition(conn: Any) -> bool:
+    """Whether a replacing ``auth`` is currently ending this connection's previous session."""
+    attrs = getattr(conn, '__dict__', None)
+    if not isinstance(attrs, dict):
+        return False
+    return attrs.get('_session_transition') is True
+
+
+def _conn_has_no_monitors(conn: Any) -> bool:
+    """Fast-path check: True when a real connection has an empty ``_monitors`` dict."""
+    attrs = getattr(conn, '__dict__', None)
+    if not isinstance(attrs, dict):
+        return False
+    monitors = attrs.get('_monitors')
+    return isinstance(monitors, dict) and not monitors
+
 # The ``reason`` of the ``apaevt_task`` end a control's listeners get when a
 # restart moves it off its engine: its run ended because it was restarted, and
 # its next request starts or joins the engine of its new spec. The same word an
@@ -1565,11 +1634,23 @@ class TaskServer(DAPBase):
         # Releases another process publishes no longer reach a server that is
         # stopping: none starts behind the cancellation below
         self.unsubscribe_server_bus()
+        delivery_queues = getattr(self, '_conn_delivery_queues', None)
+        delivery_tasks: List[asyncio.Task] = []
+        if delivery_queues is not None:
+            for state in list(delivery_queues.values()):
+                for item in state.queue:
+                    if item.done is not None:
+                        item.done.set()
+                state.queue.clear()
+                if state.task is not None:
+                    delivery_tasks.append(state.task)
+            delivery_queues.clear()
         bg_tasks = (
             getattr(self, '_bg_tasks', [])
             + list(getattr(self, '_restart_tasks', ()))
             + list(getattr(self, '_release_tasks', ()))
             + list(getattr(self, '_ttl_stops', ()))
+            + delivery_tasks
         )
         for task in bg_tasks:
             if not task.done():
@@ -1670,9 +1751,10 @@ class TaskServer(DAPBase):
         if hasattr(conn, 'release_profiler'):
             conn.release_profiler()
 
-        # Remove connection from active connections registry
+        # Remove connection from active connections registry and stop any queued event drainer
         if connection_id in self._connections:
             del self._connections[connection_id]
+        self._cancel_conn_delivery(connection_id)
 
         # If this connection never authenticated, release its unauthenticated slot
         if not getattr(conn, '_authenticated', False):
@@ -3677,13 +3759,21 @@ class TaskServer(DAPBase):
                 whose primary org matches this value (org scoping for billing events).
         """
         what = f'server event {event.get("event", "?")!r}'
+        waiters: List[asyncio.Event] = []
         for conn_id, conn in list(self._connections.items()):
-            try:
-                await self._send_within(
-                    conn_id, conn.send_server_event(type, event=event, user_id=user_id, org_id=org_id), what
-                )
-            except Exception as e:
-                self.debug_message(f'Failed to broadcast server event to connection: {e}')
+            if _conn_has_no_monitors(conn):
+                continue
+            done = self._enqueue_delivery(
+                conn_id,
+                conn,
+                what=what,
+                deliver=lambda c=conn: c.send_server_event(type, event=event, user_id=user_id, org_id=org_id),
+                is_lifecycle=False,
+                error_prefix='Failed to broadcast server event to connection',
+            )
+            if done is not None:
+                waiters.append(done)
+        await self._wait_inline_deliveries(waiters)
 
     async def push_account_update(self, user_id: str) -> None:
         """
@@ -3696,12 +3786,16 @@ class TaskServer(DAPBase):
         """
         from ai.account import account
 
-        for conn in list(self._connections.values()):
-            if not getattr(conn, '_account_info', None):
-                continue
-            if conn._account_info.userId != user_id:
-                continue
-            await self._refresh_identity(account, conn, conn._account_info, 'push_account_update')
+        targets = [
+            (conn, conn._account_info)
+            for conn in list(self._connections.values())
+            if getattr(conn, '_account_info', None) and conn._account_info.userId == user_id
+        ]
+        if targets:
+            await asyncio.gather(
+                *(self._refresh_identity(account, conn, info, 'push_account_update') for conn, info in targets),
+                return_exceptions=True,
+            )
 
     async def push_org_update(self, org_id: str) -> None:
         """
@@ -3715,7 +3809,7 @@ class TaskServer(DAPBase):
         """
         from ai.account import account
 
-        notified = 0
+        targets = []
         for conn in list(self._connections.values()):
             info = getattr(conn, '_account_info', None)
             if not info:
@@ -3727,11 +3821,16 @@ class TaskServer(DAPBase):
                 conn_org = org.get('id', '') if isinstance(org, dict) else getattr(org, 'id', '')
             if conn_org != org_id:
                 continue
-            if await self._refresh_identity(account, conn, info, 'push_org_update'):
-                notified += 1
+            targets.append((conn, info))
 
-        if notified:
-            self.debug_message(f'push_org_update notified {notified} connection(s) for org={org_id}')
+        if targets:
+            results = await asyncio.gather(
+                *(self._refresh_identity(account, conn, info, 'push_org_update') for conn, info in targets),
+                return_exceptions=True,
+            )
+            notified = sum(1 for r in results if r is True)
+            if notified:
+                self.debug_message(f'push_org_update notified {notified} connection(s) for org={org_id}')
 
     async def _refresh_identity(self, account: Any, conn: TaskConn, info: AccountInfo, label: str) -> bool:
         """
@@ -3830,15 +3929,30 @@ class TaskServer(DAPBase):
 
         Connections on THIS server only (one process today).
         """
-        for conn in list(self._connections.values()):
+        waiters: List[asyncio.Event] = []
+        for conn_id, conn in list(self._connections.items()):
             if not getattr(conn, '_account_info', None):
                 continue
             if conn._account_info.userId != user_id:
                 continue
-            try:
-                await conn.send_event('apaext_org_changed', body={'orgId': org_id})
-            except Exception as e:
-                self.debug_message(f'push_org_changed failed for conn {conn.get_connection_id()}: {e}')
+
+            async def _deliver_org_changed(c=conn) -> None:
+                info = getattr(c, '_account_info', None)
+                if not info or info.userId != user_id:
+                    return
+                await c.send_event('apaext_org_changed', body={'orgId': org_id})
+
+            done = self._enqueue_delivery(
+                conn_id,
+                conn,
+                what="server event 'apaext_org_changed'",
+                deliver=_deliver_org_changed,
+                is_lifecycle=False,
+                error_prefix=f'push_org_changed failed for conn {conn.get_connection_id()}',
+            )
+            if done is not None:
+                waiters.append(done)
+        await self._wait_inline_deliveries(waiters)
 
     async def broadcast_task_event(
         self,
@@ -3870,12 +3984,12 @@ class TaskServer(DAPBase):
         ONE LIFECYCLE EVENT AT A TIME: the task-lifecycle events of a control
         (``EVENT_TYPE.TASK``: begin, end, restart) come from the server (a
         restart's move, a join, a removal) and from its engine (a start, a
-        stop) in separate tasks, and each fan-out awaits every connection in
-        turn. Under the control's lock (``TaskControl.lifecycle``) one goes out
-        whole before the next starts, so no connection hears an ``end`` before
-        the ``begin`` it follows. The control is checked again under the lock:
-        one removed while an earlier event went out hears nothing more, and
-        ``delivers`` drops an event the control no longer takes (an engine's
+        stop) in separate tasks. Under the control's lock (``TaskControl.lifecycle``)
+        one is enqueued across all connections before the next starts, and each
+        connection drains a single FIFO queue, so no connection hears an ``end``
+        before the ``begin`` it follows. The control is checked again under the
+        lock: one removed while an earlier event went out hears nothing more,
+        and ``delivers`` drops an event the control no longer takes (an engine's
         own lifecycle once a restart moved the control off that engine).
 
         Args:
@@ -3930,26 +4044,183 @@ class TaskServer(DAPBase):
             return
         await self._fan_out_task_event(event_type, key, event, opener)
 
-    async def _send_within(self, conn_id: Any, send: Awaitable[None], what: str) -> None:
-        """
-        One connection's delivery of one broadcast event, within ``CONST_EVENT_SEND_TIMEOUT`` (R220).
+    def _delivery_queues(self) -> Dict[Any, _ConnDeliveryState]:
+        """Lazily create the per-connection delivery queue table (safe for ``__new__`` tests)."""
+        queues = getattr(self, '_conn_delivery_queues', None)
+        if queues is None:
+            queues = {}
+            self._conn_delivery_queues = queues
+        return queues
 
-        A connection that does not take the event in time loses it, with a log
-        line naming it, and the broadcast goes on to the next. The connection
-        is not closed: its own transport handles a dead peer. Any other failure
-        reaches the caller as before.
+    def _cancel_conn_delivery(self, conn_id: Any) -> None:
+        """Stop and remove a disconnected connection's background delivery drainer."""
+        queues = getattr(self, '_conn_delivery_queues', None)
+        if not queues:
+            return
+        state = queues.pop(conn_id, None)
+        if state is None:
+            return
+        for item in state.queue:
+            if item.done is not None:
+                item.done.set()
+        state.queue.clear()
+        if state.task is not None and not state.task.done():
+            state.task.cancel()
 
-        Args:
-            conn_id: The connection's id, for the log line.
-            send: The delivery (the connection's ``send_task_event`` or ``send_server_event``).
-            what: The event, for the log line.
+    def _enqueue_delivery(
+        self,
+        conn_id: Any,
+        conn: Any,
+        *,
+        what: str,
+        deliver: Callable[[], Awaitable[None]],
+        is_lifecycle: bool = False,
+        error_prefix: str = 'Failed to broadcast event to connection',
+    ) -> Optional[asyncio.Event]:
         """
+        Queue one deferred delivery onto ``conn_id``'s bounded FIFO drainer.
+
+        Captures ``_session_epoch`` and authentication state at enqueue time; the
+        drainer re-verifies both (and invokes ``deliver()`` so live visibility and
+        permission checks run at dequeue time, upholding B31/R314).
+
+        Returns an ``asyncio.Event`` for an idle connection so callers can wait
+        briefly for healthy sockets to complete inline, or ``None`` when the
+        connection already has an active drainer (zero-wait non-blocking enqueue).
+        """
+        if _conn_in_transition(conn):
+            return None
+
+        queues = self._delivery_queues()
+        state = queues.get(conn_id)
+        if state is not None and state.conn is not conn:
+            self._cancel_conn_delivery(conn_id)
+            state = None
+
+        item = _QueuedDelivery(
+            epoch=_conn_session_epoch(conn),
+            had_account=_conn_has_account(conn),
+            is_lifecycle=is_lifecycle,
+            what=what,
+            deliver=deliver,
+            error_prefix=error_prefix,
+        )
+
+        if state is not None and state.task is not None and not state.task.done():
+            if len(state.queue) >= CONST_EVENT_QUEUE_MAX:
+                if is_lifecycle:
+                    # Preserve lifecycle (EVENT_TYPE.TASK) ordering: evict the oldest
+                    # non-lifecycle item if present, otherwise the oldest entry.
+                    evicted = False
+                    for idx, queued in enumerate(state.queue):
+                        if not queued.is_lifecycle:
+                            if queued.done is not None:
+                                queued.done.set()
+                            del state.queue[idx]
+                            evicted = True
+                            break
+                    if not evicted:
+                        oldest = state.queue.popleft()
+                        if oldest.done is not None:
+                            oldest.done.set()
+                    state.dropped_overflow += 1
+                    if state.dropped_overflow == 1 or state.dropped_overflow % 100 == 0:
+                        self.debug_message(
+                            f'Dropped queued event for connection {conn_id}: event queue full ({CONST_EVENT_QUEUE_MAX})'
+                        )
+                    state.queue.append(item)
+                else:
+                    state.dropped_overflow += 1
+                    if state.dropped_overflow == 1 or state.dropped_overflow % 100 == 0:
+                        self.debug_message(
+                            f'Dropped {what} for connection {conn_id}: event queue full ({CONST_EVENT_QUEUE_MAX})'
+                        )
+                return None
+            state.queue.append(item)
+            return None
+
+        item.done = asyncio.Event()
+        state = _ConnDeliveryState(conn=conn)
+        state.queue.append(item)
+        queues[conn_id] = state
+        state.task = asyncio.create_task(self._drain_conn_delivery(conn_id, state))
+        return item.done
+
+    async def _drain_conn_delivery(self, conn_id: Any, state: _ConnDeliveryState) -> None:
+        """Drain one connection's FIFO queue, bounding each send and re-checking session at dequeue."""
         try:
-            await asyncio.wait_for(send, CONST_EVENT_SEND_TIMEOUT)
-        except asyncio.TimeoutError:
-            self.debug_message(
-                f'Dropped {what} for connection {conn_id}: it did not take it within {CONST_EVENT_SEND_TIMEOUT:g}s'
-            )
+            while state.queue:
+                item = state.queue.popleft()
+                try:
+                    # Dequeue-time connection & session gate (B31 / R314)
+                    if self._connections.get(conn_id) is not state.conn:
+                        return
+                    if _conn_in_transition(state.conn):
+                        continue
+                    if item.epoch is not None and _conn_session_epoch(state.conn) != item.epoch:
+                        continue
+                    if item.had_account and not _conn_has_account(state.conn):
+                        continue
+
+                    try:
+                        await asyncio.wait_for(item.deliver(), CONST_EVENT_SEND_TIMEOUT)
+                    except asyncio.TimeoutError:
+                        self.debug_message(
+                            f'Dropped {item.what} for connection {conn_id}: '
+                            f'it did not take it within {CONST_EVENT_SEND_TIMEOUT:g}s'
+                        )
+                        attrs = getattr(state.conn, '__dict__', None)
+                        transport = attrs.get('_transport') if isinstance(attrs, dict) else None
+                        if transport is not None:
+                            abort_fn = getattr(transport, 'abort', None)
+                            disconnect_fn = getattr(transport, 'disconnect', None)
+                            closer = abort_fn if callable(abort_fn) else (disconnect_fn if callable(disconnect_fn) else None)
+                            if closer is not None:
+                                dropped = len(state.queue)
+                                if dropped:
+                                    self.debug_message(
+                                        f'Dropped {dropped} queued event(s) for wedged connection {conn_id} before disconnect'
+                                    )
+                                try:
+                                    closer()
+                                except Exception as e:
+                                    self.debug_message(f'Failed to close wedged connection {conn_id}: {e}')
+                                return
+                    except PermissionError:
+                        pass
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as e:
+                        self.debug_message(f'{item.error_prefix}: {e}')
+                finally:
+                    if item.done is not None:
+                        item.done.set()
+        finally:
+            for remaining in state.queue:
+                if remaining.done is not None:
+                    remaining.done.set()
+            state.queue.clear()
+            queues = getattr(self, '_conn_delivery_queues', None)
+            if queues is not None and queues.get(conn_id) is state:
+                queues.pop(conn_id, None)
+
+    async def _wait_inline_deliveries(self, waiters: List[asyncio.Event]) -> None:
+        """Wait briefly for idle connections to finish inline without blocking on slow subscribers."""
+        if not waiters:
+            return
+        timeout = min(CONST_EVENT_INLINE_WAIT, CONST_EVENT_SEND_TIMEOUT)
+        tasks = [asyncio.create_task(ev.wait()) for ev in waiters]
+        try:
+            _done, pending = await asyncio.wait(tasks, timeout=timeout)
+            for t in pending:
+                t.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+        except BaseException:
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
+            raise
 
     async def _fan_out_task_event(
         self, event_type: EVENT_TYPE, key: str, event: Dict[str, Any], opener: Optional[int]
@@ -3957,46 +4228,89 @@ class TaskServer(DAPBase):
         """
         Deliver one task-scoped event: to its opener first, then to every connection subscribed to the control.
 
+        Each connection drains its own bounded FIFO queue so one stalled subscriber
+        cannot hold back healthy subscribers, unrelated runs, run-log recording, or
+        ``terminate()``. Every queued delivery re-checks ``_session_epoch``,
+        connection liveness, and live visibility/permissions at dequeue time.
+
         Args:
             event_type: Event type bitmask each connection filters on.
             key: The originating control's registry key.
             event: Fully-formed DAP event payload.
             opener: The connection that opened the event's binding, or None.
         """
-        # Step 1: the opener, directly (its own permission checks still run
-        # inside send_task_event; a connection that left is simply gone)
         what = f'task event {event.get("event", "?")!r} of {key}'
+        control = self._task_control.get(key)
+        is_lifecycle = bool(event_type & EVENT_TYPE.TASK)
+        body = event.get('body') if isinstance(event, dict) else None
+        is_end_lifecycle = is_lifecycle and isinstance(body, dict) and body.get('action') == 'end'
+
+        def _make_deliver(c: Any, payload: Dict[str, Any], direct: bool) -> Callable[[], Awaitable[None]]:
+            # For lifecycle events, pass the captured control directly so removal
+            # while awaiting _task_order or queued behind a slow send never drops
+            # the event with NOT_REGISTERED. For lifecycle end, also note if the
+            # connection held a matching monitor before _forget_control strips it
+            # (live visibility/permissions/epoch are still re-checked at dequeue).
+            use_control_helper = is_lifecycle and control is not None and inspect.iscoroutinefunction(
+                getattr(type(c), '_send_task_event_for_control', None)
+            )
+            allow_forgotten_sub = False
+            if use_control_helper and is_end_lifecycle and not direct:
+                matcher = getattr(type(c), '_matches_control_monitor', None)
+                if callable(matcher):
+                    allow_forgotten_sub = matcher(c, control, event_type, payload)
+
+            async def _deliver() -> None:
+                if use_control_helper:
+                    await c._send_task_event_for_control(
+                        event_type,
+                        key,
+                        control,
+                        payload,
+                        direct=direct,
+                        allow_forgotten_sub=allow_forgotten_sub,
+                    )
+                elif self._task_control.get(key) is control:
+                    if direct:
+                        await c.send_task_event(event_type, key=key, event=payload, direct=True)
+                    else:
+                        await c.send_task_event(event_type, key=key, event=payload)
+
+            return _deliver
+
+        # Step 1: the opener, directly (its own permission checks still run
+        # inside send_task_event at dequeue time; a connection that left is simply gone)
         opener_conn = self._connections.get(opener) if opener is not None else None
         if opener_conn is not None:
-            try:
-                await self._send_within(
-                    opener,
-                    opener_conn.send_task_event(
-                        event_type, key=key, event=self._for_opener(event, opener), direct=True
-                    ),
-                    what,
-                )
-            except PermissionError:
-                pass
-            except Exception as e:
-                self.debug_message(f'Failed to deliver event to its opener: {e}')
+            opener_done = self._enqueue_delivery(
+                opener,
+                opener_conn,
+                what=what,
+                deliver=_make_deliver(opener_conn, self._for_opener(event, opener), True),
+                is_lifecycle=is_lifecycle,
+                error_prefix='Failed to deliver event to its opener',
+            )
+            if opener_done is not None:
+                await self._wait_inline_deliveries([opener_done])
 
         # Step 2: everyone else, by subscription. Snapshot to list() so a
         # connection joining or dropping mid-broadcast does not raise
         # RuntimeError on the next iteration; matches broadcast_server_event.
+        waiters: List[asyncio.Event] = []
         for conn_id, conn in list(self._connections.items()):
-            if conn is opener_conn:
+            if conn is opener_conn or _conn_has_no_monitors(conn):
                 continue
-            try:
-                await self._send_within(conn_id, conn.send_task_event(event_type, key=key, event=event), what)
-
-            except PermissionError:
-                # A normal outcome: the connection may not see this run
-                continue
-
-            except Exception as e:
-                # Log individual monitor failures but continue broadcasting
-                self.debug_message(f'Failed to broadcast event to connection: {e}')
+            done = self._enqueue_delivery(
+                conn_id,
+                conn,
+                what=what,
+                deliver=_make_deliver(conn, event, False),
+                is_lifecycle=is_lifecycle,
+                error_prefix='Failed to broadcast event to connection',
+            )
+            if done is not None:
+                waiters.append(done)
+        await self._wait_inline_deliveries(waiters)
 
     def _for_opener(self, event: Dict[str, Any], opener: int) -> Dict[str, Any]:
         """
