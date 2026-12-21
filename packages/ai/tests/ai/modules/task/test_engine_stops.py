@@ -747,7 +747,9 @@ async def test_a_pipe_that_ends_every_engine_it_gets_is_not_started_in_a_loop(wo
 
     def ends_too(self):
         real(self)
-        world.exit(self)
+        # Past three the call is in a loop: that engine lives, so the call is answered where it must be told, at once
+        if len(world.made) <= 3:
+            world.exit(self)
 
     monkeypatch.setattr(TaskEngine, '_confirm_running', ends_too)
     world.exit(world.engine)
