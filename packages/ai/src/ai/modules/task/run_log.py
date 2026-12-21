@@ -1559,14 +1559,17 @@ class RunLogWriter:
         """
         Append a ``restart`` marker: the run was put on another version and its chapter goes on.
 
+        Written by ``_write_whole``: what a failed write left of the marker is cut off, so writing it again
+        (``record_moves``) records the move once.
+
         Args:
             **fields: Who, which run, from and to which version (never tokens or credentials).
         """
         # Another engine may number events of this continuum too: the marker's seq comes after all it was offered
         self._raise_seq_floor(self.last_offered_seq + 1)
-        self._append_event(self._stamp(_lifecycle_event('restart', **fields)))
+        self._append_event(self._stamp(_lifecycle_event('restart', **fields)), whole=True)
 
-    def _append_event(self, message: Dict[str, Any]) -> None:
+    def _append_event(self, message: Dict[str, Any], whole: bool = False) -> None:
         """
         Encode + write + state-track one full event (the v2 codec pipeline).
 
@@ -1579,6 +1582,8 @@ class RunLogWriter:
         other (a lifecycle marker, an event with nothing held) has each of its
         strings escaped and the stamp added here, so a reader can tell it from
         a record written before sealing existed and read it back exactly.
+
+        ``whole``: the line is written by ``_write_whole``, for a record its caller writes again when it raises.
         """
         if not is_sealed_record(message):
             message = escape_record(message)
@@ -1600,7 +1605,7 @@ class RunLogWriter:
             encoded = message
 
         # 3. Write the (possibly delta-encoded) line.
-        self._append_line(encoded)
+        self._append_line(encoded, whole)
 
     def _ensure_active(self, message: Dict[str, Any]) -> None:
         """Lazily open the active segment; write its keyframe when fresh."""
@@ -1656,13 +1661,16 @@ class RunLogWriter:
         if self._control.get('startTime') is None:
             self._control['startTime'] = self._control['endTime']
 
-    def _append_line(self, message: Dict[str, Any]) -> None:
-        """Serialize one encoded line, append it, and run the seal check."""
+    def _append_line(self, message: Dict[str, Any], whole: bool = False) -> None:
+        """Serialize one encoded line, append it (``whole``: by ``_write_whole``), and run the seal check."""
         # The codec may have rebuilt the record (a status delta): the stamp rides the line as written
         if isinstance(message, dict) and message.get(SEAL_STAMP) != SEAL_VERSION:
             message = {**message, SEAL_STAMP: SEAL_VERSION}
         line = json.dumps(message, separators=(',', ':'), default=str) + '\n'
-        self._active_file.write(line)
+        if whole:
+            self._write_whole(line)
+        else:
+            self._active_file.write(line)
         self._active_bytes += len(line)
 
         # The chapter marker (the sequence and times were tracked before encoding)
@@ -1674,6 +1682,26 @@ class RunLogWriter:
         # oversized event yields an oversized single-event segment instead.
         if self._active_bytes >= CONST_LOG_SEGMENT_BYTES:
             self._seal_active()
+
+    def _write_whole(self, line: str) -> None:
+        """
+        Append ``line`` to the active file; a write that fails is cut back to where the line began.
+
+        A line handed to the buffered file object can stay in its buffer when a write fails, and goes out with the
+        next line written: a record written again would then be in the file twice. So what the file object still
+        holds of earlier lines goes out first (when it cannot, the line is not written), the line goes straight to
+        the file, and what a failed write left of it is cut off.
+        """
+        self._active_file.flush()
+        fd = self._active_file.fileno()
+        start = os.lseek(fd, 0, os.SEEK_END)
+        data = memoryview(line.encode('utf-8'))
+        try:
+            while data:
+                data = data[os.write(fd, data) :]
+        except BaseException:
+            os.ftruncate(fd, start)
+            raise
 
     # =========================================================================
     # KEYFRAME / DELTA STATE MACHINE (the v2 codec, writer side)

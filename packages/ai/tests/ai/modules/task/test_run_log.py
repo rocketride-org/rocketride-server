@@ -1000,6 +1000,101 @@ async def test_a_version_move_is_one_restart_marker_in_the_chapter_it_happens_in
     assert len(control_file['chapters']) == 1 and control.unlogged_moves == []
 
 
+def onto_a_full_disk(writer, monkeypatch):
+    """
+    Put ``writer``'s active file on a disk that can fill: while ``full``, the first write takes half and the next
+    one is refused (``took_part`` says the half went in). The buffered file object and a write straight to the file
+    meet the same disk.
+    """
+    import errno
+    import io
+
+    disk = {'full': False, 'took_part': False}
+
+    def onto_disk(data, write):
+        if not disk['full']:
+            return write(data)
+        if not disk['took_part']:
+            disk['took_part'] = True
+            return write(bytes(data[: len(data) // 2]))
+        raise OSError(errno.ENOSPC, 'No space left on device')
+
+    class OntoDisk(io.FileIO):
+        def write(self, data):
+            return onto_disk(data, super().write)
+
+    path = writer._active_path
+    writer._active_file.close()
+    writer._active_file = io.TextIOWrapper(
+        io.BufferedWriter(OntoDisk(path, 'a')), encoding='utf-8', line_buffering=True, newline='\n'
+    )
+    fd, os_write = writer._active_file.fileno(), os.write
+    monkeypatch.setattr(
+        os, 'write', lambda f, data: onto_disk(data, lambda d: os_write(f, d)) if f == fd else os_write(f, data)
+    )
+    return disk
+
+
+def numbered_output(text: str, seq: int) -> dict:
+    """One recorded output event."""
+    return {'type': 'event', 'event': 'output', 'body': {'eventTime': 1000.0 + seq, 'logSeq': seq, 'output': text}}
+
+
+@pytest.mark.asyncio
+async def test_a_move_marker_the_disk_refused_partway_is_in_the_log_once_after_it_is_written_again(
+    istore, spool_root, monkeypatch
+):
+    """A full disk takes half of the marker and refuses the rest: nothing of that try is left, and the next try writes one."""
+    from types import SimpleNamespace
+
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append(numbered_output('x', 500))
+    disk = onto_a_full_disk(writer, monkeypatch)
+    move = {'user': 'user-1', 'controlId': '=control/1', 'fromVersion': 1, 'toVersion': 2}
+    control = SimpleNamespace(unlogged_moves=[move])
+    marker = {'action': 'restart', **move}
+
+    disk['full'] = True
+    run_log.record_moves(control, writer)
+    assert disk['took_part'] and control.unlogged_moves == [move]
+    disk['full'] = False
+    run_log.record_moves(control, writer)
+    writer.append(numbered_output('y', 600))
+
+    events = read_spool_lines(spool_root)
+    markers = [e['body'] for e in events if e['body'].get('action') == 'restart']
+    assert [{k: v for k, v in m.items() if k not in ('eventTime', 'logSeq')} for m in markers] == [marker]
+    assert [e['body'].get('output') for e in events if e['event'] == 'output'] == ['x', 'y']
+    assert control.unlogged_moves == []
+
+
+@pytest.mark.asyncio
+async def test_an_event_the_disk_refused_partway_stays_ahead_of_the_move_marker_written_after_it(
+    istore, spool_root, monkeypatch
+):
+    """The file object keeps the rest of an event a full disk refused: it goes out whole, before the marker."""
+    from types import SimpleNamespace
+
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append(numbered_output('x', 500))
+    disk = onto_a_full_disk(writer, monkeypatch)
+    move = {'user': 'user-1', 'controlId': '=control/1', 'fromVersion': 1, 'toVersion': 2}
+    control = SimpleNamespace(unlogged_moves=[move])
+
+    disk['full'] = True
+    with pytest.raises(OSError):
+        writer.append(numbered_output('y', 501))
+    assert disk['took_part']
+    disk['full'] = False
+    run_log.record_moves(control, writer)
+
+    events = read_spool_lines(spool_root)
+    assert [e['body'].get('output') or e['body'].get('action') for e in events] == ['run-begin', 'x', 'y', 'restart']
+    assert control.unlogged_moves == []
+
+
 @pytest.mark.asyncio
 async def test_a_reader_never_takes_an_opening_writers_empty_catalog(istore, spool_root):
     """While a writer's open awaits storage, a reader of the stream reads the persisted history, not the
