@@ -28,11 +28,14 @@
 // `get_schema` do not carry it, and `execute` is always listed and refuses
 // at call time. So the state is learned from the first refusal and kept per
 // endpoint key, module-level like the schema store, so every view of the
-// connection sees it. Until it is cleared, Run, Run all, Explain and Apply
-// stay disabled with ALLOW_EXECUTE_OFF_TEXT as the reason.
+// connection sees it. Until it is cleared (Try again on the warning, or
+// Refresh Schema), Run, Run all, Explain and Apply stay disabled with
+// ALLOW_EXECUTE_OFF_TEXT as the reason.
 // =============================================================================
 
 import { useSyncExternalStore } from 'react';
+import type { SqlSession } from '../connect';
+import { refreshSchema } from '../schema/schemaStore';
 import { ALLOW_EXECUTE_OFF_TEXT, isExecuteRefusal } from './failure';
 
 /** Whether statements may be sent, and why not when they may not. */
@@ -112,6 +115,18 @@ export function gatedControl(gate: ExecuteGate, otherwise: boolean): GatedContro
  */
 export function clearExecuteOff(key: string): void {
 	if (offKeys.delete(key)) listeners.forEach((fn) => fn());
+}
+
+/**
+ * The Refresh Schema action: re-read the schema and forget a learned refusal,
+ * since the user may have turned `allow_execute` on in the meantime.
+ *
+ * @param session - The connection's session.
+ * @returns A promise that settles once the fresh read has landed.
+ */
+export function refreshSchemaAndRecheck(session: SqlSession): Promise<void> {
+	clearExecuteOff(session.endpoint.key);
+	return refreshSchema(session, { fresh: true });
 }
 
 /**

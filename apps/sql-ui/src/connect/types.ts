@@ -86,6 +86,8 @@ export interface SqlSchemaForeignKey {
 	referred_table: string;
 	/** Referenced column names. */
 	referred_columns: string[];
+	/** Schema of the referenced table, sent only when it is not the connection's own. */
+	referred_schema?: string;
 }
 
 /** Reflected schema for one table (get_schema wire format). */

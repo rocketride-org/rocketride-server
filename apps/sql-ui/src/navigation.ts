@@ -44,10 +44,6 @@ export const activeConnection = createActiveKeyStore();
 
 /** Record which connection document is active (null = none). */
 export const setActiveConnection = activeConnection.set;
-/** Plain subscription to the active connection key; returns unsubscribe. */
-export const subscribeActiveConnection = activeConnection.subscribe;
-/** The current active connection key. */
-export const getActiveConnection = activeConnection.get;
 /** React hook that subscribes to the active connection key. */
 export const useActiveConnection = activeConnection.useActiveKey;
 

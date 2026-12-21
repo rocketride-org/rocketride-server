@@ -57,6 +57,8 @@ export interface RelationEdge {
 	refTable: string;
 	/** The referenced columns, positionally paired with {@link columns}. */
 	refColumns: string[];
+	/** Schema of the referenced table, set only when it is not the connection's own. */
+	refSchema?: string;
 }
 
 /** The declared-foreign-key graph of one schema snapshot. */
@@ -154,6 +156,7 @@ export function buildRelationGraph(schema: SqlSchemaResponse | null | undefined)
 				columns: [...columns],
 				refTable: fk.referred_table,
 				refColumns: [...refColumns],
+				...(fk.referred_schema ? { refSchema: fk.referred_schema } : {}),
 			});
 		}
 	}
@@ -269,7 +272,8 @@ export function rowLinks(
 ): RowLink[] {
 	const edges = toward === 'parent' ? outboundReferences(graph, table) : inboundReferences(graph, table);
 	return edges.flatMap((edge) => {
-		if (!tables[toward === 'parent' ? edge.refTable : edge.table] || isBinaryKey(edge, tables)) return [];
+		// A key into another schema would otherwise open the same-named table of this one.
+		if (edge.refSchema || !tables[toward === 'parent' ? edge.refTable : edge.table] || isBinaryKey(edge, tables)) return [];
 		const filter = keyFilter(edge, row, toward);
 		return filter ? [{ edge, filter }] : [];
 	});

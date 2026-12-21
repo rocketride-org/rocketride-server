@@ -31,6 +31,7 @@ import type { ViewMenu } from 'shell';
 import { commonStyles } from 'shell';
 import type { SqlEndpoint } from '../connect';
 import { refreshSchema, useSchema } from '../schema/schemaStore';
+import { refreshSchemaAndRecheck } from '../sql/executeGate';
 import { useSqlEnv } from '../sqlEnv';
 import { HistoryPrefsBridge } from '../history/historyStore';
 import { runSchemaChecks } from '../schema/quality';
@@ -280,7 +281,7 @@ export const ConnectionView: React.FC<ConnectionViewProps> = ({ endpoint }) => {
 					<>
 						<Button
 							variant="ghost"
-							onClick={() => { if (env.ready) void refreshSchema(env.getSession(endpoint), { fresh: true }); }}
+							onClick={() => { if (env.ready) void refreshSchemaAndRecheck(env.getSession(endpoint)); }}
 							disabled={!env.ready || snapshot.status === 'loading'}
 						>
 							{snapshot.status === 'loading' ? 'Reading...' : 'Refresh Schema'}

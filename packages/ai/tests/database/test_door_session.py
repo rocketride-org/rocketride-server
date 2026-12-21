@@ -557,6 +557,12 @@ def test_the_schema_is_shaped_as_the_schema_tools_read_it():
     assert map_schema({}) == {} and session.database == '@team'
 
 
+def test_a_key_into_another_schema_keeps_its_schema():
+    """The door's referred_schema reaches the schema tools, so a caller can tell the key from a same-named local table."""
+    key = {'columns': ['w_id'], 'referred_table': 'w', 'referred_columns': ['id'], 'referred_schema': 'crm'}
+    assert map_schema({'tables': {'v': []}, 'foreign_keys': {'v': [key]}})['v']['foreign_keys'] == [key]
+
+
 def test_a_table_the_key_maps_leave_out_has_no_keys():
     """A reply without the key maps (or a table missing from them) shapes as before: empty key lists."""
     assert map_schema({'tables': {'w': [{'name': 'id', 'type': 'INTEGER'}]}}) == {

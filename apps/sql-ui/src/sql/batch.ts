@@ -373,7 +373,7 @@ function mayLimitByGroup(dialect: SqlDialect): boolean {
  * unmasked).
  */
 const SETTINGS_CLAUSE_HEAD = /^settings\s+[a-z_][\w]*\s*=/i;
-const FORMAT_CLAUSE = /^format\s+[a-z_][\w]*(?:\s+settings\s+[a-z_][\w]*\s*=[\s\S]*?)?\s*;?\s*(?:#[^\n]*\s*)*$/i;
+const FORMAT_CLAUSE = /^format\s+[a-z_][\w]*(?:\s+settings\s+[a-z_][\w]*\s*=[\s\S]*?)?\s*;?\s*(?:#[^\n]*(?:\n\s*|$))*$/i;
 
 /**
  * Text before a `settings`/`format` site that still expects an operand (a

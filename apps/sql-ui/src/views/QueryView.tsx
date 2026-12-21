@@ -51,7 +51,7 @@ import type { CSSProperties } from 'react';
 import { usePrefs } from 'shell';
 import type { GridCellComponent, GridColumnDefinition } from 'shell';
 import { Banner, Button, Card, CardDataGrid, ConfirmDialog, ContentHeader, EmptyState, StatusBadge, ToggleGroup, commonStyles, monoEl, mutedEl } from 'shell';
-import { StatementStrip } from 'shared/explorer';
+import { SavedQueriesPanel, StatementStrip } from 'shared/explorer';
 import type { SqlEndpoint, SqlDialect } from '../connect';
 import { useSchema } from '../schema/schemaStore';
 import { useSqlEnv } from '../sqlEnv';
@@ -59,13 +59,12 @@ import SqlEditor from '../components/SqlEditor';
 import type { DecorationRange, EditorCursorState, SqlEditorHandle } from '../components/SqlEditor';
 import CellInspector from '../components/CellInspector';
 import HistoryPanel from '../components/HistoryPanel';
-import SavedQueriesPanel from '../components/SavedQueriesPanel';
 import AskBar from '../components/AskBar';
 import ExplainPanel from '../components/ExplainPanel';
 import { announce } from '../a11y/announce';
 import { splitStatements, splitStatementsIn, statementAtOffset } from '../sql/split';
 import { classifyStatement } from '../sql/classify';
-import { confirmMessage, readSafetyLevel } from '../sql/safety';
+import { batchSafety, confirmMessage, useSafetyLevel } from '../sql/safety';
 import type { SafetyLevel } from '../sql/safety';
 import { applyRowLimit, formatBatchOutcome, formatElapsed, formatPriorStatements, formatRunLabel, hasStatementInFlight, leadingVerb } from '../sql/batch';
 import type { StatementRun, RunOutcome } from '../sql/batch';
@@ -83,6 +82,7 @@ import { inferColumnTypes } from '../sql/resultTypes';
 import { buildCompletionModel } from '../sql/completion';
 import { buildExplain } from '../sql/explain';
 import { invalidateCounts } from '../sql/countCache';
+import { SAVED_PRIVACY_NOTICE, savedQueries } from '../sql/savedQueries';
 import { emitRun } from '../history/runEvents';
 import type { HistoryEntry } from '../history/types';
 import { DatabaseIcon } from '../icons';
@@ -139,9 +139,6 @@ interface FailureState {
 
 /** Row-limit options offered by the header toggle. */
 const LIMIT_OPTIONS = ['200', '1000', 'All'] as const;
-
-/** Prefs key holding the per-connection safety level (once a boolean). */
-const PATTERN_CHECK_PREF = 'sql.patternChecks';
 
 /** Safety levels offered by the editor-line toggle. */
 const SAFETY_OPTIONS: { id: SafetyLevel; label: string }[] = [
@@ -381,10 +378,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 	const [pendingLoad, setPendingLoad] = useState<string | null>(null);
 	const [inspected, setInspected] = useState<{ row: Record<string, unknown>; number: number } | null>(null);
 	const [patternPrompt, setPatternPrompt] = useState<PatternPrompt | null>(null);
-	const [safetyLevel, setSafetyLevelState] = useState<SafetyLevel>(() => {
-		const bag = prefs.getPref(PATTERN_CHECK_PREF) as Record<string, unknown> | undefined;
-		return readSafetyLevel(bag?.[endpoint.key]);
-	});
+	const { level: safetyLevel, levelRef: safetyLevelRef, changesRef: safetyChangesRef, setLevel } = useSafetyLevel(prefs, endpoint.key);
 
 	// ── Refs ─────────────────────────────────────────────────────────────────
 	const editorRef = useRef<SqlEditorHandle>(null);
@@ -397,7 +391,6 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 	const activeIndexRef = useRef(0);
 	const mountedRef = useRef(true);
 	const patternResolverRef = useRef<((answer: 'run' | 'always' | 'cancel') => void) | null>(null);
-	const safetyLevelRef = useRef(safetyLevel);
 	// The buffer text as of the last run or the last load: anything else in the
 	// editor is unsaved work that must not be replaced without asking.
 	const committedTextRef = useRef(initialSql ?? '');
@@ -416,7 +409,6 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 			patternResolverRef.current = null;
 		};
 	}, []);
-	useEffect(() => { safetyLevelRef.current = safetyLevel; }, [safetyLevel]);
 
 	const dialect = snapshot.dialect;
 	const statements = useMemo(() => splitStatements(sql, dialect), [sql, dialect]);
@@ -431,19 +423,14 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 
 	/**
 	 * Set the safety level for THIS connection, in the workspace prefs
-	 * (server-side, per user) and in local state.
+	 * (server-side, per user), and say so.
 	 *
 	 * @param level - The new level.
 	 */
 	const setSafetyLevel = useCallback((level: SafetyLevel): void => {
-		const bag = (prefs.getPref(PATTERN_CHECK_PREF) as Record<string, unknown> | undefined) ?? {};
-		prefs.setPref(PATTERN_CHECK_PREF, { ...bag, [endpoint.key]: level });
-		// Written here as well as by the mirroring effect: the run loop reads
-		// this ref for the next statement before React runs that effect.
-		safetyLevelRef.current = level;
-		setSafetyLevelState(level);
+		setLevel(level);
 		announce(SAFETY_ANNOUNCEMENTS[level]);
-	}, [prefs, endpoint.key]);
+	}, [setLevel]);
 
 	// ── Editor wiring ────────────────────────────────────────────────────────
 
@@ -643,11 +630,14 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 		const results = [...list];
 		let failedAt = -1;
 
+		// The level of THIS batch: the stored one, or what "Run and stop asking" chose.
+		const safety = batchSafety({ levelRef: safetyLevelRef, changesRef: safetyChangesRef });
+
 		for (let i = 0; i < results.length; i++) {
 			if (runSeqRef.current !== seq) return;
 
 			// One confirmation per statement the level asks about, before it is sent.
-			const message = confirmMessage(safetyLevelRef.current, results[i].sql, dialect);
+			const message = confirmMessage(safety.level(), results[i].sql, dialect);
 			if (message) {
 				const answer = await askPatternConfirm(results[i], message);
 				if (runSeqRef.current !== seq) return;
@@ -656,8 +646,8 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 					publishRuns([...results]);
 					break;
 				}
-				// From strict, stop asking about plain writes but keep the pattern checks.
-				if (answer === 'always') setSafetyLevel(safetyLevelRef.current === 'strict' ? 'default' : 'off');
+				// Step down from the level in force NOW: another tab may have set it while the dialog was open.
+				if (answer === 'always') setSafetyLevel(safety.stopAsking());
 			}
 
 			const prepared = applyRowLimit(results[i].sql, limit, dialect);
@@ -1133,11 +1123,14 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 
 			{/* Statements saved on this connection. */}
 			<SavedQueriesPanel
+				store={savedQueries}
 				endpoint={endpoint}
 				open={savedOpen}
 				onClose={() => setSavedOpen(false)}
-				editorSql={sql}
+				editorText={sql}
 				onOpen={loadIntoEditor}
+				persistKey="sqlSavedWidth"
+				privacyNotice={SAVED_PRIVACY_NOTICE}
 			/>
 
 			{/* The database's plan for the statement Run would send. Mounted

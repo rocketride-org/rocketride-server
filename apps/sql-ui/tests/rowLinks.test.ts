@@ -32,7 +32,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SqlSchemaTable } from '../src/connect';
 import type { RelationEdge, RelationGraph } from '../src/schema/relations';
-import { keyFilter, rowLinks } from '../src/schema/relations';
+import { buildRelationGraph, keyFilter, rowLinks } from '../src/schema/relations';
 import { buildPageStatements, buildRowLookup, holdToFilters } from '../src/sql/paging';
 
 /** order_items.order_id -> orders.id */
@@ -109,6 +109,14 @@ describe('rowLinks', () => {
 		assert.deepEqual(rowLinks(graph, tables, 'orders', { id: 42 }, 'children'), [{ edge: SINGLE, filter: { order_id: ['42'] } }]);
 		// No link into a table the snapshot does not hold.
 		assert.deepEqual(rowLinks(graph, { order_items: ITEMS }, 'order_items', { order_id: 4711 }, 'parent'), []);
+	});
+
+	it('gives no link on a key into another schema, though a table of that name is here', () => {
+		const foreign = { ...ITEMS, foreign_keys: [{ columns: ['order_id'], referred_table: 'orders', referred_columns: ['id'], referred_schema: 'crm' }] };
+		const other = { orders: ORDERS, order_items: foreign };
+		const crossSchema = buildRelationGraph({ tables: other });
+		assert.deepEqual(rowLinks(crossSchema, other, 'order_items', { id: 1, order_id: 4711 }, 'parent'), []);
+		assert.deepEqual(rowLinks(crossSchema, other, 'orders', { id: 42 }, 'children'), []);
 	});
 
 	it('gives no link on a binary key: its value arrives as text that cannot match', () => {
