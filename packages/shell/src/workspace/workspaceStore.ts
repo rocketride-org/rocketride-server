@@ -380,10 +380,14 @@ export class WorkspaceStore {
 		// A mirror publishes each dropped bag as empty: a realm that went on
 		// reading the previous one during the read would merge it into a write.
 		for (const partition of attached) this.notifyPrefs(partition);
-		// load() reads the startup app's partition itself.
+		// load() reads the startup app's partition itself, and waits for the
+		// others: a view that comes back on `loaded` reads their bags too.
 		const startup = appPartition(this.startupAppId ?? this.defaultAppId, this.preview);
-		for (const partition of attached) if (partition !== startup) void this.ensurePartition(partition);
+		this.rereads = Promise.all(attached.filter((partition) => partition !== startup).map((partition) => this.ensurePartition(partition)));
 	}
+
+	/** The reads {@link forgetLoaded} started; `loaded` waits for them. */
+	private rereads: Promise<unknown> = Promise.resolve();
 
 	/** Whether writes are safe: a live client that exposes the store API. */
 	private canSave(): boolean {
@@ -436,6 +440,8 @@ export class WorkspaceStore {
 				}
 				if (owner !== this.loadedOwner) return;
 			}
+			await this.rereads;
+			if (owner !== this.loadedOwner) return;
 
 			// step: merge, never replace — a partition that entered memory
 			// during the awaits above (a realm's attach, an early write) must
@@ -519,7 +525,11 @@ export class WorkspaceStore {
 	private afterRead(partition: Partition, write: () => void): boolean {
 		const read = this.partitionLoads.get(partition);
 		if (!read || this.partitions[partition]) return false;
-		void read.then(write);
+		// A write held behind a read for a server or user since left is dropped.
+		const owner = this.loadedOwner;
+		void read.then(() => {
+			if (owner === this.loadedOwner) write();
+		});
 		return true;
 	}
 

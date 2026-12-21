@@ -167,6 +167,7 @@ test('a read still in flight when the server or user changes is dropped, and its
 	const store = new WorkspaceStore({ defaultAppId: 'vscode', headless: true });
 	store.setConnection(client, true);
 	void store.ensurePartition(TOOL); // a frame attaches; neither of alice's files has been read yet
+	store.setPref(TOOL, 'held', 'alice'); // held behind alice's read: never written to bob's file
 	at.userId = 'bob';
 	store.setConnection(client, true);
 	assert.deepEqual(
@@ -175,12 +176,15 @@ test('a read still in flight when the server or user changes is dropped, and its
 		"bob's files are asked for"
 	);
 	// Alice's tool file lands before bob's, her global.json after his.
-	for (const index of [1, 2, 3, 0]) {
-		held[index].answer();
-		await settle();
-	}
-	assert.deepEqual([store.prefsFor(SHELL), store.prefsFor(TOOL)], [{ user: 'bob' }, { user: 'bob' }]);
-	store.setPref(TOOL, 'x', 1);
+	const answer = async (index: number): Promise<void> => (held[index].answer(), await settle());
+	await answer(1);
+	store.setPref(TOOL, 'x', 1); // bob's read is still the one in flight: the write waits for it
+	await answer(3);
+	assert.equal(store.getSnapshot().loaded, false, "loaded waits for the attached partition's read");
+	await answer(2);
+	assert.equal(store.getSnapshot().loaded, true);
+	await answer(0);
+	assert.deepEqual([store.prefsFor(SHELL), store.prefsFor(TOOL)], [{ user: 'bob' }, { user: 'bob', x: 1 }]);
 	t.mock.timers.tick(1000);
 	assert.deepEqual(writes, { [TOOL_FILE]: { prefs: { user: 'bob', x: 1 }, appState: {} } });
 });
