@@ -7,18 +7,15 @@
 // SETTINGS NAV: the section list of the Settings page
 // =============================================================================
 //
-// Settings' own nav, drawn from the buildSettingsNav tree: Settings' own
-// groups (account, workspace, connections) are each a small uppercase label
-// over its rows (always open). Everything else is the apps' own and sits
-// under one "App settings" label: their plain sections (General, ...), then
-// each app's group folded under its name. Agent Connections' rows after
-// Connections fold under "Apps & agents".
+// The Desktop look's nav: draws what deskNavOf lays out (small uppercase
+// labels, rows, and folds that close past a few apps).
 // The shared SidebarMenu is not used here: it draws app sidebars elsewhere.
 // =============================================================================
 
 import React, { useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { ViewMenu, ViewMenuEntry } from '../../types/viewMenu';
+import { deskNavOf } from '../workspace/settingsNav';
 import { settingsNavIcon } from './settingsIcons';
 
 /** Props for {@link SettingsNav}. */
@@ -47,12 +44,6 @@ const NavRow: React.FC<{ entry: ViewMenuEntry; on: boolean; onSelect: (id: strin
 		<ChevronRight className="rr-set-nav-go" size={14} aria-hidden="true" />
 	</button>
 );
-
-/** The group whose rows after its first fold under "Apps & agents" (Agent Connections: Connections, then one row per app). */
-const FOLD_GROUP = 'group:agent-connections';
-
-/** Settings' own groups; every other entry is an app's, under "App settings". */
-const SETTINGS_GROUPS = new Set(['group:account', 'group:workspace', FOLD_GROUP]);
 
 /** Past this many apps the fold starts closed (open when one of them is showing). */
 const FOLD_AT = 8;
@@ -95,39 +86,23 @@ const NavFold: React.FC<{ id: string; label: string; entries: ViewMenuEntry[]; a
 };
 
 /**
- * The Settings nav: group labels, then their rows.
+ * The Desktop look's Settings nav.
  *
  * @param props - See {@link ISettingsNavProps}.
  * @returns The list.
  */
-export const SettingsNav: React.FC<ISettingsNavProps> = ({ menu, activeId, onSelect }) => {
-	const own = menu.entries.filter((entry) => SETTINGS_GROUPS.has(entry.id));
-	const apps = menu.entries.filter((entry) => !SETTINGS_GROUPS.has(entry.id));
-	// The apps' plain sections come first, so none reads as part of a fold above it
-	const appRows = apps.filter((entry) => !entry.children);
-	const appGroups = apps.filter((entry) => entry.children);
-	const row = (entry: ViewMenuEntry) => <NavRow key={entry.id} entry={entry} on={entry.id === activeId} onSelect={onSelect} />;
-
-	return (
-		<>
-			{/* Settings' own groups: a label, then each member */}
-			{own.map((entry) => {
-				const rows = entry.children ?? [];
-				const folded = entry.id === FOLD_GROUP ? rows.slice(1) : [];
-				return (
-					<React.Fragment key={entry.id}>
-						<p className="rr-set-nav-group">{entry.label}</p>
-						{rows.slice(0, rows.length - folded.length).map(row)}
-						{folded.length > 0 && <NavFold id="apps" label="Apps & agents" entries={folded} activeId={activeId} onSelect={onSelect} />}
-					</React.Fragment>
-				);
-			})}
-			{/* The apps' own settings, under one label */}
-			{apps.length > 0 && <p className="rr-set-nav-group">App settings</p>}
-			{appRows.map(row)}
-			{appGroups.map((entry) => (
-				<NavFold key={entry.id} id={entry.id} label={entry.label} entries={entry.children ?? []} activeId={activeId} onSelect={onSelect} />
-			))}
-		</>
-	);
-};
+export const SettingsNav: React.FC<ISettingsNavProps> = ({ menu, activeId, onSelect }) => (
+	<>
+		{deskNavOf(menu).map((item) =>
+			item.kind === 'label' ? (
+				<p key={`label:${item.label}`} className="rr-set-nav-group">
+					{item.label}
+				</p>
+			) : item.kind === 'row' ? (
+				<NavRow key={item.entry.id} entry={item.entry} on={item.entry.id === activeId} onSelect={onSelect} />
+			) : (
+				<NavFold key={`fold:${item.id}`} id={item.id} label={item.label} entries={item.entries} activeId={activeId} onSelect={onSelect} />
+			)
+		)}
+	</>
+);

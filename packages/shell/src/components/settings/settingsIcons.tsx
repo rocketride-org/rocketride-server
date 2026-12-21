@@ -4,11 +4,11 @@
 // =============================================================================
 
 // =============================================================================
-// SETTINGS ICONS: the nav icon of each built-in section
+// SETTINGS ICONS: the Desktop look's nav icon for each built-in section
 // =============================================================================
 
 import React from 'react';
-import { Building, Cloud, CreditCard, Inbox, KeyRound, Palette, Plug, Server, Shield, User, UserRound, Users, type LucideIcon } from 'lucide-react';
+import { Building, CreditCard, Inbox, KeyRound, Palette, Plug, Shield, User, UserRound, Users, type LucideIcon } from 'lucide-react';
 
 /** Icon by section id. A section that brings its own icon keeps it. */
 const BY_ID: Record<string, LucideIcon> = {
@@ -22,8 +22,6 @@ const BY_ID: Record<string, LucideIcon> = {
 	'workspace:teams': Users,
 	'workspace:people': UserRound,
 	'agent-connections': Plug,
-	'host:development': Server,
-	'host:deployment': Cloud,
 };
 
 /**
