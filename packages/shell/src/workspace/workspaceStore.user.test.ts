@@ -149,3 +149,38 @@ test("a view's write to the active app while its file is read again is merged in
 	t.mock.timers.tick(1000);
 	assert.deepEqual(writes[TOOL_FILE], { prefs: { kept: 1, activeView: 'grid' }, appState: { doc: 1, doc2: 2 } });
 });
+
+test('a read still in flight when the server or user changes is dropped, and its file is read again', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const at = { userId: 'alice' };
+	// Every read answers with the files of the user who asked for it, when the test lets it.
+	const held: Array<{ read: string; answer: () => void }> = [];
+	const writes: Record<string, unknown> = {};
+	const client = {
+		getAccountInfo: () => ({ userId: at.userId }),
+		fsReadJson: (path: string) => {
+			const user = at.userId;
+			return new Promise((resolve) => held.push({ read: `${user} ${path}`, answer: () => resolve(path === GLOBAL ? { version: 3, shellPrefs: { user }, settings: {} } : { prefs: { user }, appState: {} }) }));
+		},
+		fsWriteJson: async (path: string, body: unknown) => void (writes[path] = body),
+	} as unknown as RocketRideClient;
+	const store = new WorkspaceStore({ defaultAppId: 'vscode', headless: true });
+	store.setConnection(client, true);
+	void store.ensurePartition(TOOL); // a frame attaches; neither of alice's files has been read yet
+	at.userId = 'bob';
+	store.setConnection(client, true);
+	assert.deepEqual(
+		held.map((entry) => entry.read),
+		[`alice ${GLOBAL}`, `alice ${TOOL_FILE}`, `bob ${TOOL_FILE}`, `bob ${GLOBAL}`],
+		"bob's files are asked for"
+	);
+	// Alice's tool file lands before bob's, her global.json after his.
+	for (const index of [1, 2, 3, 0]) {
+		held[index].answer();
+		await settle();
+	}
+	assert.deepEqual([store.prefsFor(SHELL), store.prefsFor(TOOL)], [{ user: 'bob' }, { user: 'bob' }]);
+	store.setPref(TOOL, 'x', 1);
+	t.mock.timers.tick(1000);
+	assert.deepEqual(writes, { [TOOL_FILE]: { prefs: { user: 'bob', x: 1 }, appState: {} } });
+});
