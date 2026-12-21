@@ -46,6 +46,7 @@ from ai.account.deployment_backend import (
 )
 from ai.account.store import StorageError, StorageNotFoundError
 from ai.account.store_providers.filesystem import FilesystemStore
+from ai.account.store_providers.memory.memory import MemoryStore
 
 
 # ============================================================================
@@ -2073,3 +2074,100 @@ async def test_history_flush_delimits_incomplete_json_tail_before_clearing_pendi
     assert 'pendingHistory' not in json.loads(await store.read_file(meta_rel))
     hist = await backend.history('org-1', 'acme.torn-tail', None, {'page_size': 20})
     assert [r['action'] for r in hist['rows']] == ['publish', 'delete', 'publish']
+
+
+@pytest.mark.asyncio
+async def test_history_flush_terminates_logged_tail_before_clearing_pending(tmp_path):
+    """A pending batch already in the log on an unterminated last line gets its newline before it is cleared."""
+    store = FilesystemStore(f'filesystem://{tmp_path}')
+    backend = FileDeploymentBackend(store)
+    history_rel = backend._history_path('org-1', 'acme.tail')
+    meta_rel = backend._meta_path('org-1', 'acme.tail')
+    logged = {'at': 1.0, 'action': 'delete', 'teamId': '', 'version': 1, 'actor': ACTOR}
+    # A failed append wrote the whole row but not its newline; the batch is still pending in meta.json
+    await store.write_file(history_rel, json.dumps({**logged, '_batch': 'b1:0'}, separators=(',', ':')))
+    await store.write_file(
+        meta_rel, json.dumps({'projectId': 'acme.tail', 'pendingHistory': [{'id': 'b1', 'rows': [logged]}]})
+    )
+
+    await backend._flush_pending_history('org-1', 'acme.tail', [{'id': 'b1', 'rows': [logged]}], had_prior=True)
+
+    assert (await store.read_file(history_rel)).endswith('\n')
+    assert 'pendingHistory' not in json.loads(await store.read_file(meta_rel))
+    # The next batch is appended with no read of the tail, and both rows stay readable
+    await backend._append_history('org-1', 'acme.tail', [{'at': 2.0, 'action': 'publish', 'teamId': '', 'version': 2}])
+    rows = await backend._read_history_log('org-1', 'acme.tail')
+    assert [r['action'] for r in rows] == ['delete', 'publish']
+
+
+class _NoAppendStore(MemoryStore):
+    """A MemoryStore with no ``append_file``, as S3 and Azure have none: history appends take the conditional path."""
+
+    @property
+    def append_file(self):  # type: ignore[override]
+        """Absent, so ``hasattr(store, 'append_file')`` is False."""
+        raise AttributeError('append_file')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('log_exists', [False, True])
+async def test_history_append_without_append_file_keeps_concurrent_writers_rows(log_exists):
+    """Two replicas that read the same history.jsonl and then append both keep their rows (no blind overwrite)."""
+    import asyncio
+
+    store = _NoAppendStore()
+    assert not hasattr(store, 'append_file')
+    backend = FileDeploymentBackend(store)
+    path = backend._history_path('org-1', 'acme.race')
+    if log_exists:
+        await store.write_file(path, json.dumps({'at': 0.0, 'action': 'publish', '_batch': 'b0:0'}) + '\n')
+
+    # Both writers read the log before either writes, the interleaving an unconditional write loses a row in
+    real_read = store.read_file_with_metadata
+    both_read = asyncio.Event()
+    reads = 0
+
+    async def read_together(filename):
+        nonlocal reads
+        try:
+            return await real_read(filename)
+        finally:
+            reads += 1
+            if reads == 2:
+                both_read.set()
+            if reads <= 2:
+                await both_read.wait()
+
+    store.read_file_with_metadata = read_together  # type: ignore[method-assign]
+    await asyncio.gather(
+        backend._append_history('org-1', 'acme.race', [{'at': 1.0, 'action': 'publish', '_batch': 'b1:0'}]),
+        backend._append_history('org-1', 'acme.race', [{'at': 2.0, 'action': 'delete', '_batch': 'b2:0'}]),
+    )
+
+    rows = await backend._read_history_log('org-1', 'acme.race')
+    expected = {1.0, 2.0} | ({0.0} if log_exists else set())
+    assert {r['at'] for r in rows} == expected
+    assert reads >= 3  # the writer that lost the race read the log again before it wrote
+
+
+@pytest.mark.asyncio
+async def test_history_append_without_append_file_gives_up_after_bounded_contention():
+    """A conditional append that loses every race raises, so the caller leaves the rows in pendingHistory."""
+    from ai.account.store import VersionMismatchError
+
+    store = _NoAppendStore()
+    backend = FileDeploymentBackend(store)
+    path = backend._history_path('org-1', 'acme.busy')
+    await store.write_file(path, '{"at":0.0}\n')
+    attempts = 0
+
+    async def always_stale(filename, data, expected_version):
+        nonlocal attempts
+        attempts += 1
+        raise VersionMismatchError(filename=filename, expected_version=expected_version)
+
+    store.write_object_if_version = always_stale  # type: ignore[method-assign]
+    with pytest.raises(StorageError, match='contention'):
+        await backend._append_history('org-1', 'acme.busy', [{'at': 1.0}])
+    assert attempts > 1
+    assert await store.read_file(path) == '{"at":0.0}\n'

@@ -76,6 +76,10 @@ class DeploymentMoved(StorageError):
 # How many CAS retries a meta.json read-modify-write attempts before failing.
 # Mirrors the store's own retry posture for read-modify-write records.
 _CAS_ATTEMPTS = 5
+# Conditional appends to history.jsonl on a store without ``append_file``: each lost race re-reads the log, so
+# this bounds how many replicas may flush one project's history at the same moment before a flush is deferred
+# (its rows stay in ``pendingHistory`` and the next mutation flushes them)
+_HISTORY_APPEND_ATTEMPTS = 16
 
 # The restart-recovery scan's retries of an org whose tree could not be read:
 # the seconds to wait before each further pass over the failed orgs. The
@@ -1903,19 +1907,51 @@ class FileDeploymentBackend:
         """Append audit history rows to the project's sibling JSONL log."""
         if not rows:
             return
-        path = self._history_path(org_id, project_id)
         body = ''.join(json.dumps(r, separators=(',', ':')) + '\n' for r in rows)
+        await self._append_history_text(org_id, project_id, body, leading_newline=leading_newline)
+
+    async def _append_history_text(
+        self, org_id: str, project_id: str, body: str, *, leading_newline: bool = False
+    ) -> None:
+        """
+        Append ``body`` to the project's history.jsonl, never replacing rows another writer appended.
+
+        A store with ``append_file`` (filesystem, memory) appends in place. A store without one (S3, Azure) is
+        read and then written back under a version precondition: ``write_bytes_if_absent`` when the log does not
+        exist yet, ``write_object_if_version`` when it does. A writer that loses the race reads the log again and
+        retries, so two replicas that flush at the same time both keep their rows. An empty ``body`` with
+        ``leading_newline`` only terminates an unterminated last line.
+        """
+        path = self._history_path(org_id, project_id)
         if hasattr(self._store, 'append_file'):
             payload = ('\n' + body) if leading_newline else body
-            await self._store.append_file(path, payload)
+            if payload:
+                await self._store.append_file(path, payload)
             return
-        try:
-            existing = await self._store.read_file(path)
-        except StorageNotFoundError:
-            existing = ''
-        if existing and not existing.endswith('\n'):
-            existing += '\n'
-        await self._store.write_file(path, existing + body)
+        last: Optional[BaseException] = None
+        for _ in range(_HISTORY_APPEND_ATTEMPTS):
+            try:
+                existing, version = await self._store.read_file_with_metadata(path)
+            except StorageNotFoundError:
+                existing, version = '', None
+            if existing and not existing.endswith('\n'):
+                existing += '\n'
+            elif not body:
+                # Nothing to append and the tail is already terminated
+                return
+            updated = existing + body
+            if version is None:
+                if await self._store.write_bytes_if_absent(path, updated.encode('utf-8')):
+                    return
+                last = VersionMismatchError(path)
+                continue
+            try:
+                await self._store.write_object_if_version(path, updated.encode('utf-8'), version)
+                return
+            except VersionMismatchError as e:
+                last = e
+                continue
+        raise StorageError(f'deployments: history append contention for {org_id}/{project_id}: {last}')
 
     async def _read_history_log_state(
         self, org_id: str, project_id: str
@@ -2015,6 +2051,10 @@ class FileDeploymentBackend:
                     seen_ids.add(row_id)
         if to_append:
             await self._append_history(org_id, project_id, to_append, leading_newline=incomplete_tail)
+        elif incomplete_tail:
+            # Every pending row is already in the log, but its last line has no newline: terminate it before
+            # clearing pendingHistory, or the next batch (appended with no read) fuses onto that line
+            await self._append_history_text(org_id, project_id, '', leading_newline=True)
         if batch_row_ids:
             if had_prior and to_append:
                 _, verified_ids, _ = await self._read_history_log_state(org_id, project_id)
