@@ -443,11 +443,13 @@ def _read_row(
         The fields by short name, the names of those read from the row's sealed secret, and ``{scopes, name,
         level}``: what the row allows by setting name (plain JSON values), its name and whose it is; None when
         the row is gone, inactive, of another type, or its secret is not in the form every keyring keeps.
+
+    Raises:
+        CredentialsError: The keyring cannot be read now (its file or its key file); nothing is known of the row.
     """
     from ai.common.scopes import plain_map
     from ai.credentials.credential_types import LOGIN_TYPES, credential_types
     from ai.credentials.origins import effective_fields
-    from ai.credentials.credentials_file import CredentialsError
     from ai.credentials.keyring import is_internal_type, keyring_backend, secret_fields
 
     # A row of the server's own internal type is never read for a node, whatever names it
@@ -459,8 +461,8 @@ def _read_row(
         if row is not None and is_internal_type(row.provider):
             return None
         sealed = backend.secret(row_id) if row is not None else None
-    except (KeyError, CredentialsError):
-        # A row gone or made inactive between the reads, or a key file the keyring cannot read: no connection
+    except KeyError:
+        # A row gone or made inactive between the reads: no connection
         return None
     # A backend answers None for a row that is gone or no longer active; a row that still says it is not active
     # is refused here too
@@ -569,7 +571,13 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     # stop left running still holds the secret (TaskServer.connection_changed signals its stop again on a
     # revocation). A read that is then refused leaves a record whose revocation at most signals a stop again
     task.handed_rows.add(account.row_id)
-    read = await asyncio.to_thread(_read_row, account.row_id, type_name, hosted=_is_saas_engine())
+    from ai.credentials.credentials_file import CredentialsError
+
+    try:
+        read = await asyncio.to_thread(_read_row, account.row_id, type_name, hosted=_is_saas_engine())
+    except CredentialsError:
+        # The keyring cannot be read now, which says nothing of the connection: this fetch alone is refused
+        raise _refused('unavailable', 'the connection cannot be read now') from None
     if read is None:
         # The control's own connection is gone or off: every request it takes would be refused here, so the runs
         # on it end, as a write through the credentials command ends them (one this process never heard of)

@@ -220,6 +220,24 @@ async def test_a_marked_run_never_takes_over_an_unmarked_control_of_its_key(cata
     assert again['token'] == marked['token']
 
 
+@pytest.mark.asyncio
+async def test_a_marked_run_with_no_app_id_never_takes_over_an_unmarked_control_of_its_address(
+    catalog, engines, deployments, publishers
+):
+    """With no app id, the walk past the caller's own controls finds the unmarked run too: it is not taken over."""
+    ts = _server()
+    conn = _conn(ts)
+
+    unmarked = await _execute(conn, pipeline=_pipeline())
+    marked = await _execute(conn, pipeline=_pipeline(), sentFrom=APP)
+
+    assert (marked['token'] != unmarked['token'], _origin(ts, unmarked), _origin(ts, marked)) == (
+        True,
+        None,
+        (APP, STORE_ORG, None),
+    )
+
+
 # =============================================================================
 # A BY-REFERENCE RUN
 # =============================================================================

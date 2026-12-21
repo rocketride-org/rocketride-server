@@ -105,6 +105,13 @@ _MYSQL_REFUSED = [
     ("SELECT 'it''s' AS a, s.x FROM payroll.salaries s", 'payroll'),
     ("SELECT 'a\\' FROM payroll.salaries -- '", 'payroll'),
     ('SELECT "a\\" FROM payroll.salaries -- "', 'payroll'),
+    ('UPDATE LOW_PRIORITY payroll.salaries SET amount = 0', 'payroll'),
+    ('UPDATE LOW_PRIORITY IGNORE payroll.salaries SET amount = 0', 'payroll'),
+    ('INSERT DELAYED IGNORE payroll.salaries VALUES (1)', 'payroll'),
+    ('DESCRIBE payroll.salaries', 'payroll'),
+    ('EXPLAIN payroll.salaries', 'payroll'),
+    ('SHOW COLUMNS FROM orders FROM payroll', 'payroll'),
+    ('SHOW FULL COLUMNS FROM payroll.salaries', 'payroll'),
 ]
 
 # MySQL statements that stay in sales
@@ -130,6 +137,10 @@ _MYSQL_KEPT = [
     'INSERT INTO orders (id, total) SELECT i.id, i.total FROM items i ON DUPLICATE KEY UPDATE total = VALUES(total)',
     'UPDATE orders o JOIN items i ON i.order_id = o.id SET o.total = i.total WHERE o.id = 1',
     'SELECT * FROM orders WHERE id = 1 FOR UPDATE',
+    'SHOW COLUMNS FROM orders',
+    'SHOW INDEX FROM orders IN sales',
+    'SELECT HIGH_PRIORITY o.id FROM orders o',
+    'DESCRIBE orders',
 ]
 
 
@@ -219,6 +230,10 @@ def test_a_connection_allowing_every_database_is_not_checked(sql):
         "CREATE SERVER p FOREIGN DATA WRAPPER postgres_fdw OPTIONS (dbname 'payroll')",
         'IMPORT FOREIGN SCHEMA public FROM SERVER p INTO local',
         "SELECT 'unclosed, dblink('dbname=payroll', 'SELECT 1')",
+        "DO $$BEGIN PERFORM dblink_connect('dbname=payroll'); END$$",
+        "do 'BEGIN PERFORM 1; END'",
+        "CREATE FUNCTION f() RETURNS void AS $$BEGIN PERFORM dblink_connect('dbname=payroll'); END$$ LANGUAGE plpgsql",
+        'CREATE OR REPLACE PROCEDURE p() LANGUAGE sql AS $b$SELECT 1$b$',
     ],
 )
 def test_a_postgres_statement_reaching_another_database_is_refused_before_it_is_sent(sql):

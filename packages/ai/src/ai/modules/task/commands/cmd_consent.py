@@ -403,7 +403,7 @@ class ConsentCommands(DAPConn):
 
         Raises:
             TaskError: TASK_INVALID_ARGUMENT for a malformed argument.
-            SessionChanged: The session changed while the request ran; nothing was written.
+            SessionChanged: The session changed while the request ran; no grant is written after the change.
         """
         subject = _subject(args)
         scope = args.get('scope', 'subject')
@@ -425,23 +425,24 @@ class ConsentCommands(DAPConn):
             else:
                 by_owner.setdefault((row.scope_kind, row.scope_id), []).append({**use, 'name': row.name})
 
-        # Step 2: written only while the session is still the caller's
-        if not self._credentials_acts_for(caller):
-            raise SessionChanged(SESSION_CHANGED)
+        # Step 2: each owner's grant written only while the session is still the caller's
         backend = consent_backend()
-        grants = [
-            await asyncio.to_thread(
-                backend.grant,
-                org_id=caller.org_id,
-                owner_kind=kind,
-                owner_id=owner,
-                subject=subject,
-                scope=scope,
-                uses=owned,
-                by=caller.user_id,
+        grants: List[ConsentRecord] = []
+        for (kind, owner), owned in by_owner.items():
+            if not self._credentials_acts_for(caller):
+                raise SessionChanged(SESSION_CHANGED)
+            grants.append(
+                await asyncio.to_thread(
+                    backend.grant,
+                    org_id=caller.org_id,
+                    owner_kind=kind,
+                    owner_id=owner,
+                    subject=subject,
+                    scope=scope,
+                    uses=owned,
+                    by=caller.user_id,
+                )
             )
-            for (kind, owner), owned in by_owner.items()
-        ]
         names = await self._consent_names(grants, caller)
         await self._consent_tell_askers(grants, caller)
         body = {'grants': [self._consent_listed(record, caller, names) for record in grants], 'refused': refused}
@@ -464,7 +465,7 @@ class ConsentCommands(DAPConn):
 
         Raises:
             TaskError: TASK_INVALID_ARGUMENT for a malformed argument.
-            SessionChanged: The session changed while the request ran; nothing was written.
+            SessionChanged: The session changed while the request ran; no request is written after the change.
         """
         subject = _subject(args)
         uses = await self._consent_described(_uses(args))
@@ -480,21 +481,23 @@ class ConsentCommands(DAPConn):
             else:
                 by_owner.setdefault((row.scope_kind, row.scope_id), []).append({**use, 'name': row.name})
 
-        if not self._credentials_acts_for(caller):
-            raise SessionChanged(SESSION_CHANGED)
+        # Each owner's request written only while the session is still the caller's
         backend = consent_backend()
-        requests = [
-            await asyncio.to_thread(
-                backend.request,
-                org_id=caller.org_id,
-                owner_kind=kind,
-                owner_id=owner,
-                subject=subject,
-                uses=owned,
-                by=caller.user_id,
+        requests: List[ConsentRecord] = []
+        for (kind, owner), owned in by_owner.items():
+            if not self._credentials_acts_for(caller):
+                raise SessionChanged(SESSION_CHANGED)
+            requests.append(
+                await asyncio.to_thread(
+                    backend.request,
+                    org_id=caller.org_id,
+                    owner_kind=kind,
+                    owner_id=owner,
+                    subject=subject,
+                    uses=owned,
+                    by=caller.user_id,
+                )
             )
-            for (kind, owner), owned in by_owner.items()
-        ]
         names = await self._consent_names(requests, caller)
         body = {'requests': [self._consent_listed(record, caller, names) for record in requests], 'refused': refused}
         return self.build_response(request, body=body)
@@ -548,12 +551,18 @@ class ConsentCommands(DAPConn):
 
         Returns:
             ``{grants: [record], requests: [record]}``, each the newest change first.
+
+        Raises:
+            SessionChanged: The session changed while the request ran; nothing is answered.
         """
         caller, reach = await self._consent_caller()
         records = await asyncio.to_thread(
             consent_backend().listing, org_id=caller.org_id, owners=self._consent_owners(caller, reach)
         )
         names = await self._consent_names(records, caller)
+        # The records are the levels the session held when the list began; answered only while it still does
+        if not self._credentials_acts_for(caller):
+            raise SessionChanged(SESSION_CHANGED)
         body = {
             'grants': [self._consent_listed(r, caller, names) for r in records if r.state == GRANTED],
             'requests': [self._consent_listed(r, caller, names) for r in records if r.state == WAITING],

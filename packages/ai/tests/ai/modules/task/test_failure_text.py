@@ -128,6 +128,22 @@ async def test_a_successful_answer_carries_a_close_or_a_tool_failure_in_the_node
     assert ok['body']['answer']['error'] == TWICE
 
 
+@pytest.mark.parametrize(
+    'said',
+    [
+        'Cannot open /data/report.csv',
+        'Cannot open C:\\data\\report.csv',
+        'See https://api.example.com/docs for the limits',
+        'The model at https://models.example.com/src/main.c is gone',
+        'Loaded /srv/weights.h5 and /srv/notes.html',
+    ],
+)
+def test_a_file_or_an_address_that_is_no_source_location_is_kept(said):
+    from ai.modules.task.failure_text import person_text
+
+    assert person_text(said) == said
+
+
 @pytest.mark.asyncio
 async def test_text_that_names_no_source_is_answered_as_it_came(catalog, engines):
     """A refusal the server wrote, or a database's own error over several lines, is the person's already."""

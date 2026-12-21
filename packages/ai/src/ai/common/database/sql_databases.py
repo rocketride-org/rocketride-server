@@ -31,13 +31,17 @@ databases it names besides the one the node is connected to, so the node can hol
 
 - MySQL and MariaDB reach another database by name: a qualified table (``payroll.salaries``), a three-part column
   (``payroll.salaries.amount``), a qualified routine or sequence (``payroll.bonus(1)``, ``NEXTVAL(payroll.seq)``),
-  ``USE``, ``DATABASE``/``SCHEMA`` statements and ``SHOW ... FROM``. A two-part name in a table position (after
-  ``FROM``, ``JOIN``, ``INTO``, ``UPDATE``, ``TABLE``, a comma of a table list) is ``database.table``; elsewhere
+  ``USE``, ``DATABASE``/``SCHEMA`` statements and ``SHOW ... FROM`` (whose first ``FROM`` names a table in
+  ``SHOW COLUMNS`` and ``SHOW INDEX``). A two-part name in a table position (after ``FROM``, ``JOIN``, ``INTO``,
+  ``UPDATE``, ``TABLE``, ``DESCRIBE``, a modifier such as ``LOW_PRIORITY``, a comma of a table list) is
+  ``database.table``; elsewhere
   it is ``table.column``. A statement other than a query or a data change (DDL, ``GRANT``, ``LOAD DATA``) holds
   every qualified name to the rule. ``PREPARE`` and ``EXECUTE`` run SQL held in a string or a variable, which
   cannot be read, and so are refused.
 - PostgreSQL reaches no other database by name (a three-part name is an error there); it reaches one through
-  ``dblink`` or a foreign server (``postgres_fdw``), whose target sits in a string, so those are refused.
+  ``dblink`` or a foreign server (``postgres_fdw``), whose target sits in a string, so those are refused. A ``DO``
+  block and a function or procedure body hold their statements in a string, which cannot be read, and so are
+  refused too.
 - Any other dialect is not read, and every statement is refused while the connection is limited.
 
 Quotes and comments are read as the server reads them, and where a server setting changes that reading
@@ -52,6 +56,7 @@ database enforces. A login that may read only the allowed databases is the real 
 
 import re
 from dataclasses import dataclass
+from itertools import takewhile
 from typing import Callable, Dict, Iterator, List, Optional, Set
 
 __all__ = ['UNREADABLE', 'Unreadable', 'databases_named']
@@ -353,8 +358,23 @@ _TABLE_ENDS = {
     'PROCEDURE',
 }
 
-# Words after which a name stands where a table does: the table list's starts, and FOR after NEXT VALUE
-_TABLE_PLACES = _TABLE_STARTS | {'FOR'}
+# Words after which a name stands where a table does: the table list's starts, FOR after NEXT VALUE, the modifiers
+# that may come between a statement's start and its table (UPDATE LOW_PRIORITY t, INSERT IGNORE t, DELETE QUICK),
+# and the statements that describe a table
+_TABLE_PLACES = _TABLE_STARTS | {
+    'FOR',
+    'LOW_PRIORITY',
+    'HIGH_PRIORITY',
+    'DELAYED',
+    'IGNORE',
+    'QUICK',
+    'DESCRIBE',
+    'DESC',
+    'EXPLAIN',
+}
+
+# SHOW statements about a table: their first FROM or IN names the table, a second its database
+_SHOW_OF_A_TABLE = {'COLUMNS', 'FIELDS', 'INDEX', 'INDEXES', 'KEYS'}
 
 # Words that start a table list as a statement and are functions before a parenthesis: REPLACE(), INSERT(), TRUNCATE()
 _ALSO_FUNCTIONS = {'REPLACE', 'INSERT', 'TRUNCATE'}
@@ -410,6 +430,10 @@ def _mysql_statement(tokens: List[_Token], found: Set[str]) -> None:
         return
     positional = first.is_word(*_MYSQL_DML) or _is_punct(first, '(')
     show = first.is_word('SHOW')
+    # Whether the next FROM or IN of a SHOW names a table, not a database
+    show_table = show and any(
+        token.is_word(*_SHOW_OF_A_TABLE) for token in takewhile(lambda t: not t.is_word('FROM', 'IN'), tokens)
+    )
 
     # One frame per depth of parentheses: whether a table list is open there
     frames: List[bool] = [first.is_word('DESCRIBE', 'DESC', 'EXPLAIN')]
@@ -444,7 +468,10 @@ def _mysql_statement(tokens: List[_Token], found: Set[str]) -> None:
                 if j < n and tokens[j].is_name():
                     found.add(tokens[j].text)
             if show and word in ('FROM', 'IN') and i + 1 < n and tokens[i + 1].is_name():
-                found.add(tokens[i + 1].text)
+                if show_table:
+                    show_table = False
+                else:
+                    found.add(tokens[i + 1].text)
             if word in ('UPDATE',) and previous is not None and previous.is_word('KEY', 'FOR'):
                 frames[-1] = False
             elif word in ('GROUP', 'ORDER') and after_for:
@@ -497,12 +524,15 @@ def _mysql(sql: str) -> Set[str]:
 
 def _postgres_statement(tokens: List[_Token]) -> None:
     """
-    Refuse a PostgreSQL statement that reaches another database: through dblink, or a foreign server.
+    Refuse a PostgreSQL statement that reaches another database (through dblink, or a foreign server), or whose
+    statements cannot be read: a ``DO`` block or a function or procedure body, held in a string.
 
     Raises:
-        Unreadable: It does.
+        Unreadable: It does, or its statements cannot be read.
     """
-    words = [token.text.upper() for token in tokens[:3] if token.kind == 'word']
+    words = [token.text.upper() for token in tokens[:4] if token.kind == 'word']
+    if words[:1] == ['DO'] or (words[:1] == ['CREATE'] and {'FUNCTION', 'PROCEDURE'} & set(words[1:4])):
+        raise Unreadable('a procedural body runs statements held in a string')
     if words[:1] == ['IMPORT'] or (
         words[:1] in (['CREATE'], ['ALTER'], ['DROP']) and words[1:2] in (['SERVER'], ['FOREIGN'], ['USER'])
     ):

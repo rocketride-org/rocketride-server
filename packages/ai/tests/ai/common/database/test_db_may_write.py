@@ -186,6 +186,24 @@ def test_a_generated_query_runs_on_the_read_only_login_when_the_node_holds_one(c
     assert (glb.engine.connects, glb.read_engine.connects) == (0, 1)
 
 
+@pytest.mark.parametrize('call', ['read', 'explain'])
+def test_a_generated_query_on_the_read_only_login_is_refused_after_an_unacknowledged_failed_transaction(call):
+    glb = _Global.__new__(_Global)
+    glb.connection = None
+    glb.engine, glb.read_engine = _Engine(), _Engine()
+    session = EngineSqlSession(glb)
+    session.pipe_connection._ended = True
+
+    try:
+        getattr(session, call)('SELECT 1')
+    except _Sent:
+        pass
+    except Exception as refused:  # noqa: BLE001 - the refusal is what the test reads
+        assert type(refused).__name__ == 'TransactionAbortedError'
+
+    assert (glb.engine.connects, glb.read_engine.connects) == (0, 0)
+
+
 def test_a_raw_statement_runs_on_the_write_login():
     glb = _Global.__new__(_Global)
     glb.connection = None

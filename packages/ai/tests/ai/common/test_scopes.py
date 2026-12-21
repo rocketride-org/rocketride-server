@@ -81,6 +81,23 @@ def test_a_range_of_a_number_that_is_not_one_is_refused():
     assert map_problem({'maxTokens': {'min': 1, 'max': 10}}) is None
 
 
+def test_an_integer_too_large_for_a_float_is_a_number_of_a_range():
+    from ai.common.scopes import allows, map_problem
+
+    answers = []
+    for check in (
+        lambda: map_problem({'maxTokens': {'min': 1, 'max': 10**309}}),
+        lambda: allows({'min': 0, 'max': 10**309}, 5),
+        lambda: allows({'min': 0, 'max': 10}, 10**309),
+    ):
+        try:
+            answers.append(check())
+        except OverflowError as error:
+            answers.append(error)
+
+    assert answers == [None, True, False]
+
+
 # ==== The third nodes delivery's types ==================================================
 
 PATCH = 'PATCH'

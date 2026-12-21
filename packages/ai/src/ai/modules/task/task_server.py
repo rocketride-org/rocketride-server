@@ -7101,6 +7101,9 @@ class TaskServer(DAPBase):
             return None
         if found is None or found.caller_id != control.caller_id:
             return None
+        # A sent run the walk finds serves a call from its own origin only, as the caller's own lookup reads it
+        if found.deployment is None and found.sent_from != control.sent_from:
+            return None
         try:
             return self._check_engine_available(found)
         except TaskError:

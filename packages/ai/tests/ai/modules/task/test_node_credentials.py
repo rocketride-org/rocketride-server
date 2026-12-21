@@ -600,6 +600,22 @@ async def test_a_fetch_refused_because_the_controls_own_row_is_gone_ends_the_run
 
 
 @pytest.mark.asyncio
+async def test_a_keyring_that_cannot_be_read_refuses_the_fetch_and_ends_no_run(keyring):
+    """An unreadable key file says nothing of the connection: the fetch is refused, the runs on the row go on."""
+    from ai.credentials.credentials_file import CredentialsFileError
+
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
+    keyring.error = CredentialsFileError('unreadable')
+    engine = _bound(_control('row-a'))
+    reached = _reaching(engine)
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
+        await _fetch(engine, 'cid-1')
+
+    assert reached.changed == [] and reached.published == []
+
+
+@pytest.mark.asyncio
 async def test_a_fetch_refused_for_another_callers_row_ends_nothing(keyring):
     """Another caller's own connection being off is theirs: the run they called is not ended for it."""
     keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')

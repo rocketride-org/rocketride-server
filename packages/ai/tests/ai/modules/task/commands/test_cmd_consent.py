@@ -680,6 +680,68 @@ async def test_a_revoke_on_one_server_process_ends_the_run_another_process_holds
 
 
 # =============================================================================
+# A SESSION THAT CHANGES WHILE A REQUEST RUNS
+# =============================================================================
+
+
+def _changes_after_first(conn: _Conn, consents: Any, call: str) -> None:
+    """Make the session change (a right taken away) while the store's first ``call`` of the request runs."""
+    first = getattr(consents, call)
+
+    def changed(**arguments: Any) -> Any:
+        answer = first(**arguments)
+        conn._credentials_acts_for = lambda caller: False
+        return answer
+
+    setattr(consents, call, changed)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_writes_no_owners_grant_after_the_session_changes(
+    catalog, engines, nodes, ring, consents, roles
+):
+    ring.add('row-team', 'team', HOME)
+    ring.add('row-org', 'org', ORG, 'Notes')
+    asked = _asked(await _published(_server(), _stored(_node(), _node('store_2', connection='Notes')), user=ADMIN))
+    conn = _conn(ADMIN)
+    _changes_after_first(conn, consents, 'grant')
+
+    refused = await _outcome(_call(conn, 'answer', scope='subject', **_back(asked)))
+
+    assert isinstance(refused, PermissionError)
+    assert len(consents.records) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_request_writes_no_owners_request_after_the_session_changes(
+    catalog, engines, nodes, ring, consents, roles
+):
+    ring.add('row-team', 'team', HOME)
+    ring.add('row-org', 'org', ORG, 'Notes')
+    asked = _asked(await _published(_server(), _stored(_node(), _node('store_2', connection='Notes')), user=MEMBER))
+    conn = _conn(MEMBER)
+    _changes_after_first(conn, consents, 'request')
+
+    refused = await _outcome(_call(conn, 'request', **_back(asked)))
+
+    assert isinstance(refused, PermissionError)
+    assert len(consents.records) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_list_is_not_answered_after_the_session_changes(catalog, engines, nodes, ring, consents, roles):
+    ring.add('row-team', 'team', HOME)
+    asked = _asked(await _published(_server(), _stored(), user=MEMBER))
+    await _call(_conn(MEMBER), 'request', **_back(asked))
+    conn = _conn(ADMIN)
+    _changes_after_first(conn, consents, 'listing')
+
+    listed = await _outcome(_call(conn, 'list'))
+
+    assert isinstance(listed, PermissionError)
+
+
+# =============================================================================
 # THE COMMAND
 # =============================================================================
 

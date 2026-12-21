@@ -57,8 +57,10 @@ from sqlalchemy.exc import NoSuchTableError, SQLAlchemyError
 
 from .db_connection import (
     GENERATED_QUERY_IN_TRANSACTION,
+    TRANSACTION_ENDED_BY_FAILURE,
     GeneratedQueryInTransactionError,
     PipeConnection,
+    TransactionAbortedError,
     exec_as_written,
 )
 
@@ -652,15 +654,21 @@ class EngineSqlSession(SqlSession):
 
         Raises:
             GeneratedQueryInTransactionError: A transaction begin opened is open on this pipe; nothing is sent.
+            TransactionAbortedError: The pipe's last transaction ended in a failure that no rollback, commit or begin
+                has acknowledged; nothing is sent.
         """
         read_engine = self._glb.read_engine
         if read_engine is None:
             with self.pipe_connection.generated() as conn:
                 yield conn
             return
-        # Read off the pipe without making one: SQL a model wrote never runs while the caller holds a transaction
+        # Read off the pipe without making one: SQL a model wrote never runs while the caller holds a transaction,
+        # nor after one ended in a failure the caller has not acknowledged
         if self.in_transaction:
             raise GeneratedQueryInTransactionError(GENERATED_QUERY_IN_TRANSACTION)
+        pipe = self._pipe
+        if pipe is not None and pipe.ended_by_failure:
+            raise TransactionAbortedError(TRANSACTION_ENDED_BY_FAILURE)
         with read_engine.connect() as conn:
             try:
                 yield conn

@@ -53,8 +53,11 @@ _TRACEBACK = 'Traceback (most recent call last):'
 #: A traceback's frame line: ``File "<path>", line <n>, in <function>``
 _FRAME = re.compile(r'File "[^"\r\n]*", line \d+(?:, in [^\r\n]*)?')
 
-#: A source file named by its path, with or without a line: ``C:\...\x.py:388``, ``/srv/x.py``
-_SOURCE_PATH = re.compile(r'(?:[A-Za-z]:)?[\\/][^\s"\'()<>|]*\.(?:py|pyc|pyx|cpp|hpp|cc|c|h)(?::\d+)?')
+#: A source file named by its path, with or without a line: ``C:\...\x.py:388``, ``/srv/x.py``. The path starts a
+#: word (never inside an address such as ``https://host/x.c``) and its extension is whole (``.csv`` is no ``.c``)
+_SOURCE_PATH = re.compile(
+    r'(?<![\w:/.\\])(?:[A-Za-z]:)?[\\/][^\s"\'()<>|]*\.(?:py|pyc|pyx|cpp|hpp|cc|c|h)(?!\w)(?::\d+)?'
+)
 
 
 def _last_exception_line(text: str) -> str:

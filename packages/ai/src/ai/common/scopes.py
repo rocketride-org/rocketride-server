@@ -403,7 +403,10 @@ _SETTING_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_-]{0,63}')
 
 def _number(value: Any) -> bool:
     """Whether a value is a finite number: an int or a float, never a boolean, NaN or an infinity."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if isinstance(value, bool):
+        return False
+    # An int is finite at any size; isfinite would convert it to a float, which overflows past 1e308
+    return isinstance(value, int) or (isinstance(value, float) and math.isfinite(value))
 
 
 def _text_of(value: Any) -> Optional[str]:
