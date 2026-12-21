@@ -12,16 +12,15 @@
  * providers in the order it offers them, which ones take only an API key (and in which field), and
  * the connect itself. A connection the server holds is not used until it is chosen for the
  * provider's agent, so connecting is: add the connection, choose it for the agent at the person's
- * own level, check the key with one tiny request, and make that provider's default model the
- * conversation's. A step that fails undoes the connection it added, so nothing is left half done
- * without saying so.
+ * own level, and make that provider's default model the conversation's. A refused choice undoes the
+ * connection it added, so nothing is left half done without saying so.
  */
 
 import { flattenLeaves } from 'shell';
 import type { ConnectionLevel, CredentialTypeInfo, RocketRideClient, ServiceProperty } from 'rocketride';
 
 import type { ModelChoice, Provider, ProviderId } from './model';
-import { checkKey, chooseForAgent, forgetChoice } from './modelEngine';
+import { chooseForAgent } from './modelEngine';
 import { messageOf } from './toolkits/common';
 
 // =============================================================================
@@ -149,16 +148,6 @@ function causeOf(err: unknown): string {
 	return answered(err) ? sentence(err) : NO_ANSWER;
 }
 
-/**
- * Whether a refused create was refused for its name: another connection took it since the names were read.
- *
- * @param err - What create threw.
- */
-function nameTaken(err: unknown): boolean {
-	const text = messageOf(err);
-	return /name/i.test(text) && /exist|taken|already|in use|unique|duplicate/i.test(text);
-}
-
 /** A key this long or longer is taken out of any message the person reads (a shorter one would match ordinary words). */
 const KEY_SHOWN_MIN = 6;
 
@@ -174,11 +163,10 @@ export function withoutKey(message: string, secret: string): string {
 
 /**
  * Connects a provider with an API key: adds a connection of its type for the person, chooses it for the
- * provider's agent at the person's own level, checks the key with one tiny request (checkKey; the
- * server's connection test answers for no type), then sets the provider's default model.
- * A refused choice or check removes the connection again; when that removal fails too, the
- * message says where the key was saved. A save whose answer was lost (the connection dropped) looks
- * for the connection it may have added and removes it. No message ever holds the key.
+ * provider's agent at the person's own level, then sets the provider's default model. The key is not
+ * tried here: a refused key shows on the first turn as the agent's own key card. A refused choice
+ * removes the connection again; when that removal fails too, the message says where the key was saved.
+ * No message ever holds the key.
  *
  * @param c - The client.
  * @param provider - A provider that lists its models.
@@ -198,54 +186,31 @@ async function connectSteps(c: RocketRideClient, provider: Provider, keyField: s
 	if (provider.models.kind !== 'listed') return { ok: false, message: `${title} needs a model name. Set it up in Agent Connections.` };
 	if (!secret) return { ok: false, message: `Enter your ${title} API key.` };
 
-	// step: add the connection under a name none of the person's own has, once more if another took it meanwhile
-	let created: { id: string; name: string } | undefined;
-	// step: the name a create was last sent with, and the ids the person had before it, to find a save whose answer was lost
-	let tried: string | undefined;
-	let before: ReadonlySet<string> = new Set();
+	// step: add the connection under a name none of the person's own has
+	let added: { id: string; name: string };
 	try {
 		const own = await c.credentials.list({ scope: 'user' });
-		before = new Set(own.map((connection) => connection.id));
-		const taken = own.map((connection) => connection.name);
-		for (let attempt = 0; !created; attempt++) {
-			const name = connectionName(provider.credentialType, taken);
-			tried = name;
-			try {
-				const summary = await c.credentials.create({ type: provider.credentialType, scope: 'user', name, fields: {}, secretFields: { [keyField]: secret } });
-				created = { id: summary.id, name: summary.name || name };
-			} catch (err) {
-				if (attempt > 0 || !nameTaken(err)) throw err;
-				taken.push(name);
-			}
-		}
+		const name = connectionName(
+			provider.credentialType,
+			own.map((connection) => connection.name)
+		);
+		const summary = await c.credentials.create({ type: provider.credentialType, scope: 'user', name, fields: {}, secretFields: { [keyField]: secret } });
+		added = { id: summary.id, name: summary.name || name };
 	} catch (err) {
 		// step: a refusal the server answered saved nothing; a lost answer may have saved the key all the same
-		const lost = tried !== undefined && !answered(err) ? await lostSave(c, provider.credentialType, tried, before) : '';
-		return { ok: false, message: `Could not save your ${title} key. ${causeOf(err)}${lost}` };
+		return { ok: false, message: `Could not save your ${title} key. ${causeOf(err)}${answered(err) ? '' : ' Your key may have been saved in Agent Connections.'}` };
 	}
 
-	const added = created;
-	/** Removes the connection this connect added, after a later step failed, and says what happened. */
-	const undo = async (why: string): Promise<ConnectResult> => {
+	try {
+		await chooseForAgent(c, provider.id, added.id);
+	} catch (err) {
+		const why = `Could not set up ${title} for the agent. ${answered(err) ? `${sentence(err)} Try again.` : NO_ANSWER}`;
 		try {
 			await c.credentials.delete(added.id);
 			return { ok: false, message: why };
 		} catch {
 			return { ok: false, message: `${why} Your key is saved as "${added.name}" in Agent Connections.` };
 		}
-	};
-
-	try {
-		await chooseForAgent(c, provider.id, added.id);
-	} catch (err) {
-		return await undo(`Could not set up ${title} for the agent. ${answered(err) ? `${sentence(err)} Try again.` : NO_ANSWER}`);
-	}
-
-	// step: one tiny request on the provider's pipeline: a refused key is caught here, while the key field
-	// is still on screen, and never takes the person's first prompt with it
-	if ((await checkKey(c, provider)) === 'refused') {
-		forgetChoice(c, provider.id);
-		return await undo(`${title} did not accept this key. Check the key and try again.`);
 	}
 	setModel({ provider: provider.id, model: provider.models.default });
 	return { ok: true };
@@ -254,29 +219,6 @@ async function connectSteps(c: RocketRideClient, provider: Provider, keyField: s
 /** Whether the server answered the failed request (a refusal it sent), not the connection losing it on the way. */
 function answered(err: unknown): boolean {
 	return typeof err === 'object' && err !== null && 'dapResult' in err;
-}
-
-/**
- * After a save that failed: when its answer was lost (the connection dropped, or the request timed
- * out), the server may have saved the key all the same. A new connection of the type under the name
- * sent is that save, and is removed. What the person is told: nothing more when nothing was left,
- * else where the key may be.
- */
-async function lostSave(c: RocketRideClient, type: string, name: string, before: ReadonlySet<string>): Promise<string> {
-	let orphan: { id: string } | undefined;
-	try {
-		const own = await c.credentials.list({ scope: 'user' });
-		orphan = own.find((connection) => !before.has(connection.id) && connection.type === type && connection.name === name);
-	} catch {
-		return ` Your key may have been saved as "${name}" in Agent Connections.`;
-	}
-	if (!orphan) return '';
-	try {
-		await c.credentials.delete(orphan.id);
-		return '';
-	} catch {
-		return ` Your key may have been saved as "${name}" in Agent Connections.`;
-	}
 }
 
 /**

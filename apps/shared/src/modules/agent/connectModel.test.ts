@@ -5,7 +5,7 @@
 
 // =============================================================================
 // CONNECT A MODEL TESTS — the provider order, the key field, the name, the connect
-// (add, test, choose, check the key, set the model; a failed step undoes the add),
+// (add, choose, set the model; a refused choice undoes the add),
 // and what the start screen reads (modelEngine.readModelSetup)
 // =============================================================================
 
@@ -33,15 +33,13 @@ type Conn = { type: string; scope?: string; id?: string; scopeId?: string };
 type Who = { workspaceAdmin?: boolean; homeTeam?: { id: string; name: string }; teamsAdministered?: Array<{ id: string; name: string }> };
 
 /**
- * One fake client: the engine's Anthropic and OpenAI nodes, the person's connections and agents, and
- * a pipeline that answers `answer` (unset: submit throws). Each credentials step can be made to fail.
- * `calls` records each call by name; a lost create still saves, as the server would.
+ * One fake client: the engine's Anthropic and OpenAI nodes, the person's connections and agents.
+ * Each credentials step can be made to fail. `calls` records each call by name.
  */
-function fake(o: { conns?: Conn[]; agents?: unknown[] | (() => never); user?: string; who?: Who; createFails?: unknown[]; lostCreate?: boolean; listFailsAfterCreate?: boolean; chooseFails?: unknown; deleteFails?: boolean; answer?: string } = {}) {
+function fake(o: { conns?: Conn[]; agents?: unknown[] | (() => never); user?: string; who?: Who; createFails?: unknown[]; lostCreate?: boolean; chooseFails?: unknown; deleteFails?: boolean } = {}) {
 	const calls: Array<[string, ...unknown[]]> = [];
 	const conns = [...(o.conns ?? [])];
 	const createFails = [...(o.createFails ?? [])];
-	let created = false;
 	const node = (title: string, type: string) => ({ title, classType: ['llm'], lanes: { questions: ['answers'] }, credentials: { type }, properties: [{ name: 'model', path: 'model', type: 'string', default: `m-${type}`, enum: { [`m-${type}`]: { title: type } } }] });
 	const services: Record<string, ReturnType<typeof node>> = { 'rocketride.llm_anthropic': node('Anthropic', 'anthropic'), 'rocketride.llm_openai': node('OpenAI', 'openai') };
 	const client = {
@@ -49,26 +47,16 @@ function fake(o: { conns?: Conn[]; agents?: unknown[] | (() => never); user?: st
 		getServices: async () => ({ services: Object.fromEntries(Object.entries(services).map(([name, { properties: _, ...summary }]) => [name, summary])) }),
 		getService: async (name: string) => services[name],
 		terminate: async () => undefined,
-		submit: async (params: unknown) => {
-			calls.push(['submit', params]);
-			if (o.answer === undefined) throw new Error('no engine in this test');
-			return { token: 't', answers: [o.answer] };
-		},
 		credentials: {
 			list: async () => {
 				calls.push(['list']);
-				if (created && o.listFailsAfterCreate) throw new Error('offline');
 				return conns.map(({ type, scope = 'user', id, scopeId }, i) => ({ id: id ?? `c${i}`, scope, scopeId: scopeId ?? (scope === 'user' ? client.user : 'o1'), type, name: id ?? type, status: 'active' }));
 			},
 			create: async (params: { name: string; type: string }) => {
 				calls.push(['create', params]);
 				const failure = createFails.shift();
 				if (failure) throw failure;
-				created = true;
-				if (o.lostCreate) {
-					conns.push({ type: params.type, id: params.name });
-					throw new Error('Request timed out after 30000ms');
-				}
+				if (o.lostCreate) throw new Error('Request timed out after 30000ms');
 				return { id: 'new-id', name: params.name };
 			},
 			choose: async (...args: unknown[]) => {
@@ -135,23 +123,17 @@ test('a new connection is named for its type, else the first free number, compar
 // THE CONNECT
 // =============================================================================
 
-test('connect adds the trimmed key as the person own, chooses it at the person level, checks it, then sets the default model', async () => {
+test('connect adds the trimmed key as the person own, chooses it at the person level, then sets the default model', async () => {
 	const f = fake();
 	const { result, models } = await connect(f, '  sk-ant-123  ');
 	assert.deepEqual(result, { ok: true });
-	assert.equal(f.seq(), 'list create choose submit');
+	assert.equal(f.seq(), 'list create choose');
 	assert.deepEqual(f.calls[1][1], { type: 'anthropic', scope: 'user', name: 'anthropic', fields: {}, secretFields: { apikey: 'sk-ant-123' } });
 	assert.deepEqual(f.calls[2].slice(1), ['rocketride.rocket-agent-anthropic', 'llm_anthropic_1', [{ level: { kind: 'user' }, connectionId: 'new-id' }]]);
 	assert.deepEqual(models, [{ provider: 'anthropic', model: 'm-anthropic' }]);
 	const empty = fake();
 	assert.equal((await connect(empty, '   ')).message, 'Enter your Anthropic API key.');
 	assert.equal(empty.seq(), '', 'an empty key is never saved');
-});
-
-test('a name taken meanwhile is tried once more under the next number', async () => {
-	const f = fake({ conns: [{ type: 'anthropic' }], createFails: [refusal('A connection named anthropic-2 already exists.')] });
-	assert.deepEqual((await connect(f)).result, { ok: true });
-	assert.equal(f.calls.flatMap(([n, p]) => (n === 'create' ? [(p as { name: string }).name] : [])).join(' '), 'anthropic-2 anthropic-3');
 });
 
 test('a refusal that repeats the key removes the connection, sets no model, and never shows the key', async () => {
@@ -169,31 +151,11 @@ test('a refused choice removes the connection; if that fails too, the message sa
 	assert.match((await connect(fake({ chooseFails: refusal('No'), deleteFails: true }))).message, /saved as "anthropic" in Agent Connections\.$/);
 });
 
-test('a refused save stops there; a lost one removes what the server saved anyway, or says where it may be', async () => {
+test('a refused save stops there; a lost one says where the key may be', async () => {
 	const refused = fake({ createFails: [refusal('The key is too long')] });
 	assert.equal((await connect(refused)).message, 'Could not save your Anthropic key. The key is too long.');
 	assert.equal(refused.seq(), 'list create');
-	const lost = fake({ lostCreate: true });
-	assert.equal((await connect(lost)).message, `Could not save your Anthropic key. ${NO_ANSWER}`);
-	assert.deepEqual(lost.calls.slice(2), [['list'], ['delete', 'anthropic']]);
-	const unread = fake({ lostCreate: true, listFailsAfterCreate: true });
-	assert.match((await connect(unread)).message, /may have been saved as "anthropic" in Agent Connections\.$/);
-});
-
-test("one tiny request checks the key: a refusal in a node's own words removes it and sets no model", async () => {
-	const f = fake({ answer: '**LLM error** — ValueError: GMI Cloud: GMI Cloud refused the key: check the connection chosen for this node in Agent Connections' });
-	const { message, models } = await connect(f);
-	assert.equal(message, 'Anthropic did not accept this key. Check the key and try again.');
-	assert.equal(f.seq(), 'list create choose submit delete');
-	assert.deepEqual(models, [], 'so a kept prompt does not go out');
-});
-
-test('a key check that accepts, or cannot tell, lets the connect go ahead', async () => {
-	for (const o of [{ answer: 'OK' }, { answer: "**LLM error** — ValueError: GMI Cloud: the model does not exist at GMI Cloud: check the node's Model" }]) {
-		const f = fake(o);
-		assert.deepEqual((await connect(f)).result, { ok: true }, JSON.stringify(o));
-		assert.equal(f.seq(), 'list create choose submit');
-	}
+	assert.equal((await connect(fake({ lostCreate: true }))).message, `Could not save your Anthropic key. ${NO_ANSWER} Your key may have been saved in Agent Connections.`);
 });
 
 test('using a connection the person has only chooses it, at their own level unless one is given, then sets the model', async () => {

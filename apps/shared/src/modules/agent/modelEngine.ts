@@ -218,8 +218,9 @@ async function readReach(c: RocketRideClient): Promise<Reach | null> {
  * The model a turn asks: the first of `wanted` the person can reach, by the picker's rule
  * (modelAmong), read fresh, starting among the providers whose agent has a connection chosen. When
  * nothing can be read, or nothing is reachable, the conversation's own, else the last pick, and the
- * turn finds out. When everything was read and the person has no connection to any provider, no model
- * can answer: `noProvider` says so, and the turn asks for a connection instead.
+ * turn finds out. When everything was read, the person has no connection to any provider, and the
+ * conversation has no model of its own and no last pick, `noProvider` says so, and the turn asks for
+ * a connection instead.
  *
  * @param wanted - The conversation's own model, then the user's last pick; either may be unset.
  * @returns The model, undefined when nothing gave one (no model of its own, no last pick, and no
@@ -229,9 +230,9 @@ async function readReach(c: RocketRideClient): Promise<Reach | null> {
 export async function turnModel(client: ClientGetter, wanted: readonly [ModelChoice | undefined, ModelChoice | undefined]): Promise<{ choice: ModelChoice | undefined; listed: boolean; noProvider: boolean }> {
 	const c = client();
 	const [reach, agents] = c ? await Promise.all([readReach(c), readAgents(c)]) : [null, null];
-	// step: every provider was read and none is reachable, so no connection could answer: the turn asks for one
-	if (reach && reach.reachable.length === 0 && reach.unread.length === 0) return { choice: undefined, listed: false, noProvider: true };
 	const [own, last] = wanted;
+	// step: every provider was read, none is reachable and the conversation names no model: the turn asks for a connection
+	if (reach && reach.reachable.length === 0 && reach.unread.length === 0 && !own && !last) return { choice: undefined, listed: false, noProvider: true };
 	// A conversation's provider that is missing only because its node could not be read keeps the
 	// conversation's model: the send reads again, and fails as retryable if the node is still unreadable
 	const unread = reach !== null && own !== undefined && reach.unread.includes(own.provider);
@@ -557,14 +558,6 @@ export async function chooseForAgent(c: RocketRideClient, provider: ProviderId, 
 	chosenHere.set(c, byProvider);
 }
 
-/**
- * Forgets a choice this page made for a provider's agent: its connection was removed again (a key the
- * provider refused).
- */
-export function forgetChoice(c: RocketRideClient, provider: ProviderId): void {
-	chosenHere.get(c)?.delete(provider);
-}
-
 /** What a start screen needs before a first turn: which providers there are, which can answer now, and what one press could fix. */
 export interface ModelSetup {
 	/** Every provider the engine has, by title. */
@@ -637,43 +630,4 @@ export async function readModelSetup(client: ClientGetter): Promise<ModelSetup |
 		if (row) shared.set(provider.id, row);
 	}
 	return { providers: reach.all, reachable: reach.reachable, ready, unchosen, shared };
-}
-
-// =============================================================================
-// THE KEY CHECK
-// =============================================================================
-
-/** How long a key check may take before the connect goes on without its answer (the engine may still be starting the pipeline). */
-const KEY_CHECK_MS = 30_000;
-
-/** The one question a key check asks: the smallest request the provider answers. */
-const KEY_CHECK_QUESTION = 'Reply with the single word OK.';
-
-/**
- * Checks a provider's key with one tiny request on its published pipeline, for a server whose
- * connection test cannot say: the connection must already be chosen for the agent. 'refused' when the
- * provider refused the key; 'unknown' for anything else that went wrong (busy, the engine, no answer
- * in time), which the first turn finds out.
- *
- * @param c - The client.
- * @param provider - A provider that lists its models.
- * @returns 'accepted', 'refused' or 'unknown'. Never rejects.
- */
-export async function checkKey(c: RocketRideClient, provider: Provider): Promise<'accepted' | 'refused' | 'unknown'> {
-	if (provider.models.kind !== 'listed') return 'unknown';
-	const model = openChatModel({ provider: provider.id, model: provider.models.default }, () => c);
-	const spec = { role: 'You check that a connection works.', instructions: [], history: [], goals: [], context: [], question: KEY_CHECK_QUESTION, expectJson: false, cachePrefix: false };
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const late = new Promise<'unknown'>((resolve) => {
-		timer = setTimeout(() => resolve('unknown'), KEY_CHECK_MS);
-	});
-	const asked = model.send({ kind: 'text', spec }, { fresh: true }).then(
-		(): 'accepted' => 'accepted',
-		(err: unknown): 'refused' | 'unknown' => (err instanceof ModelFailure && err.key?.state === 'rejected' ? 'refused' : 'unknown')
-	);
-	try {
-		return await Promise.race([asked, late]);
-	} finally {
-		clearTimeout(timer);
-	}
 }
