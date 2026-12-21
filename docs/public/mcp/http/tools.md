@@ -479,13 +479,19 @@ are all this call. Deploying to a removed deployment revives it.
 Set or clear the cron schedule of one source on a team's deployment.
 
 - **Parameters:** `project_id` (string, required); `source_id` (string,
-  required: a source component of the deployed version); `schedule` (string,
-  required: a 5-field cron expression, or `"manual"` to clear it); `team_id`
-  (string, required); `ttl` (integer seconds, optional, a fixed run window;
-  omit to run until the pipeline finishes).
+  required: a source of the deployed version that runs by itself; to clear, any
+  component of that version); `schedule` (string, required: a 5-field cron
+  expression, or `"manual"` to clear it); `team_id` (string, required); `ttl`
+  (integer seconds, optional, a fixed run window; omit to run until the pipeline
+  finishes).
 - **Returns:** `{ok, deployment}`.
 - **Notable:** the team must already be deployed (`deploy_to_team`), and
-  schedules fire only while the deployment is enabled.
+  schedules fire only while the deployment is enabled. A request source
+  (webhook, chat, dropper, tools) is started by its callers and takes no
+  schedule. A listener (Telegram, Discord) never finishes by itself, so it takes
+  one only with `ttl`. A component that is not a source takes none. Clearing
+  (`"manual"`) asks none of this: a stored schedule that no longer fits can
+  always be cleared while its component is in the deployed version, without `ttl`.
 
 ### deploy_enable / deploy_disable
 
