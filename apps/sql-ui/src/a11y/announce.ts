@@ -28,5 +28,4 @@
 // end is the LiveRegion SqlApp mounts.
 // =============================================================================
 
-export { announce, getAnnouncement, subscribeAnnouncements } from 'shared/explorer';
-export type { Announcement } from 'shared/explorer';
+export { announce } from 'shared/explorer';
