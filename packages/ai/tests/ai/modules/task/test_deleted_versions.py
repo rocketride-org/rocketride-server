@@ -517,6 +517,11 @@ def fires(request, rungs, monkeypatch):
         if listing is not None:
             store.deployments[place] = {'teamId': PUBLIC, 'version': listing['version'], 'state': listing['state']}
         store.deployments[place]['schedules'] = {'prompt_1': {'cron': '* * * * *', 'ttl': 600}}
+        # Only a source takes a run-now or a schedule: the pipeline marks its listener as one, as a real pipeline does
+        for artifact in store.artifacts.values():
+            for component in artifact['components']:
+                if component['id'] == 'prompt_1':
+                    component['config'] = {**component.get('config', {}), 'mode': 'Source'}
         before = set(rungs.ts._task_control)
         if request.param == 'run now':
             conn = _make_conn(_account_info(user_id='user-a'), scheduler=scheduler)
