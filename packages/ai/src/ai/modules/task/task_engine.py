@@ -1649,6 +1649,25 @@ def _hydradb_env_refused(variable: str, environ: Mapping[str, str]) -> bool:
     return bool(legacy) and legacy != CONST_HYDRADB_DEFAULT_BASE_URL
 
 
+def _component_node(component: Dict[str, Any], get_service: Callable[[str], Any]) -> Tuple[str, str, str]:
+    """
+    The provider, display label and lowercased node path of one pipeline component.
+
+    The lookup ``engine_env_violation`` and ``engine_env_warnings`` both key their rows by.
+
+    Args:
+        component: One entry of the spec's ``components``.
+        get_service: The service definition lookup.
+
+    Returns:
+        ``(provider, label, path)``: ``path`` is empty when the provider is unknown or has none.
+    """
+    provider = str(component.get('provider') or '')
+    label = component.get('name') or component.get('id') or provider
+    service = get_service(provider) if provider else None
+    return provider, label, str((service or {}).get('path') or '').lower()
+
+
 def engine_env_violation(
     pipeline: Dict[str, Any],
     get_service: Callable[[str], Any],
@@ -1671,10 +1690,7 @@ def engine_env_violation(
         The first refusal, naming the component, or None.
     """
     for component in pipeline.get('components', []) or []:
-        provider = str(component.get('provider') or '')
-        label = component.get('name') or component.get('id') or provider
-        service = get_service(provider) if provider else None
-        path = str((service or {}).get('path') or '').lower()
+        provider, label, path = _component_node(component, get_service)
 
         for node_path, variable, sentence in CONST_ENGINE_ENV_REFUSALS:
             if path != node_path or not str(environ.get(variable) or '').strip():
@@ -1713,10 +1729,7 @@ def engine_env_warnings(
     for component in components:
         if not isinstance(component, dict):
             continue
-        provider = str(component.get('provider') or '')
-        label = component.get('name') or component.get('id') or provider
-        service = service_fn(provider) if provider else None
-        path = str((service or {}).get('path') or '').lower()
+        provider, label, path = _component_node(component, service_fn)
 
         for node_path, _variable, sentence in active:
             if path != node_path:
