@@ -175,6 +175,18 @@ describe('a saved direct record', () => {
 		assert.ok(!JSON.stringify(store.writes.at(-1)).includes('Old orders'));
 		assert.deepEqual(saved.getOutdatedDatabases(), []);
 	});
+
+	it('gives each outdated record an id no other record holds, so a write keeps every one', async () => {
+		// An old record whose own id is a fallback's, two old records alike, and a current record after them
+		const store = storeClient([{ ...OLD_PIPELINE, id: 'outdated-2', name: 'A' }, { ...OLD_PIPELINE, id: 'dup', name: 'B' }, { ...OLD_PIPELINE, id: 'dup', name: 'C' }, { ...OLD_PIPELINE, id: 'p1', name: 'D' }, PIPELINE]);
+		await saved.loadSavedDatabases(store.client);
+		const ids = saved.getOutdatedDatabases().map((entry) => entry.id);
+		assert.equal(new Set([...ids, PIPELINE.id]).size, ids.length + 1, JSON.stringify(ids));
+		assert.deepEqual(saved.getSavedDatabasesSnapshot().databases, [PIPELINE]);
+		await saved.upsertSavedDatabase({ ...PIPELINE, name: 'Orders (renamed)' } as SavedDatabase);
+		const written = JSON.stringify(store.writes.at(-1));
+		for (const name of ['"A"', '"B"', '"C"', '"D"']) assert.ok(written.includes(name), `${name} is kept`);
+	});
 });
 
 // =============================================================================

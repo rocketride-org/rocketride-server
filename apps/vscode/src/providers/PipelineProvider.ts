@@ -44,6 +44,7 @@ import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
 import type { TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
 import { isDeployRunBody } from 'shared/tools/pipelines/runKind';
 import { playRefusalOf } from '../shared/util/runRefusal';
+import { offerOpenPipelineOnAuthRequired } from '../shared/util/authRequiredOffer';
 import type { IPlayRefused } from '../shared/util/runRefusal';
 import { NOTHING_TO_RESTART, restartSource } from 'shared/tools/pipelines/restartSource';
 import type { IRestartClient } from 'shared/tools/pipelines/restartSource';
@@ -694,6 +695,8 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 				const pipeline = { ...parsed, source: source ?? parsed.source };
 				// A Restart goes on the running control (restart()); only a Run is Play (use())
 				started = action === 'restart' ? await this.restartFromRealm(runClient, pipeline) : await this.runPipeline({ pipeline }, pipeName);
+				// The untitled save closed the editor that asked: its refusal is said here, with the saved file's editor to open
+				if (runTarget.toString() !== uriKey && typeof started === 'object' && offerOpenPipelineOnAuthRequired(started.refusal, pipeName, runTarget)) started = false;
 			}
 		} catch (error: unknown) {
 			// Step 3: a failed save, parse or restart is said in the action's own words

@@ -342,16 +342,22 @@ export async function loadSavedDatabases(client: RocketRideClient): Promise<void
 		if (Array.isArray(raw)) {
 			// Each entry in its current shape, or outdated: named in the
 			// sidebar, kept in the file as stored, and used for nothing
+			const records = raw.map(savedRecordOf);
+			// The current records' ids, each kept by the first record holding it: no outdated one takes them
 			const seen = new Set<string>();
+			const current = new Set(records.filter((record, index) => record && records.findIndex((first) => first?.id === record.id) === index));
+			for (const record of current) if (record) seen.add(record.id);
 			raw.forEach((stored, index) => {
-				const record = savedRecordOf(stored);
-				if (record && !seen.has(record.id)) {
-					seen.add(record.id);
+				const record = records[index];
+				if (record && current.has(record)) {
 					list.push(record);
 					return;
 				}
+				// An outdated record whose id another record holds gets a fallback no record holds
 				const named = outdatedOf(stored, index);
-				const entry = seen.has(named.id) ? { ...named, id: `outdated-${index}` } : named;
+				let id = named.id;
+				for (let n = 1; seen.has(id); n += 1) id = `outdated-${index}-${n}`;
+				const entry = { ...named, id };
 				seen.add(entry.id);
 				old.push(entry);
 				oldStored.set(entry.id, stored);
