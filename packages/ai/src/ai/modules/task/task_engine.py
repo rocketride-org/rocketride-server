@@ -6341,7 +6341,7 @@ class TaskEngine(DAPBase):
         (``TaskMetrics._bill_cpu``). The CPU of the ``getPipe`` call itself
         (the credit gate, and on a fresh slot the node module's first import
         and the native ``beginFilterInstance``) runs before the request's
-        stopwatch, inside its open's frame: it is in the window's unmeasured
+        step, inside its open's frame: it is in the window's unmeasured
         remainder, split by share (R101).
 
         Returns:
