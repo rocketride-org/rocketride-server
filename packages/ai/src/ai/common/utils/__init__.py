@@ -3,6 +3,7 @@ Small shared utility modules.
 
 Public surface:
 - ``safe_str`` — convert any value to a string without raising.
+- ``allocate_keys`` — allocate collision-free result keys for multipart form fields.
 - ``flatten_content_blocks`` — split a provider response's ``content``
   (string, or Anthropic-style typed blocks) into visible text and reasoning.
 - ``normalize_tool_input``, ``validate_tool_input_schema``, and the
@@ -83,7 +84,7 @@ from .no_env_http import clients_ignore_the_environment, cookies_refused, no_coo
 from .no_env_openai import openai_ignores_the_environment
 from .pinned_http import HostResolutionError, pinned_session, resolve_public_addresses
 from .process_hooks import register_debugger_thread, stub_matplotlib_pyplot
-from .string_utils import safe_str
+from .string_utils import allocate_keys, safe_str
 from .tool_args import (
     int_arg,
     normalize_tool_input,
@@ -105,6 +106,7 @@ __all__ = [
     'ConnectionOrigin',
     'ConnectionOriginError',
     'HostResolutionError',
+    'allocate_keys',
     'canonicalize_url',
     'check_allow_pattern',
     'colorize_depth',

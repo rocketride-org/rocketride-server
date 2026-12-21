@@ -26,7 +26,6 @@ rule admits (plan 3.5), scoped to the MCP app surface; identical on OSS.
 import asyncio
 import logging
 import uuid
-from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -37,6 +36,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.datastructures import UploadFile
 from starlette.requests import Request
 
+from ai.common.utils import allocate_keys as _allocate_keys
 from ai.web.response import ResultError, ResultSuccess, error, formatException
 
 from . import identity
@@ -413,33 +413,6 @@ async def _control_is_live(client: Any, control_id: str) -> bool:
         # No answer, or an engine error that says nothing of the run: unknown, so the link is kept
         raise LivenessUnknown(str(exc) or type(exc).__name__) from exc
     return True
-
-
-def _allocate_keys(keys: List[str]) -> List[str]:
-    """One result key per submitted field, in submission order.
-
-    A field name that appears once keeps its name; a repeated name gets the
-    task data door's ``_0``, ``_1`` suffixes -- allocated against the WHOLE
-    submitted namespace, so ``file``, ``file``, ``file_0`` becomes ``file_1``,
-    ``file_2``, ``file_0`` and no generated key can shadow a submitted one
-    (the result map would otherwise silently drop an object).
-    """
-    counts = Counter(keys)
-    taken = set(keys)
-    out: List[str] = []
-    next_index: Dict[str, int] = {}
-    for key in keys:
-        if counts[key] == 1:
-            out.append(key)
-            continue
-        index = next_index.get(key, 0)
-        while f'{key}_{index}' in taken:
-            index += 1
-        candidate = f'{key}_{index}'
-        taken.add(candidate)
-        next_index[key] = index + 1
-        out.append(candidate)
-    return out
 
 
 async def _parts_of(request: Request) -> List[Tuple[str, str, bytes, str]]:

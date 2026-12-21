@@ -1383,7 +1383,7 @@ async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str,
         conn.mutating = True
         version = args.get('version')
         target = args.get('target', '')
-        if not isinstance(version, int):
+        if not isinstance(version, int) or isinstance(version, bool):
             return conn.build_error(request, 'version (registry version number) is required')
         # Target validation failures answer as clean DAP errors on BOTH
         # flavours — the OSS path calls this handler directly, without the
@@ -1504,7 +1504,7 @@ async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str,
     if sub == 'submit':
         conn.mutating = True
         version = args.get('version')
-        if not isinstance(version, int):
+        if not isinstance(version, int) or isinstance(version, bool):
             return conn.build_error(request, 'version (registry version number) is required')
         if not developer:
             return conn.build_error(request, f'Only the developer organization can submit {app_id} for review')
@@ -1570,7 +1570,7 @@ async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str,
     if sub == 'withdraw':
         conn.mutating = True
         version = args.get('version')
-        if not isinstance(version, int):
+        if not isinstance(version, int) or isinstance(version, bool):
             return conn.build_error(request, 'version (registry version number) is required')
         if not developer:
             return conn.build_error(request, f'Only the developer organization can withdraw {app_id} from review')
@@ -1617,7 +1617,7 @@ async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str,
         if len(message) > _REPLY_MAX_CHARS:
             return conn.build_error(request, f'message exceeds the {_REPLY_MAX_CHARS}-character limit')
         version = args.get('version')
-        if version is not None and not isinstance(version, int):
+        if version is not None and (not isinstance(version, int) or isinstance(version, bool)):
             return conn.build_error(request, 'version must be a registry version integer when given')
         if not developer:
             return conn.build_error(
@@ -1660,7 +1660,7 @@ async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str,
     # source build.
     if sub == 'build_log':
         version = args.get('version')
-        if not isinstance(version, int):
+        if not isinstance(version, int) or isinstance(version, bool):
             return conn.build_error(request, 'version (registry version number) is required')
         if not developer:
             return conn.build_error(request, f'Only the developer organization can read the build log of {app_id}')

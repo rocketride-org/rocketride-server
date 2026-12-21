@@ -1455,10 +1455,12 @@ async def test_add_rejects_unsafe_app_root(registry, content_store, app_root):
 
 
 @pytest.mark.asyncio
-async def test_publish_requires_registry_version_int(registry):
-    """Publishing rejects a missing or non-int version (semver is display-only)."""
-    conn = _FakeConn()
-    result = await handle_deploy_app(conn, _request('publish', version='1.0.0', target='@Development'))
+@pytest.mark.parametrize('version', ['1.0.0', True, False])
+async def test_publish_requires_registry_version_int(registry, version):
+    """Publishing rejects a missing, non-int, or bool version (semver is display-only, and True != 1)."""
+    registry.add_version(1, '1.0.0')
+    conn = _FakeConn(teams=_TEAMS)
+    result = await handle_deploy_app(conn, _request('publish', version=version, target='@Development'))
     assert result['success'] is False
     assert 'version' in result['message']
 

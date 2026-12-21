@@ -56,7 +56,7 @@
 		"tenki.gateway_url": {
 			"type": "string",
 			"title": "Sandbox gateway URL",
-			"description": "Luxor's sandbox gateway, a wss:// (or ws://) URL. Leave blank to derive it from the API URL as Luxor's SDK does, such as wss://sandbox-gateway.luxor.ai for https://api.luxor.ai. Set it only for a gateway of your own: it is where the LUXORAI_SANDBOX_GATEWAY_URL and TENKI_SANDBOX_GATEWAY_URL environment variables used to point, which the node no longer reads.",
+			"description": "Luxor's sandbox gateway, a wss:// (or ws://) URL. Leave blank to derive it from the API URL as Luxor's SDK does, such as wss://sandbox-gateway.luxor.ai for https://api.luxor.ai. For a gateway of your own, set it on the Luxor Sandbox connection instead of this field.",
 			"default": "",
 			"optional": true,
 			"connectionOwned": "tool_tenki runs on a Luxor Sandbox connection, so its API URL and sandbox gateway are the connection's; clear the node's API URL (or set it back to https://api.luxor.ai) and its Sandbox gateway URL, and set them on the connection instead"

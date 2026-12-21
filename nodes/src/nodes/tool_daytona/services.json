@@ -52,7 +52,7 @@
 		"tool_daytona.api_url": {
 			"type": "string",
 			"title": "API URL",
-			"description": "Daytona API endpoint. Leave empty for the default cloud (https://app.daytona.io/api); set for self-hosted Daytona.",
+			"description": "Daytona API endpoint. Leave empty for the default cloud (https://app.daytona.io/api); for self-hosted Daytona, set the URL on the Daytona connection.",
 			"default": "",
 			"optional": true,
 			"connectionOwned": {

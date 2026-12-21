@@ -8,6 +8,7 @@ from typing import Any, AsyncIterator, Dict, List, Mapping, Union, Optional, Cor
 from pydantic import BaseModel
 from rocketlib import Entry, getObject
 from rocketlib.config import coerce
+from ai.common.utils import allocate_keys
 from ai.constants import CONST_HTTP_CHUNK_SIZE
 from ai.web import WebServer, exception, response, Request, Header, formatException
 from ai.modules.task.address import Target, check_endpoint_scope, format_target, parse_target
@@ -500,32 +501,8 @@ class RequestProcessing:
                 self._client.debug_message('No form data found')
                 return dataResults
 
-            # First pass: count occurrences of each key and reserve every
-            # submitted name so generated suffixes never shadow a submitted
-            # field (e.g. file, file, file_0 -> file_1, file_2, file_0),
-            # matching modules/mcp/apps.py::_allocate_keys.
-            key_counts: Dict[str, int] = {}
-            for key, _ in all_items:
-                key_counts[key] = key_counts.get(key, 0) + 1
-            taken: Set[str] = set(key_counts)
-
-            # Second pass: create unique keys and form items in submission order
-            key_counters: Dict[str, int] = {}  # Track next suffix index for each repeated key
             form_items = []
-
-            for key, value in all_items:
-                # Determine unique key based on whether this key appears multiple times
-                if key_counts[key] > 1:
-                    index = key_counters.get(key, 0)
-                    while f'{key}_{index}' in taken:
-                        index += 1
-                    unique_key = f'{key}_{index}'
-                    taken.add(unique_key)
-                    key_counters[key] = index + 1
-                else:
-                    # Key is unique, use as-is
-                    unique_key = key
-
+            for unique_key, (_, value) in zip(allocate_keys([k for k, _ in all_items]), all_items):
                 if isinstance(value, UploadFile):  # It's a file upload
                     form_items.append(('file', unique_key, value))
                 else:  # It's a string value

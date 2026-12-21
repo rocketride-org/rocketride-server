@@ -434,6 +434,21 @@ server, never the services file.
 A node that uses `when` is pinned with the rest of its type: item 9 of the
 [checklist](#credentials-the-nodes-connection-type-and-every-place-a-type-is-pinned).
 
+## `connectionOwned`: settings owned by a node's connection
+
+When a node runs on an Agent Connection, a property whose value is now supplied by the connection (such as a self-hosted API URL or gateway URL) can declare `connectionOwned` in its `propertyDefinitions` entry. Validate, start, and publish refuse any non-empty value outside the allowed defaults while the node's `credentials` declaration applies.
+
+Two shapes are accepted (`task_credentials._parse_connection_owned`):
+
+1. **String**: the refusal message shown to the user. Only empty values and the property's own `default` (if non-empty) are allowed.
+   ```jsonc
+   "connectionOwned": "tool_tenki runs on a Luxor Sandbox connection, so its gateway URL is the connection's; clear this field and set it on the connection instead"
+   ```
+2. **Object** (`{ message, defaults?, defaultScheme? }`):
+   - `message` (required, non-empty string): the refusal message shown to the user.
+   - `defaults` (optional list of strings): additional allowed default spellings beside the property's own `default` (for example, legacy cloud endpoint URLs kept for backward compatibility).
+   - `defaultScheme` (optional string, e.g. `"https"`): when set, both the configured value and each allowed default are normalized through `endpoint_identity` before comparing (so trailing slashes, default ports, or casing differences on the default cloud URL are still accepted). When omitted, values are compared by plain trimmed string equality.
+
 ## Full example
 
 `nodes/src/nodes/tool_oura/services.json` is a small complete example:

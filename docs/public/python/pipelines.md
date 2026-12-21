@@ -34,7 +34,7 @@ Authority comes from the account on the request: every call carries your `rr_`
 API key (or your session), and the server checks on every call that this account
 owns the control it names (a control id you do not own is `permission_denied`).
 
-Beyond `filepath`/`pipeline`, `use()` accepts `source`, `threads`, `use_existing`,
+Beyond `filepath`/`pipeline`, `use()` accepts `source`, `threads` (`1`..`64`, values outside that range are refused with `TASK_INVALID_ARGUMENT`), `use_existing`,
 `args`, `ttl`, `pipelineTraceLevel` (trace verbosity for the
 [run log](/clients/python/logs)), `name` (a display name for the task),
 `app_id` (the app the pipeline is run for, below),
