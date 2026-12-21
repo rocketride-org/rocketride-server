@@ -293,6 +293,8 @@ describe('patternCheck', () => {
 		assert.deepEqual(patternCheck('UPDATE w SET n = 0 /*!99999 WHERE n = 1 */', 'unknown'), { kind: 'UPDATE without WHERE' });
 		assert.deepEqual(patternCheck('/*!50000 DROP TABLE w */', 'mysql'), { kind: 'DROP' });
 		assert.equal(patternCheck('DELETE FROM w /*M!100100 IGNORE */ WHERE n = 1', 'mysql'), null);
+		// one comment runs and the other is skipped
+		assert.deepEqual(patternCheck('/*!50000 DELETE FROM w */ /*!99999 WHERE n = 1 */', 'mysql'), { kind: 'DELETE without WHERE' });
 	});
 });
 

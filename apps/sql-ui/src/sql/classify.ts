@@ -50,7 +50,7 @@
 // =============================================================================
 
 import type { SqlDialect } from '../connect';
-import { codeOnly, hasTopLevelKeyword, keywordSites, stripSqlComments } from './split';
+import { codeOnly, executableCommentCount, hasTopLevelKeyword, keywordSites, stripSqlComments } from './split';
 import type { KeywordSite } from './split';
 
 // =============================================================================
@@ -165,6 +165,9 @@ const CTE_BODY = /^\s*as\s*(?:(?:not\s+)?materialized\s*)?\(/i;
  */
 const CTE_MUTATIONS = ['update', 'delete'];
 
+/** Executable comments judged in every mix of code and comment (2^n readings). */
+const MAX_MIXED_COMMENTS = 8;
+
 // =============================================================================
 // HELPERS
 // =============================================================================
@@ -175,11 +178,11 @@ const CTE_MUTATIONS = ['update', 'delete'];
  *
  * @param sql - The statement text.
  * @param dialect - The engine dialect.
- * @param executableAsComment - Drop `/*! *\/` and `/*M! *\/` comments too.
+ * @param asComment - Bit k set drops the k-th `/*! *\/` or `/*M! *\/` comment too; -1 drops all.
  * @returns The comment-free text, trimmed.
  */
-function normalize(sql: string, dialect: SqlDialect, executableAsComment = false): string {
-	return stripSqlComments(sql, dialect, executableAsComment).replace(/^[\s(]+/, '').trim();
+function normalize(sql: string, dialect: SqlDialect, asComment = 0): string {
+	return stripSqlComments(sql, dialect, asComment).replace(/^[\s(]+/, '').trim();
 }
 
 /**
@@ -328,19 +331,26 @@ export function classifyStatement(sql: string, dialect: SqlDialect = 'unknown'):
  *   top-level MERGE is not confirmed either.
  * - Nothing here knows what the database will do with triggers or cascades.
  *
- * A `/*! *\/` or `/*M! *\/` comment is judged both ways, as code and as a
- * comment, and either finding is reported: MySQL skips `/*M! *\/`, and either
- * server skips a `/*!NNNNN *\/` written for a newer version, so a WHERE that
- * exists only inside one may not run.
+ * Each `/*! *\/` or `/*M! *\/` comment is judged both ways, as code and as a
+ * comment, in every mix, and the first finding is reported: MySQL skips
+ * `/*M! *\/`, and either server skips a `/*!NNNNN *\/` written for a newer
+ * version, so a WHERE that exists only inside one may not run. Past
+ * {@link MAX_MIXED_COMMENTS} such comments only the two uniform readings, all
+ * code and all comment, are judged.
  *
  * @param sql - One statement.
  * @param dialect - The engine dialect.
  * @returns The finding, or null when nothing matched.
  */
 export function patternCheck(sql: string, dialect: SqlDialect = 'unknown'): PatternFinding | null {
-	const head = normalize(sql, dialect);
-	const asComment = normalize(sql, dialect, true);
-	return patternIn(head, dialect) ?? (asComment === head ? null : patternIn(asComment, dialect));
+	const count = executableCommentCount(sql, dialect);
+	// Mask 0 is all code. Too many comments to mix: all code, then all comment (-1).
+	const masks = count > MAX_MIXED_COMMENTS ? [0, -1] : Array.from({ length: 2 ** count }, (_, mask) => mask);
+	for (const mask of masks) {
+		const finding = patternIn(normalize(sql, dialect, mask), dialect);
+		if (finding) return finding;
+	}
+	return null;
 }
 
 /**
