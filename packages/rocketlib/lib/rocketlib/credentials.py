@@ -187,12 +187,12 @@ class Credential(Mapping):
     def __init__(self, body: Mapping[str, Any]) -> None:
         """
         Args:
-            body: The server's answer. Its ``fields`` and ``scopes`` are taken
-                read-only too, so no part of it can be edited.
+            body: The server's answer. Each of its parts (``fields``, ``scopes``,
+                ``segments``) is taken read-only too, so no part of it can be edited.
         """
         from types import MappingProxyType
 
-        body = dict(body or {})
+        body = {key: _frozen(value) for key, value in dict(body or {}).items()}
         fields = body.get('fields')
         body['fields'] = _frozen(fields) if isinstance(fields, Mapping) else MappingProxyType({})
         scopes = body.get('scopes')

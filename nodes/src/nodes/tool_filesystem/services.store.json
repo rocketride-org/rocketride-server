@@ -38,6 +38,7 @@
 			]
 		},
 		"filesystem.emitUrl": {
+			"advanced": true,
 			"type": "boolean",
 			"title": "Emit download URL",
 			"description": "Also include a time-limited signed download URL in the emitted JSON reference.",
@@ -48,6 +49,7 @@
 			]
 		},
 		"filesystem.urlExpiresIn": {
+			"advanced": true,
 			"type": "integer",
 			"title": "URL expiry (seconds)",
 			"description": "TTL for the signed URL when 'Emit download URL' is on. Max 3600.",

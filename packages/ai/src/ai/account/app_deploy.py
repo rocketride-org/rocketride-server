@@ -799,8 +799,14 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
     # The version's pipes, listed from the zip itself: a by-reference
     # run loads one only when it is listed here and its bytes still match
     pipes = pipes_of_zip(archive)
-    # One without its format marker would be refused at its first run: it is refused here, naming the file
-    unmarked = unmarked_pipe(archive, pipes)
+    # The pipes are read with the nodes the rail serves the deploying person, so a node the engine does not hold
+    # is checked and recorded by what it declares. One without its format marker would be refused at its first
+    # run: it is refused here, naming the file
+    from ai.modules.task import node_store
+
+    with node_store.using(await pipes_nodes(conn._account_info, archive, pipes)):
+        unmarked = unmarked_pipe(archive, pipes)
+        uses = uses_of_zip(archive, pipes)
     if unmarked:
         return conn.build_error(request, unmarked)
 
@@ -827,7 +833,7 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
         'build': {'status': 'queued', 'queuedAt': time.time(), 'attempt': 0},
         'pipes': pipes,
         # What the version's pipes use, read from them now and never again
-        'uses': uses_of_zip(archive, pipes),
+        'uses': uses,
     }
     entry = await account.deployments_publish(
         org_id,
@@ -1293,6 +1299,30 @@ def uses_of_zip(archive: Any, pipes: List[Dict[str, Any]]) -> List[Dict[str, Any
     return app_uses(_listed_pipelines(archive, pipes))
 
 
+async def pipes_nodes(account_info: Any, archive: Any, pipes: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """
+    The nodes the rail serves for every listed pipe of an app's source zip, as ``node_store.resolve`` reads them.
+
+    Served to the checks and the record of what the pipes use (``node_store.using``), so a node the engine does
+    not hold is read by what it declares, as a pipe deploy reads its pipeline. A node no rung serves is left out
+    (``strict=False``): its pipe's first run refuses it.
+
+    Args:
+        account_info: Whom the rail serves: the deploying person, or None for the server's own seed.
+        archive: The app's source zip (a ``zipfile.ZipFile``).
+        pipes: ``pipes_of_zip(archive)``.
+
+    Returns:
+        provider -> the node, for every listed pipe.
+    """
+    from ai.modules.task import node_store
+
+    nodes: Dict[str, Dict[str, Any]] = {}
+    for _path, pipeline in _listed_pipelines(archive, pipes):
+        nodes.update(await node_store.resolve(account_info, pipeline, strict=False))
+    return nodes
+
+
 async def registry_entry_of(org_id: str, artifact_id: str, version: int) -> Optional[Dict[str, Any]]:
     """
     One registry version of an artifact in the org that deployed it, or None (the lookup failing included).
@@ -1529,9 +1559,17 @@ async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str,
         audience, entry, refusal = await _publish_audience(conn, account, org_id, home, developer, app_id, args)
         if refusal:
             return conn.build_error(request, refusal)
+        from ai.credentials.consent import APP
         from ai.modules.task.connection_uses import publication_uses
+        from ai.modules.task.task_consent import publication_subject
 
-        used = await publication_uses(entry, audience_of_fields(audience), org_id=org_id, account_info=info)
+        used = await publication_uses(
+            entry,
+            audience_of_fields(audience),
+            org_id=org_id,
+            account_info=info,
+            subject=publication_subject(home, app_id, args.get('version'), kind=APP),
+        )
         return conn.build_response(request, body=used)
 
     # ── publish — bind a deployment to an audience (repoint = promote/rollback)
@@ -1607,9 +1645,17 @@ async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str,
 
         # What the version uses, and which of those connections the audience's people have none of: a warning,
         # never a refusal. The people are the caller's organization's, who run on their own connections
+        from ai.credentials.consent import APP
         from ai.modules.task.connection_uses import publication_uses
+        from ai.modules.task.task_consent import publication_subject
 
-        used = await publication_uses(entry, audience_of_fields(audience), org_id=org_id, account_info=info)
+        used = await publication_uses(
+            entry,
+            audience_of_fields(audience),
+            org_id=org_id,
+            account_info=info,
+            subject=publication_subject(home, app_id, version, kind=APP),
+        )
         return conn.build_response(request, body={'publish': row, **used})
 
     # ── submit — flip THIS deployment into public review (private -> submit) ─

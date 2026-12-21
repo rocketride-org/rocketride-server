@@ -893,12 +893,19 @@ async def test_a_grant_for_one_node_never_covers_another_node_on_the_same_connec
     assert _uses(asked) == [('store_2', 'Notes', 'user', 'row-2', True, False)]
 
 
-def _serve_custom(monkeypatch, version: int, sha256: str) -> None:
-    """The node store serves CUSTOM at one version: its row, as ``resolve_nodes`` answers it, with its content digest."""
+def _serve_custom(monkeypatch, version: int, sha256: str, audience: str) -> None:
+    """The node store serves CUSTOM at one version from one level: its row, as ``resolve_nodes`` answers it."""
 
     async def resolve_kinds(account_info, pipeline, *, strict=True, engine_rows=True):
         named = {component.get('provider') for component in pipeline.get('components') or []}
-        row = {'nodeId': CUSTOM, 'version': version, 'sha256': sha256, 'orgId': ORG, 'artifactPath': 'p'}
+        row = {
+            'nodeId': CUSTOM,
+            'version': version,
+            'sha256': sha256,
+            'orgId': ORG,
+            'artifactPath': 'p',
+            'audience': audience,
+        }
         return ({CUSTOM: row} if CUSTOM in named else {}), {}
 
     async def run_requirements(pipeline, nodes):
@@ -909,23 +916,42 @@ def _serve_custom(monkeypatch, version: int, sha256: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_grant_for_a_node_that_is_not_a_platform_node_never_covers_another_version_of_its_code(
+async def test_a_grant_for_a_teams_node_still_covers_the_teams_new_upload_of_it(
     catalog, engines, nodes, ring, consents, roles, monkeypatch
 ):
-    """The owner allowed the node's code as the node store served it: a new upload of the same node asks again."""
+    """The owner allowed the team's node: the team uploads new code of it, and nobody is asked again."""
     ring.add('row-2', 'user', USER, 'Notes')
     pipeline = _stored(_node('store_2', CUSTOM, 'Notes'))
-    _serve_custom(monkeypatch, 1, 'a' * 64)
+    _serve_custom(monkeypatch, 1, 'a' * 64, f'=team/{HOME}')
 
     [use] = _asked(await _sent(_server(), pipeline))['uses']
-    assert (use.get('nodeVersion'), use.get('nodeSha256')) == (1, 'a' * 64)
     subject = ConsentSubject(kind='pipeline', publisher_org_id=ORG, publisher='acme', name='docBrain')
     _grant(consents, ('user', USER), subject, use)
     assert _ran(await _sent(_server(), pipeline))
 
-    _serve_custom(monkeypatch, 2, 'b' * 64)
+    _serve_custom(monkeypatch, 2, 'b' * 64, f'=team/{HOME}')
+    assert _ran(await _sent(_server(), pipeline)), (
+        'the team uploaded new code of its node; the grant should still cover'
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_grant_for_a_teams_node_never_covers_a_members_own_copy_of_it(
+    catalog, engines, nodes, ring, consents, roles, monkeypatch
+):
+    """A member's own copy under the same name, even of the same code, is another node: its owner is asked."""
+    ring.add('row-2', 'user', USER, 'Notes')
+    pipeline = _stored(_node('store_2', CUSTOM, 'Notes'))
+    _serve_custom(monkeypatch, 1, 'a' * 64, f'=team/{HOME}')
+
+    [use] = _asked(await _sent(_server(), pipeline))['uses']
+    subject = ConsentSubject(kind='pipeline', publisher_org_id=ORG, publisher='acme', name='docBrain')
+    _grant(consents, ('user', USER), subject, use)
+    assert _ran(await _sent(_server(), pipeline))
+
+    _serve_custom(monkeypatch, 1, 'a' * 64, f'=user/{USER}')
     [again] = _asked(await _sent(_server(), pipeline))['uses']
-    assert (again['granted'], again['nodeVersion']) == (False, 2)
+    assert again['granted'] is False
 
 
 @pytest.mark.asyncio
@@ -1197,6 +1223,33 @@ async def test_a_revoke_ends_a_run_it_cannot_decide_for(
     assert await _revoke(ts, consents, granted) == 1
 
     assert _stops(engines) == ['consent revoked']
+
+
+@pytest.mark.asyncio
+async def test_a_revoke_judges_the_spec_a_restart_put_in_place_while_it_judged_the_old_one(
+    catalog, engines, nodes, rail, ring, consents, roles, monkeypatch
+):
+    """A restart replaced the spec while the walk read the old one: the old spec's verdict ends nothing.
+
+    The restart was held to the revoke as it took effect (``TaskServer._spec_revoked``).
+    """
+    from ai.modules.task import task_server
+
+    ring.add('row-1', 'user', USER)
+    granted = _grant(consents, ('user', USER), DOC_BRAIN, _use())
+    ts = _server()
+    control = await _published(ts, AGENT)
+    assert _ran(control)
+
+    async def judged(judged_control, revoked):
+        # The old spec rested on the grant; a restart lands while it was read
+        judged_control.pipeline = copy.deepcopy(judged_control.pipeline)
+        return True
+
+    monkeypatch.setattr(task_server, 'rests_on', judged)
+    ended = await _revoke(ts, consents, granted)
+
+    assert (_stops(engines), ended) == ([], 0)
 
 
 @pytest.mark.asyncio

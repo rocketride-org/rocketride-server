@@ -312,6 +312,27 @@ def seed_uses(source_files: List[Tuple[str, bytes]], pipes: List[Dict[str, Any]]
         return uses_of_zip(archive, pipes)
 
 
+async def seed_nodes(source_files: List[Tuple[str, bytes]], pipes: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """
+    The nodes the rail serves for a seeded app's pipes, as an app deploy resolves a bundle holding the same files.
+
+    Read with no person (the server's own seed), through the deploy's own function (``app_deploy.pipes_nodes``).
+
+    Args:
+        source_files: ``local_source_files``'s ``[(app-relative path, bytes)]``.
+        pipes: ``seed_pipes(source_files)``.
+
+    Returns:
+        provider -> the node; empty for an app that ships no pipe.
+    """
+    if not pipes:
+        return {}
+    from ai.account.app_deploy import pipes_nodes
+
+    with _source_zip(source_files) as archive:
+        return await pipes_nodes(None, archive, pipes)
+
+
 def seed_refusal(source_files: List[Tuple[str, bytes]], pipes: List[Dict[str, Any]]) -> Optional[str]:
     """
     Why an app deploy would refuse a bundle holding the same files, or None.
@@ -627,8 +648,13 @@ async def seed_app(account: Any, org_id: str, entry: Dict[str, Any], actor: Dict
     # a pipe list that misses a pipe the app ships.
     source_files = local_source_files(app_id)
     pipes = seed_pipes(source_files)
-    # A pipe an app deploy would refuse is refused here too, in its words, before any row is minted
-    refusal = seed_refusal(source_files, pipes)
+    # A pipe an app deploy would refuse is refused here too, in its words, before any row is minted; both readings
+    # see the nodes the rail serves the pipes, as a deploy's do (``seed_nodes``)
+    from ai.modules.task import node_store
+
+    with node_store.using(await seed_nodes(source_files, pipes)):
+        refusal = seed_refusal(source_files, pipes)
+        uses = seed_uses(source_files, pipes)
     if refusal is not None:
         raise ValueError(refusal)
     registered = await account.deployments_publish(
@@ -641,7 +667,7 @@ async def seed_app(account: Any, org_id: str, entry: Dict[str, Any], actor: Dict
         # from an already-built static tree, so seeded versions pass the SAME
         # built gate server builds do (no special-casing anywhere downstream).
         # What the pipes use is recorded as a deploy records it.
-        metadata={'manifest': manifest, 'build': build, 'pipes': pipes, 'uses': seed_uses(source_files, pipes)},
+        metadata={'manifest': manifest, 'build': build, 'pipes': pipes, 'uses': uses},
         state='ready',
     )
     artifact_path = str(registered.get('artifactPath') or '')
