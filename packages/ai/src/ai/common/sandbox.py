@@ -1788,6 +1788,55 @@ def _decode_wire(value: Any) -> Any:
     raise ValueError(tag)
 
 
+def _limit_cpu_time_windows(seconds: int) -> bool:
+    """Put this process in a Job Object that the kernel terminates after *seconds* of user CPU time.
+
+    Windows counterpart of ``RLIMIT_CPU``: it needs no GIL, so it fires while a script is
+    inside one long C call. Returns False when the job cannot be set up.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class _BasicLimits(ctypes.Structure):
+        _fields_ = [
+            ('PerProcessUserTimeLimit', ctypes.c_int64),
+            ('PerJobUserTimeLimit', ctypes.c_int64),
+            ('LimitFlags', wintypes.DWORD),
+            ('MinimumWorkingSetSize', ctypes.c_size_t),
+            ('MaximumWorkingSetSize', ctypes.c_size_t),
+            ('ActiveProcessLimit', wintypes.DWORD),
+            ('Affinity', ctypes.c_size_t),
+            ('PriorityClass', wintypes.DWORD),
+            ('SchedulingClass', wintypes.DWORD),
+        ]
+
+    job_object_basic_limit_information = 2
+    job_object_limit_process_time = 0x00000002
+
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel32.GetCurrentProcess.argtypes = []
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        return False
+    limits = _BasicLimits()
+    limits.PerProcessUserTimeLimit = int(seconds) * 10_000_000  # 100 ns units
+    limits.LimitFlags = job_object_limit_process_time
+    if not kernel32.SetInformationJobObject(
+        job, job_object_basic_limit_information, ctypes.byref(limits), ctypes.sizeof(limits)
+    ):
+        return False
+    # The job lives as long as the process is in it, so its handle can stay open until exit.
+    return bool(kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess()))
+
+
 def _worker_main(payload: Dict[str, Any]) -> None:
     """Entry point invoked inside the isolated worker subprocess."""
     global _WARNING_STREAM
@@ -1800,7 +1849,14 @@ def _worker_main(payload: Dict[str, Any]) -> None:
         deadline_timer = threading.Timer(timeout + 2, os._exit, (1,))
         deadline_timer.daemon = True
         deadline_timer.start()
-        if os.name != 'nt':
+        if os.name == 'nt':
+            # Kernel CPU cap: works while the script holds the GIL in one C call.
+            # Best effort; the timer above still covers a script that sleeps.
+            try:
+                _limit_cpu_time_windows(max(1, int(timeout) + 3))
+            except (OSError, AttributeError, ValueError):
+                pass
+        else:
             import resource
 
             # SIGXCPU from the kernel: works while the script holds the GIL in one C call.

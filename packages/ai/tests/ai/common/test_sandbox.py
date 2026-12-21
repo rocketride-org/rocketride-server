@@ -2632,15 +2632,32 @@ def test_sandbox_worker_cpu_is_charged_to_calling_request():
         process._set_meter(previous)
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows Job Object CPU limit')
+def test_windows_job_cpu_limit_ends_a_gil_holding_c_call():
+    """The Job Object CPU cap ends a process stuck in one C call, where a timer thread cannot run."""
+    import subprocess
+    import time
+
+    code = (
+        'import sys\n'
+        'from ai.common.sandbox import _limit_cpu_time_windows\n'
+        'if not _limit_cpu_time_windows(1):\n'
+        '    sys.exit(3)\n'
+        'x = 7 ** (10 ** 9)\n'
+    )
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if isinstance(p, str)))
+    started = time.monotonic()
+    proc = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, timeout=60)
+    elapsed = time.monotonic() - started
+    assert proc.returncode not in (0, 3), proc.stderr
+    assert elapsed < 15.0, f'took {elapsed:.1f}s'
+
+
 @pytest.mark.parametrize(
     'script',
     [
         pytest.param('while True:\n    pass\n', id='bytecode-loop'),
-        pytest.param(
-            'x = 7 ** (10 ** 9)\n',
-            id='c-call-holds-gil',
-            marks=pytest.mark.skipif(os.name == 'nt', reason='POSIX RLIMIT_CPU only'),
-        ),
+        pytest.param('x = 7 ** (10 ** 9)\n', id='c-call-holds-gil'),
     ],
 )
 def test_sandbox_worker_exits_after_parent_is_killed(script):
