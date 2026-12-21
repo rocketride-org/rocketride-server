@@ -188,6 +188,17 @@ export function describeError(error: unknown): IExplorerFailure {
 }
 
 /**
+ * A thrown error as an app shows it: its message, the server's code for a
+ * typed SDK exception, and its kind and sentence.
+ *
+ * @param err - Anything thrown.
+ * @returns The failure.
+ */
+export function failureOf(err: unknown): IExplorerFailure {
+	return describeError(err);
+}
+
+/**
  * The `valid` flag check of get_data, get_query and read_query: `{valid:
  * false}` with an `error` fails, and so does one with neither an `error` nor
  * an `answer`; `{valid: false, answer}` is a prose answer and passes. A blank

@@ -24,7 +24,7 @@
 // SQL-UI — TABLE DATA VIEW (server-paged data browser for one table)
 // =============================================================================
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { GridCellComponent } from 'shell';
 import { Banner, Button, Card, ContentHeader, DataGrid, EmptyState, monoEl, mutedEl } from 'shell';
@@ -34,7 +34,6 @@ import type { SqlEndpoint } from '../connect';
 import { useSchema } from '../schema/schemaStore';
 import { useSqlEnv } from '../sqlEnv';
 import { fetchPageWithTotal } from '../sql/countCache';
-import { buildEstimateStatement, readEstimate } from '../sql/estimate';
 import { buildRowLookup, holdToFilters } from '../sql/paging';
 import { buildRelationGraph } from '../schema/relations';
 import type { KeyFilter, RelationEdge } from '../schema/relations';
@@ -93,7 +92,7 @@ const styles = {
 		padding: '16px 24px 24px',
 	} as CSSProperties,
 
-	// One-line notes above the grid: no stable page order, the row estimate.
+	// One-line caveat above the grid (no primary key = no stable page order).
 	note: {
 		margin: '0 0 8px',
 		fontSize: 12,
@@ -239,9 +238,11 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table, f
 	// requests themselves — remote sorting is the only way sorters reach here.
 	const [gridSorted, setGridSorted] = useState(false);
 
-	// Stale-response guard: two page requests can be in flight and the grid
-	// applies whichever resolves last, so a superseded request adopts the
-	// newest answer instead of landing its own.
+	// Stale-response guard. Two page requests can be in flight (a fast typist
+	// on the search box, a double page click), and the grid applies whichever
+	// resolves LAST — so a slow earlier answer can overwrite a newer one. Each
+	// request takes a sequence number; a request that has been superseded by
+	// the time it resolves adopts the newest answer instead of landing its own.
 	const seqRef = useRef(0);
 	const newestRef = useRef<Promise<IDataGridPage<Record<string, unknown>>> | null>(null);
 
@@ -254,25 +255,6 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table, f
 	// default sort (primary key).
 	const tableDef = snapshot.schema?.tables?.[table] ?? null;
 	const dialect = snapshot.dialect;
-
-	// The table's size from catalog statistics, read once; none on failure
-	// or for a dialect without one.
-	const [estimate, setEstimate] = useState<number | null>(null);
-	useEffect(() => {
-		setEstimate(null);
-		const stmt = env.ready ? buildEstimateStatement(dialect, table) : null;
-		if (!stmt) return;
-		let live = true;
-		env.getSession(endpoint).execute(stmt.sql, { params: stmt.params, idempotent: true }).then(
-			(result) => {
-				if (live) setEstimate(readEstimate(result.rows));
-			},
-			() => undefined,
-		);
-		return () => {
-			live = false;
-		};
-	}, [env, endpoint, table, dialect]);
 
 	// Grid columns straight from the reflected schema.
 	const columns = useMemo<GridColumnDefinition[]>(() => {
@@ -301,8 +283,9 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table, f
 	const fetchPage = useCallback((req: IDataGridPageRequest): Promise<IDataGridPage<Record<string, unknown>>> => {
 		setGridSorted(req.sort.length > 0);
 		const seq = ++seqRef.current;
-		// The banner describes one request: a new one clears the old failure
-		// when it starts, not when it lands.
+		// The banner describes ONE request. A new search, sort or page is a
+		// different question, so the previous answer's failure stops being
+		// shown the moment this one starts rather than the moment it lands.
 		setLoadError(null);
 
 		const run = (async (): Promise<IDataGridPage<Record<string, unknown>>> => {
@@ -311,8 +294,11 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table, f
 			const opened = `${endpoint.key}\0${table}`;
 			const fresh = openedRef.current !== opened;
 			openedRef.current = opened;
-			// Page rows + total over the same WHERE (see fetchPageWithTotal);
-			// both are SELECTs, so they opt in to the session's one retry.
+			// Page rows + total over the same WHERE (drives the pager), counted
+			// on open and when no cached total fits (see fetchPageWithTotal).
+			// Both statements are SELECTs: safe to re-run, so they opt in to the
+			// session's one retry with a re-resolved token (the task may have
+			// restarted since this view last paged).
 			const request = fixedFilters ? holdToFilters(req, fixedFilters) : req;
 			return fetchPageWithTotal(session, dialect, table, tableDef, request, fresh);
 		})();
@@ -411,9 +397,6 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table, f
 				{unordered && (
 					<div style={styles.note}>No primary key: page order is not guaranteed by the database</div>
 				)}
-				{estimate !== null && (
-					<div style={styles.note}>About {estimate.toLocaleString()} rows in the table (catalog estimate)</div>
-				)}
 				<Card noBodyPadding fill>
 					<DataGrid<Record<string, unknown>>
 						title={table}
@@ -421,7 +404,10 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table, f
 						fetchPage={env.ready ? fetchPage : undefined}
 						remoteSort
 						onLoadError={handleLoadError}
-						onRowClick={rowDrawers.openRow}
+						onRowClick={(row: Record<string, unknown>) => {
+							// A click that ends a drag over cell text is a selection, not a row pick.
+							if (!window.getSelection()?.toString()) rowDrawers.openRow(row);
+						}}
 						onRowActivate={rowDrawers.openRow}
 						tableId={`sql-data-${endpoint.provider ?? 'database'}`}
 						height="100%"

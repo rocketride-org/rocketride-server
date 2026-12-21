@@ -55,8 +55,8 @@ export type { SavedConnectionsStatus };
 // =============================================================================
 
 /**
- * A connection bound to a database node of a pipe the caller can reach: the
- * ADDRESS the tool call is made on and the NODE to call.
+ * A connection bound to a database node of a pipe the caller can reach
+ * (plan 3.6): the ADDRESS the tool call is made on and the NODE to call.
  */
 export interface PipelineBoundConnection extends SavedConnectionBase {
 	mode: 'pipeline';
@@ -129,12 +129,8 @@ export const loadSavedConnections = savedConnectionsStore.load;
 export const resetSavedConnections = savedConnectionsStore.reset;
 /** Applies the controller's published list as a read-only replica. */
 export const applySavedConnections = savedConnectionsStore.apply;
-/** Plain subscription to the list; returns unsubscribe. */
-export const subscribeSavedConnections = savedConnectionsStore.subscribe;
 /** The current list. */
 export const getSavedConnections = savedConnectionsStore.list;
-/** The store's load status. */
-export const getSavedConnectionsStatus = savedConnectionsStore.status;
 /**
  * Inserts or replaces a connection by id; queued until the owner load.
  * Resolves once the store write landed; rejects when it failed.

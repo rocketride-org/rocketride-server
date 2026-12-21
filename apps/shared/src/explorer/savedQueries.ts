@@ -35,7 +35,9 @@
 // =============================================================================
 
 import type { IPrefsApi } from 'shell';
-import { isRecord } from './pipe/results';
+
+/** Whether a value is a plain object (not an array, not null). */
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** Saved queries one connection keeps. */
 export const MAX_SAVED_QUERIES = 50;

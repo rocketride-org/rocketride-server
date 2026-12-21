@@ -11,8 +11,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { CommandException } from 'rocketride';
-import { ExplorerToolError, checkValidFlag, describeError } from './errors';
-import { failureOf } from './pipe/send';
+import { ExplorerToolError, checkValidFlag, describeError, failureOf } from './errors';
 
 /** A thrown SDK exception: an Error carrying the server's code. */
 const coded = (code: string, message = `${code} happened`): Error => Object.assign(new Error(message), { code });
